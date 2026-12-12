@@ -424,7 +424,7 @@ describe('menu state', () => {
       // Search in results: the results toolbar's search box, its keys in a grid, and the palette.
       'output.find', 'output.findNext', 'output.findPrevious',
       // The results toolbar's Preview, Profile and Row size toggles, also in the grid's menu.
-      'output.copyRaw', 'output.copyAsQuotedTsv', 'output.copyAsCsv', 'output.copyAsJson',
+      'output.copyRaw', 'output.copyAsQuotedTsv', 'output.copyAsCsv', 'output.copyAsJson', 'output.copyAsSqlIn', 'output.copyAsSqlInDistinct', 'output.copyAsSqlInsert', 'output.copyAsMarkdown',
       'output.previewCell', 'output.toggleCellPreview', 'output.closeCellPreview', 'output.toggleCellPreviewLeft', 'output.moveCellPreviewLeft', 'output.moveCellPreviewRight',
       'output.toggleColumnProfile', 'output.toggleRowSize', 'output.compareWithPrevious', 'output.compareWithPreviousExact', 'output.compare', 'output.pivot', 'output.closeResult',
       // The column profile's Selected Columns Only button, also in the results toolbar's ⋯ menu.
@@ -458,7 +458,8 @@ describe('menu state', () => {
       'ssisStudio.newPackage', 'ssisStudio.addExistingPackage', 'ssisStudio.importSsisdb', 'ssisStudio.refreshProject', 'ssisStudio.expandFolder', 'ssisStudio.collapseFolder', 'ssisStudio.newConnectionManager', 'ssisStudio.openConnectionManagers', 'ssisStudio.openPackage', 'ssisStudio.openPackageVariables', 'ssisStudio.renamePackage', 'ssisStudio.duplicatePackage', 'ssisStudio.deletePackage', 'ssisStudio.setEntryPointPackage', 'ssisStudio.editConnectionManager', 'ssisStudio.testConnectionManager', 'ssisStudio.openConnectionInSqlWorkbench', 'ssisStudio.deleteConnectionManager', 'ssisStudio.openProjectParams', 'ssisStudio.openProperties',
       'ssisCanvas.undo', 'ssisCanvas.redo', 'ssisCanvas.save', 'ssisCanvas.delete', 'ssisCanvas.selectAll', 'ssisCanvas.zoomFit', 'ssisCanvas.zoomIn', 'ssisCanvas.zoomOut', 'ssisCanvas.resetZoom', 'ssisCanvas.runPackage', 'ssisCanvas.stopExecution', 'ssisCanvas.nudgeUp', 'ssisCanvas.nudgeDown', 'ssisCanvas.nudgeLeft', 'ssisCanvas.nudgeRight', 'ssisCanvas.nudgeUpLarge', 'ssisCanvas.nudgeDownLarge', 'ssisCanvas.nudgeLeftLarge', 'ssisCanvas.nudgeRightLarge', 'ssisCanvas.rename', 'ssisCanvas.disable', 'ssisCanvas.enable', 'ssisCanvas.collapseContainer', 'ssisCanvas.expandContainer', 'ssisCanvas.openEventHandlers', 'ssisCanvas.autoLayout', 'ssisCanvas.constraintSuccess', 'ssisCanvas.constraintFailure', 'ssisCanvas.constraintCompletion', 'ssisCanvas.constraintLogicalOr', 'ssisCanvas.constraintLogicalAnd', 'ssisCanvas.editScript', 'ssisCanvas.edit', 'ssisCanvas.openWinFormsEditor', 'ssisCanvas.openProperties', 'ssisCanvas.saveAsBlueprint', 'ssisCanvas.insertBlueprint', 'ssisCanvas.detachScriptToLocalCopy', 'ssisCanvas.linkSharedScript', 'ssisCanvas.promoteScriptToShared', 'ssisCanvas.attachDataViewer',
       'ssis.findInSolution', 'ssis.findAllReferences', 'ssisDataViewer.find', 'ssisStudio.compareGitDiff', 'ssisStudio.checkBlueprintUpdates',
-      'pane.tabWithSolutionExplorer', 'pane.tabWithSsisEditor', 'pane.tabWithVariables', 'pane.tabWithSearch', 'pane.tabWithProperties', 'pane.tabWithColumnLineage']
+      'pane.tabWithSolutionExplorer', 'pane.tabWithSsisEditor', 'pane.tabWithVariables', 'pane.tabWithSearch', 'pane.tabWithProperties', 'pane.tabWithColumnLineage',
+      'query.commitTransaction', 'query.rollbackTransaction']
     expect(menuCommandIds).toEqual(commandIds.filter(id => ![...roles, ...unplaced].includes(id)))
     // Query › Connection is a native submenu too.
     for (const id of ['preferences.colorTheme', 'connection.connect', 'query.disconnect', 'query.disconnectAll', 'query.changeConnection', 'file.closeAll', 'view.toggleResultsPane'] as const) expect(menuCommandIds).toContain(id)

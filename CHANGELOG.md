@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+### New and improved
+
+#### Workbench
+
+- **Distinct query tab dialect icons:** Added `query-tsql`, `query-bigquery`, and `query-cross-engine` `16×16` SVG glyphs with optional dialect tinting so SQL Server, BigQuery, and cross-engine compare tabs read cleanly at a glance.
+- **Active query tab emphasis & Tab Studio options page:** Added seven configurable active-tab emphasis treatments (`abCombined` default, `bottomBar`, `accentWash`, `floatingPill`, `leftBar`, `contrastSplit`, `baseline`), indicator color modes (theme accent, connection color, custom swatches/hex), indicator thickness, wash/frame/inactive/split opacity controls, and an interactive Tab Studio live preview in **Tools › Options › Text Editor › Editor Tab and Status Bar**.
+
+#### Query editor
+
+- **Live open-transaction indicator (`TXN` pill):** Query tabs now surface open transactions (`TXN (N) · MM:SS`) in the query bar and status bar using an out-of-band SQL Server DMV observer (without resetting `@@ROWCOUNT` or `@@ERROR`) and tracked BigQuery session transaction state. Click the pill to inspect `XACT_STATE()` lazily, commit one or all nesting levels, roll back (with 60 s rollback timeout), or copy `ROLLBACK TRANSACTION;`, with configurable idle reminders (`queryExecution.sqlServer.openTransactionWarningMinutes`) and Command Palette actions (`Commit Open Transaction`, `Roll Back Open Transaction`).
+- **Environment-aware safety guardrails and Read-Only tab mode:** New `Tools › Options › Query Execution › Safety & Guardrails` settings classify SQL Server and BigQuery statements before execution (`language.classifySafety`) and ask for confirmation according to each connection's Environment tag (`Production`, `Staging`, `Test`, `Development`, `None`, or custom rules), focusing Cancel by default on Production and exempting session-local `#temp` tables and `@table` variables. Each connection profile also supports **Open tabs read-only by default**, and query tabs offer a **Read-Only** lock button that enforces read-only execution in the backend (`query.execute` / `query.executeMulti`) while surfacing blocked statements via a non-shifting popover and editor markers.
+
+#### Results grid
+
+- **Live selection summary bar:** Mounted result grids and full-panel local grids now show a permanent 24 px footer strip with live `Cells`, `Non-NULL`, `Distinct`, `Sum`, `Avg`, `Min`, and `Max` chips whenever 2 or more cells are selected (`<= 2,000` cached cells in `< 2 ms` via exact `BigInt` scaled decimal math; larger selections cancellably via `results.selectionStats` in the backend; click any chip to copy its exact raw value).
+- **Developer Copy Special formats (`SQL IN`, `SQL IN (Distinct)`, `INSERT INTO`, `Markdown Table`):** Added four dialect-aware copy formats to the grid **Copy Special** submenu: single-column `SQL IN` / `SQL IN (Distinct)` (omitting `NULL`s with clear notices and generating T-SQL `N'...'`/`0x...`/`1`/`0` or BigQuery `FROM_HEX`/`TRUE`/`FALSE`/`CAST(... AS FLOAT64)` literals), multi-row `INSERT INTO ... VALUES` (using `#Name` or a safe table fallback, chunking SQL Server `VALUES` at 1,000 rows per statement), and GFM `Markdown Table` (escaping pipes/HTML tags, flattening line breaks to `<br>`, and right-aligning numeric columns).
+
+#### Execution plans
+
+- **Actionable missing-index scripts in Execution Plans:** Statements with Showplan missing-index suggestions now expose **Script Missing Index…** and **Copy Script** (plus **Copy All** and **Open All** for multiple suggestions) in both the **Missing indexes** Properties section and a zero-shift **Missing Index** toolbar chip popover. Generated `CREATE NONCLUSTERED INDEX` scripts unquote and re-escape identifiers safely, order `EQUALITY` before `INEQUALITY` and `INCLUDE` columns, avoid `USE [db];`, and open directly in a query tab bound to the plan's connection and database.
+
 ### Fixes
 
 #### Results and object search

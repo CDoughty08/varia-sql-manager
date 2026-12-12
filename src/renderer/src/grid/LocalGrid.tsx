@@ -10,12 +10,14 @@ import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
 import { gridLimits as g } from './constants'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridSpec } from './GridShell'
+import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
+import { buildSelectionPlan, SelectionStatsAccumulator } from '../results/selection-stats-math'
 import type { GridView, HeaderSortKey } from './GridView'
 import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters } from './local-filter'
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
 import { scrollbarSize } from './scrollbar'
-import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, overlappingSelectionMessage } from './selection'
+import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, overlappingSelectionMessage, type GridSelection } from './selection'
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
@@ -137,6 +139,35 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   /** The keys and filters the current source was built with. */
   const sourceKeys = useRef(keys)
   const sourceFilters = useRef(filters)
+  const showSummary = !fit && (preset === 'page' || fill)
+  const [localSummary, setLocalSummary] = useState<SelectionSummaryState>({ kind: 'idle' })
+  const computeLocalSummary = useCallback((source: LocalSource | undefined, selection: GridSelection | undefined): SelectionSummaryState => {
+    if (!showSummary || !source || !selection) return { kind: 'idle' }
+    const rowCount = source.table.rows.length
+    const colCount = source.table.columns.length
+    if (rowCount <= 0 || colCount <= 0) return { kind: 'idle' }
+    const parts = copyPlan(selection, colCount)
+    const plan = buildSelectionPlan(parts, rowCount, source.table.columns.map(() => ({ role: undefined })), false)
+    if (plan.totalCells <= 1) return { kind: 'idle' }
+    const acc = new SelectionStatsAccumulator(plan.totalCells)
+    const numKinds = source.table.columns.map(c => c.kind === 'number' ? 'exact' as const : 'none' as const)
+    const textCols = source.table.columns.map(c => !c.kind || c.kind === 'text')
+    const maxScan = wire.selectionStats.maxScanCells
+    for (const slab of plan.slabs) {
+      for (let r = slab.first; r <= slab.last; r++) {
+        const rowData = source.table.rows[source.rowOf(r)]
+        for (let ci = 0; ci < slab.columns.length; ci++) {
+          if (acc.scannedCells >= maxScan) {
+            acc.partial = true
+            return { kind: 'ready', stats: acc.result() }
+          }
+          const col = slab.columns[ci]
+          acc.addLocalCell(rowData[col], numKinds[col], textCols[col])
+        }
+      }
+    }
+    return { kind: 'ready', stats: acc.result() }
+  }, [showSummary])
   const reportActiveRow = (source: LocalSource | undefined, selection: { readonly active: { readonly row: number } } | undefined) => {
     const row = source && selection && selection.active.row >= 0 && selection.active.row < source.table.rows.length
       ? tableRow(source, selection.active.row)
@@ -157,12 +188,13 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     const view = create({
       handle: source, descriptor: localDescriptor(shown, shown.cutCells), state: own, entry: 'local', resultNumber: 1, resultCount: 1, label: latest.current.label,
       showTypes: false, clipboardKeys: false, sortable, outerScroll, onWide: setWide,
-      onSelection: selection => { reportActiveRow(sourceRef.current, selection) },
+      onSelection: selection => { reportActiveRow(sourceRef.current, selection); if (showSummary) setLocalSummary(computeLocalSummary(sourceRef.current, selection)) },
       // Edit › Copy's copy event: output.copy, as in a results grid.
       onCopy: headers => { void commands.execute(headers ? 'output.copyWithHeaders' : 'output.copy', undefined, 'keybinding') },
       onEscape: () => false
     })
     reportActiveRow(source, view.currentSelection())
+    if (showSummary) setLocalSummary(computeLocalSummary(source, view.currentSelection()))
     // GridShell leaves the view to its owner: disposed here, or its listeners and subscriptions outlive it.
     return () => { view.dispose(); sourceRef.current = undefined }
   }
@@ -182,7 +214,8 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     // and resets scroll to the top so a narrowed result is never stranded below its new height.
     view.swap(next, localDescriptor(shown, shown.cutCells), row => row < 0 || row >= rows ? -1 : sameTable ? place[old.rowOf(row)] : row, filteredChanged ? { top: 0 } : undefined)
     reportActiveRow(next, view.currentSelection())
-  }, [shown, keys, filters, rows])
+    if (showSummary) setLocalSummary(computeLocalSummary(next, view.currentSelection()))
+  }, [shown, keys, filters, rows, showSummary, computeLocalSummary])
   const sortBy = useCallback((column: number | undefined, descending = false, add = false) =>
     setKeys(current => column === undefined ? unsorted : sortKeysBy(current, column, descending ? 'descending' : 'ascending', add, maxSortKeys, desc => ({ column, descending: desc }))), [setKeys])
   const report = useCallback((what: string, error: unknown) => setNotice({ text: `Could not ${what}: ${error instanceof Error ? error.message : String(error)}`, error: true }), [setNotice])
@@ -192,13 +225,17 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     return {
       sortable, filterable,
       hasRows, hasSelection: () => hasRows() && !!view()?.currentSelection(),
+      hasSingleColumnSelection: () => {
+        const source = sourceRef.current, selection = view()?.currentSelection()
+        return !!source && !!selection && isSingleColumnSelection(selection, source.order?.length ?? source.table.rows.length, source.table.columns.length)
+      },
       activeColumn: () => view()?.currentSelection()?.active.column,
       columnName: column => bound.columns[column]?.name,
       canSort: column => sortable && column >= 0 && column < columns,
       canFilter: column => filterable && column >= 0 && column < columns, sorted: () => keys.length > 0, filtered: () => filters.size > 0,
       // Copy and Save read the shown source's table and order together, never this render's table with a later order: a
       // menu opened before a new table holds this LiveOutput.
-      copy: (headers, format) => {
+      copy: (headers, format, options) => {
         const source = sourceRef.current, selection = view()?.currentSelection()
         if (!source || !selection) return
         const rowCount = source.order?.length ?? source.table.rows.length
@@ -214,15 +251,27 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
           singleCell: isSingleCellSelection(selection, rowCount, source.table.columns.length),
           multiline: settings.getSnapshot().values['queryResults.grid.copyMultiline']
         })
+        if (resolvedFormat === 'sqlIn' && !isSingleColumnSelection(selection, rowCount, source.table.columns.length)) {
+          setNotice({ text: 'Select cells from a single column for SQL IN.', error: true })
+          return
+        }
         // Only the latest copy, of any grid, writes the clipboard: one still formatting stops at its next page once a later
         // copy begins, and never overwrites it.
         const copy = beginCopy()
         const afterPage = async () => { await yieldToEvents(); if (!latestCopy(copy)) throw new CopySuperseded() }
-        void localCopyText(source.table, parts, { headers, crlf: platform === 'win32', format: resolvedFormat, ...source.order ? { order: source.order } : {}, maxBytes: localCopyBytes, afterPage })
+        void localCopyText(source.table, parts, { headers, crlf: platform === 'win32', format: resolvedFormat, ...(options?.dialect ? { dialect: options.dialect } : {}), ...(options?.tableName !== undefined ? { tableName: options.tableName } : {}), ...(options?.distinct ? { distinct: true } : {}), ...source.order ? { order: source.order } : {}, maxBytes: localCopyBytes, afterPage })
           .then(async copied => {
             if (!latestCopy(copy)) return
+            const nullsOmitted = copied.nullsOmitted ?? 0
+            if (resolvedFormat === 'sqlIn' && copied.text.length === 0) {
+              setNotice({ text: nullsOmitted > 0 ? `Selection contains only NULL values (${formatCount(nullsOmitted)} omitted).` : 'Selection contains no values to copy.' })
+              return
+            }
             const written = await window.varia.writeClipboardText(copied.text)
-            if (!written.ok) report('copy the rows', written.error)
+            if (!written.ok) { report('copy the rows', written.error); return }
+            if (resolvedFormat === 'sqlIn' && nullsOmitted > 0) {
+              setNotice({ text: `Copied SQL IN list (${formatCount(nullsOmitted)} ${nullsOmitted === 1 ? 'NULL value' : 'NULL values'} omitted).` })
+            }
           })
           .catch(error => {
             if (error instanceof CopySuperseded || !latestCopy(copy)) return
@@ -301,7 +350,8 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     {...funnels ? { funnels } : {}}
     // An empty table says so in the surface's words under the header, keeping headers, funnels and the grid's menu live.
     empty={rows === 0 ? filters.size > 0 ? localGridText.noneMatch : empty ?? 'No rows.' : undefined}
-    strip={strip} />
+    strip={strip}
+    summary={showSummary ? <SelectionSummaryBar state={localSummary} label={label} /> : undefined} />
 }
 
 export const localGridText = { noneMatch: 'No rows match the column filters. Clear Filters from the grid\'s menu shows them all again.' } as const

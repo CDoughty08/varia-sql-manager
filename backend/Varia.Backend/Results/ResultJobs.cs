@@ -203,7 +203,9 @@ internal sealed class ResultJobs(ResultStore store)
     public async Task<ResultsJobResult> CopyAsync(ResultsCopyArgs args, RequestContext? context)
     {
         if (args.ResultId == 0 || args.Parts is not { Length: >= 1 and <= MaxParts } || args.Parts.Any(part => part is null) || args.Eol is not ("crlf" or "lf")
-            || args.MaxBytes is < 1 or > MaxCopyBytes || !TextOptions.IsCopyFormat(args.Format) || args.ViewId == 0 || !ValidTurn(args.Transposed, args.HeaderColumn))
+            || args.MaxBytes is < 1 or > MaxCopyBytes || !TextOptions.IsCopyFormat(args.Format) || !TextOptions.IsSqlDialect(args.Dialect)
+            || args.TableName is { Length: > 256 } || (args.TableName is { } tableName && (tableName.Contains('\0') || string.IsNullOrWhiteSpace(tableName)))
+            || args.ViewId == 0 || !ValidTurn(args.Transposed, args.HeaderColumn))
             throw new RequestException("INVALID_PARAMS", "The copy request is invalid.");
         if (context is not { IsStream: true }) throw new RequestException("INVALID_REQUEST", "Copied text is sent as a stream with credit.");
         var set = Lease(args.ResultId);
@@ -218,14 +220,18 @@ internal sealed class ResultJobs(ResultStore store)
             var partial = remote is null && (source.View is { } view ? !view.Complete : set.IsOpen);
             var plans = args.Parts.Select(part => Resolve(part, set.Columns, available)).ToList();
             var eolBytes = args.Eol == "crlf" ? 2 : 1;
-            var copyOptions = TextOptions.Copy(args.Headers, args.Eol == "crlf", args.Format);
-            var named = args.Headers || copyOptions.Format == TextFormat.Json;
+            var copyOptions = TextOptions.Copy(args.Headers, args.Eol == "crlf", args.Format, args.Dialect, args.TableName, args.Distinct);
+            if (copyOptions.Format == TextFormat.SqlIn && plans.SelectMany(plan => plan.Columns).Distinct().Skip(1).Any())
+                throw new RequestException("INVALID_PARAMS", "SQL IN supports only a single-column selection.");
+            var named = args.Headers || copyOptions.Format is TextFormat.Json or TextFormat.SqlInsert or TextFormat.Markdown;
+            var emitHeader = args.Headers || copyOptions.Format is TextFormat.SqlInsert or TextFormat.Markdown;
             // Sorted/filtered views measure as written rather than pre-estimating, avoiding building view pages twice
             // and letting Drain stop immediately at MaxBytes; transposed copies already pin their <= 4,095 rows in Turner.
             var exactEstimate = copyOptions.Format == TextFormat.Tsv && copyOptions.TsvMode != TsvMode.Quoted && remote is null && (source.View is null || args.Transposed);
             var floorEolBytes = copyOptions.Crlf ? 2 : 1;
             // Nothing is read or streamed of a selection whose separators alone already pass the copy limit.
-            if (CopyFloor(plans, args.Transposed, floorEolBytes) is var floor && floor > args.MaxBytes) throw CopyTooLarge(floor, args.MaxBytes, exact: false);
+            if (copyOptions.Format != TextFormat.SqlIn && CopyFloor(plans, args.Transposed, floorEolBytes) is var floor && floor > args.MaxBytes)
+                throw CopyTooLarge(floor, args.MaxBytes, exact: false);
             using var fetched = remote is not null && args.Transposed ? await TurnedRowsAsync(remote, set, plans, save: false, context.Token) : null;
             using var turner = args.Transposed ? new Turner(source, args.HeaderColumn, named, context.Token, fetched?.Pages) : null;
             var turned = turner is null ? [] : plans.Select(turner.Plan).ToList();
@@ -259,7 +265,7 @@ internal sealed class ResultJobs(ResultStore store)
             foreach (var plan in plans)
             {
                 if (turner is not null) break;
-                if (args.Headers) writer.Header(plan.Columns);
+                if (emitHeader) writer.Header(plan.Columns);
                 foreach (var (first, last) in plan.Rows)
                 {
                     if (remote is null) await WriteRowsAsync(source, writer, plan.Columns, first, last, Drain, context.Token);
@@ -272,8 +278,9 @@ internal sealed class ResultJobs(ResultStore store)
             output.Seal();
             if (writer.Bytes > args.MaxBytes) throw CopyTooLarge(writer.Bytes, args.MaxBytes);
             while (output.TryTake(out var chunk)) await context.SendDataAsync(chunk);
-            return turner is null ? new ResultsJobResult(writer.Rows, writer.Bytes, writer.TruncatedCells, partial)
-                : new ResultsJobResult(turned.Sum(plan => (long)plan.Positions.Length), writer.Bytes, writer.TruncatedCells, partial, turned.Sum(plan => plan.Capped));
+            long? nullsOmitted = writer.NullsOmitted > 0 ? writer.NullsOmitted : null;
+            return turner is null ? new ResultsJobResult(writer.Rows, writer.Bytes, writer.TruncatedCells, partial, NullsOmitted: nullsOmitted)
+                : new ResultsJobResult(turned.Sum(plan => (long)plan.Positions.Length), writer.Bytes, writer.TruncatedCells, partial, turned.Sum(plan => plan.Capped), nullsOmitted);
         }
         finally { set.ReleaseLease(); }
     }

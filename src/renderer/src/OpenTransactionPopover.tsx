@@ -1,0 +1,198 @@
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import type { TransactionActionKind } from '../../shared/contracts'
+import type { ProviderId } from '../../shared/providers'
+import Icon from './Icon'
+import StateChipPopover from './kit/StateChipPopover'
+import { useTicker } from './core/useTicker'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { liveQuerySession, liveQueryTransaction, type TransactionIndicatorState } from './services/queries'
+import { queryConnectionPresentation } from './query-connection'
+
+const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button === 0) event.preventDefault() }
+
+export function formatElapsedMmSs(openedAt: number, now: number): string {
+  const totalSeconds = Math.max(0, Math.floor((now - openedAt) / 1000))
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`
+}
+
+export interface OpenTransactionChipProps {
+  readonly transaction: TransactionIndicatorState | undefined
+  readonly provider?: ProviderId
+  readonly serverLabel?: string
+  readonly database?: string
+  readonly spid?: number
+  readonly running: boolean
+  readonly busy?: boolean
+  readonly readOnlyLocked?: boolean
+  readonly placement: 'below' | 'above'
+  readonly variant?: 'toolbar' | 'status'
+  readonly onInspect: () => void | Promise<void>
+  readonly onAction: (action: TransactionActionKind) => Promise<string | undefined>
+  readonly onCopyRollback: () => void
+}
+
+export function OpenTransactionChip({
+  transaction, provider, serverLabel, database, spid, running, busy = false, readOnlyLocked = false,
+  placement, variant = 'toolbar', onInspect, onAction, onCopyRollback
+}: OpenTransactionChipProps) {
+  const [open, setOpen] = useState(false)
+  const [inspecting, setInspecting] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  const active = !!transaction && (transaction.tranCount > 0 || transaction.tranState === 'open' || transaction.tranState === 'uncommittable')
+  const shouldTick = active && (open || transaction.tranState === 'open' || transaction.tranState === 'uncommittable') && transaction.tranOpenedAt !== undefined
+  const now = useTicker(shouldTick)
+
+  const toolbarBusy = variant === 'toolbar' && busy
+  const prevState = useRef({ active, running, toolbarBusy })
+  useEffect(() => () => { if (copyTimer.current !== undefined) clearTimeout(copyTimer.current) }, [])
+  useEffect(() => {
+    const prev = prevState.current
+    prevState.current = { active, running, toolbarBusy }
+    if (open && ((!active && prev.active) || (running && !prev.running) || (toolbarBusy && !prev.toolbarBusy))) setOpen(false)
+  }, [active, running, toolbarBusy, open])
+
+  if (!active) return null
+
+  const uncommittable = transaction.tranState === 'uncommittable' || transaction.xactState === 'uncommittable'
+  const unknown = transaction.tranState === 'unknown'
+  const tone = uncommittable ? 'error' : 'warning'
+  const icon = uncommittable ? 'error' : 'warning'
+  const elapsed = transaction.tranOpenedAt !== undefined ? formatElapsedMmSs(transaction.tranOpenedAt, now) : undefined
+  const countText = transaction.tranCount > 0 ? ` (${transaction.tranCount})` : unknown ? ' (?)' : ''
+  const title = uncommittable
+    ? `Uncommittable transaction (${transaction.tranCount}) — roll back to clear`
+    : unknown
+      ? 'Transaction state unknown — click to inspect or manage'
+      : `Open transaction (${transaction.tranCount} ${transaction.tranCount === 1 ? 'level' : 'levels'})${elapsed ? ` · ${elapsed}` : ''}`
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next)
+    if (next && !running) {
+      setInspecting(true)
+      void Promise.resolve(onInspect()).finally(() => setInspecting(false))
+    }
+  }
+
+  const runAction = async (action: TransactionActionKind) => {
+    const err = await onAction(action)
+    if (!err) setOpen(false)
+  }
+
+  const handleCopy = () => {
+    onCopyRollback()
+    setCopied(true)
+    if (copyTimer.current !== undefined) clearTimeout(copyTimer.current)
+    copyTimer.current = setTimeout(() => { setCopied(false) }, 1600)
+  }
+
+  const actionsDisabled = running || busy || !!transaction.actionInFlight
+  const commitDisabled = actionsDisabled || uncommittable || readOnlyLocked
+  const xactLabel = transaction.xactState === 'committable'
+    ? 'Committable (1)'
+    : transaction.xactState === 'uncommittable'
+      ? 'Uncommittable (-1)'
+      : transaction.xactState === 'none'
+        ? 'None (0)'
+        : inspecting
+          ? 'Checking…'
+          : 'Unknown'
+
+  return <StateChipPopover
+    open={open}
+    onOpenChange={handleOpenChange}
+    tone={tone}
+    placement={placement}
+    align="end"
+    dismissOnOutsideClick
+    dismissOnModal
+    autoFocusOnKeyboard
+    triggerOnPointerDown={keepFocus}
+    triggerClassName={variant === 'status' ? 'state-chip-trigger query-txn-chip query-txn-status-chip' : 'state-chip-trigger query-txn-chip'}
+    triggerTitle={title}
+    triggerAriaLabel={title}
+    triggerDisabled={variant === 'toolbar' && busy}
+    triggerDataAttributes={{ 'data-state': uncommittable ? 'uncommittable' : transaction.tranState }}
+    triggerContent={<>
+      <Icon name={icon} />
+      <span>TXN{countText}</span>
+      {variant === 'toolbar' && elapsed && <span className="query-txn-chip-elapsed"> · {elapsed}</span>}
+    </>}
+    popoverClassName="query-txn-popover"
+    popoverRole="dialog"
+    popoverAriaLabel="Open transaction details"
+    popoverDataAttributes={{ 'data-state': uncommittable ? 'uncommittable' : transaction.tranState }}
+  >
+    <div className="query-txn-header">
+      <Icon name={icon} className="state-chip-popover-icon" />
+      <span>{uncommittable ? 'Uncommittable Transaction' : unknown ? 'Transaction State Unknown' : 'Open Transaction'}</span>
+    </div>
+    <dl className="query-txn-details">
+      <dt>{provider === 'bigquery' ? 'Session' : '@@TRANCOUNT'}</dt>
+      <dd>{unknown && transaction.tranCount === 0 ? 'Unknown' : transaction.tranCount}</dd>
+      {elapsed && <><dt>Open for</dt><dd>{elapsed}</dd></>}
+      {serverLabel && <><dt>{provider === 'bigquery' ? 'Project' : 'Server'}</dt><dd title={serverLabel}>{serverLabel}</dd></>}
+      {database && <><dt>{provider === 'bigquery' ? 'Dataset' : 'Database'}</dt><dd title={database}>{database}</dd></>}
+      {spid !== undefined && <><dt>SPID</dt><dd>{spid}</dd></>}
+      {provider !== 'bigquery' && <><dt>XACT_STATE()</dt><dd>{xactLabel}</dd></>}
+    </dl>
+    {transaction.actionInFlight && <div className="query-txn-busy" role="status">
+      <Icon name="loading" spin />
+      <span>{transaction.actionInFlight === 'rollback' ? 'Rolling back transaction…' : 'Committing transaction…'}</span>
+    </div>}
+    {transaction.actionError && <div className="query-txn-error" role="alert">{transaction.actionError}</div>}
+    {readOnlyLocked && <div className="query-txn-note" role="note">Tab is Read-Only — Roll Back or unlock tab to commit</div>}
+    <div className="query-txn-actions">
+      <button type="button" className={uncommittable ? 'ui-button' : 'ui-button primary'} disabled={commitDisabled} onClick={() => void runAction('commit')}>
+        Commit
+      </button>
+      {provider !== 'bigquery' && transaction.tranCount > 1 && <button type="button" className="ui-button" disabled={commitDisabled} onClick={() => void runAction('commitAll')}>
+        Commit All ({transaction.tranCount})
+      </button>}
+      <button type="button" className={uncommittable ? 'ui-button primary' : 'ui-button'} disabled={actionsDisabled} onClick={() => void runAction('rollback')}>
+        Roll Back
+      </button>
+      <button type="button" className="ui-button" onClick={handleCopy}>
+        {copied ? 'Copied' : 'Copy ROLLBACK'}
+      </button>
+    </div>
+  </StateChipPopover>
+}
+
+export default function ConnectedOpenTransactionChip({ tabId, placement, variant = 'toolbar' }: { readonly tabId: string; readonly placement: 'below' | 'above'; readonly variant?: 'toolbar' | 'status' }) {
+  const { documents, queries, connections, targets } = useWorkbench()
+  const docSnapshot = useServiceSnapshot(documents)
+  const doc = docSnapshot.documents.find(item => item.id === tabId)
+  const allConnections = useServiceSnapshot(connections)
+  const rememberedTargets = useServiceSnapshot(targets)
+  const query = useServiceSelector(queries, snapshot => snapshot[tabId])
+
+  if (!doc || doc.multiMode) return null
+  const connection = doc.connectionId ? allConnections.find(item => item.id === doc.connectionId) : undefined
+  const presentation = queryConnectionPresentation(doc, connection, rememberedTargets.find(target => target.id === doc.targetId))
+  const liveConn = presentation.disconnected ? undefined : connection
+  const transaction = liveQueryTransaction(query, liveConn)
+  const session = liveQuerySession(query, liveConn)
+  const serverLabel = connection?.displayName || connection?.server
+
+  return <OpenTransactionChip
+    transaction={transaction}
+    provider={connection?.providerId ?? doc.provider}
+    serverLabel={serverLabel}
+    database={doc.database}
+    spid={session?.spid}
+    running={!!query?.running}
+    busy={docSnapshot.busy}
+    readOnlyLocked={!!doc.readOnlyLock}
+    placement={placement}
+    variant={variant}
+    onInspect={() => queries.inspectTransaction(tabId)}
+    onAction={action => queries.executeTransactionAction(tabId, action)}
+    onCopyRollback={() => { void window.varia?.writeClipboardText('ROLLBACK TRANSACTION;') }}
+  />
+}

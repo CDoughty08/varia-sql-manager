@@ -15,8 +15,8 @@ const fixture = () => documentFixture({ provider: id => providers[id], providerC
 describe('a query document\'s provider and language (docs/googlesql.md)', () => {
   it('names each engine\'s Monaco language and caption, and keeps every other document Transact-SQL\'s or kind\'s own', () => {
     expect(queryLanguages).toEqual({ sqlserver: 'sql', bigquery: googleSqlLanguageId })
-    expect(documentInfo({ provider: 'bigquery' })).toMatchObject({ language: 'googlesql', label: 'GoogleSQL', icon: 'database' })
-    expect(documentInfo({})).toMatchObject({ language: 'sql', label: 'Transact-SQL' })
+    expect(documentInfo({ provider: 'bigquery' })).toMatchObject({ language: 'googlesql', label: 'GoogleSQL', icon: 'query-bigquery' })
+    expect(documentInfo({})).toMatchObject({ language: 'sql', label: 'Transact-SQL', icon: 'query-tsql' })
     expect(documentInfo({ kind: 'json', provider: 'bigquery' })).toMatchObject({ language: 'json', label: 'JSON document' })
     expect([documentProvider(undefined), documentProvider({}), documentProvider({ provider: 'bigquery' }), documentProvider({ kind: 'activityMonitor' })]).toEqual(['', 'sqlserver', 'bigquery', 'sqlserver'])
   })

@@ -24,7 +24,7 @@ commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
 
 - **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line breaks and tabs when copying multiple cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row. Overlapping non-aligned Ctrl-selected blocks are refused with a clear message (matching Excel) so cells are never silently duplicated; blocks sharing exact rows or exact columns still merge cleanly.
 - **Copy Raw** copies the current selection (one cell or many) without flattening line breaks or tabs inside cells.
-- **Copy Special** offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), and **Copy as JSON** (JSON array of row objects, one object per line).
+- **Copy Special** offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), **Copy as JSON** (JSON array of row objects, one object per line), **Copy as SQL IN** / **Copy as SQL IN (Distinct)** (single-column selections formatted as dialect-aware `IN (...)` predicates, omitting `NULL`s cleanly), **Copy as INSERT INTO** (dialect-aware multi-row `INSERT INTO ... VALUES` statements using `#Name` or a clean fallback table name, chunked at 1,000 rows per statement for SQL Server), and **Copy as Markdown Table** (pipe/HTML-escaped GFM tables with numeric columns right-aligned).
 - **Copy Column Name**: the raw name only (an unnamed column copies an empty string).
 - **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
@@ -582,3 +582,11 @@ focuses the query at that line, allowing for selection and `GO` batch offsets. E
 re-executing replaces it. Copying Messages copies only text. Procedure-relative errors and batches that can run nested
 SQL have no link (SQL Server may report a nested line); errors without a location, cancellation and connection failures
 stay plain messages.
+
+## Live selection summary bar
+
+Mounted result grids and full-panel local grids keep a permanent 24 px footer strip (`Select cells for summary` when at most one cell is selected) so selecting cells never shifts the grid height:
+
+- **Live metrics:** Selecting two or more cells displays right-aligned chips for **Cells**, **Non-NULL**, and **Distinct**, plus **Sum**, **Avg**, **Min**, and **Max** when numeric cells are included (plus **Non-finite** if `NaN` or `±Infinity` values are present).
+- **Exact precision & fast path:** Selections up to 2,000 cells on cached worker pages compute instantly in the results worker using exact `BigInt` scaled decimal arithmetic; larger selections run cancellably in the backend with matching `BigInteger` precision within a 500 ms / 1,000,000-cell scan budget. Windowed BigQuery selections past cached pages display **Windowed**.
+- **Click to copy:** Clicking any metric chip copies its exact raw value (no grouping commas) to the clipboard and shows a transient toast confirmation.

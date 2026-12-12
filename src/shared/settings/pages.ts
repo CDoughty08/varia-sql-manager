@@ -23,7 +23,7 @@ export const settingPages = [
   { id: 'environment.connections', providers: bothProviders, title: 'Connections', parent: 'environment', layout: 'form', description: 'How remembered connection targets reconnect when the workspace opens.' },
   { id: 'textEditor', providers: bothProviders, title: 'Text Editor' },
   { id: 'textEditor.general', providers: bothProviders, title: 'General', parent: 'textEditor', layout: 'form', sections: [{ label: 'Settings' }, { label: 'Display' }] },
-  { id: 'textEditor.editorTabAndStatusBar', providers: bothProviders, title: 'Editor Tab and Status Bar', parent: 'textEditor', layout: 'propertyGrid', description: 'The query window\'s status bar: where it is, and what it shows.' },
+  { id: 'textEditor.editorTabAndStatusBar', providers: bothProviders, title: 'Editor Tab and Status Bar', parent: 'textEditor', layout: 'propertyGrid', description: 'Active tab emphasis, query dialect icons, and the query window\'s status bar.' },
   { id: 'textEditor.transactSql', title: 'Transact-SQL', parent: 'textEditor' },
   { id: 'textEditor.transactSql.general', title: 'General', parent: 'textEditor.transactSql', layout: 'form', sections: [{ label: 'Settings' }, { label: 'Display' }] },
   { id: 'textEditor.transactSql.intelliSense', title: 'IntelliSense', parent: 'textEditor.transactSql', layout: 'form', sections: [{ label: 'IntelliSense' }] },
@@ -51,6 +51,19 @@ export const settingPages = [
   { id: 'queryExecution.bigQuery.cost', providers: bigQueryOnly, title: 'Cost', parent: 'queryExecution.bigQuery', layout: 'form', description: 'Estimates come from a free dry run before Execute. Prices are on-demand estimates: projects that use reserved capacity are not billed per byte.',
     sections: [{ label: 'Prompt', description: 'Execute asks before running only in these cases.' }, { label: 'Limit', description: 'The hard guard: BigQuery fails a job past it, at no charge.' }, { label: 'Estimates' }] },
   { id: 'queryExecution.bigQuery.sessions', providers: bigQueryOnly, title: 'Sessions', parent: 'queryExecution.bigQuery', layout: 'form', description: 'Each BigQuery query tab runs in its own BigQuery session, created by its first execution at no charge, so temporary tables, variables and transactions carry across executions. Temporary tables are billed as storage until the session ends: when the tab closes or disconnects (unless a job in it is left running), or after 24 hours idle (7 days at most).' },
+  {
+    id: 'queryExecution.safety',
+    providers: bothProviders,
+    title: 'Safety & Guardrails',
+    parent: 'queryExecution',
+    layout: 'form',
+    description: 'Configure environment-aware execution confirmation prompts and Read-Only tab enforcement for SQL Server and BigQuery.',
+    sections: [
+      { label: 'Environment guardrails', description: 'Choose which statement categories ask for confirmation before running on connections with an Environment tag.' },
+      { label: 'Confirmation options', description: 'Additional confirmation safeguards and local temporary object exemptions.' },
+      { label: 'Read-Only mode', description: 'Backend-enforced Read-Only tab restrictions.' }
+    ]
+  },
   { id: 'queryResults', title: 'Query Results' },
   { id: 'queryResults.sqlServer', title: 'SQL Server', parent: 'queryResults' },
   { id: 'queryResults.sqlServer.grid', title: 'Results to Grid', parent: 'queryResults.sqlServer', layout: 'form', sections: [{ label: 'Grid display', description: 'How results look in the grid.' }, { label: 'Copy and save' }, { label: 'Limits and memory', description: 'Rows past a limit are still read and counted, but not kept.' }, { label: 'Execution plan', description: 'The panes beside a graphical execution plan.' }, { label: 'Comparisons', description: 'How Compare shows the differences between two results.' }] },

@@ -144,6 +144,7 @@ const api: VariaApi = {
   agentCounterValues: params => request('agent.counterValues', params),
   agentErrorLogs: params => request('agent.errorLogs', params),
   languageParse: params => request('language.parse', params),
+  classifySafety: params => request('language.classifySafety', params),
   languageLookup: params => request('language.lookup', params),
   languageHydrate: params => request('language.hydrate', params),
   cancelSsis: requestIds => ipcRenderer.invoke('varia:ssis-cancel', { requestIds }),
@@ -178,7 +179,8 @@ const api: VariaApi = {
     sessionId, ...options?.transaction ? { transaction: options.transaction } : {}, ...options?.abortOnRefusedCommit !== undefined ? { abortOnRefusedCommit: options.abortOnRefusedCommit } : {},
     ...options?.keepJob ? { keepJob: true as const } : {}, ...options?.cancelJob ? { cancelJob: true as const } : {}
   }),
-  querySessionState: sessionId => request('query.session.state', { sessionId }),
+  querySessionState: (sessionId, options) => request('query.session.state', { sessionId, ...options?.inspectXactState !== undefined ? { inspectXactState: options.inspectXactState } : {} }),
+  transactionAction: params => request('query.transactionAction', params),
   setResultVisibility: params => request('results.visibility', params),
   getBackendState: () => ipcRenderer.invoke('varia:backend-state-get'),
   onBackendState: callback => {

@@ -296,6 +296,20 @@ export function isTransposedSingleCellSelection(selection: GridSelection | undef
   if (drawn.blocks.every(block => (block.kind === 'cells' || block.kind === 'columns') && Math.min(block.anchor.column, block.focus.column) >= cap)) return false
   return isSingleCellSelection(rotateSelection(drawn), Math.min(rows, cap), columns)
 }
+/** Whether the selection covers cells from exactly one source column. */
+export function isSingleColumnSelection(selection: GridSelection | undefined, rows: number, columns: number): boolean {
+  if (!selection || rows <= 0 || columns <= 0) return false
+  const ranges = resolveBlocks(selection, rows, columns)
+  return ranges.length > 0 && ranges.every(range => range.left === range.right && range.left === ranges[0].left)
+}
+/** Whether a transposed grid's selection covers cells from exactly one source column within the 4,095-row transpose cap. */
+export function isTransposedSingleColumnSelection(selection: GridSelection | undefined, rows: number, columns: number): boolean {
+  if (!selection || rows <= 0 || columns <= 0) return false
+  const cap = wire.transpose.maxRows
+  const drawn = withinCap(rotateSelection(selection))
+  if (drawn.blocks.every(block => (block.kind === 'cells' || block.kind === 'columns') && Math.min(block.anchor.column, block.focus.column) >= cap)) return false
+  return isSingleColumnSelection(rotateSelection(drawn), Math.min(rows, cap), columns)
+}
 /** What a screen reader hears after the selection changes. */
 export function describeRange(range: CellRange): string {
   if (isEmptyRange(range)) return 'No cells selected'

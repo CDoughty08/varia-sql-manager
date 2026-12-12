@@ -261,6 +261,7 @@ noted where it matters.
 | `language.definition` | invoke (F12, Alt+F12, Ctrl+hover, Ctrl+click) | unary | metadata | 15 s, budget 10 s. Takes a `LanguageRequest` (same fields as `language.complete` without `requestId`); answers `null` or `{ database, schema, name, kind, subtype?, range }`, read on the Object Explorer pool with constant `DefinitionSql.Lookup` (names as parameters, cross-database through `QUOTENAME(@db) + '.sys.sp_executesql'`) |
 | `language.lookup` | invoke; waiting cancel via `varia:language-cancel` | unary | lookup | 10 s, BigQuery and SQL Server. Slotless `lookup` lane. The editor's read of the Search Objects index by path or cross-project jump: `{ connectionId, requests: { path: string[] ≤ 3 (each 1 – 1,024), prefix? ≤ 4,608, exact?, limit? 1 – 2,000 (default 500), details?, mode?: 'children' \| 'jump', dataset? ≤ 1,024 }[1..16], wait?: boolean, requestId?: uuid }` (`exact` needs `prefix`; `mode: 'jump'` requires empty `path`, `prefix` 2 – 128 chars, `limit` ≤ 50, no `exact`; `requestId` routes to `LanguageRequests` only when present). Answers `{ index: 'none' \| 'building' \| 'ready', answers: { state: 'ready' \| 'partial' \| 'loading' \| 'building' \| 'skipped' \| 'absent', path, items, truncated, object?, skip? }[] }` (items may carry `tier`, `namesOnly`, `partial`, `recent`, `indexing`, `project`, `dataset`, `rows`, `bytes`, `partitioning`, `clustering`, and clipped `description`), at most 4,000 items or 12 MiB estimated UTF-8/MessagePack bytes in all, loading cold tiers from the disk cache when needed (up to 8 s when `wait: true`, coalesced per `(unit, tier)`, max 1 distinct cold load waited on per connection and 8 waiters across the backend; jumps with `details` never load or wait): nothing reaches BigQuery ([Completion from the index](language-services.md#completion-from-the-index)) |
 | `language.hydrate` | invoke | unary | metadata | 15 s, BigQuery only. Free on-demand REST `tables.get` / `routines.get` schema hydration for referenced BigQuery objects: `{ connectionId, targets: { project ≤ 128, dataset ≤ 1,024, name ≤ 1,024, kind?: 'table' \| 'routine', allowExternal? }[1..8] }`. Answers `{ outcomes: { project, dataset, name, status: 'hydrated' \| 'cached' \| 'notFound' \| 'forbidden' \| 'external' \| 'budget' \| 'throttled' \| 'error', code? }[] }`. Rate-limited per principal and sliding window, cached into `DatabaseIndex` under the shared memory budget, with a short negative cache for 404/403; never runs billed queries |
+| `language.classifySafety` | invoke | unary | lookup | 5 s, BigQuery and SQL Server. Slotless `lookup` lane (`maxScriptCharacters = 1,000,000`). Takes `{ sql, dialect?: 'sqlserver' \| 'bigquery', startLine?, allowDeclareInReadOnly? }` and answers `{ dialect, statements, hasSyntaxErrors, readOnlySafe }` via `StatementSafetyClassifier` (`TSql180Parser` full recursive AST walk + `ReadOnlySqlValidator.InspectSubtree` for T-SQL; `GoogleSqlScanner.ClassifySafety` for BigQuery), failing closed with `unparsed` on syntax errors, `GO n`, oversize scripts, or BigQuery scripts that cannot be classified |
 | `plans.parse` | invoke | unary | metadata | 15 s; parses Showplan only, no SQL connection. Main compresses raw XML before the 4 MiB request bound ([Execution plan viewer](#execution-plan-viewer)) |
 | `plans.estimate` | invoke | unary | query | 35 s; 30 s acquisition budget (connection and compilation; a full gate of 2 answers `BUSY` at once); `mode: isolated \| session` (default isolated), two acquisitions, 64 documents / 2,097,152 XML characters in total; cancelled by `query.cancel(requestId)`; no query events or summary fields ([estimated plans](execution-plans.md#estimated-plans)) |
 | `query.execute` | invoke, events on the port | unary with EVENTs | query | none; backstop `timeoutSeconds + 30` s |
@@ -270,7 +271,8 @@ noted where it matters.
 | `query.attach` | invoke, events on the port | unary with EVENTs | query | none; BigQuery only. Re-attaches a tab to a job by reference ([Re-attaching to jobs](bigquery.md#re-attaching-to-jobs)); events, summary, session map and stamping as `query.execute`'s; Stop is `query.cancel` |
 | `results.remoteQuery` | invoke, events on the port | unary with EVENTs | query | none; BigQuery only; Stop is `query.cancel` ([Remote results](#remote-results)) |
 | `query.session.close` | invoke | unary | control | 30 s, 60 s with `transaction: 'commit'` (a BigQuery close waits for a stopped job and ends the session within them); answered locally `{ closed: false }` for an ended generation or with no backend |
-| `query.session.state` | invoke | unary | control | 5 s; answered locally `SESSION_LOST` for an ended generation or with no backend. BigQuery adds `job: 'running' \| 'none'` |
+| `query.session.state` | invoke | unary | control | 5 s; answered locally `SESSION_LOST` for an ended generation or with no backend. Optional `inspectXactState: true` also reads `XACT_STATE()` on the idle session (`{ xactState }`). BigQuery adds `job: 'running' \| 'none'` |
+| `query.transactionAction` | invoke | unary | control (`BothMethods`) | 60 s; executes `commit` (1 level), `commitAll` (`WHILE @@TRANCOUNT > 0 COMMIT`, SQL Server only), or `rollback` (`ROLLBACK TRANSACTION`) on an idle tab session, answering `{ tranCount, tranState, xactState, tranOpenedAt? }`; refuses non-executing `SET` options cleanly |
 | `results.visibility` | invoke (`ResultVisibilityService`) | unary | control | 10 s (note 1 below) |
 | `results.read` | port | stream | results | 60 s |
 | `results.close` | port | unary | control | 10 s |
@@ -286,6 +288,7 @@ noted where it matters.
 | `results.pivot` | port | unary | results | 120 s; stored as a new result ([Pivots](#pivots)) |
 | `results.combine` | port | unary | results | 120 s; combines 2 – 32 complete `rows` results of one query into a `combined` result |
 | `results.profile` | port | unary | results | 120 s ([Column profiles](#column-profiles)) |
+| `results.selectionStats` | port | unary | results | 5 s; 500 ms backend budget, 1 – 64 selection parts ([Selection summary](#selection-summary)) |
 | `results.distinct` | port | unary | results | 120 s; a snapshot of a column's distinct values ([Distinct values](#distinct-values)) |
 | `results.distinctRead` | port | unary | results | 30 s; a window of 1 – 512 values, optionally searched |
 | `results.distinctTick` | port | unary | results | 30 s; ticks or clears values, all, a search's, ranges of the list, or inverts |
@@ -865,7 +868,7 @@ a `bigquery` connect opens a BigQuery handle ([BigQuery](bigquery.md)). `.databa
 both, each source only the engines its catalogue entry names (Job History's `bigquery.jobs` is BigQuery's). `bigquery.account`,
 `bigquery.projects`, `bigquery.connectionProjects`, `bigquery.dryRun`, `bigquery.properties`, `bigquery.indexEstimate`, `bigquery.endIdleSessions`,
 `bigquery.cancelJobs`, `bigquery.setDefaultDataset`, `bigquery.jobs.get`, `bigquery.jobs.cancel`, `bigquery.resetSessionDefaults`, `results.remoteQuery`, `query.attach` and
-`language.hydrate` serve BigQuery alone (`Providers.BigQueryMethods`). `language.lookup` serves both engines (in-process Search Objects index lookup). Two main-only channels serve the Connect dialog:
+`language.hydrate` serve BigQuery alone (`Providers.BigQueryMethods`). `language.lookup` and `language.classifySafety` serve both engines (`Providers.BothMethods`: Search Objects index lookup and static statement safety classification). Two main-only channels serve the Connect dialog:
 `varia:connections-pick-key-file` (main's file picker; answers an opaque reference and the file's name) and
 `varia:connections-confirm-source` (records a federation token file the user confirmed), one serves the cost prompt:
 `varia:bigquery-cost-prompt` (`{ options, costPrompt }`, strict; sets only the saved entry's cost-prompt choice and answers
@@ -922,8 +925,8 @@ demand, within the strict CSP; a virtualized DOM outline serves keyboard, screen
 ## Query execution
 
 `query.execute` takes `{ connectionId, sessionId, database?, dataset?, sql, queryId, maxRows, timeoutSeconds, startLine?,
-startColumn?, maxResultSets?, maxTextChars?, maxDocumentChars?, maxBinaryBytes?, stopOnError?, includeActualPlan?, discardResults?, maximumBytesBilled?, prices?, preview?, residence?,
-windowCacheMiB? }`.
+startColumn?, maxResultSets?, maxTextChars?, maxDocumentChars?, maxBinaryBytes?, stopOnError?, includeActualPlan?, discardResults?, readOnly?, allowDeclareInReadOnly?, maximumBytesBilled?, prices?, preview?, residence?,
+windowCacheMiB? }`. When `readOnly` is `true`, the backend rejects any non-read-only statement with `READ_ONLY_VIOLATION` before sending SQL to SQL Server (using `StatementSafetyClassifier.ValidateSqlServerReadOnlyAsync`) or executing a billed BigQuery job (using `GoogleSqlScanner.InspectReadOnlyScript` paired with a free dry-run and post-execution child-job auditing; `allowDeclareInReadOnly` opts local `DECLARE` / `@var` statements into Read-Only mode).
 `startColumn` (1 to 1,000,000) is a selection's first column, which BigQuery's `[line:column]` error positions add on the
 selection's first line. `database` is required for SQL Server; `dataset` (≤ 1,024 characters) is a BigQuery query's
 default dataset, `maximumBytesBilled` (1 to 2^53 − 1) Tools › Options' cap, which the job carries when its connection
@@ -985,12 +988,12 @@ error raised before its first result set cut short; not the one that stopped a `
 after the script (both absent when it was lost or never opened) (status bar: `login (spid)`). Varia sends no SQL on the session after the script, so the next script
 sees the previous `@@ROWCOUNT` and `@@ERROR`, and `DBCC INPUTBUFFER` shows the user's last SQL until a state read (below).
 
-**Transaction state.** `query.session.state { sessionId }` runs `SELECT @@TRANCOUNT;` in an idle session and answers
-`{ transactionCount, checked }` (control lane, 5 s, never waits). Running: `SESSION_BUSY`; unknown: `SESSION_CLOSED`
+**Transaction state & live observer.** After `query.execute` finishes on a SQL Server tab (including failed or cancelled runs while the session stays open), an out-of-band observer runs on a separate short-timeout pooled connection (without touching `@@ROWCOUNT`, `@@ERROR`, or session `SET` options) matching `(@spid, @client)` (`sys.dm_exec_sessions` + `sys.dm_exec_connections` + active transaction begin time) using `LivePlanSql` permission scoping, returning `{ tranCount, tranState, xactState, tranOpenedAt }` on `QueryResult` (degrading cleanly to `'unknown'` on missing SPID/connection id or denied DMV permissions, or `'uncommittable'` on Error 3930). `queryExecution.sqlServer.openTransactionFallbackProbe` (off by default) opts into running `SELECT @@TRANCOUNT, XACT_STATE();` directly on the session when DMVs are denied. BigQuery `QueryResult` mirrors `BigQueryTabSession.Transaction` (`open | none | unknown`). `query.session.state { sessionId, inspectXactState? }` runs `SELECT @@TRANCOUNT;` (or `SELECT @@TRANCOUNT, XACT_STATE();` lazily when opening the TXN popover with `inspectXactState: true`) in an idle session and answers
+`{ transactionCount, checked, xactState? }` (control lane, 5 s, never waits). Running: `SESSION_BUSY`; unknown: `SESSION_CLOSED`
 ("This query has no open SQL session."); found lost: closed, `SESSION_LOST` ("The SQL session was lost, so SQL Server
 rolled back its transaction."); for an ended generation or with no backend main answers `SESSION_LOST` itself (`sentences.sessionEnded`:
 "The SQL session ended with the SQL backend, so SQL Server rolled back its transaction."). Under `SET SHOWPLAN_XML`, `_TEXT`,
-`_ALL`, `NOEXEC`, `PARSEONLY` or `FMTONLY ON` it answers `{ transactionCount: 0, checked: false }`, options untouched.
+`_ALL`, `NOEXEC`, `PARSEONLY` or `FMTONLY ON` it answers `{ transactionCount: 0, checked: false }`, options untouched. `query.transactionAction { connectionId, sessionId?, tabId?, action }` (`commit` | `commitAll` | `rollback`, 60 s control lane, `BothMethods`) commits or rolls back an idle tab transaction explicitly; SQL Server refuses when non-executing `SET` options are on without altering them, and BigQuery serializes through `BigQueryTabSession.Queue` with `HoldsJob`/`Tail` guards.
 The read is a statement in the session, and the renderer reads every idle connected query a flow covers, not only those
 it then asks about: a kept session then sees `@@ROWCOUNT` 1, `@@ERROR` 0, and other sessions see `SELECT @@TRANCOUNT;` as
 its most recent SQL (`DBCC INPUTBUFFER`, `sys.dm_exec_input_buffer`). A cancel does not roll
@@ -1934,6 +1937,14 @@ The column profile panel and the row-size bar use `results.profile`, which answe
   (`TOO_LARGE`), falling back to half the threads' share, down to one thread's, when the budget has no room. Long
   min/max and collation keys are charged as met, and a refusal ends the profile `TOO_LARGE`. With no columns only row sums are read. `cancel` stops it (`CANCELLED`).
 
+## Selection summary
+
+The live selection summary bar (`SelectionSummaryBar.tsx`) computes metrics on cached worker pages (`worker-core.ts`) when at most 2,000 cells are selected, and sends **`results.selectionStats`** (`Results/SelectionStats.cs`) for larger or uncached selections.
+
+- **`results.selectionStats { resultId, parts: 1 – 64, viewId?, rotated?, maxScanCells? }`** answers `{ cells, scannedCells, nonNull, distinct, distinctExact, numericCount, sum?, avg?, min?, max?, nonFinite?, partial, timedOut? }`. Parts are swept into non-overlapping row slabs (so overlapping Ctrl-selections never double-count) and exclude hidden suffix columns (`ResultTextWriter.Hidden`).
+- **Exact numeric & distinct bounds.** Exact integers and decimals use arbitrary-precision scaled `BigInteger` (matching `BigInt` in `selection-stats-math.ts`), `avg` rounds to at most 6 fractional digits trimmed, float `NaN`/`±Inf` count in `nonFinite` without corrupting `sum`/`avg`/`min`/`max`, and `distinct` uses bounded LOB digests (4,096 bytes) exact up to 16,384 before switching to HyperLogLog (`distinctExact: false`).
+- **Budget & windowed results.** Working memory is reserved via `store.TryReserveWork` and `WorkSteps` (`TOO_LARGE` when tight), scans honor a 500 ms budget (`partial: true, timedOut: true`) and cancellation, and windowed BigQuery `RemoteResult` sets are refused with `REMOTE_RESULT` before touching blocks.
+
 ## Distinct values
 
 The header funnel lists a column's distinct values with counts from a snapshot the backend keeps with the result
@@ -2013,21 +2024,27 @@ Transposed rows are read by per-row page lookups (`RowAccess`), copying no rows;
 and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
 
 - **`results.copy { resultId, parts, headers, eol: 'crlf' | 'lf', maxBytes: 1 … 67,108,864, format?: 'tsv' | 'raw' |
-  'quotedTsv' | 'csv' | 'json', viewId?, transposed?, headerColumn? }`** (stream). A part is 1 – 64 ascending, disjoint
+  'quotedTsv' | 'csv' | 'json' | 'sqlIn' | 'sqlInsert' | 'markdown', dialect?: 'sqlserver' | 'bigquery', tableName?,
+  distinct?, viewId?, transposed?, headerColumn? }`** (stream). A part is 1 – 64 ascending, disjoint
   inclusive row ranges (last row 2⁵³ − 1 runs to the end) by 1 – 64 column ranges; up to 64 parts. Open-ended rows end
   at the rows available at start (`partial`: set still open). `format` defaults to `'tsv'` (flattened tab-separated);
   `'raw'` preserves newlines and tabs verbatim inside cells (sanitizing NUL bytes to a space for clipboard safety),
   `'quotedTsv'` wraps fields containing tabs, newlines or quotes in RFC-style double quotes for spreadsheet paste,
-  `'csv'` writes RFC 4180 CSV (with NUL bytes sanitized), and `'json'` writes a JSON array of row objects (one object per line;
-  transposed JSON always emits column names even when `headers` is false). Every copy first checks an O(1) separator
-  floor (`CopyFloor`) before reading any page, answering `TOO_LARGE` ("The selection is too large to copy (more than
-  {m} MB; the limit is {m} MB). Use Save Results As instead.") with no DATA. For plain (non-view, non-remote) `'tsv'`
+  `'csv'` writes RFC 4180 CSV (with NUL bytes sanitized), `'json'` writes a JSON array of row objects (one object per line;
+  transposed JSON always emits column names even when `headers` is false), `'sqlIn'` writes a single-column `IN (...)`
+  list (`INVALID_PARAMS` if more than one column is selected; omits `NULL`s and returns 0 bytes rather than `IN ()` when
+  all selected cells are `NULL`, with optional `distinct` deduplication and `dialect` `'sqlserver'` or `'bigquery'`),
+  `'sqlInsert'` writes dialect-aware `INSERT INTO ... VALUES` statements (using optional `tableName`, max 256 characters,
+  chunking SQL Server `VALUES` at 1,000 rows per statement), and `'markdown'` writes a GFM table with escaped pipes/tags,
+  `<br>` line flattening, and right-aligned numeric columns. Every copy first checks an O(1) separator
+  floor (`CopyFloor`, skipped for `'sqlIn'` where `NULL` omission or `distinct` can shrink output) before reading any page,
+  answering `TOO_LARGE` ("The selection is too large to copy (more than {m} MB; the limit is {m} MB). Use Save Results As instead.") with no DATA. For plain (non-view, non-remote) `'tsv'`
   and `'raw'` (and transposed in-memory `'tsv'`/`'raw'`), an upper-bound `EstimateBytes` (text spans, `2 × bytes + 2`
   per binary cell, 4 per NULL, separators, headers) stops early past `maxBytes` (checking cancellation per page) and
-  answers `TOO_LARGE` with no DATA; copies through a sorted/filtered view, `'quotedTsv'`, `'csv'`, `'json'`, and
+  answers `TOO_LARGE` with no DATA; copies through a sorted/filtered view, `'quotedTsv'`, `'csv'`, `'json'`, `'sqlIn'`, `'sqlInsert'`, `'markdown'`, and
   windowed remote results enforce `maxBytes` strictly while draining chunks so view pages are built at most once. Otherwise DATA bodies of
-  at most 1 MiB under credit, checked for cancellation per page, then `{ rows, bytes, truncatedCells, partial, capped }`
-  (`capped` 0 unless transposed). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
+  at most 1 MiB under credit, checked for cancellation per page, then `{ rows, bytes, truncatedCells, partial, capped, nullsOmitted? }`
+  (`capped` 0 unless transposed; `nullsOmitted` present when `> 0`). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
   (`INVALID_PARAMS`).
 - **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json', headers, nullText: 'empty' | 'NULL', temporaryId,
   viewId?, transposed?, headerColumn? }`** (unary; answer includes `capped`). The path must be fully qualified, without

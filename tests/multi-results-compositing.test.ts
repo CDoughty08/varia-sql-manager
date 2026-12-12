@@ -420,7 +420,7 @@ describe('ResultsTabs, ResultsStack, and result-picker', () => {
     const combinedEntry = tab.sets.find(entry => entry.descriptor.kind === 'combined')!
     const noticeHeight = entryNoticesHeight(tab, combinedEntry)
     expect(noticeHeight).toBe(3 * multiNoticeHeight) // rolledBack + combineWarning + partialCombine
-    const shortHeight = g.headerHeight + 2 * g.rowHeight + scrollbarSize() + g.stackBorder + g.resultTabsHeight + noticeHeight
+    const shortHeight = g.headerHeight + 2 * g.rowHeight + scrollbarSize() + g.selectionSummaryHeight + g.stackBorder + g.resultTabsHeight + noticeHeight
     expect(tabsFold(shortHeight, scrollbarSize(), true, 0)).toBeUndefined()
     expect(tabsFold(shortHeight, scrollbarSize(), true, noticeHeight)).toBe('one')
 
@@ -3561,7 +3561,7 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
 
     // R10 D4 #2: Shrink to fold='one' (renders <select class="rt-stmt-select">), focus it, then shrink to fold='none':
     // focus must move into the visible grid, never drop to document.body.
-    mockHeight = g.headerHeight + 2 * g.rowHeight + scrollbarSize() + g.stackBorder + g.resultTabsHeight + 2
+    mockHeight = g.headerHeight + 2 * g.rowHeight + scrollbarSize() + g.selectionSummaryHeight + g.stackBorder + g.resultTabsHeight + 2
     act(() => { for (const cb of resizeCallbacks) cb() })
     const selectEl = host.querySelector<HTMLSelectElement>('select.rt-stmt-select')!
     expect(selectEl).not.toBeNull()

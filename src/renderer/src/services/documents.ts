@@ -88,7 +88,7 @@ interface ClosedQuery {
   readonly multiTargets?: readonly MultiDocumentTarget[]
   readonly crossView?: 'split' | 'file'
 }
-type DocumentPatch = Partial<Pick<QueryDocument, 'name' | 'connectionId' | 'targetId' | 'attachWanted' | 'database' | 'file' | 'sessionNotice' | 'lastServer' | 'includeActualPlan' | 'includeLivePlan' | 'includeClientStatistics' | 'jobKey' | 'bigQueryMode'>>
+type DocumentPatch = Partial<Pick<QueryDocument, 'name' | 'connectionId' | 'targetId' | 'attachWanted' | 'database' | 'file' | 'sessionNotice' | 'lastServer' | 'includeActualPlan' | 'includeLivePlan' | 'includeClientStatistics' | 'jobKey' | 'bigQueryMode' | 'readOnlyLock'>>
 type DocumentApi = Pick<VariaApi, 'saveSqlFile' | 'closeQuerySession'>
 /**
  * What a document without text in the editor (a table designer) needs from its owner: Save (true when it saved), why it
@@ -149,6 +149,8 @@ export interface DocumentOptions {
   readonly setLanguage?: (model: editor.ITextModel, language: string) => void
   /** A query with text changed engine with its connection: the editor says so, since its SQL is unlikely to run as is. */
   readonly providerChanged?: (document: QueryDocument) => void
+  /** Whether a live connection defaults newly opened/attached tabs to Read-Only Lock (QOL-02). */
+  readonly readOnly?: (connectionId: string) => boolean
 }
 /** The document options Tools › Options sets. Keep tabs (SSMS's default) inserts tab characters. */
 export function settingsDocumentOptions(values: () => SettingsValues): Required<Pick<DocumentOptions, 'modelOptions' | 'matchBrackets'>> {
@@ -579,8 +581,12 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** A name change from the document's owner (a save, a designer's table name) goes under the user's rename, if any. */
   update(id: string, patch: DocumentPatch): void {
     const { name, ...rest } = patch
+    const previous = this.get(id)
     const switched = patch.connectionId ? this.switchProvider(id, patch.connectionId) : undefined
-    this.replace(id, { ...rest, ...name === undefined ? {} : this.named(id, name), ...switched ? { provider: switched === 'sqlserver' ? undefined : switched } : {} })
+    const applyDefaultReadOnly = patch.connectionId && patch.connectionId !== previous?.connectionId
+      && previous?.readOnlyLock === undefined && patch.readOnlyLock === undefined
+      && !previous?.multiMode && !isCustomKind(previous?.kind) && this.options.readOnly?.(patch.connectionId)
+    this.replace(id, { ...rest, ...applyDefaultReadOnly ? { readOnlyLock: true } : {}, ...name === undefined ? {} : this.named(id, name), ...switched ? { provider: switched === 'sqlserver' ? undefined : switched } : {} })
     const document = switched && this.get(id)
     if (document && (this.entries.get(id)?.model.getValueLength() ?? 0) > 0) this.options.providerChanged?.(document)
   }
@@ -652,10 +658,12 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       if (this.options.modelOptions) model.updateOptions(this.options.modelOptions())
       if (eol) model.setEOL(eol === 'crlf' ? 1 : 0)
       const dirty = !!o.unsaved && (!!o.file || text.length > 0)
+      const readOnlyLock = targets.some(t => t.enabled && t.connectionId && this.options.readOnly?.(t.connectionId)) ? true : undefined
       const document: QueryDocument = {
         id, name, ...o.baseName !== undefined ? { baseName: o.baseName } : {}, database: '', file: o.file,
         dirty, savedVersionId: dirty ? null : model.getAlternativeVersionId(),
         ...provider ? { provider } : {}, ...o.pinned ? { pinned: true } : {},
+        ...readOnlyLock ? { readOnlyLock } : {},
         multiMode: 'same', multiTargets: targets
       }
       const subscription = model.onDidChangeContent(() => this.handleModelContentChange(id, model))
@@ -855,9 +863,10 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     // Before the saved version is read: setting the line ending is a change, though not one Undo reverts.
     if (eol) model.setEOL(eol === 'crlf' ? 1 : 0)
     const targetId = !kind && connectionId ? this.options.target?.(connectionId) : undefined
+    const readOnlyLock = !kind && connectionId && this.options.readOnly?.(connectionId) ? true : undefined
     // A recovered file can have an unsaved deletion of its entire contents.
     const dirty = unsaved && (!!file || text.length > 0)
-    const document: QueryDocument = { id, name, database, connectionId, file, dirty, savedVersionId: dirty ? null : model.getAlternativeVersionId(), ...kind ? { kind } : {}, ...targetId ? { targetId, attachWanted: true } : {}, ...extra }
+    const document: QueryDocument = { id, name, database, connectionId, file, dirty, savedVersionId: dirty ? null : model.getAlternativeVersionId(), ...kind ? { kind } : {}, ...targetId ? { targetId, attachWanted: true } : {}, ...readOnlyLock ? { readOnlyLock } : {}, ...extra }
     const subscription = model.onDidChangeContent(() => this.handleModelContentChange(id, model))
     this.entries.set(id, { model, subscription, retiredSecondaryVersions: 0, plain, viewState, edits: model.getVersionId() })
     this.insertDocument(document)

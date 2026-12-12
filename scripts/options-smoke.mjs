@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
   backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, pane, dockPopoutBack, popoutTabs, queryServer, resultGrid,
-  shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
+  shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
@@ -150,7 +150,7 @@ try {
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark')
   for (const name of ['Text Editor', 'Transact-SQL', 'Query Execution', 'Query Results', 'SQL Server Object Explorer']) await node(name).click()
   expect(await treeNames()).toEqual([
-    'Environment', '  General', '  AutoRecover', '  Documents', '  Fonts and Colors', '  Shortcuts', '  Product Updates', '  Live Data', '  Object Explorer', '  Network', '  Connections', 'Text Editor', '  General', '  Editor Tab and Status Bar', '  Transact-SQL', '    General', '    IntelliSense', '    Tabs', '  GoogleSQL', '  Monaco Advanced', 'Query Execution', '  SQL Server', '    General', '    Advanced', '  BigQuery',
+    'Environment', '  General', '  AutoRecover', '  Documents', '  Fonts and Colors', '  Shortcuts', '  Product Updates', '  Live Data', '  Object Explorer', '  Network', '  Connections', 'Text Editor', '  General', '  Editor Tab and Status Bar', '  Transact-SQL', '    General', '    IntelliSense', '    Tabs', '  GoogleSQL', '  Monaco Advanced', 'Query Execution', '  SQL Server', '    General', '    Advanced', '  BigQuery', '  Safety & Guardrails',
     'Query Results', '  SQL Server', '    Results to Grid', '  BigQuery', 'SQL Server Object Explorer', '  Commands', '  Scripting', 'Activity Monitor',
     'SQL Server Integration Services'
   ])
@@ -461,6 +461,16 @@ try {
   await optionsSection(dialog(), 'Execution plan').getByRole('spinbutton', { name: 'Outline width', exact: true }).hover()
   await expect(optionsDescription(dialog()).locator('strong')).toHaveText('Outline width')
   await showPage('Text Editor', 'Editor Tab and Status Bar')
+  await expect(tabStudio(dialog())).toBeVisible()
+  await expect(tabStyleCards(dialog())).toHaveCount(7)
+  await expect(tabStyleCard(dialog(), 'abCombined')).toHaveAttribute('aria-checked', 'true')
+  await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'abCombined')
+  await expect(tabStudioTabIcon(dialog()).first()).toBeVisible()
+  await expect(tabStudioTabEnvironment(dialog()).first()).toBeVisible()
+  await tabStyleCard(dialog(), 'bottomBar').click()
+  await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'bottomBar')
+  await tabStyleCard(dialog(), 'abCombined').click()
+  await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'abCombined')
   await expect(field('Include database name')).toBeVisible()
   await showPage('SQL Server Object Explorer', 'Commands')
   expect(await controlShape(field('Value for Select Top <n> Rows command'))).toEqual(denseControl)

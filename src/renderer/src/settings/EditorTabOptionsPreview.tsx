@@ -1,0 +1,688 @@
+import { useState, type CSSProperties } from 'react'
+import { settingDef, type SettingKey } from '../../../shared/settings/catalog'
+import { resolveBuiltin } from '../../../shared/theme/resolve'
+import {
+  activeTabTitleContrast,
+  calmTabAccentSwatches,
+  defaultTabCustomColor,
+  tabEmphasisInputFromSettings,
+  tabEmphasisPresentation,
+  tabStyleSpecs,
+  worstCaseProdRedHex,
+  type ActiveTabEmphasis
+} from '../../../shared/theme/tab-emphasis'
+import type { ThemeState } from '../../../shared/theme/types'
+import EnvironmentTag from '../EnvironmentTag'
+import Icon from '../Icon'
+import Segmented from '../kit/Segmented'
+import Switch from '../kit/Switch'
+import { controlId } from './PropertyGrid'
+import type { OptionsDraft } from './options-form'
+
+interface Props {
+  readonly draft: OptionsDraft
+  readonly theme?: ThemeState['active']
+  readonly errors?: ReadonlyMap<string, string>
+  readonly onChange: (key: SettingKey, text: string) => void
+  readonly onReset: (key: SettingKey) => void
+  readonly onFocusKey: (key: string) => void
+  readonly onHoverKey: (key: string | undefined) => void
+}
+
+interface PreviewTabDef {
+  readonly id: string
+  readonly name: string
+  readonly dialect: 'tsql' | 'bigquery' | 'cross'
+  readonly icon: 'query-tsql' | 'query-bigquery' | 'query-cross-engine'
+  readonly env?: string
+  readonly sid?: string
+  readonly accentVar: string
+  readonly pinned?: boolean
+  readonly dirty?: boolean
+  readonly swatches?: readonly string[]
+  readonly multiSummary?: string
+  readonly dbLabel: string
+}
+
+const densePreviewTabs: readonly PreviewTabDef[] = [
+  {
+    id: 'orders-audit',
+    name: 'orders-audit.sql',
+    dialect: 'tsql',
+    icon: 'query-tsql',
+    env: 'Production',
+    sid: 'SID 58',
+    accentVar: 'var(--varia-connection-red)',
+    pinned: true,
+    dbLabel: 'PROD-SQL-01 (SalesDB)'
+  },
+  {
+    id: 'funnel-events',
+    name: 'funnel-events.bq.sql',
+    dialect: 'bigquery',
+    icon: 'query-bigquery',
+    sid: 'US',
+    accentVar: 'var(--varia-connection-purple)',
+    dbLabel: 'analytics-prod-bq · sales_us'
+  },
+  {
+    id: 'order-reconcile',
+    name: 'order-reconcile.sql',
+    dialect: 'tsql',
+    icon: 'query-tsql',
+    env: 'Production',
+    sid: 'SID 64',
+    accentVar: 'var(--varia-connection-red)',
+    dirty: true,
+    dbLabel: 'PROD-SQL-01 (SalesDB)'
+  },
+  {
+    id: 'sql-vs-bq',
+    name: 'sql-vs-bq.sql',
+    dialect: 'cross',
+    icon: 'query-cross-engine',
+    accentVar: 'var(--varia-documentTabs-crossEngineIconForeground)',
+    swatches: ['var(--varia-connection-red)', 'var(--varia-connection-purple)'],
+    multiSummary: '1 SQL + 2 BQ',
+    dbLabel: '1 SQL Server + 2 BigQuery'
+  }
+]
+
+const splitGroup1Tabs: readonly PreviewTabDef[] = [
+  {
+    id: 'prod-fix',
+    name: 'prod-fix.sql',
+    dialect: 'tsql',
+    icon: 'query-tsql',
+    env: 'Production',
+    sid: 'SID 64',
+    accentVar: 'var(--varia-connection-red)',
+    dirty: true,
+    dbLabel: 'PROD-SQL-01 · SalesDB'
+  },
+  {
+    id: 'dev-check',
+    name: 'dev-check.sql',
+    dialect: 'tsql',
+    icon: 'query-tsql',
+    env: 'Development',
+    sid: 'SID 71',
+    accentVar: 'var(--varia-connection-blue)',
+    dbLabel: 'DEV-SQL-01 · SalesDB'
+  }
+]
+
+const splitGroup2Tabs: readonly PreviewTabDef[] = [
+  {
+    id: 'cohort',
+    name: 'cohort.bq.sql',
+    dialect: 'bigquery',
+    icon: 'query-bigquery',
+    sid: 'US',
+    accentVar: 'var(--varia-connection-purple)',
+    dbLabel: 'analytics-prod-bq · sales_us'
+  },
+  {
+    id: 'daily-kpis',
+    name: 'daily-kpis.bq.sql',
+    dialect: 'bigquery',
+    icon: 'query-bigquery',
+    sid: 'US',
+    accentVar: 'var(--varia-connection-purple)',
+    dbLabel: 'analytics-prod-bq · sales_us'
+  }
+]
+
+const styleOrder: readonly ActiveTabEmphasis[] = [
+  'abCombined',
+  'bottomBar',
+  'accentWash',
+  'floatingPill',
+  'leftBar',
+  'contrastSplit',
+  'baseline'
+]
+
+const fallbackDarkTheme = resolveBuiltin('dark')
+
+function PreviewTab({
+  tab,
+  active,
+  onSelect
+}: {
+  readonly tab: PreviewTabDef
+  readonly active: boolean
+  readonly onSelect: () => void
+}) {
+  return <div className="dv-tab">
+    <div
+      className={active ? 'query-tab active' : 'query-tab'}
+      data-query=""
+      data-dialect={tab.dialect}
+      data-pinned={tab.pinned || undefined}
+      data-dirty={tab.dirty || undefined}
+      data-tab-accent=""
+      style={{ '--tab-accent': tab.accentVar } as CSSProperties}
+    >
+      <button type="button" className="tab-select" onClick={onSelect}>
+        <Icon name={tab.icon} className="tab-icon" />
+        <span className="tab-content">
+          <span className="tab-title">
+            <span className="tab-name">{tab.name}</span>
+          </span>
+          <span className="tab-metadata">
+            {tab.swatches && tab.swatches.length > 0 && <span className="tab-swatch-stack" aria-hidden="true">
+              {tab.swatches.map((bg, idx) => <span key={idx} className="tab-swatch" style={{ backgroundColor: bg }} />)}
+            </span>}
+            {tab.env && <EnvironmentTag environment={tab.env} place="tab" />}
+            {tab.multiSummary && <span className="tab-multi-summary">{tab.multiSummary}</span>}
+            {tab.sid && <span className="tab-sid">{tab.sid}</span>}
+          </span>
+        </span>
+        {tab.dirty && <span className="dirty-dot" aria-hidden="true" />}
+      </button>
+      <span className="tab-pin" aria-hidden="true"><Icon name={tab.pinned ? 'pinned' : 'pin'} /></span>
+      <span className="tab-close" aria-hidden="true"><Icon name="close" /></span>
+    </div>
+  </div>
+}
+
+/**
+ * Interactive Tab Studio inside Tools › Options › Text Editor › Editor Tab and Status Bar:
+ * docked multi-environment & split-group preview, 7-style gallery, contextual per-style controls,
+ * Calm Pro custom color swatches, and live WCAG contrast verification.
+ */
+export default function EditorTabOptionsPreview({
+  draft,
+  theme,
+  errors,
+  onChange,
+  onReset,
+  onFocusKey,
+  onHoverKey
+}: Props) {
+  const [selectedDenseIdx, setSelectedDenseIdx] = useState(2)
+  const [focusedGroup, setFocusedGroup] = useState<1 | 2>(1)
+  const [group1ActiveIdx, setGroup1ActiveIdx] = useState(0)
+  const [group2ActiveIdx, setGroup2ActiveIdx] = useState(0)
+
+  const presentation = tabEmphasisPresentation(tabEmphasisInputFromSettings(draft))
+  const spec = tabStyleSpecs[presentation.styleId]
+  const activeTheme = theme ?? fallbackDarkTheme
+  const rawCustomColor = String(draft['textEditor.editorTab.indicatorCustomColor'] ?? presentation.customColor)
+  const customColorError = errors?.get('textEditor.editorTab.indicatorCustomColor')
+    ?? (/^#[0-9a-fA-F]{6}$/.test(rawCustomColor) ? undefined : `Enter a 6-digit hex color like ${defaultTabCustomColor}.`)
+
+  const tintHexForContrast = presentation.colorMode === 'custom'
+    ? presentation.customColor
+    : presentation.colorMode === 'connectionColor'
+      ? worstCaseProdRedHex
+      : activeTheme.colors['tab.activeBorderTop']
+  const effectiveWashPct = presentation.styleId === 'baseline' ? 0 : presentation.washPct
+  const titleContrast = activeTabTitleContrast(activeTheme, tintHexForContrast, effectiveWashPct)
+  const contrastGrade = titleContrast >= 7 ? 'AAA' : 'AA'
+
+  const isStyleDefaults = presentation.styleId === 'abCombined'
+    && presentation.colorMode === 'themeAccent'
+    && presentation.thicknessPx === spec.barH
+    && presentation.washPct === spec.washPct
+    && presentation.framePct === spec.framePct
+    && presentation.inactiveOp === spec.inactiveOp
+    && presentation.stripePct === spec.stripePct
+    && presentation.showDialectIcons
+    && presentation.iconTint === 'dialectTinted'
+    && presentation.unfocusedMode === 'muted'
+
+  const applyStylePreset = (nextStyle: ActiveTabEmphasis) => {
+    const nextSpec = tabStyleSpecs[nextStyle]
+    onChange('textEditor.editorTab.activeTabEmphasis', nextStyle)
+    if (nextSpec.controls.includes('barH')) onChange('textEditor.editorTab.indicatorThicknessPx', nextSpec.barH)
+    if (nextSpec.controls.includes('wash')) onChange('textEditor.editorTab.activeWashOpacity', String(nextSpec.washPct))
+    if (nextSpec.controls.includes('frame')) onChange('textEditor.editorTab.activeFrameOpacity', String(nextSpec.framePct))
+    if (nextSpec.controls.includes('inactiveOp')) onChange('textEditor.editorTab.inactiveTabOpacity', String(nextSpec.inactiveOp))
+    if (nextSpec.controls.includes('stripePct')) onChange('textEditor.editorTab.inactiveConnectionStripeOpacity', String(nextSpec.stripePct))
+  }
+
+  const resetCurrentStyleDefaults = () => {
+    onReset('textEditor.editorTab.indicatorColorMode')
+    onReset('textEditor.editorTab.indicatorCustomColor')
+    onReset('textEditor.editorTab.showDialectIcons')
+    onReset('textEditor.editorTab.dialectIconColoring')
+    onReset('textEditor.editorTab.unfocusedSplitEmphasis')
+    applyStylePreset(presentation.styleId)
+  }
+
+  const thicknessDef = settingDef('textEditor.editorTab.indicatorThicknessPx')
+  const colorModeDef = settingDef('textEditor.editorTab.indicatorColorMode')
+  const iconTintDef = settingDef('textEditor.editorTab.dialectIconColoring')
+  const unfocusedDef = settingDef('textEditor.editorTab.unfocusedSplitEmphasis')
+
+  const activeDenseTab = densePreviewTabs[selectedDenseIdx] ?? densePreviewTabs[0]
+  const barLabel = presentation.styleId === 'leftBar'
+    ? 'Left accent bar width'
+    : presentation.styleId === 'contrastSplit'
+      ? 'Top focus bar thickness'
+      : 'Bottom indicator bar thickness'
+  const frameLabel = presentation.styleId === 'floatingPill'
+    ? 'Pill outline ring opacity'
+    : 'Active side hairline opacity'
+  const stripeLabel = presentation.styleId === 'contrastSplit'
+    ? 'Inactive bottom connection stripe'
+    : 'Inactive top connection stripe'
+
+  const summaryParts: string[] = []
+  if (spec.controls.includes('color')) {
+    summaryParts.push(`color: ${presentation.colorMode === 'custom' ? presentation.customColor : presentation.colorMode}`)
+  }
+  if (spec.controls.includes('barH')) summaryParts.push(`bar: ${presentation.thicknessPx}px`)
+  if (spec.controls.includes('wash')) summaryParts.push(`wash: ${presentation.washPct}%`)
+  if (spec.controls.includes('frame')) summaryParts.push(`frame: ${presentation.framePct}%`)
+  summaryParts.push(`inactive: ${presentation.inactiveOp}%`)
+  if (spec.controls.includes('stripePct')) summaryParts.push(`stripe: ${presentation.stripePct}%`)
+
+  const rowHover = (key: SettingKey) => ({
+    onFocus: () => onFocusKey(key),
+    onPointerEnter: () => onHoverKey(key),
+    onPointerLeave: () => onHoverKey(undefined)
+  })
+
+  return <section className="tab-studio" aria-label="Editor Tab Emphasis Studio">
+    {/* Docked Live Preview */}
+    <div className="tab-studio-preview-card">
+      <div className="tab-studio-preview-head">
+        <span className="tab-studio-preview-title">
+          <span className="tab-studio-live-dot" aria-hidden="true" />
+          Live Preview — {spec.shortLabel}{spec.isDefault ? ' · Default' : ''}
+        </span>
+        <span className="status-pill" data-tone="success" title="Minimum active tab title WCAG contrast across theme surfaces">
+          <Icon name="check" />
+          Title Contrast: {titleContrast.toFixed(1)}:1 {contrastGrade}
+        </span>
+      </div>
+
+      {/* Multi-Environment Tab Strip + QueryBar seam */}
+      <div className="tab-studio-frame">
+        <div className="tab-studio-frame-hdr">
+          <span><strong>Multi-Environment Tab Strip</strong> · Click tabs to test PROD / BQ / DEV / Cross-Engine</span>
+        </div>
+        <div
+          className="editor-groups tab-studio-groups"
+          {...presentation.attributes}
+          style={presentation.cssVariables as CSSProperties}
+        >
+          <div className="dv-groupview dv-active-group">
+            <div className="dv-tabs-and-actions-container">
+              <div className="dv-tabs-container tab-studio-tabs-row">
+                {densePreviewTabs.map((tab, idx) => (
+                  <PreviewTab
+                    key={tab.id}
+                    tab={tab}
+                    active={idx === selectedDenseIdx}
+                    onSelect={() => setSelectedDenseIdx(idx)}
+                  />
+                ))}
+              </div>
+            </div>
+            <div
+              className="query-bar tab-studio-query-bar"
+              data-connection-accent=""
+              style={{ '--query-bar-accent': activeDenseTab.accentVar } as CSSProperties}
+            >
+              <button type="button" className="ui-button primary" data-control-size="dense" tabIndex={-1}>
+                <Icon name="play" />Execute
+              </button>
+              <span className="query-scope">All</span>
+              <span className="query-bar-sep" aria-hidden="true" />
+              <span className="tab-studio-db-label">{activeDenseTab.dbLabel}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Split Editor Groups (Focused vs. Unfocused) */}
+      <div className="tab-studio-frame">
+        <div className="tab-studio-frame-hdr">
+          <span><strong>Split Editor Groups</strong> · Click a group to swap focus</span>
+        </div>
+        <div
+          className="editor-groups tab-studio-split-grid"
+          {...presentation.attributes}
+          style={presentation.cssVariables as CSSProperties}
+        >
+          <div
+            className={focusedGroup === 1 ? 'dv-groupview dv-active-group tab-studio-split-group' : 'dv-groupview tab-studio-split-group'}
+            onClick={() => setFocusedGroup(1)}
+          >
+            <div className="dv-tabs-and-actions-container">
+              <div className="dv-tabs-container tab-studio-tabs-row">
+                {splitGroup1Tabs.map((tab, idx) => (
+                  <PreviewTab
+                    key={tab.id}
+                    tab={tab}
+                    active={idx === group1ActiveIdx}
+                    onSelect={() => { setFocusedGroup(1); setGroup1ActiveIdx(idx) }}
+                  />
+                ))}
+              </div>
+              <div className="tab-studio-group-badge">
+                <span className="status-pill" data-tone={focusedGroup === 1 ? 'info' : 'neutral'}>
+                  {focusedGroup === 1 ? 'Focused' : 'Unfocused'}
+                </span>
+              </div>
+            </div>
+          </div>
+          <div
+            className={focusedGroup === 2 ? 'dv-groupview dv-active-group tab-studio-split-group' : 'dv-groupview tab-studio-split-group'}
+            onClick={() => setFocusedGroup(2)}
+          >
+            <div className="dv-tabs-and-actions-container">
+              <div className="dv-tabs-container tab-studio-tabs-row">
+                {splitGroup2Tabs.map((tab, idx) => (
+                  <PreviewTab
+                    key={tab.id}
+                    tab={tab}
+                    active={idx === group2ActiveIdx}
+                    onSelect={() => { setFocusedGroup(2); setGroup2ActiveIdx(idx) }}
+                  />
+                ))}
+              </div>
+              <div className="tab-studio-group-badge">
+                <span className="status-pill" data-tone={focusedGroup === 2 ? 'info' : 'neutral'}>
+                  {focusedGroup === 2 ? 'Focused' : 'Unfocused'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Dialect Icon Legend + Effective Summary */}
+      <div
+        className="tab-studio-legend"
+        data-dialect-icons={presentation.attributes['data-dialect-icons']}
+        data-icon-tint={presentation.attributes['data-icon-tint']}
+      >
+        <div className="tab-studio-legend-icons">
+          <span className="tab-studio-legend-item" data-dialect="tsql"><Icon name="query-tsql" className="tab-icon" /> T-SQL</span>
+          <span className="tab-studio-legend-item" data-dialect="bigquery"><Icon name="query-bigquery" className="tab-icon" /> BigQuery</span>
+          <span className="tab-studio-legend-item" data-dialect="cross"><Icon name="query-cross-engine" className="tab-icon" /> Cross-Engine</span>
+          {!presentation.showDialectIcons && <span className="tab-studio-hint">(dialect icons hidden)</span>}
+        </div>
+        <span className="tab-studio-token-summary">{summaryParts.join(' · ')}</span>
+      </div>
+    </div>
+
+    {/* 7-Style Gallery */}
+    <div className="options-group" role="group" aria-label="Active Tab Emphasis">
+      <div className="options-section-head">
+        <h4 className="options-category">Active Tab Emphasis</h4>
+        <div className="tab-studio-sec-actions">
+          <span className="status-pill" data-tone={isStyleDefaults ? 'neutral' : 'info'}>
+            {isStyleDefaults ? 'Defaults' : 'Customized'}
+          </span>
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            data-control-size="dense"
+            onClick={resetCurrentStyleDefaults}
+          >
+            Reset Style Defaults
+          </button>
+        </div>
+      </div>
+      <div
+        className="tab-style-gallery"
+        role="radiogroup"
+        aria-label="Active tab emphasis style"
+        {...rowHover('textEditor.editorTab.activeTabEmphasis')}
+      >
+        {styleOrder.map(styleId => {
+          const item = tabStyleSpecs[styleId]
+          const active = presentation.styleId === styleId
+          return <button
+            key={styleId}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            className={`tab-style-card${active ? ' is-active' : ''}${item.span2 ? ' is-span-2' : ''}`}
+            data-tstyle={styleId}
+            onClick={() => applyStylePreset(styleId)}
+          >
+            <span className="tab-style-card-top">
+              <span className="tab-style-card-title">{item.label}</span>
+              {item.isDefault && <span className="status-pill" data-tone="success">Default</span>}
+            </span>
+            <span className="tab-style-thumb" data-thumb-style={styleId} aria-hidden="true">
+              <span className="tab-style-thumb-item is-left" />
+              <span className="tab-style-thumb-item is-act" />
+              <span className="tab-style-thumb-item is-right" />
+            </span>
+            {item.span2 && <span className="tab-style-card-sub">{item.description}</span>}
+          </button>
+        })}
+      </div>
+    </div>
+
+    {/* Contextual Per-Style Appearance Controls */}
+    <div className="options-group" role="group" aria-label={`Customize ${spec.shortLabel}`}>
+      <div className="options-section-head">
+        <h4 className="options-category">Customize {spec.shortLabel}</h4>
+      </div>
+      <div className="tab-studio-controls">
+        {spec.controls.includes('color') && colorModeDef.type === 'enum' && (
+          <div className="tab-studio-ctrl-row" {...rowHover('textEditor.editorTab.indicatorColorMode')}>
+            <div className="tab-studio-ctrl-head">
+              <label id={`${controlId('textEditor.editorTab.indicatorColorMode')}-label`}>Focus indicator color</label>
+            </div>
+            <Segmented
+              id={controlId('textEditor.editorTab.indicatorColorMode')}
+              labelledBy={`${controlId('textEditor.editorTab.indicatorColorMode')}-label`}
+              segments={colorModeDef.values}
+              value={presentation.colorMode}
+              onChange={value => onChange('textEditor.editorTab.indicatorColorMode', value)}
+              onFocus={() => onFocusKey('textEditor.editorTab.indicatorColorMode')}
+              dataSetting="textEditor.editorTab.indicatorColorMode"
+            />
+            {presentation.colorMode === 'custom' && (
+              <div className="tab-studio-swatch-row" {...rowHover('textEditor.editorTab.indicatorCustomColor')}>
+                {calmTabAccentSwatches.map(sw => {
+                  const selected = presentation.customColor === sw.hex.toLowerCase()
+                  return <button
+                    key={sw.hex}
+                    type="button"
+                    className={selected ? 'tab-studio-swatch is-active' : 'tab-studio-swatch'}
+                    style={{ backgroundColor: sw.hex }}
+                    aria-label={`${sw.name} (${sw.hex})`}
+                    title={`${sw.name} (${sw.hex})`}
+                    onClick={() => onChange('textEditor.editorTab.indicatorCustomColor', sw.hex)}
+                  />
+                })}
+                <input
+                  type="color"
+                  className="tab-studio-color-picker"
+                  aria-label="Pick custom indicator color"
+                  value={presentation.customColor}
+                  onChange={event => onChange('textEditor.editorTab.indicatorCustomColor', event.target.value)}
+                  onFocus={() => onFocusKey('textEditor.editorTab.indicatorCustomColor')}
+                />
+                <input
+                  id={controlId('textEditor.editorTab.indicatorCustomColor')}
+                  type="text"
+                  className="ui-field tab-studio-hex-input"
+                  data-control-size="dense"
+                  aria-label="Custom indicator color hex"
+                  data-setting="textEditor.editorTab.indicatorCustomColor"
+                  maxLength={7}
+                  value={rawCustomColor}
+                  aria-invalid={customColorError ? true : undefined}
+                  aria-errormessage={customColorError ? `${controlId('textEditor.editorTab.indicatorCustomColor')}-error` : undefined}
+                  onChange={event => onChange('textEditor.editorTab.indicatorCustomColor', event.target.value)}
+                  onFocus={() => onFocusKey('textEditor.editorTab.indicatorCustomColor')}
+                />
+                {customColorError && (
+                  <span className="options-field-error" id={`${controlId('textEditor.editorTab.indicatorCustomColor')}-error`}>
+                    {customColorError}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {spec.controls.includes('barH') && thicknessDef.type === 'enum' && (
+          <div className="tab-studio-ctrl-row tab-studio-ctrl-inline" {...rowHover('textEditor.editorTab.indicatorThicknessPx')}>
+            <label htmlFor={controlId('textEditor.editorTab.indicatorThicknessPx')}>{barLabel}</label>
+            <select
+              id={controlId('textEditor.editorTab.indicatorThicknessPx')}
+              className="ui-field tab-studio-select"
+              data-control-size="dense"
+              data-setting="textEditor.editorTab.indicatorThicknessPx"
+              value={presentation.thicknessPx}
+              onChange={event => onChange('textEditor.editorTab.indicatorThicknessPx', event.target.value)}
+              onFocus={() => onFocusKey('textEditor.editorTab.indicatorThicknessPx')}
+            >
+              {thicknessDef.values.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+            </select>
+          </div>
+        )}
+
+        {spec.controls.includes('wash') && (
+          <div className="tab-studio-ctrl-row" {...rowHover('textEditor.editorTab.activeWashOpacity')}>
+            <div className="tab-studio-ctrl-head">
+              <label htmlFor={controlId('textEditor.editorTab.activeWashOpacity')}>
+                Active tab wash opacity <span className="tab-studio-hint">(max 30% for contrast)</span>
+              </label>
+              <span className="tab-studio-ctrl-val">{presentation.washPct}%</span>
+            </div>
+            <input
+              id={controlId('textEditor.editorTab.activeWashOpacity')}
+              type="range"
+              className="tab-studio-range"
+              data-setting="textEditor.editorTab.activeWashOpacity"
+              min={0}
+              max={30}
+              step={1}
+              value={presentation.washPct}
+              onChange={event => onChange('textEditor.editorTab.activeWashOpacity', event.target.value)}
+              onFocus={() => onFocusKey('textEditor.editorTab.activeWashOpacity')}
+            />
+          </div>
+        )}
+
+        {spec.controls.includes('frame') && (
+          <div className="tab-studio-ctrl-row" {...rowHover('textEditor.editorTab.activeFrameOpacity')}>
+            <div className="tab-studio-ctrl-head">
+              <label htmlFor={controlId('textEditor.editorTab.activeFrameOpacity')}>{frameLabel}</label>
+              <span className="tab-studio-ctrl-val">{presentation.framePct}%</span>
+            </div>
+            <input
+              id={controlId('textEditor.editorTab.activeFrameOpacity')}
+              type="range"
+              className="tab-studio-range"
+              data-setting="textEditor.editorTab.activeFrameOpacity"
+              min={0}
+              max={80}
+              step={2}
+              value={presentation.framePct}
+              onChange={event => onChange('textEditor.editorTab.activeFrameOpacity', event.target.value)}
+              onFocus={() => onFocusKey('textEditor.editorTab.activeFrameOpacity')}
+            />
+          </div>
+        )}
+
+        {spec.controls.includes('inactiveOp') && (
+          <div className="tab-studio-ctrl-row" {...rowHover('textEditor.editorTab.inactiveTabOpacity')}>
+            <div className="tab-studio-ctrl-head">
+              <label htmlFor={controlId('textEditor.editorTab.inactiveTabOpacity')}>Inactive tab opacity</label>
+              <span className="tab-studio-ctrl-val">{presentation.inactiveOp}%</span>
+            </div>
+            <input
+              id={controlId('textEditor.editorTab.inactiveTabOpacity')}
+              type="range"
+              className="tab-studio-range"
+              data-setting="textEditor.editorTab.inactiveTabOpacity"
+              min={45}
+              max={100}
+              step={1}
+              value={presentation.inactiveOp}
+              onChange={event => onChange('textEditor.editorTab.inactiveTabOpacity', event.target.value)}
+              onFocus={() => onFocusKey('textEditor.editorTab.inactiveTabOpacity')}
+            />
+          </div>
+        )}
+
+        {spec.controls.includes('stripePct') && (
+          <div className="tab-studio-ctrl-row" {...rowHover('textEditor.editorTab.inactiveConnectionStripeOpacity')}>
+            <div className="tab-studio-ctrl-head">
+              <label htmlFor={controlId('textEditor.editorTab.inactiveConnectionStripeOpacity')}>{stripeLabel}</label>
+              <span className="tab-studio-ctrl-val">{presentation.stripePct}%</span>
+            </div>
+            <input
+              id={controlId('textEditor.editorTab.inactiveConnectionStripeOpacity')}
+              type="range"
+              className="tab-studio-range"
+              data-setting="textEditor.editorTab.inactiveConnectionStripeOpacity"
+              min={0}
+              max={100}
+              step={2}
+              value={presentation.stripePct}
+              onChange={event => onChange('textEditor.editorTab.inactiveConnectionStripeOpacity', event.target.value)}
+              onFocus={() => onFocusKey('textEditor.editorTab.inactiveConnectionStripeOpacity')}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+
+    {/* Query Tab Icons & Split Groups */}
+    <div className="options-group" role="group" aria-label="Editor Tab Icons and Split Groups">
+      <div className="options-section-head">
+        <h4 className="options-category">Query Tab Icons &amp; Split Groups</h4>
+      </div>
+      <div className="tab-studio-controls">
+        <div className="tab-studio-ctrl-row tab-studio-ctrl-inline" {...rowHover('textEditor.editorTab.showDialectIcons')}>
+          <label htmlFor={controlId('textEditor.editorTab.showDialectIcons')}>Show dialect icons on query tabs</label>
+          <Switch
+            id={controlId('textEditor.editorTab.showDialectIcons')}
+            checked={presentation.showDialectIcons}
+            data-setting="textEditor.editorTab.showDialectIcons"
+            onFocus={() => onFocusKey('textEditor.editorTab.showDialectIcons')}
+            onChange={checked => onChange('textEditor.editorTab.showDialectIcons', String(checked))}
+          />
+        </div>
+
+        {iconTintDef.type === 'enum' && (
+          <div className="tab-studio-ctrl-row tab-studio-ctrl-inline" data-disabled={!presentation.showDialectIcons || undefined} {...rowHover('textEditor.editorTab.dialectIconColoring')}>
+            <label id={`${controlId('textEditor.editorTab.dialectIconColoring')}-label`}>Dialect icon coloring</label>
+            <Segmented
+              id={controlId('textEditor.editorTab.dialectIconColoring')}
+              labelledBy={`${controlId('textEditor.editorTab.dialectIconColoring')}-label`}
+              segments={iconTintDef.values}
+              value={presentation.iconTint}
+              disabled={!presentation.showDialectIcons}
+              dataSetting="textEditor.editorTab.dialectIconColoring"
+              onFocus={() => onFocusKey('textEditor.editorTab.dialectIconColoring')}
+              onChange={value => onChange('textEditor.editorTab.dialectIconColoring', value)}
+            />
+          </div>
+        )}
+
+        {unfocusedDef.type === 'enum' && (
+          <div className="tab-studio-ctrl-row tab-studio-ctrl-inline" {...rowHover('textEditor.editorTab.unfocusedSplitEmphasis')}>
+            <label id={`${controlId('textEditor.editorTab.unfocusedSplitEmphasis')}-label`}>Unfocused split group emphasis</label>
+            <Segmented
+              id={controlId('textEditor.editorTab.unfocusedSplitEmphasis')}
+              labelledBy={`${controlId('textEditor.editorTab.unfocusedSplitEmphasis')}-label`}
+              segments={unfocusedDef.values}
+              value={presentation.unfocusedMode}
+              dataSetting="textEditor.editorTab.unfocusedSplitEmphasis"
+              onFocus={() => onFocusKey('textEditor.editorTab.unfocusedSplitEmphasis')}
+              onChange={value => onChange('textEditor.editorTab.unfocusedSplitEmphasis', value)}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  </section>
+}

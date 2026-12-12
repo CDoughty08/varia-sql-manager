@@ -1,7 +1,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeMenuItem, backendReady, dialogClosed, dialogWindow, dockShell, documentTabs, editorFindWidget, editorText as editorTextOf, editorViewLines, openMenus, paneTab, part, searchBox, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox, pressToClose } from './fixtures/ui.mjs'
+import { activeMenuItem, backendReady, dialogClosed, dialogWindow, dockShell, documentTabs, editorFindWidget, editorText as editorTextOf, editorViewLines, openMenus, paneTab, part, searchBox, sqlEditorGroups, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox, pressToClose } from './fixtures/ui.mjs'
 import { glyphConditions, glyphSizes, glyphUse } from '../src/shared/theme/metrics.ts'
 
 await mkdir('artifacts', { recursive: true })
@@ -168,12 +168,47 @@ try {
     if (await has('cascadiamono.ttf')) expect([fonts.mono === fonts.cascadia, fonts.mono === fonts.consolas, fonts.cascadia === fonts.serif]).toEqual([true, false, false])
   }
   // Icons come from the registry: Varia's SVGs and codicons share the 16 px grid, and a document tab keeps its kind icon.
+  const activeTabContrastCheck = async () => {
+    const contrastOfActiveTab = () => page.evaluate(p => {
+      const parseRgb = value => {
+        const match = value.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/)
+        if (!match) return [0, 0, 0, 1]
+        return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])]
+      }
+      const mixOver = (fg, bg) => {
+        const a = fg[3]
+        return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1]
+      }
+      const luminance = ([r, g, b]) => {
+        const chan = v => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4 }
+        return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b)
+      }
+      const tab = document.querySelector(p.sqlActiveTab)
+      const name = tab?.querySelector(p.tabName)
+      if (!tab || !name) return 0
+      const base = parseRgb(getComputedStyle(tab).backgroundColor)
+      const beforeStyle = getComputedStyle(tab, '::before')
+      const beforeColor = parseRgb(beforeStyle.backgroundColor)
+      const wash = [beforeColor[0], beforeColor[1], beforeColor[2], beforeColor[3] * Number(beforeStyle.opacity || 0)]
+      const surface = mixOver(wash, base)
+      const fg = parseRgb(getComputedStyle(name).color)
+      const l1 = luminance(fg), l2 = luminance(surface)
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+    }, part)
+    await expect(sqlEditorGroups(page)).toHaveAttribute('data-tab-style', 'abCombined')
+    for (const washPct of [0, 30]) {
+      expect(await page.evaluate(pct => window.varia.updateSettings({ 'textEditor.editorTab.activeWashOpacity': pct }), washPct)).toMatchObject({ ok: true })
+      await expect.poll(contrastOfActiveTab).toBeGreaterThanOrEqual(4.5)
+    }
+    expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.editorTab.activeWashOpacity': null }))).toMatchObject({ ok: true })
+  }
+  await activeTabContrastCheck()
   const icons = await page.evaluate(p => {
     const box = element => { const rect = element?.getBoundingClientRect(); return rect && [rect.width, rect.height] }
     const brand = document.querySelector(p.titleBarBrand + ' [data-icon]'), tab = document.querySelector(p.documentTabs + ' ' + p.tabIcon)
     return { brand: [brand?.tagName.toLowerCase(), brand?.dataset.icon, box(brand), brand && getComputedStyle(brand.querySelector('path')).strokeLinecap], tab: [tab?.dataset.icon, box(tab), tab?.closest('[role="tab"]')?.querySelector(p.tabName)?.textContent] }
   }, part)
-  expect(icons).toEqual({ brand: ['svg', 'varia', [16, 16], 'round'], tab: ['database', [16, 16], expect.stringMatching(/^SQLQuery\d+\.sql$/)] })
+  expect(icons).toEqual({ brand: ['svg', 'varia', [16, 16], 'round'], tab: ['query-tsql', [16, 16], expect.stringMatching(/^SQLQuery\d+\.sql$/)] })
   // Under forced colours an svg keeps a colour set on itself (Chromium's preserve-parent-color), so the tab's kind icon
   // would stay the theme's pale amber on the system's Canvas; it takes the tab text's system colour instead.
   await page.emulateMedia({ forcedColors: 'active' })
@@ -269,6 +304,7 @@ try {
   await expect.poll(bracketColors).toEqual(['rgb(122, 92, 0)', 'rgb(131, 56, 180)'])
   expect(await statusBarEdge()).toBe('1px solid rgb(227, 230, 235)')
   expect(await listsPainted()).toEqual([await inputPaint(), await inputPaint()])
+  await activeTabContrastCheck()
   await page.screenshot({ path: resolve('artifacts', 'theme-light.png') })
   console.log('Theme checks: switching to Light updates CSS, Monaco, Dockview, native chrome, and the preference without a reload.')
 

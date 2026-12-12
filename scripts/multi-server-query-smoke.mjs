@@ -145,6 +145,13 @@ try {
           return ok({ providers: [{ id: 'sqlserver', configured: true, completion: true, hover: true, refresh: true, diagnostics: true }] })
         case 'language.diagnostics':
           return ok({ version: params.version, items: [], isIncomplete: false })
+        case 'language.classifySafety': {
+          const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+          const sql = String(params?.sql ?? '').trim()
+          const line = Math.max(1, Number(params?.startLine) || 1)
+          const statements = sql ? [{ category: 'readOnly', kind: 'SELECT', startLine: line, startColumn: 1, endLine: line, endColumn: Math.max(1, sql.length), batchNumber: 1, tempOnly: false, readOnlyAllowed: true, summary: 'SELECT query' }] : []
+          return ok({ dialect, statements, hasSyntaxErrors: false, readOnlySafe: true })
+        }
         case 'language.close':
           return ok({ closed: true })
         case 'language.refresh':

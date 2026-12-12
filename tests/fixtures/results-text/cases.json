@@ -192,6 +192,90 @@
         {"format": "csv", "headers": true, "nullText": "empty", "headerColumn": 0, "transposed": true, "expected": "\ufeffColumn,a,a_2,Column_2,NULL,NULL_2,a_2_2,(blank),xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx,a_3,p q,p q_2\r\nk,a,a,Column,,NULL,a_2,\"\",xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀y,a,p\tq,p q\r\nv,1,2,3,4,5,6,7,8,,9,10\r\n", "rows": 11, "truncatedCells": 0, "capped": 0},
         {"format": "json", "headers": true, "nullText": "NULL", "headerColumn": 0, "transposed": true, "expected": "[\n{\"Column\":\"k\",\"a\":\"a\",\"a_2\":\"a\",\"Column_2\":\"Column\",\"NULL\":null,\"NULL_2\":\"NULL\",\"a_2_2\":\"a_2\",\"(blank)\":\"\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀y\",\"a_3\":\"a\",\"p q\":\"p\\tq\",\"p q_2\":\"p q\"},\n{\"Column\":\"v\",\"a\":\"1\",\"a_2\":\"2\",\"Column_2\":\"3\",\"NULL\":\"4\",\"NULL_2\":\"5\",\"a_2_2\":\"6\",\"(blank)\":\"7\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\":\"8\",\"a_3\":null,\"p q\":\"9\",\"p q_2\":\"10\"}\n]\n", "rows": 11, "truncatedCells": 0, "capped": 0}
       ]
+    },
+    {
+      "name": "Copy Special SQL Server: sqlIn, sqlIn distinct, sqlInsert, and markdown across types, escaping, NULLs, disjoint parts, and transposed",
+      "columns": [
+        {"name": "id", "dataType": "int", "wire": "text"},
+        {"name": "name", "dataType": "varchar(50)", "wire": "text"},
+        {"name": "note", "dataType": "nvarchar(max)", "wire": "text"},
+        {"name": "active", "dataType": "bit", "wire": "text"},
+        {"name": "raw_bin", "dataType": "varbinary(max)", "wire": "binary"},
+        {"name": "flt", "dataType": "float", "wire": "text"},
+        {"name": "created", "dataType": "date", "wire": "text"},
+        {"name": "only_null", "dataType": "int", "wire": "text"}
+      ],
+      "rows": [
+        ["1", "it's", "a|b\r\n<tag>", "1", {"hex": "DEADBEEF"}, "1.5", "2025-01-15", null],
+        [null, "dup", "say \"hi\"\u0000!", "0", {"hex": "00FF"}, "NaN", "2025-01-16", null],
+        ["3", "dup", "c>d", "true", {"hex": ""}, "-Infinity", null, null],
+        ["4", "😀", "plain", "false", null, "2e-3", "2025-01-17", null],
+        ["5", null, null, null, null, null, null, null]
+      ],
+      "copy": [
+        {"name": "sqlIn text (uniform N'...')", "format": "sqlIn", "dialect": "sqlserver", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 4]], "columns": [[1, 1]]}], "expected": "IN (N'it''s', N'dup', N'dup', N'😀')", "rows": 5, "truncatedCells": 0, "nullsOmitted": 1},
+        {"name": "sqlIn distinct", "format": "sqlIn", "dialect": "sqlserver", "distinct": true, "headers": false, "eol": "lf", "parts": [{"rows": [[0, 4]], "columns": [[1, 1]]}], "expected": "IN (N'it''s', N'dup', N'😀')", "rows": 5, "truncatedCells": 0, "nullsOmitted": 1},
+        {"name": "sqlIn disjoint parts", "format": "sqlIn", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 1]], "columns": [[0, 0]]}, {"rows": [[2, 2]], "columns": [[0, 0]]}], "expected": "IN (1, 3)", "rows": 3, "truncatedCells": 0, "nullsOmitted": 1},
+        {"name": "sqlIn bit", "format": "sqlIn", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 3]], "columns": [[3, 3]]}], "expected": "IN (1, 0, 1, 0)", "rows": 4, "truncatedCells": 0},
+        {"name": "sqlIn binary", "format": "sqlIn", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 3]], "columns": [[4, 4]]}], "expected": "IN (0xDEADBEEF, 0x00FF, 0x)", "rows": 4, "truncatedCells": 0, "nullsOmitted": 1},
+        {"name": "sqlIn float non-finite", "format": "sqlIn", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 3]], "columns": [[5, 5]]}], "expected": "IN (1.5, CAST(NULL AS float), CAST(NULL AS float), 2e-3)", "rows": 4, "truncatedCells": 0},
+        {"name": "sqlIn date", "format": "sqlIn", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 3]], "columns": [[6, 6]]}], "expected": "IN ('2025-01-15', '2025-01-16', '2025-01-17')", "rows": 4, "truncatedCells": 0, "nullsOmitted": 1},
+        {"name": "sqlIn all NULLs", "format": "sqlIn", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 4]], "columns": [[7, 7]]}], "expected": "", "rows": 5, "truncatedCells": 0, "nullsOmitted": 5},
+        {"name": "sqlIn transposed", "format": "sqlIn", "headers": false, "eol": "lf", "transposed": true, "parts": [{"rows": [[0, 2]], "columns": [[0, 0]]}], "expected": "IN (1, 3)", "rows": 3, "truncatedCells": 0, "capped": 0, "nullsOmitted": 1},
+        {"name": "sqlInsert default fallback", "format": "sqlInsert", "dialect": "sqlserver", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 1]], "columns": [[0, 6]]}], "expected": "INSERT INTO [dbo].[TableName] ([id], [name], [note], [active], [raw_bin], [flt], [created])\nVALUES\n(1, N'it''s', N'a|b\r\n<tag>', 1, 0xDEADBEEF, 1.5, '2025-01-15'),\n(NULL, N'dup', N'say \"hi\" !', 0, 0x00FF, CAST(NULL AS float), '2025-01-16');", "rows": 2, "truncatedCells": 0},
+        {"name": "sqlInsert escaped tableName", "format": "sqlInsert", "dialect": "sqlserver", "tableName": "dbo.Bad]Table", "headers": true, "eol": "crlf", "parts": [{"rows": [[0, 0]], "columns": [[0, 1]]}], "expected": "INSERT INTO [dbo].[Bad]]Table] ([id], [name])\r\nVALUES\r\n(1, N'it''s');", "rows": 1, "truncatedCells": 0},
+        {"name": "sqlInsert disjoint parts", "format": "sqlInsert", "dialect": "sqlserver", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 0]], "columns": [[0, 1]]}, {"rows": [[2, 2]], "columns": [[0, 0], [2, 2]]}], "expected": "INSERT INTO [dbo].[TableName] ([id], [name])\nVALUES\n(1, N'it''s');\nINSERT INTO [dbo].[TableName] ([id], [note])\nVALUES\n(3, N'c>d');", "rows": 2, "truncatedCells": 0},
+        {"name": "sqlInsert transposed", "format": "sqlInsert", "dialect": "sqlserver", "headers": false, "eol": "lf", "transposed": true, "parts": [{"rows": [[0, 1]], "columns": [[0, 1]]}], "expected": "INSERT INTO [dbo].[TableName] ([Column], [Row 1], [Row 2])\nVALUES\n(N'id', 1, NULL),\n(N'name', N'it''s', N'dup');", "rows": 2, "truncatedCells": 0, "capped": 0},
+        {"name": "markdown table", "format": "markdown", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[0, 2], [4, 5]]}], "expected": "| id | name | note | raw_bin | flt |\n| ---: | --- | --- | --- | ---: |\n| 1 | it's | a\\|b<br>&lt;tag&gt; | 0xDEADBEEF | 1.5 |\n| NULL | dup | say \"hi\" ! | 0x00FF | NaN |\n| 3 | dup | c&gt;d | 0x | -Infinity |", "rows": 3, "truncatedCells": 0},
+        {"name": "markdown transposed", "format": "markdown", "headers": true, "eol": "lf", "transposed": true, "parts": [{"rows": [[0, 1]], "columns": [[0, 1]]}], "expected": "| Column | Row 1 | Row 2 |\n| --- | --- | --- |\n| id | 1 | NULL |\n| name | it's | dup |", "rows": 2, "truncatedCells": 0, "capped": 0}
+      ],
+      "save": []
+    },
+    {
+      "name": "Copy Special BigQuery: sqlIn, sqlInsert, JSON/STRUCT/ARRAY, FROM_HEX, BOOL, non-finite FLOAT64",
+      "columns": [
+        {"name": "id", "dataType": "INT64", "wire": "text", "sortKind": "integer"},
+        {"name": "label", "dataType": "STRING", "wire": "text", "sortKind": "text"},
+        {"name": "flag", "dataType": "BOOL", "wire": "text", "sortKind": "boolean"},
+        {"name": "payload", "dataType": "BYTES", "wire": "binary", "sortKind": "binary"},
+        {"name": "score", "dataType": "FLOAT64", "wire": "text", "sortKind": "float"},
+        {"name": "meta", "dataType": "JSON", "wire": "text", "sortKind": "json"},
+        {"name": "tags", "dataType": "ARRAY<STRING>", "wire": "text", "sortKind": "json"},
+        {"name": "dt", "dataType": "DATE", "wire": "text", "sortKind": "date"},
+        {"name": "amt", "dataType": "BIGNUMERIC", "wire": "text", "sortKind": "decimal"}
+      ],
+      "rows": [
+        ["10", "a\\b", "true", {"hex": "CAFEBABE"}, "NaN", "{\"k\":\"v's\\n1\"}", "[\"a\",\"b\"]", "2025-02-01", "12345678901234567890123456789012345678.12345678901234567890123456789012345678"],
+        ["20", "c'd\ne\rf\tg\u0000h", "false", null, "Infinity", null, "[1,2]", "2025-02-02", "-99999999999999999999999999999999999999.99999999999999999999999999999999999999"],
+        [null, "a\\b", null, {"hex": ""}, "-Infinity", "{}", "[]", null, null]
+      ],
+      "copy": [
+        {"name": "sqlIn BigQuery distinct strings", "format": "sqlIn", "dialect": "bigquery", "distinct": true, "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[1, 1]]}], "expected": "IN ('a\\\\b', 'c\\'d\\ne\\rf\\tg\\x00h')", "rows": 3, "truncatedCells": 0},
+        {"name": "sqlIn BigQuery BOOL", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[2, 2]]}], "expected": "IN (TRUE, FALSE)", "rows": 3, "truncatedCells": 0, "nullsOmitted": 1},
+        {"name": "sqlIn BigQuery BYTES", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[3, 3]]}], "expected": "IN (FROM_HEX('CAFEBABE'), FROM_HEX(''))", "rows": 3, "truncatedCells": 0, "nullsOmitted": 1},
+        {"name": "sqlIn BigQuery FLOAT64 non-finite", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[4, 4]]}], "expected": "IN (CAST('NaN' AS FLOAT64), CAST('Infinity' AS FLOAT64), CAST('-Infinity' AS FLOAT64))", "rows": 3, "truncatedCells": 0},
+        {"name": "sqlIn BigQuery JSON", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[5, 5]]}], "expected": "IN ('{\"k\":\"v\\'s\\\\n1\"}', '{}')", "rows": 3, "truncatedCells": 0, "nullsOmitted": 1},
+        {"name": "sqlIn BigQuery 77-digit BIGNUMERIC", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[8, 8]]}], "expected": "IN (12345678901234567890123456789012345678.12345678901234567890123456789012345678, -99999999999999999999999999999999999999.99999999999999999999999999999999999999)", "rows": 3, "truncatedCells": 0, "nullsOmitted": 1},
+        {"name": "sqlInsert BigQuery default fallback", "format": "sqlInsert", "dialect": "bigquery", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 1]], "columns": [[0, 8]]}], "expected": "INSERT INTO `dataset.table_name` (`id`, `label`, `flag`, `payload`, `score`, `meta`, `tags`, `dt`, `amt`)\nVALUES\n(10, 'a\\\\b', TRUE, FROM_HEX('CAFEBABE'), CAST('NaN' AS FLOAT64), '{\"k\":\"v\\'s\\\\n1\"}', '[\"a\",\"b\"]', '2025-02-01', 12345678901234567890123456789012345678.12345678901234567890123456789012345678),\n(20, 'c\\'d\\ne\\rf\\tg\\x00h', FALSE, NULL, CAST('Infinity' AS FLOAT64), NULL, '[1,2]', '2025-02-02', -99999999999999999999999999999999999999.99999999999999999999999999999999999999);", "rows": 2, "truncatedCells": 0},
+        {"name": "sqlInsert BigQuery backtick escaping", "format": "sqlInsert", "dialect": "bigquery", "tableName": "proj.ds.bad`tbl", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 0]], "columns": [[0, 1]]}], "expected": "INSERT INTO `proj.ds.bad\\`tbl` (`id`, `label`)\nVALUES\n(10, 'a\\\\b');", "rows": 1, "truncatedCells": 0}
+      ],
+      "save": []
+    },
+    {
+      "name": "Copy Special truncated cells and zero rows",
+      "columns": [
+        {"name": "s", "dataType": "nvarchar(max)", "wire": "text"},
+        {"name": "b", "dataType": "varbinary(max)", "wire": "binary"}
+      ],
+      "rows": [
+        [{"text": "abc'd", "truncated": true}, {"hex": "ABCD", "truncated": true}]
+      ],
+      "copy": [
+        {"name": "sqlIn truncated text", "format": "sqlIn", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 0]], "columns": [[0, 0]]}], "expected": "IN (N'abc''d')", "rows": 1, "truncatedCells": 1},
+        {"name": "sqlIn truncated binary", "format": "sqlIn", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 0]], "columns": [[1, 1]]}], "expected": "IN (0xABCD)", "rows": 1, "truncatedCells": 1},
+        {"name": "sqlInsert truncated text & binary", "format": "sqlInsert", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 0]], "columns": [[0, 1]]}], "expected": "INSERT INTO [dbo].[TableName] ([s], [b])\nVALUES\n(N'abc''d', 0xABCD);", "rows": 1, "truncatedCells": 2}
+      ],
+      "save": []
     }
   ]
 }

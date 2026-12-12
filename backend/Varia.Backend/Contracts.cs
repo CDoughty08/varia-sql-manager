@@ -9,7 +9,8 @@ namespace Varia.Backend;
 internal sealed record ConnectOptions(string Server, string Database, string Authentication, string? Username, string? Password, bool TrustServerCertificate,
     string Encrypt = "mandatory", string? HostNameInCertificate = null, string? DisplayName = null, string? Color = null, string? Environment = null, AdvancedConnectionOptions? Advanced = null, bool NonInteractive = false,
     // Read for the options union and cleared at once (SqlService.ReadConnect); never written, so serialised options stay 0.9.0's.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Provider = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Provider = null,
+    bool? ReadOnly = null);
 internal sealed record AdvancedConnectionOptions(
     int CommandTimeout = 0, int ConnectTimeout = 15, bool ColumnEncryption = false, bool SecureEnclaves = false,
     string AttestationProtocol = "None", string EnclaveAttestationUrl = "", bool MultipleActiveResultSets = false,
@@ -76,7 +77,8 @@ internal sealed record TableArgs(string ConnectionId, string Database, string Sc
 internal sealed record QueryArgs(string ConnectionId, string SessionId, string? Database, string Sql, string QueryId, int MaxRows, int TimeoutSeconds, int StartLine = 1, int MaxResultSets = 10,
     bool StopOnError = false, bool IncludeActualPlan = false, bool IncludeClientStatistics = false, bool IncludeLivePlan = false, bool DiscardResults = false, string? Dataset = null,
     long? MaximumBytesBilled = null, bool? Prices = null, int StartColumn = 1, string? Residence = null, int? WindowCacheMiB = null, BigQuery.BigQueryPreviewTarget? Preview = null,
-    string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null);
+    string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null, bool ProbeTransactionFallback = false,
+    bool ReadOnly = false, bool AllowDeclareInReadOnly = false);
 /// <summary>query.parse: SQL Server syntax-only parse (SET PARSEONLY ON) on an isolated non-pooled connection.</summary>
 internal sealed record QueryParseArgs(string ConnectionId, string SessionId, string RequestId, string Database, string Sql, int StartLine = 1);
 internal sealed record QueryParseResult(string Status, List<MessageEntry> Messages, bool MessagesTruncated, int CompletedBatches, int TotalBatches,
@@ -213,7 +215,11 @@ internal sealed record MessageEntry(string Text, string Kind, int? Line = null, 
 internal sealed record QueryResult(List<ResultDescriptor> ResultSets, int DiscardedResultSets, List<MessageEntry> Messages, long RecordsAffected, long ElapsedMs,
     string Status, QueryFailure? Error, int CompletedBatches, int TotalBatches, string Database, bool MessagesTruncated, ResultBudget Budget, string CompletedAt,
     int? Spid = null, string? Login = null, List<ResultDescriptor>? PlanSets = null, List<uint>? PlanOrder = null, Statistics.ClientStatisticsSample? ClientStatistics = null,
-    BigQuery.BigQueryJobSummary? Job = null, long? IndexStale = null, BigQuery.BigQuerySessionInfo? BigQuerySession = null);
+    BigQuery.BigQueryJobSummary? Job = null, long? IndexStale = null, BigQuery.BigQuerySessionInfo? BigQuerySession = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TranCount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TranState = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? XactState = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TranOpenedAt = null);
 
 internal sealed record MultiQueryTargetArgs(string TargetKey, string ConnectionId, string Label, string? Environment = null, string? Database = null,
     string? Dataset = null, long? MaximumBytesBilled = null, bool NoDefaultDataset = false);
@@ -224,7 +230,8 @@ internal sealed record MultiQueryStartLines(int? Sqlserver = null, int? Bigquery
 internal sealed record QueryMultiArgs(string QueryId, string SessionId, string Mode, MultiQueryTargetArgs[] Targets, int? MaxRows, int? TimeoutSeconds,
     int MaxResultSets = 10, string? JobKey = null, bool? Sequential = null, bool? PreflightDryRun = null, bool? AutoCombine = null, bool? StopOnError = null,
     bool? DiscardResults = null, bool? Prices = null, string? Residence = null, int? WindowCacheMiB = null, string? Sql = null, int? StartLine = null,
-    int? StartColumn = null, MultiQueryScripts? Scripts = null, MultiQueryStartLines? StartLines = null, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null);
+    int? StartColumn = null, MultiQueryScripts? Scripts = null, MultiQueryStartLines? StartLines = null, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null,
+    bool? ReadOnly = null, bool? AllowDeclareInReadOnly = null);
 internal sealed record MultiTargetError(string Code, string Message, int? BatchNumber = null, int? Iteration = null, int? Line = null);
 internal sealed record MultiTargetOutcome(string TargetKey, string Provider, string Label, string Status, int BatchesCompleted, int BatchesTotal,
     long RowsAffected, long ElapsedMs, List<uint> ResultSetIds, string? Environment = null, int? Spid = null, string? Login = null,
@@ -244,12 +251,17 @@ internal sealed record MultiQueryTargetStateEvent(string TargetKey, string Phase
     [JsonPropertyOrder(-1)] public string Type => "multiQuery.targetState";
 }
 
-internal sealed record SessionStateArgs(string SessionId);
+internal sealed record SessionStateArgs(string SessionId, bool InspectXactState = false);
 /// <summary>query.session.state: an idle session's @@TRANCOUNT, read on demand before it ends. Checked is false when the
 /// session's SET options (SHOWPLAN_*, NOEXEC, PARSEONLY, FMTONLY) kept the SELECT from returning it; TransactionCount is
 /// then 0 and the session may hold a transaction.</summary>
 /// <summary>Job (BigQuery only): "running" while the tab's session holds a job running or detached in BigQuery, else "none".</summary>
-internal sealed record SessionState(int TransactionCount, bool Checked, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Job = null);
+internal sealed record SessionState(int TransactionCount, bool Checked, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Job = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? XactState = null);
+
+internal sealed record TransactionActionArgs(string ConnectionId, string Action, string? SessionId = null, string? TabId = null);
+internal sealed record TransactionActionResult(int TranCount, string TranState, string XactState,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TranOpenedAt = null);
 /// <summary>results.read: ViewId reads through a view of the result (results.view), FirstRow then counting view positions.</summary>
 /// <summary>Viewer (1 to 2^31 - 1) names the grid, popout or Transpose reading, so a windowed result reads ahead for each apart.</summary>
 internal sealed record ResultsReadArgs(uint ResultId, long FirstRow, int MaxRows, uint? ViewId = null, uint? Viewer = null);
@@ -400,6 +412,12 @@ internal sealed record ColumnProfile(int Column, long Values, long Nulls, long D
 /// <summary>Rows profiled (the view's, or the rows sealed when it ran), whether they were all the result's, the rows' byte
 /// sizes (null without rows), and the columns asked for, in order.</summary>
 internal sealed record ResultsProfileResult(long Rows, bool Complete, ProfileLengths? RowBytes, ColumnProfile[] Columns);
+/// <summary>results.selectionStats: live selection summary over 1 to 64 selection parts of a stored result or view (ViewId).</summary>
+internal sealed record ResultsSelectionStatsArgs(uint ResultId, CopyPartArgs[] Parts, uint? ViewId = null, bool Rotated = false, int? MaxScanCells = null);
+/// <summary>Selection summary figures: exact scaled decimal sum/min/max when numeric cells were scanned, avg rounded to
+/// at most 6 fractional digits, distinct count (exact up to 16,384, HyperLogLog estimate above), and scan bounds.</summary>
+internal sealed record ResultsSelectionStatsResult(long Cells, long ScannedCells, long NonNull, long Distinct, bool DistinctExact, long NumericCount,
+    string? Sum = null, string? Avg = null, string? Min = null, string? Max = null, long? NonFinite = null, bool Partial = false, bool? TimedOut = null);
 /// <summary>results.distinct: keeps one column's distinct values over a result's rows, or its view's (ViewId), as a
 /// snapshot read by window. KeptViewId, another view of the result, starts each value (and NULL) ticked when one of that
 /// view's rows holds it; without it every value starts ticked.</summary>
@@ -437,7 +455,7 @@ internal sealed record CopyPartArgs(long[][] Rows, int[][] Columns);
 /// ViewId copies through a view of the result (results.view): rows are view positions.
 /// Transposed copies the parts as a transposed grid draws them: a line per column and a field per row, for the rows at the
 /// view's first 4,095 positions; HeaderColumn (with Transposed only) names the fields by that column's values.
-internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool Headers, string Eol, long MaxBytes, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null, string? Format = null);
+internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool Headers, string Eol, long MaxBytes, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null, string? Format = null, string? Dialect = null, string? TableName = null, bool Distinct = false);
 /// <summary>results.export (main only): Path comes from main's save dialog; Format is csv, tsv or json; NullText is
 /// "empty" or "NULL"; TemporaryId (32 hex digits) names the temporary file, .varia-{id}.tmp beside the target, which main
 /// removes if the backend dies while writing it.</summary>
@@ -446,7 +464,7 @@ internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool
 internal sealed record ResultsExportArgs(uint ResultId, string Path, string Format, bool Headers, string NullText, string TemporaryId, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null);
 /// <summary>Rows are the source rows written; Capped those a transposed job left out for lying past the rows a transposed
 /// grid draws (0 otherwise).</summary>
-internal sealed record ResultsJobResult(long Rows, long Bytes, long TruncatedCells, bool Partial, long Capped = 0);
+internal sealed record ResultsJobResult(long Rows, long Bytes, long TruncatedCells, bool Partial, long Capped = 0, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? NullsOmitted = null);
 /// <summary>debug.results.synthesize (VARIA_BACKEND_TEST_HOOKS=1 only). Pack packs the stored result's pages before it
 /// answers (the benchmarks' packed result), as the policy would once it went idle.</summary>
 internal sealed record SynthesizeArgs(string Shape, int Rows, bool Pack = false);
@@ -871,6 +889,22 @@ internal sealed record LanguageHydrateOutcome(string Project, string Dataset, st
 internal sealed record LanguageHydrateResult(List<LanguageHydrateOutcome> Outcomes);
 internal sealed record LanguageParseError(int Line, int Column, int Number, string Message);
 internal sealed record LanguageParseResult(IReadOnlyList<LanguageParseError> Errors, bool Truncated);
+/// <summary>language.classifySafety (QOL-02): static safety &amp; read-only classification for T-SQL and GoogleSQL scripts.</summary>
+internal sealed record ClassifySafetyArgs(string Sql, string? Dialect = null, string? ConnectionId = null, int StartLine = 1, bool AllowDeclareInReadOnly = false);
+internal sealed record ClassifiedStatement(
+    string Category,
+    string Kind,
+    int StartLine,
+    int StartColumn,
+    int EndLine,
+    int EndColumn,
+    int BatchNumber,
+    bool TempOnly,
+    bool ReadOnlyAllowed,
+    string Summary,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReadOnlyReason = null);
+internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe);
 /// <summary>One step's whole content (src/shared/agent/steps.ts AgentStepWrite): strings '' for none, ProxyId 0 for the service account.</summary>
 internal sealed record AgentStepWriteDto(int Id, string Name, string Subsystem, string Command, string DatabaseName, string DatabaseUserName, int OnSuccessAction, int OnSuccessStepId,
     int OnFailAction, int OnFailStepId, int RetryAttempts, int RetryInterval, string OutputFileName, int Flags, int CmdexecSuccessCode, int ProxyId, string Server, int OsRunPriority);
