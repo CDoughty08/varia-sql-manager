@@ -565,6 +565,23 @@ describe('context menus', () => {
     expect(doc.activeElement).toBe(grid)
     expect(grid.hasAttribute('data-menu-target')).toBe(false)
   })
+  it('keeps a keyboard-opened grid menu open on a delayed scroll event from revealing its active cell, and closes on later scrolls', () => {
+    const { menus, doc, first } = setup()
+    const fake = fakeWindow()
+    menus.attach(fake.window)
+    const cell = new FakeElement(doc, 'div', { className: 'rg-c is-act', attributes: { role: 'gridcell' } })
+    cell.rect = { left: 400, top: 300, right: 480, bottom: 324 }
+    const scroller = Object.assign(new FakeElement(doc, 'div', { className: 'rg-scroll' }), { scrollTop: 24, scrollLeft: 0 }).append(cell)
+    const grid = new FakeElement(doc, 'div', { attributes: { 'data-output-view': 'grid', 'data-tab-id': first.id, 'data-result-entry': 'e1', 'data-result-kind': 'rows' } }).append(scroller)
+    expect(menus.openForElement(grid.dom, { keyboard: true })).toBe(true)
+    // A delayed scroll event queued by GridView revealing the clicked cell before Shift+F10 has the same offsets.
+    fake.fire('scroll', { target: scroller.dom })
+    expect(menus.ownsKeyboard()).toBe(true)
+    // A genuine scroll after the menu opened moves scrollTop and closes the menu.
+    scroller.scrollTop = 64
+    fake.fire('scroll', { target: scroller.dom })
+    expect(menus.ownsKeyboard()).toBe(false)
+  })
   it('ignores events in the menus themselves, and shows nothing (not even the browser\'s menu) where nothing has one', () => {
     const { menus, layer, event, doc } = setup()
     for (const target of [layer.children[0], new FakeElement(doc, 'div')]) {

@@ -97,10 +97,11 @@ function scrollElement(target: EventTarget): Partial<Element> {
   const doc = target as Partial<Document>
   return doc.scrollingElement ?? doc.documentElement ?? (target as Partial<Element>)
 }
-/** How far `element`, each element around it, and its document are scrolled, by event target. */
-function scrollPositions(element: Element): ReadonlyMap<EventTarget, readonly [number | undefined, number | undefined]> {
+/** How far `element` (and its anchor, e.g. a grid's active cell inside `.rg-scroll`), each element around them, and their document are scrolled, by event target. */
+function scrollPositions(element: Element, anchor?: Element): ReadonlyMap<EventTarget, readonly [number | undefined, number | undefined]> {
   const positions = new Map<EventTarget, readonly [number | undefined, number | undefined]>()
-  for (let node: Element | null = element; node; node = node.parentElement) positions.set(node, [node.scrollTop, node.scrollLeft])
+  for (let node: Element | null = anchor ?? null; node; node = node.parentElement) positions.set(node, [node.scrollTop, node.scrollLeft])
+  for (let node: Element | null = element; node; node = node.parentElement) if (!positions.has(node)) positions.set(node, [node.scrollTop, node.scrollLeft])
   const doc = element.ownerDocument
   const root = doc ? doc.scrollingElement ?? doc.documentElement : null
   if (doc && root) positions.set(doc, [root.scrollTop, root.scrollLeft])
@@ -416,7 +417,7 @@ export class MenuService implements Disposable {
     if (!hasItems(items)) return false
     const at = anchor ?? this.keyboardAnchor(hit, widget), open = () => this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument, target)
     if (!this.native) {
-      const positions = scrollPositions(hit.element)
+      const positions = scrollPositions(hit.element, hit.anchor)
       if (!open()) return false
       this.scrolled = positions
       return true
