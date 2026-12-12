@@ -39,6 +39,8 @@ export interface StateChipPopoverProps {
   readonly popoverAriaLabel?: string
   readonly popoverAriaLive?: 'polite' | 'assertive' | 'off'
   readonly popoverDataAttributes?: Readonly<Record<string, string | undefined>>
+  /** When true, moves focus into the popover (first focusable descendant or popover container) when opened. */
+  readonly autoFocusPopover?: boolean
   readonly children: ReactNode
 }
 
@@ -70,6 +72,7 @@ export default function StateChipPopover({
   popoverAriaLabel,
   popoverAriaLive,
   popoverDataAttributes,
+  autoFocusPopover = false,
   children
 }: StateChipPopoverProps) {
   const workbench = useOptionalWorkbench()
@@ -131,6 +134,24 @@ export default function StateChipPopover({
 
   const target = portalTarget === null ? null : (portalTarget ?? ownerBody)
   const canRenderPopover = open && (portalTarget === null || target !== null)
+  const wasPopoverOpenRef = useRef(false)
+
+  useLayoutEffect(() => {
+    if (!canRenderPopover) {
+      wasPopoverOpenRef.current = false
+      return
+    }
+    if (autoFocusPopover && !wasPopoverOpenRef.current) {
+      wasPopoverOpenRef.current = true
+      const popover = popoverRef.current
+      if (popover) {
+        const firstFocusable = popover.querySelector<HTMLElement>(
+          'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+        )
+        ;(firstFocusable ?? popover).focus({ preventScroll: true })
+      }
+    }
+  }, [canRenderPopover, autoFocusPopover])
 
   useLayoutEffect(() => {
     if (!canRenderPopover) return
