@@ -491,6 +491,13 @@ export class GridView {
       this.spacer.append(this.bandsEl)
     }
     this.pinSlot = this.createRow(false)
+    // On remount the other axis's scrollbar can take space from the viewport. Give the detached
+    // spacer its saved extent before the first measurement, or that frame clamps away the final pixels.
+    if (this.offsets.virtualTop || this.offsets.scrollLeft) {
+      const rows = this.rows()
+      this.spacer.style.width = Math.min(this.cap, this.rowHeaderFor(rows, this.cap) + this.layout.total) + 'px'
+      this.spacer.style.height = scrollModel(this.drawnRows(rows), 0, this.cap).spacerHeight + 'px'
+    }
     this.scroller.replaceChildren(this.spacer)
     this.root.setAttribute('aria-colcount', String(this.drawnColumns() + 1))
     this.data = this.dataFor(o.handle)
@@ -918,6 +925,12 @@ export class GridView {
   }
 
   private rows(): number { return drawnRowCount(this.handle.getSnapshot()) }
+
+  private rowHeaderFor(rows: number, width: number): number {
+    if (this.rotated) return Math.min(this.nameWidth, Math.max(g.nameColumnMinWidth, width - g.columnMinWidth))
+    if (this.diff) return rowHeaderWidth(Math.max(rows, this.o.diffSides?.rows ?? 0), this.charWidth) + 2 * Math.ceil(this.charWidth) + g.diffGutterChrome
+    return rowHeaderWidth(rows, this.charWidth)
+  }
   /** Runs `callback` once the results port has had time to make room, unless the grid is disposed first. */
   private later(callback: () => void): void {
     if (this.disposed) return
@@ -1888,8 +1901,7 @@ export class GridView {
     // Resize step updates column widths/nameWidth purely in JS memory before rowHeader & drag deltas are computed.
     this.resizeStep()
     // A name column sized in a wider pane still leaves a drawn column in view in this one; the saved width is kept.
-    const rowHeader = this.rotated ? Math.min(this.nameWidth, Math.max(g.nameColumnMinWidth, width - g.columnMinWidth)) : this.diff ? rowHeaderWidth(Math.max(rows, this.o.diffSides?.rows ?? 0), this.charWidth) + 2 * Math.ceil(this.charWidth) + g.diffGutterChrome
-      : rowHeaderWidth(rows, this.charWidth)
+    const rowHeader = this.rowHeaderFor(rows, width)
     // Apply drag auto-scroll before scroll mapping so drag scrolling takes effect on THIS frame (zero 1-frame lag, zero mid-frame reflow).
     const dragScroll = this.dragScrollDelta(rowHeader, width, height, outerBox, scrollerRect)
     const model = scrollModel(drawnRows, height, this.cap)
