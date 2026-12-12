@@ -1017,8 +1017,8 @@ try {
   await choose(join(saveDir, 'w1.json'))
   await page.keyboard.press('Control+S')
   await expect(notice).toHaveText('Saved 400 rows to w1.json.')
-  // The last format chosen is offered first.
-  expect(await lastDialog()).toMatchObject({ defaultPath: expect.stringMatching(/SQLQuery1-Result1\.txt$/), filters: [expect.objectContaining({ name: 'Text (Tab delimited)' }), expect.anything(), expect.anything(), expect.anything()] })
+  // The last format chosen is offered first (TSV, CSV, JSON, Excel Workbook (.xlsx), All Files).
+  expect(await lastDialog()).toMatchObject({ defaultPath: expect.stringMatching(/SQLQuery1-Result1\.txt$/), filters: [expect.objectContaining({ name: 'Text (Tab delimited)' }), expect.anything(), expect.anything(), expect.anything(), expect.anything()] })
   const json = await readFile(join(saveDir, 'w1.json'), 'utf8')
   expect(json.startsWith('[\n{')).toBe(true)
   const objects = JSON.parse(json)
