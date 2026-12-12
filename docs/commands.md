@@ -299,7 +299,7 @@ keys it uses are listed below.
 | Previous Result View | `output.previousResultView` | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | ⌃⌥⇧⇞ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Go to Result… | `output.goToResult` | Ctrl+Shift+O | Ctrl+Shift+O | ⇧⌘O | `resultsTabs && hasResults` | Window › Go to Result…; Results toolbar › More results tools › Go to Result… |
 | Show Row Size in Results | `output.toggleRowSize` | — | — | — | Always; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
-| Export All Results to Excel (.xlsx)… | `output.exportAllExcel` | — | — | — | Always | Query Output context menu › Export All Results to Excel…; Results toolbar › More results tools › Export All Results to Excel… |
+| Export All Results to Excel… | `output.exportAllExcel` | — | — | — | Always | Query Output context menu › Export All Results to Excel…; Results toolbar › More results tools › Export All Results to Excel… |
 | Open Value in New Tab (not in the palette) | `output.openValue` | — | — | — | Always | — |
 | Copy Operator (not in the palette) | `plan.copyOperator` | Ctrl+C * (`planOutlineFocus`) | Ctrl+C * (`planOutlineFocus`) | ⌘C * (`planOutlineFocus`) | Always | Execution plan outline context menu › Copy |
 | Copy Plan Properties (not in the palette) | `plan.copyProperties` | — | — | — | Always | Execution plan Properties context menu › Copy |

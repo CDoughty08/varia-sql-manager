@@ -1818,7 +1818,7 @@ export const commandCatalog = {
   },
   // Exports every in-memory result set of the query run as worksheets in a single native Excel (.xlsx) workbook.
   'output.exportAllExcel': {
-    title: 'Export All Results to Excel (.xlsx)…', category: 'Query', icon: 'export', keywords: ['export', 'excel', 'xlsx', 'workbook', 'sheets', 'save', 'all', 'results', 'spreadsheet'], providers: both, methods: ['results.export'],
+    title: 'Export All Results to Excel…', category: 'Query', icon: 'export', keywords: ['export', 'excel', 'xlsx', 'workbook', 'sheets', 'save', 'all', 'results', 'spreadsheet'], providers: both, methods: ['results.export'],
     menus: [{ menu: 'output.context', group: '3_save', order: 2, title: 'Export All Results to Excel…', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '6_export', order: 1, title: 'Export All Results to Excel…' }]
   },
   // A click or Enter on an XML, JSON or plan cell opens its whole value, formatted, in a new tab (the grid runs it).
