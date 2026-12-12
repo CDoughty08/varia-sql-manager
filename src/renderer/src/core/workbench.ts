@@ -555,6 +555,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const queries = new QueryService(documents, api, id => connections.get(id), events, results, undefined, undefined, () => settings.getSnapshot().values, retainedPlans)
   // A BigQuery close's note shows in the query's Messages while it stays, else as a notification (docs/bigquery.md, Sessions).
   queries.notify = text => { notifications.notify({ severity: 'warning', message: text }) }
+  const txnWarningSettingsSub = settings.subscribe(() => { queries.reconcileTransactionWarnings() })
   // A BigQuery job left running is no tab's any more: its id can be copied to find it in BigQuery's job history.
   queries.notifyJobs = (text, jobIds) => { notifications.notify({ severity: 'info', message: text, actions: [{ label: jobIds.length === 1 ? 'Copy Job ID' : 'Copy Job IDs', run: () => { void api.writeClipboardText(jobIds.join('\n')) } }] }) }
   const failedAbortsSubscription = api.onFailedAborts?.(count => { queries.failedAborts(count, false) })
@@ -1172,6 +1173,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       recovery.dispose()
       reattachSubscriptions.forEach(unsubscribe => unsubscribe())
       failedAbortsSubscription?.()
+      txnWarningSettingsSub()
       // Hiding the quick input first aborts its loads and ends any theme preview before the services they use go away.
       listeners.forEach(listener => listener.dispose()); menus.dispose(); quickInput.dispose(); menuState.dispose(); keybindings.dispose()
       contributions.forEach(contribution => contribution.dispose())

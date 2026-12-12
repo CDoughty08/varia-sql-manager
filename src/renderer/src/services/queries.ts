@@ -1,4 +1,4 @@
-import { multiQueryTargetStatuses, type BigQuerySessionInfo, type ConnectionInfo, type MessageEntry, type MultiQueryMode, type MultiQueryOptions, type MultiQueryTarget, type QueryEvent, type QueryMultiResult, type QueryResult, type VariaApi } from '../../../shared/contracts'
+import { multiQueryTargetStatuses, type ApiResult, type BigQuerySessionInfo, type ConnectionInfo, type MessageEntry, type MultiQueryMode, type MultiQueryOptions, type MultiQueryTarget, type QueryEvent, type QueryMultiResult, type QueryResult, type TransactionActionKind, type TransactionStateKind, type VariaApi, type XactStateKind } from '../../../shared/contracts'
 import type { JobsWithoutTabReview, RestoredJob } from '../../../shared/bigquery/jobs'
 import type { BigQueryPreviewTarget } from '../../../shared/bigquery/objects'
 import { estimatedPlanCacheCharacters, type EstimatedPlanMode, type EstimatedPlanResult } from '../../../shared/estimated-plans'
@@ -69,6 +69,16 @@ export interface EstimatedPlanState { readonly requestId: string; readonly mode?
  *  shows them). It belongs to the connection it ran on, so a query moved elsewhere (or a connection lost) no longer has
  *  it. Its open transaction is not kept here: it is read from the session only when the session is about to end. */
 export interface QuerySession { readonly connectionId: string; readonly spid?: number; readonly login?: string }
+export interface TransactionIndicatorState {
+  readonly connectionId: string
+  readonly tranCount: number
+  readonly tranState: TransactionStateKind
+  readonly xactState: XactStateKind
+  readonly tranOpenedAt?: number
+  readonly inspected?: true
+  readonly actionInFlight?: TransactionActionKind
+  readonly actionError?: string
+}
 /** Retained output belongs to the execution's original transport, even when its tab later reconnects elsewhere. */
 export interface QueryProvenance { readonly queryId: string; readonly connectionId: string; readonly generation: number; readonly database: string; readonly targetId?: string }
 /** A tab's last run: its summary (the rows stay in the backend; ResultsService shows them) or main's failure. */
@@ -78,18 +88,26 @@ export interface QueryState {
   /** A BigQuery tab's session as its last run (or Reset) reported it, on the connection it ran on: the query bar's Session
    *  chip and Dataset override show it (docs/bigquery.md, Session defaults). */
   readonly bigQuerySession?: { readonly connectionId: string; readonly info: BigQuerySessionInfo }
+  /** Live transaction indicator for this tab's open session (SQL Server observer DMV or BigQuery tracked transaction). */
+  readonly transaction?: TransactionIndicatorState
   /** A Reset of the BigQuery session's defaults in flight: Reset waits for it rather than sending another. */
   readonly resettingBigQuery?: true
   readonly running?: RunningQuery; readonly summary?: QueryResult; readonly multiSummary?: QueryMultiResult; readonly multiTargets?: readonly MultiTargetLiveState[]; readonly error?: string; readonly session?: QuerySession; readonly provenance?: QueryProvenance; readonly estimated?: EstimatedPlanState; readonly livePlan?: { queryId: string; connectionId: string } }
-export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'parseQuery' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults'>>
+export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'parseQuery' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults' | 'transactionAction'>>
 const withoutResetMark = ({ resettingBigQuery: _mark, ...state }: QueryState): QueryState => state
-const withoutSession = ({ session: _session, bigQuerySession: _bigQuery, ...state }: QueryState): QueryState => state
+const withoutSession = ({ session: _session, bigQuerySession: _bigQuery, transaction: _transaction, ...state }: QueryState): QueryState => state
 export type QuerySnapshot = Readonly<Record<string, QueryState>>
 /** The last reported session only belongs to a tab while it is still on that live connection. */
 export function liveQuerySession(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined): { spid: number; login?: string } | undefined {
   const session = query?.session
   if (connection && !connection.lost && session?.connectionId === connection.id && session.spid !== undefined)
     return { spid: session.spid, login: session.login }
+}
+/** The tab's live transaction indicator, only while the tab stays on that live connection. */
+export function liveQueryTransaction(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined): TransactionIndicatorState | undefined {
+  const txn = query?.transaction
+  if (!connection || connection.lost || txn?.connectionId !== connection.id) return undefined
+  return txn
 }
 /** A BigQuery tab's session info, only while the tab is on the live connection it was reported on. */
 export function liveBigQuerySession(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined): BigQuerySessionInfo | undefined {
@@ -223,6 +241,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private readonly jobKeys = new Map<string, string>()
   /** Runs whose job was left running or cancelled by a session end: they keep no job references when they settle. */
   private readonly forgotten = new Set<string>()
+  private readonly txnWarningTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly txnWarnedOpenedAt = new Map<string, number>()
   /** Shows that BigQuery jobs were left running, with their ids to copy (no tab follows them any more). Set by the workbench. */
   notifyJobs?: (text: string, jobIds: readonly string[]) => void
   /** BigQuery: the dry-run estimate in bytes of exactly `sql` (BigQueryCostService), kept with a run for the job prompt. */
@@ -240,7 +260,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         const key = this.jobKeys.get(event.tabId)
         this.jobKeys.delete(event.tabId)
         if (key) void this.api.dropJobRecords?.(key).catch(() => {})
-        this.attachTried.delete(event.tabId); this.passedOver.delete(event.tabId); this.heldBySession.delete(event.tabId); this.detachedHere.delete(event.tabId); this.heldHere.delete(event.tabId); this.statistics.reset(event.tabId); this.sources.delete(event.tabId); this.executionVersions.delete(event.tabId); this.locations.delete(event.tabId) }
+        this.attachTried.delete(event.tabId); this.passedOver.delete(event.tabId); this.heldBySession.delete(event.tabId); this.detachedHere.delete(event.tabId); this.heldHere.delete(event.tabId); this.statistics.reset(event.tabId); this.sources.delete(event.tabId); this.executionVersions.delete(event.tabId); this.locations.delete(event.tabId); this.clearTxnWarningTimer(event.tabId); this.txnWarnedOpenedAt.delete(event.tabId) }
       if (event.type === 'query.outputSelected') {
         const state = this.getSnapshot()[event.tabId]
         if (state?.estimated && state.estimated.view !== event.view)
@@ -661,8 +681,151 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   sessionEnded(id: string): void {
     this.statistics.sessionEnded(id)
     this.locations.delete(id)
+    this.clearTxnWarningTimer(id)
+    this.txnWarnedOpenedAt.delete(id)
     const state = this.getSnapshot()[id]
-    if (state?.session || state?.bigQuerySession) this.update(id, { ...state, session: undefined, bigQuerySession: undefined })
+    if (state?.session || state?.bigQuerySession || state?.transaction)
+      this.update(id, { ...state, session: undefined, bigQuerySession: undefined, transaction: undefined })
+  }
+  private clearTxnWarningTimer(tabId: string): void {
+    const timer = this.txnWarningTimers.get(tabId)
+    if (timer !== undefined) { clearTimeout(timer); this.txnWarningTimers.delete(tabId) }
+  }
+  private scheduleTxnWarning(tabId: string, txn: TransactionIndicatorState | undefined): void {
+    this.clearTxnWarningTimer(tabId)
+    if (this.disposed || !txn || (txn.tranState !== 'open' && txn.tranState !== 'uncommittable')) {
+      if (!txn) this.txnWarnedOpenedAt.delete(tabId)
+      return
+    }
+    if (this.getSnapshot()[tabId]?.running) return
+    const minutes = this.settings()['queryExecution.sqlServer.openTransactionWarningMinutes']
+    if (!minutes || minutes <= 0) return
+    const openedAt = txn.tranOpenedAt ?? this.now()
+    if (this.txnWarnedOpenedAt.get(tabId) === openedAt) return
+    const delayMs = Math.max(0, openedAt + minutes * 60_000 - this.now())
+    const timer = setTimeout(() => {
+      this.txnWarningTimers.delete(tabId)
+      if (this.disposed) return
+      const snapshot = this.getSnapshot()[tabId]
+      const current = snapshot?.transaction
+      const doc = this.documents.get(tabId)
+      if (!doc || snapshot?.running || !current || doc.connectionId !== current.connectionId || !this.connected(tabId)) return
+      if (current.tranState !== 'open' && current.tranState !== 'uncommittable') return
+      this.txnWarnedOpenedAt.set(tabId, openedAt)
+      this.notify?.(`${doc.name} has held an open transaction idle for ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}. Commit or roll back in the TXN indicator.`)
+    }, delayMs)
+    this.txnWarningTimers.set(tabId, timer)
+  }
+  /** Re-arms idle open-transaction warning timers after Tools › Options changes. */
+  reconcileTransactionWarnings(): void {
+    const snapshot = this.getSnapshot()
+    for (const [tabId, state] of Object.entries(snapshot)) this.scheduleTxnWarning(tabId, state.transaction)
+  }
+  /** Lazily reads `SELECT @@TRANCOUNT, XACT_STATE()` on an idle tab session when opening the TXN popover. */
+  async inspectTransaction(tabId: string): Promise<void> {
+    const document = this.documents.get(tabId), connectionId = document?.connectionId
+    if (!document || !connectionId || !this.connected(tabId) || this.isRunning(tabId)) return
+    let response: ApiResult<import('../../../shared/contracts').SessionState>
+    try { response = await this.api.querySessionState(tabId, { inspectXactState: true }) } catch { return }
+    if (this.disposed || this.isRunning(tabId) || this.documents.get(tabId)?.connectionId !== connectionId || !this.connected(tabId)) return
+    if (!response.ok) {
+      if (sessionGone.has(response.code)) this.sessionEnded(tabId)
+      return
+    }
+    const state = this.getSnapshot()[tabId]
+    if (!state) return
+    const prev = state.transaction?.connectionId === connectionId ? state.transaction : undefined
+    const value = response.value
+    if (!value.checked) {
+      if (prev) {
+        const nextTxn: TransactionIndicatorState = { ...prev, xactState: value.xactState ?? prev.xactState, inspected: true }
+        this.update(tabId, { ...state, transaction: nextTxn })
+      }
+      return
+    }
+    if (value.transactionCount === 0) {
+      this.clearTxnWarningTimer(tabId)
+      this.txnWarnedOpenedAt.delete(tabId)
+      this.update(tabId, { ...state, transaction: undefined })
+      return
+    }
+    const xactState = value.xactState ?? prev?.xactState ?? 'unknown'
+    const tranState: TransactionStateKind = xactState === 'uncommittable' ? 'uncommittable' : 'open'
+    const nextTxn: TransactionIndicatorState = {
+      connectionId,
+      tranCount: value.transactionCount,
+      tranState,
+      xactState,
+      ...prev?.tranOpenedAt !== undefined ? { tranOpenedAt: prev.tranOpenedAt } : { tranOpenedAt: this.now() },
+      inspected: true
+    }
+    this.update(tabId, { ...state, transaction: nextTxn })
+    this.scheduleTxnWarning(tabId, nextTxn)
+  }
+  /** Executes Commit, Commit All, or Roll Back on an idle tab session. Resolves with an error sentence or undefined on success. */
+  async executeTransactionAction(tabId: string, action: TransactionActionKind): Promise<string | undefined> {
+    const document = this.documents.get(tabId), connectionId = document?.connectionId
+    if (!document || !connectionId || !this.connected(tabId)) return 'The query is not connected.'
+    if (this.isRunning(tabId)) return 'Wait for the query to finish before acting on its transaction.'
+    const actionFn = this.api.transactionAction
+    if (!actionFn) return 'Transaction actions are unavailable.'
+    const current = this.getSnapshot()[tabId]
+    const prevTxn = current?.transaction?.connectionId === connectionId ? current.transaction : undefined
+    if (prevTxn?.actionInFlight) return undefined
+    const pendingTxn: TransactionIndicatorState = prevTxn
+      ? { ...prevTxn, actionInFlight: action, actionError: undefined }
+      : { connectionId, tranCount: 0, tranState: 'unknown', xactState: 'unknown', actionInFlight: action }
+    this.update(tabId, { ...current, transaction: pendingTxn })
+    let response: Awaited<ReturnType<NonNullable<QueryApi['transactionAction']>>>
+    try { response = await actionFn({ connectionId, sessionId: tabId, tabId, action }) } catch (failure) {
+      const msg = errorText(failure)
+      if (!this.disposed && this.documents.get(tabId)?.connectionId === connectionId) {
+        const after = this.getSnapshot()[tabId]
+        if (after?.transaction) this.update(tabId, { ...after, transaction: { ...after.transaction, actionInFlight: undefined, actionError: msg } })
+      }
+      return msg
+    }
+    if (this.disposed || this.documents.get(tabId)?.connectionId !== connectionId) return undefined
+    const after = this.getSnapshot()[tabId]
+    if (!response.ok) {
+      if (sessionGone.has(response.code)) {
+        this.sessionEnded(tabId)
+        return response.error
+      }
+      if (after?.transaction) {
+        const error3930 = response.error.includes('3930')
+        const updated: TransactionIndicatorState = {
+          ...after.transaction,
+          actionInFlight: undefined,
+          actionError: response.error,
+          ...error3930 ? { tranState: 'uncommittable' as const, xactState: 'uncommittable' as const } : {}
+        }
+        this.update(tabId, { ...after, transaction: updated })
+        this.scheduleTxnWarning(tabId, updated)
+      }
+      return response.error
+    }
+    const result = response.value
+    if (result.tranState === 'none' || result.tranCount === 0) {
+      this.clearTxnWarningTimer(tabId)
+      this.txnWarnedOpenedAt.delete(tabId)
+      const nextBigQuery = after?.bigQuerySession?.connectionId === connectionId
+        ? { connectionId, info: { ...after.bigQuerySession.info, transaction: 'none' as const } }
+        : after?.bigQuerySession
+      this.update(tabId, { ...after, transaction: undefined, ...nextBigQuery ? { bigQuerySession: nextBigQuery } : {} })
+      return undefined
+    }
+    const nextTxn: TransactionIndicatorState = {
+      connectionId,
+      tranCount: result.tranCount,
+      tranState: result.tranState,
+      xactState: result.xactState,
+      ...(result.tranOpenedAt ?? prevTxn?.tranOpenedAt) !== undefined ? { tranOpenedAt: result.tranOpenedAt ?? prevTxn?.tranOpenedAt } : {},
+      inspected: true
+    }
+    this.update(tabId, { ...after, transaction: nextTxn })
+    this.scheduleTxnWarning(tabId, nextTxn)
+    return undefined
   }
   /**
    * Reset in the query bar: sets the tab's BigQuery session's @@dataset_project_id and @@dataset_id back to NULL, so the
@@ -707,6 +870,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       timeoutSeconds: connection.options?.advanced?.commandTimeout ?? settings['queryExecution.executionTimeout'],
       // Stop on error is SQL Server's (GO batches); a BigQuery query is one job, and main refuses the option for it.
       ...settings['queryExecution.stopOnError'] && connection.providerId !== 'bigquery' ? { stopOnError: true } : {},
+      ...settings['queryExecution.sqlServer.openTransactionFallbackProbe'] && connection.providerId !== 'bigquery' ? { probeTransactionFallback: true } : {},
       ...settings['queryResults.grid.discardResults'] ? { discardResults: true } : {},
       // BigQuery: Options' cap goes with every job when the connection sets none (the backend prefers the connection's),
       // and Bytes only leaves the dollars out of Messages.
@@ -1085,7 +1249,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const held = before?.jobs?.filter(job => job.jobId !== attach?.jobId)
     const reported = new Map<string, TabJob>()
     // A re-attached job has run since it was created, which the job prompt names.
-    this.update(tabId, { running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(), ...attach ? { kind: 'attach' as const, jobId: attach.jobId, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
+    this.clearTxnWarningTimer(tabId)
+    const previousTxn = before?.transaction?.connectionId === connection.id ? { ...before.transaction, actionError: undefined } : undefined
+    this.update(tabId, { running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(), ...attach ? { kind: 'attach' as const, jobId: attach.jobId, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
     // The text's version and scope as sent, read before the gate: an edit while it waits must not make the run's error
     // locations point into the edited text.
     const revision = this.documents.revision(tabId), sqlScope = sql === this.documents.getModel(tabId)?.getValue() ? 'document' as const : 'selection' as const
@@ -1212,7 +1378,36 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // A re-attach that adopted its job's session (a tab restored after a restart) runs in that session from now on, whatever
     // the setting says for new tabs.
     if (attach && bigQuerySession && !this.documents.get(tabId)?.bigQueryMode) this.documents.update(tabId, { bigQueryMode: 'session' })
-    this.update(tabId, { summary, error, session: liveSession, ...bigQuerySession ? { bigQuerySession } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...jobs.length ? { jobs } : {} })
+    const prevTabTxn = before?.transaction?.connectionId === connection.id ? before.transaction : undefined
+    let liveTxn: TransactionIndicatorState | undefined
+    if (this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId)) {
+      if (summary?.tranState !== undefined) {
+        if (summary.tranState !== 'none') {
+          const openedAt = summary.tranOpenedAt ?? prevTabTxn?.tranOpenedAt
+          liveTxn = {
+            connectionId: connection.id,
+            tranCount: summary.tranCount ?? (summary.tranState === 'open' ? 1 : 0),
+            tranState: summary.tranState,
+            xactState: summary.xactState ?? 'unknown',
+            ...openedAt !== undefined ? { tranOpenedAt: openedAt } : {}
+          }
+        }
+      } else if (sessionGone.has(code) || (!bigQuery && summary && !fresh && summary.spid === undefined)) {
+        liveTxn = undefined
+      } else if (bigQuerySession) {
+        if (bigQuerySession.info.transaction === 'open') {
+          liveTxn = { connectionId: connection.id, tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: prevTabTxn?.tranOpenedAt ?? this.now() }
+        } else if (bigQuerySession.info.transaction === 'unknown') {
+          liveTxn = { connectionId: connection.id, tranCount: 0, tranState: 'unknown', xactState: 'unknown', ...prevTabTxn?.tranOpenedAt !== undefined ? { tranOpenedAt: prevTabTxn.tranOpenedAt } : {} }
+        }
+      } else if (fresh || attach?.adopt === false || preview || summary?.status === 'superseded') {
+        liveTxn = prevTabTxn
+      } else {
+        liveTxn = prevTabTxn
+      }
+    }
+    this.update(tabId, { summary, error, session: liveSession, ...bigQuerySession ? { bigQuerySession } : {}, ...liveTxn ? { transaction: liveTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...jobs.length ? { jobs } : {} })
+    this.scheduleTxnWarning(tabId, liveTxn)
     // A job that carries on in BigQuery is never unseen: the tab says so, and re-attaches once its connection is back.
     // A re-attach that failed for a passing reason on a live connection is not one whose connection went away.
     const lost = jobs.filter(job => !job.detached && job.state === 'running' && !held?.includes(job) && !keptFailed.includes(job) && (job.jobId !== attach?.jobId || backendGone.has(lostCode)))
@@ -1445,7 +1640,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (strict && prepared.stopping.some(tab => this.getSnapshot()[tab.id]?.running?.queryId === tab.queryId))
       throw new Error('A cancelled query has not reported completion. Its outcome may be unknown; no tabs were closed. Review its state before trying again.')
   }
-  dispose(): void { this.disposed = true; for (const gated of this.gated.values()) gated.stop.abort(); this.gated.clear(); this.subscription.dispose(); this.statistics.dispose(); this.sources.clear(); this.executionVersions.clear(); this.clearListeners(); this.publish({}) }
+  dispose(): void { this.disposed = true; for (const timer of this.txnWarningTimers.values()) clearTimeout(timer); this.txnWarningTimers.clear(); this.txnWarnedOpenedAt.clear(); for (const gated of this.gated.values()) gated.stop.abort(); this.gated.clear(); this.subscription.dispose(); this.statistics.dispose(); this.sources.clear(); this.executionVersions.clear(); this.clearListeners(); this.publish({}) }
 }
 
 /** Captures non-default per-cell storage caps for a run so truncation labels reflect the run's actual limits. */

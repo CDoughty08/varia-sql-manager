@@ -270,7 +270,8 @@ noted where it matters.
 | `query.attach` | invoke, events on the port | unary with EVENTs | query | none; BigQuery only. Re-attaches a tab to a job by reference ([Re-attaching to jobs](bigquery.md#re-attaching-to-jobs)); events, summary, session map and stamping as `query.execute`'s; Stop is `query.cancel` |
 | `results.remoteQuery` | invoke, events on the port | unary with EVENTs | query | none; BigQuery only; Stop is `query.cancel` ([Remote results](#remote-results)) |
 | `query.session.close` | invoke | unary | control | 30 s, 60 s with `transaction: 'commit'` (a BigQuery close waits for a stopped job and ends the session within them); answered locally `{ closed: false }` for an ended generation or with no backend |
-| `query.session.state` | invoke | unary | control | 5 s; answered locally `SESSION_LOST` for an ended generation or with no backend. BigQuery adds `job: 'running' \| 'none'` |
+| `query.session.state` | invoke | unary | control | 5 s; answered locally `SESSION_LOST` for an ended generation or with no backend. Optional `inspectXactState: true` also reads `XACT_STATE()` on the idle session (`{ xactState }`). BigQuery adds `job: 'running' \| 'none'` |
+| `query.transactionAction` | invoke | unary | control (`BothMethods`) | 60 s; executes `commit` (1 level), `commitAll` (`WHILE @@TRANCOUNT > 0 COMMIT`, SQL Server only), or `rollback` (`ROLLBACK TRANSACTION`) on an idle tab session, answering `{ tranCount, tranState, xactState, tranOpenedAt? }`; refuses non-executing `SET` options cleanly |
 | `results.visibility` | invoke (`ResultVisibilityService`) | unary | control | 10 s (note 1 below) |
 | `results.read` | port | stream | results | 60 s |
 | `results.close` | port | unary | control | 10 s |
@@ -985,12 +986,12 @@ error raised before its first result set cut short; not the one that stopped a `
 after the script (both absent when it was lost or never opened) (status bar: `login (spid)`). Varia sends no SQL on the session after the script, so the next script
 sees the previous `@@ROWCOUNT` and `@@ERROR`, and `DBCC INPUTBUFFER` shows the user's last SQL until a state read (below).
 
-**Transaction state.** `query.session.state { sessionId }` runs `SELECT @@TRANCOUNT;` in an idle session and answers
-`{ transactionCount, checked }` (control lane, 5 s, never waits). Running: `SESSION_BUSY`; unknown: `SESSION_CLOSED`
+**Transaction state & live observer.** After `query.execute` finishes on a SQL Server tab (including failed or cancelled runs while the session stays open), an out-of-band observer runs on a separate short-timeout pooled connection (without touching `@@ROWCOUNT`, `@@ERROR`, or session `SET` options) matching `(@spid, @client)` (`sys.dm_exec_sessions` + `sys.dm_exec_connections` + active transaction begin time) using `LivePlanSql` permission scoping, returning `{ tranCount, tranState, xactState, tranOpenedAt }` on `QueryResult` (degrading cleanly to `'unknown'` on missing SPID/connection id or denied DMV permissions, or `'uncommittable'` on Error 3930). `queryExecution.sqlServer.openTransactionFallbackProbe` (off by default) opts into running `SELECT @@TRANCOUNT, XACT_STATE();` directly on the session when DMVs are denied. BigQuery `QueryResult` mirrors `BigQueryTabSession.Transaction` (`open | none | unknown`). `query.session.state { sessionId, inspectXactState? }` runs `SELECT @@TRANCOUNT;` (or `SELECT @@TRANCOUNT, XACT_STATE();` lazily when opening the TXN popover with `inspectXactState: true`) in an idle session and answers
+`{ transactionCount, checked, xactState? }` (control lane, 5 s, never waits). Running: `SESSION_BUSY`; unknown: `SESSION_CLOSED`
 ("This query has no open SQL session."); found lost: closed, `SESSION_LOST` ("The SQL session was lost, so SQL Server
 rolled back its transaction."); for an ended generation or with no backend main answers `SESSION_LOST` itself (`sentences.sessionEnded`:
 "The SQL session ended with the SQL backend, so SQL Server rolled back its transaction."). Under `SET SHOWPLAN_XML`, `_TEXT`,
-`_ALL`, `NOEXEC`, `PARSEONLY` or `FMTONLY ON` it answers `{ transactionCount: 0, checked: false }`, options untouched.
+`_ALL`, `NOEXEC`, `PARSEONLY` or `FMTONLY ON` it answers `{ transactionCount: 0, checked: false }`, options untouched. `query.transactionAction { connectionId, sessionId?, tabId?, action }` (`commit` | `commitAll` | `rollback`, 60 s control lane, `BothMethods`) commits or rolls back an idle tab transaction explicitly; SQL Server refuses when non-executing `SET` options are on without altering them, and BigQuery serializes through `BigQueryTabSession.Queue` with `HoldsJob`/`Tail` guards.
 The read is a statement in the session, and the renderer reads every idle connected query a flow covers, not only those
 it then asks about: a kept session then sees `@@ROWCOUNT` 1, `@@ERROR` 0, and other sessions see `SELECT @@TRANCOUNT;` as
 its most recent SQL (`DBCC INPUTBUFFER`, `sys.dm_exec_input_buffer`). A cancel does not roll

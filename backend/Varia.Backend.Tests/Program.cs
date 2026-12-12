@@ -226,6 +226,14 @@ if (args is ["--sql-definition-checks"])
     Console.WriteLine("Passed " + passed + " SQL definition checks.");
     return;
 }
+if (args is ["--transaction-checks"])
+{
+    await TransactionObserverChecks.RunAsync(Check);
+    SessionChecks.Run(Check);
+    await BigQuerySessionChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " transaction observer and session checks.");
+    return;
+}
 if (args is ["--diff-checks"])
 {
     DiffChecks.Run(Check);
@@ -900,6 +908,7 @@ if (liveGroup is null)
         ("ConnectionFailure.Identity", () => ConnectionFailureChecks.IdentityAsync(Check)),
         ("Session", Sync(() => SessionChecks.Run(Check))),
         ("SessionDisconnect", Sync(() => SessionChecks.DisconnectDuringSessionOpen(Check))),
+        ("TransactionObserver", () => TransactionObserverChecks.RunAsync(Check)),
         ("Plan", Sync(() => { PlanChecks.Run(Check); ActualPlanRecoveryChecks.Run(Check); })),
         ("EstimatedPlan", Sync(() => EstimatedPlanChecks.Run(Check))),
         ("QueryParse", () => QueryParseChecks.RunOfflineAsync(Check)),

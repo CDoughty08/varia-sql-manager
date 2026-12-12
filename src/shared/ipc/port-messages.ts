@@ -319,6 +319,10 @@ export const queryResultSchema = z.object({
   indexStale: count.min(1).optional(),
   // BigQuery: the tab's session after the run (docs/bigquery.md, Session defaults).
   bigQuerySession: bigQuerySessionInfoSchema.optional(),
+  tranCount: count.optional(),
+  tranState: z.enum(['none', 'open', 'uncommittable', 'unknown']).optional(),
+  xactState: z.enum(['committable', 'uncommittable', 'none', 'unknown']).optional(),
+  tranOpenedAt: count.optional(),
   budget: z.object({ usedBytes: count, globalBytes: count, queryBytes: count, seq: count, stoppedBytes: count.min(1).optional() }).strict(), completedAt: z.string().max(40),
   // The session's @@SPID (a smallint) and SUSER_SNAME(), read when it opened.
   ...session, spid: session.spid.optional()

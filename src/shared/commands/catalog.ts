@@ -378,6 +378,18 @@ export const commandCatalog = {
     title: 'Reset Client Statistics', category: 'Query', icon: 'clear-all', precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     menus: [{ menu: 'query', group: '1_execute', order: 9, mnemonic: 'r' }]
   },
+  'query.commitTransaction': {
+    title: 'Commit Open Transaction', category: 'Query', icon: 'check', keywords: ['transaction', 'commit', 'trancount'],
+    precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction',
+    providers: both, methods: ['query.transactionAction'],
+    unavailableHint: 'Connect an idle query tab with an open transaction to commit it.'
+  },
+  'query.rollbackTransaction': {
+    title: 'Roll Back Open Transaction', category: 'Query', icon: 'discard', keywords: ['transaction', 'rollback', 'trancount', 'abort'],
+    precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction',
+    providers: both, methods: ['query.transactionAction'],
+    unavailableHint: 'Connect an idle query tab with an open transaction to roll it back.'
+  },
   // A BigQuery tab's own "Don't ask again" for the cost-threshold prompt (docs/bigquery.md, Cost): ticked while it asks.
   'query.askBeforeCostlyQueries': {
     title: 'Ask Before Costly Queries in This Tab', category: 'Query', icon: 'bell', keywords: ['bigquery', 'cost', 'prompt', 'threshold', 'estimate', 'ignore', 'skip', 'warning', 'bytes'],

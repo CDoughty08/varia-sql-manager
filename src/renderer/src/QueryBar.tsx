@@ -17,6 +17,7 @@ import MultiTargetPopover, { multiTargetTriggerSummary, resolveMultiTargets } fr
 import ClientStatisticsToggle from './statistics/ClientStatisticsToggle'
 import BigQueryCostChip from './BigQueryCostChip'
 import BigQuerySessionChip, { DatasetOverridePill, useDatasetOverride } from './BigQuerySessionChip'
+import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarReturn, toolbarStop, withKey, type QueryContextModel } from './query-context'
 import { documentUri } from './services/documents'
 
@@ -352,8 +353,9 @@ export function QueryElapsed({ startedAt }: { startedAt: number }) {
  * moves to its nearest enabled neighbor. F5 runs the query from the bar or editor.
  */
 export default function QueryBar({ tabId, onActivate, status }: { tabId?: string; onActivate?: () => void; status?: EditorStatusService }) {
-  const { commands, documents } = useWorkbench()
+  const { commands, documents, queries } = useWorkbench()
   const { tab, model, running, startedAt } = useQueryContext(tabId)
+  const query = useServiceSnapshot(queries)[tab?.id ?? '']
   const scope = useExecutionScope(tabId, status)
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
@@ -396,7 +398,8 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   }
   useLayoutEffect(settle, [
     tabId, tab?.id, tab?.kind, tab?.provider, tab?.connectionId, isMulti, isCross, tab?.crossView,
-    running, canExecute, canCancel, model.live, model.connection?.id, model.connection?.lost, model.database
+    running, canExecute, canCancel, model.live, model.connection?.id, model.connection?.lost, model.database,
+    query?.transaction?.tranState, query?.transaction?.tranCount
   ])
   const activate = (focusEditor = false) => {
     if (!tabId) return
@@ -465,6 +468,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
         <PlanMenuButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />
         <ClientStatisticsToggle args={commandArgs} onBeforeExecute={beforeButtonExecute} />
       </>}
+      {!isMulti && tab && <ConnectedOpenTransactionChip tabId={tab.id} placement="below" variant="toolbar" />}
     </div>
     <div className="query-connection" role="group" aria-label={isMulti ? 'Targets' : 'Connection'} data-multi-server={isMulti ? '' : undefined} data-lost={!isMulti && model.connection?.lost || undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle}>
       {isMulti && tab ? <MultiTargetPopover tabId={tab.id} onActivate={() => activate(false)} /> : <>

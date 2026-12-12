@@ -112,8 +112,8 @@ internal sealed partial class SqlService
             || args.TimeoutSeconds is < 0 or > 86400 || args.StartLine is < 1 or > 1_000_000 || args.StartColumn is < 1 or > 1_000_000 || !Guid.TryParse(args.QueryId, out _) || !Guid.TryParse(args.SessionId, out _))
             throw new RequestException("INVALID_PARAMS", "Query text, ID, session, timeout, or row limit is invalid.");
         // SQL Server's options have no BigQuery meaning; main refuses them first (methods.ts, providerOptionsAllow).
-        if (args.StopOnError || args.IncludeActualPlan || args.IncludeLivePlan || args.IncludeClientStatistics)
-            throw new RequestException("UNSUPPORTED_PROVIDER", "Stop on error, actual and live plans and client statistics are not available for BigQuery connections.");
+        if (args.StopOnError || args.IncludeActualPlan || args.IncludeLivePlan || args.IncludeClientStatistics || args.ProbeTransactionFallback)
+            throw new RequestException("UNSUPPORTED_PROVIDER", "Stop on error, actual and live plans, client statistics and fallback transaction probing are not available for BigQuery connections.");
         if (args.NoDefaultDataset && args.Dataset is not null)
             throw new RequestException("INVALID_PARAMS", "A query cannot name both a dataset and no default dataset.");
         // The connection's default dataset and location from one snapshot, as bigquery.setDefaultDataset may change both
@@ -853,12 +853,18 @@ internal sealed partial class SqlService
         if (context is not null) context.Unsent = () => store.Release(descriptors.Select(set => set.ResultId));
         var finalJob = WithChildTables(summary ?? (created ? new BigQueryJobSummary(project, jobId, location) : null), childTables);
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
+        var hasTabSession = !outside && session.Id is not null && (attach is null || sessionJob) && bigQuery.FindSession(args.SessionId) == session;
+        var bqTxn = hasTabSession ? BigQueryService.TransactionSnapshot(session) : default;
         return new(descriptors, discarded, output, recordsAffected, watch.ElapsedMilliseconds, status, failure, status is "completed" ? 1 : 0, 1,
             dataset ?? "", messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, Job: finalJob,
             IndexStale: search.StaleMarkOf(args.ConnectionId),
             // The tab's own session as the query bar shows it; none for a run outside it (Fresh each run, Open Results).
             // A session the tab let go of while the run went on (closed with Leave it running) is no longer the tab's.
-            BigQuerySession: !outside && session.Id is not null && (attach is null || sessionJob) && bigQuery.FindSession(args.SessionId) == session ? BigQueryService.Info(session) : null);
+            BigQuerySession: hasTabSession ? BigQueryService.Info(session) : null,
+            TranCount: hasTabSession ? bqTxn.TranCount : null,
+            TranState: hasTabSession ? bqTxn.TranState : null,
+            XactState: hasTabSession ? bqTxn.XactState : null,
+            TranOpenedAt: hasTabSession ? bqTxn.TranOpenedAt : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

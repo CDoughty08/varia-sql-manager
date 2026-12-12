@@ -136,7 +136,7 @@ export const requestSchemas = {
     timeoutSeconds: z.number().int().min(0).max(86400), stopOnError: z.boolean().optional(), includeActualPlan: z.boolean().optional(), includeClientStatistics: z.boolean().optional(), includeLivePlan: z.boolean().optional(), discardResults: z.boolean().optional(),
     maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), prices: z.boolean().optional(), preview: bigQueryPreviewTargetSchema.optional(),
     residence: z.enum(['automatic', 'memory', 'windowed']).optional(), windowCacheMiB: z.number().int().min(16).max(4096).optional(), jobKey: jobKeySchema.optional(),
-    noSession: z.literal(true).optional()
+    noSession: z.literal(true).optional(), probeTransactionFallback: z.boolean().optional()
   }).strict().refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A query cannot name both a dataset and no default dataset.'),
   'query.executeMulti': queryExecuteMultiSchema,
   'query.parse': queryParseRequestSchema,
@@ -148,7 +148,10 @@ export const requestSchemas = {
     .refine(params => !(params.keepJob && params.cancelJob) && !((params.keepJob || params.cancelJob) && params.transaction), 'A job is left running or cancelled, and its transaction is not asked about.'),
   // Main checks the renderer owns the result, and every value list its filters name, in that generation before sending it.
   'results.remoteQuery': resultsRemoteQuerySchema,
-  'query.session.state': z.object({ sessionId: z.uuid() }).strict(),
+  'query.session.state': z.object({ sessionId: z.uuid(), inspectXactState: z.boolean().optional() }).strict(),
+  'query.transactionAction': z.object({
+    connectionId, sessionId: z.uuid().optional(), tabId: z.string().min(1).max(128).optional(), action: z.enum(['commit', 'commitAll', 'rollback'])
+  }).strict().refine(params => params.sessionId !== undefined || params.tabId !== undefined, 'A sessionId or tabId is required.'),
   // Distinct, as C# checks (SqlService.SetVisibility); an empty set says no result is shown.
   'results.visibility': z.object({ source: z.uuid(), seq: z.number().int().min(1).max(2 ** 31 - 1), visible: z.array(z.number().int().min(1).max(0xffffffff)).max(limits.visibility.maxResults).refine(ids => new Set(ids).size === ids.length, 'Result ids must be distinct.') }).strict(),
   'explorer.children': explorerChildrenParamsSchema,
@@ -221,7 +224,16 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'query.parse': queryParseResultSchema,
   'connections.identity': z.object({ principal: principal.optional() }).strict(),
   'connections.disconnect': z.object({ disconnected: z.boolean(), failedAborts: z.number().int().min(0).max(2 ** 31 - 1).optional() }).strict(),
-  'query.session.state': z.object({ transactionCount: z.number().int().min(0).max(2 ** 31 - 1), checked: z.boolean(), job: z.enum(['running', 'none']).optional() }).strict(),
+  'query.session.state': z.object({
+    transactionCount: z.number().int().min(0).max(2 ** 31 - 1), checked: z.boolean(),
+    job: z.enum(['running', 'none']).optional(), xactState: z.enum(['committable', 'uncommittable', 'none', 'unknown']).optional()
+  }).strict(),
+  'query.transactionAction': z.object({
+    tranCount: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    tranState: z.enum(['none', 'open', 'uncommittable', 'unknown']),
+    xactState: z.enum(['committable', 'uncommittable', 'none', 'unknown']),
+    tranOpenedAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
+  }).strict(),
   // Steps carry SQL Server's text and names: bounded here as in C# (ActionSteps.Bound).
   'actions.execute': actionExecuteResultSchema,
   'agent.profile': agentProfileResultSchema,

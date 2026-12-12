@@ -499,6 +499,9 @@ export interface QueryOptions {
   /** BigQuery: Fresh each run (docs/bigquery.md, Session defaults): the query runs outside any session, creating none, so its
    *  SET, temp tables and variables last for this run only. SQL Server refuses it. */
   noSession?: true
+  /** SQL Server: opt-in post-batch fallback probe (SELECT @@TRANCOUNT, XACT_STATE()) when DMV permissions are denied.
+   *  Resets @@ROWCOUNT and @@ERROR after the script finishes. BigQuery refuses it. */
+  probeTransactionFallback?: boolean
 }
 /** A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults): its default project and dataset as
  *  Varia last read them (`defaultProjectSet` when the project is set, even to a value not shown), the temp tables its
@@ -687,6 +690,29 @@ export interface QueryResult {
   indexStale?: number
   /** BigQuery: the tab's session after the run, as the query bar shows it; absent for a run outside it (Fresh each run). */
   bigQuerySession?: BigQuerySessionInfo
+  /** Live transaction nesting count observed out-of-band after execution (`@@TRANCOUNT` or BigQuery `0 | 1`). */
+  tranCount?: number
+  /** Observed transaction health (`none` | `open` | `uncommittable` | `unknown`). */
+  tranState?: TransactionStateKind
+  /** `XACT_STATE()` when inspected or observed via Error 3930 / fallback probe (`unknown` until inspected). */
+  xactState?: XactStateKind
+  /** UTC epoch milliseconds when the active transaction was first opened/observed; preserved across batches while open. */
+  tranOpenedAt?: number
+}
+export type TransactionStateKind = 'none' | 'open' | 'uncommittable' | 'unknown'
+export type XactStateKind = 'committable' | 'uncommittable' | 'none' | 'unknown'
+export type TransactionActionKind = 'commit' | 'commitAll' | 'rollback'
+export interface TransactionActionParams {
+  connectionId: string
+  sessionId?: string
+  tabId?: string
+  action: TransactionActionKind
+}
+export interface TransactionActionResult {
+  tranCount: number
+  tranState: TransactionStateKind
+  xactState: XactStateKind
+  tranOpenedAt?: number
 }
 export const multiQueryTargetStatuses = ['committed', 'succeeded', 'rolledBack', 'commitInDoubt', 'failed', 'cancelled', 'timedOut', 'skipped'] as const
 export type MultiQueryTargetStatus = typeof multiQueryTargetStatuses[number]
@@ -776,7 +802,7 @@ export interface BigQueryJobSummary {
 }
 /** An idle session's open transaction as `query.session.state` read it: `checked` is false when its SET options (SHOWPLAN_*,
  *  NOEXEC, PARSEONLY or FMTONLY ON) kept the SELECT from returning @@TRANCOUNT, so it may hold one. */
-export interface SessionState { transactionCount: number; checked: boolean; /** BigQuery: whether the session holds a job running or detached in BigQuery. */ job?: 'running' | 'none' }
+export interface SessionState { transactionCount: number; checked: boolean; /** BigQuery: whether the session holds a job running or detached in BigQuery. */ job?: 'running' | 'none'; /** Lazy `XACT_STATE()` when `inspectXactState: true`. */ xactState?: XactStateKind }
 /** Orders each feature's memory reports. Results events and summaries share a sequence within a backend generation. */
 export interface MemoryOrder { generation: number; seq: number }
 /** One of the largest results a results.memory event names: its rows as read and what holds them now. `progress` (0 to
@@ -1199,8 +1225,10 @@ export interface RpcMethods {
    *  `abortOnRefusedCommit` (default true) lets a BigQuery commit refused on an unchecked session end the session anyway;
    *  the result's `note` says what became of a BigQuery commit or of the session's end. */
   'query.session.close': { params: { sessionId: string; transaction?: SessionEnd; abortOnRefusedCommit?: boolean; keepJob?: true; cancelJob?: true }; result: SessionCloseResult }
-  /** An idle session's @@TRANCOUNT, read before it ends; see SessionState. */
-  'query.session.state': { params: { sessionId: string }; result: SessionState }
+  /** An idle session's @@TRANCOUNT (and optionally XACT_STATE() when `inspectXactState` is true); see SessionState. */
+  'query.session.state': { params: { sessionId: string; inspectXactState?: boolean }; result: SessionState }
+  /** Executes COMMIT TRANSACTION, Commit All, or ROLLBACK TRANSACTION on an idle tab session. */
+  'query.transactionAction': { params: TransactionActionParams; result: TransactionActionResult }
   /** The results whose grids are shown in any window now: the whole set each time, replacing the last (an advisory hint for
    *  the backend's memory policy). `visible` is how many ids the backend's visible set holds; `applied` is false for a set
    *  older than one it already applied. */
@@ -1628,8 +1656,10 @@ export interface VariaApi {
   /** Ends a query's session; `transaction` commits or rolls back its open transaction first. A commit that fails leaves
    *  the session open, with its transaction. The result's `note` says what became of a BigQuery commit or session end. */
   closeQuerySession(sessionId: string, options?: SessionCloseOptions): Promise<ApiResult<SessionCloseResult>>
-  /** Reads an idle query session's open transaction before it ends. A busy, lost or unknown session is an error value. */
-  querySessionState(sessionId: string): Promise<ApiResult<SessionState>>
+  /** Reads an idle query session's open transaction (and optionally XACT_STATE() when opening the TXN popover). */
+  querySessionState(sessionId: string, options?: { inspectXactState?: boolean }): Promise<ApiResult<SessionState>>
+  /** Commits, commits all nested levels, or rolls back an idle query tab's open transaction. */
+  transactionAction(params: TransactionActionParams): Promise<ApiResult<TransactionActionResult>>
   /** Tells the backend which results' grids are shown in any window (the whole set, replacing the last). */
   setResultVisibility(params: ResultsVisibilityParams): Promise<ApiResult<ResultsVisibilityResult>>
   getBackendState(): Promise<ApiResult<BackendState>>
