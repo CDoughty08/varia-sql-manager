@@ -5,6 +5,7 @@ import { documentProvider } from '../documents'
 import EmptyState from '../kit/EmptyState'
 import PlanViewer from './PlanViewer'
 import type { PlanMissingIndexTarget } from './PlanProperties'
+import { isPlanSqlConnection, resolvePlanSqlConnectionId } from './missing-index-script'
 
 export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: { state: EstimatedPlanState; tabId: string; visible: boolean; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
   const { documents, queries, connections, planPreparation } = useWorkbench()
@@ -18,10 +19,11 @@ export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: 
   useServiceSelector(documents, snapshot => snapshot.busy)
   const connState = useServiceSelector(connections, list => {
     const conn = connectionId ? list.find(item => item.id === connectionId) : undefined
-    return conn ? `${conn.id}:${conn.providerId}:${conn.lost ? 1 : 0}:${conn.lifecycle?.state ?? ''}` : ''
+    return conn ? `${conn.id}:${conn.providerId}:${conn.lost ? 1 : 0}:${conn.lifecycle?.state ?? ''}:${isPlanSqlConnection(conn) ? 1 : 0}` : ''
   })
   const isBigQuery = documentProvider(tab) === 'bigquery' || connState.includes(':bigquery:')
   const canEstimate = !!tab && !tab.multiMode && !isBigQuery && queries.canExecute(tabId)
+  const planConnectionId = connState.endsWith(':1') ? connectionId : undefined
   const sources = useMemo(() => state.result?.plans.map((plan, index) => ({
     key: `${state.requestId}:${index}`, label: `Estimated plan ${index + 1} · Batch ${plan.batchNumber}, repetition ${plan.iteration}`,
     batchLabel: `Estimated · Batch ${plan.batchNumber}${plan.iteration > 1 ? `, repetition ${plan.iteration}` : ''}`,
@@ -41,9 +43,9 @@ export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: 
       : state.error ? <div role="alert"><EmptyState icon="error" title="Estimated plan unavailable" detail={state.error} /></div>
       : !sources.length ? <EmptyState icon="execution-plan" detail="SQL Server returned no estimated plan for this selection. Some statements do not produce a plan; temporary objects created by the selection are not created during estimation." />
       : <PlanViewer key={state.requestId} sources={sources} identity={'estimated:' + state.requestId} scope={tabId} visible={visible}
-        connectionId={tab?.connectionId} database={tab?.database || state.result?.database || undefined}
+        connectionId={planConnectionId} database={tab?.database || state.result?.database || undefined}
         openQueryTab={openQueryTab ?? (documents.newQuery ? (sql, target) => {
-          const conn = target.connectionId && (!connections?.get || (connections.get(target.connectionId) && !connections.get(target.connectionId)?.lost)) ? target.connectionId : null
+          const conn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null
           documents.newQuery(sql, target.title, conn, target.database, false)
           documents.focusActive?.()
         } : undefined)}

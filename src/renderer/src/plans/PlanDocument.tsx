@@ -1,8 +1,16 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useWorkbench } from '../core/WorkbenchContext'
 import PlanViewer from './PlanViewer'
 import type { PlanMissingIndexTarget } from './PlanProperties'
+import { isPlanSqlConnection, resolvePlanSqlConnectionId } from './missing-index-script'
 import { documentXmlLocations, locateXml, targetAtXmlOffset, type PlanXmlTarget } from './navigation'
+import type { ExternalStore } from '../core/types'
+
+function useOptionalSelector<T, R>(store: ExternalStore<T> | undefined, select: (snapshot: T) => R, fallback: R): R {
+  const subscribe = store?.subscribe ?? (() => () => {})
+  const read = () => store?.getSnapshot ? select(store.getSnapshot()) : fallback
+  return useSyncExternalStore(subscribe, read, read)
+}
 
 interface SourceBookkeeping { entry?: { offset: number; revision: number }; preserve: boolean }
 // The editor area unmounts a plan document whose tab is not showing, so the XML entry position that keeps the
@@ -11,8 +19,20 @@ const bookkeeping = new WeakMap<object, SourceBookkeeping>()
 
 /** Keep the original text model for Save, recovery and an editable XML source view. */
 export default function PlanDocument({ documentId, source, onSource, openQueryTab }: { documentId: string; source: boolean; onSource(value: boolean): void; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
-  const { documents, planPreparation } = useWorkbench()
-  const doc = documents.get?.(documentId)
+  const { documents, planPreparation, connections } = useWorkbench()
+  const docContext = useOptionalSelector(documents, snapshot => {
+    const item = snapshot.documents.find(entry => entry.id === documentId)
+    return item ? `${item.connectionId ?? ''}\0${item.database}` : ''
+  }, (() => {
+    const item = documents.get?.(documentId)
+    return item ? `${item.connectionId ?? ''}\0${item.database}` : ''
+  })())
+  const [rawConnectionId, docDatabase] = docContext ? docContext.split('\0') : ['', '']
+  const connectionId = useOptionalSelector(connections, list => {
+    if (!rawConnectionId) return undefined
+    const conn = list.find(item => item.id === rawConnectionId)
+    return isPlanSqlConnection(conn) ? rawConnectionId : undefined
+  }, rawConnectionId ? resolvePlanSqlConnectionId(rawConnectionId, connections) : undefined)
   const model = documents.getModel(documentId)
   const locations = useMemo(() => model && documentXmlLocations(model), [model])
   const [xmlTarget, setXmlTarget] = useState(() => planPreparation.takeXml(documentId))
@@ -64,9 +84,10 @@ export default function PlanDocument({ documentId, source, onSource, openQueryTa
       }}>XML source</button>
     </div>
     {!source && <PlanViewer key={documentId} sources={sources} identity={'document:' + documentId} scope={documentId} xmlNavigation={navigation}
-      connectionId={doc?.connectionId} database={doc?.database || undefined}
+      connectionId={connectionId} database={docDatabase || undefined}
       openQueryTab={openQueryTab ?? (documents.newQuery ? (sql, target) => {
-        documents.newQuery(sql, target.title, target.connectionId ?? null, target.database, false)
+        const boundConn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null
+        documents.newQuery(sql, target.title, boundConn, target.database, false)
         documents.focusActive?.()
       } : undefined)}
       navigateXml={target => { kept.preserve = false; kept.entry = undefined; setXmlTarget(target); onSource(true) }} />}

@@ -20,7 +20,7 @@ import { isCopyKey } from '../search/hit-actions'
 import { outlineCopyText } from './plan-copy'
 import { PlanPropertiesPane, type PlanMissingIndexTarget } from './PlanProperties'
 import StateChipPopover from '../kit/StateChipPopover'
-import { collectPlanMissingIndexes, formatMissingIndexImpact, generateMissingIndexBatchScript, resolveMissingIndexBatchDatabase } from './missing-index-script'
+import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 
 export interface PlanViewerHandle { getCamera(): Camera | undefined; setCamera(camera: Camera): void; restoreCamera(camera: Camera): void; getSelectedOperator(): string
   /** Selects a known operator, or clears the selection when given ''. Unknown non-empty ids are ignored. `onSelectionChanged` fires only when the selection changes, so linked viewers can echo it. */
@@ -623,22 +623,20 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     : { statement: current.sourceStatementIndex, revision: current.sourceRevision, ...selectedNode ? { operator: current.nodes.indexOf(selectedNode), nodeId: selectedNode.nodeId } : {} }
   const warnings = useMemo(() => [...allNodes.values()].filter(({ node }) => node.warnings.length).length, [allNodes])
   const missingIndexes = useMemo(() => collectPlanMissingIndexes(content.statements), [content.statements])
-  const missingIndexBatchSql = useMemo(() => missingIndexes.length > 1 ? generateMissingIndexBatchScript(missingIndexes.map(entry => entry.missingIndex)) : '', [missingIndexes])
+  const missingIndexBatchSql = useMemo(() => missingIndexes.length > 1 ? missingIndexes.map(entry => entry.sql).join('\n\n') : '', [missingIndexes])
   const [missingIndexOpen, setMissingIndexOpen] = useState(false)
   useEffect(() => {
     if (missingIndexOpen && !missingIndexes.length) setMissingIndexOpen(false)
   }, [missingIndexOpen, missingIndexes.length])
   const handleOpenQueryTab = useCallback((sql: string, target: PlanMissingIndexTarget) => {
     const resolvedDatabase = target.database ?? database
-    const resolvedConnectionId = target.connectionId ?? connectionId
+    const resolvedConnectionId = resolvePlanSqlConnectionId(target.connectionId ?? connectionId, connections)
     if (openQueryTab) {
       openQueryTab(sql, { ...target, connectionId: resolvedConnectionId, database: resolvedDatabase })
       return
     }
-    const liveConn = resolvedConnectionId && connections?.get ? connections.get(resolvedConnectionId) : undefined
-    const boundConn = resolvedConnectionId && (!connections?.get || (liveConn && !liveConn.lost)) ? resolvedConnectionId : null
     if (documents?.newQuery) {
-      documents.newQuery(sql, target.title, boundConn, resolvedDatabase, false)
+      documents.newQuery(sql, target.title, resolvedConnectionId ?? null, resolvedDatabase, false)
       documents.focusActive?.()
     }
   }, [openQueryTab, connectionId, database, connections, documents])
@@ -719,6 +717,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
         tone="warning"
         placement="below"
         align="start"
+        autoFocusPopover
         triggerClassName="plan-missing-index-chip"
         triggerTitle="View and script missing index suggestions"
         triggerAriaLabel={`Missing Index (${missingIndexes.length})`}
@@ -728,7 +727,10 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       >
         <div className="plan-missing-index-popover-head">
           <span className="plan-missing-index-popover-title"><Icon name="warning" className="state-chip-popover-icon" />Missing Index ({missingIndexes.length})</span>
-          <button type="button" className="plan-missing-index-popover-close" aria-label="Close missing index suggestions" onClick={() => setMissingIndexOpen(false)}>
+          <button type="button" className="plan-missing-index-popover-close" aria-label="Close missing index suggestions" onClick={() => {
+            setMissingIndexOpen(false)
+            viewer.current?.querySelector<HTMLButtonElement>('.plan-missing-index-chip')?.focus({ preventScroll: true })
+          }}>
             <Icon name="close" />
           </button>
         </div>
@@ -738,7 +740,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
           <button type="button" onClick={() => {
             setMissingIndexOpen(false)
             handleOpenQueryTab(missingIndexBatchSql, { database: resolveMissingIndexBatchDatabase(missingIndexes, database), title: 'Missing Indexes.sql' })
-          }}>Open All</button>
+          }}>Open All in Query</button>
         </div>}
         <div className="plan-missing-index-list">
           {missingIndexes.map((entry, idx) => <div key={`${entry.statementId}:${entry.indexPosition}:${idx}`} className="plan-missing-index-card">
@@ -748,6 +750,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
             </div>
             <div className="plan-missing-index-cols">
               {content.statements.length > 1 && <span>Statement {entry.statementIndex + 1}</span>}
+              {entry.equalityColumns.length === 0 && entry.inequalityColumns.length === 0 && <span>No key columns specified</span>}
               {entry.equalityColumns.length > 0 && <span>Equality: {entry.equalityColumns.join(', ')}</span>}
               {entry.inequalityColumns.length > 0 && <span>Inequality: {entry.inequalityColumns.join(', ')}</span>}
               {entry.includeColumns.length > 0 && <span>Include: {entry.includeColumns.join(', ')}</span>}

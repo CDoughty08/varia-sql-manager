@@ -13189,6 +13189,9 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .plan-tools .plan-missing-index-chip .codicon {
   color: var(--varia-notificationsWarningIcon-foreground);
 }
+.plan-tools .plan-missing-index-chip:hover .codicon {
+  color: var(--varia-button-secondaryHoverForeground);
+}
 .plan-tools .plan-missing-index-chip[aria-expanded="true"] .codicon {
   color: inherit;
 }
@@ -13268,11 +13271,19 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 }
 .plan-missing-index-actions button,
 .plan-missing-index-batch button {
+  border-color: var(--varia-button-border);
   padding: 2px 8px;
   font-size: var(--varia-size-xs);
 }
 @media (forced-colors: active) {
   .plan-tools .plan-missing-index-chip {
+    border-color: CanvasText;
+    color: CanvasText;
+  }
+  .plan-tools .plan-missing-index-chip[aria-expanded="true"] {
+    background: Highlight;
+    color: HighlightText;
     border-color: Highlight;
+    transition: none;
   }
 }

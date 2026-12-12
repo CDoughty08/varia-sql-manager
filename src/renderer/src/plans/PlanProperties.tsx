@@ -6,7 +6,7 @@ import type { PlanPropertiesTarget } from '../menus/targets'
 import { factText, selectedFacts } from '../menus/selected-facts'
 import type { SourceStatement } from './sources'
 import { discrepancyLabel, estimatedTotalRows, formatCostPercent, formatPlanMetric as amount, type OperatorCostInfo } from './diagnostics'
-import { buildMissingIndexEntries, generateMissingIndexBatchScript, resolveMissingIndexBatchDatabase } from './missing-index-script'
+import { buildMissingIndexEntries, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 import './diagnostics.css'
 
 export interface PlanMissingIndexTarget {
@@ -106,21 +106,19 @@ export function PlanProperties({ statement, node, cost, batchCostShare, liveRunn
   const data = statement?.diagnostics, diagnostic = node?.diagnostics
   const missingIndexes = data?.missingIndexes ?? []
   const missingIndexEntries = missingIndexes.length ? buildMissingIndexEntries(missingIndexes, statement?.id ?? '', 0) : []
-  const batchScript = missingIndexes.length > 1 ? generateMissingIndexBatchScript(missingIndexes) : ''
+  const batchScript = missingIndexEntries.length > 1 ? missingIndexEntries.map(entry => entry.sql).join('\n\n') : ''
   const operatorCostText = cost
     ? cost.statementPct !== undefined ? `${formatCostPercent(cost.statementPct)} (${amount(cost.ownCost)})` : amount(cost.ownCost)
     : 'Unavailable'
 
   const openScript = (sql: string, target: { readonly database?: string; readonly title?: string }) => {
+    const resolvedConn = resolvePlanSqlConnectionId(connectionId, workbench?.connections)
     if (onScriptMissingIndex) {
-      onScriptMissingIndex(sql, { connectionId, database: target.database ?? database, title: target.title })
+      onScriptMissingIndex(sql, { connectionId: resolvedConn, database: target.database ?? database, title: target.title })
       return
     }
-    const targetConn = connectionId && (!workbench?.connections?.get || (workbench.connections.get(connectionId) && !workbench.connections.get(connectionId)?.lost))
-      ? connectionId
-      : null
     if (workbench?.documents?.newQuery) {
-      workbench.documents.newQuery(sql, target.title, targetConn, target.database ?? database, false)
+      workbench.documents.newQuery(sql, target.title, resolvedConn ?? null, target.database ?? database, false)
       workbench.documents.focusActive?.()
     }
   }
@@ -178,18 +176,21 @@ export function PlanProperties({ statement, node, cost, batchCostShare, liveRunn
         <p className="plan-diagnostic-note">Optimizer suggestions and estimated impact; assess against the workload before creating an index.</p>
         {missingIndexEntries.length > 1 && <div className="plan-missing-index-batch">
           <button type="button" onClick={() => copyScript(batchScript, missingIndexEntries.length)}>Copy All</button>
-          <button type="button" onClick={() => openScript(batchScript, { database: resolveMissingIndexBatchDatabase(missingIndexEntries, database), title: 'Missing Indexes.sql' })}>Open All</button>
+          <button type="button" onClick={() => openScript(batchScript, { database: resolveMissingIndexBatchDatabase(missingIndexEntries, database), title: 'Missing Indexes.sql' })}>Open All in Query</button>
         </div>}
         {missingIndexEntries.map((entry, position) => {
           const index = entry.missingIndex
+          const hasKeyColumns = entry.equalityColumns.length > 0 || entry.inequalityColumns.length > 0
           return <div key={position} className="plan-diagnostic-detail">
-            <strong>{[index.database, index.schema, index.table].filter(Boolean).join('.')}</strong>
+            <strong>{entry.displayTarget || entry.table}</strong>
             <div className="plan-missing-index-actions">
               <button type="button" onClick={() => openScript(entry.sql, { database: entry.database || undefined, title: `${entry.indexName}.sql` })}>Script Missing Index…</button>
               <button type="button" onClick={() => copyScript(entry.sql, 1)}>Copy Script</button>
             </div>
             <Facts values={[
-              ['Estimated impact (%)', amount(index.impact)], ...index.columns.map(column => [column.usage || 'Usage unavailable', column.name] as const)
+              ['Estimated impact (%)', amount(index.impact)],
+              ...!hasKeyColumns ? [['Key columns', 'No key columns specified'] as const] : [],
+              ...index.columns.map(column => [column.usage || 'Usage unavailable', column.name] as const)
             ]} />
           </div>
         })}

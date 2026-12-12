@@ -3,6 +3,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EmptyState from '../kit/EmptyState'
 import PlanViewer from './PlanViewer'
 import type { PlanMissingIndexTarget } from './PlanProperties'
+import { isPlanSqlConnection, resolvePlanSqlConnectionId } from './missing-index-script'
 import PlanComparison from './PlanComparison'
 import { retainedPlanLimits, type RetainedPlan } from './RetainedPlansService'
 import type { ExternalStore } from '../core/types'
@@ -27,7 +28,9 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
   const entry = history.entries.find(entry => entry.id === selected) ?? history.entries[0]
   const entryConnectionId = useOptionalSelector(connections, list => {
     const id = entry?.context.connectionId
-    return id && list.some(item => item.id === id && !item.lost) ? id : undefined
+    if (!id) return undefined
+    const conn = list.find(item => item.id === id)
+    return isPlanSqlConnection(conn) ? id : undefined
   }, entry?.context.connectionId)
   const entryDatabase = entry ? (entry.outcome.database || entry.context.database || undefined) : undefined
   const sources = useMemo(() => entry ? [{ key: entry.sourceKey, label: entry.label, batchNumber: entry.batchNumber, iteration: entry.iteration,
@@ -74,7 +77,7 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
       {active && <PlanViewer key={'viewer:' + entry.id} sources={sources} identity={'retained:' + entry.id}
         connectionId={entryConnectionId} database={entryDatabase}
         openQueryTab={openQueryTab ?? (documents?.newQuery ? (sql, target) => {
-          const targetConn = target.connectionId && (!connections?.get || (connections.get(target.connectionId) && !connections.get(target.connectionId)?.lost)) ? target.connectionId : null
+          const targetConn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null
           documents.newQuery(sql, target.title, targetConn, target.database, false)
           documents.focusActive?.()
         } : undefined)}

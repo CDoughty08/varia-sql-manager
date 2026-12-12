@@ -1,4 +1,5 @@
 import type { PlanStatement } from '../../../shared/plans'
+import { isBigQueryConnection, isLiveConnection, type ConnectionAvailability } from '../services/connection-availability'
 
 export type PlanMissingIndex = NonNullable<PlanStatement['diagnostics']>['missingIndexes'][number]
 
@@ -20,9 +21,9 @@ export interface MissingIndexScriptEntry {
 
 const maxSqlIdentifierLength = 128
 
-/** Strips ASCII control characters and Unicode line separators so identifiers and SQL comments stay single-line and safe. */
+/** Strips ASCII/C1 control characters, Unicode format/bidi controls, and line/paragraph separators. */
 export function stripControlChars(value: string): string {
-  return value.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, '')
+  return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, '')
 }
 
 /** Unquotes Showplan XML `[...]` bracketed identifiers (`[[db]]]`, `[Order]]Date]`, `[dbo]`) before re-quoting. */
@@ -40,12 +41,17 @@ export function quoteSqlIdentifier(raw: string): string {
   return `[${cleaned.replace(/\]/g, ']]')}]`
 }
 
-/** Sanitizes an identifier fragment strictly to `[A-Za-z0-9_]` for generated index names. */
-export function sanitizeIndexNameSegment(raw: string): string {
-  return unquoteShowplanIdentifier(raw)
+/** Sanitizes an already-unquoted identifier fragment strictly to `[A-Za-z0-9_]`. */
+function sanitizeTextSegment(unquoted: string): string {
+  return stripControlChars(unquoted)
     .replace(/[^A-Za-z0-9_]+/g, '_')
     .replace(/_+/g, '_')
     .replace(/^_+|_+$/g, '')
+}
+
+/** Sanitizes an identifier fragment strictly to `[A-Za-z0-9_]` for generated index names. */
+export function sanitizeIndexNameSegment(raw: string): string {
+  return sanitizeTextSegment(unquoteShowplanIdentifier(raw))
 }
 
 export function formatMissingIndexImpact(impact: number | null | undefined): string {
@@ -103,9 +109,9 @@ export function buildMissingIndexName(missingIndex: PlanMissingIndex, usedNames?
   const tableSeg = sanitizeIndexNameSegment(missingIndex.table) || 'Table'
   const keyCols = [...parsed.equalityColumns, ...parsed.inequalityColumns]
   const nameCols = (keyCols.length ? keyCols : parsed.includeColumns).slice(0, 2)
-  const colSegs = nameCols.map(column => sanitizeIndexNameSegment(column) || 'Col')
+  const colSegs = nameCols.map(column => sanitizeTextSegment(column) || 'Col')
   const rawBase = ['IX', tableSeg, ...colSegs].join('_').replace(/_+/g, '_').replace(/^_+|_+$/g, '') || 'IX_MissingIndex'
-  const base = rawBase.slice(0, maxSqlIdentifierLength)
+  const base = rawBase.slice(0, maxSqlIdentifierLength).replace(/_+$/, '') || 'IX'
 
   if (!usedNames) return base
 
@@ -117,7 +123,8 @@ export function buildMissingIndexName(missingIndex: PlanMissingIndex, usedNames?
 
   for (let suffixNumber = 2; ; suffixNumber++) {
     const suffix = `_${suffixNumber}`
-    const candidate = base.slice(0, Math.max(1, maxSqlIdentifierLength - suffix.length)) + suffix
+    const trimmedBase = base.slice(0, Math.max(1, maxSqlIdentifierLength - suffix.length)).replace(/_+$/, '') || 'IX'
+    const candidate = `${trimmedBase}${suffix}`
     const candidateKey = candidate.toLowerCase()
     if (!usedNames.has(candidateKey)) {
       usedNames.add(candidateKey)
@@ -235,4 +242,33 @@ export function resolveMissingIndexBatchDatabase(
   const databases = [...new Set(entries.map(entry => entry.database).filter(Boolean))]
   if (databases.length === 1) return databases[0]
   return fallbackDatabase || undefined
+}
+
+export type PlanConnectionRecord = ConnectionAvailability & {
+  readonly id?: string
+  readonly providerId?: string
+  readonly options?: { readonly provider?: string }
+}
+
+export interface PlanConnectionStore {
+  get?(id: string): PlanConnectionRecord | undefined
+  getSnapshot?(): readonly (PlanConnectionRecord & { readonly id: string })[]
+}
+
+/** Whether a connection is live (not lost or disconnecting) and supports T-SQL (not BigQuery). */
+export function isPlanSqlConnection(connection: PlanConnectionRecord | undefined): boolean {
+  return isLiveConnection(connection) && !isBigQueryConnection(connection)
+}
+
+/** Resolves a connectionId only when the connection is live and T-SQL capable; returns undefined when unknown/lost/disconnecting/BigQuery. */
+export function resolvePlanSqlConnectionId(
+  connectionId: string | undefined,
+  connections?: PlanConnectionStore
+): string | undefined {
+  if (!connectionId) return undefined
+  if (!connections?.get && !connections?.getSnapshot) return connectionId
+  const conn = connections.get
+    ? connections.get(connectionId)
+    : connections.getSnapshot?.().find(item => item.id === connectionId)
+  return isPlanSqlConnection(conn) ? connectionId : undefined
 }
