@@ -8,7 +8,7 @@ import { nextFrame } from '../core/frame'
 import { focusWhenDrawn } from '../core/modal'
 import { observeResize, windowOf } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
-import { documentInfo, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
+import { documentInfo, documentProvider, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import { useMenuTarget } from '../menus/useMenuTarget'
@@ -152,9 +152,11 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   }, [])
   if (!tab) return null
   const kind = documentInfo(tab), pin = `${tab.pinned ? 'Unpin' : 'Pin'} ${tab.name}`
-  const tabIcon = isMulti ? (isCross ? 'split-horizontal' : tab.provider === 'bigquery' ? 'bigquery' : 'server') : kind.icon
+  const isQuery = isQueryDocument(tab)
+  const dialect = isQuery ? (isCross ? 'cross' : documentProvider(tab) === 'bigquery' ? 'bigquery' : 'tsql') : undefined
+  const tabIcon = isMulti ? (isCross ? 'query-cross-engine' : tab.provider === 'bigquery' ? 'query-bigquery' : 'query-tsql') : kind.icon
   const tabIconLabel = isMulti ? (isCross ? 'Cross-Engine SELECT' : tab.provider === 'bigquery' ? 'Multi-Project BigQuery' : 'Multi-Server SQL') : kind.label
-  const sid = !isMulti && isQueryDocument(tab) && (spid !== undefined || !!rememberedServer) && <span className="tab-sid" title={session} aria-hidden="true">{rememberedServer ? 'Disconnected' : `SID ${spid}`}</span>
+  const sid = !isMulti && isQuery && (spid !== undefined || !!rememberedServer) && <span className="tab-sid" title={session} aria-hidden="true">{rememberedServer ? 'Disconnected' : `SID ${spid}`}</span>
   const metadata = isMulti ? true : !!(sid || environmentTag(environment))
   return <div
     className={selected ? 'query-tab active' : 'query-tab'}
@@ -162,7 +164,8 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     data-tab-id={id}
     data-dirty={tab.dirty || undefined}
     data-pinned={tab.pinned || undefined}
-    data-query={isQueryDocument(tab) || undefined}
+    data-query={isQuery || undefined}
+    data-dialect={dialect}
     data-multi-server={isMulti || undefined}
     data-cross-engine={isCross || undefined}
     data-tab-accent={tabAccent ? '' : undefined}

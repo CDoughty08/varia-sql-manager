@@ -152,11 +152,15 @@ const groups = {
   'Query tabs and context': {
     'documentTabs.background': ['X', '@editorGroupHeader.tabsBackground', 'Query tab strip.', 'css'],
     'documentTabs.activeBackground': ['X', '@editor.background', 'Active query tab.', 'css'],
+    'documentTabs.elevatedBackground': ['X', '$raised', 'Elevated background of active query tabs in raised emphasis styles.', 'css'],
     'documentTabs.activeForeground': ['X', '$text', 'Label of the active query tab.', 'css'],
     'documentTabs.inactiveForeground': ['X', '$textMuted', 'Labels of inactive query tabs.', 'css'],
     'documentTabs.border': ['X', '$border', 'Dividers between query tabs.', 'css'],
     'documentTabs.closeForeground': ['X', '$textMuted', 'Close buttons of query tabs.', 'css'],
     'documentTabs.iconForeground': ['X', '$textTertiary', 'SQL badge of query tabs.', 'css'],
+    'documentTabs.tsqlIconForeground': ['X', '$blue', 'Dialect icon color of Transact-SQL query tabs.', 'css'],
+    'documentTabs.bigqueryIconForeground': ['X', '$purple', 'Dialect icon color of GoogleSQL (BigQuery) query tabs.', 'css'],
+    'documentTabs.crossEngineIconForeground': ['X', '$teal', 'Dialect icon color of Cross-Engine query tabs.', 'css script'],
     'documentTabs.modifiedIndicator': ['X', '$textMuted', 'Dot that marks a query with unsaved changes.', 'css'],
     'breadcrumb.foreground': ['V', '$textMuted', 'The location in a document header (the server, its folders and database), and the bar that names an XML, JSON or execution plan document opened from the results.', 'css'],
     'breadcrumb.separatorForeground': ['X', '@breadcrumb.foreground', 'The chevrons between the steps of the location in a document header.', 'css']
@@ -338,12 +342,12 @@ const groups = {
     'skeleton.background': ['X', '$active', 'Placeholder bars shown while a first load takes longer than 300 ms.', 'css']
   },
   'Connection colors': {
-    'connection.red': ['X', '$red', 'Red connection color.', 'script'],
+    'connection.red': ['X', '$red', 'Red connection color.', 'css script'],
     'connection.orange': ['X', '$orange', 'Orange connection color.', 'script'],
     'connection.yellow': ['X', '$yellow', 'Yellow connection color.', 'script'],
     'connection.green': ['X', '$green', 'Green connection color.', 'script'],
     'connection.blue': ['X', '$blue', 'Blue connection color.', 'script'],
-    'connection.purple': ['X', '$purple', 'Purple connection color.', 'script'],
+    'connection.purple': ['X', '$purple', 'Purple connection color.', 'css script'],
     'connection.default': ['X', '$neutral', 'Swatch of connections without a color.', 'script'],
     'connection.favoriteForeground': ['X', '$yellow', 'Favorite star in the connection dialog.', 'css']
   },

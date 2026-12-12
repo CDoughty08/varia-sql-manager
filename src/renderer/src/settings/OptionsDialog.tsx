@@ -21,6 +21,7 @@ import {
 import PropertyGrid, { controlId } from './PropertyGrid'
 import { propertyGridAttribute } from './grid-rows'
 import MonacoAdvancedPreview from './MonacoAdvancedPreview'
+import EditorTabOptionsPreview from './EditorTabOptionsPreview'
 import { indexStorageNote } from './index-storage-note'
 import { ProxySignInSection } from './ProxySignInSection'
 import { SsisRemoteHostSection } from './SsisRemoteHostSection'
@@ -413,7 +414,16 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   )
   const visibleRows = useMemo(() => visibleGroups.flatMap(group => group.rows), [visibleGroups])
   const propertyGridGroups = useMemo(
-    () => form.page.layout === 'propertyGrid' ? form.groups.map(group => ({ ...group, rows: group.rows.map(settingGridRow) })) : [],
+    () => form.page.layout === 'propertyGrid'
+      ? form.groups
+        .filter(group => form.page.id !== 'textEditor.editorTabAndStatusBar' || group.rows.some(row => !row.key.startsWith('textEditor.editorTab.')))
+        .map(group => ({
+          ...group,
+          rows: (form.page.id === 'textEditor.editorTabAndStatusBar'
+            ? group.rows.filter(row => !row.key.startsWith('textEditor.editorTab.'))
+            : group.rows).map(settingGridRow)
+        }))
+      : [],
     [form]
   )
   const showingUnified = browseScope === 'all' && (!!searchResult || modifiedOnly)
@@ -776,8 +786,20 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
             ? <ShortcutsPage draft={shortcutDraft} stored={shortcutEdit.base.file} platform={platform} files={shortcuts} capture={capture} linked={linked} onOpenPage={showPage}
               salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onChange={next => { setShortcutDraft(next); setError(''); setAppliedNotice(false); setConfirmClose(false) }} />
             : form.page.layout === 'propertyGrid'
-              ? <PropertyGrid label={form.page.title} groups={propertyGridGroups} idPrefix="setting-" fieldSize="dense" focused={focused} errors={errors}
-                onFocusRow={focusGridRow} onHoverRow={hoverGridRow} onChange={changeGridRow} onResetRow={resetGridRow} renderLabel={renderGridLabel} />
+              ? <>
+                {form.page.id === 'textEditor.editorTabAndStatusBar' && (
+                  <EditorTabOptionsPreview
+                    draft={draft}
+                    theme={themeState?.active}
+                    onChange={change}
+                    onReset={resetOneSetting}
+                    onFocusKey={focusGridRow}
+                    onHoverKey={hoverGridRow}
+                  />
+                )}
+                <PropertyGrid label={form.page.title} groups={propertyGridGroups} idPrefix="setting-" fieldSize="dense" focused={focused} errors={errors}
+                  onFocusRow={focusGridRow} onHoverRow={hoverGridRow} onChange={changeGridRow} onResetRow={resetGridRow} renderLabel={renderGridLabel} />
+              </>
               : <div className="options-form">
                 {form.provider === 'theme' && (themeState
                   ? <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />

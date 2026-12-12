@@ -2,6 +2,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import type { DockviewGroupPanel, IDockviewPanelProps, IWatermarkPanelProps } from 'dockview-react'
 import { editorGroupLimits, windowGroupId } from '../../../shared/editor-groups'
 import { isSsisDocumentKind } from '../../../shared/ssis/catalog.ts'
+import { tabEmphasisInputFromSettings, tabGroupPresentation } from '../../../shared/theme/tab-emphasis'
 import ActivityMonitor from '../activity/ActivityMonitor'
 import AgentOverview from '../agent/AgentOverview'
 import AlertDocument from '../agent/AlertDocument'
@@ -171,12 +172,17 @@ function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost): TabD
     if (cached) return cached
     const kind = documentInfo(tab)
     const overflow = sqlOverflowInfo(tab)
+    const tabIcon = tab.multiMode === 'cross'
+      ? 'query-cross-engine'
+      : tab.multiMode === 'same'
+        ? (tab.provider === 'bigquery' ? 'query-bigquery' : 'query-tsql')
+        : kind.icon
     const item: TabDocumentItem = {
       id: tab.id,
       name: tab.name,
       dirty: tab.dirty,
       pinned: tab.pinned,
-      icon: kind.icon,
+      icon: tabIcon,
       iconLabel: kind.label,
       tooltip: tabTooltip(tab),
       ...overflow,
@@ -263,6 +269,15 @@ export function EditorAreaPane({ controller, windowId, localStatus }: {
   readonly windowId?: string
   readonly localStatus?: EditorStatusService
 }) {
+  const { settings } = useWorkbench()
+  const tabKey = useServiceSelector(settings, snapshot => {
+    const v = snapshot.values
+    return `${v['textEditor.editorTab.activeTabEmphasis']}|${v['textEditor.editorTab.indicatorColorMode']}|${v['textEditor.editorTab.indicatorCustomColor']}|${v['textEditor.editorTab.indicatorThicknessPx']}|${v['textEditor.editorTab.activeWashOpacity']}|${v['textEditor.editorTab.activeFrameOpacity']}|${v['textEditor.editorTab.inactiveTabOpacity']}|${v['textEditor.editorTab.inactiveConnectionStripeOpacity']}|${v['textEditor.editorTab.unfocusedSplitEmphasis']}|${v['textEditor.editorTab.showDialectIcons']}|${v['textEditor.editorTab.dialectIconColoring']}`
+  })
+  const tabPresentation = useMemo(
+    () => tabGroupPresentation(tabEmphasisInputFromSettings(settings.getSnapshot().values)),
+    [settings, tabKey]
+  )
   const [paneVersion, setPaneVersion] = useState(0)
   const sqlHost = sqlHosts.get(controller)
   const paneArea = useMemo<Area>(() => ({
@@ -271,7 +286,7 @@ export function EditorAreaPane({ controller, windowId, localStatus }: {
     syncStatus: () => { sqlHost?.followStatus() }
   }), [sqlHost, windowId, paneVersion])
   return <AreaContext.Provider value={paneArea}>
-    <WorkbenchEditorPane controller={controller} adapter={controller.adapter} windowId={windowId} localStatus={localStatus} onPaneVersion={setPaneVersion} />
+    <WorkbenchEditorPane controller={controller} adapter={controller.adapter} windowId={windowId} localStatus={localStatus} onPaneVersion={setPaneVersion} tabPresentation={tabPresentation} />
   </AreaContext.Provider>
 }
 

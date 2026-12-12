@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+- **Distinct query tab dialect icons:** Added `query-tsql`, `query-bigquery`, and `query-cross-engine` `16×16` SVG glyphs with optional dialect tinting so SQL Server, BigQuery, and cross-engine compare tabs read cleanly at a glance.
+- **Active query tab emphasis & Tab Studio options page:** Added seven configurable active-tab emphasis treatments (`abCombined` default, `bottomBar`, `accentWash`, `floatingPill`, `leftBar`, `contrastSplit`, `baseline`), indicator color modes (theme accent, connection color, custom swatches/hex), indicator thickness, wash/frame/inactive/split opacity controls, and an interactive Tab Studio live preview in **Tools › Options › Text Editor › Editor Tab and Status Bar**.
+
 ## [0.11.2] - 2026-12-09
 
 Varia is now MIT licensed\. SSIS Studio gains a docked Properties pane, inline rename, native Script Task and Script Component editors, multiple solutions with colored tabs and Favorites, resizable panels and toolbars that fold into a More actions menu; Enter accepts IntelliSense suggestions; notices become toasts; and fixes for WinForms editors, custom x64 extensions, large nested packages and UI alignment\.

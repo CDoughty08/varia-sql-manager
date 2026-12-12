@@ -173,7 +173,7 @@ try {
     const brand = document.querySelector(p.titleBarBrand + ' [data-icon]'), tab = document.querySelector(p.documentTabs + ' ' + p.tabIcon)
     return { brand: [brand?.tagName.toLowerCase(), brand?.dataset.icon, box(brand), brand && getComputedStyle(brand.querySelector('path')).strokeLinecap], tab: [tab?.dataset.icon, box(tab), tab?.closest('[role="tab"]')?.querySelector(p.tabName)?.textContent] }
   }, part)
-  expect(icons).toEqual({ brand: ['svg', 'varia', [16, 16], 'round'], tab: ['database', [16, 16], expect.stringMatching(/^SQLQuery\d+\.sql$/)] })
+  expect(icons).toEqual({ brand: ['svg', 'varia', [16, 16], 'round'], tab: ['query-tsql', [16, 16], expect.stringMatching(/^SQLQuery\d+\.sql$/)] })
   // Under forced colours an svg keeps a colour set on itself (Chromium's preserve-parent-color), so the tab's kind icon
   // would stay the theme's pale amber on the system's Canvas; it takes the tab text's system colour instead.
   await page.emulateMedia({ forcedColors: 'active' })
