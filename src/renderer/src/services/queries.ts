@@ -741,6 +741,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   forget(id: string): void {
     this.sources.delete(id)
     this.executionVersions.delete(id)
+    this.statistics.reset(id)
     if (!this.getSnapshot()[id]) return
     const next = { ...this.getSnapshot() }; delete next[id]; this.publish(next)
   }

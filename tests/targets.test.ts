@@ -22,6 +22,24 @@ async function fixture() {
   return { ...value, tab }
 }
 
+async function statisticsFixture() {
+  const f = await fixture()
+  const other = f.documents.create('other.sql', 'SELECT 2', 'AppData', 'server-a')
+  for (const id of [other.id, f.tab.id]) {
+    f.documents.update(id, { includeClientStatistics: true })
+    f.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, database: 'AppData', spid: 61, clientStatistics: { counters: { BytesReceived: 400 } } } })
+    await f.queries.execute(id)
+    expect(f.queries.statistics.getSnapshot()[id]).toMatchObject([{ status: 'completed', scope: 1 }])
+  }
+  return { ...f, other }
+}
+
+function dropServers({ documents, queries, targets, connections, results, tab }: Awaited<ReturnType<typeof fixture>>) {
+  const drop = new ServerDropService({ documents, queries, targets, connections, results })
+  drop.start({ connectionId: 'server-b', label: '2 SQL Servers', server: 'server-b', members: [{ connectionId: 'server-b', server: 'server-b' }, { connectionId: 'server-a', server: 'server-a' }] })
+  return drop.moveQuery(tab.id, { left: 0, top: 0, width: 10, height: 10 }, undefined, undefined, undefined, true)
+}
+
 describe('query targets', () => {
   it('keep results when the same target is chosen again', async () => {
     const { targets, documents, queries, tab } = await fixture()
@@ -73,14 +91,17 @@ describe('query targets', () => {
     expect(queries.getSnapshot()[tab.id]?.summary).toBeDefined()
     expect(results.getSnapshot()[tab.id]?.status).toBe('completed')
   })
-  it('end the session and release the results when several servers dropped on a query make it multi-server', async () => {
-    const { targets, documents, api, queries, results, connections, tab } = await fixture()
-    const drop = new ServerDropService({ documents, queries, targets, connections, results })
-    drop.start({ connectionId: 'server-b', label: '2 SQL Servers', server: 'server-b', members: [{ connectionId: 'server-b', server: 'server-b' }, { connectionId: 'server-a', server: 'server-a' }] })
-    expect(await drop.moveQuery(tab.id, { left: 0, top: 0, width: 10, height: 10 }, undefined, undefined, undefined, true)).toBe(true)
+  it('releases only the results and statistics of the query converted to Multi-Server by a drop', async () => {
+    const f = await statisticsFixture()
+    const { documents, api, queries, results, tab, other } = f
+    const retained = queries.statistics.getSnapshot()[other.id]
+    expect(await dropServers(f)).toBe(true)
+    expect(queries.statistics.getSnapshot()[tab.id]).toBeUndefined()
+    expect(queries.statistics.getSnapshot()[other.id]).toBe(retained)
     expect(api.closeQuerySession).toHaveBeenCalledWith(tab.id)
     const document = documents.get(tab.id)!
     expect(document).toMatchObject({ multiMode: 'same', database: '' })
+    expect(document.includeClientStatistics).toBeUndefined()
     expect(document.connectionId).toBeUndefined()
     // Shift kept server-a, on its database, ahead of the dragged one.
     expect(document.multiTargets!.map(target => [target.connectionId, target.database])).toEqual([['server-a', 'AppData'], ['server-b', 'master']])
@@ -88,8 +109,43 @@ describe('query targets', () => {
     const view = results.getSnapshot()[tab.id]
     expect(view?.sets ?? []).toHaveLength(0)
     expect(view?.messages.map(message => message.text)).toEqual(['query.sql now targets 2 SQL Servers. Its session on server-a.example ended and its results were closed.'])
-    // A second drop is additive.
     expect(queries.getSnapshot()[tab.id]?.summary).toBeUndefined()
+  })
+  it.each(['cancel', 'failed close', 'changed target'])('keeps statistics when Multi-Server conversion stops (%s)', async reason => {
+    const f = await statisticsFixture()
+    const { documents, api, queries, tab, sessionStates } = f
+    const history = queries.statistics.getSnapshot()[tab.id]
+    if (reason === 'cancel') sessionStates.set(tab.id, 1)
+    else if (reason === 'failed close') api.closeQuerySession.mockResolvedValueOnce({ ok: false, error: 'The session could not be closed.' })
+    else api.closeQuerySession.mockImplementationOnce(async () => {
+      f.connections.disconnected('server-b')
+      return { ok: true, value: { closed: true } }
+    })
+    expect(await dropServers(f)).toBe(false)
+    if (reason === 'cancel') {
+      expect(api.confirmSessions).toHaveBeenCalledOnce()
+      expect(api.closeQuerySession).not.toHaveBeenCalled()
+    } else expect(api.closeQuerySession).toHaveBeenCalledWith(tab.id)
+    expect(documents.get(tab.id)?.multiMode).toBeUndefined()
+    expect(documents.get(tab.id)?.includeClientStatistics).toBe(true)
+    expect(queries.statistics.getSnapshot()[tab.id]).toBe(history)
+  })
+  it('keeps statistics across disconnect, starts a fresh comparison scope on reconnect and clears only the closed query', async () => {
+    const { targets, documents, queries, tab, other } = await statisticsFixture()
+    const history = queries.statistics.getSnapshot()
+    queries.statistics.select(tab.id, history[tab.id][0].queryId)
+    await targets.changeConnection(tab.id, undefined)
+    expect(documents.get(tab.id)?.connectionId).toBeUndefined()
+    expect(queries.statistics.getSnapshot()[tab.id]).toBe(history[tab.id])
+    await targets.changeConnection(tab.id, 'server-a')
+    targets.changeDatabase(tab.id, 'AppData')
+    await queries.execute(tab.id)
+    expect(queries.statistics.getSnapshot()[tab.id].map(run => [run.database, run.scope])).toEqual([['AppData', 1], ['AppData', 2]])
+    expect(queries.statistics.selected(tab.id)).toBe(history[tab.id][0])
+    await documents.runTask(() => documents.close(tab.id))
+    expect(documents.get(tab.id)).toBeUndefined()
+    expect(queries.statistics.getSnapshot()[tab.id]).toBeUndefined()
+    expect(queries.statistics.getSnapshot()[other.id]).toBe(history[other.id])
   })
   it('keep the session, database, and results when the current server is chosen again', async () => {
     const { targets, documents, api, queries, tab } = await fixture()

@@ -1381,6 +1381,9 @@ try {
   expect(await aliveLocal()).toBe(0)
   console.log('Results checks: local grids select, copy and copy with headers as results grids do, sort numbers by value, show Query Output\'s menu, save a page through main and say when they are empty.')
 
+  // The statistics remount opens and closes a second query. Do that before counting session closes for value tabs.
+  await checkClientStatistics(page, expect, run, false, application)
+
   // 9. Values: XML, JSON and plan cells are links. A click opens the whole value, formatted, in a new tab named as SSMS
   // names it, in its language, not dirty and with no connection, where Execute and F5 do nothing and the output pane
   // has no results; Enter opens a plan; a value tab saves with its own filter and closes without a SQL session; a 2 MB
@@ -1536,7 +1539,6 @@ try {
   await run('SELECT 42 -- ACTUAL_PLAN_FIXTURE')
   await expect(outputTab(/^Execution plan/)).toHaveCount(0)
   console.log('Results checks: actual plan capture keeps data grids separate, shows multiple plans on one canvas, and can be toggled off for the next run.')
-  await checkClientStatistics(page, expect, run, false, application)
 
   // A JSON value opens in Cell Preview first, and Open Value in New Tab opens it formatted in JSON.
   await run('-- varia-fake: sets=L1*3')
