@@ -251,6 +251,18 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     const key = addressed?.view === 'grid' ? grid(addressed)?.key : results.focusedEntry(tabId)?.key ?? (!tabs() ? tab.sets[0]?.key : undefined)
     return key === undefined ? { reason: 'Select a result grid first.' } : { tabId, key }
   }
+  const exportAllExcelTarget = (args?: CommandArgs): { tabId: string } | { reason: string } => {
+    const target = outputOf(args) ?? (args?.target || args?.tabId !== undefined ? undefined : focusedOutput(menuTargets))
+    if (args?.target && !target) return { reason: noResults }
+    if (target?.view === 'live' || target?.bare) return { reason: noResults }
+    const tabId = target?.tabId ?? args?.tabId ?? documents.getSnapshot().activeId
+    if (!tabId) return { reason: noResults }
+    const tab = results.getSnapshot()[tabId]
+    const queryId = target?.queryId ?? args?.outputQueryId
+    if (!tab || tab.bare || (queryId !== undefined && queryId !== tab.queryId)) return { reason: noResults }
+    const status = results.canExportAllExcel(tabId)
+    return status.ok ? { tabId } : { reason: status.reason }
+  }
   const registrations = [
     commands.register('output.find', {
       unavailable: args => liveOf(args) ? undefined : hasResultSets(searchTab(args)) ? 'Select a result grid first.' : noResults,
@@ -431,6 +443,17 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         if ('live' in target) { target.live.save(); return }
         const name = documents.get(target.tabId)?.name ?? ''
         const failure = await results.saveAs(target.tabId, target.key, baseName(name))
+        if (failure) commands.reportError(failure)
+      }
+    }),
+    commands.register('output.exportAllExcel', {
+      unavailable: args => { const target = exportAllExcelTarget(args); return 'reason' in target ? target.reason : undefined },
+      when: args => !('reason' in exportAllExcelTarget(args)),
+      run: async args => {
+        const target = exportAllExcelTarget(args)
+        if ('reason' in target) return
+        const name = documents.get(target.tabId)?.name ?? ''
+        const failure = await results.saveAllAsExcel(target.tabId, baseName(name))
         if (failure) commands.reportError(failure)
       }
     }),

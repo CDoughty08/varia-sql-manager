@@ -479,7 +479,14 @@ A [named result](#named-results) shows its name wherever an unnamed one says "Re
 - The first-launch query names its result ("Sample Query"); a hot-exit session with the earlier text keeps it, still
   treated as the untouched welcome query.
 
-## Save Results As names
+## Save Results As names and Excel (.xlsx) export
+
+**Save Results As…** saves the focused grid to **CSV (Comma delimited)**, **Text (Tab delimited)**, **JSON**, or native **Excel Workbook (`*.xlsx`)** (local tables in Peek and Properties stay CSV/TSV/JSON). **Export All Results to Excel (.xlsx)…** (results toolbar button, grid context menu, **⋯** More results tools, or the Command Palette) exports every in-memory result set of the current query run (up to 64 sheets) into one multi-sheet `.xlsx` workbook, using each result's `#Name` or `Result N` as its sanitized worksheet name. Windowed BigQuery results must be loaded into memory first (`Load into Memory`) or saved individually as CSV/TSV/JSON.
+
+Native `.xlsx` export streams OOXML directly from the backend with zero third-party packages:
+- **Formula injection safety:** all text strings are written as `inlineStr` (never `<f>` formulas), and cells starting with `=`, `+`, `-`, `@`, tab, or CR are marked with `quotePrefix="1"`.
+- **Type & precision fidelity:** numbers up to 15 significant digits write as Excel numeric cells (wider `bigint`/`decimal` values and `NaN`/`±Infinity` fall back to text without precision loss), `bit`/booleans write as native Excel booleans, `NULL` cells are omitted, dates `>= 1900-01-01` and millisecond-accurate datetimes write as Excel date serials (including Excel's Lotus 1-2-3 serial-60 offset), and pre-1900 dates, `datetimeoffset`, and sub-millisecond `datetime2(7)` values fall back to ISO text.
+- **Excel bounds & widths:** the first 1,000 rows (up to 8 MiB) auto-size columns before streaming the remaining rows in constant memory; rows past Excel's 1,048,576-row limit or columns past 16,384 are truncated cleanly and reported in the completion toast.
 
 A save can finish after you switch tabs, run the query again or close its results. Check the notification
 for the outcome. **Show results** opens that query's Results pane while the saved result is still available.

@@ -516,6 +516,11 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const tab = useServiceSnapshot(results)[tabId]
   const closeArgs = { tabId, outputQueryId: tab?.queryId }
   const canClose = useCommandEnabled('output.closeResults', closeArgs)
+  const canExportExcel = useCommandEnabled('output.exportAllExcel', closeArgs)
+  const excelStatus = results.canExportAllExcel(tabId)
+  const exportExcelTitle = excelStatus.ok
+    ? `Export all in-memory results to Excel (.xlsx)…${excelStatus.windowed > 0 ? ` (${excelStatus.windowed} windowed BigQuery ${excelStatus.windowed === 1 ? 'result' : 'results'} skipped)` : ''}`
+    : excelStatus.reason
   const canPivot = useCommandEnabled('output.pivot', { tabId })
   const canTranspose = useCommandEnabled('output.transpose', { tabId })
   const pivotOpen = !!useServiceSnapshot(pivot).tabs[tabId]?.open
@@ -588,6 +593,8 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     </div>
     <span className="results-divider results-show" aria-hidden="true" />
     <div className="results-segments" role="group" aria-label="Results">
+      <button type="button" className="results-icon-toggle results-compare" aria-label="Export All Results to Excel" tabIndex={-1} disabled={!canExportExcel}
+        title={exportExcelTitle} onClick={() => void commands.execute('output.exportAllExcel', closeArgs, 'toolbar')}><Icon name="export" /></button>
       <button type="button" className="results-icon-toggle results-layout" aria-label="Tabs" aria-pressed={tabs} tabIndex={-1}
         title="Tabs: show one result at a time, under a row of tabs, with its Table and Pivot as view tabs; off, every result is stacked"
         onClick={() => void commands.execute('output.toggleResultsTabs', undefined, 'toolbar')}><Icon name="window" /></button>

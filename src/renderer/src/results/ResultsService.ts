@@ -565,7 +565,9 @@ const sampleFull = `These results already show ${resultLimits.sets.toLocaleStrin
 const partialView = 'The grid is sorted or filtered over only the rows that had arrived. Sort or filter it again to include every row, then save.'
 const saveCancelled = 'Saving was cancelled. The file was not written.'
 /** Main's and the backend's own sentences for a save; anything else is prefixed. */
-const saveSentences: ReadonlySet<string> = new Set<ErrorCode>(['EXPORT_FAILED', 'JOB_BUSY', 'RESULT_OPEN', 'RESULT_UNAVAILABLE', 'RESULT_NOT_FOUND'])
+const saveSentences: ReadonlySet<string> = new Set<ErrorCode>(['EXPORT_FAILED', 'JOB_BUSY', 'RESULT_OPEN', 'RESULT_UNAVAILABLE', 'RESULT_NOT_FOUND', 'REMOTE_RESULT'])
+const excelWindowedReason = 'Excel export requires results to be loaded in memory. Use Load into Memory or Save Results As (CSV/TSV/JSON) for windowed BigQuery results.'
+const excelMaxSheets = 64
 const sameMessages = (a: readonly MessageEntry[], b: readonly MessageEntry[]) => a.length === b.length && a.every((entry, index) => entry.text === b[index].text && entry.kind === b[index].kind && entry.targetKey === b[index].targetKey && entry.dialect === b[index].dialect && entry.line === b[index].line)
 const runStatus = (summary: QueryResult): RunStatus => summary.status
 const multiRunStatus = (status: QueryMultiStatus): RunStatus => {
@@ -589,6 +591,13 @@ const discardedSets = (run: Pick<Run, 'discard' | 'summary' | 'multiSummary'>): 
 const truncatedClause = (cells: number): string => cells > 0 ? ` ${formatCount(cells)} ${cells === 1 ? 'value was' : 'values were'} truncated.` : ''
 /** What a transposed copy or save left out: the rows past those a transposed grid draws. */
 const cappedClause = (rows: number): string => rows > 0 ? ` ${formatCount(rows)} ${rows === 1 ? 'row' : 'rows'} past the first ${formatCount(wire.transpose.maxRows)} ${rows === 1 ? 'was' : 'were'} left out; filter the results to copy or save others.` : ''
+/** What an Excel (.xlsx) export left out for exceeding Excel's per-sheet row or column bounds. */
+const xlsxTruncatedClause = (rowsTruncated?: number, columnsTruncated?: number): string => {
+  const parts: string[] = []
+  if (rowsTruncated && rowsTruncated > 0) parts.push(`${formatCount(rowsTruncated)} ${plural(rowsTruncated, 'row')} past Excel's 1,048,576-row limit`)
+  if (columnsTruncated && columnsTruncated > 0) parts.push(`${formatCount(columnsTruncated)} ${plural(columnsTruncated, 'column')} past Excel's 16,384-column limit`)
+  return parts.length > 0 ? ` Truncated ${parts.join(' and ')}.` : ''
+}
 /**
  * How a view is drawn transposed, and so how its Copy and Save are written: undefined for a table, else the column whose
  * values head the drawn columns (when it is one of the result's shown columns). A result with hidden columns (a
@@ -2073,8 +2082,122 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (this.disposed) return undefined
     if (result.ok) {
       if (!result.value) return undefined
-      const { rows, truncatedCells, fileName, capped } = result.value
-      const text = `Saved ${formatCount(rows)} ${plural(rows, 'row')}${turned ? ' as columns' : ''} to ${fileName}.${truncatedClause(truncatedCells)}${cappedClause(capped)}`
+      const { rows, truncatedCells, fileName, capped, xlsxRowsTruncated, xlsxColumnsTruncated } = result.value
+      const text = `Saved ${formatCount(rows)} ${plural(rows, 'row')}${turned ? ' as columns' : ''} to ${fileName}.${truncatedClause(truncatedCells)}${cappedClause(capped)}${xlsxTruncatedClause(xlsxRowsTruncated, xlsxColumnsTruncated)}`
+      this.events.emit({ type: 'results.saved', ...source, text })
+      return undefined
+    }
+    if (result.code === 'CANCELLED') {
+      this.events.emit({ type: 'results.saved', ...source, text: saveCancelled, cancelled: true })
+      return undefined
+    }
+    return result.code && saveSentences.has(result.code) ? result.error : 'Could not save the results: ' + result.error
+  }
+
+  /** In-memory data result sets of a query run eligible for multi-sheet Excel (.xlsx) export. */
+  private exportableExcelEntries(run: Run | undefined): { entries: ResultSetEntry[]; windowed: number; loading: number } {
+    if (!run || run.bare || run.status === 'closed' || run.status === 'lost') return { entries: [], windowed: 0, loading: 0 }
+    const entries: ResultSetEntry[] = []
+    let windowed = 0, loading = 0
+    for (const set of run.sets) {
+      if (set.descriptor.kind === 'executionPlan') continue
+      const snapshot = set.handle.getSnapshot()
+      if (snapshot.state === 'lost' || snapshot.state === 'released') continue
+      if (isRemoteHandle(set.handle)) { windowed++; continue }
+      entries.push(set)
+      if (snapshot.state !== 'complete') loading++
+    }
+    return { entries, windowed, loading }
+  }
+
+  /** Whether Export All Results to Excel (.xlsx)… can run for `tabId`, or the reason it cannot. */
+  canExportAllExcel(tabId: string): { ok: true; count: number; windowed: number } | { ok: false; reason: string } {
+    const run = this.runs.get(tabId)
+    if (!run || run.bare || run.status === 'closed' || run.status === 'lost') return { ok: false, reason: 'Execute a query that returns results first.' }
+    const { entries, windowed } = this.exportableExcelEntries(run)
+    if (entries.length === 0) return { ok: false, reason: windowed > 0 ? excelWindowedReason : 'Execute a query that returns results first.' }
+    return { ok: true, count: entries.length, windowed }
+  }
+
+  /** The worksheet name requested for one result set: `#Name` or `Result N` for tables, or the derived entry's name. */
+  private excelSheetNameOf(run: Run, set: ResultSetEntry): string {
+    const slot = run.slots.get(set.key)
+    const raw = slot?.view === 'table'
+      ? (queryName(set)?.trim() || `Result ${set.number}`)
+      : entryName(set)
+    return raw.replaceAll('\0', '').slice(0, 128)
+  }
+
+  /**
+   * Export All Results to Excel (.xlsx)…: writes every in-memory result set of the query run (up to 64) as separate
+   * worksheets in one `.xlsx` workbook, using each result's `#Name` or `Result N` as its sheet name.
+   */
+  async saveAllAsExcel(tabId: string, baseName: string): Promise<string | undefined> {
+    const run = this.runs.get(tabId)
+    if (!run || run.bare) return undefined
+    const { entries, windowed, loading } = this.exportableExcelEntries(run)
+    if (entries.length === 0) return windowed > 0 ? excelWindowedReason : undefined
+    if (loading > 0) return stillLoading
+    const generation = entries[0].descriptor.generation
+    const sameGen = entries.filter(set => set.descriptor.generation === generation)
+    const selected = sameGen.slice(0, excelMaxSheets)
+    const skippedCap = sameGen.length - selected.length
+    const resultIds = selected.map(set => set.descriptor.resultId)
+    const sheetNames = selected.map(set => this.excelSheetNameOf(run, set))
+    const first = selected[0]
+    const jobId = this.newId()
+    const source: SavedResultSource = { tabId, queryId: run.queryId, entry: first.key, generation, resultId: resultIds[0] }
+    let saved!: () => void
+    const done = new Promise<void>(resolve => { saved = resolve })
+    const rowsTotal = selected.reduce((sum, set) => sum + set.handle.getSnapshot().rowsAvailable, 0)
+    const running: RunningJob = {
+      tabId,
+      handle: first.handle,
+      done,
+      job: {
+        jobId,
+        kind: 'save',
+        entry: first.key,
+        label: selected.length === 1 ? this.jobLabel(run, first) : `${formatCount(selected.length)} results`,
+        rowsDone: 0,
+        rowsTotal,
+        startedAt: this.now(),
+        visible: false
+      }
+    }
+    this.saves.set(jobId, running)
+    this.clearJobNotice(tabId)
+    run.jobs = [...run.jobs, running.job]
+    this.schedule(tabId)
+    let result
+    const singleSuggested = selected.length === 1 ? saveName(baseName, this.saveSubject(run, first, false)) : undefined
+    const suggestedName = singleSuggested ? singleSuggested.name : (baseName || 'Results').slice(0, 120)
+    try {
+      result = await this.api.saveResults({
+        jobId,
+        generation,
+        resultId: resultIds[0],
+        resultIds,
+        sheetNames,
+        format: 'xlsx',
+        suggestedName,
+        ...(singleSuggested?.suffix ? { suggestedSuffix: singleSuggested.suffix } : {})
+      })
+    } finally {
+      this.endJob(running)
+      saved()
+    }
+    if (this.disposed) return undefined
+    if (result.ok) {
+      if (!result.value) return undefined
+      const { rows, truncatedCells, fileName, sheets, xlsxRowsTruncated, xlsxColumnsTruncated } = result.value
+      const sheetCount = sheets ?? selected.length
+      const lead = sheetCount > 1
+        ? `Saved ${formatCount(sheetCount)} sheets (${formatCount(rows)} ${plural(rows, 'row')}) to ${fileName}.`
+        : `Saved ${formatCount(rows)} ${plural(rows, 'row')} to ${fileName}.`
+      const skippedWindowed = windowed > 0 ? ` Skipped ${formatCount(windowed)} windowed BigQuery ${plural(windowed, 'result')}.` : ''
+      const cappedSheets = skippedCap > 0 ? ` Exported the first ${excelMaxSheets} of ${formatCount(sameGen.length)} results.` : ''
+      const text = `${lead}${truncatedClause(truncatedCells)}${xlsxTruncatedClause(xlsxRowsTruncated, xlsxColumnsTruncated)}${skippedWindowed}${cappedSheets}`
       this.events.emit({ type: 'results.saved', ...source, text })
       return undefined
     }

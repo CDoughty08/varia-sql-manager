@@ -63,6 +63,8 @@ internal sealed class ResultJobs(ResultStore store)
 {
     public const long MaxCopyBytes = 64L * 1024 * 1024;
     public const long MaxSafeInteger = 9_007_199_254_740_991;
+    public const int MaxExportSheets = 64;
+    public const int MaxSheetNameLength = 128;
     private const int MaxParts = 64;
     private const int MaxRanges = 64;
     private const int MaxPathCharacters = 32_767;
@@ -197,6 +199,12 @@ internal sealed class ResultJobs(ResultStore store)
             var end = Math.Min(plan.Positions.Length, next + Step);
             for (; next < end && !output.HasFull; next++) writer.ColumnCell(access.Page(plan.PageOf[next], out _), plan.IndexOf[next], column);
             return next;
+        }
+
+        public PageView PageAt(TurnedPlan plan, int positionIndex, out int rowIndex)
+        {
+            rowIndex = plan.IndexOf[positionIndex];
+            return access.Page(plan.PageOf[positionIndex], out _);
         }
     }
 
@@ -438,9 +446,11 @@ internal sealed class ResultJobs(ResultStore store)
 
     public async Task<ResultsJobResult> ExportAsync(ResultsExportArgs args, RequestContext? context)
     {
+        if (args.Format == "xlsx") return await ExportXlsxAsync(args, context);
         var format = args.Format switch { "csv" => TextFormat.Csv, "tsv" => TextFormat.Tsv, "json" => TextFormat.Json, _ => (TextFormat?)null };
         if (args.ResultId == 0 || format is null || args.NullText is not ("empty" or "NULL") || !IsExportPath(args.Path)
-            || args.TemporaryId is not { Length: 32 } || !Guid.TryParseExact(args.TemporaryId, "N", out _) || args.ViewId == 0 || !ValidTurn(args.Transposed, args.HeaderColumn))
+            || args.TemporaryId is not { Length: 32 } || !Guid.TryParseExact(args.TemporaryId, "N", out _) || args.ViewId == 0 || !ValidTurn(args.Transposed, args.HeaderColumn)
+            || args.ResultIds is not null || args.SheetNames is not null)
             throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
         var set = Lease(args.ResultId);
         var leased = true;
@@ -553,6 +563,166 @@ internal sealed class ResultJobs(ResultStore store)
         {
             if (temporary is not null) try { File.Delete(temporary); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             if (leased) set.ReleaseLease();
+        }
+    }
+
+    private async Task<ResultsJobResult> ExportXlsxAsync(ResultsExportArgs args, RequestContext? context)
+    {
+        if (args.ResultId == 0 || args.NullText is not ("empty" or "NULL") || !IsExportPath(args.Path)
+            || args.TemporaryId is not { Length: 32 } || !Guid.TryParseExact(args.TemporaryId, "N", out _)
+            || args.ViewId == 0 || !ValidTurn(args.Transposed, args.HeaderColumn))
+            throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
+
+        var ids = args.ResultIds ?? [args.ResultId];
+        if (ids.Length is < 1 or > MaxExportSheets || ids[0] != args.ResultId || ids.Any(id => id == 0))
+            throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
+        var seen = new HashSet<uint>(ids.Length);
+        foreach (var id in ids)
+            if (!seen.Add(id)) throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
+        if (ids.Length > 1 && (args.ViewId is not null || args.Transposed || args.HeaderColumn is not null))
+            throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
+        if (args.SheetNames is { } sheetNames)
+        {
+            if (sheetNames.Length != ids.Length)
+                throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
+            foreach (var name in sheetNames)
+                if (name is null || name.Length > MaxSheetNameLength || name.Contains('\0'))
+                    throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
+        }
+
+        // Lease every requested result in canonical ascending resultId order; release all already-acquired leases on any failure.
+        var leasedSets = new List<ResultSetBuffer>(ids.Length);
+        var byId = new Dictionary<uint, ResultSetBuffer>(ids.Length);
+        string? temporary = null;
+        try
+        {
+            foreach (var id in ids.OrderBy(id => id))
+            {
+                var leasedSet = Lease(id);
+                leasedSets.Add(leasedSet);
+                byId[id] = leasedSet;
+            }
+            var orderedSets = new ResultSetBuffer[ids.Length];
+            for (var i = 0; i < ids.Length; i++)
+            {
+                var set = byId[ids[i]];
+                if (set.IsRemote) throw SqlService.RemoteRefused();
+                if (!set.IsComplete) throw new RequestException("RESULT_OPEN", "Save the results after this result set finishes loading.");
+                orderedSets[i] = set;
+            }
+            if (orderedSets.Length == 1)
+            {
+                CheckHeaderColumn(orderedSets[0], args.HeaderColumn);
+                if (args.Transposed && orderedSets[0].Kind == "diff")
+                    throw new RequestException("INVALID_PARAMS", "A comparison cannot be saved transposed.");
+            }
+
+            var sources = new Source[orderedSets.Length];
+            for (var i = 0; i < orderedSets.Length; i++)
+            {
+                var viewId = i == 0 ? args.ViewId : null;
+                sources[i] = SourceOf(orderedSets[i], orderedSets[i].ResultId, viewId, allowUnpackAll: true);
+                if (sources[i].View is { Complete: false })
+                    throw new RequestException("RESULT_OPEN", "Save the results after they are sorted again.");
+            }
+
+            var directory = Path.GetDirectoryName(args.Path);
+            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) throw Failed("NOT_FOUND");
+            if (Directory.Exists(args.Path)) throw Failed("IS_DIRECTORY");
+            temporary = Path.Combine(directory, ".varia-" + args.TemporaryId + ".tmp");
+
+            var target = new FileInfo(args.Path);
+            var replacing = target.Exists && target.LinkTarget is null;
+            // Synchronous buffered FileStream (64 KiB, FileOptions.None) for ZipArchive streaming on a background worker.
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                BufferSize = 65536,
+                Options = FileOptions.None
+            };
+            UnixFileMode? mode = null;
+            if (replacing && !OperatingSystem.IsWindows())
+            {
+                mode = target.UnixFileMode & PermissionBits;
+                options.UnixCreateMode = mode;
+            }
+            else if (target.LinkTarget is not null && !OperatingSystem.IsWindows() && LinkedMode(target) is { } linked)
+                options.UnixCreateMode = linked;
+
+            var token = context?.Token ?? CancellationToken.None;
+            var totalRowsExpected = args.Transposed
+                ? SavedColumns(orderedSets[0]).Length
+                : sources.Sum(s => s.Available);
+            var progress = new Progress(context, totalRowsExpected, ProgressInterval);
+
+            var (stats, bytes) = await Task.Run(() =>
+            {
+                using var file = new FileStream(temporary, options);
+                if (mode is { } exact && !OperatingSystem.IsWindows()) File.SetUnixFileMode(file.SafeFileHandle, exact);
+                XlsxWriter.WriteStats writeStats;
+                if (args.Transposed)
+                {
+                    var single = sources[0];
+                    var all = SavedColumns(single.Set);
+                    using var turner = new Turner(single, args.HeaderColumn, args.Headers, token);
+                    var turned = turner.Plan(new Plan(single.Available > 0 ? [(0, single.Available - 1)] : [], all));
+                    var sheetName = args.SheetNames is { Length: > 0 } ? args.SheetNames[0] : (single.Set.ResultName ?? "Result 1");
+                    var transposedSheet = new XlsxWriter.TransposedSheetSource(
+                        single.Set,
+                        sheetName,
+                        turned.Names,
+                        turned.Columns,
+                        turned.Positions.Length,
+                        turned.Capped,
+                        (int pos, out int rowIdx) => turner.PageAt(turned, pos, out rowIdx));
+                    writeStats = XlsxWriter.WriteTransposedWorkbook(file, transposedSheet, args.Headers, token, progress.Report, AfterPage);
+                }
+                else
+                {
+                    var sheetSources = new XlsxWriter.SheetSource[sources.Length];
+                    for (var i = 0; i < sources.Length; i++)
+                    {
+                        var source = sources[i];
+                        var requestedName = args.SheetNames is not null
+                            ? args.SheetNames[i]
+                            : (source.Set.ResultName ?? $"Result {i + 1}");
+                        sheetSources[i] = new XlsxWriter.SheetSource(
+                            source.Set,
+                            source.View,
+                            requestedName,
+                            (first, last) => Pages(source, first, last, token));
+                    }
+                    writeStats = XlsxWriter.WriteWorkbook(file, sheetSources, args.Headers, token, progress.Report, AfterPage);
+                }
+                file.Flush(flushToDisk: true);
+                return (writeStats, file.Length);
+            }, token);
+
+            if (replacing && OperatingSystem.IsWindows()) ReplaceFile(temporary, args.Path, Path.Combine(directory, ".varia-" + args.TemporaryId + ".bak"), File.Replace);
+            else File.Move(temporary, args.Path, overwrite: true);
+            temporary = null;
+
+            return new ResultsJobResult(
+                stats.RowsWritten,
+                bytes,
+                stats.TruncatedCells,
+                Partial: false,
+                Capped: stats.Capped,
+                NullsOmitted: null,
+                Sheets: stats.Sheets > 1 ? stats.Sheets : null,
+                XlsxRowsTruncated: stats.RowsTruncated > 0 ? stats.RowsTruncated : null,
+                XlsxColumnsTruncated: stats.ColumnsTruncated > 0 ? stats.ColumnsTruncated : null);
+        }
+        catch (Exception error) when (error is not (RequestException or OperationCanceledException) && context?.Token.IsCancellationRequested != true)
+        {
+            throw Failed(ExportToken(error));
+        }
+        finally
+        {
+            if (temporary is not null) try { File.Delete(temporary); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            foreach (var leasedSet in leasedSets) leasedSet.ReleaseLease();
         }
     }
 

@@ -1414,7 +1414,7 @@ export const commandCatalog = {
   },
   // The grid the menu was opened for, else the focused grid, else the grid that last had focus (the only one, often).
   'output.saveResultsAs': {
-    title: 'Save Results As…', category: 'Query', icon: 'save-as', keywords: ['export', 'csv', 'json', 'tab', 'grid'], providers: both, workspaces: bothWorkspaces, methods: ['results.export'],
+    title: 'Save Results As…', category: 'Query', icon: 'save-as', keywords: ['export', 'csv', 'json', 'tab', 'grid', 'excel', 'xlsx'], providers: both, workspaces: bothWorkspaces, methods: ['results.export'],
     keybindings: [{ key: 'mod+s', when: 'outputGridFocus' }], menus: [{ menu: 'output.context', group: '3_save', order: 1, mnemonic: 'v', when: "outputView == 'grid' || outputView == 'live'" }, { menu: 'output.tools', group: '5_compare', order: 9, mnemonic: 'v', when: 'resultsGridComparison' }]
   },
   // Frees the active query's results in the backend; Messages stay.
@@ -1815,6 +1815,11 @@ export const commandCatalog = {
   'output.toggleRowSize': {
     title: 'Show Row Size in Results', category: 'Query', icon: 'list-flat', keywords: ['row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
     toggled: 'resultsRowSize', menus: [{ menu: 'output.context', group: '4_view', order: 5, title: 'Show Row Size', mnemonic: 'z', when: "outputView == 'grid'" }, { menu: 'output.tools', group: '3_show', order: 6, title: 'Row Size', mnemonic: 'z' }]
+  },
+  // Exports every in-memory result set of the query run as worksheets in a single native Excel (.xlsx) workbook.
+  'output.exportAllExcel': {
+    title: 'Export All Results to Excel (.xlsx)…', category: 'Query', icon: 'export', keywords: ['export', 'excel', 'xlsx', 'workbook', 'sheets', 'save', 'all', 'results', 'spreadsheet'], providers: both, methods: ['results.export'],
+    menus: [{ menu: 'output.context', group: '3_save', order: 2, title: 'Export All Results to Excel…', when: "outputView == 'grid' && !outputGridBare" }, { menu: 'output.tools', group: '6_export', order: 1, title: 'Export All Results to Excel…' }]
   },
   // A click or Enter on an XML, JSON or plan cell opens its whole value, formatted, in a new tab (the grid runs it).
   'output.openValue': { title: 'Open Value in New Tab', category: 'Query', icon: 'go-to-file', palette: false, providers: both },

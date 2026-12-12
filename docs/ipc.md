@@ -2050,10 +2050,10 @@ and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
   at most 1 MiB under credit, checked for cancellation per page, then `{ rows, bytes, truncatedCells, partial, capped, nullsOmitted? }`
   (`capped` 0 unless transposed; `nullsOmitted` present when `> 0`). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
   (`INVALID_PARAMS`).
-- **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json', headers, nullText: 'empty' | 'NULL', temporaryId,
-  viewId?, transposed?, headerColumn? }`** (unary; answer includes `capped`). The path must be fully qualified, without
+- **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json' | 'xlsx', headers, nullText: 'empty' | 'NULL', temporaryId,
+  viewId?, transposed?, headerColumn?, resultIds?, sheetNames? }`** (unary; answer includes `capped`, plus optional `sheets`, `xlsxRowsTruncated`, `xlsxColumnsTruncated` for `.xlsx`). The path must be fully qualified, without
   NUL or a `\\.\` / `\\?\` prefix, and `temporaryId` 32 hex digits from main (`INVALID_PARAMS`); the set must be complete
-  (`RESULT_OPEN`). It writes `{folder}/.varia-{temporaryId}.tmp` (`CreateNew`, `FileShare.None`, 1 MiB chunks), checking
+  (`RESULT_OPEN`). For `format: 'xlsx'`, `XlsxWriter` streams OOXML via BCL `ZipArchive` + `XmlWriter` over a 64 KiB buffered synchronous `FileStream` on a background worker, supports 1–64 distinct `resultIds` (leased in canonical ascending `resultId` order, refusing windowed BigQuery sets with `REMOTE_RESULT` and releasing all leases on partial failure) with optional `sheetNames` (≤ 128 chars each), defends against formula injection (`quotePrefix="1"`), escapes XML 1.0 controls and `_xHHHH_` literals, and enforces Excel's 1,048,576-row / 16,384-column bounds with explicit truncation counts. It writes `{folder}/.varia-{temporaryId}.tmp` (`CreateNew`, `FileShare.None`, 1 MiB chunks for text formats), checking
   cancellation per page, flushes,
   and renames it over the target (a symlink is replaced, not followed), never touching the target before. A replaced file
   keeps its permissions (Unix: created with the target's mode, never wider, and set to it exactly; a file replacing a
