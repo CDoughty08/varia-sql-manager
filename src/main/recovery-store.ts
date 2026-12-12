@@ -95,7 +95,7 @@ interface RecordFile { readonly id: string; readonly file: string; readonly cano
 interface Listed { readonly size: number; readonly mtimeMs: number; readonly entry: RecoveryEntry; readonly owner: RecoveryRecord['owner'] }
 
 /**
- * `<userData>/WorkbenchAutoRecover/` (0.9.0's `AutoRecover/`, migrated at startup by profile-migration.ts): a copy of each query with unsaved changes, kept until the query is saved, closed or
+ * `<userData>/WorkbenchProfile-v2/WorkbenchAutoRecover/` (0.9.0's `AutoRecover/`, migrated at startup by profile-migration.ts): a copy of each query with unsaved changes, kept until the query is saved, closed or
  * discarded, so a crash, a kill or a power loss does not lose it. The folder is 0700 and each record 0600 on POSIX
  * (Windows' user profile is the user's alone), and each is written atomically. Records hold the query's text and what
  * the Recover dialog shows (name, original path, server, database), never results, connections or credentials.

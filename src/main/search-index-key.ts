@@ -34,7 +34,7 @@ export type SearchIndexKey = { kind: 'key'; key: Buffer; reset?: true } | { kind
 /**
  * The key the saved Search Objects index is encrypted under (docs/object-search.md, Saved index): 32 random bytes made
  * the first time they are needed and kept on disk only as the operating system key store's ciphertext, in their own
- * file beside the saved passwords (atomic, 0600). Only main reads the file or holds the key; it hands the key to each
+ * file in the user data folder (atomic, 0600). Only main reads the file or holds the key; it hands the key to each
  * backend in memory (IndexStoreConfig) and never to a renderer.
  *
  * No usable key store means no key: the cipher's own state decides (Electron's encryption unavailable, or Linux's `basic_text`

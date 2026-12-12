@@ -42,7 +42,7 @@ function merged(overrides: Overrides, patch: SettingsPatch): Overrides {
 const sameOverrides = (a: Overrides, b: Overrides) => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([key, value]) => b[key as SettingKey] === value)
 
 /**
- * `<userData>/settings.json`, Tools › Options' store of record, following ScriptingOptionsStore before it. Reads and
+ * `<userData>/WorkbenchProfile-v2/settings.json`, Tools › Options' store of record, following ScriptingOptionsStore before it. Reads and
  * writes run one at a time. The file is read once: an invalid one is quarantined, and one with values this version does
  * not support is salvaged (quarantined, then written back without them). A read that fails (permissions, a folder at
  * the path) is not cached and nothing is written. Every update reads the file again first, so a file it cannot read is

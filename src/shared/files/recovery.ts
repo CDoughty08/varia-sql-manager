@@ -4,7 +4,7 @@ import type { RestoredJob } from '../bigquery/jobs'
 import type { KeptDocumentKind } from './session'
 
 /**
- * AutoRecover (Tools › Options › Environment › AutoRecover). Main keeps one record a query in `<userData>/WorkbenchAutoRecover/`,
+ * AutoRecover (Tools › Options › Environment › AutoRecover). Main keeps one record a query in `<userData>/WorkbenchProfile-v2/WorkbenchAutoRecover/`,
  * readable only by the user; the renderer names records by uuid and never sees a path it did not already show.
  */
 export const recoveryLimits = {

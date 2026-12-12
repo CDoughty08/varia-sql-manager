@@ -68,6 +68,7 @@ import { toPlatform } from '../shared/commands/keybindings'
 import { RecoveryStore, recoveryDiscardSchema, recoveryTakeSchema, recoveryWriteSchema, retentionDays } from './recovery-store'
 import { writePageRecovery } from './recovery-write'
 import { migrateProfile, profileFiles } from './profile-migration'
+import { prepareWorkbenchProfile, workbenchProfile } from './workbench-profile'
 import { JobRecordStore, noteJobConnection, profileDeleteJobs } from './job-records'
 import { cancelJobsResultSchema, jobKeySchema, jobLimits, jobsByProject, jobsWithoutTabRequestSchema, restoredJobs, type JobRecord, type RecordedJobsCancel } from '../shared/bigquery/jobs'
 import { connectionKey } from '../shared/connections'
@@ -311,16 +312,17 @@ const windowStates = new WindowStateStore(join(app.getPath('userData'), 'window-
 const windowStateRead = windowStateKept ? windowStates.load().catch(() => undefined) : Promise.resolve(undefined)
 let windowTracker = new WindowStateTracker({ platform: process.platform, save: state => windowStates.save(state) })
 // Tools › Options. Constructing it reads nothing; code that acts on a value awaits load(), and current() is for menu titles.
-const settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), join(app.getPath('userData'), 'scripting-options.json'))
+const profileDirectory = workbenchProfile(app.getPath('userData'))
+const settings = new SettingsStore(join(profileDirectory, 'settings.json'), join(profileDirectory, 'scripting-options.json'))
 // File › Recent Files. macOS's Dock menu follows it, except in smoke runs, which must not add to the user's.
 const systemRecent = testSeams || smokeProfile ? undefined : systemRecentDocuments(process.platform, app)
 const recent = new RecentFilesStore(join(app.getPath('userData'), 'recent-files.json'), { ...systemRecent ? { system: systemRecent } : {}, pathsRefused })
 // AutoRecover's copies of unsaved queries, user-only, in the profile; see recovery-store.ts.
-const recovery = new RecoveryStore(join(app.getPath('userData'), profileFiles.autoRecover.current), { pathsRefused })
+const recovery = new RecoveryStore(join(profileDirectory, profileFiles.autoRecover.current), { pathsRefused })
 // Hot exit's copy of the open tabs, user-only, in the profile; see session-store.ts.
-const openSession = new SessionStore(join(app.getPath('userData'), profileFiles.session.current), { pathsRefused })
+const openSession = new SessionStore(join(profileDirectory, profileFiles.session.current), { pathsRefused })
 // BigQuery jobs main heard of, under their tabs' job keys (docs/bigquery.md, Re-attaching to jobs); never their SQL or secrets.
-const jobRecords = new JobRecordStore(join(app.getPath('userData'), profileFiles.session.current), { onWriteError: () => console.error('The BigQuery job records could not be written.') })
+const jobRecords = new JobRecordStore(join(profileDirectory, profileFiles.session.current), { onWriteError: () => console.error('The BigQuery job records could not be written.') })
 // Each running BigQuery request's job key and the jobs it reported, so Leave it running (query.cancel detach) marks only those.
 const requestJobKeys = new Map<string, { jobKey: string, seen: ReadonlySet<string> }>()
 // From the start of a quit: the kept tabs' job keys, which bigquery.endIdleSessions leaves (keepJobKeys).
@@ -1198,9 +1200,15 @@ app.whenReady().then(async () => {
   // The page and its popouts share the default session; any download there is the page's own (download-guard.ts).
   refuseDownloads(session.defaultSession)
   const userData = app.getPath('userData')
-  // 0.9.0's files are copied to 0.10.0's names once, before any store reads them; the 0.9.0 files stay as they were.
-  // Run migration, settings load, and theme initialization concurrently with backend launch: none of those read migrated files.
-  const migrated = migrateProfile(userData)
+  // Before opening even Settings, publish all the stores together. Never fall back to writing an older profile.
+  try { await prepareWorkbenchProfile(userData) }
+  catch {
+    dialog.showErrorBox('Varia cannot start', 'Varia could not prepare the workbench profile. Check available disk space and access to your user data folder, then restart Varia. Your previous workbench files have not been changed.')
+    app.exit(1)
+    return
+  }
+  // Resume outstanding 0.9 steps in the new profile while unrelated stores and the backend start.
+  const migrated = migrateProfile(profileDirectory, { legacyDirectory: userData })
   migrated.catch(() => {})
   if (!developmentUrl) protocol.handle(appScheme, appProtocolHandler(rendererDir, contentSecurityPolicy(), { keepServed: !app.isPackaged }))
   const root = app.getAppPath()
@@ -1327,14 +1335,14 @@ app.whenReady().then(async () => {
     smokeProfile
   })
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
-  const connectionStore = new ConnectionStore(join(app.getPath('userData'), profileFiles.connections.current))
-  bigQueryStore = new BigQueryConnectionStore(join(app.getPath('userData'), profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
+  const connectionStore = new ConnectionStore(join(profileDirectory, profileFiles.connections.current))
+  bigQueryStore = new BigQueryConnectionStore(join(profileDirectory, profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
   const history = connectionHistory(connectionStore, bigQueryStore)
   // Remember password: OS-protected ciphertext beside the connections file, read and decrypted only here (saved-passwords.ts).
   // Smoke runs choose a reversible test cipher (test) or a system without a key store (none); every other build uses the operating system's.
   const testStorage = testSeams ? process.env.VARIA_TEST_SAFE_STORAGE : undefined
   const secretCipher = smokeProfile ? lockedCipher() : testStorage === 'test' ? testCipher() : testStorage === 'none' ? lockedCipher('no-keyring') : safeStorageCipher(safeStorage, process.platform)
-  const savedPasswords = new SavedPasswordStore(join(app.getPath('userData'), profileFiles.savedPasswords.current), secretCipher)
+  const savedPasswords = new SavedPasswordStore(join(profileDirectory, profileFiles.savedPasswords.current), secretCipher)
   // SSIS Studio: opaque workspace handle registry, exact-root trust store, OS-encrypted project password vault, and recent list.
   const ssisRecent = new SsisRecentStore(join(app.getPath('userData'), 'ssis-recent.json'), { smokeProfile })
   const ssisRegistry = new SsisWorkspaceRegistry({ smokeProfile })

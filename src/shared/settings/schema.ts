@@ -27,7 +27,7 @@ export const settingsStateSchema = z.object({ revision: z.number().int().min(0),
 
 /** A value a newer version stored under a key this one does not know: kept verbatim so a downgrade never deletes it. */
 export type UnknownSettingValue = boolean | number | string
-/** What `<userData>/settings.json` holds: the values that differ from their defaults, and unknown keys, sorted by key. */
+/** What `<userData>/WorkbenchProfile-v2/settings.json` holds: the values that differ from their defaults, and unknown keys, sorted by key. */
 export interface StoredSettings { readonly version: 1; readonly values: Readonly<Record<string, unknown>> }
 export interface ParsedSettings {
   readonly overrides: Partial<Record<SettingKey, unknown>>

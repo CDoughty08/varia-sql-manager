@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 /**
  * Re-attaching to BigQuery jobs (docs/bigquery.md, Re-attaching to jobs): the job key every BigQuery query tab carries, the
- * job references and records main keeps in WorkbenchSession/jobs.json, query.attach's parameters, and the main-only
+ * job references and records main keeps in WorkbenchProfile-v2/WorkbenchSession/jobs.json, query.attach's parameters, and the main-only
  * methods that end idle sessions and cancel jobs without a connection. C# holds the same bounds (BigQueryJobLimits).
  */
 export const jobLimits = {
@@ -38,7 +38,7 @@ export const queryAttachParamsSchema = z.object({
 export type QueryAttachParams = z.infer<typeof queryAttachParamsSchema>
 
 /**
- * One record in WorkbenchSession/jobs.json: a BigQuery request's top-level job under its tab's job key, with the saved
+ * One record in WorkbenchProfile-v2/WorkbenchSession/jobs.json: a BigQuery request's top-level job under its tab's job key, with the saved
  * profile it ran on (absent for an ad-hoc connection), when main first heard of it, whether it is still running, auxiliary
  * (reserved: no job event sets it yet) or detached (Leave it running on Close Results), and the session's tracked transaction as
  * it started, which a re-attached tab restores. No secrets and no SQL text: a job id is useless without the principal's credentials.

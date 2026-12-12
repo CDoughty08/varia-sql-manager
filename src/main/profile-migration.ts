@@ -32,6 +32,8 @@ export type MigrationStep = typeof migrationSteps[number]
  */
 export type MigrationOutcome = 'migrated' | 'skipped' | 'quarantined' | 'partial' | 'failed'
 export interface ProfileMigrationOptions {
+  /** The 0.9 source files stay in the original user data directory across workbench upgrades. */
+  readonly legacyDirectory?: string
   /** Writes a file atomically; tests replace it to fail a write. */
   readonly write?: typeof writeBytesAtomic
   /** Moves a staging folder into place, through `replaceFile`'s retries; tests replace it, and the platform, to refuse a move. */
@@ -58,7 +60,7 @@ const markerSchema = z.object({
   copied: z.array(z.string().regex(copiedName)).max(copiedLimit).optional()
 }).strict()
 const markerLimit = 256 * 1024
-const staging = /^(?:WorkbenchSession|WorkbenchAutoRecover)\.migrating-[0-9a-f-]{36}$/
+const staging = /^(?:WorkbenchSession|WorkbenchAutoRecover)\.migrating-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 const posix = process.platform !== 'win32'
 const exists = (path: string) => stat(path).then(() => true, (error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return false; throw error })
@@ -73,6 +75,7 @@ interface StepResult { readonly outcome: MigrationOutcome; readonly finished: bo
 const finished = (outcome: MigrationOutcome): StepResult => ({ outcome, finished: true })
 interface StepContext {
   readonly path: (name: string) => string
+  readonly legacyPath: (name: string) => string
   /** Moves a staging folder into place. Windows refuses while a scanner holds a file just written in it, briefly. */
   readonly place: (from: string, to: string) => Promise<void>
   readonly write: typeof writeBytesAtomic
@@ -107,8 +110,8 @@ const keyOf = (profile: Profile) => connectionKey(profile.options)
  * attempt), each 0.9.0 entry it lacks, by id and by connection key, is added beside its entries with its 0.9.0 id, so its
  * saved password still finds it; an entry both have keeps 0.10.0's fields and gains 0.9.0's favorite and registration.
  */
-async function migrateConnections({ path, write }: StepContext): Promise<StepResult> {
-  const legacy = await readLegacy(path(profileFiles.connections.legacy), connectionLibraryLimit, connectionLibrarySchema)
+async function migrateConnections({ path, legacyPath, write }: StepContext): Promise<StepResult> {
+  const legacy = await readLegacy(legacyPath(profileFiles.connections.legacy), connectionLibraryLimit, connectionLibrarySchema)
   if (legacy.kind !== 'ok') return finished(legacy.kind === 'missing' ? 'skipped' : 'quarantined')
   const to = path(profileFiles.connections.current)
   const current = await readCurrent(to, connectionLibraryLimit, connectionLibrarySchema)
@@ -137,11 +140,11 @@ async function migrateConnections({ path, write }: StepContext): Promise<StepRes
  * added only for an entry that has none, and only for credentials the file has no password for: the store keeps one
  * password per binding, so an older one is never replayed beside a newer.
  */
-async function migrateSavedPasswords({ path, write }: StepContext): Promise<StepResult> {
-  const legacy = await readLegacy(path(profileFiles.savedPasswords.legacy), savedPasswordFileLimit, savedPasswordFileSchema)
+async function migrateSavedPasswords({ path, legacyPath, write }: StepContext): Promise<StepResult> {
+  const legacy = await readLegacy(legacyPath(profileFiles.savedPasswords.legacy), savedPasswordFileLimit, savedPasswordFileSchema)
   if (legacy.kind !== 'ok') return finished(legacy.kind === 'missing' ? 'skipped' : 'quarantined')
   const library = await readCurrent(path(profileFiles.connections.current), connectionLibraryLimit, connectionLibrarySchema)
-  const oldLibrary = await readJsonFile(path(profileFiles.connections.legacy), connectionLibraryLimit).then(read => read.kind === 'ok' ? connectionLibrarySchema.safeParse(read.value) : undefined)
+  const oldLibrary = await readJsonFile(legacyPath(profileFiles.connections.legacy), connectionLibraryLimit).then(read => read.kind === 'ok' ? connectionLibrarySchema.safeParse(read.value) : undefined)
   const oldProfiles = new Map((oldLibrary?.success ? oldLibrary.data.profiles : []).map(profile => [profile.id, profile]))
   const ids = new Set(library?.profiles.map(profile => profile.id)), byKey = new Map(library?.profiles.map(profile => [keyOf(profile), profile.id]))
   // Without a 0.10.0 library there is nothing to key to; the store reconciles the ids once one exists.
@@ -190,8 +193,8 @@ async function makeFolder(folder: string): Promise<void> {
  * that left it empty, since an unfinished attempt) and newer: 0.9.0's tabs that only 0.9.0 holds (text with no file behind
  * it, or unsaved changes) are then offered through AutoRecover instead, as records of their own, when they fit its caps.
  */
-async function migrateSession({ path, write, copied, place }: StepContext): Promise<StepResult> {
-  const from = path(profileFiles.session.legacy), to = path(profileFiles.session.current)
+async function migrateSession({ path, legacyPath, write, copied, place }: StepContext): Promise<StepResult> {
+  const from = legacyPath(profileFiles.session.legacy), to = path(profileFiles.session.current)
   let names: string[]
   try { names = (await readdir(from)).filter(name => sessionName.test(name)) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return finished('skipped')
@@ -266,8 +269,8 @@ async function migrateSession({ path, write, copied, place }: StepContext): Prom
  * it since), while the folder has room for it under the store's 64 records. An unreadable record is quarantined beside
  * the original, as the store would.
  */
-async function migrateAutoRecover({ path, write, copied, place }: StepContext): Promise<StepResult> {
-  const from = path(profileFiles.autoRecover.legacy), to = path(profileFiles.autoRecover.current)
+async function migrateAutoRecover({ path, legacyPath, write, copied, place }: StepContext): Promise<StepResult> {
+  const from = legacyPath(profileFiles.autoRecover.legacy), to = path(profileFiles.autoRecover.current)
   let names: string[]
   try { names = (await readdir(from)).filter(name => recordName.test(name)) } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') return finished('skipped')
@@ -388,9 +391,14 @@ export async function migrateProfile(userData: string, options: ProfileMigration
     return Object.fromEntries(migrationSteps.map(step => [step, 'skipped'])) as Record<MigrationStep, MigrationOutcome>
   }
   // A run stopped mid-copy leaves its staging folder; nothing else would ever remove its copies of query text.
-  for (const name of await readdir(userData).catch(() => [] as string[])) if (staging.test(name)) await rm(path(name), { recursive: true, force: true }).catch(() => {})
+  for (const root of new Set([userData, options.legacyDirectory ?? userData])) {
+    for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+      if (entry.isDirectory() && staging.test(entry.name)) await rm(join(root, entry.name), { recursive: true, force: true }).catch(() => {})
+    }
+  }
   const move = options.move ?? rename, platform = options.platform ?? process.platform
-  const context: StepContext = { path, write, copied, place: (from, to) => replaceFile(from, to, platform, move) }
+  const legacyPath = (name: string) => join(options.legacyDirectory ?? userData, name)
+  const context: StepContext = { path, legacyPath, write, copied, place: (from, to) => replaceFile(from, to, platform, move) }
   const steps: Record<MigrationStep, (context: StepContext) => Promise<StepResult>> = {
     connections: migrateConnections, savedPasswords: migrateSavedPasswords, session: migrateSession, autoRecover: migrateAutoRecover
   }

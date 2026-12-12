@@ -121,11 +121,19 @@ only when a summary line stops being true.
 
 docs/connection-ownership.md describes main's authentication, receipt, checkpoint and pruning contracts.
 
-- **Profile files and the 0.9.0 migration.** The profile lives under names 0.9.0 never reads, so a downgrade still opens
-  0.9.0's own files: `mssql-connections.json`, `bigquery-connections.json`, `mssql-saved-passwords.json`,
-  `WorkbenchSession/` and `WorkbenchAutoRecover/` (`profileFiles`, `src/main/profile-migration.ts`). At startup, before
-  any store reads, each 0.9.0 file or folder is parsed with today's schema and written atomically under the new name (a
-  folder through a staging folder); the 0.9.0 files are never written. A 0.10.0 file a store wrote after a failed attempt
+- **Versioned workbench profile.** Under the single-instance lock, before Settings or any other affected store reads,
+  `src/main/workbench-profile.ts` seeds `<userData>/WorkbenchProfile-v2/` once from the 0.11 files listed below,
+  `settings.json`, `scripting-options.json` and `profile-migration.json`. Session files include `previous.json`
+  and `jobs.json`. Copying bytes preserves credential bindings and workspace seals. Recovery timestamps retain their
+  original age. An atomic directory rename publishes the entire set, even for an empty profile. If preparation
+  fails, startup stops and the next launch retries. The directory itself records completion. Session and library
+  deletions cannot trigger another import. The SQL layout upgrade uses the same versioned marker. Layout files,
+  appearance, shortcuts, search index keys and SSIS stores remain in their original locations.
+- **Profile files and the 0.9.0 migration.** The current names are `mssql-connections.json`,
+  `bigquery-connections.json`, `mssql-saved-passwords.json`, `WorkbenchSession/` and `WorkbenchAutoRecover/`
+  (`profileFiles` in `src/main/profile-migration.ts`). Before the affected stores read, startup resumes any unfinished
+  steps from the original 0.9.0 paths, validates the records and writes them atomically into the versioned profile.
+  A 0.10.0 file a store wrote after a failed attempt
   is merged into, never replaced: connections it lacks by id and key are added with their 0.9.0 ids, passwords are keyed
   to the matching entry unless the file has one for the same credentials, AutoRecover records join within its caps, and a
   session folder 0.10.0 made (even empty) keeps what it holds while 0.9.0's unsaved tabs are offered through AutoRecover.
@@ -137,7 +145,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   steps and keep it in place. A newer or oversized marker stays untouched. After the SQL v4 layout is durable,
   a corrupt marker can be backed up and replaced atomically with the old steps complete. Append `editorOutput`
   only when those four steps are complete. An unreadable 0.9.0 file is quarantined. Logs carry only the step and an error code. A 0.9.0 workspace seal still verifies over the old `sqlServer` spelling (`connection-workspace-seal.ts`). Principals and targets carry `provider` (0.9.0's `sqlServer` reads as `sqlserver`); session
-  files are version 4 and AutoRecover records version 3, each with `provider`, BigQuery's 1,024-character datasets and multi-target metadata (`docs/multi-server-query.md`).
+  files are version 5 and AutoRecover records version 3, each with `provider`, BigQuery's 1,024-character datasets and multi-target metadata (`docs/multi-server-query.md`).
 - **Targets.** `src/shared/connection-targets.ts`: target ID, saved-profile hint and backend handle are distinct. Persist
   only the strict nonsecret target/workspace shapes, never lifecycle, handles, operation epochs or main-only comparison
   keys. `ConnectionIdentityRegistry` (`src/main/connection-identity.ts`) compares only authenticated live handles by

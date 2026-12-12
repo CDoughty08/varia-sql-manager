@@ -2930,7 +2930,7 @@ and reports that block skipped.
   does not reopen), and Recent Files neither reads nor writes `recent-files.json`, listing only that run's dialogs'
   files. Other store content (text, names, settings, layouts, themes) is still read from the profile.
 - **AutoRecover** (`varia:recovery-write`, `-list`, `-take`, `-discard`, strict zod) writes query text only, never
-  results, connections or credentials, to `<userData>/WorkbenchAutoRecover/<uuid>.json` (a lower-case uuid; a file named in upper case still counts against the caps,
+  results, connections or credentials, to `<userData>/WorkbenchProfile-v2/WorkbenchAutoRecover/<uuid>.json` (a lower-case uuid; a file named in upper case still counts against the caps,
   is quarantined rather than offered, and is purged; folder 0700, records 0600 on POSIX, atomic, never logged). The page
   names records by uuid and files by opaque id. A record belongs to the main process and renderer generation that wrote
   it (the page the main frame had committed when the message arrived, so a page being replaced by a reload still writes as
@@ -2941,7 +2941,7 @@ and reports that block skipped.
   older than the retention are deleted at startup, only once settings were read, and not when settings.json held a
   retention that was reset because the file or that value was invalid.
 - **Hot exit** (`varia:session-write`, `varia:session-take`, strict zod; docs/hot-exit.md) writes open text tabs' names,
-  unsaved text (untitled tabs included), line endings, file paths, server and database names to `<userData>/WorkbenchSession/session.json` on an approved
+  unsaved text (untitled tabs included), line endings, file paths, server and database names to `<userData>/WorkbenchProfile-v2/WorkbenchSession/session.json` on an approved
   close (0700/0600 on POSIX, atomic, at most 64 tabs and 64 MB, also the non-secret connection workspace: targets' sanitized options, expected account,
   reconnect intent and credential reference; never results, live connections, session ids, passwords, tokens or connection
   strings, never logged), kept as `previous.json` until the next run closes; an invalid file is quarantined. A close with hot exit off keeps only

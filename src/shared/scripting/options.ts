@@ -208,7 +208,7 @@ const valueSchema = (def: ScriptingOptionDef) => def.type === 'boolean' ? z.bool
 /** Every option, and nothing else: requests to the backend and writes to the options file use it. */
 export const scriptingOptionsSchema = z.object(Object.fromEntries(scriptingOptionDefs.map(def => [def.key, valueSchema(def)]))).strict() as unknown as z.ZodType<ScriptingOptions>
 
-/** What `<userData>/scripting-options.json` holds. */
+/** What `<userData>/WorkbenchProfile-v2/scripting-options.json` holds. */
 export interface StoredScriptingOptions { readonly version: 1; readonly options: ScriptingOptions }
 export const storedScriptingOptions = (options: ScriptingOptions): StoredScriptingOptions => ({ version: 1, options: scriptingOptionsSchema.parse(options) })
 const storedSchema = z.object({ version: z.literal(1), options: z.unknown() }).strict()

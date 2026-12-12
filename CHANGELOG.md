@@ -6,6 +6,8 @@
 
 #### Workbench
 
+- Varia copies your connections, remembered SQL passwords, settings, open queries and recovery files into a separate workbench profile on first launch. If you return to 0.11.2, it opens its own copies. Later changes in either version stay with that version.
+
 - **Distinct query tab dialect icons:** Added `query-tsql`, `query-bigquery`, and `query-cross-engine` `16×16` SVG glyphs with optional dialect tinting so SQL Server, BigQuery, and cross-engine compare tabs read cleanly at a glance.
 - **Active query tab emphasis & Tab Studio options page:** Added seven configurable active-tab emphasis treatments (`abCombined` default, `bottomBar`, `accentWash`, `floatingPill`, `leftBar`, `contrastSplit`, `baseline`), indicator color modes (theme accent, connection color, custom swatches/hex), indicator thickness, wash/frame/inactive/split opacity controls, and an interactive Tab Studio live preview in **Tools › Options › Text Editor › Editor Tab and Status Bar**.
 
