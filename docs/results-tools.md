@@ -30,7 +30,7 @@ commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
   (first 4,096 rows plus visible rows, within width limits). From the keyboard menu, the active column.
 - **Close Results** (grid menu, results toolbar, palette): releases all the query's result sets, keeps Messages. Once a
-  BigQuery job has started it asks whether to cancel the job or leave it running, unless a choice was remembered
+  BigQuery job starts you can use the palette even before rows arrive. Choose whether to cancel the job or leave it running, unless a choice was remembered
   ([BigQuery](bigquery.md#re-attaching-to-jobs)); otherwise it is unavailable while executing.
   Hiding the results pane keeps results. The toolbar never switches or closes documents.
 
@@ -480,6 +480,9 @@ A [named result](#named-results) shows its name wherever an unnamed one says "Re
 
 ## Save Results As names
 
+A save can finish after you switch tabs, run the query again or close its results. Check the notification
+for the outcome. **Show results** opens that query's Results pane while the saved result is still available.
+
 Suggested file names (a copy's strip names the view the same way, "Copying Pivot of Result 2… 40%"):
 
 | Saved | Suggested file name |
@@ -559,13 +562,14 @@ transposed; comparisons and plan sets cannot.
 **Discard results after execution** (Tools › Options › Query Results › SQL Server › Results to Grid) reads rows and keeps
 none. The status bar's **Results discarded** opens Options at the setting.
 
-- A run that kept nothing shows how many sets were read, with **Turn off Discard results**; once off, **Execute again**
-  (focused when turned off from the notice; from Options via the status bar, focus goes to the active document).
+- A run that kept nothing shows how many sets were read. Choose **Turn off Discard results** to move focus to
+  **Execute again**. It runs the query that owns the notice, using the same selection and connection rules as
+  its Query Bar. Turning the setting off through Options returns focus to the active document.
 - While running, the notice says rows are not being kept.
 - With a plan, the Execution plan view opens as usual with the notice on its Results tab ("Results, not kept"); the
   completion announcement gives the counts.
 - Select Top 1000 Rows from Object Explorer behaves the same.
-- With the setting off none of this shows, even for sets past the result-set limit.
+- A run started with discard off never shows this notice, even when it reaches the result-set limit.
 
 ![The Results view after a discarded run in the dark theme: Results were not kept, with Turn off Discard results, and Results discarded in the status bar](images/results-discarded-dark.png)
 

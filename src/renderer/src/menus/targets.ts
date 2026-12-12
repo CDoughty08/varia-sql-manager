@@ -72,6 +72,8 @@ export interface OutputTarget {
   readonly kind: 'output'
   readonly tabId: string
   readonly view: OutputView
+  /** The execution the menu opened on, including Messages which has no grid entry. */
+  readonly queryId?: string
   /** The grid's result, by its entry key (ResultsService): a `grid` view always has one, Messages and a live grid none. */
   readonly entry?: string
   /** The header or cell column captured when the menu opened (zero-based, without the row-number column). */
@@ -172,7 +174,7 @@ export type MenuTarget =
   | SearchHitTarget
   | InputTarget
   /** The results toolbar's ⋯ button (More results tools): its items act on the toolbar's query, as its buttons do. */
-  | { readonly kind: 'resultsTools'; readonly tabId: string }
+  | { readonly kind: 'resultsTools'; readonly tabId: string; readonly queryId?: string; readonly entry?: CommandArgs['outputEntry'] }
   /** Peek's Properties pane: Copy writes `text`, the facts read when the menu opened (`PeekPropertiesTarget`). */
   | PeekPropertiesTarget
   | PlanOutlineTarget
@@ -311,7 +313,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
 export function argsFor(target: MenuTarget): CommandArgs {
   // The results toolbar's ⋯ runs its items as the toolbar's buttons do: with the toolbar's query and no target, so a command
   // that reads a grid from its target falls back to that query's focused grid.
-  if (target.kind === 'resultsTools') return { tabId: target.tabId }
+  if (target.kind === 'resultsTools') return { tabId: target.tabId, outputQueryId: target.queryId, outputEntry: target.entry }
   const tabId = target.kind === 'editor' || target.kind === 'documentTab' || target.kind === 'output' || target.kind === 'tableDesigner' || target.kind === 'ssisOperations' || target.kind === 'jobHistory' || target.kind === 'jobActivity' || target.kind === 'agentStep' ? target.tabId : undefined
   // A Job History row pressed outside the active row: its job is read when an action runs, so every row action is offered
   // (as for a selected row whose cells are still being read) and each says why when it does not apply.
@@ -451,7 +453,8 @@ export function outputTarget(element: Element): OutputTarget | undefined {
   const inputsOpen = kind === 'grid' && view.getAttribute('data-comparison-inputs') === 'open'
   const inMessagesEditor = kind === 'messages' && !!element.closest('[data-messages-editor]')
   const messagesSelected = inMessagesEditor ? messagesEditorOf(view)?.selectedText() : undefined
-  return { kind: 'output', tabId, view: kind as OutputView, ...(kind === 'grid' ? { entry } : {}), selectedText: kind === 'grid' ? '' : (messagesSelected ?? selectedTextIn(view)), element: view,
+  const queryId = view.closest('[data-output-panel]')?.getAttribute('data-query-id')
+  return { kind: 'output', tabId, view: kind as OutputView, ...queryId ? { queryId } : {}, ...(kind === 'grid' ? { entry } : {}), selectedText: kind === 'grid' ? '' : (messagesSelected ?? selectedTextIn(view)), element: view,
     ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row } : {}), ...(result ? { result } : {}), ...(resultKind ? { resultKind } : {}), ...(transposed ? { transposed } : {}), ...(inputsOpen ? { inputsOpen } : {}), ...(partner ? { rowHasPartner: true } : {}), ...(bare ? { bare: true as const } : {}) }
 }
 

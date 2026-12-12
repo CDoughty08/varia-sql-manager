@@ -223,7 +223,7 @@ export function windowCloseContribution(
  * workbench's full lifetime). The panel commands act on the panel whose tab menu runs them.
  */
 export function shellContribution(
-  { commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend, workspace, monaco }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio' | 'workspace' | 'monaco'>>,
+  { commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend, workspace, monaco, panes, results, notifications }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns' | 'results' | 'notifications'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio' | 'workspace' | 'monaco'>>,
   host: ShellHost,
   getSsisHost?: () => SsisShellHost | null | undefined
 ): Disposable {
@@ -324,7 +324,24 @@ export function shellContribution(
       if (activeId) documents.focusActive()
     } }),
     // A panel in a popout window: its window comes to the front.
-    commands.register('window.results', { run: () => host.reveal('results', { raise: true }) }),
+    commands.register('window.results', { run: args => {
+      const source = args?.savedResult
+      if (source) {
+        // A save notification may outlive the run, the entry or even the document.
+        const current = () => !!documents.get(source.tabId) && results.hasSaveSource(source)
+        if (!current()) {
+          notifications.notify({ severity: 'info', message: 'The original result is no longer available.' })
+          return
+        }
+        if (panes.location('results') !== 'window') workspace?.switchTo('sql')
+        if (!current()) return
+        documents.activate(source.tabId)
+        if (!current() || documents.getSnapshot().activeId !== source.tabId) return
+        results.setView(source.tabId, 'results')
+        if (!current() || documents.getSnapshot().activeId !== source.tabId) return
+      }
+      host.reveal('results', { raise: true })
+    } }),
     commands.register('window.messages', { run: () => host.reveal('messages', { raise: true }) }),
     commands.register('window.plan', { run: () => host.reveal('plan', { raise: true }) }),
     commands.register('window.statistics', { run: () => host.reveal('statistics', { raise: true }) }),

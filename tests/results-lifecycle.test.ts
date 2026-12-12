@@ -227,7 +227,9 @@ describe('closing one result', () => {
   })
 
   it('cancels a copy of the closed result but not of another, and lets a save the backend accepted finish under its lease', async () => {
-    const { results, api, run, tab, releases, progress } = fixture()
+    const { results, api, run, tab, releases, progress, events } = fixture()
+    const outcomes: string[] = []
+    events.subscribe(event => { if (event.type === 'results.saved') outcomes.push(event.text) })
     const keys = run(3)
     // A save of Result 1 has its file and is writing; a copy of Result 2 runs.
     const saving = deferred<ApiResult<SavedResults | null>>(), copying = deferred<ApiResult<ResultsJobResult>>()
@@ -254,7 +256,8 @@ describe('closing one result', () => {
     // The save ends and says so, though its result and every other are gone.
     saving.resolve({ ok: true, value: { rows: 2, bytes: 10, truncatedCells: 0, partial: false, capped: 0, fileName: 'out.csv', format: 'csv' } })
     expect(await saved).toBeUndefined()
-    expect(tab()).toMatchObject({ jobs: [], jobNotice: 'Saved 2 rows to out.csv.', emptied: true })
+    expect(outcomes).toEqual(['Saved 2 rows to out.csv.'])
+    expect(tab()).toMatchObject({ jobs: [], jobNotice: '', emptied: true })
   })
 
   it('waits for a retained-plan copy in progress before releasing a closed result, as Close Results does', async () => {

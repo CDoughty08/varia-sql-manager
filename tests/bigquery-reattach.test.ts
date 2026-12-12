@@ -540,6 +540,50 @@ describe('Close Results while a BigQuery job runs', () => {
     await expect(closing).resolves.toBe(true)
     expect(f.queries.getSnapshot()[f.tab.id].jobs).toBeUndefined()
   })
+  it.each(['prompt', 'cancel', 'settlement'] as const)('does not wait for or close a replacement execution after %s', async phase => {
+    const f = await running()
+    f.job({ jobId: 'job_1', state: 'running' })
+    const prompt = deferred<Awaited<ReturnType<VariaApi['confirmRunningJob']>>>()
+    const cancel = deferred<Awaited<ReturnType<VariaApi['cancel']>>>()
+    if (phase === 'prompt') f.confirmRunningJob.mockReturnValueOnce(prompt.promise)
+    if (phase === 'cancel') f.queryApi.cancel.mockReturnValueOnce(cancel.promise)
+    const closing = f.queries.closeRunningJob(f.tab.id)
+    const next = deferred<ApiResult<QueryResult>>()
+    f.queryApi.execute.mockReturnValueOnce(next.promise)
+    let replacement: Promise<void> | undefined
+    f.events.subscribe(event => {
+      if (event.type === 'query.finished' && !replacement) replacement = f.queries.execute(f.tab.id)
+    })
+    f.pending.resolve({ ok: true, value: output() })
+    await f.run
+    expect(f.queryApi.execute).toHaveBeenCalledTimes(2)
+    prompt.resolve({ ok: true, value: 'proceed' })
+    cancel.resolve({ ok: true, value: { cancelled: true } })
+    // The old close settles even if the new run does not.
+    try {
+      await expect(closing).resolves.toBe(false)
+      expect(f.queryApi.cancel).toHaveBeenCalledTimes(phase === 'prompt' ? 0 : 1)
+    } finally {
+      next.resolve({ ok: true, value: output() })
+      await replacement
+    }
+  })
+  it('ignores an answer after the document closed or another execution already finished', async () => {
+    for (const action of ['close', 'rerun']) {
+      const f = await running()
+      f.job({ jobId: 'job_1', state: 'running' })
+      const prompt = deferred<Awaited<ReturnType<VariaApi['confirmRunningJob']>>>()
+      f.confirmRunningJob.mockReturnValueOnce(prompt.promise)
+      const closing = f.queries.closeRunningJob(f.tab.id)
+      f.pending.resolve({ ok: true, value: output() })
+      await f.run
+      if (action === 'close') await f.documents.close(f.tab.id)
+      else await f.queries.execute(f.tab.id)
+      prompt.resolve({ ok: true, value: 'leave' })
+      await expect(closing).resolves.toBe(false)
+      expect(f.queryApi.cancel).not.toHaveBeenCalled()
+    }
+  })
   it('names the estimate the run started with, and a restored job as not re-attached yet', async () => {
     const f = fixture()
     // The estimate of the text sent, not the whole document's held by the cost service.
@@ -574,6 +618,16 @@ describe('Close Results while a BigQuery job runs', () => {
     f.queryApi.cancel.mockResolvedValueOnce({ ok: false, error: 'No answer.', code: 'TIMEOUT' })
     await expect(f.queries.closeRunningJob(f.tab.id)).resolves.toBe(false)
     expect(notify).toHaveBeenCalledWith('Close Results: the job could not be cancelled. No answer.')
+  })
+  it('does not mistake a negative cancellation acknowledgement for a successful Close Results', async () => {
+    const f = await running(), notify = vi.fn()
+    f.queries.notify = notify
+    f.job({ jobId: 'job_1', state: 'running' })
+    f.queryApi.cancel.mockResolvedValueOnce({ ok: true, value: { cancelled: false } })
+    await expect(f.queries.closeRunningJob(f.tab.id)).resolves.toBe(false)
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('the job could not be left running'))
+    f.pending.resolve({ ok: true, value: output() })
+    await f.run
   })
   it('keeps the results when the job could not be left running', async () => {
     const f = await running(), notify = vi.fn()

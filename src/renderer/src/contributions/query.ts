@@ -39,7 +39,7 @@ export function queryContribution(
     & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings' | 'optOutForTab' | 'tabPrompt' | 'toggleTabPrompt'>> },
   api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun'>>
 ): Disposable {
-  const targetTab = (tabId?: string) => tabId ? documents.get(tabId) : documents.active
+  const targetTab = (tabId?: string) => tabId === undefined ? documents.active : documents.get(tabId)
   /** Only an idle single-server query may request explicit connection. Multi-target tabs never fall through here. */
   const connectsFirst = (tabId?: string) => {
     const tab = targetTab(tabId)

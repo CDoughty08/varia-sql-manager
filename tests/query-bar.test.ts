@@ -247,7 +247,7 @@ describe('query bar', () => {
 
     value.connections.add(connectionInfo('sql-prod'), { ...connectionOptions, server: 'prod.example', environment: 'Production' })
     value.connections.add(connectionInfo('sql-dev'), { ...connectionOptions, server: 'dev.example', environment: 'Development' })
-    value.connections.add({ ...connectionInfo('bq-dev'), providerId: 'bigquery' }, { provider: 'bigquery', projectId: 'bq-dev', defaultDataset: 'ds', environment: 'Development' } as never)
+    value.connections.add({ ...connectionInfo('bq-dev'), providerId: 'bigquery' }, { provider: 'bigquery', project: 'bq-dev', dataset: 'ds', authentication: 'gcloud', environment: 'Development' })
 
     const prodTab = value.documents.openMultiQuery({
       mode: 'same',
@@ -269,7 +269,7 @@ describe('query bar', () => {
   })
   it('shows a BigQuery tab\'s Session chip, and the session\'s own default project in place of the Dataset box with Reset', () => {
     const { connections, documents, queries, render, settings, commands } = fixture()
-    connections.add({ ...connectionInfo('bq'), providerId: 'bigquery' }, { provider: 'bigquery', project: 'acme-billing', authentication: 'applicationDefault' } as never)
+    connections.add({ ...connectionInfo('bq'), providerId: 'bigquery' }, { provider: 'bigquery', project: 'acme-billing', authentication: 'gcloud' })
     const tab = documents.create('weekly.sql', 'SELECT 1', 'sales', 'bq')
     const plain = render(createElement(QueryBar, { tabId: tab.id }))
     expect(plain).toContain('class="ui-button bigquery-session-chip"')

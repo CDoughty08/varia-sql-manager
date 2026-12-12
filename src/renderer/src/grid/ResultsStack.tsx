@@ -320,7 +320,7 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
   const batch = batchText(descriptor.batchNumber, descriptor.iteration, totalBatches)
   const held = snapshot.state !== 'lost' && snapshot.state !== 'released'
   const save = (event: MouseEvent<HTMLButtonElement>) => {
-    void commands.execute('output.saveResultsAs', { target: { kind: 'output', tabId, view: 'grid', entry: entry.key, selectedText: '', element: event.currentTarget } }, 'toolbar')
+    void commands.execute('output.saveResultsAs', { target: { kind: 'output', tabId, view: 'grid', entry: entry.key, result: entry.handle.key, selectedText: '', element: event.currentTarget } }, 'toolbar')
   }
   // A Remove or Clear button that goes with its filters hands focus to the caption, not the page.
   const toggleRef = useRef<HTMLButtonElement>(null)

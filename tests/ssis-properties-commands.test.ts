@@ -102,6 +102,8 @@ describe('SSIS Studio unified Properties commands & keybindings', () => {
       connections: wb.connections,
       queries: wb.queries,
       panes: wb.panes,
+      results: wb.results,
+      notifications: wb.notifications,
       shellOptions: wb.shellOptions,
       longRuns: wb.longRuns,
       workspace: wb.workspace

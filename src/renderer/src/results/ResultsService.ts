@@ -4,7 +4,7 @@ import { multiQueryTargetStatuses, type CopyFormat, type DiffKindName, type Mess
 import type { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
-import type { Disposable, ExternalStore } from '../core/types'
+import type { Disposable, ExternalStore, SavedResultSource } from '../core/types'
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
 import { columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isSingleCellSelection, isTransposedSingleCellSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
@@ -745,9 +745,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   begin(tabId: string, queryId: string, onSession?: (session: Extract<QueryEvent, { type: 'session.opened' }>) => void, o: BeginRunOptions = {}): void {
     if (this.disposed) return
     cellPreviewRequests.clear(tabId)
-    // A switch of the run this replaces is not said with the new one's end.
-    this.unheardSwitches.delete(tabId)
-    this.unheardSentence.delete(tabId)
+    // A late debounced announcement belongs to the previous run.
+    this.clearAnnouncement(tabId)
     // The focus follows a group by its ordinal into the next run, as names and highlights do; nothing derived is rebuilt,
     // so a focused Pivot leaves the focus on its group's Table, and a focused comparison leaves none.
     // A run that ended before it returned that group passes the wish on.
@@ -1047,11 +1046,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.views.delete(tabId)
     this.stripChoices.delete(tabId)
     this.selectionAnnounced.delete(tabId)
-    const timer = this.announcements.get(tabId)
-    if (timer !== undefined) this.timers.clearTimeout(timer)
-    this.announcements.delete(tabId)
-    this.unheardSwitches.delete(tabId)
-    this.unheardSentence.delete(tabId)
+    this.clearAnnouncement(tabId)
     if (!Object.hasOwn(this.getSnapshot(), tabId)) return
     const next = { ...this.getSnapshot() }
     delete next[tabId]
@@ -1837,9 +1832,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   /** The user picked an output pane: automatic switching stops until the next run. */
   setView(tabId: string, view: OutputViewName): void {
     // An isolated estimate may own the output before this tab has ordinary results.
-    this.events.emit({ type: 'query.outputSelected', tabId, view })
     const run = this.runs.get(tabId)
-    if (!run || (run.view === view && run.manualView)) return
+    this.events.emit({ type: 'query.outputSelected', tabId, view })
+    if (!run || run !== this.runs.get(tabId) || (run.view === view && run.manualView)) return
     run.view = view
     run.manualView = true
     this.publishNow(tabId)
@@ -1999,11 +1994,20 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     return result.code === 'TOO_LARGE' ? result.error : 'Could not copy the results: ' + result.error
   }
 
+  /** Check the live entry, even before a scheduled snapshot publishes. A rebuilt Pivot reuses its key. */
+  hasSaveSource(source: SavedResultSource): boolean {
+    const run = this.runs.get(source.tabId), set = run?.entries.get(source.entry)
+    if (!run || run.queryId !== source.queryId || !set || !held(set) || this.expiredSets.has(set)) return false
+    const view = run.sorts.get(source.entry)?.view
+    const current = jobSource(set.handle, view)
+    return current.generation === source.generation && current.resultId === source.resultId && current.viewId === source.viewId
+  }
+
   /**
    * Save Results As for one grid: main asks for the file and the backend writes it (ResultTextWriter); only the file's
    * name comes back. The set must have finished loading. The save goes on when the tab runs again or closes (the backend
    * leases the result); Cancel, Escape and reloading the window stop it. Resolves to the sentence the error banner shows
-   * when it fails; a cancelled dialog is silent, and the end of a save is announced and shown in the toolbar.
+   * when it fails; a cancelled dialog is silent. The workbench routes the outcome to the toolbar or a toast.
    */
   async saveAs(tabId: string, key: EntryKey, baseName: string): Promise<string | undefined> {
     const run = this.runs.get(tabId), set = this.entry(run, key)
@@ -2017,6 +2021,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (sort && !sort.sorting && sort.stale && sort.view) return partialView
     if (sort && (sort.sorting || sort.stale || !sort.view)) return stillSorting
     const jobId = this.newId()
+    const target = jobSource(set.handle, sort?.view)
+    const source: SavedResultSource = { tabId, queryId: run.queryId, entry: key, ...target }
     // A grid drawn transposed saves as drawn: a line per column, which its progress then counts.
     const turned = transposedView(this.views.get(tabId)?.grids.get(set.key), set.descriptor)
     let saved!: () => void
@@ -2028,19 +2034,20 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.schedule(tabId)
     let result
     const suggested = saveName(baseName, this.saveSubject(run, set, !!turned))
-    try { result = await this.api.saveResults({ jobId, ...jobSource(set.handle, sort?.view), suggestedName: suggested.name, ...suggested.suffix ? { suggestedSuffix: suggested.suffix } : {}, ...turned ? { transposed: true, ...turned } : {} }) }
+    try { result = await this.api.saveResults({ jobId, ...target, suggestedName: suggested.name, ...suggested.suffix ? { suggestedSuffix: suggested.suffix } : {}, ...turned ? { transposed: true, ...turned } : {} }) }
     finally { this.endJob(running); saved() }
     if (this.disposed) return undefined
     if (result.ok) {
       if (!result.value) return undefined
       const { rows, truncatedCells, fileName, capped } = result.value
       const text = `Saved ${formatCount(rows)} ${plural(rows, 'row')}${turned ? ' as columns' : ''} to ${fileName}.${truncatedClause(truncatedCells)}${cappedClause(capped)}`
-      this.notify(running.tabId, text)
-      // Also when the tab has closed meanwhile (the save outlives it), which leaves no toolbar to say so.
-      this.events.emit({ type: 'results.saved', tabId: running.tabId, text })
+      this.events.emit({ type: 'results.saved', ...source, text })
       return undefined
     }
-    if (result.code === 'CANCELLED') { this.notify(running.tabId, saveCancelled); return undefined }
+    if (result.code === 'CANCELLED') {
+      this.events.emit({ type: 'results.saved', ...source, text: saveCancelled, cancelled: true })
+      return undefined
+    }
     return result.code && saveSentences.has(result.code) ? result.error : 'Could not save the results: ' + result.error
   }
 
@@ -2420,6 +2427,14 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (!this.runs.has(tabId) || this.selectionAnnounced.get(tabId) === text) return
     this.selectionAnnounced.set(tabId, text)
     this.announce(tabId, text)
+  }
+
+  private clearAnnouncement(tabId: string): void {
+    const timer = this.announcements.get(tabId)
+    if (timer !== undefined) this.timers.clearTimeout(timer)
+    this.announcements.delete(tabId)
+    this.unheardSwitches.delete(tabId)
+    this.unheardSentence.delete(tabId)
   }
 
   /** The live region's sentence, after the 300 ms debounce; a copy's or save's outcome is read out again when repeated. */

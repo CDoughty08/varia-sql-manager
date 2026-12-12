@@ -190,6 +190,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private disposed = false
   /** Each running execution, so closing its tab can wait for the cancel to land. */
   private readonly runs = new Map<string, Promise<void>>()
+  private readonly closingResults = new Map<string, Promise<boolean>>()
   // Per tab, older jobs left as references beside a newer one re-attached: never attached on a later connection either.
   private readonly passedOver = new Map<string, Set<string>>()
   // Cancel the job answers carried out through main (tabs whose jobs the backend does not follow): a quit waits for them.
@@ -241,12 +242,14 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         this.jobKeys.delete(event.tabId)
         if (key) void this.api.dropJobRecords?.(key).catch(() => {})
         this.attachTried.delete(event.tabId); this.passedOver.delete(event.tabId); this.heldBySession.delete(event.tabId); this.detachedHere.delete(event.tabId); this.heldHere.delete(event.tabId); this.statistics.reset(event.tabId); this.sources.delete(event.tabId); this.executionVersions.delete(event.tabId); this.locations.delete(event.tabId) }
-      if (event.type === 'query.outputSelected') {
-        const state = this.getSnapshot()[event.tabId]
-        if (state?.estimated && state.estimated.view !== event.view)
-          this.update(event.tabId, { ...state, estimated: { ...state.estimated, view: event.view } })
-      }
+      if (event.type === 'query.outputSelected') this.selectEstimateView(event.tabId, event.view)
     })
+  }
+  /** Keep an independent estimate when the ordinary results close, without requesting an output reveal. */
+  selectEstimateView(tabId: string, view: OutputViewName): void {
+    const state = this.getSnapshot()[tabId]
+    if (state?.estimated && state.estimated.view !== view)
+      this.update(tabId, { ...state, estimated: { ...state.estimated, view } })
   }
   /** The location of a BigQuery query's session, while it has one Varia knows of. */
   sessionLocation(id: string): string | undefined { return this.locations.get(id) }
@@ -1250,16 +1253,32 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** Whether Close Results may ask about the tab's run: a BigQuery job it runs or follows (not an estimate, cost prompt, or multi-target run). */
   canCloseRunningJob(tabId: string): boolean {
     const running = this.getSnapshot()[tabId]?.running
-    return !!running && !running.multi && !this.documents.get(tabId)?.multiMode && running.kind !== 'estimate' && !running.finished && running.jobId !== undefined && !!this.api.confirmRunningJob && !this.disposed
+    const document = this.documents.get(tabId)
+    return !!running && !!document && !running.multi && !document.multiMode && running.kind !== 'estimate' && !running.finished && running.jobId !== undefined
+      && !!this.api.confirmRunningJob && !this.disposed && !this.closingResults.has(running.queryId)
   }
+  /** A finish still updates history, memory and the job card while the prompt is open. Only its reveal waits. */
+  pendingResultClose(queryId: string): Promise<boolean> | undefined { return this.closingResults.get(queryId) }
   /**
    * Close Results while a BigQuery job runs (docs/bigquery.md): asks Cancel the job, Leave it running or Don't Close. Cancel
    * stops the run as Stop does; Leave sends query.cancel with `detach`, so the run answers `detached` and the tab keeps the
    * job (holdsJob). Resolves, once the run settled, to whether the results may close.
    */
-  async closeRunningJob(tabId: string): Promise<boolean> {
-    const running = this.getSnapshot()[tabId]?.running
-    if (!running || !this.canCloseRunningJob(tabId)) return false
+  closeRunningJob(tabId: string): Promise<boolean> {
+    const running = this.getSnapshot()[tabId]?.running, run = this.runs.get(tabId)
+    if (!running || !run || !this.canCloseRunningJob(tabId)) return Promise.resolve(false)
+    const closing = this.confirmResultClose(tabId, running, run).finally(() => {
+      this.closingResults.delete(running.queryId)
+      if (!this.disposed) this.publish(this.getSnapshot())
+    })
+    this.closingResults.set(running.queryId, closing)
+    this.publish(this.getSnapshot())
+    return closing
+  }
+  private async confirmResultClose(tabId: string, running: RunningQuery, run: Promise<void>): Promise<boolean> {
+    const version = this.executionVersion(tabId)
+    const current = () => !this.disposed && !!this.documents.get(tabId) && this.executionVersion(tabId) === version
+      && (!this.runs.has(tabId) || this.runs.get(tabId) === run)
     const name = this.documents.get(tabId)?.name ?? 'Query'
     let answer
     try {
@@ -1268,17 +1287,18 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       answer = response.value
     } catch (error) { this.notify?.(`Close Results: ${errorText(error)}`); return false }
     // The run may have finished while the box was open: its results close as usual.
-    const current = this.getSnapshot()[tabId]?.running
-    if (answer === 'cancel' || this.disposed) return false
-    if (current?.queryId === running.queryId) {
+    if (answer === 'cancel' || !current()) return false
+    if (this.getSnapshot()[tabId]?.running?.queryId === running.queryId) {
       const leave = answer === 'leave'
       try {
         const response = leave ? await this.api.cancel(running.queryId, { detach: true }) : await this.api.cancel(running.queryId)
         if (!response.ok) throw new Error(response.error)
+        if (!response.value.cancelled) throw new Error('The backend no longer has this query running.')
       } catch (error) { this.notify?.(`Close Results: the job could not be ${leave ? 'left running' : 'cancelled'}. ${errorText(error)}`); return false }
     }
-    await this.runs.get(tabId)?.catch(() => {})
-    return !this.disposed
+    if (!current()) return false
+    try { await run } catch (error) { this.notify?.(`Close Results: ${errorText(error)}`); return false }
+    return current() && !this.isRunning(tabId)
   }
   /** Cancels the active query, or the one running in `tabId`. */
   async cancel(tabId = this.documents.getSnapshot().activeId): Promise<void> {

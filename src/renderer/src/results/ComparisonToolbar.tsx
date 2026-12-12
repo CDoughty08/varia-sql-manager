@@ -172,7 +172,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
       <button type="button" className="results-icon-toggle" data-control="profile" data-fold-group="profile" aria-label="Profile" aria-pressed={profile} tabIndex={-1} title="Column profile of this comparison: each column's changes"
         onClick={() => { focusGrid(); void commands.execute('output.toggleColumnProfile', undefined, 'toolbar') }}><Icon name="graph" /></button>
       <button type="button" className="results-icon-toggle" data-control="save" data-fold-group="save" aria-label="Save Results As" tabIndex={-1} title="Save Results As: the comparison, with its change markers and input row numbers"
-        onClick={event => { focusGrid(); void commands.execute('output.saveResultsAs', { target: { kind: 'output', tabId, view: 'grid', entry: entry.key, selectedText: '', element: event.currentTarget } }, 'toolbar') }}><Icon name="save-as" /></button>
+        onClick={event => { focusGrid(); void commands.execute('output.saveResultsAs', { target: { kind: 'output', tabId, view: 'grid', entry: entry.key, result: entry.handle.key, selectedText: '', element: event.currentTarget } }, 'toolbar') }}><Icon name="save-as" /></button>
       <span className="visually-hidden" role="status" aria-live="polite">{spoken}</span>
     </div>
     <NoticeStrip tabId={tabId} entryKey={entry.key} info={info} reason={reason} change={change} toolbar={ref} opener={opener} />
