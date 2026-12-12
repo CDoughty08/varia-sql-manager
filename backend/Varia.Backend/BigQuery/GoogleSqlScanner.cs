@@ -2524,13 +2524,15 @@ internal static class GoogleSqlScanner
                 index++;
             if (index >= tokens.Count) break;
 
-            // Skip BigQuery block labels (`lbl: BEGIN ... END;`, `outer: LOOP ... END LOOP;`).
+            // Skip BigQuery block labels (`lbl: BEGIN ... END lbl;`, `outer: LOOP ... END LOOP outer;`).
+            string? blockLabel = null;
             while (index + 1 < tokens.Count
                 && tokens[index].Kind == StrictKind.Word
                 && tokens[index].Depth == 0
                 && IsStrictChar(sql, tokens[index + 1], ':')
                 && !(index + 2 < tokens.Count && IsStrictChar(sql, tokens[index + 2], ':')))
             {
+                blockLabel = sql.Substring(tokens[index].Start, tokens[index].Length);
                 index += 2;
             }
             if (index >= tokens.Count) break;
@@ -2554,7 +2556,7 @@ internal static class GoogleSqlScanner
                         results.Add(ClassifyAtomicBigQueryStatement(sql, txStmt, baseLine, allowDeclareInReadOnly, ref hasSyntaxErrors));
                         continue;
                     }
-                    ClassifyBeginBlock(sql, tokens, ref index, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    ClassifyBeginBlock(sql, tokens, ref index, blockLabel, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
                     continue;
                 }
 
@@ -2566,25 +2568,25 @@ internal static class GoogleSqlScanner
 
                 if (IsStrict(sql, first, "LOOP"))
                 {
-                    ClassifyLoopBlock(sql, tokens, ref index, "LOOP", "LOOP", baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    ClassifyLoopBlock(sql, tokens, ref index, "LOOP", "LOOP", blockLabel, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
                     continue;
                 }
 
                 if (IsStrict(sql, first, "WHILE"))
                 {
-                    ClassifyWhileOrForBlock(sql, tokens, ref index, "WHILE", "WHILE", baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    ClassifyWhileOrForBlock(sql, tokens, ref index, "WHILE", "WHILE", blockLabel, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
                     continue;
                 }
 
                 if (IsStrict(sql, first, "FOR"))
                 {
-                    ClassifyWhileOrForBlock(sql, tokens, ref index, "FOR", "FOR", baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    ClassifyWhileOrForBlock(sql, tokens, ref index, "FOR", "FOR", blockLabel, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
                     continue;
                 }
 
                 if (IsStrict(sql, first, "REPEAT"))
                 {
-                    ClassifyRepeatBlock(sql, tokens, ref index, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    ClassifyRepeatBlock(sql, tokens, ref index, blockLabel, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
                     continue;
                 }
 
@@ -2635,7 +2637,15 @@ internal static class GoogleSqlScanner
             ReadOnlyReason: $"Unclosed {kind} block (missing END)."));
     }
 
-    static void ClassifyBeginBlock(string sql, List<StrictToken> tokens, ref int index, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    static void ConsumeOptionalBlockEndLabel(string sql, List<StrictToken> tokens, ref int index, string? blockLabel)
+    {
+        if (blockLabel is null || index >= tokens.Count) return;
+        var tok = tokens[index];
+        if (tok.Kind == StrictKind.Word && tok.Depth == 0 && IsStrict(sql, tok, blockLabel))
+            index++;
+    }
+
+    static void ClassifyBeginBlock(string sql, List<StrictToken> tokens, ref int index, string? blockLabel, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
     {
         var startTok = tokens[index];
         AddControlFlowEntry(sql, startTok, "BEGIN ... END", baseLine, results);
@@ -2657,6 +2667,7 @@ internal static class GoogleSqlScanner
         if (index < tokens.Count && IsStrict(sql, tokens[index], "END"))
         {
             index++; // consume END
+            ConsumeOptionalBlockEndLabel(sql, tokens, ref index, blockLabel);
             if (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon) index++;
             return;
         }
@@ -2704,7 +2715,7 @@ internal static class GoogleSqlScanner
         }
     }
 
-    static void ClassifyLoopBlock(string sql, List<StrictToken> tokens, ref int index, string kind, string endWord, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    static void ClassifyLoopBlock(string sql, List<StrictToken> tokens, ref int index, string kind, string endWord, string? blockLabel, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
     {
         var startTok = tokens[index];
         AddControlFlowEntry(sql, startTok, kind, baseLine, results);
@@ -2715,13 +2726,14 @@ internal static class GoogleSqlScanner
         {
             index++;
             if (index < tokens.Count && IsStrict(sql, tokens[index], endWord)) index++;
+            ConsumeOptionalBlockEndLabel(sql, tokens, ref index, blockLabel);
             if (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon) index++;
             return;
         }
         AddUnclosedBlockError(sql, startTok, kind, baseLine, results, ref hasSyntaxErrors);
     }
 
-    static void ClassifyWhileOrForBlock(string sql, List<StrictToken> tokens, ref int index, string kind, string endWord, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    static void ClassifyWhileOrForBlock(string sql, List<StrictToken> tokens, ref int index, string kind, string endWord, string? blockLabel, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
     {
         var startTok = tokens[index];
         AddControlFlowEntry(sql, startTok, kind, baseLine, results);
@@ -2736,13 +2748,14 @@ internal static class GoogleSqlScanner
         {
             index++;
             if (index < tokens.Count && IsStrict(sql, tokens[index], endWord)) index++;
+            ConsumeOptionalBlockEndLabel(sql, tokens, ref index, blockLabel);
             if (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon) index++;
             return;
         }
         AddUnclosedBlockError(sql, startTok, kind, baseLine, results, ref hasSyntaxErrors);
     }
 
-    static void ClassifyRepeatBlock(string sql, List<StrictToken> tokens, ref int index, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    static void ClassifyRepeatBlock(string sql, List<StrictToken> tokens, ref int index, string? blockLabel, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
     {
         var startTok = tokens[index];
         AddControlFlowEntry(sql, startTok, "REPEAT", baseLine, results);
@@ -2759,6 +2772,7 @@ internal static class GoogleSqlScanner
         {
             index++;
             if (index < tokens.Count && IsStrict(sql, tokens[index], "REPEAT")) index++;
+            ConsumeOptionalBlockEndLabel(sql, tokens, ref index, blockLabel);
             if (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon) index++;
             return;
         }

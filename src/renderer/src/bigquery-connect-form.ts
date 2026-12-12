@@ -124,8 +124,8 @@ export function advancedCostPrompt(options: BigQueryConnectionOptions, saved: fa
  *  threshold typed and put back, is no change. */
 export function bigQueryFormShape(from: BigQueryConnectionOptions, autoReconnect: string | undefined, costPrompt = from.costPrompt, costThreshold = from.costThreshold): string {
   const { costPrompt: _costPrompt, costThreshold: _costThreshold, ...rest } = from
-  // A field typed into and cleared again holds '' where the saved entry has none: both are empty.
-  return JSON.stringify([Object.entries(rest).map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value] as const).filter(([, value]) => value !== undefined && value !== '').sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), autoReconnect, costPrompt !== false, costThreshold || null])
+  // A field typed into and cleared again holds '' where the saved entry has none: both are empty; false readOnly matches omitted.
+  return JSON.stringify([Object.entries(rest).map(([key, value]) => [key, key === 'readOnly' ? (value ? true : undefined) : typeof value === 'string' ? value.trim() : value] as const).filter(([, value]) => value !== undefined && value !== '').sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), autoReconnect, costPrompt !== false, costThreshold || null])
 }
 
 /** How many projects Load projects keeps across its pages. */

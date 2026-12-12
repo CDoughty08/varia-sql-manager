@@ -407,6 +407,7 @@ internal static class StatementSafetyClassifier
             var (targetName, isTemp) = ResolveTarget(delSpec.Target, delSpec.FromClause);
             var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(delSpec.OutputIntoClause);
             var hasDynamic = HasDynamicSubtreeViolation(subtreeViolations);
+            var hasExtraSubtree = HasExtraSubtreeViolation(subtreeViolations);
             var noWhere = delSpec.WhereClause is null;
             var tautological = !noWhere && IsTautologicalSearchCondition(delSpec.WhereClause!.SearchCondition);
             var unscoped = noWhere || tautological;
@@ -419,7 +420,7 @@ internal static class StatementSafetyClassifier
                 : tautological ? $"DELETE FROM {effectiveTarget ?? "table"} with tautological WHERE clause"
                 : $"DELETE FROM {effectiveTarget ?? "table"}";
             return new ClassifiedStatement(cat, kind, startLine, startCol, endLine, endCol, batchNumber,
-                TempOnly: isTemp && outputTempOnly && !hasDynamic, ReadOnlyAllowed: false,
+                TempOnly: isTemp && outputTempOnly && !hasExtraSubtree, ReadOnlyAllowed: false,
                 Summary: summary, TargetName: effectiveTarget,
                 ReadOnlyReason: "DELETE is not allowed in Read-Only mode.");
         }
@@ -429,6 +430,7 @@ internal static class StatementSafetyClassifier
             var (targetName, isTemp) = ResolveTarget(updSpec.Target, updSpec.FromClause);
             var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(updSpec.OutputIntoClause);
             var hasDynamic = HasDynamicSubtreeViolation(subtreeViolations);
+            var hasExtraSubtree = HasExtraSubtreeViolation(subtreeViolations);
             var noWhere = updSpec.WhereClause is null;
             var tautological = !noWhere && IsTautologicalSearchCondition(updSpec.WhereClause!.SearchCondition);
             var unscoped = noWhere || tautological;
@@ -441,7 +443,7 @@ internal static class StatementSafetyClassifier
                 : tautological ? $"UPDATE {effectiveTarget ?? "table"} with tautological WHERE clause"
                 : $"UPDATE {effectiveTarget ?? "table"}";
             return new ClassifiedStatement(cat, kind, startLine, startCol, endLine, endCol, batchNumber,
-                TempOnly: isTemp && outputTempOnly && !hasDynamic, ReadOnlyAllowed: false,
+                TempOnly: isTemp && outputTempOnly && !hasExtraSubtree, ReadOnlyAllowed: false,
                 Summary: summary, TargetName: effectiveTarget,
                 ReadOnlyReason: "UPDATE is not allowed in Read-Only mode.");
         }
@@ -451,6 +453,7 @@ internal static class StatementSafetyClassifier
             var (targetName, isTemp) = ResolveTarget(mergeSpec.Target, null);
             var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(mergeSpec.OutputIntoClause);
             var hasDynamic = HasDynamicSubtreeViolation(subtreeViolations);
+            var hasExtraSubtree = HasExtraSubtreeViolation(subtreeViolations);
             var hasUnscopedSourceDelete = mergeSpec.ActionClauses.Any(clause =>
                 clause.Condition == MergeCondition.NotMatchedBySource
                 && clause.Action is DeleteMergeAction
@@ -466,7 +469,7 @@ internal static class StatementSafetyClassifier
                 ? $"MERGE INTO {effectiveTarget ?? "table"} with WHEN NOT MATCHED BY SOURCE THEN DELETE"
                 : $"MERGE INTO {effectiveTarget ?? "table"}";
             return new ClassifiedStatement(cat, kind, startLine, startCol, endLine, endCol, batchNumber,
-                TempOnly: isTemp && outputTempOnly && !hasDynamic, ReadOnlyAllowed: false,
+                TempOnly: isTemp && outputTempOnly && !hasExtraSubtree, ReadOnlyAllowed: false,
                 Summary: summary, TargetName: effectiveTarget,
                 ReadOnlyReason: "MERGE is not allowed in Read-Only mode.");
         }
@@ -476,13 +479,14 @@ internal static class StatementSafetyClassifier
             var (targetName, isTemp) = ResolveTarget(insSpec.Target, null);
             var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(insSpec.OutputIntoClause);
             var hasDynamic = HasDynamicSubtreeViolation(subtreeViolations);
+            var hasExtraSubtree = HasExtraSubtreeViolation(subtreeViolations);
             var cat = hasDynamic ? "dynamicSql" : "dmlScoped";
             var kind = hasDynamic ? "INSERT (dynamic/remote)" : "INSERT";
             var effectiveTarget = !outputTempOnly && !string.IsNullOrEmpty(outputTarget)
                 ? (string.IsNullOrEmpty(targetName) ? outputTarget : $"{targetName} -> {outputTarget}")
                 : targetName;
             return new ClassifiedStatement(cat, kind, startLine, startCol, endLine, endCol, batchNumber,
-                TempOnly: isTemp && outputTempOnly && !hasDynamic, ReadOnlyAllowed: false,
+                TempOnly: isTemp && outputTempOnly && !hasExtraSubtree, ReadOnlyAllowed: false,
                 Summary: effectiveTarget is null ? "INSERT statement" : $"INSERT INTO {effectiveTarget}",
                 TargetName: effectiveTarget,
                 ReadOnlyReason: "INSERT is not allowed in Read-Only mode.");
@@ -884,6 +888,9 @@ internal static class StatementSafetyClassifier
 
     private static bool HasDynamicSubtreeViolation(IReadOnlyList<ReadOnlySqlViolation> violations) =>
         violations.Any(v => IsDynamicKeyword(v.Keyword));
+
+    private static bool HasExtraSubtreeViolation(IReadOnlyList<ReadOnlySqlViolation> violations) =>
+        violations.Any(v => !string.Equals(v.Keyword, "DML", StringComparison.Ordinal));
 
     private static bool IsDynamicKeyword(string keyword) =>
         keyword.Contains("OPENROWSET", StringComparison.OrdinalIgnoreCase)

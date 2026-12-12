@@ -25,6 +25,7 @@ import { SafetyGuardService, safetyReadOnlyMarkerOwner } from '../src/renderer/s
 import { SafetyPromptService } from '../src/renderer/src/services/safety-prompts'
 import { executeMultiTab } from '../src/renderer/src/services/multi-execute'
 import { applySavedDetails } from '../src/renderer/src/services/saved-connection-details'
+import { bigQueryFormShape } from '../src/renderer/src/bigquery-connect-form'
 import { ConnectionService, detailsOf } from '../src/renderer/src/services/connections'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { ConnectionStore } from '../src/main/connection-store'
@@ -549,6 +550,8 @@ describe('Read-Only Lock, SafetyGuardService, and multi-target evaluation', () =
       expect(changed).toBe(1)
       expect(connections.getSnapshot()[0]?.readOnly).toBeUndefined()
       expect(connections.details(connId)?.readOnly).toBeUndefined()
+      expect(bigQueryFormShape({ ...baseBq, readOnly: false }, 'inherit')).toBe(bigQueryFormShape(baseBq, 'inherit'))
+      expect(bigQueryFormShape({ ...baseBq, readOnly: true }, 'inherit')).not.toBe(bigQueryFormShape(baseBq, 'inherit'))
       connections.dispose()
       targets.dispose()
     } finally {

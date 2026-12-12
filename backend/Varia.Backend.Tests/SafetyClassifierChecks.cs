@@ -624,5 +624,39 @@ internal static class SafetyClassifierChecks
             "bigquery InspectReadOnlyScript rejects WITH ( syntax");
         check(GoogleSqlScanner.InspectReadOnlyScript("WITH c AS (SELECT 1) SELECT * FROM c;", allowDeclare: true).Allowed,
             "bigquery InspectReadOnlyScript continues allowing WITH <ident> ... SELECT");
+
+        // Round 2 Low #2: BigQuery trailing block end labels (END lbl / END LOOP lbl / END WHILE lbl / END REPEAT lbl).
+        var bqTrailingLabels = GoogleSqlScanner.ClassifySafety(
+            """
+            outer_lbl: BEGIN
+              DROP TABLE prod.users;
+            END outer_lbl;
+            loop_lbl: LOOP
+              SELECT 1;
+              LEAVE loop_lbl;
+            END LOOP loop_lbl;
+            while_lbl: WHILE TRUE DO
+              SELECT 1;
+              BREAK while_lbl;
+            END WHILE while_lbl;
+            """);
+        check(!bqTrailingLabels.HasSyntaxErrors
+            && bqTrailingLabels.Statements.All(s => s.Category != "unparsed")
+            && bqTrailingLabels.Statements.Any(s => s.Category == "destructiveDdl" && s.Kind == "DROP TABLE"),
+            "bigquery consumes matching trailing block labels without emitting unparsed syntax errors");
+
+        // Round 2 Low #4: TempOnly gated on absence of extra subtree violations (e.g. NEXT VALUE FOR in #temp INSERT).
+        var seqInTempInsert = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                INSERT INTO #t VALUES (NEXT VALUE FOR dbo.Seq);
+                INSERT INTO #t VALUES (1);
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(seqInTempInsert.Statements.Count == 2
+            && !seqInTempInsert.Statements[0].TempOnly
+            && seqInTempInsert.Statements[1].TempOnly,
+            "tsql INSERT INTO #t with NEXT VALUE FOR is not TempOnly-exempt while plain INSERT INTO #t stays TempOnly");
     }
 }
