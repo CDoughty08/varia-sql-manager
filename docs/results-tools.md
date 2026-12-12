@@ -241,9 +241,11 @@ and the result's sort or filter, and is not offered once the backend has stopped
 **Automatic rebuild**, when the result stores at most 500,000 rows (stored, not filtered) and the last build took under
 250 ms: a filter change rebuilds at once ("Building again…" with Cancel).
 
-- Only a visible Pivot rebuilds (Tabs: its tab selected; Stacked: expanded; and the Results panel showing, which Messages
-  in its place, or a closed or hidden panel, prevents; Messages docked beside or popped out does not). Hidden ones keep
-  the mark and rebuild when shown; hiding one mid-rebuild stops it.
+- Automatic rebuilds run only for the active query, with the Pivot selected in Tabs or expanded in Stacked.
+  The Results panel must be showing in a visible window. Messages can sit beside it. A Results popout can stay
+  visible while the main window is minimized or showing SSIS Studio.
+- Switching queries, hiding the Pivot or minimizing its window stops an automatic rebuild. The Pivot keeps its
+  out-of-date mark and catches up with the latest filters when you show it again.
 - A newer filter change replaces a running rebuild. A failed or cancelled one leaves the mark, says why, and is not
   retried until the filters change.
 - It does not select the Pivot's tab or clear a failed Build Pivot message of yours. Like Update, it resets the Pivot's

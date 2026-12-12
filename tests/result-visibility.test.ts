@@ -10,7 +10,9 @@ type Records = { target: Element; contentRect: { width: number; height: number }
 /** A window with its own ResizeObserver (records are delivered by `resize`) and a document whose visibility can change. */
 function fakeWindow() {
   const observers = new Set<{ callback: (records: Records) => void; observed: Set<Element> }>()
-  const listeners = new Set<() => void>()
+  const listeners = new Set<() => void>(), pageHide = new Set<() => void>()
+  const frames = new Map<number, FrameRequestCallback>()
+  let requested = 0
   const doc = {
     visibilityState: 'visible' as DocumentVisibilityState,
     addEventListener: (_type: string, listener: () => void) => { listeners.add(listener) },
@@ -19,8 +21,10 @@ function fakeWindow() {
   const target = {
     closed: false,
     document: doc,
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener(type: string, listener: () => void) { if (type === 'pagehide') pageHide.add(listener) },
+    removeEventListener(type: string, listener: () => void) { if (type === 'pagehide') pageHide.delete(listener) },
+    requestAnimationFrame(callback: FrameRequestCallback) { frames.set(++requested, callback); return requested },
+    cancelAnimationFrame(id: number) { frames.delete(id) },
     ResizeObserver: class {
       private readonly entry: { callback: (records: Records) => void; observed: Set<Element> }
       constructor(callback: (records: Records) => void) { this.entry = { callback, observed: new Set() }; observers.add(this.entry) }
@@ -32,17 +36,27 @@ function fakeWindow() {
   return {
     window: target as unknown as Window,
     /** One frame's records: each observer gets those of its elements, in one callback. */
-    resize(...elements: FakeElement[]) {
+    pendingResize(...elements: FakeElement[]) {
+      const deliveries: (() => void)[] = []
       for (const observer of observers) {
         const records = elements.filter(element => observer.observed.has(element as unknown as Element))
           .map(element => ({ target: element as unknown as Element, contentRect: { width: element.clientWidth, height: element.clientHeight } }))
-        if (records.length) observer.callback(records)
+        if (records.length) deliveries.push(() => observer.callback(records))
       }
+      return () => { for (const deliver of deliveries) deliver() }
     },
+    resize(...elements: FakeElement[]) { this.pendingResize(...elements)() },
     setVisibility(state: DocumentVisibilityState) { doc.visibilityState = state; for (const listener of [...listeners]) listener() },
     observed: () => [...observers].reduce((count, observer) => count + observer.observed.size, 0),
     observers: () => observers.size,
-    listeners: () => listeners.size,
+    listeners: () => listeners.size + pageHide.size,
+    unload() { for (const listener of [...pageHide]) listener() },
+    frames: () => frames.size,
+    requested: () => requested,
+    pending: () => [...frames.values()],
+    drawFrame() {
+      for (const [id, callback] of [...frames]) if (frames.delete(id)) callback(0)
+    },
     close() { target.closed = true }
   }
 }
@@ -64,9 +78,8 @@ function harness(o: { answer?: (params: ResultsVisibilityParams) => Promise<ApiR
   let generation = 1, mainHidden = false
   const generationListeners = new Set<(generation: number) => void>(), stateListeners = new Set<(state: BackendState) => void>(), pageListeners = new Set<() => void>(), layoutListeners = new Set<() => void>()
   const send = vi.fn(o.answer ?? (async (params: ResultsVisibilityParams) => ({ ok: true as const, value: { visible: params.visible.length, applied: true } })))
-  const frames: (() => void)[] = []
   const service = new ResultVisibilityService({
-    send, generation: () => generation, windows: registry, mainWindow: main.window, source: '00000000-0000-4000-8000-000000000001', frame: callback => { frames.push(callback) },
+    send, generation: () => generation, windows: registry, mainWindow: main.window, source: '00000000-0000-4000-8000-000000000001',
     onGeneration: listener => { generationListeners.add(listener); return { dispose: () => { generationListeners.delete(listener) } } },
     onBackendState: listener => { stateListeners.add(listener); return () => { stateListeners.delete(listener) } },
     onLayout: listener => { layoutListeners.add(listener); return () => { layoutListeners.delete(listener) } },
@@ -83,9 +96,8 @@ function harness(o: { answer?: (params: ResultsVisibilityParams) => Promise<ApiR
     port(next: number) { generation = next; for (const listener of [...generationListeners]) listener(next) },
     /** PaneService published: a dock tab or a maximized group changed what shows. */
     layout() { for (const listener of [...layoutListeners]) listener() },
-    /** The next frame any window draws. */
-    drawFrame() { for (const callback of frames.splice(0)) callback() },
-    frames: () => frames.length,
+    drawFrame: main.drawFrame,
+    frames: main.frames,
     listeners: () => generationListeners.size + stateListeners.size + pageListeners.size + layoutListeners.size
   }
 }
@@ -180,6 +192,7 @@ describe('ResultVisibilityService', () => {
     await settle()
     element.visible = false
     h.service.dispose()
+    expect(h.frames()).toBe(0)
     h.drawFrame()
     await settle()
     expect(h.sent()).toHaveLength(3)
@@ -379,33 +392,154 @@ describe('ResultVisibilityService', () => {
     expect(h.sent().at(-1)).toEqual([1])
   })
 
-  it('checks a pane change after the main window\'s own frame, where the dock shows the panel, not whichever window draws first', async () => {
-    const main = fakeWindow(), popout = fakeWindow()
-    const queues = new Map<Window, (() => void)[]>([[main.window, []], [popout.window, []]])
-    for (const [target, queue] of queues) (target as unknown as { requestAnimationFrame(callback: () => void): number }).requestAnimationFrame = callback => queue.push(callback)
-    const registry = new WindowRegistry(main.window)
-    registry.add(popout.window)
-    const layoutListeners = new Set<() => void>(), send = vi.fn(async () => ({ ok: true as const, value: {} }))
-    const service = new ResultVisibilityService({ send, generation: () => 1, windows: registry, mainWindow: main.window,
-      onGeneration: () => ({ dispose: () => {} }), onBackendState: () => () => {}, onLayout: listener => { layoutListeners.add(listener); return () => { layoutListeners.delete(listener) } },
-      mainPage: { hidden: () => false, subscribe: () => () => {} } })
-    const element = grid(main)
+  it.each([true, false])('checks the frame of each shown window once for a layout burst (main hidden: %s)', async hidden => {
+    const h = harness(), child = fakeWindow(), idle = fakeWindow()
+    h.registry.add(child.window)
+    h.registry.add(idle.window)
+    h.setMainHidden(hidden)
+    const docked = grid(h.main), popped = grid(child)
+    docked.visible = popped.visible = false
+    h.track(3, docked)
+    h.track(7, popped)
+    await settle()
+    for (let i = 0; i < 100; i++) h.layout()
+    await settle()
+    // The dock clears visibility:hidden during layout without changing the grid's size.
+    // A minimized main window won't run a frame, and a visible one can draw before the popout.
+    if (!hidden) {
+      docked.visible = true
+      h.main.drawFrame()
+      await settle()
+    }
+    popped.visible = true
+    child.drawFrame()
+    await settle()
+    expect({ frames: [h.main.requested(), child.requested(), idle.requested()], reports: h.sent() }).toEqual({
+      frames: [hidden ? 0 : 1, 1, 0], reports: hidden ? [[], [7]] : [[], [3], [3, 7]]
+    })
+    h.service.dispose()
+  })
+
+  it('measures behind the latest dock callback even when two tasks change layout before the same paint', async () => {
+    const h = harness(), element = grid(h.main)
     element.visible = false
-    service.track({ generation: 1, resultId: 3 }, element as unknown as Element)
+    h.track(3, element)
     await settle()
-    const sent = () => send.mock.calls.map(call => (call as unknown as [ResultsVisibilityParams])[0].visible)
-    expect(sent()).toEqual([[]])
-    for (const listener of layoutListeners) listener()
+    h.layout()
     await settle()
-    // The popout draws first: nothing was asked of it.
-    expect(queues.get(popout.window)).toHaveLength(0)
-    // The main window's frame: dockview's callback (asked for first) un-hides the panel, then the check runs.
-    const queue = queues.get(main.window)!
-    queue.unshift(() => { element.visible = true })
-    for (const callback of queue.splice(0)) callback()
+    h.layout()
+    h.main.window.requestAnimationFrame(() => { element.visible = true })
     await settle()
-    expect(sent()).toEqual([[], [3]])
-    service.dispose()
+    const pending = h.main.pending()
+    expect(pending).toHaveLength(2)
+    // Chromium drains microtasks between frame callbacks.
+    for (const callback of pending) { callback(0); await settle() }
+    expect(h.sent()).toEqual([[], [3]])
+    h.service.dispose()
+  })
+
+  it('rebinds a pending check to the destination and ignores a late callback from the old window', async () => {
+    const h = harness(), child = fakeWindow(), element = grid(h.main)
+    h.registry.add(child.window)
+    const tracked = h.track(4, element)
+    await settle()
+    h.layout()
+    await settle()
+    const [late] = h.main.pending()
+    const staleResize = h.main.pendingResize(element)
+    element.visible = false
+    element.ownerDocument = { defaultView: child.window }
+    h.registry.adopted()
+    await settle()
+    expect([h.main.frames(), child.frames(), h.main.observers(), child.observers()]).toEqual([0, 1, 0, 1])
+    element.visible = true
+    late(0)
+    staleResize()
+    await settle()
+    expect(h.sent()).toEqual([[4], []])
+    child.drawFrame()
+    await settle()
+    expect(h.sent()).toEqual([[4], [], [4]])
+    h.layout()
+    await settle()
+    tracked.dispose()
+    expect([child.frames(), child.listeners(), child.observers()]).toEqual([0, 0, 0])
+    h.service.dispose()
+  })
+
+  it('shares watches across grids, cancels frames on hide and detaches an unloading child before docking back', async () => {
+    const h = harness(), child = fakeWindow(), element = grid(child)
+    h.registry.add(child.window)
+    h.track(6, element)
+    const other = h.track(8, grid(child))
+    h.layout()
+    await settle()
+    expect([child.observers(), child.listeners(), child.frames()]).toEqual([1, 2, 1])
+    other.dispose()
+    child.drawFrame()
+    child.resize(element)
+    h.setMainHidden(true)
+    h.layout()
+    await settle()
+    expect(h.sent().at(-1)).toEqual([6])
+
+    child.setVisibility('hidden')
+    await settle()
+    expect(child.frames()).toBe(0)
+    expect(h.sent().at(-1)).toEqual([])
+    element.visible = false
+    child.setVisibility('visible')
+    await settle()
+    expect(child.frames()).toBe(1)
+    element.visible = true
+    child.drawFrame()
+    await settle()
+    expect(h.sent().at(-1)).toEqual([6])
+
+    // The unloading page can still report visible until after pagehide.
+    h.layout()
+    await settle()
+    const [late] = child.pending()
+    child.unload()
+    late(0)
+    await settle()
+    expect([child.frames(), child.listeners(), child.observers()]).toEqual([0, 0, 0])
+    expect(h.sent().at(-1)).toEqual([])
+    element.ownerDocument = { defaultView: h.main.window }
+    h.registry.adopted()
+    h.setMainHidden(false)
+    await settle()
+    expect(h.sent().at(-1)).toEqual([6])
+    h.layout()
+    h.service.dispose()
+    await settle()
+    expect([h.main.frames(), h.main.observers()]).toEqual([0, 0])
+  })
+
+  it('keeps a single ordered sender while both windows draw before its first reply', async () => {
+    const answers: ((value: ApiResult<unknown>) => void)[] = []
+    const h = harness({ answer: () => new Promise(resolve => answers.push(resolve)) }), child = fakeWindow()
+    h.registry.add(child.window)
+    const docked = grid(h.main), popped = grid(child)
+    docked.visible = popped.visible = false
+    h.track(5, docked)
+    h.track(2, popped)
+    await settle()
+    h.layout()
+    await settle()
+    popped.visible = true
+    child.drawFrame()
+    await settle()
+    docked.visible = true
+    h.main.drawFrame()
+    await settle()
+    expect(h.sent()).toEqual([[]])
+    answers.shift()!({ ok: true, value: {} })
+    await settle()
+    expect(h.send.mock.calls.map(([{ seq, visible }]) => [seq, visible])).toEqual([[1, []], [2, [2, 5]]])
+    answers.shift()!({ ok: true, value: {} })
+    await settle()
+    h.service.dispose()
   })
 
   it('agrees with the backend on the most ids one set names', () => {

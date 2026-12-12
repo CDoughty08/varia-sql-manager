@@ -47,6 +47,7 @@ import { RemoteViews } from '../results/remote-views'
 import { HighlightsService } from '../results/HighlightsService'
 import { CompareService } from '../results/CompareService'
 import { PivotService } from '../results/PivotService'
+import { pivotFollowHost } from '../results/pivot-follow-host'
 import { DerivedJobs } from '../results/derived-jobs'
 import { ResultsSearchService } from '../results/search'
 import { MemoryUsageService } from '../results/memory'
@@ -508,10 +509,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const resultClient = new ResultClient({ api, createWorker: () => new ResultsWorker(), window, schedule: callback => { frame(callback) } })
   // The main window's visibility, for live views and result visibility alike.
   const mainPage = eitherHidden(documentPage(document), mainWindowPage(api))
+  // The backend caps live views per server it reaches; a typed name is the closest this side knows.
+  const live = new LiveService({ client: resultClient, settings, page: mainPage, workspaceHidden: workspace.sqlHidden, schedule: callback => { frame(callback) }, serverOf: id => connections.get(id)?.server.trim().toLowerCase() })
   const resultVisibility = new ResultVisibilityService({
     send: params => api.setResultVisibility(params), generation: () => resultClient.backendGeneration, onGeneration: listener => resultClient.onGeneration(listener),
     onBackendState: listener => api.onBackendState(listener), backendState: () => api.getBackendState(),
-    onLayout: listener => { const stopPanes = panes.subscribe(listener), stopWorkspace = workspace.subscribe(listener); return () => { stopPanes(); stopWorkspace() } },
+    onLayout: listener => {
+      const stopPanes = panes.subscribe(listener), stopWorkspace = workspace.subscribe(listener), stopGroups = editorGroups.subscribe(listener)
+      return () => { stopPanes(); stopWorkspace(); stopGroups() }
+    },
     mainPage, mainWindow: window
   })
   const retainedPlans = new RetainedPlansService()
@@ -535,18 +541,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     jobs: derivedJobs, adding: tabId => pivot.adding(tabId), layout: () => settings.get('queryResults.compare.layout'), rows: () => settings.get('queryResults.compare.rows'), carry: (tabId, key, o) => highlights.carry(tabId, key, o)
   })
   // A shown Pivot rebuilds by itself when its Table's filters change; what is shown depends on the results' layout.
+  const follow = pivotFollowHost({ settings, panes, documents, page: live.page })
   const pivot: PivotService = new PivotService(results, {
-    jobs: derivedJobs, adding: tabId => compare.adding(tabId),
-    follow: {
-      layout: () => settings.get('queryResults.grid.layout'), resultsShowing: () => panes.getSnapshot().results,
-      onLayout: listener => { const a = settings.subscribe(listener), b = panes.subscribe(listener); return () => { a(); b() } }
-    }
+    jobs: derivedJobs, adding: tabId => compare.adding(tabId), follow
   })
   const resultsSearch = new ResultsSearchService({ results })
   const resultMemory = new MemoryUsageService(resultClient, 'results', events)
   const indexMemory = new MemoryUsageService(resultClient, 'index')
-  // The backend caps live views per server it reaches; a typed name is the closest this side knows.
-  const live = new LiveService({ client: resultClient, settings, page: mainPage, workspaceHidden: workspace.sqlHidden, schedule: callback => { frame(callback) }, serverOf: id => connections.get(id)?.server.trim().toLowerCase() })
   const explorerStatus = new ExplorerStatusService({ live, connections, panes, settings, schedule: callback => { frame(callback) } })
   // A database's menu follows its live state (Take Offline greys once a sample shows it offline), not only its listing.
   const explorerRuntime = explorer.useStatus(explorerStatus)
@@ -1172,6 +1173,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     },
     attachWindow: (target, scope = 'sql', popoutKind) => {
       const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
+      if (scope === 'sql' && popoutKind === 'panel') attached.push(follow.watchPanel(target))
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {
