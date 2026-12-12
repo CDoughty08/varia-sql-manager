@@ -650,6 +650,76 @@ describe('query orchestration', () => {
     queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'rollback' })
     expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map([[tab.id, 'rollback']]))
   })
+  it('separates Read-Only and writable transactions, applying Yes only to the latter', async () => {
+    const { queries, queryApi, tab, documents } = fixture()
+    const locked = documents.create('locked.sql', '', 'master', 'server-a')
+    documents.update(locked.id, { readOnlyLock: true })
+    queryApi.querySessionState.mockImplementation(async id => ({ ok: true, value: { transactionCount: id === tab.id ? 1 : 0, checked: id === tab.id } }))
+    queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'rollback' }).mockResolvedValueOnce({ ok: true, value: 'commit' })
+    expect(await queries.confirmSessions('closeAll', [tab.id, locked.id])).toEqual(new Map([[tab.id, 'commit'], [locked.id, 'rollback']]))
+    expect(queryApi.confirmSessions.mock.calls).toEqual([
+      [{ action: 'closeAll', tabs: [{ name: 'locked.sql', transactions: 0, running: false, unchecked: true, readOnlyLock: true }] }],
+      [{ action: 'closeAll', tabs: [{ name: 'query.sql', transactions: 1, running: false }] }]
+    ])
+  })
+  it('requires explicit rollback on a Read-Only transaction and retains all sessions on any Cancel', async () => {
+    const { queries, queryApi, tab, documents, api } = fixture()
+    const other = documents.create('other.sql', '', 'master', 'server-a')
+    documents.update(tab.id, { readOnlyLock: true })
+    queryApi.querySessionState.mockResolvedValue({ ok: true, value: { transactionCount: 1, checked: true } })
+    for (const value of ['cancel', 'commit', 'proceed', 'leave'] as const) {
+      queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value })
+      expect(await queries.confirmSessions('changeConnection', [tab.id])).toBeUndefined()
+    }
+    queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'rollback' }).mockResolvedValueOnce({ ok: true, value: 'cancel' })
+    expect(await queries.confirmSessions('exit', [tab.id, other.id])).toBeUndefined()
+    expect(api.closeQuerySession).not.toHaveBeenCalled()
+    queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'rollback' })
+    expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map([[tab.id, 'rollback']]))
+  })
+  it('invalidates a commit when a tab locks during state reads, confirmation, or after disconnect preflight', async () => {
+    const { queries, queryApi, tab, documents } = fixture()
+    const open = { ok: true, value: { transactionCount: 1, checked: true } } as const
+    queryApi.querySessionState.mockResolvedValue(open).mockImplementationOnce(async () => {
+      documents.update(tab.id, { readOnlyLock: true })
+      return open
+    })
+    expect(await queries.confirmSessions('close', [tab.id])).toBeUndefined()
+    expect(queryApi.confirmSessions).not.toHaveBeenCalled()
+    documents.update(tab.id, { readOnlyLock: false })
+    queryApi.confirmSessions.mockImplementationOnce(async () => {
+      documents.update(tab.id, { readOnlyLock: true })
+      return { ok: true, value: 'commit' }
+    })
+    expect(await queries.confirmSessions('exit', [tab.id])).toBeUndefined()
+    documents.update(tab.id, { readOnlyLock: false })
+    queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'commit' })
+    const prepared = await queries.prepareSessions('disconnect', [tab.id])
+    expect(prepared?.current()).toBe(true)
+    documents.update(tab.id, { readOnlyLock: true })
+    expect(prepared?.current()).toBe(false)
+    await expect(queries.cancelPreparedSessions(prepared!)).rejects.toThrow('session changed')
+  })
+  it('discards a pending commit if the tab locks while another query stops', async () => {
+    const { queries, queryApi, tab, documents } = fixture()
+    const other = documents.create('other.sql', 'SELECT 2', 'master', 'server-a'), pending = deferred<ApiResult<QueryResult>>()
+    queryApi.execute.mockReturnValueOnce(pending.promise)
+    const run = queries.execute(other.id)
+    queryApi.querySessionState.mockResolvedValue({ ok: true, value: { transactionCount: 1, checked: true } })
+    queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'proceed' }).mockResolvedValueOnce({ ok: true, value: 'commit' })
+    queryApi.cancel.mockImplementationOnce(async () => {
+      documents.update(tab.id, { readOnlyLock: true })
+      pending.resolve({ ok: true, value: output({ status: 'cancelled' }) })
+      return { ok: true, value: { cancelled: true } }
+    })
+    expect(await queries.confirmSessions('exit', [tab.id, other.id])).toBeUndefined()
+    await run
+  })
+  it('still lets a tab close when its connection was already lost before prompting', async () => {
+    const { connection, queries, tab } = fixture()
+    connection.lost = true
+    expect(await queries.confirmSessions('close', [tab.id])).toEqual(new Map())
+  })
   it('changes nothing on Cancel, and reports a prompt that failed', async () => {
     const { queries, queryApi, tab } = fixture()
     queryApi.querySessionState.mockResolvedValue({ ok: true, value: { transactionCount: 1, checked: true } })

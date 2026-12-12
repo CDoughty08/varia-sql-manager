@@ -153,6 +153,7 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
       filterable: !!latest.current.filters?.columns.length,
       hasRows: rows,
       hasSelection: () => rows() && !!view()?.currentSelection(),
+      hasSingleColumnSelection: () => rows() && grid.hasSingleColumnSelection(),
       activeColumn: () => view()?.currentSelection()?.active.column,
       columnName: column => columns[column]?.name,
       canSort: column => sortable && grid.canSort(column),
@@ -161,7 +162,20 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
       canFilter: column => !!view()?.canFilter(column),
       sorted: () => (grid.getSnapshot().sort?.length ?? 0) > 0,
       filtered: () => (latest.current.filters?.filters.length ?? 0) > 0,
-      copy: (headers, format) => { void grid.copy(headers, format, settings.getSnapshot().values['queryResults.grid.copyMultiline']).then(report('copy the rows'), onUnexpectedError) },
+      copy: (headers, format, options) => {
+        void grid.copy(headers, format, settings.getSnapshot().values['queryResults.grid.copyMultiline'], options).then(result => {
+          if (!result) return
+          if (!result.ok) { report('copy the rows')(result); return }
+          const { bytes, nullsOmitted = 0 } = result.value
+          if (format === 'sqlIn' && bytes === 0) {
+            setNotice(nullsOmitted > 0 ? `Selection contains only NULL values (${nullsOmitted} omitted).` : 'Selection contains no values to copy.')
+          } else if (format === 'sqlIn' && nullsOmitted > 0) {
+            setNotice(`Copied SQL IN list (${nullsOmitted} ${nullsOmitted === 1 ? 'NULL value' : 'NULL values'} omitted).`)
+          } else {
+            setNotice(undefined)
+          }
+        }, onUnexpectedError)
+      },
       selectAll: () => view()?.selectAll(),
       sort: (column, descending, add) => grid.sortBy(column, descending, add),
       clearSort: () => grid.sortBy(undefined),

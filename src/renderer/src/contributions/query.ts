@@ -33,11 +33,11 @@ export function databaseItems(databases: readonly DatabaseInfo[], datasets = fal
 export const noDefaultDataset = '<no default dataset>'
 
 export function queryContribution(
-  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, notifications, bigQueryCost }:
+  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, safetyPrompts, notifications, bigQueryCost }:
     Pick<Workbench, 'commands' | 'queries' | 'documents' | 'connections' | 'targets' | 'quickInput' | 'events' | 'backend'>
-    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'notifications'>>
+    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'safetyPrompts' | 'notifications'>>
     & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings' | 'optOutForTab' | 'tabPrompt' | 'toggleTabPrompt'>> },
-  api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun'>>
+  api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun' | 'classifySafety'>>
 ): Disposable {
   const targetTab = (tabId?: string) => tabId ? documents.get(tabId) : documents.active
   /** Only an idle single-server query may request explicit connection. Multi-target tabs never fall through here. */
@@ -79,10 +79,14 @@ export function queryContribution(
             targets,
             queries,
             settings,
-            api: { bigQueryDryRun: api.bigQueryDryRun ?? (async () => ({ ok: false as const, error: 'BigQuery dry run is unavailable.' })) },
+            api: {
+              bigQueryDryRun: api.bigQueryDryRun ?? (async () => ({ ok: false as const, error: 'BigQuery dry run is unavailable.' })),
+              ...api.classifySafety ? { classifySafety: api.classifySafety } : {}
+            },
             optOut: bigQueryCost?.optOutForTab?.(tab.id) ?? costOptOut,
             costPrompts,
             multiExecutePrompts,
+            ...safetyPrompts ? { safetyPrompts } : {},
             notify: (message, severity = 'warning') => { notifications?.notify({ severity, message }) },
             disableIncompleteWarning: () => settings.choose('queryExecution.bigQuery.incompleteEstimateWarning', false),
             ...bigQueryCost?.incompleteWarnings ? { incompleteWarnings: bigQueryCost.incompleteWarnings } : {}
@@ -161,6 +165,40 @@ export function queryContribution(
     commands.register('query.resetClientStatistics', {
       when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !queries.isRunning(tab.id) && !documents.getSnapshot().busy },
       run: args => { const tab = targetTab(args?.tabId); if (tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !queries.isRunning(tab.id) && !documents.getSnapshot().busy) queries.statistics.reset(tab.id) }
+    }),
+    commands.register('query.commitTransaction', {
+      when: args => {
+        const tab = targetTab(args?.tabId)
+        const txn = tab && !tab.multiMode && tab.connectionId && connections.isLive(tab.connectionId) ? queries.getSnapshot()[tab.id]?.transaction : undefined
+        return !!tab && isQueryDocument(tab) && !tab.multiMode && !tab.readOnlyLock && !!tab.connectionId && connections.isLive(tab.connectionId)
+          && !queries.isRunning(tab.id) && !documents.getSnapshot().busy
+          && !!txn && (txn.tranCount > 0 || txn.tranState === 'open') && txn.tranState !== 'uncommittable' && txn.xactState !== 'uncommittable'
+      },
+      run: async args => {
+        const tab = targetTab(args?.tabId)
+        if (!tab) return
+        if (tab.readOnlyLock) {
+          notifications?.notify({ severity: 'error', message: 'Tab is Read-Only — Roll Back or unlock tab to commit' })
+          return
+        }
+        const err = await queries.executeTransactionAction(tab.id, 'commit')
+        if (err) notifications?.notify({ severity: 'error', message: err })
+      }
+    }),
+    commands.register('query.rollbackTransaction', {
+      when: args => {
+        const tab = targetTab(args?.tabId)
+        const txn = tab && !tab.multiMode && tab.connectionId && connections.isLive(tab.connectionId) ? queries.getSnapshot()[tab.id]?.transaction : undefined
+        return !!tab && isQueryDocument(tab) && !tab.multiMode && !!tab.connectionId && connections.isLive(tab.connectionId)
+          && !queries.isRunning(tab.id) && !documents.getSnapshot().busy
+          && !!txn && (txn.tranCount > 0 || txn.tranState === 'open' || txn.tranState === 'uncommittable')
+      },
+      run: async args => {
+        const tab = targetTab(args?.tabId)
+        if (!tab) return
+        const err = await queries.executeTransactionAction(tab.id, 'rollback')
+        if (err) notifications?.notify({ severity: 'error', message: err })
+      }
     }),
     commands.register('query.changeConnection', { run: () => {
       const tab = documents.active

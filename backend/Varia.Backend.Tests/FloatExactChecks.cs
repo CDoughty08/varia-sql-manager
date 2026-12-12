@@ -121,6 +121,29 @@ internal static class FloatExactChecks
         check(realJson.Contains("0.10000001", StringComparison.Ordinal) && !realJson.Contains("0.1000000089", StringComparison.Ordinal),
             "JSON export writes exact real values as float32 without float64 widening artifacts: " + realJson);
         // Sorted/filtered view pages preserve exact float values so JSON export through a view also round-trips double.MaxValue.
+        var closeValues = new PageBuilder(1, [WireKind.Text]);
+        foreach (var d in new[] { Low, High, Low })
+        {
+            closeValues.BeginRow();
+            closeValues.AppendFloat(d);
+            closeValues.CommitRow();
+        }
+        var body = closeValues.Seal(out var valueLengths);
+        var values = PageView.Parse(body, 1).With(valueLengths);
+        foreach (var format in new[] { "sqlIn", "sqlInsert" })
+        {
+            var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+            var sql = new ResultTextWriter(buffer, TextOptions.Copy(false, false, format, tableName: "T", distinct: format == "sqlIn"),
+                [new ResultColumn("v", "float", "text")]);
+            sql.Begin();
+            sql.Header([0]);
+            for (var r = 0; r < 3; r++) sql.Row(values, r, [0]);
+            sql.End();
+            var text = System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+            check(format == "sqlIn" ? text == "IN (1, 1.0000000000000002)" : text.Contains("(1.0000000000000002)", StringComparison.Ordinal),
+                format + " preserves distinct floating point values that share display text");
+        }
+
         var viewStore = new ResultStore(1L << 30, 1L << 29);
         var floatSet = Fill(viewStore, viewStore.BeginQuery("view-float"), [(1, double.MaxValue, RealHigh), (2, -double.MaxValue, RealLow)]);
         var sortedView = viewStore.AddView(floatSet, [0, 1], [], false, true, 0, null);

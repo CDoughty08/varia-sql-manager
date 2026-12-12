@@ -1,3 +1,4 @@
+import type { CopyFormat, SqlDialect } from '../../../shared/contracts'
 import type { ContextKeys, TargetKeys } from '../../../shared/commands/context-keys'
 import type { ContextMenuId } from '../../../shared/commands/menus'
 import { folderSpecs, kindSpecs, nodeStatuses } from '../../../shared/explorer/catalog.ts'
@@ -114,7 +115,8 @@ export interface LiveOutput {
   canFilter(column: number): boolean
   sorted(): boolean
   filtered(): boolean
-  copy(headers: boolean, format?: 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json'): void
+  copy(headers: boolean, format?: CopyFormat, options?: { dialect?: SqlDialect; tableName?: string; distinct?: boolean }): void
+  hasSingleColumnSelection?(): boolean
   selectAll(): void
   /** Sorts by the column, alone or (`add`) as a further key. */
   sort(column: number, descending: boolean, add: boolean): void

@@ -169,6 +169,12 @@ internal static partial class BigQuerySessionChecks
                 job.State = "DONE";
                 job.Error = CommitError?.DeepClone();
             }
+            else if (job.Sql == BigQuerySql.Rollback)
+            {
+                job.Statement = "ROLLBACK_TRANSACTION";
+                job.State = "DONE";
+                job.Error = CommitError?.DeepClone();
+            }
             else if (Scripts.TryGetValue(job.Sql, out var children))
             {
                 job.Statement = "SCRIPT";
@@ -347,7 +353,7 @@ internal static partial class BigQuerySessionChecks
             return new(200, answer.ToJsonString());
         }
 
-        public IEnumerable<JsonNode> UserInserts => Inserts.Where(body => body["configuration"]!["query"]!["query"]!.GetValue<string>() is not (BigQuerySql.Commit or BigQuerySql.AbortSession or BigQuerySql.SessionDefaults));
+        public IEnumerable<JsonNode> UserInserts => Inserts.Where(body => body["configuration"]!["query"]!["query"]!.GetValue<string>() is not (BigQuerySql.Commit or BigQuerySql.Rollback or BigQuerySql.AbortSession or BigQuerySql.SessionDefaults));
         public IEnumerable<JsonNode> DefaultReads => Inserts.Where(body => body["configuration"]!["query"]!["query"]!.GetValue<string>() == BigQuerySql.SessionDefaults);
         public IEnumerable<JsonNode> Commits => Inserts.Where(body => body["configuration"]!["query"]!["query"]!.GetValue<string>() == BigQuerySql.Commit);
     }
@@ -522,7 +528,7 @@ internal static partial class BigQuerySessionChecks
     {
         // A system variable (@@name) is not a parameter.
         var parameters = BigQuerySql.All.SelectMany(sql => System.Text.RegularExpressions.Regex.Matches(sql, @"(?<!@)@(\w+)").Select(match => match.Groups[1].Value)).ToArray();
-        check(BigQuerySql.All.Count == 5 && BigQuerySql.All.All(sql => !sql.Contains('\'') && !sql.Contains('"') && !sql.Contains('`') && !sql.Contains(';') && !sql.Contains("--", StringComparison.Ordinal))
+        check(BigQuerySql.All.Count == 6 && BigQuerySql.All.All(sql => !sql.Contains('\'') && !sql.Contains('"') && !sql.Contains('`') && !sql.Contains(';') && !sql.Contains("--", StringComparison.Ordinal))
             && parameters.SequenceEqual([BigQuerySql.AbortSessionParameter]),
             "BigQuery's own statements are constant text with no literal, and ABORT_SESSION takes the session id only as a parameter: " + string.Join(", ", parameters));
         check(BigQuerySql.SessionId().IsMatch("CgwKCnZhcmlhLWFscGhhEAEaJDA2ZmQ5ZjZh-YzI0_ZC00=") && !BigQuerySql.SessionId().IsMatch("a'b") && !BigQuerySql.SessionId().IsMatch("")
@@ -1291,5 +1297,56 @@ internal static partial class BigQuerySessionChecks
             $"a plain close while the tab's job runs leaves the job and its session: {plain.Code} {plain.Result} {result?.Status} cancels {bq.Cancels.Contains(closeJob)} aborts {bq.Aborts.Count - abortsBefore}");
         bq.Release(bq.Jobs[closeJob]);
         bq.HoldQueries = false;
+
+        // query.transactionAction parity: commit, rollback, commitAll refusal, and JOB_RUNNING when holding a job.
+        var txnTab = Tab();
+        var beginRun = await harness.Execute(txnTab, "BEGIN TRANSACTION");
+        check(beginRun is { Code: "ok", Result: { TranCount: 1, TranState: "open", XactState: "committable" } } && beginRun.Result.TranOpenedAt is > 0,
+            $"BigQuery QueryResult carries open transaction snapshot: {beginRun.Result?.TranState} count={beginRun.Result?.TranCount} opened={beginRun.Result?.TranOpenedAt}");
+
+        var commitAllRefusal = await harness.Call("query.transactionAction", new JsonObject
+        {
+            ["connectionId"] = harness.ConnectionId, ["sessionId"] = txnTab, ["action"] = "commitAll"
+        });
+        check(commitAllRefusal.Code == "INVALID_PARAMS", $"BigQuery refuses nested commitAll cleanly: {commitAllRefusal.Code} {commitAllRefusal.Message}");
+
+        var rolledBack = await harness.Call("query.transactionAction", new JsonObject
+        {
+            ["connectionId"] = harness.ConnectionId, ["sessionId"] = txnTab, ["action"] = "rollback"
+        });
+        check(rolledBack.Code == "ok" && rolledBack.Result is TransactionActionResult { TranCount: 0, TranState: "none", XactState: "none" }
+            && bq.Inserts.Any(body => body["configuration"]!["query"]!["query"]!.GetValue<string>() == BigQuerySql.Rollback),
+            $"BigQuery query.transactionAction rollback executes ROLLBACK TRANSACTION and resets state: {rolledBack.Code} {rolledBack.Result}");
+
+        // Re-open, hold a detached job, and verify JOB_RUNNING guard.
+        await harness.Execute(txnTab, "BEGIN TRANSACTION");
+        bq.HoldQueries = true;
+        bq.Polling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var heldArgs = harness.Query(txnTab, "SELECT slow");
+        var heldRun = harness.Call("query.execute", heldArgs);
+        await Task.WhenAny(bq.Polling.Task, heldRun).WaitAsync(TimeSpan.FromSeconds(30));
+        await harness.Call("query.cancel", new JsonObject { ["queryId"] = heldArgs["queryId"]!.GetValue<string>(), ["detach"] = true });
+        await heldRun.WaitAsync(TimeSpan.FromSeconds(30));
+        bq.HoldQueries = false;
+        var heldJobId = bq.UserInserts.Last()["jobReference"]!["jobId"]!.GetValue<string>();
+        var blocked = await harness.Call("query.transactionAction", new JsonObject
+        {
+            ["connectionId"] = harness.ConnectionId, ["sessionId"] = txnTab, ["action"] = "commit"
+        });
+        check(blocked.Code == "JOB_RUNNING", $"BigQuery query.transactionAction refuses when session holds a detached job: {blocked.Code} {blocked.Message}");
+        bq.Release(bq.Jobs[heldJobId]);
+        // Wait until settled, then commit succeeds cleanly.
+        await harness.Execute(txnTab, "SELECT 1");
+        var txnCommitted = await harness.Call("query.transactionAction", new JsonObject
+        {
+            ["connectionId"] = harness.ConnectionId, ["sessionId"] = txnTab, ["action"] = "commit"
+        });
+        check(txnCommitted.Code == "ok" && txnCommitted.Result is TransactionActionResult { TranCount: 0, TranState: "none", XactState: "none" },
+            $"BigQuery query.transactionAction commit succeeds once detached job finishes: {txnCommitted.Code} {txnCommitted.Result}");
+
+        // BigQuery refuses SQL Server's ProbeTransactionFallback cleanly.
+        var rejectedFallback = await harness.Call("query.execute", harness.Query(Tab(), "SELECT 1", query => query["probeTransactionFallback"] = true));
+        check(rejectedFallback.Code == "UNSUPPORTED_PROVIDER",
+            $"BigQuery rejects probeTransactionFallback with UNSUPPORTED_PROVIDER: {rejectedFallback.Code} {rejectedFallback.Message}");
     }
 }

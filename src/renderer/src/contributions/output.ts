@@ -1,4 +1,5 @@
-import type { ApiResult, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, SqlDialect, VariaApi } from '../../../shared/contracts'
+import { documentProvider } from '../documents'
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { beginCopy } from '../grid/copy-generation'
 import { messagesEditorOf } from '../results/messages-editor-registry'
@@ -7,7 +8,7 @@ import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { resolveBlocks } from '../grid/selection'
 import { outputOf, type LiveOutput, type MenuTargetService, type OutputTarget } from '../menus/targets'
-import { entryOf, hasMultiSummary, isSummaryActive, summaryEntryKey, type SelectionFilter } from '../results/ResultsService'
+import { entryOf, hasMultiSummary, isSummaryActive, summaryEntryKey, targetOfEntry, type ResultSetEntry, type SelectionFilter } from '../results/ResultsService'
 import { requestFrame, windows } from '../core/windows'
 import { pendingFocusedWindow } from '../core/focus'
 import { jumpResult, pickerRequests, stackReveals, stepResult, stepView } from '../grid/result-picker'
@@ -53,6 +54,24 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   const showWhitespace = (mode: 'spaces' | 'all') =>
     settings.choose('queryResults.grid.whitespace', settings.getSnapshot().values['queryResults.grid.whitespace'] === mode ? 'none' : mode)
   const targetOf = (args?: CommandArgs) => outputOf(args) ?? (args?.target ? undefined : focusedOutput(menuTargets))
+  const tabDialectOf = (tabId: string | undefined): SqlDialect => {
+    const doc = tabId ? documents.get(tabId) : undefined
+    if (!doc) return 'sqlserver'
+    if (doc.kind === 'bigQueryProperties' || doc.kind === 'bigQueryJobs') return 'bigquery'
+    return documentProvider(doc) === 'bigquery' ? 'bigquery' : 'sqlserver'
+  }
+  const entryDialectOf = (tabId: string, set: ResultSetEntry): SqlDialect => {
+    const target = targetOfEntry(results.getSnapshot()[tabId], set)
+    if (target) return target.provider === 'bigquery' ? 'bigquery' : 'sqlserver'
+    if (set.sample || set.descriptor.residence !== undefined) return 'bigquery'
+    return tabDialectOf(tabId)
+  }
+  const singleColumnUnavailable = (args?: CommandArgs): string | undefined => {
+    const live = liveOf(args)
+    if (live) return live.hasSingleColumnSelection && !live.hasSingleColumnSelection() ? 'Select cells from a single column for SQL IN.' : undefined
+    const cells = selected(targetOf(args))
+    return cells && !results.isSingleColumn(cells.tabId, cells.key) ? 'Select cells from a single column for SQL IN.' : undefined
+  }
   /** The grid's result set (its tab and entry key with it), while its results are still readable and its entry still shows
    *  the stored result the target was read from. */
   const grid = (target: OutputTarget | undefined) => {
@@ -294,6 +313,56 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         if (failure) commands.reportError(failure)
       }
     })),
+    ...([
+      ['output.copyAsSqlIn', false],
+      ['output.copyAsSqlInDistinct', true]
+    ] as const).map(([id, distinct]) => commands.register(id, {
+      when: args => { const live = liveOf(args); return (live ? live.hasSelection() : !!selected(targetOf(args))) && !singleColumnUnavailable(args) },
+      unavailable: singleColumnUnavailable,
+      run: async args => {
+        const target = targetOf(args), live = liveOf(args)
+        beginCopy()
+        if (live) {
+          const dialect = tabDialectOf(target?.tabId)
+          if (live.hasSelection() && (!live.hasSingleColumnSelection || live.hasSingleColumnSelection())) {
+            live.copy(false, 'sqlIn', { dialect, ...(distinct ? { distinct: true } : {}) })
+          }
+          return
+        }
+        const cells = selected(target)
+        if (!cells) return
+        if (!results.isSingleColumn(cells.tabId, cells.key)) { commands.reportError('Select cells from a single column for SQL IN.'); return }
+        const dialect = entryDialectOf(cells.tabId, cells.set)
+        const failure = await results.copy(cells.tabId, cells.key, false, 'sqlIn', { dialect, ...(distinct ? { distinct: true } : {}) })
+        if (failure) commands.reportError(failure)
+      }
+    })),
+    commands.register('output.copyAsSqlInsert', {
+      when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
+      run: async args => {
+        const target = targetOf(args), live = liveOf(args)
+        beginCopy()
+        if (live) { if (live.hasSelection()) live.copy(true, 'sqlInsert', { dialect: tabDialectOf(target?.tabId) }); return }
+        const cells = selected(target)
+        if (!cells) return
+        const dialect = entryDialectOf(cells.tabId, cells.set)
+        const rawName = cells.set.descriptor.name?.trim()
+        const tableName = rawName ? rawName.slice(0, 256) : undefined
+        const failure = await results.copy(cells.tabId, cells.key, true, 'sqlInsert', { dialect, ...(tableName ? { tableName } : {}) })
+        if (failure) commands.reportError(failure)
+      }
+    }),
+    commands.register('output.copyAsMarkdown', {
+      when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
+      run: async args => {
+        const live = liveOf(args)
+        beginCopy()
+        if (live) { if (live.hasSelection()) live.copy(true, 'markdown'); return }
+        const cells = selected(targetOf(args))
+        const failure = cells && await results.copy(cells.tabId, cells.key, true, 'markdown')
+        if (failure) commands.reportError(failure)
+      }
+    }),
     commands.register('output.copyColumnName', {
       when: args => { const live = liveColumn(args); return live ? live.live.columnName(live.column) !== undefined : !!sortTarget(args) },
       run: async args => {

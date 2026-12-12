@@ -6,7 +6,7 @@
 // the new segment. Copy reads the revision the grid shows (the backend leases it, so a retire mid-copy loses nothing);
 // Save writes the table's newest revision once the file is chosen, since the samples retire the one shown while the
 // dialog is open.
-import type { ApiResult, CopyFormat, ResultsFormat, ResultsJobResult, SavedResults, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, CopyFormat, ResultsFormat, ResultsJobResult, SavedResults, SqlDialect, VariaApi } from '../../../shared/contracts'
 import { resolveCopyFormat, type CopyMultilineMode } from '../../../shared/results/text-writer'
 import { cycleSortKeys, sortKeysBy } from '../grid/sort-keys'
 import { limits, type ErrorCode } from '../../../shared/ipc/wire/protocol'
@@ -17,7 +17,7 @@ import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable } from '../core/types'
 import type { GridViewport, HeaderSortKey } from '../grid/GridView'
-import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, overlappingSelectionMessage, type GridSelection } from '../grid/selection'
+import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, overlappingSelectionMessage, type GridSelection } from '../grid/selection'
 import type { RowMap } from '../grid/swap'
 import type { ResultHandle, RowWindow } from '../results/ResultClient'
 import type { GridViewState } from '../results/ResultsService'
@@ -309,8 +309,13 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     return width > 0 ? values : undefined
   }
 
+  hasSingleColumnSelection(): boolean {
+    const table = this.table, selection = this.view?.currentSelection()
+    return !!table && !!selection && isSingleColumnSelection(selection, table.handle.getSnapshot().rowsAvailable, this.shownColumns(table))
+  }
+
   /** Copy: the grid's selection of the revision it shows, as Copy in a results grid (the tone column is never copied). */
-  async copy(headers: boolean, format?: CopyFormat, multiline: CopyMultilineMode = 'flatten'): Promise<ApiResult<ResultsJobResult> | undefined> {
+  async copy(headers: boolean, format?: CopyFormat, multiline: CopyMultilineMode = 'flatten', options?: { dialect?: SqlDialect; tableName?: string; distinct?: boolean }): Promise<ApiResult<ResultsJobResult> | undefined> {
     const table = this.table, selection = this.view?.currentSelection()
     if (!table || !selection || !this.o.api) return undefined
     const shownColumns = this.shownColumns(table)
@@ -323,7 +328,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
       singleCell: isSingleCellSelection(selection, available, shownColumns),
       multiline
     })
-    return this.gone(table, () => this.o.api!.copyResults({ jobId: this.newId(), generation: table.descriptor.generation, resultId: table.descriptor.resultId, headers, parts, ...resolvedFormat !== 'tsv' ? { format: resolvedFormat } : {} }))
+    return this.gone(table, () => this.o.api!.copyResults({ jobId: this.newId(), generation: table.descriptor.generation, resultId: table.descriptor.resultId, headers, parts, ...resolvedFormat !== 'tsv' ? { format: resolvedFormat } : {}, ...options?.dialect ? { dialect: options.dialect } : {}, ...options?.tableName !== undefined ? { tableName: options.tableName } : {}, ...options?.distinct ? { distinct: true } : {} }))
   }
   /** Save Results As (main asks for the file): of a snapshot table, the revision it has once the file is chosen (main's
    *  ResultsPortHost.liveNewest); of an append table, the segment shown, once it is complete. */
