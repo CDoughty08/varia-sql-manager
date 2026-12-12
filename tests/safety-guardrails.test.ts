@@ -5,7 +5,8 @@ import {
   connectionOptionsSchema,
   credentialBinding
 } from '../src/shared/connections'
-import { bigQueryTargetOptions, connectionTargetOptions } from '../src/shared/connection-targets'
+import { bigQueryTargetOptions, changedConnectionDetails, connectionTargetOptions } from '../src/shared/connection-targets'
+import { savedConnection } from '../src/shared/connections'
 import { methodPolicies } from '../src/shared/ipc/methods'
 import {
   defaultEnvironmentSafetyPolicy,
@@ -23,6 +24,15 @@ import { QueryService } from '../src/renderer/src/services/queries'
 import { SafetyGuardService, safetyReadOnlyMarkerOwner } from '../src/renderer/src/services/safety-guard'
 import { SafetyPromptService } from '../src/renderer/src/services/safety-prompts'
 import { executeMultiTab } from '../src/renderer/src/services/multi-execute'
+import { applySavedDetails } from '../src/renderer/src/services/saved-connection-details'
+import { ConnectionService, detailsOf } from '../src/renderer/src/services/connections'
+import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
+import { ConnectionStore } from '../src/main/connection-store'
+import { BigQueryConnectionStore } from '../src/main/bigquery-connection-store'
+import { settle } from '../src/main/connection-requests'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 
 const defaultSafetySettings = (): SafetyPolicySettings => ({
   'queryExecution.safety.enabled': defaultSettings['queryExecution.safety.enabled'],
@@ -411,5 +421,138 @@ describe('Read-Only Lock, SafetyGuardService, and multi-target evaluation', () =
     expect(askedRequest.groups[0]?.environment).toBe('Production')
     expect(executeMulti).not.toHaveBeenCalled()
     safetyPrompts.dispose()
+  })
+
+  it('fails closed in executeMultiTab when classifySafety errors or has syntax errors without flagged items', async () => {
+    const prodConn = {
+      id: '11111111-1111-4111-8111-111111111111',
+      server: 'prod-sql',
+      database: 'AppDb',
+      serverVersion: '16.0',
+      generation: 1,
+      providerId: 'sqlserver' as const,
+      environment: 'Production',
+      options: { server: 'prod-sql', database: 'AppDb', authentication: 'sql' as const, trustServerCertificate: false }
+    }
+    const baseDeps = (classifySafety: () => Promise<unknown>) => {
+      const safetyPrompts = new SafetyPromptService()
+      const askSpy = vi.spyOn(safetyPrompts, 'ask').mockResolvedValue(false)
+      const executeMulti = vi.fn().mockResolvedValue(undefined)
+      const deps = {
+        documents: {
+          get: () => ({
+            id: 'tab-1',
+            name: 'Multi.sql',
+            database: '',
+            dirty: false,
+            savedVersionId: 1,
+            multiMode: 'same',
+            multiTargets: [{ targetKey: 't1', connectionId: prodConn.id, provider: 'sqlserver', database: 'AppDb', enabled: true }]
+          } as never),
+          getExecuteText: () => ({ sql: 'SELECT * FROM', startLine: 1, startColumn: 1 }),
+          getCrossEngineScripts: () => ({ ok: false, reason: '' }) as never,
+          getSnapshot: () => ({ documents: [], activeId: 'tab-1', busy: false }),
+          revision: () => 1
+        },
+        connections: { get: () => prodConn as never, isLive: () => true },
+        queries: { isRunning: () => false, executeMulti, refuseReadOnly: vi.fn() },
+        settings: { get: (key: keyof typeof defaultSettings) => defaultSettings[key] } as never,
+        api: { bigQueryDryRun: vi.fn(), classifySafety: classifySafety as never },
+        optOut: { asks: () => true, refresh: vi.fn(), dontAsk: vi.fn(), threshold: () => undefined },
+        costPrompts: { ask: vi.fn(), askMulti: vi.fn() },
+        multiExecutePrompts: { ask: vi.fn() },
+        safetyPrompts,
+        notify: vi.fn()
+      }
+      return { deps, askSpy, executeMulti, safetyPrompts }
+    }
+
+    const rpcErr = baseDeps(async () => ({ ok: false, error: 'backend timeout' }))
+    expect(await executeMultiTab('tab-1', rpcErr.deps)).toEqual({ status: 'cancelled' })
+    expect(rpcErr.askSpy).toHaveBeenCalledTimes(1)
+    expect(rpcErr.askSpy.mock.calls[0]![0].groups[0]?.statements[0]?.category).toBe('unparsed')
+    expect(rpcErr.executeMulti).not.toHaveBeenCalled()
+    rpcErr.safetyPrompts.dispose()
+
+    const synErr = baseDeps(async () => ({
+      ok: true,
+      value: { dialect: 'sqlserver', statements: [], hasSyntaxErrors: true, readOnlySafe: false }
+    }))
+    expect(await executeMultiTab('tab-1', synErr.deps)).toEqual({ status: 'cancelled' })
+    expect(synErr.askSpy).toHaveBeenCalledTimes(1)
+    expect(synErr.askSpy.mock.calls[0]![0].groups[0]?.statements[0]?.category).toBe('unparsed')
+    expect(synErr.executeMulti).not.toHaveBeenCalled()
+    synErr.safetyPrompts.dispose()
+  })
+
+  it('persists, keeps, and explicitly clears connection readOnly across stores, settle, and applySavedDetails', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'varia-ro-'))
+    try {
+      const sqlStore = new ConnectionStore(join(dir, 'connections.json'))
+      const bqStore = new BigQueryConnectionStore(join(dir, 'bq.json'), { path: () => undefined } as never)
+
+      const baseSql = {
+        server: 'prod-sql',
+        database: 'AppDb',
+        authentication: 'sql' as const,
+        username: 'sa',
+        trustServerCertificate: true
+      }
+      expect(savedConnection({ ...baseSql, readOnly: false }).readOnly).toBeUndefined()
+
+      // Save with readOnly: true, reconnect omitting readOnly keeps it, explicit readOnly: false clears it.
+      await sqlStore.rememberEntry({ ...baseSql, readOnly: true }, false)
+      const keptSql = await sqlStore.rememberEntry({ ...baseSql }, true)
+      expect(keptSql.readOnly).toBe(true)
+      const clearedSql = await sqlStore.rememberEntry({ ...baseSql, readOnly: false }, true)
+      expect(clearedSql.readOnly).toBeUndefined()
+      expect((await sqlStore.load()).library.profiles[0]?.options.readOnly).toBeUndefined()
+
+      const baseBq = { provider: 'bigquery' as const, project: 'prod-proj', authentication: 'gcloud' as const }
+      await bqStore.rememberEntry({ ...baseBq, readOnly: true }, false)
+      const keptBq = await bqStore.rememberEntry({ ...baseBq }, true)
+      expect(keptBq.readOnly).toBe(true)
+      const clearedBq = await bqStore.rememberEntry({ ...baseBq, readOnly: false }, true)
+      expect(clearedBq.readOnly).toBeUndefined()
+
+      // Background settle preserves explicit readOnly: true and strips explicit readOnly: false.
+      const bgTrue = await settle(
+        { method: 'connections.connect', validated: { ...baseSql, readOnly: true }, params: { ...baseSql, readOnly: true }, context: { mode: 'background' }, injected: false },
+        { ok: true, value: { id: 'c1', server: 'prod-sql', database: 'AppDb', serverVersion: '16.0', generation: 1 } },
+        { authentication: { prepare: ((_o: unknown, c: unknown) => c) as never, remember: () => ({ established: false }) } as never, savedPasswords: {} as never, connections: {} as never }
+      )
+      expect(bgTrue.ok && (bgTrue.value as { readOnly?: boolean }).readOnly).toBe(true)
+
+      const bgFalse = await settle(
+        { method: 'connections.connect', validated: { ...baseSql, readOnly: false }, params: { ...baseSql, readOnly: false }, context: { mode: 'background' }, injected: false },
+        { ok: true, value: { id: 'c1', server: 'prod-sql', database: 'AppDb', serverVersion: '16.0', generation: 1, readOnly: true } },
+        { authentication: { prepare: ((_o: unknown, c: unknown) => c) as never, remember: () => ({ established: false }) } as never, savedPasswords: {} as never, connections: {} as never }
+      )
+      expect(bgFalse.ok && (bgFalse.value as { readOnly?: boolean }).readOnly).toBeUndefined()
+
+      // changedConnectionDetails & applySavedDetails propagate readOnly edits cleanly.
+      expect(changedConnectionDetails({ readOnly: true, autoReconnect: 'inherit' }, { autoReconnect: 'inherit' })).toEqual(['readOnly'])
+      const targets = new ConnectionTargetService()
+      const connections = new ConnectionService(targets)
+      const connId = '11111111-1111-4111-8111-111111111111'
+      const attempt = connections.beginConnect({ ...baseSql, readOnly: true }, 1, undefined, detailsOf({ ...baseSql, readOnly: true }))!
+      connections.accept(
+        { id: connId, server: 'prod-sql', database: 'AppDb', serverVersion: '16.0', generation: 1, readOnly: true },
+        { ...baseSql, readOnly: true },
+        attempt.operation.targetId,
+        { principal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' } },
+        attempt
+      )
+      expect(connections.getSnapshot()[0]?.readOnly).toBe(true)
+
+      const changed = applySavedDetails(connections, [{ options: baseSql }], { options: baseSql }, detailsOf({ ...baseSql, readOnly: true }))
+      expect(changed).toBe(1)
+      expect(connections.getSnapshot()[0]?.readOnly).toBeUndefined()
+      expect(connections.details(connId)?.readOnly).toBeUndefined()
+      connections.dispose()
+      targets.dispose()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

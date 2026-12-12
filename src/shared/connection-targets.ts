@@ -18,6 +18,7 @@ export const connectionDetailsSchema = z.object({
   displayName: optionalText(z.string().trim().min(1).max(128).refine(value => !hidden.test(value), 'A connection name cannot contain control or formatting characters.')),
   color: optionalText(z.string().regex(/^#[\da-f]{6}$/i).transform(value => value.toLowerCase())),
   environment: optionalText(environmentSchema),
+  readOnly: z.boolean().optional(),
   autoReconnect: autoReconnectPreferenceSchema.default('inherit')
 }).strict().readonly()
 export type ConnectionDetails = z.infer<typeof connectionDetailsSchema>
@@ -196,10 +197,10 @@ export function canBulkReconnect(target: Pick<ConnectionTarget, 'options' | 'inE
     && (!target.lifecycle.reason || !interactiveReconnectReasons.has(target.lifecycle.reason))
 }
 
-export const connectionDetailFields = ['displayName', 'color', 'environment', 'autoReconnect'] as const
+export const connectionDetailFields = ['displayName', 'color', 'environment', 'readOnly', 'autoReconnect'] as const
 export type ConnectionDetailField = typeof connectionDetailFields[number]
 export const connectionDetailLabels: Readonly<Record<ConnectionDetailField, string>> = {
-  displayName: 'Name', color: 'Color', environment: 'Environment', autoReconnect: 'Startup reconnect'
+  displayName: 'Name', color: 'Color', environment: 'Environment', readOnly: 'Read-only default', autoReconnect: 'Startup reconnect'
 }
 export const connectionDetailsConfirmation = {
   title: 'Use selected connection details?',
@@ -208,5 +209,5 @@ export const connectionDetailsConfirmation = {
 /** Favorites belong to profiles. Every differing Explorer detail receives the same explicit confirmation. */
 export function changedConnectionDetails(current: ConnectionDetails, selected: ConnectionDetails): ConnectionDetailField[] {
   const before = connectionDetailsSchema.parse(current), after = connectionDetailsSchema.parse(selected)
-  return connectionDetailFields.filter(field => before[field] !== after[field])
+  return connectionDetailFields.filter(field => field === 'readOnly' ? !!before.readOnly !== !!after.readOnly : before[field] !== after[field])
 }

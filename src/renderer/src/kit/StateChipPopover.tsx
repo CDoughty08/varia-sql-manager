@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { isNode } from '../core/focus'
 import { modalOpen } from '../core/modal'
@@ -32,6 +32,7 @@ export interface StateChipPopoverProps {
   readonly triggerTitle?: string
   readonly triggerAriaLabel?: string
   readonly triggerDataAttributes?: Readonly<Record<string, string | undefined>>
+  readonly triggerOnPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void
   readonly triggerContent: ReactNode
   readonly popoverClassName?: string
   readonly popoverRole?: 'dialog' | 'alert' | 'status' | 'region'
@@ -62,6 +63,7 @@ export default function StateChipPopover({
   triggerTitle,
   triggerAriaLabel,
   triggerDataAttributes,
+  triggerOnPointerDown,
   triggerContent,
   popoverClassName,
   popoverRole = 'dialog',
@@ -263,6 +265,7 @@ export default function StateChipPopover({
       aria-label={triggerAriaLabel}
       aria-expanded={open}
       aria-controls={open ? popoverId : undefined}
+      onPointerDown={triggerOnPointerDown}
       onClick={() => onOpenChange(!open)}
       onKeyDown={handleTriggerKeyDown}
       {...triggerDataAttributes}

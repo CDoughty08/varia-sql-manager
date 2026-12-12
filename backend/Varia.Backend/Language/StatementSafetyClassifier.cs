@@ -67,9 +67,9 @@ internal static class StatementSafetyClassifier
         if (sql.Length > MaxScriptCharacters)
         {
             var msg = $"Script exceeds the {MaxScriptCharacters.ToString("N0", CultureInfo.InvariantCulture)}-character safety analysis limit.";
-            return new ClassifySafetyResult(Providers.SqlServer, [
+            return FinalizeSafetyResult(Providers.SqlServer, [
                 new ClassifiedStatement("unparsed", "Script", baseLine, 1, baseLine, 1, 1, TempOnly: false, ReadOnlyAllowed: false, Summary: msg, ReadOnlyReason: msg)
-            ], HasSyntaxErrors: true, ReadOnlySafe: false);
+            ], hasSyntaxErrors: true);
         }
 
         List<SqlBatch> batches;
@@ -80,9 +80,9 @@ internal static class StatementSafetyClassifier
         catch (Exception ex) when (ex is ArgumentException or RequestException)
         {
             var msg = ex.Message;
-            return new ClassifySafetyResult(Providers.SqlServer, [
+            return FinalizeSafetyResult(Providers.SqlServer, [
                 new ClassifiedStatement("unparsed", "Batch Syntax Error", baseLine, 1, baseLine, 1, 1, TempOnly: false, ReadOnlyAllowed: false, Summary: msg, ReadOnlyReason: msg)
-            ], HasSyntaxErrors: true, ReadOnlySafe: false);
+            ], hasSyntaxErrors: true);
         }
 
         if (batches.Count == 0)
@@ -169,8 +169,7 @@ internal static class StatementSafetyClassifier
             }
         }
 
-        var readOnlySafe = !hasSyntaxErrors && results.All(s => s.ReadOnlyAllowed);
-        return new ClassifySafetyResult(Providers.SqlServer, results, hasSyntaxErrors, readOnlySafe);
+        return FinalizeSafetyResult(Providers.SqlServer, results, hasSyntaxErrors);
     }
 
     private static void ClassifyStatementRecursive(
@@ -259,6 +258,17 @@ internal static class StatementSafetyClassifier
             if (select.Into is not null)
             {
                 var intoTarget = FormatSchemaObject(select.Into);
+                if (subtreeViolations.Count > 0)
+                {
+                    var first = subtreeViolations[0];
+                    var cat = IsDynamicKeyword(first.Keyword) ? "dynamicSql" : "otherWrite";
+                    return new ClassifiedStatement(cat, first.Keyword, startLine, startCol, endLine, endCol, batchNumber,
+                        TempOnly: false, ReadOnlyAllowed: false,
+                        Summary: first.Message,
+                        TargetName: string.IsNullOrEmpty(intoTarget) ? null : intoTarget,
+                        ReadOnlyReason: first.Message);
+                }
+
                 var isLocalTemp = IsLocalTempName(intoTarget);
                 return new ClassifiedStatement("destructiveDdl", "SELECT ... INTO", startLine, startCol, endLine, endCol, batchNumber,
                     TempOnly: isLocalTemp, ReadOnlyAllowed: false,
@@ -298,6 +308,16 @@ internal static class StatementSafetyClassifier
 
         if (stmt is SetRowCountStatement or SetOffsetsStatement or SetTextSizeStatement)
         {
+            if (subtreeViolations.Count > 0)
+            {
+                var first = subtreeViolations[0];
+                var cat = IsDynamicKeyword(first.Keyword) ? "dynamicSql" : "otherWrite";
+                return new ClassifiedStatement(cat, first.Keyword, startLine, startCol, endLine, endCol, batchNumber,
+                    TempOnly: false, ReadOnlyAllowed: false,
+                    Summary: first.Message,
+                    ReadOnlyReason: first.Message);
+            }
+
             var kind = stmt switch
             {
                 SetRowCountStatement => "SET ROWCOUNT",
@@ -316,6 +336,16 @@ internal static class StatementSafetyClassifier
 
         if (stmt is SetCommandStatement setCmd)
         {
+            if (subtreeViolations.Count > 0)
+            {
+                var first = subtreeViolations[0];
+                var cat = IsDynamicKeyword(first.Keyword) ? "dynamicSql" : "otherWrite";
+                return new ClassifiedStatement(cat, first.Keyword, startLine, startCol, endLine, endCol, batchNumber,
+                    TempOnly: false, ReadOnlyAllowed: false,
+                    Summary: first.Message,
+                    ReadOnlyReason: first.Message);
+            }
+
             var safe = IsSafeSetCommand(setCmd);
             var labels = setCmd.Commands.Select(c => c is GeneralSetCommand g ? g.CommandType.ToString().ToUpperInvariant() : FormatStatementType(stmt));
             var label = $"SET {string.Join(", ", labels)}";
@@ -340,14 +370,27 @@ internal static class StatementSafetyClassifier
 
         if (stmt is DeclareTableVariableStatement)
         {
+            var clean = subtreeViolations.Count == 0;
+            var allowed = allowDeclareInReadOnly && clean;
+            var reason = !clean ? subtreeViolations[0].Message
+                : allowDeclareInReadOnly ? null
+                : "DECLARE table variable is blocked in strict Read-Only mode (enable \"Allow local DECLARE variables in Read-Only mode\" to permit it).";
             return new ClassifiedStatement("otherWrite", "DECLARE @table", startLine, startCol, endLine, endCol, batchNumber,
-                TempOnly: true, ReadOnlyAllowed: allowDeclareInReadOnly && subtreeViolations.Count == 0,
+                TempOnly: true, ReadOnlyAllowed: allowed,
                 Summary: "DECLARE table variable",
-                ReadOnlyReason: allowDeclareInReadOnly ? null : "DECLARE table variable is blocked in strict Read-Only mode.");
+                ReadOnlyReason: reason);
         }
 
-        if (stmt is SetVariableStatement)
+        if (stmt is SetVariableStatement setVar)
         {
+            if (setVar.CursorDefinition is not null)
+            {
+                return new ClassifiedStatement("otherWrite", "SET @cursor", startLine, startCol, endLine, endCol, batchNumber,
+                    TempOnly: false, ReadOnlyAllowed: false,
+                    Summary: "SET cursor variable",
+                    ReadOnlyReason: "SET @cursor = CURSOR is not allowed in Read-Only mode.");
+            }
+
             var clean = subtreeViolations.Count == 0;
             var allowed = allowDeclareInReadOnly && clean;
             var reason = !clean ? subtreeViolations[0].Message
@@ -362,60 +405,86 @@ internal static class StatementSafetyClassifier
         if (stmt is DeleteStatement del && del.DeleteSpecification is { } delSpec)
         {
             var (targetName, isTemp) = ResolveTarget(delSpec.Target, delSpec.FromClause);
+            var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(delSpec.OutputIntoClause);
+            var hasDynamic = HasDynamicSubtreeViolation(subtreeViolations);
             var noWhere = delSpec.WhereClause is null;
             var tautological = !noWhere && IsTautologicalSearchCondition(delSpec.WhereClause!.SearchCondition);
             var unscoped = noWhere || tautological;
-            var kind = noWhere ? "DELETE (no WHERE)" : tautological ? "DELETE (tautological WHERE)" : "DELETE";
-            var summary = noWhere ? $"DELETE FROM {targetName ?? "table"} without WHERE clause"
-                : tautological ? $"DELETE FROM {targetName ?? "table"} with tautological WHERE clause"
-                : $"DELETE FROM {targetName ?? "table"}";
-            return new ClassifiedStatement(unscoped ? "dmlUnscoped" : "dmlScoped", kind, startLine, startCol, endLine, endCol, batchNumber,
-                TempOnly: isTemp, ReadOnlyAllowed: false,
-                Summary: summary, TargetName: targetName,
+            var cat = hasDynamic ? "dynamicSql" : unscoped ? "dmlUnscoped" : "dmlScoped";
+            var kind = hasDynamic ? "DELETE (dynamic/remote)" : noWhere ? "DELETE (no WHERE)" : tautological ? "DELETE (tautological WHERE)" : "DELETE";
+            var effectiveTarget = !outputTempOnly && !string.IsNullOrEmpty(outputTarget)
+                ? (string.IsNullOrEmpty(targetName) ? outputTarget : $"{targetName} -> {outputTarget}")
+                : targetName;
+            var summary = noWhere ? $"DELETE FROM {effectiveTarget ?? "table"} without WHERE clause"
+                : tautological ? $"DELETE FROM {effectiveTarget ?? "table"} with tautological WHERE clause"
+                : $"DELETE FROM {effectiveTarget ?? "table"}";
+            return new ClassifiedStatement(cat, kind, startLine, startCol, endLine, endCol, batchNumber,
+                TempOnly: isTemp && outputTempOnly && !hasDynamic, ReadOnlyAllowed: false,
+                Summary: summary, TargetName: effectiveTarget,
                 ReadOnlyReason: "DELETE is not allowed in Read-Only mode.");
         }
 
         if (stmt is UpdateStatement upd && upd.UpdateSpecification is { } updSpec)
         {
             var (targetName, isTemp) = ResolveTarget(updSpec.Target, updSpec.FromClause);
+            var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(updSpec.OutputIntoClause);
+            var hasDynamic = HasDynamicSubtreeViolation(subtreeViolations);
             var noWhere = updSpec.WhereClause is null;
             var tautological = !noWhere && IsTautologicalSearchCondition(updSpec.WhereClause!.SearchCondition);
             var unscoped = noWhere || tautological;
-            var kind = noWhere ? "UPDATE (no WHERE)" : tautological ? "UPDATE (tautological WHERE)" : "UPDATE";
-            var summary = noWhere ? $"UPDATE {targetName ?? "table"} without WHERE clause"
-                : tautological ? $"UPDATE {targetName ?? "table"} with tautological WHERE clause"
-                : $"UPDATE {targetName ?? "table"}";
-            return new ClassifiedStatement(unscoped ? "dmlUnscoped" : "dmlScoped", kind, startLine, startCol, endLine, endCol, batchNumber,
-                TempOnly: isTemp, ReadOnlyAllowed: false,
-                Summary: summary, TargetName: targetName,
+            var cat = hasDynamic ? "dynamicSql" : unscoped ? "dmlUnscoped" : "dmlScoped";
+            var kind = hasDynamic ? "UPDATE (dynamic/remote)" : noWhere ? "UPDATE (no WHERE)" : tautological ? "UPDATE (tautological WHERE)" : "UPDATE";
+            var effectiveTarget = !outputTempOnly && !string.IsNullOrEmpty(outputTarget)
+                ? (string.IsNullOrEmpty(targetName) ? outputTarget : $"{targetName} -> {outputTarget}")
+                : targetName;
+            var summary = noWhere ? $"UPDATE {effectiveTarget ?? "table"} without WHERE clause"
+                : tautological ? $"UPDATE {effectiveTarget ?? "table"} with tautological WHERE clause"
+                : $"UPDATE {effectiveTarget ?? "table"}";
+            return new ClassifiedStatement(cat, kind, startLine, startCol, endLine, endCol, batchNumber,
+                TempOnly: isTemp && outputTempOnly && !hasDynamic, ReadOnlyAllowed: false,
+                Summary: summary, TargetName: effectiveTarget,
                 ReadOnlyReason: "UPDATE is not allowed in Read-Only mode.");
         }
 
         if (stmt is MergeStatement merge && merge.MergeSpecification is { } mergeSpec)
         {
             var (targetName, isTemp) = ResolveTarget(mergeSpec.Target, null);
+            var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(mergeSpec.OutputIntoClause);
+            var hasDynamic = HasDynamicSubtreeViolation(subtreeViolations);
             var hasUnscopedSourceDelete = mergeSpec.ActionClauses.Any(clause =>
                 clause.Condition == MergeCondition.NotMatchedBySource
                 && clause.Action is DeleteMergeAction
-                && clause.SearchCondition is null);
-            var cat = hasUnscopedSourceDelete ? "dmlUnscoped" : "dmlScoped";
-            var kind = hasUnscopedSourceDelete ? "MERGE (WHEN NOT MATCHED BY SOURCE THEN DELETE)" : "MERGE";
+                && (clause.SearchCondition is null || IsTautologicalSearchCondition(clause.SearchCondition)));
+            var cat = hasDynamic ? "dynamicSql" : hasUnscopedSourceDelete ? "dmlUnscoped" : "dmlScoped";
+            var kind = hasDynamic ? "MERGE (dynamic/remote)"
+                : hasUnscopedSourceDelete ? "MERGE (WHEN NOT MATCHED BY SOURCE THEN DELETE)"
+                : "MERGE";
+            var effectiveTarget = !outputTempOnly && !string.IsNullOrEmpty(outputTarget)
+                ? (string.IsNullOrEmpty(targetName) ? outputTarget : $"{targetName} -> {outputTarget}")
+                : targetName;
             var summary = hasUnscopedSourceDelete
-                ? $"MERGE INTO {targetName ?? "table"} with WHEN NOT MATCHED BY SOURCE THEN DELETE"
-                : $"MERGE INTO {targetName ?? "table"}";
+                ? $"MERGE INTO {effectiveTarget ?? "table"} with WHEN NOT MATCHED BY SOURCE THEN DELETE"
+                : $"MERGE INTO {effectiveTarget ?? "table"}";
             return new ClassifiedStatement(cat, kind, startLine, startCol, endLine, endCol, batchNumber,
-                TempOnly: isTemp, ReadOnlyAllowed: false,
-                Summary: summary, TargetName: targetName,
+                TempOnly: isTemp && outputTempOnly && !hasDynamic, ReadOnlyAllowed: false,
+                Summary: summary, TargetName: effectiveTarget,
                 ReadOnlyReason: "MERGE is not allowed in Read-Only mode.");
         }
 
         if (stmt is InsertStatement ins && ins.InsertSpecification is { } insSpec)
         {
             var (targetName, isTemp) = ResolveTarget(insSpec.Target, null);
-            return new ClassifiedStatement("dmlScoped", "INSERT", startLine, startCol, endLine, endCol, batchNumber,
-                TempOnly: isTemp, ReadOnlyAllowed: false,
-                Summary: targetName is null ? "INSERT statement" : $"INSERT INTO {targetName}",
-                TargetName: targetName,
+            var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(insSpec.OutputIntoClause);
+            var hasDynamic = HasDynamicSubtreeViolation(subtreeViolations);
+            var cat = hasDynamic ? "dynamicSql" : "dmlScoped";
+            var kind = hasDynamic ? "INSERT (dynamic/remote)" : "INSERT";
+            var effectiveTarget = !outputTempOnly && !string.IsNullOrEmpty(outputTarget)
+                ? (string.IsNullOrEmpty(targetName) ? outputTarget : $"{targetName} -> {outputTarget}")
+                : targetName;
+            return new ClassifiedStatement(cat, kind, startLine, startCol, endLine, endCol, batchNumber,
+                TempOnly: isTemp && outputTempOnly && !hasDynamic, ReadOnlyAllowed: false,
+                Summary: effectiveTarget is null ? "INSERT statement" : $"INSERT INTO {effectiveTarget}",
+                TargetName: effectiveTarget,
                 ReadOnlyReason: "INSERT is not allowed in Read-Only mode.");
         }
 
@@ -653,6 +722,13 @@ internal static class StatementSafetyClassifier
         return string.Join('.', name.Identifiers.Select(id => id.Value));
     }
 
+    private static (string? TargetName, bool IsTemp) ResolveOutputIntoTarget(OutputIntoClause? outputInto)
+    {
+        if (outputInto?.IntoTable is null)
+            return (null, true);
+        return ResolveTarget(outputInto.IntoTable, null);
+    }
+
     private static bool IsTautologicalSearchCondition(BooleanExpression? expr)
     {
         while (expr is BooleanParenthesisExpression paren)
@@ -668,6 +744,8 @@ internal static class StatementSafetyClassifier
                 return IsContradictionSearchCondition(not.Expression);
             case BooleanComparisonExpression cmp:
                 return TryEvalConstantComparison(cmp, out var result) && result;
+            case BooleanIsNullExpression isNull:
+                return TryEvalConstantIsNull(isNull, out var nullResult) && nullResult;
             default:
                 return false;
         }
@@ -677,7 +755,44 @@ internal static class StatementSafetyClassifier
     {
         while (expr is BooleanParenthesisExpression paren)
             expr = paren.Expression;
-        return expr is BooleanComparisonExpression cmp && TryEvalConstantComparison(cmp, out var result) && !result;
+
+        switch (expr)
+        {
+            case BooleanBinaryExpression bin when bin.BinaryExpressionType == BooleanBinaryExpressionType.And:
+                return IsContradictionSearchCondition(bin.FirstExpression) || IsContradictionSearchCondition(bin.SecondExpression);
+            case BooleanBinaryExpression bin when bin.BinaryExpressionType == BooleanBinaryExpressionType.Or:
+                return IsContradictionSearchCondition(bin.FirstExpression) && IsContradictionSearchCondition(bin.SecondExpression);
+            case BooleanNotExpression not:
+                return IsTautologicalSearchCondition(not.Expression);
+            case BooleanComparisonExpression cmp:
+                return TryEvalConstantComparison(cmp, out var result) && !result;
+            case BooleanIsNullExpression isNull:
+                return TryEvalConstantIsNull(isNull, out var nullResult) && !nullResult;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryEvalConstantIsNull(BooleanIsNullExpression isNull, out bool result)
+    {
+        result = false;
+        var expr = isNull.Expression;
+        while (expr is ParenthesisExpression p)
+            expr = p.Expression;
+
+        if (expr is NullLiteral)
+        {
+            result = !isNull.IsNot;
+            return true;
+        }
+
+        if (TryEvalLiteral(expr, out _))
+        {
+            result = isNull.IsNot;
+            return true;
+        }
+
+        return false;
     }
 
     private static bool TryEvalConstantComparison(BooleanComparisonExpression cmp, out bool result)
@@ -695,9 +810,41 @@ internal static class StatementSafetyClassifier
             case BooleanComparisonType.NotEqualToExclamation:
                 result = !EqualsConstant(left, right);
                 return true;
+            case BooleanComparisonType.LessThan:
+                if (!TryCompareConstant(left, right, out var lt)) return false;
+                result = lt < 0;
+                return true;
+            case BooleanComparisonType.LessThanOrEqualTo:
+                if (!TryCompareConstant(left, right, out var le)) return false;
+                result = le <= 0;
+                return true;
+            case BooleanComparisonType.GreaterThan:
+                if (!TryCompareConstant(left, right, out var gt)) return false;
+                result = gt > 0;
+                return true;
+            case BooleanComparisonType.GreaterThanOrEqualTo:
+                if (!TryCompareConstant(left, right, out var ge)) return false;
+                result = ge >= 0;
+                return true;
             default:
                 return false;
         }
+    }
+
+    private static bool TryCompareConstant(object left, object right, out int cmp)
+    {
+        cmp = 0;
+        if (left is decimal ld && right is decimal rd)
+        {
+            cmp = ld.CompareTo(rd);
+            return true;
+        }
+        if (left is string ls && right is string rs)
+        {
+            cmp = string.CompareOrdinal(ls, rs);
+            return true;
+        }
+        return false;
     }
 
     private static bool EqualsConstant(object left, object right)
@@ -724,8 +871,11 @@ internal static class StatementSafetyClassifier
             case StringLiteral strLit:
                 value = strLit.Value;
                 return true;
-            case UnaryExpression unary when unary.UnaryExpressionType == UnaryExpressionType.Negative && TryEvalLiteral(unary.Expression, out var inner) && inner is decimal d:
-                value = -d;
+            case UnaryExpression unary when unary.UnaryExpressionType == UnaryExpressionType.Negative && TryEvalLiteral(unary.Expression, out var negInner) && negInner is decimal nd:
+                value = -nd;
+                return true;
+            case UnaryExpression unary when unary.UnaryExpressionType == UnaryExpressionType.Positive && TryEvalLiteral(unary.Expression, out var posInner) && posInner is decimal pd:
+                value = pd;
                 return true;
             default:
                 return false;
@@ -776,5 +926,72 @@ internal static class StatementSafetyClassifier
         var endLine = batchFirstLine + Math.Max(1, last.Line) - 1;
         var endCol = Math.Max(1, last.Column + lastText.Length);
         return (startLine, startCol, endLine, endCol);
+    }
+
+    internal const int MaxResultStatements = 100_000;
+    private const int MaxKindChars = 128;
+    private const int MaxSummaryChars = 1024;
+    private const int MaxTargetNameChars = 256;
+
+    internal static ClassifySafetyResult FinalizeSafetyResult(
+        string dialect,
+        IReadOnlyList<ClassifiedStatement> raw,
+        bool hasSyntaxErrors)
+    {
+        var bounded = new List<ClassifiedStatement>(Math.Min(raw.Count, MaxResultStatements));
+        var limit = raw.Count > MaxResultStatements ? MaxResultStatements - 1 : raw.Count;
+        for (var i = 0; i < limit; i++)
+        {
+            var s = raw[i];
+            bounded.Add(new ClassifiedStatement(
+                s.Category,
+                TruncateNonEmpty(s.Kind, MaxKindChars, "STATEMENT"),
+                Math.Max(1, s.StartLine),
+                Math.Max(1, s.StartColumn),
+                Math.Max(1, s.EndLine),
+                Math.Max(1, s.EndColumn),
+                Math.Max(1, s.BatchNumber),
+                s.TempOnly,
+                s.ReadOnlyAllowed,
+                TruncateNonEmpty(s.Summary, MaxSummaryChars, "SQL statement"),
+                TruncateOptional(s.TargetName, MaxTargetNameChars),
+                TruncateOptional(s.ReadOnlyReason, MaxSummaryChars)));
+        }
+
+        var truncated = raw.Count > MaxResultStatements;
+        if (truncated)
+        {
+            hasSyntaxErrors = true;
+            var msg = $"Script exceeds the {MaxResultStatements.ToString("N0", CultureInfo.InvariantCulture)}-statement IPC safety cap.";
+            bounded.Add(new ClassifiedStatement(
+                "unparsed",
+                "Too Many Statements",
+                bounded.Count > 0 ? bounded[^1].EndLine : 1,
+                1,
+                bounded.Count > 0 ? bounded[^1].EndLine : 1,
+                1,
+                bounded.Count > 0 ? bounded[^1].BatchNumber : 1,
+                TempOnly: false,
+                ReadOnlyAllowed: false,
+                Summary: msg,
+                ReadOnlyReason: msg));
+        }
+
+        var readOnlySafe = !hasSyntaxErrors && bounded.All(s => s.ReadOnlyAllowed);
+        return new ClassifySafetyResult(dialect, bounded, hasSyntaxErrors, readOnlySafe);
+    }
+
+    private static string TruncateNonEmpty(string? value, int maxLength, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return fallback;
+        return value.Length <= maxLength ? value : value[..(maxLength - 3)] + "...";
+    }
+
+    private static string? TruncateOptional(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value))
+            return value;
+        return value.Length <= maxLength ? value : value[..(maxLength - 3)] + "...";
     }
 }

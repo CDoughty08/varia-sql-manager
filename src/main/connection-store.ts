@@ -94,8 +94,9 @@ export class ConnectionStore {
    * `keepEnvironment`, options without an environment keep the entry's label: a connect only clears it when the user
    * cleared the form's Environment, so typing a production server's name never drops its PROD tag.
    */
-  private async upsert(value: ConnectionProfileInput, connected: boolean | 'reconnect', keepEnvironment = false, selectedProfileId?: string): Promise<{ library: ConnectionLibrary; id: string; environment?: string }> {
+  private async upsert(value: ConnectionProfileInput, connected: boolean | 'reconnect', keepEnvironment = false, selectedProfileId?: string): Promise<{ library: ConnectionLibrary; id: string; environment?: string; readOnly?: boolean }> {
     const input = connectionProfileInputSchema.parse(value)
+    const explicitReadOnly = input.options.readOnly
     const options = savedConnection(input.options)
     const changed = await this.change(library => {
       const key = connectionKey(options)
@@ -105,7 +106,7 @@ export class ConnectionStore {
       if (input.id && !profile) throw new Error('This saved connection no longer exists.')
       if (!profile) { profile = { id: randomUUID(), options, favorite: false, registered: false, autoReconnect: input.autoReconnect ?? 'inherit' }; library.profiles.push(profile) }
       const kept = keepEnvironment && options.environment === undefined ? profile.options.environment : undefined
-      const keptReadOnly = keepEnvironment && options.readOnly === undefined ? profile.options.readOnly : undefined
+      const keptReadOnly = keepEnvironment && explicitReadOnly === undefined ? profile.options.readOnly : undefined
       if (connected !== 'reconnect') profile.options = { ...options, ...kept ? { environment: kept } : {}, ...keptReadOnly ? { readOnly: true } : {} }
       if (input.favorite !== undefined) profile.favorite = input.favorite
       if (input.registered !== undefined) profile.registered = input.registered

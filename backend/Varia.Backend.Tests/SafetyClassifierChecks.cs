@@ -20,6 +20,7 @@ internal static class SafetyClassifierChecks
         await SqlServerReadOnlyEnforcementAsync(check);
         BigQueryReadOnlyScriptInspection(check);
         await RpcAndBigQueryFakeExecutionChecksAsync(check);
+        await AdversarialRegressionChecksAsync(check);
     }
 
     private static async Task TsqlClassificationAsync(Action<bool, string> check)
@@ -502,5 +503,126 @@ internal static class SafetyClassifierChecks
             WireJson);
         check(multiRes.Status == "failed" && multiRes.Targets.Any(t => t.Error?.Code == "READ_ONLY_VIOLATION"),
             "query.executeMulti with readOnly=true rejects mutating script with READ_ONLY_VIOLATION");
+    }
+
+    private static async Task AdversarialRegressionChecksAsync(Action<bool, string> check)
+    {
+        // Finding 1: SET ROWCOUNT / SET TEXTSIZE / SET LOCK_TIMEOUT subtree violations.
+        var setSubtree = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                SET ROWCOUNT (NEXT VALUE FOR dbo.Seq);
+                SET TEXTSIZE (SELECT COUNT(*) FROM OPENROWSET('SQLNCLI', 'Server=x', 'SELECT 1'));
+                SET LOCK_TIMEOUT (NEXT VALUE FOR dbo.Seq);
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(!setSubtree.ReadOnlySafe && setSubtree.Statements.Count == 3 && setSubtree.Statements.All(s => !s.ReadOnlyAllowed),
+            "tsql SET ROWCOUNT/TEXTSIZE/LOCK_TIMEOUT rejects subtree side effects in Read-Only mode");
+
+        // Finding 3: BigQuery labeled blocks propagate classification to inner statements.
+        var bqLabel = GoogleSqlScanner.ClassifySafety(
+            """
+            outer_lbl: BEGIN
+              DROP TABLE prod.users;
+            END;
+            """);
+        check(bqLabel.Statements.Any(s => s.Category == "destructiveDdl" && s.Kind == "DROP TABLE") && !bqLabel.ReadOnlySafe,
+            "bigquery labeled block surfaces inner DROP TABLE as destructiveDdl");
+
+        // Finding 4: Mixed #temp + permanent OUTPUT INTO and SELECT INTO #temp FROM OPENROWSET.
+        var mixedTemp = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                DELETE FROM #t OUTPUT deleted.Id INTO dbo.Audit WHERE 1 = 1;
+                UPDATE #t SET x = 1 OUTPUT inserted.x INTO dbo.Audit WHERE Id = 1;
+                INSERT INTO #t OUTPUT inserted.x INTO dbo.Audit VALUES (1);
+                DELETE FROM #t OUTPUT deleted.Id INTO #t2 WHERE 1 = 1;
+                SELECT * INTO #t FROM OPENROWSET('SQLNCLI', 'Server=x', 'SELECT 1');
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(mixedTemp.Statements.Count == 5
+            && !mixedTemp.Statements[0].TempOnly
+            && !mixedTemp.Statements[1].TempOnly
+            && !mixedTemp.Statements[2].TempOnly
+            && mixedTemp.Statements[3].TempOnly
+            && mixedTemp.Statements[4].Category == "dynamicSql" && !mixedTemp.Statements[4].TempOnly,
+            "tsql OUTPUT INTO permanent table and SELECT INTO #temp FROM OPENROWSET are never TempOnly-exempt");
+
+        // Finding 6: IPC caps parity (TargetName <= 256, Summary/ReadOnlyReason <= 1024, Statements <= 100_000).
+        var longName = new string('a', 300);
+        var longSummary = new string('b', 1500);
+        var overList = Enumerable.Range(0, StatementSafetyClassifier.MaxResultStatements + 5)
+            .Select(i => new ClassifiedStatement("readOnly", "SELECT", 1 + i, 1, 1 + i, 8, 1, TempOnly: false, ReadOnlyAllowed: true, Summary: longSummary, TargetName: longName, ReadOnlyReason: longSummary))
+            .ToList();
+        var bounded = StatementSafetyClassifier.FinalizeSafetyResult(Providers.SqlServer, overList, hasSyntaxErrors: false);
+        check(bounded.Statements.Count == StatementSafetyClassifier.MaxResultStatements
+            && bounded.HasSyntaxErrors
+            && !bounded.ReadOnlySafe
+            && bounded.Statements[0].TargetName!.Length <= 256
+            && bounded.Statements[0].Summary.Length <= 1024
+            && bounded.Statements[0].ReadOnlyReason!.Length <= 1024
+            && bounded.Statements[^1].Category == "unparsed",
+            "FinalizeSafetyResult enforces IPC bounds and fails closed on overflow");
+
+        // Finding 7 & 13: MERGE tautological AND, BigQuery tautologies (-1 = -1, NOT (1 = 2), NOT FALSE), and T-SQL inequalities/IS NULL.
+        var tsqlTaut = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                MERGE dbo.Target AS t USING dbo.Src AS s ON t.Id = s.Id WHEN NOT MATCHED BY SOURCE AND 1 = 1 THEN DELETE;
+                DELETE FROM dbo.T WHERE 1 < 2;
+                DELETE FROM dbo.T WHERE 2 > 1;
+                DELETE FROM dbo.T WHERE 1 <= 1;
+                DELETE FROM dbo.T WHERE 1 IS NOT NULL;
+                DELETE FROM dbo.T WHERE NULL IS NULL;
+                DELETE FROM dbo.T WHERE NOT (NULL IS NOT NULL);
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(tsqlTaut.Statements.Count == 7 && tsqlTaut.Statements.All(s => s.Category == "dmlUnscoped"),
+            "tsql detects MERGE WHEN NOT MATCHED BY SOURCE AND 1 = 1 and inequality/IS NULL tautologies");
+
+        var bqTaut = GoogleSqlScanner.ClassifySafety(
+            """
+            MERGE ds.T t USING ds.S s ON t.id = s.id WHEN NOT MATCHED BY SOURCE AND 1 = 1 THEN DELETE;
+            MERGE ds.T t USING ds.S s ON t.id = s.id WHEN NOT MATCHED BY SOURCE AND t.active = FALSE THEN DELETE;
+            DELETE FROM ds.T WHERE NOT (1 = 2);
+            DELETE FROM ds.T WHERE NOT (FALSE);
+            DELETE FROM ds.T WHERE -1 = -1;
+            DELETE FROM ds.T WHERE 1 < 2;
+            """);
+        check(bqTaut.Statements.Count == 6
+            && bqTaut.Statements[0].Category == "dmlUnscoped"
+            && bqTaut.Statements[1].Category == "dmlScoped"
+            && bqTaut.Statements[2].Category == "dmlUnscoped"
+            && bqTaut.Statements[3].Category == "dmlUnscoped"
+            && bqTaut.Statements[4].Category == "dmlUnscoped"
+            && bqTaut.Statements[5].Category == "dmlUnscoped",
+            "bigquery detects MERGE source-delete tautology, NOT(1=2), NOT(FALSE), -1=-1, and 1<2");
+
+        // Finding 11: SET @cursor rejected even with allowDeclareInReadOnly, and DECLARE @table subtree violation sets ReadOnlyReason.
+        var cursorDeclare = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                SET @c = CURSOR FOR SELECT 1;
+                DECLARE @t TABLE (Id INT DEFAULT (NEXT VALUE FOR dbo.Seq));
+                """,
+                Dialect: Providers.SqlServer,
+                AllowDeclareInReadOnly: true),
+            CancellationToken.None);
+        check(!cursorDeclare.ReadOnlySafe
+            && cursorDeclare.Statements.Count == 2
+            && !cursorDeclare.Statements[0].ReadOnlyAllowed && cursorDeclare.Statements[0].Kind == "SET @cursor"
+            && !cursorDeclare.Statements[1].ReadOnlyAllowed && !string.IsNullOrEmpty(cursorDeclare.Statements[1].ReadOnlyReason),
+            "tsql rejects SET @cursor and populates ReadOnlyReason on DECLARE @table subtree violations");
+
+        // Finding 12: BigQuery InspectReadOnlyScript validates DECLARE and rejects WITH (.
+        check(!GoogleSqlScanner.InspectReadOnlyScript("DECLARE x INVALID_TYPE DEFAULT; SELECT 1;", allowDeclare: true).Allowed,
+            "bigquery InspectReadOnlyScript validates DECLARE statements");
+        check(!GoogleSqlScanner.InspectReadOnlyScript("WITH (SELECT 1) SELECT 1;", allowDeclare: true).Allowed,
+            "bigquery InspectReadOnlyScript rejects WITH ( syntax");
+        check(GoogleSqlScanner.InspectReadOnlyScript("WITH c AS (SELECT 1) SELECT * FROM c;", allowDeclare: true).Allowed,
+            "bigquery InspectReadOnlyScript continues allowing WITH <ident> ... SELECT");
     }
 }

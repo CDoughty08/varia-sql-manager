@@ -1,3 +1,5 @@
+using Varia.Backend.Language;
+
 namespace Varia.Backend.BigQuery;
 
 /// <summary>A GoogleSQL statement that cannot execute inside a coordinated BigQuery multi-statement transaction.</summary>
@@ -2368,30 +2370,30 @@ internal static class GoogleSqlScanner
 
         if (sql.Length > MaxSafetyScriptCharacters)
         {
-            return new("bigquery", [
+            return StatementSafetyClassifier.FinalizeSafetyResult("bigquery", [
                 new("unparsed", "Script", baseLine, 1, baseLine, 1, 1, TempOnly: false, ReadOnlyAllowed: false,
                     Summary: $"Script exceeds the {MaxSafetyScriptCharacters:N0}-character safety analysis limit.",
                     ReadOnlyReason: $"Script exceeds the {MaxSafetyScriptCharacters:N0}-character safety analysis limit.")
-            ], HasSyntaxErrors: true, ReadOnlySafe: false);
+            ], hasSyntaxErrors: true);
         }
 
         if (BigQueryErrors.IsLegacySql(sql))
         {
-            return new("bigquery", [
+            return StatementSafetyClassifier.FinalizeSafetyResult("bigquery", [
                 new("unparsed", "#legacySQL", baseLine, 1, baseLine, 1, 1, TempOnly: false, ReadOnlyAllowed: false,
                     Summary: "Legacy SQL (#legacySQL) cannot be statically verified and requires confirmation.",
                     ReadOnlyReason: "Legacy SQL (#legacySQL) is not allowed in Read-Only mode.")
-            ], HasSyntaxErrors: false, ReadOnlySafe: false);
+            ], hasSyntaxErrors: false);
         }
 
         if (!TryTokenizeStrict(sql, out var tokens, out var errLine, out var errMsg))
         {
             var line = baseLine + Math.Max(0, errLine - 1);
-            return new("bigquery", [
+            return StatementSafetyClassifier.FinalizeSafetyResult("bigquery", [
                 new("unparsed", "Syntax Error", line, 1, line, 1, 1, TempOnly: false, ReadOnlyAllowed: false,
                     Summary: errMsg,
                     ReadOnlyReason: errMsg)
-            ], HasSyntaxErrors: true, ReadOnlySafe: false);
+            ], hasSyntaxErrors: true);
         }
 
         if (tokens.Count == 0)
@@ -2402,11 +2404,7 @@ internal static class GoogleSqlScanner
         var index = 0;
         ClassifyScriptRange(sql, tokens, ref index, stopWords: null, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
 
-        if (results.Count == 0)
-            return new("bigquery", [], HasSyntaxErrors: hasSyntaxErrors, ReadOnlySafe: !hasSyntaxErrors);
-
-        var readOnlySafe = !hasSyntaxErrors && results.All(s => s.ReadOnlyAllowed);
-        return new("bigquery", results, hasSyntaxErrors, readOnlySafe);
+        return StatementSafetyClassifier.FinalizeSafetyResult("bigquery", results, hasSyntaxErrors);
     }
 
     static List<List<StrictToken>> SplitStrictTopLevelStatements(List<StrictToken> tokens)
@@ -2463,8 +2461,16 @@ internal static class GoogleSqlScanner
 
         if (IsStrict(sql, first, "WITH"))
         {
+            var hasIdent = startIdx + 1 < stmt.Count
+                && stmt[startIdx + 1].Kind is StrictKind.Word or StrictKind.QuotedIdentifier;
+            if (!hasIdent)
+            {
+                failLine = LineOf(sql, first.Start);
+                reason = "Could not verify WITH query target in Read-Only mode.";
+                return false;
+            }
             var (verb, _) = ResolveWithMainStrict(sql, stmt, startIdx);
-            if (verb is "SELECT" or "FROM" or "(")
+            if (verb is "SELECT" or "FROM")
                 return true;
             failLine = LineOf(sql, first.Start);
             reason = string.IsNullOrEmpty(verb)
@@ -2480,6 +2486,8 @@ internal static class GoogleSqlScanner
                 reason = "DECLARE is blocked in strict Read-Only mode (enable \"Allow local DECLARE variables in Read-Only mode\" to permit it).";
                 return false;
             }
+            if (!ValidateDeclareStatement(sql, stmt, out failLine, out reason))
+                return false;
             hasDeclare = true;
             return true;
         }
@@ -2514,6 +2522,17 @@ internal static class GoogleSqlScanner
             // Skip stray semicolons.
             while (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon)
                 index++;
+            if (index >= tokens.Count) break;
+
+            // Skip BigQuery block labels (`lbl: BEGIN ... END;`, `outer: LOOP ... END LOOP;`).
+            while (index + 1 < tokens.Count
+                && tokens[index].Kind == StrictKind.Word
+                && tokens[index].Depth == 0
+                && IsStrictChar(sql, tokens[index + 1], ':')
+                && !(index + 2 < tokens.Count && IsStrictChar(sql, tokens[index + 2], ':')))
+            {
+                index += 2;
+            }
             if (index >= tokens.Count) break;
 
             var first = tokens[index];
@@ -3070,99 +3089,254 @@ internal static class GoogleSqlScanner
         return (true, IsBigQueryTautologicalExpression(sql, predicate));
     }
 
-    static bool IsBigQueryTautologicalExpression(string sql, List<StrictToken> expr)
-    {
-        // Trim wrapping parentheses: (TRUE), ((1 = 1)), etc.
-        var start = 0;
-        var end = expr.Count - 1;
-        while (start < end && expr[start].Kind == StrictKind.OpenParen && expr[end].Kind == StrictKind.CloseParen)
-        {
-            // Verify expr[start] matches expr[end] rather than (a) OR (b).
-            var depth = 0;
-            var matchesEnd = true;
-            for (var i = start; i <= end; i++)
-            {
-                if (expr[i].Kind == StrictKind.OpenParen) depth++;
-                else if (expr[i].Kind == StrictKind.CloseParen)
-                {
-                    depth--;
-                    if (depth == 0 && i < end) { matchesEnd = false; break; }
-                }
-            }
-            if (!matchesEnd) break;
-            start++;
-            end--;
-        }
-        if (start > end) return false;
+    static bool IsBigQueryTautologicalExpression(string sql, List<StrictToken> expr) =>
+        TryEvaluateBigQueryBooleanConstant(sql, expr, out var value) && value;
 
-        var slice = expr.GetRange(start, end - start + 1);
+    static bool IsBigQueryContradictionExpression(string sql, List<StrictToken> expr) =>
+        TryEvaluateBigQueryBooleanConstant(sql, expr, out var value) && !value;
+
+    static bool TryEvaluateBigQueryBooleanConstant(string sql, List<StrictToken> expr, out bool result)
+    {
+        result = false;
+        var slice = UnwrapParens(expr);
+        if (slice.Count == 0) return false;
         var baseDepth = slice[0].Depth;
 
-        // Check top-level OR branches: if ANY OR branch is tautological (e.g. id = 5 OR 1 = 1), treat as tautological.
-        var branchStart = 0;
-        for (var i = 0; i < slice.Count; i++)
+        // Check top-level OR branches: TRUE if any branch is TRUE; FALSE if all branches are FALSE.
+        var orBranches = SplitTopLevelLogical(sql, slice, baseDepth, "OR");
+        if (orBranches is not null)
         {
-            if (slice[i].Depth == baseDepth && IsStrict(sql, slice[i], "OR"))
+            var allFalse = true;
+            foreach (var branch in orBranches)
             {
-                if (branchStart < i && IsBigQueryTautologicalExpression(sql, slice.GetRange(branchStart, i - branchStart)))
+                if (TryEvaluateBigQueryBooleanConstant(sql, branch, out var bVal))
+                {
+                    if (bVal) { result = true; return true; }
+                }
+                else
+                {
+                    allFalse = false;
+                }
+            }
+            if (allFalse) { result = false; return true; }
+            return false;
+        }
+
+        // Check top-level AND branches: TRUE if all branches are TRUE; FALSE if any branch is FALSE.
+        var andBranches = SplitTopLevelLogical(sql, slice, baseDepth, "AND");
+        if (andBranches is not null)
+        {
+            var allTrue = true;
+            foreach (var branch in andBranches)
+            {
+                if (TryEvaluateBigQueryBooleanConstant(sql, branch, out var bVal))
+                {
+                    if (!bVal) { result = false; return true; }
+                }
+                else
+                {
+                    allTrue = false;
+                }
+            }
+            if (allTrue) { result = true; return true; }
+            return false;
+        }
+
+        if (slice.Count == 1)
+        {
+            if (IsStrict(sql, slice[0], "TRUE")) { result = true; return true; }
+            if (IsStrict(sql, slice[0], "FALSE")) { result = false; return true; }
+            return false;
+        }
+
+        if (IsStrict(sql, slice[0], "NOT") && slice.Count > 1)
+        {
+            if (TryEvaluateBigQueryBooleanConstant(sql, slice.GetRange(1, slice.Count - 1), out var inner))
+            {
+                result = !inner;
+                return true;
+            }
+            return false;
+        }
+
+        // Check `<literal> IS [NOT] NULL`.
+        var pos = 0;
+        if (TryReadConstantSlice(sql, slice, ref pos, out var leftNum, out var leftOther, out var leftIsNull))
+        {
+            if (pos + 1 < slice.Count && IsStrict(sql, slice[pos], "IS"))
+            {
+                var p = pos + 1;
+                var isNot = false;
+                if (p < slice.Count && IsStrict(sql, slice[p], "NOT"))
+                {
+                    isNot = true;
+                    p++;
+                }
+                if (p == slice.Count - 1 && IsStrict(sql, slice[p], "NULL"))
+                {
+                    result = leftIsNull ? !isNot : isNot;
                     return true;
-                branchStart = i + 1;
+                }
+                return false;
             }
-        }
-        if (branchStart > 0 && branchStart < slice.Count)
-            return IsBigQueryTautologicalExpression(sql, slice.GetRange(branchStart, slice.Count - branchStart));
 
-        // Check top-level AND branches: tautological only if ALL branches are tautological.
-        var andParts = new List<List<StrictToken>>();
-        var andStart = 0;
-        for (var i = 0; i < slice.Count; i++)
-        {
-            if (slice[i].Depth == baseDepth && IsStrict(sql, slice[i], "AND"))
+            if (TryReadComparisonOperator(sql, slice, ref pos, out var op))
             {
-                if (andStart < i) andParts.Add(slice.GetRange(andStart, i - andStart));
-                andStart = i + 1;
+                if (TryReadConstantSlice(sql, slice, ref pos, out var rightNum, out var rightOther, out var rightIsNull)
+                    && pos == slice.Count
+                    && !leftIsNull
+                    && !rightIsNull)
+                {
+                    return TryEvalConstantOp(op, leftNum, leftOther, rightNum, rightOther, out result);
+                }
             }
         }
-        if (andParts.Count > 0)
-        {
-            if (andStart < slice.Count) andParts.Add(slice.GetRange(andStart, slice.Count - andStart));
-            return andParts.Count > 0 && andParts.All(part => IsBigQueryTautologicalExpression(sql, part));
-        }
 
-        if (slice.Count == 1 && IsStrict(sql, slice[0], "TRUE")) return true;
-        if (slice.Count == 2 && IsStrict(sql, slice[0], "NOT") && IsStrict(sql, slice[1], "FALSE")) return true;
-
-        // Simple constant comparison: 1 = 1, 'a' = 'a', 1 <> 0, 1 != 0, TRUE = TRUE.
-        if (slice.Count == 3 && slice[1].Kind == StrictKind.Other)
-        {
-            var op = sql.Substring(slice[1].Start, slice[1].Length);
-            if (IsLiteralToken(slice[0]) && IsLiteralToken(slice[2]))
-            {
-                var left = NormalizeLiteral(sql, slice[0]);
-                var right = NormalizeLiteral(sql, slice[2]);
-                if (op is "=" or "==") return string.Equals(left, right, StringComparison.Ordinal);
-                if (op is "<>" or "!=") return !string.Equals(left, right, StringComparison.Ordinal);
-            }
-        }
         return false;
 
-        static bool IsLiteralToken(StrictToken tok) =>
-            tok.Kind is StrictKind.Number or StrictKind.String
-            || tok.Kind == StrictKind.Word; // filtered below to TRUE/FALSE
-
-        string? NormalizeLiteral(string text, StrictToken tok)
+        static List<StrictToken> UnwrapParens(List<StrictToken> tokens)
         {
+            var start = 0;
+            var end = tokens.Count - 1;
+            while (start < end && tokens[start].Kind == StrictKind.OpenParen && tokens[end].Kind == StrictKind.CloseParen)
+            {
+                var depth = 0;
+                var matchesEnd = true;
+                for (var i = start; i <= end; i++)
+                {
+                    if (tokens[i].Kind == StrictKind.OpenParen) depth++;
+                    else if (tokens[i].Kind == StrictKind.CloseParen)
+                    {
+                        depth--;
+                        if (depth == 0 && i < end) { matchesEnd = false; break; }
+                    }
+                }
+                if (!matchesEnd) break;
+                start++;
+                end--;
+            }
+            return start > end ? [] : tokens.GetRange(start, end - start + 1);
+        }
+
+        static List<List<StrictToken>>? SplitTopLevelLogical(string text, List<StrictToken> tokens, int depth, string keyword)
+        {
+            var parts = new List<List<StrictToken>>();
+            var partStart = 0;
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (tokens[i].Depth == depth && IsStrict(text, tokens[i], keyword))
+                {
+                    if (partStart < i) parts.Add(tokens.GetRange(partStart, i - partStart));
+                    partStart = i + 1;
+                }
+            }
+            if (partStart == 0) return null;
+            if (partStart < tokens.Count) parts.Add(tokens.GetRange(partStart, tokens.Count - partStart));
+            return parts;
+        }
+
+        static bool TryReadConstantSlice(string text, List<StrictToken> tokens, ref int index, out decimal? numVal, out string? otherVal, out bool isNull)
+        {
+            numVal = null;
+            otherVal = null;
+            isNull = false;
+            if (index >= tokens.Count) return false;
+
+            // Optional unary + or - before numeric literal.
+            if (tokens[index].Kind == StrictKind.Other
+                && tokens[index].Length == 1
+                && (text[tokens[index].Start] == '-' || text[tokens[index].Start] == '+')
+                && index + 1 < tokens.Count
+                && tokens[index + 1].Kind == StrictKind.Number)
+            {
+                var neg = text[tokens[index].Start] == '-';
+                var numTok = tokens[index + 1];
+                var rawNum = text.Substring(numTok.Start, numTok.Length);
+                if (decimal.TryParse(rawNum, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+                {
+                    numVal = neg ? -parsed : parsed;
+                    index += 2;
+                    return true;
+                }
+                return false;
+            }
+
+            var tok = tokens[index];
             var raw = text.Substring(tok.Start, tok.Length);
+            if (tok.Kind == StrictKind.Number && decimal.TryParse(raw, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var dec))
+            {
+                numVal = dec;
+                index++;
+                return true;
+            }
+            if (tok.Kind == StrictKind.String)
+            {
+                otherVal = "S:" + raw;
+                index++;
+                return true;
+            }
             if (tok.Kind == StrictKind.Word)
             {
-                if (raw.Equals("TRUE", StringComparison.OrdinalIgnoreCase)) return "B:1";
-                if (raw.Equals("FALSE", StringComparison.OrdinalIgnoreCase)) return "B:0";
-                return null;
+                if (raw.Equals("TRUE", StringComparison.OrdinalIgnoreCase)) { otherVal = "B:1"; index++; return true; }
+                if (raw.Equals("FALSE", StringComparison.OrdinalIgnoreCase)) { otherVal = "B:0"; index++; return true; }
+                if (raw.Equals("NULL", StringComparison.OrdinalIgnoreCase)) { isNull = true; index++; return true; }
             }
-            if (tok.Kind == StrictKind.Number && decimal.TryParse(raw, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var dec))
-                return "N:" + dec.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            if (tok.Kind == StrictKind.String) return "S:" + raw;
-            return null;
+            return false;
+        }
+
+        static bool TryReadComparisonOperator(string text, List<StrictToken> tokens, ref int index, out string op)
+        {
+            op = "";
+            if (index >= tokens.Count || tokens[index].Kind != StrictKind.Other || tokens[index].Length != 1)
+                return false;
+            var c1 = text[tokens[index].Start];
+            if (index + 1 < tokens.Count
+                && tokens[index + 1].Kind == StrictKind.Other
+                && tokens[index + 1].Length == 1
+                && tokens[index + 1].Start == tokens[index].Start + 1)
+            {
+                var c2 = text[tokens[index + 1].Start];
+                var two = new string([c1, c2]);
+                if (two is "==" or "!=" or "<>" or "<=" or ">=")
+                {
+                    op = two;
+                    index += 2;
+                    return true;
+                }
+            }
+            if (c1 is '=' or '<' or '>')
+            {
+                op = c1.ToString();
+                index++;
+                return true;
+            }
+            return false;
+        }
+
+        static bool TryEvalConstantOp(string op, decimal? lNum, string? lOther, decimal? rNum, string? rOther, out bool res)
+        {
+            res = false;
+            if (lNum.HasValue && rNum.HasValue)
+            {
+                var cmp = lNum.Value.CompareTo(rNum.Value);
+                res = op switch
+                {
+                    "=" or "==" => cmp == 0,
+                    "<>" or "!=" => cmp != 0,
+                    "<" => cmp < 0,
+                    "<=" => cmp <= 0,
+                    ">" => cmp > 0,
+                    ">=" => cmp >= 0,
+                    _ => false
+                };
+                return true;
+            }
+            if (lOther is not null && rOther is not null)
+            {
+                if (op is "=" or "==") { res = string.Equals(lOther, rOther, StringComparison.Ordinal); return true; }
+                if (op is "<>" or "!=") { res = !string.Equals(lOther, rOther, StringComparison.Ordinal); return true; }
+            }
+            return false;
         }
     }
 
@@ -3176,14 +3350,30 @@ internal static class GoogleSqlScanner
                 && IsStrict(sql, stmt[i + 1], "NOT")
                 && IsStrict(sql, stmt[i + 2], "MATCHED")
                 && IsStrict(sql, stmt[i + 3], "BY")
-                && IsStrict(sql, stmt[i + 4], "SOURCE")
-                && IsStrict(sql, stmt[i + 5], "THEN"))
+                && IsStrict(sql, stmt[i + 4], "SOURCE"))
             {
-                var next = i + 6;
-                if (next < stmt.Count && IsStrict(sql, stmt[next], "AND"))
-                    continue;
-                if (next < stmt.Count && IsStrict(sql, stmt[next], "DELETE"))
-                    return true;
+                var cursor = i + 5;
+                List<StrictToken>? conditionTokens = null;
+                if (cursor < stmt.Count && stmt[cursor].Depth == baseDepth && IsStrict(sql, stmt[cursor], "AND"))
+                {
+                    var condStart = cursor + 1;
+                    var condEnd = condStart;
+                    while (condEnd < stmt.Count && !(stmt[condEnd].Depth == baseDepth && IsStrict(sql, stmt[condEnd], "THEN")))
+                        condEnd++;
+                    if (condEnd >= stmt.Count)
+                        continue;
+                    conditionTokens = stmt.GetRange(condStart, condEnd - condStart);
+                    cursor = condEnd;
+                }
+
+                if (cursor + 1 < stmt.Count
+                    && stmt[cursor].Depth == baseDepth
+                    && IsStrict(sql, stmt[cursor], "THEN")
+                    && IsStrict(sql, stmt[cursor + 1], "DELETE"))
+                {
+                    if (conditionTokens is null || IsBigQueryTautologicalExpression(sql, conditionTokens))
+                        return true;
+                }
             }
         }
         return false;

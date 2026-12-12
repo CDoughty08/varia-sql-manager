@@ -119,6 +119,7 @@ export function savedConnection(options: ConnectionOptions): Omit<ConnectionOpti
   const { password: _password, ...parsed } = connectionOptionsSchema.parse(options)
   // Windows Authentication and Entra Integrated show the signed-in identity, which is not the profile's to keep.
   if (showsIdentity(parsed.authentication)) delete parsed.username
+  if (parsed.readOnly === false) delete parsed.readOnly
   return parsed
 }
 export const connectionAutoReconnectSchema = z.enum(['inherit', 'on', 'off'])

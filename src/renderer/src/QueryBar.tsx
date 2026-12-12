@@ -410,7 +410,8 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   }
   useLayoutEffect(settle, [
     tabId, tab?.id, tab?.kind, tab?.provider, tab?.connectionId, isMulti, isCross, tab?.crossView,
-    running, canExecute, canCancel, model.live, model.connection?.id, model.connection?.lost, model.database
+    running, canExecute, canCancel, model.live, model.connection?.id, model.connection?.lost, model.database,
+    Boolean(readOnlyBlocked)
   ])
   const activate = (focusEditor = false) => {
     if (!tabId) return
@@ -561,6 +562,7 @@ function ReadOnlyLockChip({
       triggerTitle={`Blocked in Read-Only mode: ${blocked.summary}`}
       triggerAriaLabel="Read-Only Lock blocked execution"
       triggerDataAttributes={{ 'data-tab-id': tabId, 'data-locked': locked ? '' : undefined, 'data-blocked': '' }}
+      triggerOnPointerDown={keepFocus}
       triggerContent={triggerContent}
       popoverClassName="safety-readonly-popover"
       popoverRole="dialog"

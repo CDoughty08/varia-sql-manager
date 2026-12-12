@@ -63,7 +63,7 @@ export function bigQueryFormOptions(form: BigQueryConnectionOptions): BigQueryCo
     ...impersonate ? { impersonateServiceAccount: impersonate } : {}, ...form.maximumBytesBilled ? { maximumBytesBilled: form.maximumBytesBilled } : {},
     ...form.costPrompt !== undefined ? { costPrompt: form.costPrompt } : {}, ...form.costThreshold !== undefined ? { costThreshold: form.costThreshold } : {},
     ...form.displayName?.trim() ? { displayName: form.displayName } : {}, ...form.color ? { color: form.color } : {}, ...form.environment ? { environment: form.environment } : {},
-    ...form.readOnly ? { readOnly: true } : {}
+    ...form.readOnly !== undefined ? { readOnly: form.readOnly } : {}
   }
   const parsed = bigQueryConnectionOptionsSchema.safeParse(value)
   if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? 'Check the connection settings.')

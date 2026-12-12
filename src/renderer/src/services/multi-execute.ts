@@ -700,11 +700,48 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
     if (targetPolicies.some(entry => Object.values(entry.policy).some(Boolean))) {
       const classified = await deps.api.classifySafety({ sql, dialect: provider, startLine, allowDeclareInReadOnly })
       if (signal?.aborted) return { status: 'cancelled' }
-      if (classified.ok) {
-        const groups: SafetyTargetFlaggedGroup[] = []
-        let requireTypedName: string | undefined
+      const groups: SafetyTargetFlaggedGroup[] = []
+      let requireTypedName: string | undefined
+      if (!classified.ok) {
         for (const { target, policy } of targetPolicies) {
-          const flagged = filterFlaggedStatements(classified.value.statements, policy, safetySettings['queryExecution.safety.exemptTempObjects'])
+          if (!policy.unparsed) continue
+          groups.push({
+            targetKey: target.item.targetKey,
+            label: target.item.label,
+            environment: target.connection.environment,
+            database: provider === 'bigquery' ? target.connection.server : (target.item.database ?? target.connection.database),
+            provider,
+            statements: [{
+              category: 'unparsed',
+              kind: 'Unparsed',
+              startLine,
+              startColumn: 1,
+              endLine: startLine,
+              endColumn: 1,
+              batchNumber: 1,
+              tempOnly: false,
+              readOnlyAllowed: false,
+              summary: `Safety analysis unavailable: ${classified.error}`
+            }]
+          })
+        }
+      } else {
+        for (const { target, policy } of targetPolicies) {
+          let flagged = filterFlaggedStatements(classified.value.statements, policy, safetySettings['queryExecution.safety.exemptTempObjects'])
+          if (flagged.length === 0 && classified.value.hasSyntaxErrors && policy.unparsed) {
+            flagged = [{
+              category: 'unparsed',
+              kind: 'Syntax Error',
+              startLine,
+              startColumn: 1,
+              endLine: startLine,
+              endColumn: 1,
+              batchNumber: 1,
+              tempOnly: false,
+              readOnlyAllowed: false,
+              summary: 'Script contains syntax errors and cannot be fully verified.'
+            }]
+          }
           if (flagged.length === 0) continue
           groups.push({
             targetKey: target.item.targetKey,
@@ -718,14 +755,14 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
             requireTypedName = provider === 'bigquery' ? target.connection.server : (target.item.database ?? target.connection.database)
           }
         }
-        if (groups.length > 0) {
-          const proceed = await deps.safetyPrompts.ask({
-            tabId,
-            groups,
-            ...requireTypedName ? { requireTypedName } : {}
-          }, signal, () => validateBeforeDispatch(tabId, 'same', targets, deps, { signal, expectedProvider: provider, capturedRevision, silent: true }).ok)
-          if (signal?.aborted || !proceed) return { status: 'cancelled' }
-        }
+      }
+      if (groups.length > 0) {
+        const proceed = await deps.safetyPrompts.ask({
+          tabId,
+          groups,
+          ...requireTypedName ? { requireTypedName } : {}
+        }, signal, () => validateBeforeDispatch(tabId, 'same', targets, deps, { signal, expectedProvider: provider, capturedRevision, silent: true }).ok)
+        if (signal?.aborted || !proceed) return { status: 'cancelled' }
       }
     }
   }

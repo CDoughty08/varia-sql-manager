@@ -399,11 +399,16 @@ async function settleBigQuery(prepared: PreparedRequest, outcome: Settled, deps:
     options: validated,
     targetId: context?.targetId
   }).catch(() => {})
-  if (context?.mode === 'background') return outcome
+  if (context?.mode === 'background') {
+    if (validated.readOnly === true) info.readOnly = true
+    else if (validated.readOnly === false) delete info.readOnly
+    return outcome
+  }
   try {
     const entry = await deps.connections.rememberEntry(validated, !context?.setsEnvironment, context?.autoReconnect, context?.selectedProfileId)
     if (entry.environment && !validated.environment) info.environment = entry.environment
     if (validated.readOnly === true || (validated.readOnly === undefined && entry.readOnly)) info.readOnly = true
+    else delete info.readOnly
   } catch { info.historyWarning = 'Connected successfully, but recent connections could not be saved.' }
   return outcome
 }
@@ -563,6 +568,8 @@ async function settleRequest(prepared: PreparedRequest, outcome: Settled, deps: 
     info.targetId = context.targetId
   }
   if (context?.mode === 'background') {
+    if (validated.readOnly === true) info.readOnly = true
+    else if (validated.readOnly === false) delete info.readOnly
     if (info.authentication && prepared.injectedCredential) info.authentication = connectionAuthenticationSchema.parse({ ...info.authentication, credential: prepared.injectedCredential })
     if (info.authentication && context.targetId) {
       deps.authentication.remember(context.targetId, validated, info.authentication, established ? 'update-credentials' : context.credentialIntent)
@@ -576,6 +583,7 @@ async function settleRequest(prepared: PreparedRequest, outcome: Settled, deps: 
     id = entry.id
     if (entry.environment && !validated.environment) info.environment = entry.environment
     if (validated.readOnly === true || (validated.readOnly === undefined && entry.readOnly)) info.readOnly = true
+    else delete info.readOnly
   } catch { info.historyWarning = 'Connected successfully, but recent connections could not be saved.'; return outcome }
   const policy = context?.credentialPolicy ?? (context?.remember ? 'remember' : 'forget')
   let passwordSaved = false
@@ -644,6 +652,7 @@ export async function settleReused(prepared: PreparedRequest, connected: Connect
         const entry = await deps.connections.rememberEntry(bigQueryOptions, !context?.setsEnvironment, context?.autoReconnect, context?.selectedProfileId)
         if (entry.environment && !bigQueryOptions.environment) info.environment = entry.environment
         if (bigQueryOptions.readOnly === true || (bigQueryOptions.readOnly === undefined && entry.readOnly)) info.readOnly = true
+        else delete info.readOnly
       } catch { info.historyWarning ??= 'Connected successfully, but recent connections could not be saved.' }
     } else if ((params as ProviderConnectionOptions).readOnly === true) {
       info.readOnly = true

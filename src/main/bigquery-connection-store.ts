@@ -369,8 +369,9 @@ export class BigQueryConnectionStore {
 
   /** Save, a favourite star, or (`connected`) a connect's history entry; resolves the entry's id and environment. With
    *  `keepEnvironment`, options without an environment keep the entry's label, as SQL Server's library does. */
-  async upsert(value: BigQueryProfileInput, connected: boolean | 'reconnect' = false, keepEnvironment = false, selectedProfileId?: string): Promise<{ library: BigQueryLibraryFile; id: string; environment?: string }> {
+  async upsert(value: BigQueryProfileInput, connected: boolean | 'reconnect' = false, keepEnvironment = false, selectedProfileId?: string): Promise<{ library: BigQueryLibraryFile; id: string; environment?: string; readOnly?: boolean }> {
     const input = bigQueryProfileInputSchema.parse(value)
+    const explicitReadOnly = input.options.readOnly
     const options = stored(input.options), keyPath = this.keyPath(options), key = keyOf(options)
     const changed = await this.change(library => {
       const matches = library.profiles.filter(item => keyOf(item.options) === key)
@@ -389,7 +390,7 @@ export class BigQueryConnectionStore {
         profile.migratedKey = keyOf(profile.options)
       }
       const kept = keepEnvironment && options.environment === undefined ? profile.options.environment : undefined
-      const keptReadOnly = keepEnvironment && options.readOnly === undefined ? profile.options.readOnly : undefined
+      const keptReadOnly = keepEnvironment && explicitReadOnly === undefined ? profile.options.readOnly : undefined
       // Options that do not name the cost-prompt choice take the one entries with these settings share (the choice is the
       // connection's, not the entry's: an entry edited to new settings leaves its old choice behind); true is the default.
       const shared = library.profiles.some(item => item.options.costPrompt === false && keyOf(item.options) === key) ? false : undefined
@@ -397,8 +398,14 @@ export class BigQueryConnectionStore {
       // The threshold likewise: options that name none (a connect from a live connection's settings) keep the shared one,
       // and 0 clears it.
       const costThreshold = options.costThreshold ?? sharedThreshold(library, key)
-      const { costPrompt: _costPrompt, costThreshold: _costThreshold, ...rest } = { ...options, ...kept ? { environment: kept } : {}, ...keptReadOnly ? { readOnly: true } : {} }
-      profile.options = { ...rest, ...costPrompt === false ? { costPrompt: false } : {}, ...costThreshold ? { costThreshold } : {} }
+      const { costPrompt: _costPrompt, costThreshold: _costThreshold, readOnly: _readOnly, ...rest } = options
+      profile.options = {
+        ...rest,
+        ...kept ? { environment: kept } : {},
+        ...(keptReadOnly || explicitReadOnly === true) ? { readOnly: true } : {},
+        ...costPrompt === false ? { costPrompt: false } : {},
+        ...costThreshold ? { costThreshold } : {}
+      }
       // A choice the options name is the connection's: entries with the same settings take it too.
       if (options.costPrompt !== undefined) setChoice(library, key, options.costPrompt)
       if (options.costThreshold !== undefined) setThreshold(library, key, options.costThreshold)
