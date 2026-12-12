@@ -1,5 +1,5 @@
-import type { BackendState, BackendStatus, QueryEvent, QueryMultiResult, QueryResult, ResultDescriptor, ResultsCloseResult, ResultsCombineParams, ResultsCombineResult, ResultsDiffParams, ResultsDiffResult, ResultsDiffSeekParams, ResultsDiffSeekResult, ResultsDistinctCloseParams, ResultsDistinctCloseResult, ResultsDistinctParams, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickParams, ResultsDistinctTickResult, ResultsFindRowsParams, ResultsFindRowsResult, ResultsIdentifyParams, ResultsIdentifyResult, ResultsPivotParams, ResultsPivotResult, ResultsProfileParams, ResultsProfileResult, ResultsReadParams, ResultsReadResult, ResultsRowBytesParams, ResultsRowBytesResult, ResultsRowIdsParams, ResultsRowIdsResult, ResultsSearchParams, ResultsSearchResult, ResultsViewCloseParams, ResultsViewCloseResult, ResultsViewParams, ResultsViewResult, ViewCells, ViewFilter } from '../../shared/contracts'
-import { type OperationProgressEvent, combineResultSchema, diffResultSchema, diffSeekResultSchema, distinctCloseResultSchema, distinctReadResultSchema, distinctResultSchema, distinctTickResultSchema, findRowsResultSchema, identifyResultSchema, type MemoryFeature, type MemoryReport, pivotResultSchema, type PortEndResult, type PortMessage, type PortRequest, portRequestSchema, profileResultSchema, rowBytesResultSchema, rowIdsResultSchema, searchResultSchema, testPortRequestSchema, viewCloseResultSchema, viewResultSchema } from '../../shared/ipc/port-messages'
+import type { BackendState, BackendStatus, QueryEvent, QueryMultiResult, QueryResult, ResultDescriptor, ResultsCloseResult, ResultsCombineParams, ResultsCombineResult, ResultsDiffParams, ResultsDiffResult, ResultsDiffSeekParams, ResultsDiffSeekResult, ResultsDistinctCloseParams, ResultsDistinctCloseResult, ResultsDistinctParams, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickParams, ResultsDistinctTickResult, ResultsFindRowsParams, ResultsFindRowsResult, ResultsIdentifyParams, ResultsIdentifyResult, ResultsPivotParams, ResultsPivotResult, ResultsProfileParams, ResultsProfileResult, ResultsReadParams, ResultsReadResult, ResultsRowBytesParams, ResultsRowBytesResult, ResultsRowIdsParams, ResultsRowIdsResult, ResultsSearchParams, ResultsSearchResult, ResultsSelectionStatsParams, ResultsSelectionStatsResult, ResultsViewCloseParams, ResultsViewCloseResult, ResultsViewParams, ResultsViewResult, ViewCells, ViewFilter } from '../../shared/contracts'
+import { type OperationProgressEvent, combineResultSchema, diffResultSchema, diffSeekResultSchema, distinctCloseResultSchema, distinctReadResultSchema, distinctResultSchema, distinctTickResultSchema, findRowsResultSchema, identifyResultSchema, type MemoryFeature, type MemoryReport, pivotResultSchema, type PortEndResult, type PortMessage, type PortRequest, portRequestSchema, profileResultSchema, rowBytesResultSchema, rowIdsResultSchema, searchResultSchema, selectionStatsResultSchema, testPortRequestSchema, viewCloseResultSchema, viewResultSchema } from '../../shared/ipc/port-messages'
 import { liveDescriptors, liveRetired, type LiveEnd, type LiveEvent, type LiveSubscribeParams, type LiveUpdateParams, type LiveUpdateResult } from '../../shared/live/schema'
 import { cancelReasons, limits as wire, type CancelReason, type ErrorCode } from '../../shared/ipc/wire/protocol'
 import type { StreamSink } from './connection'
@@ -48,6 +48,8 @@ export interface ResultsBackend {
   search(generation: number, params: ResultsSearchParams): { readonly done: Promise<ResultsSearchResult>; cancel(reason: CancelReason): void }
   /** A profile reads every row: the worker's cancel (a newer profile, or the panel closed) stops it. */
   profile(generation: number, params: ResultsProfileParams, onProgress?: OperationProgressSink): { readonly done: Promise<ResultsProfileResult>; cancel(reason: CancelReason): void }
+  /** Live selection summary over selected cell parts; the worker's cancel (a newer selection) stops it. */
+  selectionStats(generation: number, params: ResultsSelectionStatsParams): { readonly done: Promise<ResultsSelectionStatsResult>; cancel(reason: CancelReason): void }
   /** A distinct snapshot reads every row of a column: the worker's cancel (the popover closed) stops building it. */
   distinct(generation: number, params: ResultsDistinctParams, onProgress?: OperationProgressSink): { readonly done: Promise<ResultsDistinctResult>; cancel(reason: CancelReason): void }
   /** A window of a snapshot; a new search scans its values, so the worker's cancel (a newer search) stops it. */
@@ -306,6 +308,7 @@ export class ResultsPortHost {
       case 'combine': return this.combine(request)
       case 'search': return this.search(request)
       case 'profile': return this.profile(request)
+      case 'selectionStats': return this.selectionStats(request)
       case 'distinct': return this.distinct(request)
       case 'distinctRead': return this.distinctRead(request)
       case 'distinctTick': return this.distinctTick(request)
@@ -637,6 +640,27 @@ export class ResultsPortHost {
       this.sorting.delete(rid)
       this.fail(rid, error)
     })
+  }
+
+  /** Live selection summary over multi-range parts of a result this renderer owns, cancelled on selection change. */
+  private selectionStats(request: Extract<PortRequest, { t: 'selectionStats' }>): void {
+    const columns = this.owned.get(request.resultId)
+    if (columns !== undefined && request.parts.some(part => part.columns.some(([, last]) => last >= columns)))
+      return this.end(request.rid, 'INVALID_REQUEST', 'The results request was invalid.')
+    const params: ResultsSelectionStatsParams = {
+      resultId: request.resultId,
+      parts: request.parts.map(part => ({
+        rows: part.rows.map(([first, last]) => [first, last] as const),
+        columns: part.columns.map(([first, last]) => [first, last] as const)
+      }))
+    }
+    if (request.viewId !== undefined) params.viewId = request.viewId
+    if (request.transposed !== undefined) params.transposed = request.transposed
+    if (request.maxScanCells !== undefined) params.maxScanCells = request.maxScanCells
+    this.cancellable(request, () => this.backend.selectionStats(request.generation, params), result => {
+      const parsed = selectionStatsResultSchema.safeParse(result)
+      return parsed.success ? parsed.data : undefined
+    }, 'The selection summary could not be computed.')
   }
 
   /** A distinct snapshot of a column of a result this renderer owns (a view id is checked against its result by the
@@ -1022,6 +1046,11 @@ export function supervisorResults(supervisor: BackendSupervisor): ResultsBackend
     profile: (generation, params, onProgress) => {
       let id = 0
       const done = supervisor.request('results.profile', params, { generation, onOperationProgress: onProgress, onSent: sent => { id = sent } })
+      return { done, cancel: reason => { if (id) supervisor.cancel(generation, id, reason) } }
+    },
+    selectionStats: (generation, params) => {
+      let id = 0
+      const done = supervisor.request('results.selectionStats', params, { generation, onSent: sent => { id = sent } })
       return { done, cancel: reason => { if (id) supervisor.cancel(generation, id, reason) } }
     },
     distinct: (generation, params, onProgress) => {

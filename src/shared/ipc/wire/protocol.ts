@@ -50,6 +50,9 @@ export const limits = {
    *  (ViewSorter.MaxDistinctWindow in C#), snapshots one result keeps (MaxDistinctSnapshots), ids one results.distinctClose
    *  takes, and characters of a value's text (DistinctValueChars). A snapshot itself has no cap but the result's budget. */
   distinct: { maxWindow: 512, maxSnapshots: 24, maxClose: 64, valueChars: 256 },
+  /** Live selection summary (results.selectionStats & worker fast path): fastPath <= 2,000 cells on cached pages;
+   *  backend aggregates up to 64 selection parts and 1,000,000 cells in a 500 ms budget, exact distinct up to 16,384. */
+  selectionStats: { fastMaxCells: 2_000, maxParts: 64, maxScanCells: 1_000_000, exactDistinct: 16_384, valueChars: 256, digestMaxBytes: 4_096, budgetMs: 500 },
   /** Stored cell caps: defaults (characters for text/document/vector, bytes for binary) and per-setting bounds,
    *  strictly below PageBuilder.MaxRowBytes (8 MiB). */
   cell: {

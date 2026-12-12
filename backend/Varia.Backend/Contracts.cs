@@ -400,6 +400,12 @@ internal sealed record ColumnProfile(int Column, long Values, long Nulls, long D
 /// <summary>Rows profiled (the view's, or the rows sealed when it ran), whether they were all the result's, the rows' byte
 /// sizes (null without rows), and the columns asked for, in order.</summary>
 internal sealed record ResultsProfileResult(long Rows, bool Complete, ProfileLengths? RowBytes, ColumnProfile[] Columns);
+/// <summary>results.selectionStats: live selection summary over 1 to 64 selection parts of a stored result or view (ViewId).</summary>
+internal sealed record ResultsSelectionStatsArgs(uint ResultId, CopyPartArgs[] Parts, uint? ViewId = null, bool Transposed = false, int? MaxScanCells = null);
+/// <summary>Selection summary figures: exact scaled decimal sum/min/max when numeric cells were scanned, avg rounded to
+/// at most 6 fractional digits, distinct count (exact up to 16,384, HyperLogLog estimate above), and scan bounds.</summary>
+internal sealed record ResultsSelectionStatsResult(long Cells, long ScannedCells, long NonNull, long Distinct, bool DistinctExact, long NumericCount,
+    string? Sum = null, string? Avg = null, string? Min = null, string? Max = null, long? NonFinite = null, bool Partial = false, bool? TimedOut = null);
 /// <summary>results.distinct: keeps one column's distinct values over a result's rows, or its view's (ViewId), as a
 /// snapshot read by window. KeptViewId, another view of the result, starts each value (and NULL) ticked when one of that
 /// view's rows holds it; without it every value starts ticked.</summary>

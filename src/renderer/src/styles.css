@@ -1938,6 +1938,20 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    line, the sentence in its tooltip; a grid failure's strip still wraps to keep Retry in view. */
 .local-grid:is([data-local-grid="card"], [data-local-fit]) .rg-strip.error:not(:has(button)) { white-space: nowrap; }
 .rg-strip button { margin-left: 8px; padding: 0 8px; border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+/* QOL-03: permanent 24 px selection summary bar on mounted grids for zero-shift stability. */
+.rg-selection-bar { display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-status); padding: 0 var(--varia-space-2); flex-shrink: 0; overflow: hidden; white-space: nowrap; font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); color: var(--varia-descriptionForeground); box-sizing: border-box; }
+.rg-selection-hint { color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; }
+.rg-selection-note { color: var(--varia-descriptionForeground); margin-inline-end: var(--varia-space-1); flex-shrink: 0; }
+.rg-selection-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); margin-inline-start: auto; flex-shrink: 0; }
+.rg-selection-pills { display: flex; align-items: center; gap: var(--varia-space-1); margin-inline-start: auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.rg-selection-pills::-webkit-scrollbar { display: none; }
+.rg-summary-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 18px; padding: 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font: var(--varia-size-xs)/1 var(--varia-font-ui); font-variant-numeric: tabular-nums; cursor: pointer; flex-shrink: 0; }
+.rg-summary-pill:hover { background: var(--varia-list-hoverBackground); border-color: var(--varia-button-border); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), border-color var(--varia-motion-fast) var(--varia-motion-ease); }
+.rg-summary-pill:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; transition: none; }
+.rg-summary-pill[data-copied="true"] { border-color: var(--varia-focusBorder); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); transition: none; }
+.rg-summary-label { color: var(--varia-descriptionForeground); }
+.rg-summary-pill[data-copied="true"] .rg-summary-label { color: inherit; }
+.rg-summary-value { color: inherit; font-weight: 500; }
 /* A strip with a button (Stop query while a truncated query runs): the text is cut, the button always shows. */
 .rg-strip.has-action { display: flex; align-items: center; }
 .rg-strip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

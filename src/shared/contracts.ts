@@ -1034,6 +1034,15 @@ export interface ColumnProfile {
 /** `rows` profiled (the view's, or the rows sealed when it ran) and whether that was all of them; the rows' byte sizes
  *  (absent without rows); the columns asked for, in order. */
 export interface ResultsProfileResult { rows: number; complete: boolean; rowBytes?: ProfileLengths; columns: ColumnProfile[] }
+/** results.selectionStats: live selection summary over 1..64 cell parts of a result or view (ViewId). */
+export interface ResultsSelectionStatsParams { resultId: number; parts: readonly CopyPart[]; viewId?: number; transposed?: boolean; maxScanCells?: number }
+/** Aggregated selection summary: exact BigInt/BigInteger scaled decimal sum/min/max when numeric columns are selected,
+ *  rounded avg (<= 6 fractional digits trimmed), bounded distinct count, and partial/timedOut indicators. */
+export interface ResultsSelectionStatsResult {
+  cells: number; scannedCells: number; nonNull: number; distinct: number; distinctExact: boolean
+  numericCount: number; sum?: string; avg?: string; min?: string; max?: string; nonFinite?: number
+  partial: boolean; timedOut?: boolean
+}
 /** results.distinct: keeps a column's distinct values through `viewId`'s rows when given (else the rows sealed now) as a
  *  snapshot the funnel's checklist reads by window (results.distinctRead) and ticks (results.distinctTick), closed with
  *  results.distinctClose or its result. Every value and NULL start ticked, or with `keptViewId`, another view of the
@@ -1277,6 +1286,8 @@ export interface PortMethods {
   'results.search': { params: ResultsSearchParams; result: ResultsSearchResult }
   /** Aggregates over a result's rows or a view's, for the column profile panel: never rows. */
   'results.profile': { params: ResultsProfileParams; result: ResultsProfileResult }
+  /** Live selection summary (Cells, Non-NULL, Distinct, Sum, Avg, Min, Max) over multi-range parts of a result or view. */
+  'results.selectionStats': { params: ResultsSelectionStatsParams; result: ResultsSelectionStatsResult }
   /** A pivot of a result's rows or a view's, grouped by collation, stored as a new result. */
   'results.pivot': { params: ResultsPivotParams; result: ResultsPivotResult }
   /** Combines 2 to 32 complete rows results of the same query into one stored combined result. */

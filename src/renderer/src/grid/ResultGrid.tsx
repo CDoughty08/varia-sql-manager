@@ -4,7 +4,8 @@ import type { QueryResult } from '../../../shared/contracts'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
-import type { ResultHandle } from '../results/ResultClient'
+import { ResultError, type ResultHandle } from '../results/ResultClient'
+import { buildSelectionPlan } from '../results/selection-stats-math'
 import { capStripText, entryName, entryNumber, filteredColumns, groupOf, pivotOutOfDate, queryName, setKey, slotOf, type EntryKey, type GridSort, type ResultSetEntry } from '../results/ResultsService'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { resultsFilterSource } from '../results/ColumnFilterPopover'
@@ -15,9 +16,10 @@ import ComparisonToolbar from '../results/ComparisonToolbar'
 import { pivotStrip } from '../results/pivot'
 import { formatBytes, formatCount } from '../results/status'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridShellBusy, type GridSpec, type StripLead } from './GridShell'
+import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
 import { gridOperation, operationNoun } from '../results/operations'
 import type { GridView } from './GridView'
-import { describeSelection } from './selection'
+import { copyPlan, describeSelection, transposedCopyPlan, type GridSelection } from './selection'
 import { diffKeyFlags, type DiffSides } from './diff-gutter'
 import { visibleColumnCount } from './hidden-columns'
 
@@ -185,6 +187,64 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   latest.current = { count, onWide, sort, marks, showTypes, rowSize, turnedView, headerColumn }
   /** The handle the view shows, and the keys it was sorted by. */
   const shownRef = useRef<{ handle: ResultHandle; keys: string }>({ handle: entry.handle, keys: '' })
+  const selectionRef = useRef<GridSelection | undefined>(undefined)
+  const summaryAbortRef = useRef<AbortController | undefined>(undefined)
+  const summaryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const [summaryState, setSummaryState] = useState<SelectionSummaryState>({ kind: 'idle' })
+  const summaryStateRef = useRef(summaryState)
+  summaryStateRef.current = summaryState
+  const clearSummaryPending = useCallback(() => {
+    if (summaryTimerRef.current !== undefined) {
+      clearTimeout(summaryTimerRef.current)
+      summaryTimerRef.current = undefined
+    }
+    if (summaryAbortRef.current) {
+      summaryAbortRef.current.abort()
+      summaryAbortRef.current = undefined
+    }
+  }, [])
+  const refreshSummary = useCallback((selection: GridSelection | undefined) => {
+    selectionRef.current = selection
+    clearSummaryPending()
+    const handle = shownRef.current.handle
+    const currentSnap = handle.getSnapshot()
+    const visibleCols = visibleColumnCount(entry.descriptor)
+    if (!selection || currentSnap.rowsAvailable <= 0 || visibleCols <= 0 || currentSnap.state === 'lost' || currentSnap.state === 'released') {
+      setSummaryState({ kind: 'idle' })
+      return
+    }
+    const parts = turnedView ? transposedCopyPlan(selection, visibleCols) : copyPlan(selection, visibleCols)
+    const plan = buildSelectionPlan(parts, currentSnap.rowsAvailable, entry.descriptor.columns, turnedView)
+    if (plan.totalCells <= 1) {
+      setSummaryState({ kind: 'idle' })
+      return
+    }
+    const abort = new AbortController()
+    summaryAbortRef.current = abort
+    const dispatch = () => {
+      if (abort.signal.aborted) return
+      void handle.selectionStats(parts, { transposed: turnedView, signal: abort.signal }).then(stats => {
+        if (!abort.signal.aborted) setSummaryState({ kind: 'ready', stats })
+      }, err => {
+        if (abort.signal.aborted) return
+        const code = err instanceof ResultError ? err.code : undefined
+        if (code === 'CANCELLED') return
+        if (code === 'REMOTE_RESULT') setSummaryState({ kind: 'windowed' })
+        else if (code === 'RESULT_RELEASED' || code === 'RESULT_NOT_FOUND') setSummaryState({ kind: 'idle' })
+        else setSummaryState({ kind: 'error', message: err instanceof Error ? err.message : 'Summary unavailable' })
+      })
+    }
+    if (plan.totalCells <= wire.selectionStats.fastMaxCells) {
+      dispatch()
+      return
+    }
+    const prev = summaryStateRef.current.kind === 'ready' ? summaryStateRef.current.stats : summaryStateRef.current.kind === 'loading' ? summaryStateRef.current.previous : undefined
+    setSummaryState({ kind: 'loading', ...(prev ? { previous: prev } : {}) })
+    summaryTimerRef.current = setTimeout(() => {
+      summaryTimerRef.current = undefined
+      dispatch()
+    }, 60)
+  }, [clearSummaryPending, entry.descriptor, turnedView])
   const mount = (create: (spec: GridSpec) => GridView) => {
     const now = latest.current
     // A grid mounted again (a tab switch) shows its sorted view from the start: the results' own, which may be a frame ahead
@@ -204,6 +264,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
           const current = shownRef.current.handle.getSnapshot()
           results.announceSelection(tabId, describeSelection(selection, current.rowsAvailable, visibleColumnCount(entry.descriptor)))
         }
+        refreshSummary(selection)
         results.selectionChanged()
       },
       onFirstCell: () => results.selectionChanged(),
@@ -230,6 +291,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     })
     viewRef.current = view
     view.setMarks(now.marks)
+    refreshSummary(view.currentSelection())
     const registration = results.registerGrid(tabId, key, {
       selectAll: () => view.selectAll(), repaint: () => view.repaint(), fitColumn: column => view.fitColumn(column),
       fitDrawn: row => { if (row === undefined) view.fitNames(); else view.fitRow(row) },
@@ -244,6 +306,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     // The backend learns which results are shown in any window (results.visibility) while the grid lives.
     const shown = resultVisibility.track({ generation: entry.descriptor.generation, resultId: entry.descriptor.resultId }, view.root)
     return () => {
+      clearSummaryPending()
       shown.dispose()
       unsubscribe()
       registration.dispose()
@@ -317,6 +380,18 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   // A windowed result loading into memory says how far it has got, with Stop; a finished one offers to load (and when it
   // has nothing else to say, says it is windowed).
   const loading = useSyncExternalStore(results.subscribe, () => loadingState(results.getSnapshot()[tabId]?.loads?.get(key)))
+  const lastSwapsRef = useRef(swaps)
+  useEffect(() => {
+    if (lost) {
+      clearSummaryPending()
+      setSummaryState({ kind: 'idle' })
+      return
+    }
+    const swapChanged = swaps !== lastSwapsRef.current
+    lastSwapsRef.current = swaps
+    const sel = viewRef.current?.currentSelection() ?? selectionRef.current
+    if (sel && (swapChanged || sel.blocks.some(b => b.kind === 'columns' || b.kind === 'all'))) refreshSummary(sel)
+  }, [lost, swaps, shownRows, refreshSummary, clearSummaryPending])
   // Load into memory is offered while the projection fits the result memory free, so it follows memory's reports too.
   const loadSubscribe = useCallback((listener: () => void) => {
     const unsubscribe = results.subscribe(listener), memory = resultMemory?.subscribe(listener)
@@ -394,6 +469,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     sort={sort?.keys} onSort={(column, add) => results.cycleSort(tabId, key, column, add)} funnels={funnels} busy={busy} onHeld={() => results.operations.refused(tabId, key)}
     update={{ resultCount: count, showTypes, rowSize, ...turnedView ? { headerColumn: headerColumn ?? null } : {} }} gone={lost ? lostText : undefined}
     strip={note ? { text: note, ...action ? { action } : {}, ...lead ? { lead } : {}, ...quiet ? { quiet } : {} } : undefined} {...rerun ? { expired: { ...rerun, ...expiredMark ? { shown: true } : {}, seen: onExpired } } : {}} rootRef={setRootEl}
+    summary={<SelectionSummaryBar state={summaryState} />}
     head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined} />
 }
 

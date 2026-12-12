@@ -92,6 +92,7 @@ export function fakeResultClient() {
           rows: 3, rowGroups: 2, columnGroups: 0, approximate: false
         })),
         search: vi.fn<ResultHandle['search']>(async () => ({ rows: 0, total: 0, first: 0, matchRows: [], matchColumns: [], complete: true, approximate: false })),
+        selectionStats: vi.fn<ResultHandle['selectionStats']>(async () => ({ cells: 0, scannedCells: 0, nonNull: 0, distinct: 0, distinctExact: true, numericCount: 0, partial: false })),
         profile: vi.fn<ResultHandle['profile']>(async columns => ({ rows: handle.snapshot.rowsAvailable, complete: handle.snapshot.state === 'complete', columns: columns.map(column => ({ column, values: 0, nulls: 0, distinct: 0, distinctExact: true, approximate: false })) })),
         // Distinct snapshots: none of their values unless a test says otherwise; each closes once.
         distinct: vi.fn<ResultHandle['distinct']>(async column => {

@@ -919,6 +919,7 @@ if (liveGroup is null)
         ("SearchNarrowing", Sync(() => SearchNarrowingChecks.Run(Check))),
         ("PageFilter", Sync(() => PageFilterChecks.Run(Check))),
         ("Profile", Sync(() => ProfileChecks.Run(Check))),
+        ("SelectionStats", Sync(() => SelectionStatsChecks.Run(Check))),
         ("SortKind", Sync(() => SortKindChecks.Run(Check))),
         ("Provider", () => ProviderChecks.RunAsync(Check)),
         ("BigQuery", () => BigQueryChecks.RunAsync(Check)),
@@ -1068,7 +1069,7 @@ if (liveGroup is null)
     }
     // The result suites again with every complete result packed (ResultStore.DefaultPacking is AsyncLocal, so packed suites
     // share the offline lane pool with the raw pass without a mid-run barrier).
-    string[] packedPass = ["Store", "View", "Filter", "Identity", "Diff", "ResultSearch", "Profile", "Pivot", "Distinct", "FloatExact", "SearchNarrowing", "PageFilter", "ParallelResult", "CellLength", "Text", "TransposedText", "ResultCombiner"];
+    string[] packedPass = ["Store", "View", "Filter", "Identity", "Diff", "ResultSearch", "Profile", "SelectionStats", "Pivot", "Distinct", "FloatExact", "SearchNarrowing", "PageFilter", "ParallelResult", "CellLength", "Text", "TransposedText", "ResultCombiner"];
     Check(packedPass.All(suiteNames.Contains), "every suite of the packed pass is an offline suite");
     Varia.Backend.Results.ResultStore.DefaultPacking = Varia.Backend.Results.PagePacking.EveryComplete;
     try { Check(new Varia.Backend.Results.ResultStore(1L << 20, 1L << 20).Packing == Varia.Backend.Results.PagePacking.EveryComplete, "the packed pass's stores pack every complete result"); }

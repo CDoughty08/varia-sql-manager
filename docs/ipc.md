@@ -286,6 +286,7 @@ noted where it matters.
 | `results.pivot` | port | unary | results | 120 s; stored as a new result ([Pivots](#pivots)) |
 | `results.combine` | port | unary | results | 120 s; combines 2 – 32 complete `rows` results of one query into a `combined` result |
 | `results.profile` | port | unary | results | 120 s ([Column profiles](#column-profiles)) |
+| `results.selectionStats` | port | unary | results | 5 s; 500 ms backend budget, 1 – 64 selection parts ([Selection summary](#selection-summary)) |
 | `results.distinct` | port | unary | results | 120 s; a snapshot of a column's distinct values ([Distinct values](#distinct-values)) |
 | `results.distinctRead` | port | unary | results | 30 s; a window of 1 – 512 values, optionally searched |
 | `results.distinctTick` | port | unary | results | 30 s; ticks or clears values, all, a search's, ranges of the list, or inverts |
@@ -1929,6 +1930,14 @@ The column profile panel and the row-size bar use `results.profile`, which answe
   and thread an exact distinct set to its cap, 16 KiB of estimator registers) is charged to the query budget
   (`TOO_LARGE`), falling back to half the threads' share, down to one thread's, when the budget has no room. Long
   min/max and collation keys are charged as met, and a refusal ends the profile `TOO_LARGE`. With no columns only row sums are read. `cancel` stops it (`CANCELLED`).
+
+## Selection summary
+
+The live selection summary bar (`SelectionSummaryBar.tsx`) computes metrics on cached worker pages (`worker-core.ts`) when at most 2,000 cells are selected, and sends **`results.selectionStats`** (`Results/SelectionStats.cs`) for larger or uncached selections.
+
+- **`results.selectionStats { resultId, parts: 1 – 64, viewId?, transposed?, maxScanCells? }`** answers `{ cells, scannedCells, nonNull, distinct, distinctExact, numericCount, sum?, avg?, min?, max?, nonFinite?, partial, timedOut? }`. Parts are swept into non-overlapping row slabs (so overlapping Ctrl-selections never double-count) and exclude hidden suffix columns (`ResultTextWriter.Hidden`).
+- **Exact numeric & distinct bounds.** Exact integers and decimals use arbitrary-precision scaled `BigInteger` (matching `BigInt` in `selection-stats-math.ts`), `avg` rounds to at most 6 fractional digits trimmed, float `NaN`/`±Inf` count in `nonFinite` without corrupting `sum`/`avg`/`min`/`max`, and `distinct` uses bounded LOB digests (4,096 bytes) exact up to 16,384 before switching to HyperLogLog (`distinctExact: false`).
+- **Budget & windowed results.** Working memory is reserved via `store.TryReserveWork` and `WorkSteps` (`TOO_LARGE` when tight), scans honor a 500 ms budget (`partial: true, timedOut: true`) and cancellation, and windowed BigQuery `RemoteResult` sets are refused with `REMOTE_RESULT` before touching blocks.
 
 ## Distinct values
 

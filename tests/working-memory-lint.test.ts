@@ -37,6 +37,7 @@ const expected: Record<string, Partial<Record<keyof typeof reservations, number>
   SearchAsync: {},
   // Every thread's figures while there is room to spare, one thread's otherwise, and long values as they come.
   ProfileAsync: { work: 1, spare: 1, steps: 1, handed: 1 },
+  SelectionStatsAsync: { work: 1, steps: 1, handed: 1 },
   DistinctAsync: { work: 1, spare: 1 },
   IdentifyAsync: { work: 1 },
   // The alignment and the change index (work; the index's refusal is DiffChecks' IndexCharge), the cut rows' bitsets (handed
@@ -50,6 +51,7 @@ const expected: Record<string, Partial<Record<keyof typeof reservations, number>
 const handoffs: Record<string, RegExp[]> = {
   ViewAsync: [/\bViewSorter\.Build\([^;]*\bkeyMemory\)/],
   ProfileAsync: [/\bnew ColumnProfiler\.Charges\(steps\.TryReserve\)/, /\bColumnProfiler\.Profile\([^;]*\bcharges\b/],
+  SelectionStatsAsync: [/\bSelectionStats\.Compute\([^;]*\bsteps\.TryReserve\b/],
   DistinctAsync: [/\bViewSorter\.DistinctValues\([^;]*\bkeyMemory\)/],
   DiffWritten: [/\bResultDiffer\.Compare\([^;]*\bcells\.TryReserve\b/, /\bnew DiffIndex\.Builder\([^;]*\bstore\.TryReserveWork\(left\.Budget, bytes\)\)/],
   PivotAsync: [/\bResultPivoter\.Build\([^;]*\bfigures\.TryReserve, keyMemory\)/]

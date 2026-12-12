@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### New and improved
+
+- **Live selection summary bar:** Mounted result grids and full-panel local grids now show a permanent 24 px footer strip with live `Cells`, `Non-NULL`, `Distinct`, `Sum`, `Avg`, `Min`, and `Max` chips whenever 2 or more cells are selected (`<= 2,000` cached cells in `< 2 ms` via exact `BigInt` scaled decimal math; larger selections cancellably via `results.selectionStats` in the backend; click any chip to copy its exact raw value).
+
 ## [0.11.2] - 2026-12-09
 
 Varia is now MIT licensed\. SSIS Studio gains a docked Properties pane, inline rename, native Script Task and Script Component editors, multiple solutions with colored tabs and Favorites, resizable panels and toolbars that fold into a More actions menu; Enter accepts IntelliSense suggestions; notices become toasts; and fixes for WinForms editors, custom x64 extensions, large nested packages and UI alignment\.

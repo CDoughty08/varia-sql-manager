@@ -106,6 +106,8 @@ export interface GridShellProps {
   /** How cells show white space, when not the results setting (a grid whose menu has no White space item). */
   readonly whitespace?: WhitespaceMode
   onApi?(api: GridShellApi | undefined): void
+  /** Permanent footer summary bar (ResultGrid / full-panel LocalGrid). */
+  readonly summary?: ReactNode
   /** More inside the frame (a live log's "n new rows" button). */
   readonly children?: ReactNode
 }
@@ -118,7 +120,7 @@ export interface GridShellProps {
  */
 export interface GridShellBusy { readonly shown: boolean; readonly held: boolean; readonly column?: number; readonly percent?: number; readonly label: string }
 
-export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, children }: GridShellProps) {
+export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, summary, children }: GridShellProps) {
   const { resultClient, platform, settings } = useWorkbench()
   const setting = useServiceSelector(settings, snapshot => ownWhitespace ?? snapshot.values['queryResults.grid.whitespace'])
   const filterWidth = useServiceSelector(settings, snapshot => funnels ? snapshot.values['queryResults.grid.filterPopupWidth'] : undefined)
@@ -278,6 +280,7 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
               {action.icon && <Icon name={action.icon} />}{action.label}
             </button></> : strip.lead ? <StripLeadText lead={strip.lead} /> : strip.text}
         </div> : null}
+    {summary}
     {funnel && !gone && funnels && columnName !== undefined && rootRef.current && <ColumnFilterPopover key={funnel.column} source={funnels.source} target={funnel}
       columnName={columnName || '(No column name)'} filtered={funnels.filtered.has(funnel.column)} grid={rootRef.current} size={filterSize} onResized={filterResized} onClose={closeFunnel} />}
   </div>
