@@ -363,7 +363,7 @@ describe('menu state', () => {
       'explorer.scriptAs', 'explorer.modify', 'explorer.peek', 'explorer.openPeekTab', 'explorer.viewDependencies', 'peek.refresh', 'explorer.cancelScripting', 'explorer.copyName', 'search.revealHit', 'search.copyName', 'search.copySchemaName', 'search.copyQualifiedName', 'search.copyBracketedName', 'peek.copyProperties', 'plan.copyOperator', 'plan.copyProperties', 'plan.copyPropertyValues', 'output.copy', 'output.copyWithHeaders', 'output.selectAll', 'options.focusSearch', 'backend.restart',
       'connection.removeLost', 'connection.removeFromExplorer', 'connection.disconnectAndRemove', 'explorer.stop', 'explorer.collapseAll', 'explorer.filter', 'explorer.focusSearch', 'explorer.removeFilter', 'window.switchPane',
       'bigquery.starProjectPrompt', 'bigquery.starProject', 'bigquery.unstarProject', 'bigquery.removeSessionProject',
-      'output.saveResultsAs', 'output.closeResults', 'output.copyColumnName', 'output.fitColumn', 'output.revealError', 'output.openValue', 'editor.toggleOvertype', 'file.openRecent', 'file.clearRecent', 'file.recoverUnsaved', 'editor.toggleLineNumbers',
+      'output.saveResultsAs', 'output.exportAllExcel', 'output.closeResults', 'output.copyColumnName', 'output.fitColumn', 'output.revealError', 'output.openValue', 'editor.toggleOvertype', 'file.openRecent', 'file.clearRecent', 'file.recoverUnsaved', 'editor.toggleLineNumbers',
       // Main runs AutoRecover's save as Windows ends the session; no menu shows it.
       'file.autoRecoverNow',
       // Toasts are reached from the palette, as in VS Code.

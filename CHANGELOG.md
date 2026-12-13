@@ -21,6 +21,7 @@
 
 - **Live selection summary bar:** Mounted result grids and full-panel local grids now show a permanent 24 px footer strip with live `Cells`, `Non-NULL`, `Distinct`, `Sum`, `Avg`, `Min`, and `Max` chips whenever 2 or more cells are selected (`<= 2,000` cached cells in `< 2 ms` via exact `BigInt` scaled decimal math; larger selections cancellably via `results.selectionStats` in the backend; click any chip to copy its exact raw value).
 - **Developer Copy Special formats (`SQL IN`, `SQL IN (Distinct)`, `INSERT INTO`, `Markdown Table`):** Added four dialect-aware copy formats to the grid **Copy Special** submenu: single-column `SQL IN` / `SQL IN (Distinct)` (omitting `NULL`s with clear notices and generating T-SQL `N'...'`/`0x...`/`1`/`0` or BigQuery `FROM_HEX`/`TRUE`/`FALSE`/`CAST(... AS FLOAT64)` literals), multi-row `INSERT INTO ... VALUES` (using `#Name` or a safe table fallback, chunking SQL Server `VALUES` at 1,000 rows per statement), and GFM `Markdown Table` (escaping pipes/HTML tags, flattening line breaks to `<br>`, and right-aligning numeric columns).
+- **Native streaming Excel (`.xlsx`) export & multi-sheet workbooks:** **Save Results As…** now supports native Excel Workbook (`*.xlsx`) export, and **Export All Results to Excel…** exports all in-memory result sets of a query run (up to 64 sheets, named from `#Name` or `Result N`, honouring per-sheet sorts, filters and transposed views) into a single `.xlsx` workbook via a zero-dependency streaming OOXML writer (`XlsxWriter`) with `quotePrefix="1"` formula-injection defense, XML 1.0 / `_xHHHH_` escaping, CR preservation, millisecond datetime formatting, >15-digit numeric and sub-ms/pre-1900 date text fallbacks, Lotus 1-2-3 date serial parity, sampled auto-sized column widths, and explicit Excel row/column truncation reporting.
 
 #### Execution plans
 
@@ -30,11 +31,16 @@
 
 #### Results and object search
 
+- **Live data.** Switching to SSIS Studio keeps selected docked plans, Activity Monitor, SQL Server Agent views, BigQuery Job History and SSIS monitors refreshing past the hidden-view timeout. Each active probe can still query the server every 30 seconds or less often. Hidden-view settings apply when you open Plan history, maximize a group that covers a live view or minimize the window showing it.
 - **Client Statistics.** Each query remembers the selected execution and each report’s scroll position and selected cells. Converting the query to Multi-Server clears its statistics.
 - **Grid scrolling.** Returning to a wide grid at the bottom or right edge keeps the last row and column fully in view.
 - **Results commands.** Find and navigation reveal the intended query. Grid tools keep the result you chose when you opened the menu. An old Stop button or a delayed Copy message no longer affects a newer run.
 - **Query output actions.** Execute again uses the query that showed the discarded results. A save that outlasts its result reports the outcome in a notification. Close Results works before a running BigQuery job returns rows and keeps newer runs intact.
 - **Messages.** Switching queries keeps the selected text, scroll position and server filter. The full log and the strip under Results remember their own settings, including which BigQuery job details are open.
+- **Cell Preview.** Switch queries and return to the same pinned value. Each result remembers your display choices. If pins fill the shared memory allowance, Varia releases the least recently viewed hidden pins first and tells you when you return. Hiding the preview releases the unpinned value and its editor.
+- **Busy grids.** When several grids are loading, they take turns reading rows. A newly opened grid can start showing data while the others continue loading. If the same rows keep falling out of the cache, the grid pauses those reads and offers Retry.
+- **Hidden Results.** Grids pause drawing and automatic reads while your query keeps running. Returning to Results restores the latest rows and cell preview. Each comparison remembers whether you chose to show value statistics.
+- **Execution plans.** Opening several graphs at once shares the work across two layout workers. Hiding a graph stops its pending layout and leaves other graphs running.
 - **Pivot refresh.** Switching queries or minimizing the Results window pauses automatic Pivot rebuilds. When you return, the Pivot uses the latest filters. Builds you start yourself keep running.
 - **Lower memory use.** Large query results can fit more rows in the same memory limit, including results with precise floating-point values. Keeping a small selection in an unsorted result uses less memory. The grid also releases excess cached pages after overlapping reads finish or are cancelled.
 - **Smaller search index allocations.** Building editor lookups and saving small indexes use less temporary memory. Large dictionaries release their storage when the last indexed texts are removed.

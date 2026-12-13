@@ -51,6 +51,8 @@
     "node.find.typeAheadSpeedup": { "title": "Find: every row searched each key against narrowed, the same keys", "unit": "x", "better": "higher", "target": 3.5, "floor": 2 },
     "node.roomPool.tileAllocatedMb": { "title": "Room pool: memory a random 128-row tile of a scattered 400,000-row view of a packed result allocates (about 33 MB without the pool)", "unit": "MB", "better": "lower", "target": 1, "floor": 4 },
     "node.roomPool.tileGen2": { "title": "Room pool: full collections over 200 such tiles", "unit": "collections", "better": "lower", "target": 0, "floor": null },
+    "node.xlsxExport.exportMs": { "title": "XLSX export: stream 300,000 × 10 mixed rows to .xlsx via ResultJobs.ExportAsync, median of 3", "unit": "ms", "better": "lower", "target": 1000, "floor": 3000 },
+    "node.xlsxExport.allocatedBytesPerCell": { "title": "XLSX export: managed bytes allocated per cell across that 300,000 × 10 export, median of 3", "unit": "B/cell", "better": "lower", "target": 5, "floor": 25 },
     "node.queryHistory.redact1MMs": { "title": "Query history: redact 1,000,000-char mixed SQL + credential DDL script, median", "unit": "ms", "better": "lower", "target": 80, "floor": 800 },
     "node.queryHistory.redactUnterminated20kMs": { "title": "Query history: redact 20,000 unterminated EXEC sp_password lines (~838K chars), median", "unit": "ms", "better": "lower", "target": 50, "floor": 800 },
     "node.queryHistory.recordAt1000P50Ms": { "title": "Query history: encrypted record() at 1,000 entries (2 KiB SQL), p50", "unit": "ms", "better": "lower", "target": 10, "floor": 80 },

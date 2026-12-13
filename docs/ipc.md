@@ -2050,10 +2050,10 @@ and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
   at most 1 MiB under credit, checked for cancellation per page, then `{ rows, bytes, truncatedCells, partial, capped, nullsOmitted? }`
   (`capped` 0 unless transposed; `nullsOmitted` present when `> 0`). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
   (`INVALID_PARAMS`).
-- **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json', headers, nullText: 'empty' | 'NULL', temporaryId,
-  viewId?, transposed?, headerColumn? }`** (unary; answer includes `capped`). The path must be fully qualified, without
+- **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json' | 'xlsx', headers, nullText: 'empty' | 'NULL', temporaryId,
+  viewId?, transposed?, headerColumn?, resultIds?, sheetNames?, viewIds?, sheetTransposed?, sheetHeaderColumns? }`** (unary; answer includes `capped`, plus optional `sheets`, `xlsxRowsTruncated`, `xlsxColumnsTruncated` for `.xlsx`). The path must be fully qualified, without
   NUL or a `\\.\` / `\\?\` prefix, and `temporaryId` 32 hex digits from main (`INVALID_PARAMS`); the set must be complete
-  (`RESULT_OPEN`). It writes `{folder}/.varia-{temporaryId}.tmp` (`CreateNew`, `FileShare.None`, 1 MiB chunks), checking
+  (`RESULT_OPEN`). For `format: 'xlsx'`, `XlsxWriter` streams OOXML via BCL `ZipArchive` + `XmlWriter` over a 64 KiB buffered synchronous `FileStream` on a background worker, supports 1–64 distinct `resultIds` (leased in canonical ascending `resultId` order, refusing windowed BigQuery sets with `REMOTE_RESULT` and releasing all leases on partial failure) with optional `sheetNames` (≤ 128 chars each), per-sheet `viewIds`, and per-sheet `sheetTransposed`/`sheetHeaderColumns`, defends against formula injection (`quotePrefix="1"`), escapes XML 1.0 controls and `_xHHHH_` literals, preserves CR characters, and enforces Excel's 1,048,576-row / 16,384-column bounds with explicit truncation counts. It writes `{folder}/.varia-{temporaryId}.tmp` (`CreateNew`, `FileShare.None`, 1 MiB chunks for text formats), checking
   cancellation per page, flushes,
   and renames it over the target (a symlink is replaced, not followed), never touching the target before. A replaced file
   keeps its permissions (Unix: created with the target's mode, never wider, and set to it exactly; a file replacing a
@@ -2070,7 +2070,7 @@ and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
   rowsTotal, bytes }` at most 4 a second, a save's with `fileName` (never the path), the first as the dialog closes.
 - **Main (`ResultsJobHost`).** `varia:results-copy { jobId, generation, resultId, headers, parts, viewId?, transposed?,
   headerColumn? }` and `varia:results-save { jobId, generation, resultId, format?, suggestedName ≤ 128, suggestedSuffix?, viewId?,
-  transposed?, headerColumn? }` are `trusted()`, strictly validated, and checked against
+  transposed?, headerColumn?, resultIds?, sheetNames?, viewIds?, sheetTransposed?, sheetHeaderColumns?, windowed? }` are `trusted()`, strictly validated, and checked against
   `ResultsPortHost.owns(generation, resultId)` and the ready generation (`RESULT_UNAVAILABLE`). A copy decodes with a
   streaming `TextDecoder`, regrants credit, cancels with `TOO_LARGE` past 64 MiB + 1 MiB, and writes the clipboard once on
   the RESPONSE unless cancelled (then `CANCELLED`); a new copy cancels the running one. One save at a time (`JOB_BUSY`):
@@ -2561,8 +2561,24 @@ cells and 4,000,000 characters; 1,024 characters per cell by default, at most 2,
 'json'` pretty-prints it with `doc-format.ts` unless only a prefix is stored, and reports `formatted`) and `close`, plus
 `onQueryEvent`, `onMemory`, `onGeneration` and `applySummary`. It forgets a result once released or its generation is
 gone (handles report `released` or `lost`). The grid reads tiles of 128 rows × 32 columns, at most 512 characters per
-displayed cell, through one shared window cache of 256 windows and 16,777,216 UTF-16 units (LRU, indexed by result). A
-tile is re-read only from where its rows end: newly arrived rows (at most 10 reads a second), or the rest at once when
+displayed cell, through one shared window cache of 256 windows and 16,777,216 UTF-16 units (LRU, indexed by result).
+
+All windows share a renderer-side queue for 16 reads. Waiting grids take turns, with at most four reads for
+one grid including preparation of its replacement view. Speculative tiles and page prefetch take at most
+four of the 16 slots combined and follow requests for visible rows. Scrolling a queued tile into view raises
+its priority without a duplicate request. Measurements, row sizes, profiles and selection summaries share
+four separate slots. Cancelling a submitted profile, selection summary or row-size request lets the caller
+leave straight away. Its slot stays in use until the reply, worker failure or backend generation change.
+Grid identity and priority stay in the renderer. The BigQuery `viewer` on the wire
+still identifies a reader for server-side read-ahead.
+
+When the shared cache cannot keep the tiles for a visible view, refill each evicted tile at most twice
+during the same loading attempt. Skip speculative refills. After repeated eviction the grid offers Retry.
+A completed view, leaving the viewport, hiding the grid or changing the source resets this allowance.
+
+Between the renderer and its worker, prefetch has a request ID and a completion reply. It can share a read
+without pinning pages. Hiding a grid withdraws its interest, including requests waiting for worker attachment.
+A shared read is cancelled only after its last consumer leaves. A tile is re-read only from where its rows end: newly arrived rows (at most 10 reads a second), or the rest at once when
 the worker answered short because the pages exceed its cache. `release(keys)` closes up to 1,024 results a request (a
 run's sets at once on re-execute, tab close or Close Results, so the port's 64-request cap is not hit); ids wait while
 the port is down, and `TOO_MANY_REQUESTS` refusals are re-sent after 250 ms. A failed worker is recreated and

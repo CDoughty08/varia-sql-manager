@@ -11,13 +11,14 @@ import { EventBus } from '../src/renderer/src/core/events'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ComparePopover, { pairingRule, placePopover } from '../src/renderer/src/results/ComparePopover'
+import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
 import { windows } from '../src/renderer/src/core/windows'
 import { CompareService } from '../src/renderer/src/results/CompareService'
 import { DerivedJobs } from '../src/renderer/src/results/derived-jobs'
 import { ResultError } from '../src/renderer/src/results/ResultClient'
 import { ResultsService } from '../src/renderer/src/results/ResultsService'
 import { descriptor, fakeResultClient, summaryOf, type FakeHandle } from './fixtures/results'
-import { manualTimers } from './fixtures/workbench'
+import { manualTimers, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -441,6 +442,63 @@ describe('Compare popover', () => {
       palette.remove()
       editor.remove()
     }
+  })
+
+  it('closes when pressing or focusing the real ResultsToolbar Export All Results to Excel button', async () => {
+    const f = workbenchFixture()
+    const tab = f.documents.create('CompareExport.sql', 'SELECT 1; SELECT 2;', 'master')
+    const d1 = descriptor(1, { index: 0, columns: [column('Id')] })
+    const d2 = descriptor(2, { index: 1, columns: [column('Id')] })
+    f.results.begin(tab.id, 'q1')
+    f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: d1 })
+    f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: d2 })
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf([d1, d2]) })
+    const keys = f.results.getSnapshot()[tab.id].sets.map(set => set.key)
+    f.compare.open(tab.id, keys[1])
+
+    const container = document.createElement('div')
+    container.setAttribute('data-pane', 'results')
+    document.body.append(container)
+    const root = createRoot(container)
+    const unmount = () => {
+      if (!drawnFixtures.delete(unmount)) return
+      act(() => { root.unmount(); container.remove() })
+      f.dispose()
+    }
+    drawnFixtures.add(unmount)
+
+    const draw = () => act(() => {
+      root.render(createElement(StrictMode, null,
+        createElement(WorkbenchProvider, {
+          workbench: f as unknown as Workbench,
+          children: createElement('div', { className: 'output-toolbar' },
+            createElement(ResultsToolbar, { tabId: tab.id }),
+            createElement(ComparePopover, { tabId: tab.id, tab: f.results.getSnapshot()[tab.id] })
+          )
+        })
+      ))
+    })
+    draw()
+
+    const exportBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Export All Results to Excel"]')
+    expect(exportBtn).not.toBeNull()
+    expect(exportBtn!.classList.contains('results-export')).toBe(true)
+    expect(exportBtn!.classList.contains('results-compare')).toBe(false)
+    expect(f.compare.getSnapshot().pickers[tab.id]).toBeDefined()
+
+    // Pressing the real Export toolbar button closes an open Compare popover.
+    act(() => { exportBtn!.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+    expect(f.compare.getSnapshot().pickers[tab.id]).toBeUndefined()
+
+    // Reopen and verify moving keyboard focus to the real Export button also closes it.
+    act(() => { f.compare.open(tab.id, keys[1]) })
+    draw()
+    expect(f.compare.getSnapshot().pickers[tab.id]).toBeDefined()
+    const compareSubmit = [...document.querySelectorAll('[role="dialog"][aria-label="Compare"] button')].find(item => item.textContent === 'Compare') as HTMLButtonElement | undefined
+    act(() => { compareSubmit!.focus() })
+    act(() => { exportBtn!.focus() })
+    expect(f.compare.getSnapshot().pickers[tab.id]).toBeUndefined()
+    unmount()
   })
 
   it('closes when its window loses the focus (a press in another window)', () => {

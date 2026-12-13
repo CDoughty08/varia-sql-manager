@@ -30,6 +30,8 @@ export const derivedGridName = (entry: Pick<ResultSetEntry, 'label' | 'number' |
   entry.descriptor.kind === 'diff' || entry.descriptor.kind === 'pivot' ? entryName(entry) : undefined
 
 export interface ResultGridProps {
+  /** Query Results can remain mounted behind another output or in a minimized window. */
+  readonly visible?: boolean
   readonly tabId: string
   readonly entry: ResultSetEntry
   /** Result sets in the run, for the grid's name ("Result 2 of 3": the entry's number, of this many). */
@@ -134,7 +136,7 @@ export const keysOf = (sort: GridSort | undefined) => (sort?.keys.map(key => `${
  * filters for the header, and the strips (truncation, highlights, compare, pivot, the transposed cap). A live view mounts the same
  * shell with its own source (LiveGridPane).
  */
-function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, group, bare, incompleteNoted, onFocus, onWide }: ResultGridProps) {
+function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, sort, view, group, bare, incompleteNoted, onFocus, onWide }: ResultGridProps) {
   const { results, commands, gridStats, panes, settings, resultsSearch, highlights, compare, pivot, queries, resultVisibility, resultMemory, documents } = useWorkbench()
   // The tab's engine: a BigQuery result's strips say where its limits are set.
   const provider = useSyncExternalStore(documents.subscribe, () => documents.get(tabId)?.provider)
@@ -186,11 +188,10 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   // when its own orientation changed.
   const oriented = useSyncExternalStore(results.subscribe, () => { const now = results.orientation(tabId, key); return now.transposed ? `t${now.headerColumn ?? ''}` : '' })
   const turnedView = oriented !== '', headerColumn = turnedView && oriented.length > 1 ? Number(oriented.slice(1)) : undefined
-  const latest = useRef({ count, onWide, sort, marks, showTypes, rowSize, turnedView, headerColumn })
-  latest.current = { count, onWide, sort, marks, showTypes, rowSize, turnedView, headerColumn }
+  const latest = useRef({ visible, count, onWide, sort, marks, showTypes, rowSize, turnedView, headerColumn })
+  latest.current = { visible, count, onWide, sort, marks, showTypes, rowSize, turnedView, headerColumn }
   /** The handle the view shows, and the keys it was sorted by. */
   const shownRef = useRef<{ handle: ResultHandle; keys: string }>({ handle: entry.handle, keys: '' })
-  const selectionRef = useRef<GridSelection | undefined>(undefined)
   const summaryAbortRef = useRef<AbortController | undefined>(undefined)
   const summaryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [summaryState, setSummaryState] = useState<SelectionSummaryState>({ kind: 'idle' })
@@ -207,8 +208,8 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     }
   }, [])
   const refreshSummary = useCallback((selection: GridSelection | undefined) => {
-    selectionRef.current = selection
     clearSummaryPending()
+    if (!latest.current.visible) return
     const handle = shownRef.current.handle
     const currentSnap = handle.getSnapshot()
     const visibleCols = visibleColumnCount(entry.descriptor)
@@ -231,7 +232,10 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       }, err => {
         if (abort.signal.aborted) return
         const code = err instanceof ResultError ? err.code : undefined
-        if (code === 'CANCELLED') return
+        if (code === 'CANCELLED' || (err as Error | undefined)?.name === 'AbortError') {
+          setSummaryState({ kind: 'idle' })
+          return
+        }
         if (code === 'REMOTE_RESULT') setSummaryState({ kind: 'windowed' })
         else if (code === 'RESULT_RELEASED' || code === 'RESULT_NOT_FOUND' || code === 'RESULT_UNAVAILABLE' || code === 'VIEW_NOT_FOUND') setSummaryState({ kind: 'idle' })
         else setSummaryState({ kind: 'error', message: err instanceof Error ? err.message : 'Summary unavailable' })
@@ -258,7 +262,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     const label = derivedGridName(entry)
     const cellCaps = results.getSnapshot()[tabId]?.cellCaps
     const view = create({
-      handle: shownRef.current.handle, descriptor: entry.descriptor, state: results.gridState(tabId, key),
+      visible: now.visible, handle: shownRef.current.handle, descriptor: entry.descriptor, state: results.gridState(tabId, key),
       entry: key, resultNumber: entry.number, ...queryName(entry) ? { resultName: queryName(entry) } : {}, ...label ? { label } : {}, resultCount: now.count, stats: gridStats, showTypes: now.showTypes, rowSize: now.rowSize, ...cellCaps ? { cellCaps } : {},
       ...now.turnedView ? { transposed: true, ...now.headerColumn === undefined ? {} : { headerColumn: now.headerColumn } } : {},
       ...compared ? { diffSides: diffSidesOf(compared, results.getSnapshot()[tabId]?.sets ?? []), diffChanged: compared.columnChanges.map(column => column.changed > 0), diffKeys: diffKeyFlags(compared.match, entry.descriptor.columns.slice(0, visibleColumnCount(entry.descriptor)).map(column => column.name)) } : {},
@@ -319,6 +323,13 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       if (viewRef.current === view) viewRef.current = undefined
     }
   }
+  useLayoutEffect(() => {
+    viewRef.current?.setVisible(visible)
+    if (!visible) {
+      clearSummaryPending()
+      setSummaryState({ kind: 'idle' })
+    }
+  }, [visible, clearSummaryPending])
   // The grid draws the highlighted rows of the handle it shows, and switches with its swaps.
   const highlightRows = marked?.rows
   // A grid built again for another orientation takes them again: this runs after the shell has built it.
@@ -329,15 +340,15 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     const view = viewRef.current
     if (!view) return
     view.setMarks(marks)
-    if (resultsSearch.pendingReveal(tabId, key) && view.revealMark(revealSelect)) resultsSearch.revealed(tabId)
-  }, [marks, reveal, revealSelect, swaps, resultsSearch, tabId, key, turnedView])
+    if (visible && resultsSearch.pendingReveal(tabId, key) && view.revealMark(revealSelect)) resultsSearch.revealed(tabId)
+  }, [visible, marks, reveal, revealSelect, swaps, resultsSearch, tabId, key, turnedView])
   // A built view replaces what the grid shows: its first rows are read before the swap, so it paints whole rows at once,
   // unless what it shows is already gone (its result released or lost). While a first sort runs the grid keeps the rows in
   // their order; the views it showed close once it has swapped (ResultsService.viewShown).
   // Read from the results, not the published sort, for the same reason as mount's.
   const live = results.sortOf(tabId, key)
   const target = live?.view ?? (live ? undefined : entry.handle)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = viewRef.current, shown = shownRef.current
     if (!view || !target || target === shown.handle) return
     const keys = target === entry.handle ? '' : keysOf(results.sortOf(tabId, key)), top = keys !== shown.keys ? 0 : undefined
@@ -351,19 +362,20 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       results.viewShown(tabId, key, target === entry.handle ? undefined : target)
     }
     const state = shown.handle.getSnapshot().state
-    if (state === 'released' || state === 'lost') swap()
+    // A hidden grid can give up the old sort immediately, without warming a replacement viewport.
+    if (!visible || state === 'released' || state === 'lost') swap()
     else void view.prepare(target, 0, abort.signal).then(swap)
     return () => abort.abort()
-  }, [target, entry])
+  }, [target, entry, visible, turnedView])
   // Changes only draws its hidden runs of unchanged rows only over the comparison's own rows in their own order: a sort or
   // filter (a kind chip included) moves or drops the rows the runs sit between.
   useEffect(() => {
-    if (!compared) return
+    if (!visible || !compared) return
     const shown = shownRef.current.handle === entry.handle && !sort?.keys.length && !sort?.filters.length
     viewRef.current?.setDiffGaps({ shown, trailing: compared.trailingHidden })
     // The overview strip maps the comparison's stored rows, so it shows only over them in their own order, as the rules do.
     viewRef.current?.setOverview({ buckets: compared.overview, shown })
-  }, [compared, sort, target, swaps, tabId, entry, turnedView])
+  }, [visible, compared, sort, target, swaps, tabId, entry, turnedView])
   const source = useMemo(() => resultsFilterSource(results, tabId, key), [results, tabId, key])
   // A windowed BigQuery result sorts and filters in BigQuery: its tooltips say so, and columns BigQuery cannot order have
   // no funnel and a sort button that says why.
@@ -386,21 +398,31 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   // has nothing else to say, says it is windowed).
   const loadStatus = useSyncExternalStore(results.subscribe, () => results.getSnapshot()[tabId]?.loads?.get(key))
   const loading = loadingState(loadStatus)
+  const lastVisible = useRef(visible)
   const lastSwapsRef = useRef(swaps)
+  const lastRowsRef = useRef(shownRows)
   const lastResidenceRef = useRef(snapshot.residence)
+  const lastRevisionRef = useRef(snapshot.revision)
   useEffect(() => {
+    const resumed = !lastVisible.current && visible
+    lastVisible.current = visible
+    if (!visible) return
     if (lost) {
       clearSummaryPending()
       setSummaryState({ kind: 'idle' })
       return
     }
     const swapChanged = swaps !== lastSwapsRef.current
-    const residenceChanged = snapshot.residence !== lastResidenceRef.current
+    const sourceChanged = snapshot.residence !== lastResidenceRef.current || snapshot.revision !== lastRevisionRef.current
     lastSwapsRef.current = swaps
     lastResidenceRef.current = snapshot.residence
-    const sel = viewRef.current?.currentSelection() ?? selectionRef.current
-    if (sel && (swapChanged || residenceChanged || sel.blocks.some(b => b.kind === 'columns' || b.kind === 'all'))) refreshSummary(sel)
-  }, [lost, swaps, shownRows, snapshot.residence, refreshSummary, clearSummaryPending])
+    lastRevisionRef.current = snapshot.revision
+    // Mount already requested the saved selection. Only open-ended selections grow when rows arrive.
+    const rowsChanged = shownRows !== lastRowsRef.current
+    lastRowsRef.current = shownRows
+    const sel = viewRef.current?.currentSelection()
+    if (resumed || swapChanged || sourceChanged || (rowsChanged && sel?.blocks.some(b => b.kind === 'columns' || b.kind === 'all'))) refreshSummary(sel)
+  }, [visible, lost, swaps, shownRows, snapshot.residence, snapshot.revision, refreshSummary, clearSummaryPending])
   // Load into memory is offered while the projection fits the result memory free, so it follows memory's reports too.
   const loadSubscribe = useCallback((listener: () => void) => {
     const unsubscribe = results.subscribe(listener), memory = resultMemory?.subscribe(listener)

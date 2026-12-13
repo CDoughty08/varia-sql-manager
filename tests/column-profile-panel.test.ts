@@ -61,7 +61,7 @@ function panelServices(results: object, compared?: object) {
 
 interface Asked { columns: number[]; signal?: AbortSignal; progress?: OperationProgressListener; resolve(result: ResultsProfileResult): void; reject(error: unknown): void }
 
-function fixture(columns = 40, shown: string | null = 'e1', name?: string, derived?: { readonly kind: 'diff' | 'pivot'; readonly label: string; readonly number: number }, compared?: object) {
+function fixture(columns = 40, shown: string | null = 'e1', name?: string, derived?: { readonly kind: 'diff' | 'pivot'; readonly label: string; readonly number: number }, compared?: object, visible = true) {
   const listeners = new Set<() => void>()
   let snapshot = { state: 'open', rowsAvailable: 1000 }
   const asked: Asked[] = []
@@ -76,12 +76,21 @@ function fixture(columns = 40, shown: string | null = 'e1', name?: string, deriv
   const tab = { sets: [{ key: 'e1', number: derived?.number ?? 1, descriptor, handle, ...derived ? { label: derived.label } : {} }, { key: 'e5', number: 5, descriptor: other, handle }] } as unknown as TabResults
   // The panel is told which grid took the focus; without one it asks the stack, which names the second.
   const timers = manualTimers()
-  const results = { subscribe: () => () => {}, getSnapshot: () => 0, sortOf: () => undefined, focusedEntry: () => tab.sets[1], operations: new ResultOperations({ timers: timers.timers }) }
+  const grids = new Map<string, object>()
+  const results = {
+    subscribe: () => () => {}, getSnapshot: () => 0, sortOf: () => undefined, focusedEntry: () => tab.sets[1],
+    currentEntry: (_id: string, key: string) => tab.sets.find(item => item.key === key),
+    gridState: (_id: string, key: string) => { if (!grids.has(key)) grids.set(key, {}); return grids.get(key) },
+    operations: new ResultOperations({ timers: timers.timers })
+  }
   const panel = panelServices(results, compared)
   const workbench = { results, ...panel.services } as unknown as Workbench
   const container = document.createElement('div')
   const root = createRoot(container)
-  act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ColumnProfilePanel, { tabId: 't', tab, ...shown === null ? {} : { shown } }) })) })
+  const render = (paneVisible: boolean, current = shown) => act(() => {
+    root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ColumnProfilePanel, { tabId: 't', tab, paneVisible, ...current === null ? {} : { shown: current } }) }))
+  })
+  render(visible)
   const answer = async (at: number, rows: number, nulls: number) => {
     const request = asked[at]
     await act(async () => { request.resolve({ rows, complete: snapshot.state === 'complete', columns: request.columns.map(column => profileOf(column, rows, nulls)) }) })
@@ -93,7 +102,17 @@ function fixture(columns = 40, shown: string | null = 'e1', name?: string, deriv
   const subject = () => container.querySelector('.profile-subject')?.textContent
   const cards = () => [...container.querySelectorAll<HTMLElement>('.profile-cards > section')]
   const strip = () => container.querySelector('.profile-strip')?.textContent
-  return { asked, answer, setSnapshot, card, cards, strip, nulls, facts, subject, results, timers, panel, container, unmount: () => act(() => { root.unmount() }) }
+  return {
+    asked, answer, setSnapshot, card, cards, strip, nulls, facts, subject, results, timers, panel, container, render,
+    remount: () => { act(() => { root.render(null) }); render(true) },
+    replace: () => {
+      grids.delete('e1')
+      const sets = tab.sets as ResultSetEntry[]
+      sets[0] = { ...sets[0], handle: { ...sets[0].handle } }
+      render(true)
+    },
+    unmount: () => act(() => { root.unmount() })
+  }
 }
 /** A complete result of two columns and 1000 rows whose grid's view the test changes, as ResultsService would on a sort. */
 function sortFixture() {
@@ -125,12 +144,16 @@ function sortFixture() {
   const workbench = { results, ...panelServices(results).services } as unknown as Workbench
   const container = document.createElement('div')
   const root = createRoot(container)
-  act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ColumnProfilePanel, { tabId: 't', tab, shown: 'e1' }) })) })
+  const render = (paneVisible: boolean) => act(() => {
+    root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ColumnProfilePanel, { tabId: 't', tab, shown: 'e1', paneVisible }) }))
+  })
+  render(true)
   const sorted = (keys: ViewSortKey[], filters: ResolvedViewFilter[] = [], built: { complete: boolean; baseRows: number } = { complete: true, baseRows: 1000 }) =>
     Object.assign(handleOf(filters.length ? 400 : built.baseRows), { viewId: ++version * 10, base: handle, keys, filters, rows: 0, approximate: false, ...built }) as unknown as ResultView
   const card = (name: string) => container.querySelector(`section[aria-label="${name}"]`)
   return {
-    sorted, card, handle,
+    sorted, card, handle, render,
+    reveal: (view: ResultView) => { shown = view; version++; render(true) },
     show: (view: ResultView | undefined) => act(() => { shown = view; version++; for (const listener of listeners) listener() }),
     asked: () => asked.length,
     request: (at: number) => asked[at],
@@ -181,6 +204,58 @@ describe('column profile panel', () => {
       expect(panel.services.settings.choose).toHaveBeenLastCalledWith('queryResults.grid.columnProfileWidth', 516)
     } finally { vi.useRealTimers() }
   })
+  it('waits for visibility and does one profile pass over the latest rows, including after a cancelled refresh', async () => {
+    const view = fixture(40, 'e1', undefined, undefined, undefined, false)
+    view.setSnapshot({ state: 'complete', rowsAvailable: 1000 })
+    expect(view.asked).toHaveLength(0)
+    view.render(true)
+    await view.answer(0, 1000, 100)
+    await view.answer(1, 1000, 100)
+    view.render(false)
+    view.render(true)
+    expect(view.asked).toHaveLength(2)
+    // Old cards stay on screen until the new chunk arrives. Their presence cannot mark a cancelled request as complete.
+    view.setSnapshot({ state: 'complete', rowsAvailable: 1500 })
+    view.render(false)
+    expect(view.asked[2].signal?.aborted).toBe(true)
+    expect(view.results.operations.getSnapshot().t?.items ?? []).toHaveLength(0)
+    view.render(true)
+    await view.answer(2, 1500, 750)
+    expect(view.asked).toHaveLength(4)
+    await view.answer(3, 1500, 300)
+    await view.answer(4, 1500, 300)
+    expect(view.nulls('c0')).toBe('300 (20%)')
+    expect(view.nulls('c39')).toBe('300 (20%)')
+    view.unmount()
+  })
+
+  it('releases a hidden view before a late failure and defers the newest filter without retrying a failed request', async () => {
+    const view = sortFixture()
+    const first = view.sorted([], [{ op: 'in', column: 0, rows: [1], nulls: false }])
+    view.show(first)
+    expect(view.holds()).toBe(1)
+    view.render(false)
+    expect(view.holds()).toBe(0)
+    expect(view.signal(1)?.aborted).toBe(true)
+    const latest = view.sorted([], [{ op: 'in', column: 0, rows: [2], nulls: false }])
+    view.show(latest)
+    await view.failLast('VIEW_NOT_FOUND', 'Expired')
+    expect(view.asked()).toBe(2)
+    view.render(true)
+    expect(view.request(2).by).toBe(latest)
+    await view.failLast('TIMEOUT', 'Timed out')
+    view.render(false)
+    view.render(true)
+    expect(view.asked()).toBe(3)
+    expect(view.error()).toBe('The profile could not be computed: Timed out')
+    view.render(false)
+    // A new view and a reveal can arrive in one update. The failed view's retry and reveal should issue one request.
+    view.reveal(view.sorted([{ column: 0, descending: true, mode: 'value' }], [...latest.filters]))
+    expect(view.asked()).toBe(4)
+    expect(view.signal(3)?.aborted).toBe(false)
+    view.unmount()
+  })
+
   it('asks 32 columns at a time and gives each card the rows its own request saw', async () => {
     const view = fixture()
     expect(view.asked.map(request => request.columns.length)).toEqual([32])
@@ -384,6 +459,9 @@ describe('column profile panel', () => {
     expect(view.subject()).toBe('Differences: Result 1 → Result 2')
     expect(panel.getAttribute('aria-description')).toBe('Differences: Result 1 → Result 2')
     expect(view.facts()).toBe('')
+    // The descriptor can arrive before CompareService publishes counts. Statistics still need explicit consent.
+    expect(view.asked).toHaveLength(0)
+    act(() => { view.container.querySelector<HTMLButtonElement>('.profile-statistics button')!.click(); view.timers.advance(300) })
     expect(view.results.operations.getSnapshot().t?.items).toMatchObject([{ kind: 'profile', target: 'Differences: Result 1 → Result 2' }])
     await view.answer(0, 10, 0)
     expect(view.facts()).toBe('10 rows so far')
@@ -430,6 +508,49 @@ describe('column profile panel', () => {
     expect(original.nulls('c1')).toBe('0')
     expect(original.container.querySelector('.profile-changes, .profile-statistics, .profile-key')).toBeNull()
     original.unmount()
+  })
+
+  it.each(['cancel', 'timeout'])('respects %s through hide and reveal, but lets an explicit opt-in retry the comparison', async outcome => {
+    const view = fixture(2, 'e1', undefined, { kind: 'diff', label: 'Differences', number: 3 })
+    const toggle = () => act(() => { view.container.querySelector<HTMLButtonElement>('.profile-statistics button')!.click() })
+    toggle()
+    if (outcome === 'cancel') {
+      act(() => { view.timers.advance(300); view.results.operations.cancel('t') })
+      expect(view.asked[0].signal?.aborted).toBe(true)
+      await act(async () => { view.asked[0].reject(new Error('Cancelled')) })
+    } else {
+      await act(async () => { view.asked[0].reject(new ResultError('TIMEOUT', 'Timed out')) })
+      expect(view.container.textContent).toContain('Timed out')
+    }
+    view.render(false)
+    view.render(true)
+    expect(view.asked).toHaveLength(1)
+    expect(view.container.textContent).not.toContain('Profiling…')
+    expect(view.container.textContent).toContain(outcome === 'cancel' ? 'Cancelled' : 'Unavailable')
+    toggle()
+    expect(view.container.textContent).not.toContain('Timed out')
+    toggle()
+    expect(view.asked).toHaveLength(2)
+    await view.answer(1, 1000, 100)
+    expect(view.nulls('c0')).toBe('100 (10%)')
+    view.unmount()
+  })
+
+  it('keeps the statistics choice on the comparison through a remount but drops it on replacement under the same key', () => {
+    const compared = { match: { mode: 'position' }, same: 5, changed: 1, added: 0, removed: 0, columnChanges: [{ changed: 0, soft: 0 }, { changed: 1, soft: 0 }] }
+    const view = fixture(2, 'e1', undefined, { kind: 'diff', label: 'Differences', number: 3 }, compared)
+    const toggle = () => view.container.querySelector<HTMLButtonElement>('.profile-statistics button')!
+    act(() => { toggle().click() })
+    expect(view.asked).toHaveLength(1)
+    view.render(false)
+    expect(view.asked[0].signal?.aborted).toBe(true)
+    view.remount()
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+    expect(view.asked).toHaveLength(2)
+    view.replace()
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+    expect(view.asked).toHaveLength(2)
+    view.unmount()
   })
 
   it('clears aria-busy when Show value statistics is toggled off mid-request, re-triggers when turned back on, and refreshes cached card rects on profile/statistics height changes without FLIP', async () => {
@@ -497,6 +618,9 @@ describe('column profile panel', () => {
     await act(async () => { view.asked[1].reject(new Error('Cancelled')) })
     expect(ops()).toMatchObject({ items: [], notice: 'Profile cancelled.' })
     expect(view.nulls('c0')).toBe('100 (10%)')
+    view.render(false)
+    view.render(true)
+    expect(view.asked).toHaveLength(2)
     view.unmount()
   })
 })

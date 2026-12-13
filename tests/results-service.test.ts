@@ -3,7 +3,9 @@ import type { ApiResult, ResolvedViewFilter, ResultColumn, ResultsJobProgress, R
 import type { ResultHandle, ResultView } from '../src/renderer/src/results/ResultClient'
 import type { DocumentService } from '../src/renderer/src/services/documents'
 import { EventBus } from '../src/renderer/src/core/events'
-import { entryName, expiredRefusal, filterLabel, filteredColumns, fitsFreeMemory, kindLabel, ResultsService, resultLimits, transposedView } from '../src/renderer/src/results/ResultsService'
+import type { PinnedSnapshot } from '../src/renderer/src/results/CellPreviews'
+import { cellPreviewRequests } from '../src/renderer/src/results/cell-preview'
+import { entryName, expiredRefusal, filterLabel, filteredColumns, fitsFreeMemory, kindLabel, ResultsService, resultLimits, transposedView, type ResultSetEntry } from '../src/renderer/src/results/ResultsService'
 import { truncationLimitFor } from '../src/renderer/src/results/status'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import { overlappingSelectionMessage, select, selectAll } from '../src/renderer/src/grid/selection'
@@ -11,11 +13,11 @@ import { openEnd } from '../src/renderer/src/grid/constants'
 import { beginCopy } from '../src/renderer/src/grid/copy-generation'
 import { deferred } from './fixtures/documents'
 import { descriptor, fakeResultClient, summaryOf, type FakeHandle } from './fixtures/results'
-import { manualTimers } from './fixtures/workbench'
+import { manualTimers, workbenchFixture } from './fixtures/workbench'
 import { keyAt, noEntry } from './fixtures/entries'
 
-function fixture(o: { sortText?: () => ViewSortMode; onSortTextChange?: (listener: () => void) => () => void; memory?: () => { usedBytes: number; globalBytes: number } } = {}) {
-  const client = fakeResultClient(), events = new EventBus(), timers = manualTimers()
+function fixture(o: { client?: ReturnType<typeof fakeResultClient>; sortText?: () => ViewSortMode; onSortTextChange?: (listener: () => void) => () => void; memory?: () => { usedBytes: number; globalBytes: number } } = {}) {
+  const client = o.client ?? fakeResultClient(), events = new EventBus(), timers = manualTimers()
   const frames: (() => void)[] = []
   const progress = new Set<(value: ResultsJobProgress) => void>()
   let ids = 0
@@ -1380,6 +1382,188 @@ function fakeView(base: FakeHandle, viewId: number, keys: readonly ViewSortKey[]
 }
 const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve() }
 
+describe('Cell Preview lifetime without a mounted drawer', () => {
+  function snapshot(entry: ResultSetEntry): PinnedSnapshot {
+    return {
+      base: entry.handle, revision: entry.handle.getSnapshot().revision ?? 0, cell: { entry: entry.key, row: 0, column: 0 },
+      column: entry.descriptor.columns[0], raw: { text: 'saved', isNull: false, truncated: false, error: false, formatted: false }
+    }
+  }
+
+  it.each(['new run', 'tab closed', 'Close Results', 'backend lost', 'generation', 'dispose'])('forgets pins, choices and pending requests on %s', reason => {
+    const { service, client, flush, tab, events } = fixture()
+    service.begin('t1', 'q1')
+    client.emit('q1', { type: 'resultSet.opened', descriptor: descriptor(1) })
+    flush()
+    const pin = snapshot(tab().sets[0])
+    const previews = service.previews
+    previews.change('t1', 'q1', pin.cell.entry, pin.base, 0, { wordWrap: true })
+    previews.pin('t1', 'q1', pin)
+    cellPreviewRequests.request({ tabId: 't1', ...pin.cell })
+    // A running query cannot be closed. A late panel from another run cannot replace the pin.
+    service.closeResults('t1')
+    previews.pin('t1', 'previous', pin)
+    expect(previews.get('t1', 'q1').pinned).toBe(pin)
+    expect(previews.get('t1', 'q1').options.size).toBe(1)
+    expect(cellPreviewRequests.pending('t1')).toBe(true)
+    if (reason === 'backend lost') service.finish('t1', 'q1', { code: 'BACKEND_LOST', error: 'Backend lost.' })
+    else {
+      service.finish('t1', 'q1', { summary: summaryOf([descriptor(1)]) })
+      if (reason === 'new run') service.begin('t1', 'q2')
+      if (reason === 'tab closed') events.emit({ type: 'documents.closed', tabId: 't1' })
+      if (reason === 'Close Results') service.closeResults('t1')
+      if (reason === 'generation') client.lose()
+      if (reason === 'dispose') service.dispose()
+    }
+    previews.pin('t1', 'q1', pin)
+    expect(previews.get('t1', 'q1').pinned).toBeUndefined()
+    expect(previews.get('t1', 'q1').options.size).toBe(0)
+    expect(cellPreviewRequests.pending('t1')).toBe(false)
+    service.dispose()
+  })
+
+  it('keeps a current-generation pin and pending request when the first generation arrives late', () => {
+    const client = fakeResultClient(), generation = vi.spyOn(client, 'onGeneration')
+    const { service, tab } = fixture({ client })
+    service.begin('t1', 'q1')
+    service.finish('t1', 'q1', { summary: summaryOf([descriptor(1)]) })
+    const pin = snapshot(tab().sets[0])
+    service.previews.pin('t1', 'q1', pin)
+    cellPreviewRequests.request({ tabId: 't1', ...pin.cell })
+    generation.mock.calls[0][0](1)
+    expect(service.previews.get('t1', 'q1').pinned).toBe(pin)
+    expect(cellPreviewRequests.take('t1')).toMatchObject(pin.cell)
+    service.dispose()
+  })
+
+  it('drops a rebuilt Pivot before publishing its replacement, even while Save still owns the old handle', async () => {
+    const { service, api, client, tab } = fixture()
+    service.begin('t1', 'q1')
+    service.finish('t1', 'q1', { summary: summaryOf([descriptor(1), descriptor(2)]) })
+    const pivot = (id: number) => service.addSet('t1', descriptor(id, { kind: 'pivot' }), 'Pivot', ['1:1'])!
+    const key = pivot(3), original = snapshot(service.currentEntry('t1', key)!)
+    const { previews } = service
+    previews.pin('t1', 'q1', original)
+    previews.change('t1', 'q1', key, original.base, 0, { formatMode: 'raw' })
+    cellPreviewRequests.request({ tabId: 't1', ...original.cell })
+    const pending = deferred<ApiResult<SavedResults | null>>()
+    api.saveResults.mockReturnValueOnce(pending.promise)
+    const saving = service.saveAs('t1', key, 'SQLQuery1')
+    const published = vi.fn(() => {
+      const state = previews.get('t1', 'q1')
+      const pending = cellPreviewRequests.pending('t1')
+      cellPreviewRequests.request({ tabId: 't1', entry: key, row: 1, column: 0 })
+      return { pinned: state.pinned, saved: state.options.has(key), pending }
+    })
+    const unsubscribe = service.subscribe(published)
+    expect(pivot(4)).toBe(key)
+    unsubscribe()
+    expect(published).toHaveReturnedWith({ pinned: undefined, saved: false, pending: false })
+    expect(cellPreviewRequests.take('t1')?.row).toBe(1)
+    expect(client.released()).not.toContain(3)
+    const rebuilt = snapshot(service.currentEntry('t1', key)!)
+    previews.pin('t1', 'q1', rebuilt)
+    previews.pin('t1', 'q1', original)
+    pending.resolve({ ok: true, value: null })
+    await saving
+    await settle()
+    expect(client.released()).toContain(3)
+    expect(previews.get('t1', 'q1').pinned).toBe(rebuilt)
+    // Removing the Table closes its Pivot too, leaving a sibling's options and request alone.
+    const [table, sibling] = tab().sets.filter(set => set.descriptor.kind === 'rows')
+    previews.change('t1', 'q1', sibling.key, sibling.handle, 0, { wordWrap: true })
+    cellPreviewRequests.request({ tabId: 't1', entry: sibling.key, row: 0, column: 0 })
+    expect(service.removeEntry('t1', table.key)).toBe(true)
+    expect(previews.get('t1', 'q1').pinned).toBeUndefined()
+    expect(previews.get('t1', 'q1').options.get(sibling.key)?.wordWrap).toBe(true)
+    expect(cellPreviewRequests.take('t1')?.entry).toBe(sibling.key)
+    service.dispose()
+  })
+
+  it.each(['event', 'summary'])('discards outdated cells and options on a BigQuery revision change by %s', source => {
+    const { service, client, flush, tab } = fixture()
+    service.begin('t1', 'q1')
+    client.emit('q1', { type: 'resultSet.opened', descriptor: descriptor(1, { state: 'open', residence: 'memory', revision: 0 }) })
+    flush()
+    const pin = snapshot(tab().sets[0])
+    service.previews.change('t1', 'q1', pin.cell.entry, pin.base, 0, { wordWrap: true })
+    service.previews.pin('t1', 'q1', pin)
+    cellPreviewRequests.request({ tabId: 't1', ...pin.cell })
+    const revised = descriptor(1, { residence: 'remote', revision: 1 })
+    if (source === 'event') client.emit('q1', { type: 'resultSet.residence', descriptor: revised })
+    else service.finish('t1', 'q1', { summary: summaryOf([revised]) })
+    expect(service.previews.get('t1', 'q1').pinned).toBeUndefined()
+    expect(service.previews.get('t1', 'q1').options.size).toBe(0)
+    expect(cellPreviewRequests.pending('t1')).toBe(false)
+    service.dispose()
+  })
+
+  it('ignores delayed BigQuery switches after a new request for the current revision', () => {
+    const { service, client, flush, tab } = fixture()
+    service.begin('t1', 'q1')
+    client.emit('q1', { type: 'resultSet.opened', descriptor: descriptor(1, { state: 'open', residence: 'memory', revision: 0 }) })
+    flush()
+    const revised = descriptor(1, { residence: 'remote', revision: 2 })
+    client.applySummary(summaryOf([revised]))
+    client.emit('q1', { type: 'resultSet.residence', descriptor: revised })
+    const pin = snapshot(tab().sets[0])
+    service.previews.pin('t1', 'q1', pin)
+    cellPreviewRequests.request({ tabId: 't1', ...pin.cell })
+    for (const revision of [1, 2]) client.emit('q1', { type: 'resultSet.residence', descriptor: { ...revised, revision } })
+    expect(service.previews.get('t1', 'q1').pinned).toBe(pin)
+    expect(cellPreviewRequests.take('t1')).toMatchObject(pin.cell)
+    service.dispose()
+  })
+
+  it('keeps a frozen pin across metadata changes, sorting and removing a different entry', async () => {
+    const { service, client, tab, flush } = fixture()
+    service.begin('t1', 'q1')
+    service.finish('t1', 'q1', { summary: summaryOf([descriptor(1), descriptor(2)]) })
+    const [entry, other] = tab().sets
+    const pin = snapshot(entry)
+    service.previews.pin('t1', 'q1', pin)
+    service.updateResultMeta('t1', 'q1', { type: 'resultSet.meta', generation: 1, resultId: 1, rolledBackPreview: true })
+    flush()
+    expect(tab().sets[0]).not.toBe(entry)
+    const handle = client.handle(1)!, view = fakeView(handle, 7, [{ column: 0, descending: false, mode: 'value' }])
+    handle.sort.mockResolvedValueOnce(view)
+    service.sortBy('t1', entry.key, 0, 'ascending')
+    await settle()
+    expect(service.drawnViewOf('t1', entry.key)).toBe(view)
+    expect(service.removeEntry('t1', other.key)).toBe(true)
+    expect(service.previews.get('t1', 'q1').pinned).toBe(pin)
+    expect(handle.getCell).not.toHaveBeenCalled()
+    expect(view.getCell).not.toHaveBeenCalled()
+    service.dispose()
+  })
+
+  it('preserves an opening request and clears every hidden drawer only on closing Cell Preview', async () => {
+    const { results, settings, dispose } = workbenchFixture()
+    const { previews } = results
+    const pins = ['t1', 't2'].map((id, i) => {
+      results.begin(id, id)
+      results.finish(id, id, { summary: summaryOf([descriptor(i + 1)]) })
+      return snapshot(results.getSnapshot()[id].sets[0])
+    })
+    const request = { tabId: 't1', ...pins[0].cell }
+    cellPreviewRequests.request(request)
+    await settings.choose('queryResults.grid.cellPreview', true)
+    expect(cellPreviewRequests.take('t1')).toEqual(request)
+    previews.pin('t1', 't1', pins[0])
+    previews.pin('t2', 't2', pins[1])
+    cellPreviewRequests.request(request)
+    await settings.choose('queryResults.grid.cellPreviewWidth', 410)
+    expect(previews.get('t1', 't1').pinned).toBe(pins[0])
+    expect(previews.get('t2', 't2').pinned).toBe(pins[1])
+    await settings.choose('queryResults.grid.cellPreview', false)
+    previews.pin('t2', 't2', pins[1])
+    expect(previews.get('t1', 't1').pinned).toBeUndefined()
+    expect(previews.get('t2', 't2').pinned).toBeUndefined()
+    expect(cellPreviewRequests.pending('t1')).toBe(false)
+    dispose()
+  })
+})
+
 describe('results service sorting', () => {
   const sorted = () => {
     const f = fixture()
@@ -1387,6 +1571,60 @@ describe('results service sorting', () => {
     f.service.finish('t1', 'q1', { summary: summaryOf([descriptor(1)]) })
     return { ...f, handle: f.client.handle(1)! }
   }
+  it.each(['swap', 'unmount'])('notifies Cell Preview on the drawn order changing, including Clear Sort by %s', async end => {
+    const { service, handle } = sorted()
+    const key = keyAt(service, 't1', 0)
+    const changes: (ResultView | undefined)[] = []
+    const stop = service.previews.subscribe('t1', () => changes.push(service.drawnViewOf('t1', key)))
+    const other = vi.fn(), stopOther = service.previews.subscribe('t2', other)
+    service.viewShown('t1', key, undefined)
+    const registration = service.registerGrid('t1', key, { selectAll: () => {}, repaint: () => {}, fitColumn: () => {} })
+    const view = fakeView(handle, 7, [{ column: 0, descending: true, mode: 'value' }])
+    handle.sort.mockResolvedValueOnce(view)
+    service.sortBy('t1', key, 0, 'descending')
+    await settle()
+    expect(changes).toEqual([])
+    service.viewShown('t1', key, view)
+    service.viewShown('t1', key, view)
+    const release = service.holdView('t1', key, view)
+    service.clearSort('t1', key)
+    expect(changes).toEqual([view])
+    if (end === 'swap') service.viewShown('t1', key, undefined)
+    registration.dispose()
+    expect(view.close).not.toHaveBeenCalled()
+    expect(changes).toEqual([view, undefined])
+    release()
+    expect(view.close).toHaveBeenCalledOnce()
+    expect(changes).toHaveLength(2)
+    expect(other).not.toHaveBeenCalled()
+    stop()
+    stopOther()
+    service.dispose()
+  })
+
+  it('tracks new sorts without a mounted grid, including a sort that finishes before the grid unmounts', async () => {
+    const { service, handle } = sorted()
+    const key = keyAt(service, 't1', 0)
+    const changes: (number | undefined)[] = []
+    const stop = service.previews.subscribe('t1', () => changes.push(service.drawnViewOf('t1', key)?.viewId))
+    const first = fakeView(handle, 7, [{ column: 0, descending: true, mode: 'value' }])
+    const next = fakeView(handle, 8, [{ column: 0, descending: false, mode: 'value' }])
+    handle.sort.mockResolvedValueOnce(first).mockResolvedValueOnce(next)
+    service.sortBy('t1', key, 0, 'descending')
+    await settle()
+    service.viewShown('t1', key, first)
+    const registration = service.registerGrid('t1', key, { selectAll: () => {}, repaint: () => {}, fitColumn: () => {} })
+    service.sortBy('t1', key, 0, 'ascending')
+    await settle()
+    expect(changes).toEqual([7])
+    registration.dispose()
+    expect(changes).toEqual([7, 8])
+    service.clearSort('t1', key)
+    expect(changes).toEqual([7, 8, undefined])
+    stop()
+    service.dispose()
+  })
+
   it('drops a sort and its filters when a running result switches residence, and says so', async () => {
     const { service, client, flush, tab, timers } = fixture()
     service.begin('t1', 'q1')
@@ -1399,7 +1637,11 @@ describe('results service sorting', () => {
     await settle()
     flush()
     expect(service.sortOf('t1', keyAt(service, 't1', 0))).toMatchObject({ view, sorting: false })
+    const changed = vi.fn(() => service.drawnViewOf('t1', keyAt(service, 't1', 0)))
+    const stop = service.previews.subscribe('t1', changed)
     client.emit('q1', { type: 'resultSet.residence', descriptor: descriptor(1, { index: 0, residence: 'remote', revision: 1, rowsTotal: 5_000 }) })
+    expect(changed).toHaveReturnedWith(undefined)
+    stop()
     flush()
     timers.advance(1_000)
     expect(service.sortOf('t1', keyAt(service, 't1', 0))).toBeUndefined()
