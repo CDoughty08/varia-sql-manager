@@ -1,25 +1,38 @@
 // Shared by the results smoke suites and grid-bench.mjs.
+import { expect } from './smoke.mjs'
 import { outputPane, part } from './ui.mjs'
 
-/** The box of Dockview's sash right above the output pane, the one between it and the query editor. */
-async function outputSash(page) {
-  const outputTop = (await outputPane(page).boundingBox()).y
-  return (await Promise.all((await page.locator('.dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash:not(.dv-disabled)').all()).map(item => item.boundingBox())))
-    .filter(box => box && box.y < outputTop).sort((a, b) => b.y - a.y)[0]
-}
-
-/** Drags that sash from its middle to `y`. */
-async function dragOutputSash(page, sash, y) {
-  await page.mouse.move(sash.x + sash.width / 2, sash.y + sash.height / 2)
+/** Grow a docked output by a signed distance. Accept a window or a specific outputPane locator. */
+export async function resizeOutputBy(scope, pixels) {
+  const output = outputPane(scope), page = output.page()
+  // The content lives in an overlay. Its dock tab still belongs to the group, even when hidden.
+  // Hit-test that group's top edge so a neighboring split can never supply the sash.
+  let sash
+  await expect.poll(async () => {
+    sash = await output.evaluate((pane, selector) => {
+      const doc = pane.ownerDocument
+      const group = doc.querySelector(`[data-pane-tab="${pane.dataset.outputPanel}"][data-pane-workspace="sql"]`)?.closest('.dv-groupview')
+      if (!group) return
+      const box = group.getBoundingClientRect(), x = box.x + box.width / 2
+      const hit = doc.elementFromPoint(x, box.top)?.closest(selector)
+      if (hit) return { x, y: box.top }
+    }, part.outputSash)
+    return sash
+  }, { message: 'The dock sash above the output should be available' }).toBeDefined()
+  const { x, y } = sash
+  await page.mouse.move(x, y)
   await page.mouse.down()
-  await page.mouse.move(sash.x + sash.width / 2, y, { steps: 5 })
-  await page.mouse.up()
+  // Dockview measures the drag from the first movement.
+  try {
+    await page.mouse.move(x + 1, y)
+    await page.mouse.move(x, y - pixels, { steps: 5 })
+  } finally { await page.mouse.up() }
 }
 
 /** Gives the output pane most of the window by dragging the sash above it up: the editor keeps a few lines. */
-export async function enlargeOutput(page) {
-  const sash = await outputSash(page)
-  await dragOutputSash(page, sash, Math.max(150, sash.y - 300))
+export async function enlargeOutput(scope) {
+  const top = (await outputPane(scope).boundingBox()).y
+  if (top > 150) await resizeOutputBy(scope, Math.min(300, top - 150))
 }
 
 /**
@@ -28,12 +41,11 @@ export async function enlargeOutput(page) {
  * window chrome, which differ between machines. Returns the stack's height: within a pixel of `height` unless a pane's
  * minimum stopped the sash.
  */
-export async function sizeResultStack(page, height) {
-  const stackHeight = () => page.locator(part.resultStack).evaluate(stack => stack.clientHeight)
+export async function sizeResultStack(scope, height) {
+  const stackHeight = () => outputPane(scope).locator(part.resultStack).evaluate(stack => stack.clientHeight)
   let current = await stackHeight()
   for (let attempt = 0; attempt < 3 && Math.abs(current - height) > 1; attempt++) {
-    const sash = await outputSash(page)
-    await dragOutputSash(page, sash, sash.y + sash.height / 2 + current - height)
+    await resizeOutputBy(scope, height - current)
     current = await stackHeight()
   }
   return current
@@ -41,12 +53,11 @@ export async function sizeResultStack(page, height) {
 
 /** Makes the output pane about `height` pixels tall by dragging the sash above it (the editor takes the rest; a pane's
  *  minimum may stop it). Returns the pane's height. */
-export async function sizeOutput(page, height) {
-  const paneHeight = async () => (await outputPane(page).boundingBox()).height
+export async function sizeOutput(scope, height) {
+  const paneHeight = async () => (await outputPane(scope).boundingBox()).height
   let current = await paneHeight()
   for (let attempt = 0; attempt < 3 && Math.abs(current - height) > 2; attempt++) {
-    const sash = await outputSash(page)
-    await dragOutputSash(page, sash, sash.y + sash.height / 2 + current - height)
+    await resizeOutputBy(scope, height - current)
     current = await paneHeight()
   }
   return current

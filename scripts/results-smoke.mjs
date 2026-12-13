@@ -1412,6 +1412,8 @@ try {
   // Clicking an XML link opens Cell Preview beside the grid; Open Value in New Tab promotes it to a full XML tab.
   await forXml.click()
   await expect(cellPreview(page)).toBeVisible()
+  await expect(cellPreview(page).getByRole('textbox')).toBeVisible()
+  await expect(textbox()).toHaveCount(1)
   await expect(queryTabs()).toHaveCount(1)
   await cellPreview(page).getByRole('button', { name: 'Open Value in New Tab', exact: true }).click()
   const forXmlName = 'XML_F52E2B61-18A1-11d1-B105-00805F49916B1.xml'
@@ -1699,6 +1701,8 @@ try {
   // Copying an empty Monaco selection can copy the current line. Require both lines after the editor remounts.
   expect(selectedMessages).toContain('Completion time:')
   const messagesBox = messages(page).getByRole('textbox')
+  await expect(messagesBox).toBeVisible()
+  await expect(textbox()).toHaveCount(1)
   const previousLog = await messagesBox.elementHandle()
   await outputTab(/^Results/).click()
   await expect.poll(() => previousLog.evaluate(element => element.isConnected)).toBe(false)
