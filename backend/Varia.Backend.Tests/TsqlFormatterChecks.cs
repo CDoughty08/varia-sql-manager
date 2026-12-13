@@ -1562,5 +1562,23 @@ internal static class TsqlFormatterChecks
             && l1l2.FormattedSql.Contains("( a ) COLLATE DATABASE_DEFAULT", StringComparison.Ordinal)
             && l1l2.FormattedSql.Contains("\nOPTION (RECOMPILE);", StringComparison.Ordinal),
             $"R3-L1/L2: Parenthesized COLLATE preserves inner spaces and OPTION preserves newline past >8 comment tokens: {l1l2.AbortReason ?? l1l2.FormattedSql}");
+
+        // Round 4 H2: River mode preserves exact order for `FROM a JOIN b ON a.Id = b.Id, c` (never reordering c before JOIN b)
+        var r4H2 = Fmt(service, "SELECT a.Id FROM dbo.Orders a JOIN dbo.Customers b ON a.CustomerId = b.Id, -- cross\ndbo.OrderNotes c;",
+            options: new { clauseAlign = "river" });
+        var idxJoin = r4H2.FormattedSql.IndexOf("JOIN dbo.Customers b", StringComparison.Ordinal);
+        var idxCross = r4H2.FormattedSql.IndexOf("dbo.OrderNotes c", StringComparison.Ordinal);
+        check(!r4H2.Aborted && r4H2.Report.Verified && r4H2.Report.Idempotent
+            && idxJoin >= 0 && idxCross > idxJoin
+            && r4H2.FormattedSql.Contains("-- cross", StringComparison.Ordinal),
+            $"R4-H2: River FROM ... JOIN ..., table keeps comma table after JOIN with trailing comment: {r4H2.AbortReason ?? r4H2.FormattedSql}");
+
+        // Round 4 L1: Mixed-case consecutive `1 = 1` anchors under Casing OFF coalesce into one contiguous removed slice
+        var r4L1 = Fmt(service, "select Id from dbo.Orders where 1 = 1 and 1 = 1 AND 1 = 2;",
+            options: new { whereAnchor = "removeExisting" },
+            enabledClasses: new { layout = true, casing = false, normalize = false, rewrite = true });
+        check(!r4L1.Aborted && r4L1.Report.Verified && r4L1.Report.Idempotent
+            && r4L1.FormattedSql.Contains("where 1 = 2;", StringComparison.Ordinal),
+            $"R4-L1: Mixed-case consecutive leading `1 = 1` anchors before `1 = 2` verify under Casing OFF: {r4L1.AbortReason ?? r4L1.FormattedSql}");
     }
 }

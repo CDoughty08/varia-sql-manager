@@ -1358,14 +1358,21 @@ internal sealed class TsqlStatementPrinter
 
         if (from.TableReferences.Count > 1)
         {
-            var commaTables = new List<Doc> { joinSteps[0].Body };
+            var lastStep = joinSteps[^1];
+            var commaTables = new List<Doc> { lastStep.Body };
+            var prevTr = from.TableReferences[0];
             for (var i = 1; i < from.TableReferences.Count; i++)
             {
+                var curTr = from.TableReferences[i];
+                var commaTrail = ctx.Stream.TryTakeTrailingCommentAfterOptionalComma(prevTr.LastTokenIndex, curTr.FirstTokenIndex);
                 commaTables.Add(Doc.Text(","));
+                if (commaTrail is not null)
+                    commaTables.Add(Doc.LineSuffix(commaTrail.FormattedText, ctx.Options.TrailCommentGap, commaTrail.IsLineComment));
                 commaTables.Add(Doc.HardLine);
-                commaTables.Add(FormatTableReference(from.TableReferences[i], scope));
+                commaTables.Add(FormatTableReference(curTr, scope));
+                prevTr = curTr;
             }
-            joinSteps[0] = (joinSteps[0].Keyword, Doc.Concat(commaTables), false);
+            joinSteps[^1] = (lastStep.Keyword, Doc.Concat(commaTables), lastStep.IsJoin);
         }
 
         foreach (var (kw, body, isJoin) in joinSteps)
@@ -2090,13 +2097,11 @@ internal sealed class TsqlStatementPrinter
             }
         }
 
-        if (plan.Action == TsqlAnchorAction.RemoveLeadingOrConjunct && plan.RemainingConjuncts is { Count: > 0 } remaining && plan.RemovedAnchors is { Count: > 0 } removed)
+        if (plan.Action == TsqlAnchorAction.RemoveLeadingOrConjunct && plan.RemainingConjuncts is { Count: > 0 } remaining && plan.RemovedAnchorSlices is { Count: > 0 } removed)
         {
-            foreach (var (anchorExpr, andTok, andBefore) in removed)
+            foreach (var removedSlice in removed)
             {
-                var rawAnchor = ctx.Stream.GetRawSlice(anchorExpr.FirstTokenIndex, anchorExpr.LastTokenIndex);
-                var removedText = andBefore ? $"{andTok} {rawAnchor}" : $"{rawAnchor} {andTok}";
-                ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", ruleKey, removedText, null));
+                ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", ruleKey, removedSlice, null));
             }
 
             if (remaining.Count == 1)
@@ -2206,13 +2211,11 @@ internal sealed class TsqlStatementPrinter
             }
         }
 
-        if (plan.Action == TsqlAnchorAction.RemoveLeadingOrConjunct && plan.RemainingConjuncts is { Count: > 0 } remaining && plan.RemovedAnchors is { Count: > 0 } removed)
+        if (plan.Action == TsqlAnchorAction.RemoveLeadingOrConjunct && plan.RemainingConjuncts is { Count: > 0 } remaining && plan.RemovedAnchorSlices is { Count: > 0 } removed)
         {
-            foreach (var (anchorExpr, andTok, andBefore) in removed)
+            foreach (var removedSlice in removed)
             {
-                var rawAnchor = ctx.Stream.GetRawSlice(anchorExpr.FirstTokenIndex, anchorExpr.LastTokenIndex);
-                var removedText = andBefore ? $"{andTok} {rawAnchor}" : $"{rawAnchor} {andTok}";
-                ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", ruleKey, removedText, null));
+                ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", ruleKey, removedSlice, null));
             }
             for (var i = 0; i < remaining.Count; i++)
             {

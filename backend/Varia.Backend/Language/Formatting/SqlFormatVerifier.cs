@@ -1019,6 +1019,8 @@ internal static class SqlFormatVerifier
                 hunk,
                 0,
                 0,
+                allowShiftedRem: true,
+                allowShiftedIns: true,
                 declared,
                 buckets,
                 bucketHeads,
@@ -1046,6 +1048,8 @@ internal static class SqlFormatVerifier
         CodeDiffHunk hunk,
         int remOffset,
         int insOffset,
+        bool allowShiftedRem,
+        bool allowShiftedIns,
         List<DeclaredSubHunk> declared,
         Dictionary<(bool IsRemoved, SqlTokenKind Kind, string Key), List<int>> buckets,
         Dictionary<(bool IsRemoved, SqlTokenKind Kind, string Key), int> bucketHeads,
@@ -1077,7 +1081,12 @@ internal static class SqlFormatVerifier
 
             if (isRemovedPass && remOffset >= hunk.Removed.Count) continue;
             if (!isRemovedPass && insOffset >= hunk.Inserted.Count) continue;
-            if (isShifted && shiftedBuckets is null) continue;
+            if (isShifted)
+            {
+                if (shiftedBuckets is null) continue;
+                if (isRemovedPass && !allowShiftedRem) continue;
+                if (!isRemovedPass && !allowShiftedIns) continue;
+            }
 
             var leadTok = isRemovedPass ? hunk.Removed[remOffset] : hunk.Inserted[insOffset];
             var bucketKey = (isRemovedPass, leadTok.Kind, allowCaseDiff && IsCaseable(leadTok.Kind) ? leadTok.Text.ToUpperInvariant() : leadTok.Text);
@@ -1085,7 +1094,8 @@ internal static class SqlFormatVerifier
             if (!isShifted)
             {
                 if (!buckets.TryGetValue(bucketKey, out var candidates)) continue;
-                var head = bucketHeads.GetValueOrDefault(bucketKey, 0);
+                var prevHead = bucketHeads.GetValueOrDefault(bucketKey, 0);
+                var head = prevHead;
                 while (head < candidates.Count && used[candidates[head]]) head++;
                 bucketHeads[bucketKey] = head;
 
@@ -1124,12 +1134,17 @@ internal static class SqlFormatVerifier
                     groupLastOrigPos[sub.GroupId] = curOrigPos;
                     chosen.Add(subIdx);
 
+                    var nextAllowShiftedRem = isRemovedPass ? false : allowShiftedRem;
+                    var nextAllowShiftedIns = (!isRemovedPass || sub.Inserted.Count > 0) ? false : allowShiftedIns;
+
                     if (MatchSingleHunk(
                         origCode,
                         fmtCode,
                         hunk,
                         remOffset + sub.Removed.Count,
                         insOffset + sub.Inserted.Count,
+                        nextAllowShiftedRem,
+                        nextAllowShiftedIns,
                         declared,
                         buckets,
                         bucketHeads,
@@ -1150,13 +1165,15 @@ internal static class SqlFormatVerifier
                     groupLastOrigPos[sub.GroupId] = prevOrigPos;
                     groupNextOrder[sub.GroupId] = sub.OrderInGroup;
                     used[subIdx] = false;
-                    if (cIdx < bucketHeads[bucketKey]) bucketHeads[bucketKey] = cIdx;
                 }
+
+                bucketHeads[bucketKey] = prevHead;
             }
             else
             {
                 if (!shiftedBuckets!.TryGetValue(bucketKey, out var sCandidates)) continue;
-                var sHead = shiftedHeads!.GetValueOrDefault(bucketKey, 0);
+                var prevSHead = shiftedHeads!.GetValueOrDefault(bucketKey, 0);
+                var sHead = prevSHead;
                 while (sHead < sCandidates.Count && used[sCandidates[sHead].SubIdx]) sHead++;
                 shiftedHeads![bucketKey] = sHead;
 
@@ -1176,10 +1193,19 @@ internal static class SqlFormatVerifier
                     var len = expectedSeq.Count;
 
                     // Mathematically exact boundary-shift check:
-                    // 1. The `shift` tokens immediately preceding `streamPos` in `origCode`/`fmtCode` MUST match `expected[0..shift]`.
+                    // 1. When at hunk start (`actualOff == 0`), the preceding `shift` tokens MUST be true unchanged
+                    //    anchor tokens present in BOTH `origCode[OrigStart - shift..]` and `fmtCode[FmtStart - shift..]`.
+                    //    When chaining after an earlier shifted edit (`actualOff > 0`), verify against `stream[streamPos - shift..]`.
                     // 2. The actual slice at `actualOff` MUST match `expected[shift..len]` followed by `expected[0..shift]`.
-                    if (streamPos < shift
-                        || !TokenRangeMatches(stream, streamPos - shift, expectedSeq, 0, shift, allowCaseDiff)
+                    var anchorValid = actualOff == 0
+                        ? (hunk.OrigStart >= shift
+                            && hunk.FmtStart >= shift
+                            && TokenRangeMatches(origCode, hunk.OrigStart - shift, expectedSeq, 0, shift, allowCaseDiff)
+                            && TokenRangeMatches(fmtCode, hunk.FmtStart - shift, expectedSeq, 0, shift, allowCaseDiff))
+                        : (streamPos >= shift
+                            && TokenRangeMatches(stream, streamPos - shift, expectedSeq, 0, shift, allowCaseDiff));
+
+                    if (!anchorValid
                         || !TokenRangeMatches(actualList, actualOff, expectedSeq, shift, len - shift, allowCaseDiff)
                         || !TokenRangeMatches(actualList, actualOff + (len - shift), expectedSeq, 0, shift, allowCaseDiff))
                     {
@@ -1201,6 +1227,8 @@ internal static class SqlFormatVerifier
                         hunk,
                         remOffset + sub.Removed.Count,
                         insOffset + sub.Inserted.Count,
+                        allowShiftedRem: isRemovedPass ? true : allowShiftedRem,
+                        allowShiftedIns: !isRemovedPass ? true : allowShiftedIns,
                         declared,
                         buckets,
                         bucketHeads,
@@ -1221,8 +1249,9 @@ internal static class SqlFormatVerifier
                     groupLastOrigPos[sub.GroupId] = prevOrigPos;
                     groupNextOrder[sub.GroupId] = sub.OrderInGroup;
                     used[subIdx] = false;
-                    if (cIdx < shiftedHeads![bucketKey]) shiftedHeads![bucketKey] = cIdx;
                 }
+
+                shiftedHeads![bucketKey] = prevSHead;
             }
         }
 

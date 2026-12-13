@@ -1669,6 +1669,47 @@ internal static class SqlFormatCoreChecks
             Behavior: JsonSerializer.SerializeToElement(new { parseFailurePolicy = "skipStatement", insertFinalNewline = false }, WireJson)));
         check(pass2ErrorRes.Aborted && !pass2ErrorRes.Report.Verified && pass2ErrorRes.FormattedSql == "SELECT 1;",
             "Round 3 C2: Format hard-aborts when Pass 2 encounters parse errors after a clean Pass 1");
+
+        // Round 4 H1: Failed speculative backtracking restores bucketHeads/shiftedHeads cleanly (never corrupting later hunks)
+        var r4H1 = SqlFormatVerifier.Verify(
+            "SELECT b, t FROM dbo.T AS t;",
+            "SELECT t..b, t.t FROM dbo.T AS t;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits:
+            [
+                new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t."),
+                new DeclaredTokenEdit("rewrite", "customDot", null, "."),
+                new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t."),
+                new DeclaredTokenEdit("rewrite", "altCombined", null, "t..")
+            ]);
+        // Also test the exact exact-count backtracking case where hunk 0 tries `[t, .]` + `[.]` vs `[t, ., .]` and hunk 1 needs shifted `[t, .]`:
+        var r4H1Exact = SqlFormatVerifier.Verify(
+            "SELECT t, b, t FROM dbo.T AS t;",
+            "SELECT t..t, t.b, t.t FROM dbo.T AS t;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits:
+            [
+                new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t."),
+                new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t."),
+                new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t.."),
+            ]);
+        check(!r4H1.Verified && r4H1Exact.Verified,
+            $"Round 4 H1: Bucket cursor save/restore across speculative backtracking verifies cleanly: {r4H1Exact.AbortReason}");
+
+        // Round 4 M1: Disallow boundary-shifted match after an unshifted edit inside the same hunk (`SELECT b = 1 = a`)
+        var r4M1 = SqlFormatVerifier.Verify(
+            "SELECT a AS b FROM dbo.T;",
+            "SELECT b = 1 = a FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits:
+            [
+                new DeclaredTokenEdit("normalize", "colAliasStyle", "a AS b", "b = a"),
+                new DeclaredTokenEdit("rewrite", "injected", null, "= 1")
+            ]);
+        check(!r4M1.Verified, "Round 4 M1: Reversed-token smuggling `= 1` -> `1 =` after unshifted `b =` in same hunk is REJECTED");
     }
 
     private sealed class SecondPassParseErrorFormatter(SqlFormatDialect dialect) : ISqlDialectFormatter

@@ -58,7 +58,7 @@ internal sealed record TsqlCteColumnSet(IReadOnlyList<string> Columns, bool Comp
 internal sealed record TsqlAnchorPlan(
     TsqlAnchorAction Action,
     List<BooleanExpression>? RemainingConjuncts = null,
-    List<(BooleanExpression AnchorExpr, string AndKeyword, bool AndBefore)>? RemovedAnchors = null);
+    List<string>? RemovedAnchorSlices = null);
 
 /// <summary>
 /// AST scope resolution and Rewrite planners for <c>qualifyColumns</c>, <c>autoGenAliases</c>,
@@ -693,34 +693,55 @@ internal sealed class TsqlScopeAndRewriteRules
                 return new TsqlAnchorPlan(TsqlAnchorAction.None);
 
             var remaining = new List<BooleanExpression>();
-            var removed = new List<(BooleanExpression, string, bool)>();
+            var removedSlices = new List<string>();
             for (var i = 0; i < conjuncts.Count; i++)
             {
-                var c = conjuncts[i];
-                if (IsOneEqualsOne(c))
+                if (!IsOneEqualsOne(conjuncts[i]))
                 {
-                    var andBefore = i > firstRemainingIdx;
-                    var andText = "AND";
-                    if (stream is not null)
+                    remaining.Add(conjuncts[i]);
+                    continue;
+                }
+
+                // Coalesce contiguous runs of removed `1 = 1` anchors into a single exact source slice
+                // (e.g. `1 = 1 and 1 = 1 AND` or `AND 1 = 1 and 1 = 1`) so mixed-case consecutive runs
+                // verify and boundary-shift cleanly as one contiguous unit under Casing: OFF!
+                var runStart = i;
+                var runEnd = i;
+                while (runEnd + 1 < conjuncts.Count && IsOneEqualsOne(conjuncts[runEnd + 1]))
+                    runEnd++;
+
+                var andBefore = runStart > firstRemainingIdx;
+                string slice;
+                if (stream is not null)
+                {
+                    if (andBefore)
                     {
-                        var andIdx = andBefore
-                            ? stream.FindTokenIndex(TSqlTokenType.And, conjuncts[i - 1].LastTokenIndex + 1, c.FirstTokenIndex - 1)
-                            : stream.FindTokenIndex(TSqlTokenType.And, c.LastTokenIndex + 1, conjuncts[i + 1].FirstTokenIndex - 1);
-                        if (andIdx >= 0 && !string.IsNullOrEmpty(stream[andIdx].Text))
-                            andText = stream[andIdx].Text!;
+                        var leadAndIdx = stream.FindTokenIndex(TSqlTokenType.And, conjuncts[runStart - 1].LastTokenIndex + 1, conjuncts[runStart].FirstTokenIndex - 1);
+                        var startTok = leadAndIdx >= 0 ? leadAndIdx : conjuncts[runStart].FirstTokenIndex;
+                        slice = stream.GetRawSlice(startTok, conjuncts[runEnd].LastTokenIndex);
                     }
-                    removed.Add((c, andText, andBefore));
+                    else
+                    {
+                        var trailAndIdx = stream.FindTokenIndex(TSqlTokenType.And, conjuncts[runEnd].LastTokenIndex + 1, conjuncts[runEnd + 1].FirstTokenIndex - 1);
+                        var endTok = trailAndIdx >= 0 ? trailAndIdx : conjuncts[runEnd].LastTokenIndex;
+                        slice = stream.GetRawSlice(conjuncts[runStart].FirstTokenIndex, endTok);
+                    }
                 }
                 else
                 {
-                    remaining.Add(c);
+                    var parts = new List<string>();
+                    for (var k = runStart; k <= runEnd; k++)
+                        parts.Add(andBefore ? "AND 1 = 1" : "1 = 1 AND");
+                    slice = string.Join(' ', parts);
                 }
+                removedSlices.Add(slice);
+                i = runEnd;
             }
 
-            if (removed.Count == 0 || remaining.Count == 0)
+            if (removedSlices.Count == 0 || remaining.Count == 0)
                 return new TsqlAnchorPlan(TsqlAnchorAction.None);
 
-            return new TsqlAnchorPlan(TsqlAnchorAction.RemoveLeadingOrConjunct, remaining, removed);
+            return new TsqlAnchorPlan(TsqlAnchorAction.RemoveLeadingOrConjunct, remaining, removedSlices);
         }
 
         return new TsqlAnchorPlan(TsqlAnchorAction.None);
