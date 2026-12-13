@@ -17,7 +17,7 @@ Open the **Query History** tab from:
 - **Date grouping:** Entries are grouped into **Today**, **Yesterday**, **This Week**, and **Older**.
 - **Actions on a selected entry:**
   - **Open in New Tab:** Opens the full SQL in a new query tab with the matching dialect and connection target.
-  - **Insert at Caret:** Inserts the SQL into the active query editor at the current caret or selection as one undoable edit.
+  - **Insert at Caret:** Inserts the SQL into the most recently active query at its caret or selection as one undoable edit. Switching tabs or dialect panes, editing the query or closing it while the history entry loads cancels the insert. If no query is open and none opens while you wait, Varia creates a new query even if you switch between tools. Repeated clicks for the same entry and destination while an insert is pending make a single edit. If you choose another query and request the entry again, the latest request wins.
   - **Copy SQL:** Copies the full SQL text to the clipboard.
   - **Diff with Active Tab:** Compares the selected history entry against the active SQL query tab in a read-only Monaco diff editor (side-by-side or inline).
   - **Pin / Unpin:** Protects important queries from ring-buffer eviction.

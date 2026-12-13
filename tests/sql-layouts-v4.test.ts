@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
 import { createDockview, type IContentRenderer } from 'dockview-react'
-import { defaultWorkspaceLayout, parseLayoutState } from '../src/shared/layouts'
+import { defaultWorkspaceLayout, parseLayoutState } from '../src/shared/legacy-sql-layouts'
 import { defaultSsisLayout, ssisLayoutFile } from '../src/shared/ssis-studio/layouts'
 import { parseSqlLayoutFile, upgradeSqlLayoutState } from '../src/shared/sql-layout-upgrade'
 import { defaultSqlLayout, emptySqlLayoutState, parseSqlLayout, parseSqlLayoutState, sqlLayoutFile, type SqlWorkspaceLayout } from '../src/shared/sql-layouts-v4'

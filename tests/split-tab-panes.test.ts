@@ -19,7 +19,6 @@ import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
 // This suite tests which query owns the mounted view. PlanViewer has its own worker and canvas suite.
 vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: () => null }))
-vi.mock('../src/renderer/src/plans/RetainedPlans', () => ({ default: () => null }))
 
 const statisticsSummary = (bytes: number): QueryResult => ({ status: 'completed', clientStatistics: { counters: { BytesSent: bytes }, collectionElapsedMs: bytes } }) as QueryResult
 
@@ -87,15 +86,13 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Compilation failed.')
   })
 
-  it('samples the selected execution behind SSIS, but stops for Plan history and a replacement run', async () => {
+  it('opens Plan History independently of a still-selected execution, and stops sampling for a replacement run', async () => {
     const f = workbenchFixture()
     cleanups.push(f.dispose)
     const tab = f.documents.create('Live.sql', 'SELECT 1', 'master')
     f.results.begin(tab.id, 'run')
     const plans = { [tab.id]: { queryId: 'run', running: true, model: emptyLivePlan, note: '' } }
-    const retained = { entries: [] }
-    const workbench = { ...f, retainedPlans: { subscribe: () => () => {}, getSnapshot: () => retained },
-      queryPlans: { subscribe: () => () => {}, getSnapshot: () => plans } } as unknown as Workbench
+    const workbench = { ...f, queryPlans: { subscribe: () => () => {}, getSnapshot: () => plans } } as unknown as Workbench
     const hidden = f.panes.getSnapshot()
     f.panes.set({ ...hidden, plan: true })
     await act(async () => {
@@ -105,9 +102,10 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     const sampling = () => f.panes.livePlanVisible(tab.id, 'run')
     expect(sampling()).toBe(true)
     const history = Array.from(host.querySelectorAll('button')).find(button => button.textContent?.startsWith('Plan history'))!
-    act(() => history.click())
-    expect(sampling()).toBe(false)
-    act(() => history.click())
+    await act(async () => history.click())
+    expect(f.documents.getSnapshot().activeId).toBe(f.planHistory.getSnapshot().documentId)
+    expect(f.documents.get(f.documents.getSnapshot().activeId)?.kind).toBe('planHistory')
+    expect(sampling()).toBe(true)
     act(() => f.panes.set(hidden, undefined, undefined, { editor: true, plan: true }))
     expect(sampling()).toBe(true)
     expect(f.panes.planOnScreen(tab.id, 'live', 'run')).toBe(false)
@@ -135,6 +133,30 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     await show('shown')
     await show('shown', true)
     expect(panes.planOnScreen('a', 'live', 'shown')).toBe(false)
+  })
+
+  it('treats displaced graphs as hidden for sampling and eviction without hiding a newer run', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { panes } = fixture
+    panes.set({ ...panes.getSnapshot(), plan: true })
+    panes.showPlan('a', 'live', 'run')
+    panes.selectLivePlan('a', 'run')
+    const samples: boolean[] = []
+    panes.subscribeLiveVisibility(() => samples.push(panes.livePlanVisible('a', 'run')))
+    const old = panes.pausePlan('a', 'live', 'run')
+    expect(panes.planOnScreen('a', 'live', 'run')).toBe(false)
+    const resume = panes.pausePlan('a', 'live', 'run')
+    old()
+    expect(panes.livePlanVisible('a', 'run')).toBe(false)
+    resume()
+    expect(samples).toEqual([false, false, true])
+    expect(panes.planOnScreen('a', 'live', 'run')).toBe(true)
+    panes.showPlan('b', 'estimate', 'request')
+    panes.pausePlan('b', 'estimate', 'request')
+    expect(panes.planOnScreen('b', 'estimate', 'request')).toBe(false)
+    panes.showPlan('b', 'estimate', 'next')
+    expect(panes.planOnScreen('b', 'estimate', 'next')).toBe(true)
   })
 
   it('keeps a newly mounted plan registered through a late cleanup', () => {

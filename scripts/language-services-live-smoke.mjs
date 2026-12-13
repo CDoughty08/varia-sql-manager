@@ -1,5 +1,6 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, editorGroupForDocument, editorGroups, editorText, editorTextbox, movePane, dockPopoutBack, popoutDockButton, popoutTabs, queryDatabase, queryServer, submitConnect, suggestionOption, toolbarButton } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, editorGroupForDocument, editorGroups, editorText, editorTextbox, movePane, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, submitConnect, suggestionOption, toolbarButton } from './fixtures/ui.mjs'
+import { checkResultsPopout } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp } from 'node:fs/promises'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -157,7 +158,6 @@ try {
   await context(page, first.connectionId, 'master')
   console.log('Live language UI: both split editors display database-specific completion and hover after switching focus.')
 
-  // Editor groups remain docked in this window; Results is the supported OS popout exercised below.
   await editorTextbox(secondGroup).focus()
   const beforeRefresh = (await editorText(secondGroup)).replaceAll('\u00a0', ' ')
   const marker = await page.evaluate(() => globalThis.__languageRefreshPage = crypto.randomUUID())
@@ -171,24 +171,28 @@ try {
 
   await expect(editorGroups(page)).toHaveCount(2)
   const opened = application.waitForEvent('window', { timeout: 30000 })
-  await movePane(page, 'results', 'window')
+  await movePane(page, 'explorer', 'window')
   const popout = await opened
   popout.setDefaultTimeout(30000)
   popout.on('pageerror', error => failures.push(error.message))
-  await expect(popoutTabs(popout)).toBeVisible()
+  const explorer = popoutTab(popout, 'explorer')
+  await expect(explorer).toBeVisible()
+  await expect(explorer).toHaveAttribute('aria-selected', 'true')
   await expect(editorTextbox(popout)).toHaveCount(0)
   expect(await popout.evaluate(() => typeof window.varia)).toBe('undefined')
   await popout.bringToFront()
   await popoutDockButton(popout).focus()
+  await expect(popoutDockButton(popout)).toBeFocused()
   await suggest(page, editorGroupForDocument(page, first.tab), master)
   await context(page, first.connectionId, 'master')
   await hover(page, editorGroupForDocument(page, first.tab), 'SELECT v.num'.length, 'number', 'int')
   await popout.bringToFront()
   await popoutDockButton(popout).focus()
+  await expect(popoutDockButton(popout)).toBeFocused()
   await suggest(page, editorGroupForDocument(page, second.tab), msdb)
   await context(page, second.connectionId, 'msdb')
   await hover(page, editorGroupForDocument(page, second.tab), 'SELECT j.job'.length, 'job_id', 'uniqueidentifier')
-  console.log('Live language UI: focus returning from the Results OS popout keeps both main-window editors on their own database metadata.')
+  console.log('Live language UI: focus returning from the Object Explorer popout keeps both main-window editors on their own database metadata.')
 
   await dockPopoutBack(popout)
   await expect.poll(() => popout.isClosed()).toBe(true)
@@ -200,7 +204,19 @@ try {
   await documentTab(page, first.tab).click()
   await suggest(page, editorGroupForDocument(page, first.tab), master)
   await context(page, first.connectionId, 'master')
-  console.log('Live language UI: docking Results back and switching editors preserves both live database contexts.')
+  console.log('Live language UI: docking Object Explorer back and switching editors preserves both live database contexts.')
+  await editorTextbox(firstGroup).focus()
+  await page.keyboard.press(`${mod}+A`)
+  await page.keyboard.insertText("PRINT N'Language context'; SELECT 1 AS Value;")
+  await checkResultsPopout(application, page, failures, async () => {
+    await suggest(page, secondGroup, msdb)
+    await context(page, second.connectionId, 'msdb')
+    await hover(page, secondGroup, 'SELECT j.job'.length, 'job_id', 'uniqueidentifier')
+    await suggest(page, firstGroup, master)
+    await context(page, first.connectionId, 'master')
+    await hover(page, firstGroup, 'SELECT v.num'.length, 'number', 'int')
+  })
+  console.log('Live database completion and hover survived focusing Results and docking it back.')
   expect(failures).toEqual([])
   await close()
   if (!process.exitCode) console.log('Live SQL language UI check passed.')
