@@ -3,6 +3,8 @@ import type { MainDiagnosticsSnapshot } from './diagnostics'
 import type { LayoutLoad, LayoutState, WorkspaceLayout } from './layouts'
 import type { SsisLayoutLoad, SsisLayoutState, SsisWorkspaceLayout } from './ssis-studio/layouts'
 import type { InspectorVitalsLoad, InspectorVitalsPrefs } from './inspector-vitals'
+import type { ExplorerPinsLoad, ExplorerPinsState } from './explorer/pins'
+import type { ConnectionFoldersLoad, ConnectionFoldersState } from './connection-folders'
 import type { EstimatedPlanRequest, EstimatedPlanResult } from './estimated-plans'
 import type { QueryParseRequest, QueryParseResult } from './query-parse'
 import type { ConnectContext, ConnectionEnvironmentInput, ConnectionLibraryView, ConnectionProfileInput, ConnectionSaveView, SecretStorageState } from './connections'
@@ -1841,6 +1843,10 @@ export interface VariaApi {
   saveSsisLayouts(state: SsisLayoutState): Promise<ApiResult<void>>
   loadInspectorVitals(): Promise<ApiResult<InspectorVitalsLoad>>
   saveInspectorVitals(prefs: InspectorVitalsPrefs): Promise<ApiResult<InspectorVitalsPrefs>>
+  loadExplorerPins(): Promise<ApiResult<ExplorerPinsLoad>>
+  saveExplorerPins(state: ExplorerPinsState): Promise<ApiResult<ExplorerPinsState>>
+  loadConnectionFolders(): Promise<ApiResult<ConnectionFoldersLoad>>
+  saveConnectionFolders(state: ConnectionFoldersState): Promise<ApiResult<ConnectionFoldersState>>
   importLayout(): Promise<ApiResult<WorkspaceLayout | null>>
   exportLayout(layout: WorkspaceLayout): Promise<ApiResult<boolean>>
   importSsisLayout(): Promise<ApiResult<SsisWorkspaceLayout | null>>

@@ -307,6 +307,131 @@ explorer.context, for a table
   Re&fresh  F5  -+++
   ---
   &Properties  -+++
+explorer.context, for a pinnable table
+  Select Top 1000 Ro&ws  -++-
+  Pee&k  Alt+F12  ----
+  ---
+  &Script Table as >
+    &CREATE To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    &ALTER To >
+      &New Query Editor Window  ----
+      &File…  ----
+      C&lipboard  ----
+    C&REATE OR ALTER To >
+      &New Query Editor Window  ----
+      &File…  ----
+      C&lipboard  ----
+    &DROP To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    DROP A&nd CREATE To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    ---
+    &SELECT To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    &INSERT To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    &UPDATE To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    D&ELETE To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    ---
+    E&XECUTE To >
+      &New Query Editor Window  ----
+      &File…  ----
+      C&lipboard  ----
+  View &Dependencies  ----
+  ---
+  Copy N&ame  -+++
+  ---
+  Rena&me  F2  -+++
+  D&elete  Delete  -+++
+  ---
+  P&in to Server Favorites  -+++
+  ---
+  Re&fresh  F5  -+++
+  ---
+  &Properties  -+++
+explorer.context, for a pinned table
+  Select Top 1000 Ro&ws  -++-
+  Pee&k  Alt+F12  ----
+  ---
+  &Script Table as >
+    &CREATE To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    &ALTER To >
+      &New Query Editor Window  ----
+      &File…  ----
+      C&lipboard  ----
+    C&REATE OR ALTER To >
+      &New Query Editor Window  ----
+      &File…  ----
+      C&lipboard  ----
+    &DROP To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    DROP A&nd CREATE To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    ---
+    &SELECT To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    &INSERT To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    &UPDATE To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    D&ELETE To >
+      &New Query Editor Window  -++-
+      &File…  -++-
+      C&lipboard  -+++
+    ---
+    E&XECUTE To >
+      &New Query Editor Window  ----
+      &File…  ----
+      C&lipboard  ----
+  View &Dependencies  ----
+  ---
+  Copy N&ame  -+++
+  ---
+  Rena&me  F2  -+++
+  D&elete  Delete  -+++
+  ---
+  Unp&in from Server Favorites  -+++
+  ---
+  Re&fresh  F5  -+++
+  ---
+  &Properties  -+++
+explorer.context, for a Pinned Objects folder
+  &Clear Pinned Objects  -+++
+explorer.context, for a Connection Folder
+  &Connect Folder  ++++
+  &Disconnect Folder  -+++
+  ---
+  Re&fresh  F5  -+++
 explorer.context, for a Columns folder still loading
   Re&fresh  F5  -+++
 explorer.context, for a fully loaded Columns folder

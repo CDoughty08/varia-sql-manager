@@ -50,6 +50,8 @@ import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
 import { SqlFormattingProfileStore } from './sql-formatting-profiles'
 import { InspectorVitalsStore } from './inspector-vitals-store'
+import { ExplorerPinsStore } from './explorer-pins-store'
+import { ConnectionFoldersStore } from './connection-folders-store'
 import { ConnectionStore } from './connection-store'
 import { SavedPasswordStore } from './saved-passwords'
 import { ProxyCredentialStore, proxyCredentialsFile } from './proxy-credentials'
@@ -1339,6 +1341,8 @@ app.whenReady().then(async () => {
     smokeProfile
   })
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
+  const explorerPins = new ExplorerPinsStore(join(app.getPath('userData'), 'explorer-pins.json'), { pathsRefused })
+  const connectionFolders = new ConnectionFoldersStore(join(app.getPath('userData'), 'connection-folders.json'), { pathsRefused })
   const formattingProfiles = new SqlFormattingProfileStore(join(app.getPath('userData'), 'sql-formatting-profiles.json'), { smokeProfile })
   const connectionStore = new ConnectionStore(join(profileDirectory, profileFiles.connections.current))
   bigQueryStore = new BigQueryConnectionStore(join(profileDirectory, profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
@@ -1972,6 +1976,10 @@ app.whenReady().then(async () => {
   handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
   handle('varia:inspector-vitals-save', value => inspectorVitals.save(value))
+  handle('varia:explorer-pins-load', () => explorerPins.load())
+  handle('varia:explorer-pins-save', value => explorerPins.save(value))
+  handle('varia:connection-folders-load', () => connectionFolders.load())
+  handle('varia:connection-folders-save', value => connectionFolders.save(value))
   handle('formatting:listState', () => formattingProfiles.listState())
   handle('formatting:saveProfile', value => formattingProfiles.saveProfile(value))
   handle('formatting:deleteProfile', value => formattingProfiles.deleteProfile(value))

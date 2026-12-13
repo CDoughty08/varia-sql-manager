@@ -8,6 +8,8 @@ import { MultiExecutePromptService } from '../services/multi-execute'
 import { SafetyGuardService } from '../services/safety-guard'
 import { SafetyPromptService } from '../services/safety-prompts'
 import { BigQueryStarredService, bindBigQueryExplorerSync } from '../services/bigquery-starred'
+import { ExplorerPinsService } from '../services/explorer-pins'
+import { ConnectionFoldersService } from '../services/connection-folders'
 import { languagesContribution } from '../contributions/languages'
 import { EditorPeekService } from '../languages/EditorPeekService'
 import { indexDefinitionOpener } from '../languages/bigquery-definition'
@@ -220,6 +222,10 @@ export interface Workbench extends Disposable {
   readonly safetyGuard: SafetyGuardService
   /** Per-principal BigQuery Starred Projects shown in Object Explorer. */
   readonly bigQueryStarred: BigQueryStarredService
+  /** Per-server Object Explorer ★ Pinned Objects. */
+  readonly explorerPins: ExplorerPinsService
+  /** User-named Connection Folders shared by Connect Dialog and Object Explorer. */
+  readonly connectionFolders: ConnectionFoldersService
   readonly queries: QueryService
   /** Opt-in encrypted local query execution history tab and recording service. */
   readonly queryHistory: QueryHistoryService
@@ -476,21 +482,34 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notify: input => { notifications.notify(input) }
   })
   const mainWorkspaceBinding = windows.setMainWorkspace(() => workspace.active)
-  // Group by Schema follows its setting (the toolbar button and the palette flip it).
+  // Group by Schema & Group Connections by Folder follow their settings.
   const groupBySchema = { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe }
+  const groupConnectionsByFolder = { get: () => settings.get('objectExplorer.groupConnectionsByFolder'), subscribe: settings.subscribe }
   // Smoke runs (followSystemMotion) reduce motion whenever their emulated media asks, whatever the setting says; they
   // re-read the media after each emulateMedia (scripts/fixtures/smoke.mjs).
   const reducedMotion = followReducedMotion(document.documentElement, { enabled: () => api.followSystemMotion || settings.get('environment.reduceMotionWithSystem'), subscribe: settings.subscribe,
     media: typeof matchMedia === 'function' ? matchMedia(reducedMotionQuery) : undefined })
   if (api.testMode) Object.assign(window, { __variaMotion: { refresh: () => reducedMotion.refresh() } })
   const bigQueryStarred = new BigQueryStarredService({ api })
+  const explorerPins = new ExplorerPinsService({ api, onWarning: message => notifications.notify({ severity: 'warning', key: 'explorer.pins.io', message }) })
+  const connectionFolders = new ConnectionFoldersService({ api, onWarning: message => notifications.notify({ severity: 'warning', key: 'explorer.folders.io', message }) })
+  void explorerPins.load()
+  void connectionFolders.load()
   let onBigQueryStarredLoaded: (() => void) | undefined
   const loadBigQueryStarred = (connectionId: string, principal: string) => {
     void bigQueryStarred.load(connectionId, principal).then(() => { if (!disposed) onBigQueryStarredLoaded?.() }, onUnexpectedError)
   }
   const explorer = new ExplorerService({
-    api, connections, events, schedule: nextFrame, groupBySchema, targets: connectionTargets, windowsClient: platform === 'win32', bigQueryStarred,
-    onMultiSelectNotice: message => { notifications.notify({ severity: 'info', key: 'explorer.multiSelect.engineLock', message }) }
+    api, connections, events, schedule: nextFrame, groupBySchema, groupConnectionsByFolder, pins: explorerPins, connectionFolders, targets: connectionTargets, windowsClient: platform === 'win32', bigQueryStarred,
+    onMultiSelectNotice: message => { notifications.notify({ severity: 'info', key: 'explorer.multiSelect.engineLock', message }) },
+    onMissingPin: ({ label, serverKey, pinKey }) => {
+      notifications.notify({
+        severity: 'warning',
+        key: `explorer.pins.missing.${serverKey}:${pinKey}`,
+        message: `Pinned object “${label}” was not found or is currently inaccessible.`,
+        actions: [{ label: 'Remove Pin', run: () => { explorerPins.unpin(serverKey, pinKey) } }]
+      })
+    }
   }), databaseList = new DatabaseListService(api, connections, events)
   const backend = new BackendStateService(api, connections)
   const updates = new UpdateService(api)
@@ -1100,6 +1119,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     safetyPrompts,
     safetyGuard,
     bigQueryStarred,
+    explorerPins,
+    connectionFolders,
     queries,
     connections,
     backend,
@@ -1314,6 +1335,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       backend.dispose()
       explorer.dispose()
       bigQueryStarred.dispose()
+      explorerPins.dispose()
+      connectionFolders.dispose()
       databaseList.dispose()
       scripting.dispose()
       actions.dispose()

@@ -519,7 +519,7 @@ export const commandCatalog = {
     title: 'Refresh', category: 'Object Explorer', icon: 'refresh', precondition: 'hasConnection', unavailableHint: noServer, methods: ['explorer.children'], providers: both,
     keybindings: [{ key: 'f5', when: "activePanel == 'explorer' && !inputFocus" }],
     menus: [
-      { menu: 'explorer.context', group: '8_refresh', order: 1, mnemonic: 'f', when: '!explorerServerLost && !explorerMultiSelected' },
+      { menu: 'explorer.context', group: '8_refresh', order: 1, mnemonic: 'f', when: '!explorerServerLost && !explorerMultiSelected && !explorerPinnedFolder' },
       { menu: 'explorer.tools', group: '1_tools', order: 3, mnemonic: 'h' }
     ]
   },
@@ -587,12 +587,43 @@ export const commandCatalog = {
   },
   'explorer.collapseAll': {
     title: 'Collapse All', category: 'Object Explorer', icon: 'collapse-all', precondition: 'hasConnection', unavailableHint: noServer, providers: both,
-    menus: [{ menu: 'explorer.tools', group: '1_tools', order: 5, mnemonic: 'a' }]
+    menus: [{ menu: 'explorer.tools', group: '1_tools', order: 6, mnemonic: 'a' }]
   },
   // SSMS 2022's Group by Schema: the inline toolbar button, ⋯ menu, and palette flip the objectExplorer.groupBySchema setting.
   'explorer.groupBySchema': {
     title: 'Group by Schema', category: 'Object Explorer', icon: 'symbol-namespace', keywords: ['schema', 'group', 'folders', 'tree'], toggled: 'explorerGroupBySchema',
     menus: [{ menu: 'explorer.tools', group: '1_tools', order: 4, mnemonic: 'g' }]
+  },
+  // Object Explorer ★ Pinned Objects (per server target) & Connection Folders.
+  'explorer.pinObject': {
+    title: 'Pin to Server Favorites', category: 'Object Explorer', icon: 'pin', keywords: ['pin', 'favorite', 'star', 'bookmark', 'explorer'],
+    precondition: 'hasConnection', unavailableHint: 'Select an object in Object Explorer to pin.', providers: both,
+    menus: [{ menu: 'explorer.context', group: '7_favorites', order: 1, mnemonic: 'i', when: 'explorerNodePinnable && !explorerNodePinned && !explorerServerLost && !explorerMultiSelected' }]
+  },
+  'explorer.unpinObject': {
+    title: 'Unpin from Server Favorites', category: 'Object Explorer', icon: 'pinned', keywords: ['unpin', 'favorite', 'star', 'remove', 'explorer'],
+    precondition: 'hasConnection', unavailableHint: 'Select a pinned object in Object Explorer.', providers: both,
+    menus: [{ menu: 'explorer.context', group: '7_favorites', order: 1, mnemonic: 'i', when: 'explorerNodePinnable && explorerNodePinned && !explorerServerLost && !explorerMultiSelected' }]
+  },
+  'explorer.clearPinnedObjects': {
+    title: 'Clear Pinned Objects', category: 'Object Explorer', icon: 'clear-all', keywords: ['unpin', 'clear', 'pinned', 'favorites', 'explorer'],
+    precondition: 'hasConnection', unavailableHint: 'Select a server with pinned objects in Object Explorer.', providers: both,
+    menus: [{ menu: 'explorer.context', group: '7_favorites', order: 2, mnemonic: 'c', when: 'explorerPinnedFolder && !explorerServerLost && !explorerMultiSelected' }]
+  },
+  'explorer.groupConnectionsByFolder': {
+    title: 'Group Connections by Folder', category: 'Object Explorer', icon: 'folder-library', keywords: ['group', 'folders', 'connections', 'organize', 'tree'],
+    toggled: 'explorerGroupConnectionsByFolder', providers: both,
+    menus: [{ menu: 'explorer.tools', group: '1_tools', order: 5, mnemonic: 'f' }]
+  },
+  'explorer.connectFolder': {
+    title: 'Connect Folder', category: 'Object Explorer', icon: 'plug', keywords: ['connect', 'folder', 'connections', 'servers', 'explorer'], palette: false,
+    precondition: 'backendReady', unavailableHint: 'Select a Connection Folder in Object Explorer.', providers: both,
+    menus: [{ menu: 'explorer.context', group: '0_connect', order: 1, mnemonic: 'c', when: 'explorerConnectionFolder' }]
+  },
+  'explorer.disconnectFolder': {
+    title: 'Disconnect Folder', category: 'Object Explorer', icon: 'debug-disconnect', keywords: ['disconnect', 'folder', 'connections', 'servers', 'explorer'], palette: false,
+    precondition: 'hasConnection', unavailableHint: 'Select a Connection Folder with connected servers in Object Explorer.', providers: both,
+    menus: [{ menu: 'explorer.context', group: '0_connect', order: 2, mnemonic: 'd', when: 'explorerConnectionFolder' }]
   },
   'explorer.newQuery': {
     title: 'New Query', category: 'Object Explorer', icon: 'new-file', precondition: '!documentBusy', unavailableHint: 'Select a server or database in Object Explorer.', providers: both,

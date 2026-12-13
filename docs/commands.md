@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (646)
+## Commands (652)
 
 ### File
 
@@ -343,6 +343,12 @@ keys it uses are listed below.
 | Move Down | `explorer.moveServerDown` | Alt+Down (`explorerFocus && !textInputFocus`) | Alt+Down (`explorerFocus && !textInputFocus`) | ⌥↓ (`explorerFocus && !textInputFocus`) | Always | Object Explorer context menu › Move Down |
 | Collapse All | `explorer.collapseAll` | — | — | — | `hasConnection` | Object Explorer header › More actions › Collapse All |
 | Group by Schema | `explorer.groupBySchema` | — | — | — | Always; checked when `explorerGroupBySchema` | Object Explorer header › More actions › Group by Schema |
+| Pin to Server Favorites | `explorer.pinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Pin to Server Favorites |
+| Unpin from Server Favorites | `explorer.unpinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Unpin from Server Favorites |
+| Clear Pinned Objects | `explorer.clearPinnedObjects` | — | — | — | `hasConnection` | Object Explorer context menu › Clear Pinned Objects |
+| Group Connections by Folder | `explorer.groupConnectionsByFolder` | — | — | — | Always; checked when `explorerGroupConnectionsByFolder` | Object Explorer header › More actions › Group Connections by Folder |
+| Connect Folder (not in the palette) | `explorer.connectFolder` | — | — | — | `backendReady` | Object Explorer context menu › Connect Folder |
+| Disconnect Folder (not in the palette) | `explorer.disconnectFolder` | — | — | — | `hasConnection` | Object Explorer context menu › Disconnect Folder |
 | New Query | `explorer.newQuery` | — | — | — | `!documentBusy` | Object Explorer context menu › New Query; Search Objects result context menu › New Query |
 | New Multi-Server Query | `explorer.newMultiServerQuery` | — | — | — | `hasConnection && !documentBusy` | Object Explorer context menu › New Multi-Server Query |
 | New Cross-Engine SELECT… | `explorer.newCrossEngineQuery` | — | — | — | `hasConnection && !documentBusy` | Object Explorer context menu › New Cross-Engine SELECT… |
@@ -1019,8 +1025,10 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_connect` | **C**onnect Folder | `explorer.connectFolder` | `explorerConnectionFolder` |
 | `0_connect` | **C**onnect… | `connection.connect` | `(explorerNode == 'server' && !explorerMultiSelected) \|\| explorerNode == 'background'` |
 | `0_connect` | **D**isconnect | `connection.disconnect` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
+| `0_connect` | **D**isconnect Folder | `explorer.disconnectFolder` | `explorerConnectionFolder` |
 | `0_connect` | Disc**o**nnect and Remove from Explorer | `connection.disconnectAndRemove` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
 | `0_connect` | **R**econnect… | `connection.reconnect` | `explorerServerLost && !explorerMultiSelected` |
 | `0_connect` | R**e**connect All | `connection.reconnectAll` | `((explorerNode == 'server' && explorerServerLost) \|\| explorerNode == 'background') && hasReconnectableConnection && !explorerMultiSelected` |
@@ -1089,6 +1097,9 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `6_state` | **U**nlock… | `explorer.unlock` | `explorerActionUnlock != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `7_edit` | Rena**m**e | `explorer.rename` | `explorerActionRename != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `7_edit` | D**e**lete | `explorer.delete` | `explorerActionDelete != '' && explorerNode != 'background' && !explorerMultiSelected` |
+| `7_favorites` | P**i**n to Server Favorites | `explorer.pinObject` | `explorerNodePinnable && !explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
+| `7_favorites` | Unp**i**n from Server Favorites | `explorer.unpinObject` | `explorerNodePinnable && explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
+| `7_favorites` | **C**lear Pinned Objects | `explorer.clearPinnedObjects` | `explorerPinnedFolder && !explorerServerLost && !explorerMultiSelected` |
 | `7_multi` | **R**efresh Selected | `explorer.refreshSelected` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
 | `7_multi` | **C**lear Selection | `explorer.clearMultiSelect` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
 | `7_multidisconnect` | **D**isconnect Selected | `explorer.disconnectSelected` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
@@ -1096,7 +1107,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `7_order` | Move Do**w**n | `explorer.moveServerDown` | `explorerNode == 'server' && !explorerMultiSelected` |
 | `7_select` | **S**elect All SQL Servers | `explorer.selectAllSqlServers` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected && explorerProvider == 'sqlserver' && explorerSameEngineMultiple` |
 | `7_select` | **S**elect All BigQuery Projects | `explorer.selectAllBigQueryProjects` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected && explorerProvider == 'bigquery' && explorerSameEngineMultiple` |
-| `8_refresh` | Re**f**resh | `explorer.refresh` | `!explorerServerLost && !explorerMultiSelected` |
+| `8_refresh` | Re**f**resh | `explorer.refresh` | `!explorerServerLost && !explorerMultiSelected && !explorerPinnedFolder` |
 | `9_properties` | **P**roperties | `explorer.properties` | `explorerActionProperties != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `9_properties` | **P**roperties | `ssis.folderProperties` | `explorerNode == 'ssisFolder' && ssisVerbFolderProperties != ''` |
 | `9_properties` | **P**roperties | `ssis.projectProperties` | `explorerNode == 'ssisProject' && ssisVerbProjectProperties != ''` |
@@ -1570,6 +1581,7 @@ Click the ⋯ button at the end of the Object Explorer header, or press Enter or
 | `1_tools` | F**i**lter Settings… | `explorer.filter` | Always |
 | `1_tools` | Refres**h** | `explorer.refresh` | Always |
 | `1_tools` | **G**roup by Schema | `explorer.groupBySchema` | Always |
+| `1_tools` | Group Connections by **F**older | `explorer.groupConnectionsByFolder` | Always |
 | `1_tools` | Collapse **A**ll | `explorer.collapseAll` | Always |
 | `2_move` | Dock **L**eft | `pane.dockLeft` | Always |
 | `2_move` | Dock **R**ight | `pane.dockRight` | Always |
@@ -1726,7 +1738,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (251)
+## Context keys (256)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1927,6 +1939,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisVerbEnvironmentProperties` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Environment Properties: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
 | `explorerLoading` | boolean | state | Object Explorer is loading or waiting to load nodes. |
 | `explorerGroupBySchema` | boolean | state | Object Explorer groups each database's objects by schema (Group by Schema). |
+| `explorerGroupConnectionsByFolder` | boolean | state | Object Explorer groups server roots under their Connection Folders (Group Connections by Folder). |
 | `scriptingRunning` | boolean | state | A Script As request is running. |
 | `hasNotifications` | boolean | state | A notification toast is showing or waiting to show. |
 | `explorerNode` | `'background'`, `'folder'`, `'server'`, `'login'`, `'serverRole'`, `'credential'`, `'cryptographicProvider'`, `'audit'`, `'serverAuditSpecification'`, `'backupDevice'`, `'linkedServer'`, `'serverTrigger'`, `'database'`, `'user'`, `'databaseRole'`, `'applicationRole'`, `'schema'`, `'assembly'`, `'asymmetricKey'`, `'certificate'`, `'symmetricKey'`, `'columnMasterKey'`, `'columnEncryptionKey'`, `'databaseAuditSpecification'`, `'databaseTrigger'`, `'externalDataSource'`, `'externalFileFormat'`, `'fullTextCatalog'`, `'fullTextStoplist'`, `'partitionScheme'`, `'partitionFunction'`, `'searchPropertyList'`, `'planGuide'`, `'table'`, `'view'`, `'synonym'`, `'procedure'`, `'function'`, `'sequence'`, `'type'`, `'tableType'`, `'xmlSchemaCollection'`, `'rule'`, `'default'`, `'securityPolicy'`, `'column'`, `'key'`, `'constraint'`, `'trigger'`, `'index'`, `'statistic'`, `'parameter'`, `'returnValue'`, `'ssisCatalog'`, `'ssisFolder'`, `'ssisProject'`, `'ssisPackage'`, `'ssisEnvironment'`, `'agent'`, `'agentJobActivity'`, `'agentJob'`, `'agentAlert'`, `'agentOperator'`, `'agentProxySubsystem'`, `'agentProxy'`, `'agentErrorLog'`, `'bqProject'`, `'bqDataset'`, `'bqTable'`, `'bqView'`, `'bqMaterializedView'`, `'bqExternalTable'`, `'bqRoutine'`, `'bqModel'`, `'bqColumn'`, `''` | target | The kind of Object Explorer node the menu is for: 'folder', an object kind from `src/shared/explorer/catalog.ts`, or 'background' for the empty area below the servers. |
@@ -1946,6 +1959,10 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerServerLinux` | boolean | target | The menu is for a node on SQL Server on Linux. |
 | `explorerProvider` | `''`, `'sqlserver'`, `'bigquery'` | target | The engine of the server the Object Explorer node the menu is for is on: 'sqlserver' or 'bigquery', or '' for the empty area. Items whose `providers` lack it are left out. |
 | `explorerBigQueryProjectRole` | `''`, `'billing'`, `'starred'`, `'session'` | target | The role of the BigQuery project node the menu is for: 'billing', 'starred', or 'session' (shown for this session only), or '' for any other node. |
+| `explorerNodePinnable` | boolean | target | The menu is for a live Object Explorer object that can be pinned to Server Favorites. |
+| `explorerNodePinned` | boolean | target | The menu is for an Object Explorer object that is currently pinned to Server Favorites. |
+| `explorerPinnedFolder` | boolean | target | The menu is for the synthetic ★ Pinned (N) folder under a connected server. |
+| `explorerConnectionFolder` | boolean | target | The menu is for a Connection Folder group header in Object Explorer. |
 | `agentRole` | `''`, `'sysadmin'`, `'operator'`, `'reader'`, `'user'`, `'none'`, `'unknown'`, `'profileFailed'` | target | The login's SQL Server Agent role on the server of the Object Explorer node the menu is for, when that node is an Agent node: 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' (not read yet) or 'profileFailed'; '' for any other node. |
 | `outputView` | `'grid'`, `'messages'`, `'live'`, `''` | target | The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list). |
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |

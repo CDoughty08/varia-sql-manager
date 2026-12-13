@@ -461,6 +461,15 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .oe-actions button.oe-star-button.starred { color: var(--varia-focusBorder); opacity: 0.92; }
 .oe-actions button.oe-star-button:hover { opacity: 1; background: var(--varia-list-hoverBackground); }
 .explorer-row[aria-selected="true"] .oe-actions button.oe-star-button { color: inherit; opacity: 0.92; }
+.explorer-row.oe-pinned-folder .oe-icon { color: var(--varia-focusBorder); }
+.explorer-row.oe-connection-folder { font-weight: 600; }
+.explorer-row.oe-grouped-server { padding-inline-start: 16px; }
+.oe-folder-count { font-size: var(--varia-size-xs); color: var(--varia-dialog-descriptionForeground); padding-inline: 4px; }
+.oe-actions button.oe-pin-button { background: transparent; border: none; border-radius: var(--varia-radius-sm); cursor: pointer; opacity: 0.65; }
+.explorer-row:hover .oe-actions button.oe-pin-button,
+.explorer-row[aria-selected="true"] .oe-actions button.oe-pin-button { opacity: 0.92; }
+.oe-actions button.oe-pin-button:hover { opacity: 1; background: var(--varia-list-hoverBackground); }
+.explorer-row[aria-selected="true"] .oe-actions button.oe-pin-button { color: inherit; }
 /* Use the workbench focus colour for text drags and Object Explorer drops. */
 .monaco-editor .lines-content .dnd-target { border-right: 2px solid var(--varia-focusBorder); }
 /* Only the widgets take input; the document-level host never covers the panels underneath it. Keep it below toasts,
@@ -2738,6 +2747,21 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .connection-sources { height: 176px; overflow-y: auto; border-bottom: 1px solid var(--varia-dialog-separatorBackground); padding-bottom: 8px; }
 .connection-sources details { margin: 2px 0 8px; }
 .connection-sources summary { padding: 4px 2px; cursor: pointer; color: var(--varia-settings-headerForeground); font-size: var(--varia-size-xs); font-weight: 600; }
+.connect-folders-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); margin-bottom: var(--varia-space-1); }
+.connect-new-folder-btn { display: inline-flex; align-items: center; gap: 4px; }
+.connect-folder-form { display: flex; align-items: center; gap: var(--varia-space-1); margin-bottom: var(--varia-space-2); }
+.connect-folder-input { flex: 1; min-width: 0; }
+.connect-folder-section { border-radius: var(--varia-radius-sm); padding: 1px 0; }
+.connect-folder-summary { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); list-style: none; }
+.connect-folder-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connect-folder-actions { display: inline-flex; align-items: center; gap: 2px; opacity: 0.72; }
+.connect-folder-summary:hover .connect-folder-actions,
+.connect-folder-summary:focus-within .connect-folder-actions { opacity: 1; }
+.connect-folder-renaming { margin: 2px 0 8px; }
+.connect-folder-rename { display: flex; align-items: center; gap: var(--varia-space-1); padding: 4px 2px; min-width: 0; }
+.connect-folder-drop-active { outline: 1px dashed var(--varia-focusBorder); outline-offset: -1px; background: var(--varia-list-hoverBackground); }
+.connect-folder-drop-before { box-shadow: inset 0 2px 0 0 var(--varia-focusBorder); }
+.connect-ungrouped-drop { border-radius: var(--varia-radius-sm); }
 .connection-empty { font-size: var(--varia-size-xs); padding: 2px 16px; color: var(--varia-dialog-descriptionForeground); }
 .connection-list-row { display: flex; align-items: center; border-radius: var(--varia-radius-sm); }
 .connection-list-row:not(.selected):hover { background: var(--varia-list-hoverBackground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }

@@ -20,10 +20,10 @@ export interface GuideMetadata {
 export const guideCatalog = {
   connect: {
     title: 'Connect to SQL Server', summary: 'Choose a server and sign-in method, then find your databases.',
-    keywords: ['connection', 'authentication', 'login', 'password', 'Entra', 'TLS'],
+    keywords: ['connection', 'authentication', 'login', 'password', 'Entra', 'TLS', 'pins', 'pinned', 'favorites', 'folders', 'connection folders'],
     sections: [{ id: 'prepare', title: 'Before you connect' }, { id: 'sign-in', title: 'Choose your sign-in' }, { id: 'next', title: 'Connect and explore' }, { id: 'trouble', title: 'If connecting fails' }],
-    related: ['run-query', 'bigquery'], commands: [{ id: 'connection.connect', context: 'workbench' }, { id: 'connection.reconnect', context: 'workbench' }, { id: 'connection.removeFromExplorer', context: 'workbench' }], settings: ['environment.connections.autoReconnect', 'objectExplorer.search.saveIndex'], gestures: [],
-    sourceAreas: ['src/renderer/src/ConnectDialog.tsx', 'src/renderer/src/search/', 'backend/Varia.Backend/Search/', 'src/renderer/src/explorer/', 'src/renderer/src/services/connections.ts', 'src/shared/auth.ts', 'src/renderer/src/services/startup-reconnect.ts']
+    related: ['run-query', 'bigquery'], commands: [{ id: 'connection.connect', context: 'workbench' }, { id: 'connection.reconnect', context: 'workbench' }, { id: 'connection.removeFromExplorer', context: 'workbench' }, { id: 'explorer.groupConnectionsByFolder', context: 'workbench' }], settings: ['environment.connections.autoReconnect', 'objectExplorer.search.saveIndex', 'objectExplorer.groupConnectionsByFolder'], gestures: [],
+    sourceAreas: ['src/renderer/src/ConnectDialog.tsx', 'src/renderer/src/search/', 'backend/Varia.Backend/Search/', 'src/renderer/src/explorer/', 'src/renderer/src/services/connections.ts', 'src/shared/auth.ts', 'src/renderer/src/services/startup-reconnect.ts', 'src/shared/explorer/pins.ts', 'src/shared/connection-folders.ts', 'src/main/explorer-pins-store.ts', 'src/main/connection-folders-store.ts']
   },
   bigquery: {
     title: 'Connect to BigQuery', summary: 'Sign in with Google credentials, browse projects and datasets, and keep cost and large results in view.',

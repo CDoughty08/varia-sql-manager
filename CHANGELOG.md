@@ -10,6 +10,7 @@
 
 - **Distinct query tab dialect icons:** Added `query-tsql`, `query-bigquery`, and `query-cross-engine` `16×16` SVG glyphs with optional dialect tinting so SQL Server, BigQuery, and cross-engine compare tabs read cleanly at a glance.
 - **Active query tab emphasis & Tab Studio options page:** Added seven configurable active-tab emphasis treatments (`abCombined` default, `bottomBar`, `accentWash`, `floatingPill`, `leftBar`, `contrastSplit`, `baseline`), indicator color modes (theme accent, connection color, custom swatches/hex), indicator thickness, wash/frame/inactive/split opacity controls, and an interactive Tab Studio live preview in **Tools › Options › Text Editor › Editor Tab and Status Bar**.
+- **Object Explorer ★ Pinned Objects & Connection Folders:** Right-click pinnable objects in Object Explorer to add up to 64 per-server favorites in a collapsible **`★ Pinned (N)`** folder keyed to durable server target identities (supporting native object actions, drag-to-editor, drag-to-reorder, inline unpin, and Clear Pinned Objects while keeping sticky server headers synchronized). Organize saved connections into user-named folders in **Connect** (create, rename, delete, assign, collapse, drag-to-reorder) and enable **Tools › Options › Environment › Object Explorer › Group connections by folder** (`objectExplorer.groupConnectionsByFolder`) to group Object Explorer roots by folder with **Connect Folder** and **Disconnect Folder** context actions.
 
 #### Query editor
 

@@ -28,11 +28,14 @@ const kinds = (rules: ResolvedRule[], platform: Platform = 'win32') => findConfl
 const explorerSelections: Partial<ContextKeys>[] = [
   ...nodeKinds.flatMap(kind => [undefined, ...kindSpecs[kind].subtypes ?? []].flatMap(subtype => [undefined, ...actionStatuses(kind)].flatMap(status => serverEngines.map((engine): Partial<ContextKeys> => ({
     // An object node's menu has no folder (src/renderer/src/menus/targets.ts), so a folder's items never show on it.
-    ...noExplorerContext, explorerNode: kind, explorerFolder: '', explorerHasSelection: true, explorerSelectionKind: kind, explorerNodeStatus: status ?? '', explorerSelectionStatus: status ?? '',
+    ...noExplorerContext, explorerNode: kind, explorerFolder: '', explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolderInsertable: false, explorerHasSelection: true, explorerSelectionKind: kind, explorerNodeStatus: status ?? '', explorerSelectionStatus: status ?? '',
+    explorerNodePinnable: kind !== 'server', explorerPinnedFolder: false, explorerConnectionFolder: false,
     explorerServerEngine: engine, explorerSelectionServerEngine: engine, explorerNodeDependencies: isDependencyKind(kind), explorerSelectionDependencies: isDependencyKind(kind), ...actionContextValues(actionMenuState({ kind, subtype, status, engine })), ...ssisVerbContextValues(ssisVerbMenuState(kind))
   }))))),
-  ...serverEngines.map((engine): Partial<ContextKeys> => ({ ...noExplorerContext, explorerNode: 'folder', explorerHasSelection: true, explorerSelectionKind: 'folder', explorerServerEngine: engine, explorerSelectionServerEngine: engine })),
-  { ...noExplorerContext, explorerNode: 'background' }
+  ...serverEngines.map((engine): Partial<ContextKeys> => ({ ...noExplorerContext, explorerNode: 'folder', explorerHasSelection: true, explorerSelectionKind: 'folder', explorerNodePinnable: false, explorerNodePinned: false, explorerPinnedFolder: false, explorerConnectionFolder: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerServerEngine: engine, explorerSelectionServerEngine: engine })),
+  { ...noExplorerContext, explorerNode: 'folder', explorerFolder: '', explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolderInsertable: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerHasSelection: true, explorerSelectionKind: 'folder', explorerNodePinnable: false, explorerNodePinned: false, explorerPinnedFolder: true, explorerConnectionFolder: false },
+  { ...noExplorerContext, explorerNode: 'folder', explorerFolder: '', explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolderInsertable: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerHasSelection: true, explorerSelectionKind: 'folder', explorerNodePinnable: false, explorerNodePinned: false, explorerPinnedFolder: false, explorerConnectionFolder: true },
+  { ...noExplorerContext, explorerNode: 'background', explorerNodePinnable: false, explorerNodePinned: false, explorerPinnedFolder: false, explorerConnectionFolder: false }
 ]
 const explorerSelectionRecords = explorerSelections.map(selection => ({ selection, record: contextRecord('win32', selection) }))
 const defaultSelectionRecords = [{ selection: {} as Partial<ContextKeys>, record: contextRecord('win32') }]
@@ -93,7 +96,7 @@ describe('command catalogue', () => {
   it('is the renderer\'s command id type', () => {
     expectTypeOf<CommandId>().toEqualTypeOf<RendererCommandId>()
     // Includes generated Script As commands and internal lifecycle commands.
-    expect(commandIds).toHaveLength(646)
+    expect(commandIds).toHaveLength(652)
     expect(commandIds.filter(id => id.startsWith('explorer.script') && id.includes('To'))).toEqual([...scriptCommandIds])
   })
   it('has a handler for every command once all contributions have run', () => {
@@ -282,7 +285,7 @@ describe('context keys', () => {
     expect(contextRecord('darwin', { isMac: false })).toMatchObject({ isMac: false, isWindows: false, isLinux: false })
     expect(contextRecord('darwin')).toMatchObject({ isMac: true, isWindows: false, isLinux: false })
     expect(keysOfScope('target')).toEqual([
-      'explorerNode', 'explorerServerLost', 'explorerMultiSelected', 'explorerSameEngineMultiple', 'explorerFolderFilterable', 'explorerFolderFiltered', 'explorerFolder', 'explorerNodePeekable', 'explorerNodeDependencies', 'explorerFolderInsertable', 'explorerNodeNameless', 'explorerNodeStatus', 'explorerPackageRunning', 'explorerServerEngine', 'explorerServerLinux', 'explorerProvider', 'explorerBigQueryProjectRole', 'agentRole',
+      'explorerNode', 'explorerServerLost', 'explorerMultiSelected', 'explorerSameEngineMultiple', 'explorerFolderFilterable', 'explorerFolderFiltered', 'explorerFolder', 'explorerNodePeekable', 'explorerNodeDependencies', 'explorerFolderInsertable', 'explorerNodeNameless', 'explorerNodeStatus', 'explorerPackageRunning', 'explorerServerEngine', 'explorerServerLinux', 'explorerProvider', 'explorerBigQueryProjectRole', 'explorerNodePinnable', 'explorerNodePinned', 'explorerPinnedFolder', 'explorerConnectionFolder', 'agentRole',
       'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisFolderKind', 'ssisFolderExpanded', 'ssisPackageEntryPoint', 'ssisPackageHasProject', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisSolutionFavorite', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'ssisCanvasTargetIsScript', 'outputGridComparison'
     ])
     expect(isContextKey('__proto__')).toBe(false)
