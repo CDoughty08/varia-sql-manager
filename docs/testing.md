@@ -28,6 +28,14 @@ rules.
   renderer heap in one Cell Preview drawer using synthetic XML. Compare several fresh launches of each
   build. The three readings cover a hidden small preview, a visible large preview and the same preview
   hidden behind Messages after garbage collection. This manual check has no CI threshold.
+- After `npm run build:smoke`, run `node scripts/plan-retention-bench.mjs after-1` to open four synthetic
+  plan documents with 32,000 operators across four visible groups. Use `before-1` with a build that
+  displays all four graphs. Repeat with fresh trial numbers. The default records renderer JavaScript
+  heap after garbage collection at each stage. Run separately with `--peak` to sample during loading
+  without forcing collection. Add `--recover` to load each paused graph twice in turn and check the
+  other views. With `--peak`, this reports a separate peak during replacement. The optional
+  `--screenshot` saves the visible graphs under `artifacts/` alongside the JSON measurements.
+  These samples exclude worker heaps and native and GPU memory. There is no CI threshold.
 - By-hand benchmarks that enforce nothing, each a flag after `--` on the tests project above:
   - `--pivot-bench` (backend, stage by stage) and `node scripts/pivot-bench.mjs` (the built app against
     `VARIA_TEST_SQL_SERVER`); docs/pivot-performance-findings.md.
