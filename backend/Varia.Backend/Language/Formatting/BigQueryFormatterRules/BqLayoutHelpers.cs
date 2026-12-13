@@ -65,9 +65,58 @@ internal static class BqLayoutHelpers
         return nl >= 2;
     }
 
+    /// <summary>Checks whether source had at least one blank line between <paramref name="prevLast"/> and <paramref name="nextFirst"/>, optionally across an intervening separator token (e.g. a comma).</summary>
+    public static bool HasBlankLineBetweenWithSeparator(GoogleSqlToken? prevLast, GoogleSqlToken? sepToken, GoogleSqlToken? nextFirst)
+    {
+        var nl = 0;
+        if (prevLast is not null)
+        {
+            for (var i = 0; i < prevLast.TrailingTrivia.Count; i++)
+                if (prevLast.TrailingTrivia[i].Kind == GoogleSqlTriviaKind.NewLine) nl++;
+        }
+        if (sepToken is not null && !ReferenceEquals(sepToken, prevLast) && !ReferenceEquals(sepToken, nextFirst))
+        {
+            for (var i = 0; i < sepToken.LeadingTrivia.Count; i++)
+            {
+                var t = sepToken.LeadingTrivia[i];
+                if (t.Kind == GoogleSqlTriviaKind.NewLine) nl++;
+                else if (IsCommentTrivia(t)) return nl >= 2;
+            }
+            for (var i = 0; i < sepToken.TrailingTrivia.Count; i++)
+            {
+                var t = sepToken.TrailingTrivia[i];
+                if (t.Kind == GoogleSqlTriviaKind.NewLine) nl++;
+                else if (IsCommentTrivia(t)) return nl >= 2;
+            }
+        }
+        if (nextFirst is not null)
+        {
+            for (var i = 0; i < nextFirst.LeadingTrivia.Count; i++)
+            {
+                var t = nextFirst.LeadingTrivia[i];
+                if (t.Kind == GoogleSqlTriviaKind.NewLine) nl++;
+                else if (IsCommentTrivia(t)) return nl >= 2;
+            }
+        }
+        return nl >= 2;
+    }
+
     /// <summary>Checks whether source had any line break between <paramref name="prevLast"/> and <paramref name="nextFirst"/>.</summary>
     public static bool HasNewlineBetween(GoogleSqlToken prevLast, GoogleSqlToken nextFirst) =>
         HasNewline(prevLast.TrailingTrivia) || HasNewline(nextFirst.LeadingTrivia);
+
+    /// <summary>Checks whether source had any line break between <paramref name="prevLast"/> and <paramref name="nextFirst"/>, including trivia on an intervening separator token (comma, AND, OR, etc.).</summary>
+    public static bool HasNewlineBetweenWithSeparator(GoogleSqlToken? prevLast, GoogleSqlToken? sepToken, GoogleSqlToken? nextFirst) =>
+        (prevLast is not null && HasNewline(prevLast.TrailingTrivia))
+        || (sepToken is not null && (HasNewline(sepToken.LeadingTrivia) || HasNewline(sepToken.TrailingTrivia)))
+        || (nextFirst is not null && HasNewline(nextFirst.LeadingTrivia));
+
+    /// <summary>Returns true when a single-item container had an explicit source line break after its opening token under <c>preserve</c>/<c>respectFirstBreak</c>.</summary>
+    public static bool IsSingleItemContainerBroken(GoogleSqlToken? openContainerToken, GoogleSqlToken? firstItemToken, string layoutMode) =>
+        openContainerToken is not null
+        && firstItemToken is not null
+        && layoutMode is "preserve" or "respectFirstBreak"
+        && HasNewlineBetween(openContainerToken, firstItemToken);
 
     /// <summary>Checks whether source had horizontal whitespace immediately before <paramref name="tok"/> (between prev and tok).</summary>
     public static bool HasHorizontalSpaceBetween(GoogleSqlToken prev, GoogleSqlToken next) =>
@@ -229,7 +278,8 @@ internal static class BqLayoutHelpers
             var isSentinel = ctx.IsSentinelText(tr.Text);
             var isLine = tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment;
             var hasMoreComments = HasCommentAfter(tok.TrailingTrivia, i + 1);
-            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: !hasMoreComments && !sawNewline);
+            var followedByNewline = HasNewlineBeforeNextNonWs(tok.TrailingTrivia, i + 1);
+            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: !hasMoreComments && !sawNewline && followedByNewline);
             var nowLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
 
             if (isSentinel)
@@ -278,6 +328,45 @@ internal static class BqLayoutHelpers
         var lead = EmitLeadingComments(ctx, omitted);
         var trail = EmitTrailingComments(ctx, omitted);
         return Doc.Concat(lead, trail);
+    }
+
+    /// <summary>
+    /// Emits a BigQuery table/routine <see cref="GoogleSqlNameNode"/>, preserving any interior comments
+    /// between segments or dots (H7) while applying <c>bqBackticks</c> when no interior comments exist.
+    /// </summary>
+    public static Doc EmitTableNameNode(BqFormatContext ctx, GoogleSqlNameNode name, bool isCteReference)
+    {
+        var allToks = new List<GoogleSqlToken>(8);
+        foreach (var t in name.DescendantTokens())
+            allToks.Add(t);
+        if (allToks.Count == 0) return Doc.Empty;
+
+        var hasInteriorComment = false;
+        for (var i = 0; i < allToks.Count; i++)
+        {
+            if (i > 0 && HasLeadingComment(allToks[i])) { hasInteriorComment = true; break; }
+            if (i < allToks.Count - 1 && HasTrailingComment(allToks[i])) { hasInteriorComment = true; break; }
+        }
+
+        if (!hasInteriorComment)
+        {
+            var text = BqTokenRules.FormatTableName(ctx, name, isCteReference);
+            return Doc.Concat(
+                EmitLeadingComments(ctx, allToks[0]),
+                Doc.Text(text),
+                EmitTrailingComments(ctx, allToks[^1]));
+        }
+
+        // Interior comments present (`FROM proj /* c */ .ds.tbl`): emit token-by-token preserving every comment!
+        var parts = new List<Doc>(allToks.Count * 2);
+        for (var i = 0; i < allToks.Count; i++)
+        {
+            var t = allToks[i];
+            if (i > 0 && (HasLeadingComment(t) || HasTrailingComment(allToks[i - 1])))
+                parts.Add(Doc.Text(" "));
+            parts.Add(EmitToken(ctx, t, t.Text));
+        }
+        return Doc.Concat(parts);
     }
 
     /// <summary>Formats spacing between a comma and the following inline item per <c>commaSpacing</c>.</summary>
@@ -467,7 +556,8 @@ internal static class BqLayoutHelpers
         GoogleSqlToken? openContainerToken = null,
         bool allowAddTrailingComma = false,
         bool preserveBlankLines = false,
-        int estimatedPrefixWidth = 0)
+        int estimatedPrefixWidth = 0,
+        bool isSingleItemMultiLine = false)
     {
         if (items.Count == 0) return Doc.Empty;
 
@@ -480,12 +570,12 @@ internal static class BqLayoutHelpers
             if (items[i].SourceComma is { } sc && HasAnyComment(sc)) { anyForcedBreak = true; break; }
         }
 
-        // Check source first-break for `respectFirstBreak`
+        // Check source first-break for `respectFirstBreak` (including newlines on the intervening comma!)
         var sourceFirstBroken = false;
         if (openContainerToken is not null && items[0].FirstToken is { } firstItemTok)
             sourceFirstBroken = HasNewlineBetween(openContainerToken, firstItemTok);
-        if (!sourceFirstBroken && items.Count > 1 && items[0].LastToken is { } aLast && items[1].FirstToken is { } bFirst)
-            sourceFirstBroken = HasNewlineBetween(aLast, bFirst);
+        if (!sourceFirstBroken && items.Count > 1)
+            sourceFirstBroken = HasNewlineBetweenWithSeparator(items[0].LastToken, items[0].SourceComma, items[1].FirstToken);
 
         // Determine effective mode:
         // - preserve: keep source line breaks between items
@@ -497,7 +587,7 @@ internal static class BqLayoutHelpers
         // - fill: greedy width-driven packing via Doc.Fill
         if (layoutMode == "preserve")
         {
-            return BuildPreserveList(ctx, items, commaPos, allowAddTrailingComma, preserveBlankLines);
+            return BuildPreserveList(ctx, items, commaPos, allowAddTrailingComma, preserveBlankLines, isSingleItemMultiLine);
         }
 
         if (layoutMode == "fill" && !anyForcedBreak && commaPos != "leading")
@@ -539,7 +629,7 @@ internal static class BqLayoutHelpers
 
         if (forceBreak)
         {
-            return BuildMultiLineList(ctx, items, commaPos, allowAddTrailingComma, preserveBlankLines);
+            return BuildMultiLineList(ctx, items, commaPos, allowAddTrailingComma, preserveBlankLines, isSingleItemMultiLine);
         }
 
         // Single-line (inline or fitting inlineIfFits)
@@ -557,7 +647,7 @@ internal static class BqLayoutHelpers
             }
             else
             {
-                inlineParts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: false, commaPos, allowAddTrailingComma));
+                inlineParts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: items.Count == 1 && isSingleItemMultiLine, commaPos, allowAddTrailingComma));
             }
         }
         return Doc.Concat(inlineParts);
@@ -589,12 +679,13 @@ internal static class BqLayoutHelpers
         IReadOnlyList<ListItemSpec> items,
         string commaPos,
         bool allowAddTrailingComma,
-        bool preserveBlankLines)
+        bool preserveBlankLines,
+        bool isSingleItemMultiLine)
     {
-        var isMultiLine = false;
+        var isMultiLine = items.Count == 1 && isSingleItemMultiLine;
         for (var i = 0; i < items.Count - 1; i++)
         {
-            if (items[i].LastToken is { } a && items[i + 1].FirstToken is { } b && HasNewlineBetween(a, b))
+            if (HasNewlineBetweenWithSeparator(items[i].LastToken, items[i].SourceComma, items[i + 1].FirstToken))
             {
                 isMultiLine = true;
                 break;
@@ -607,13 +698,13 @@ internal static class BqLayoutHelpers
             var item = items[i];
             var isLast = i == items.Count - 1;
             var breakAfter = !isLast && (item.Content.HasForcedBreak
-                || (item.LastToken is { } a && items[i + 1].FirstToken is { } b && HasNewlineBetween(a, b)));
+                || HasNewlineBetweenWithSeparator(item.LastToken, item.SourceComma, items[i + 1].FirstToken));
 
             if (i > 0)
             {
                 var prev = items[i - 1];
                 var prevBroke = prev.Content.HasForcedBreak
-                    || (prev.LastToken is { } pa && item.FirstToken is { } cb && HasNewlineBetween(pa, cb));
+                    || HasNewlineBetweenWithSeparator(prev.LastToken, prev.SourceComma, item.FirstToken);
                 if (prevBroke)
                 {
                     var useLeading = ResolveEffectiveCommaPosForPair(commaPos, prev.LastToken, prev.SourceComma);
@@ -669,8 +760,10 @@ internal static class BqLayoutHelpers
         IReadOnlyList<ListItemSpec> items,
         string commaPos,
         bool allowAddTrailingComma,
-        bool preserveBlankLines)
+        bool preserveBlankLines,
+        bool isSingleItemMultiLine)
     {
+        var finalIsMultiLine = items.Count > 1 || isSingleItemMultiLine;
         var parts = new List<Doc>(items.Count * 4);
         for (var i = 0; i < items.Count; i++)
         {
@@ -712,7 +805,7 @@ internal static class BqLayoutHelpers
             }
             else
             {
-                parts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: true, commaPos, allowAddTrailingComma));
+                parts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: finalIsMultiLine, commaPos, allowAddTrailingComma));
             }
         }
         return Doc.Concat(parts);

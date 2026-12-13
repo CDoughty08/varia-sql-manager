@@ -110,42 +110,55 @@ internal static class BqQueryFormatter
 
     private static Doc FormatSetOperation(BqFormatContext ctx, GoogleSqlSetOperationExpression setOp, bool isCteOrSubquery)
     {
-        var parts = new List<Doc>(12)
+        // C4: Flatten left-leaning set-operation chains iteratively (`SELECT ... UNION ALL SELECT ... UNION ALL ...`)
+        var spine = new List<GoogleSqlSetOperationExpression>();
+        GoogleSqlQueryExpression leftmost = setOp;
+        while (leftmost is GoogleSqlSetOperationExpression s)
         {
-            FormatQuery(ctx, setOp.Left, isCteOrSubquery)
-        };
+            spine.Add(s);
+            leftmost = s.Left;
+        }
 
         var blanks = Math.Min(ctx.Options.SetOpBlankLines, ctx.Options.MaxBlankLines);
         var sep = blanks > 0 ? Doc.BlankLines(blanks) : Doc.HardLine;
-        parts.Add(sep);
-
-        var opParts = new List<Doc>(6)
+        var parts = new List<Doc>(spine.Count * 5 + 4)
         {
-            BqLayoutHelpers.EmitToken(ctx, setOp.OperatorKeyword, BqTokenRules.FormatKeyword(ctx, setOp.OperatorKeyword))
+            FormatQuery(ctx, leftmost, isCteOrSubquery)
         };
-        if (setOp.ModifierKeyword is not null)
-        {
-            opParts.Add(Doc.Text(" "));
-            opParts.Add(BqLayoutHelpers.EmitToken(ctx, setOp.ModifierKeyword, BqTokenRules.FormatKeyword(ctx, setOp.ModifierKeyword)));
-        }
-        foreach (var cm in setOp.ColumnMatchKeywords)
-        {
-            opParts.Add(Doc.Text(" "));
-            opParts.Add(BqLayoutHelpers.EmitToken(ctx, cm, BqTokenRules.FormatKeyword(ctx, cm)));
-        }
-        parts.Add(Doc.Concat(opParts));
-        parts.Add(sep);
-        parts.Add(FormatQuery(ctx, setOp.Right, isCteOrSubquery));
 
-        if (setOp.OrderByClause is { } ord)
+        for (var i = spine.Count - 1; i >= 0; i--)
         {
-            parts.Add(Doc.HardLine);
-            parts.Add(FormatOrderByClause(ctx, ord, new BqExpressionFormatter.ExprContext(), isRiver: false));
-        }
-        if (setOp.LimitClause is { } lim)
-        {
-            parts.Add(Doc.HardLine);
-            parts.Add(FormatLimitClause(ctx, lim, new BqExpressionFormatter.ExprContext()));
+            var cur = spine[i];
+            parts.Add(sep);
+
+            var opParts = new List<Doc>(6)
+            {
+                BqLayoutHelpers.EmitToken(ctx, cur.OperatorKeyword, BqTokenRules.FormatKeyword(ctx, cur.OperatorKeyword))
+            };
+            if (cur.ModifierKeyword is not null)
+            {
+                opParts.Add(Doc.Text(" "));
+                opParts.Add(BqLayoutHelpers.EmitToken(ctx, cur.ModifierKeyword, BqTokenRules.FormatKeyword(ctx, cur.ModifierKeyword)));
+            }
+            foreach (var cm in cur.ColumnMatchKeywords)
+            {
+                opParts.Add(Doc.Text(" "));
+                opParts.Add(BqLayoutHelpers.EmitToken(ctx, cm, BqTokenRules.FormatKeyword(ctx, cm)));
+            }
+            parts.Add(Doc.Concat(opParts));
+            parts.Add(sep);
+            parts.Add(FormatQuery(ctx, cur.Right, isCteOrSubquery));
+
+            if (cur.OrderByClause is { } ord)
+            {
+                parts.Add(Doc.HardLine);
+                parts.Add(FormatOrderByClause(ctx, ord, new BqExpressionFormatter.ExprContext(), isRiver: false));
+            }
+            if (cur.LimitClause is { } lim)
+            {
+                parts.Add(Doc.HardLine);
+                parts.Add(FormatLimitClause(ctx, lim, new BqExpressionFormatter.ExprContext()));
+            }
         }
 
         return Doc.Concat(parts);
@@ -201,9 +214,12 @@ internal static class BqQueryFormatter
             if (modParts.Count > 0) modParts.Add(Doc.Text(" "));
             modParts.Add(BqLayoutHelpers.EmitToken(ctx, asMod.AsKeyword, BqTokenRules.FormatKeyword(ctx, asMod.AsKeyword)));
             modParts.Add(Doc.Text(" "));
-            var targetText = asMod.TargetKeyword.Role == GoogleSqlTokenRole.TypeName
+            // M1: Only STRUCT and VALUE are built-in SELECT AS targets; preserve user proto/value-type names verbatim!
+            var targetText = asMod.TargetKeyword.IsKeyword("STRUCT")
                 ? BqTokenRules.FormatTypeName(ctx, asMod.TargetKeyword)
-                : BqTokenRules.FormatKeyword(ctx, asMod.TargetKeyword);
+                : asMod.TargetKeyword.IsKeyword("VALUE")
+                    ? BqTokenRules.FormatKeyword(ctx, asMod.TargetKeyword)
+                    : asMod.TargetKeyword.Text;
             modParts.Add(BqLayoutHelpers.EmitToken(ctx, asMod.TargetKeyword, targetText));
         }
         var modDoc = Doc.Concat(modParts);
@@ -214,9 +230,10 @@ internal static class BqQueryFormatter
         {
             var item = sel.Items[i];
             var hasBlankBefore = i > 0 && ctx.Options.PreserveSelectBlankLines
-                && BqLayoutHelpers.LastToken(sel.Items[i - 1]) is { } prevLast
-                && BqLayoutHelpers.FirstToken(item) is { } curFirst
-                && BqLayoutHelpers.HasBlankLineBetween(prevLast, curFirst);
+                && BqLayoutHelpers.HasBlankLineBetweenWithSeparator(
+                    BqLayoutHelpers.LastToken(sel.Items[i - 1]),
+                    sel.Items[i - 1].TrailingComma,
+                    BqLayoutHelpers.FirstToken(item));
             builtItems.Add(BuildSelectItem(ctx, item, exprCtx, hasBlankBefore));
         }
 
@@ -242,7 +259,8 @@ internal static class BqQueryFormatter
         GoogleSqlToken? FirstToken,
         GoogleSqlToken? LastToken,
         GoogleSqlToken? TrailingComma,
-        bool HasLeadingBlankLine);
+        bool HasLeadingBlankLine,
+        bool AliasAsHasComments = false);
 
     private static BuiltSelectItem BuildSelectItem(
         BqFormatContext ctx,
@@ -278,6 +296,7 @@ internal static class BqQueryFormatter
 
         var (aliasSep, aliasDoc, fullAliasPart) = FormatAliasClause(ctx, exprItem.Alias, isColumnAlias: true);
         var fullDoc = Doc.Concat(exprDoc, fullAliasPart);
+        var asHasComments = exprItem.Alias.AsKeyword is not null && BqLayoutHelpers.HasAnyComment(exprItem.Alias.AsKeyword);
         return new BuiltSelectItem(
             fullDoc,
             exprDoc,
@@ -286,7 +305,8 @@ internal static class BqQueryFormatter
             BqLayoutHelpers.FirstToken(exprItem.Expression),
             exprItem.Alias.Alias,
             exprItem.TrailingComma,
-            hasLeadingBlankLine);
+            hasLeadingBlankLine,
+            asHasComments);
     }
 
     private static (string Separator, Doc AliasDoc, Doc CombinedWithLeadingSpace) FormatAliasClause(
@@ -356,9 +376,10 @@ internal static class BqQueryFormatter
             parts.Add(BqLayoutHelpers.EmitToken(ctx, star.DotToken, "."));
             parts.Add(BqLayoutHelpers.EmitToken(ctx, star.StarToken, "*"));
         }
-        else if (exprCtx.QueryScope is { HasSingleTable: true, SingleSource.EffectiveQualifier: { } singleQual }
+        else if (exprCtx.QueryScope is { HasSingleTable: true, SingleSource: { IsUnnest: false, EffectiveQualifier: { } singleQual } }
             && ctx.CanRewrite("qualifyColumns")
             && ctx.Options.QualifyColumns == "qualify"
+            && !ctx.Options.QualifySingleTableExempt
             && ctx.Options.QualifyExpandStarPrefix)
         {
             ctx.RecordEdit("rewrite", "qualifyColumns", null, singleQual + ".");
@@ -425,7 +446,9 @@ internal static class BqQueryFormatter
             allowAddTrailingComma: false,
             estimatedPrefixWidth: 16);
 
-        if (listDoc.HasForcedBreak || ctx.Options.BqExceptLayout == "alwaysBreak")
+        if (listDoc.HasForcedBreak
+            || ctx.Options.BqExceptLayout == "alwaysBreak"
+            || (items.Count == 1 && BqLayoutHelpers.IsSingleItemContainerBroken(ex.OpenParen, items[0].FirstToken, ctx.Options.BqExceptLayout)))
             return Doc.Concat(kw, Doc.Text(sp), open, Doc.Indent(Doc.Concat(Doc.HardLine, listDoc)), Doc.HardLine, close);
         return Doc.Concat(kw, Doc.Text(sp), open, listDoc, close);
     }
@@ -459,7 +482,9 @@ internal static class BqQueryFormatter
             allowAddTrailingComma: false,
             estimatedPrefixWidth: 18);
 
-        if (listDoc.HasForcedBreak || ctx.Options.BqExceptLayout == "alwaysBreak")
+        if (listDoc.HasForcedBreak
+            || ctx.Options.BqExceptLayout == "alwaysBreak"
+            || (items.Count == 1 && BqLayoutHelpers.IsSingleItemContainerBroken(rep.OpenParen, items[0].FirstToken, ctx.Options.BqExceptLayout)))
             return Doc.Concat(kw, Doc.Text(sp), open, Doc.Indent(Doc.Concat(Doc.HardLine, listDoc)), Doc.HardLine, close);
         return Doc.Concat(kw, Doc.Text(sp), open, listDoc, close);
     }
@@ -565,7 +590,7 @@ internal static class BqQueryFormatter
         if (!BqLayoutHelpers.TryRenderDocFlat(headerAndItems, out var headFlat) || headFlat.Length > limit)
             return false;
 
-        // Check raw remaining length is roughly within limit before building FROM/WHERE/GROUP/ORDER/LIMIT
+        // Check raw remaining length is within limit before building FROM/WHERE/GROUP/ORDER/LIMIT
         var tailRoughLen = (sel.FromClause?.Span.Length ?? 0)
             + (sel.WhereClause?.Span.Length ?? 0)
             + (sel.GroupByClause?.Span.Length ?? 0)
@@ -574,61 +599,68 @@ internal static class BqQueryFormatter
             + 8;
         if (headFlat.Length + tailRoughLen > limit + 16) return false;
 
-        // If `whereAnchor` is active on a WHERE clause, don't collapse to single-line (anchored WHERE wants multi-line)!
+        // If `whereAnchor` is active on a WHERE clause, let standard multi-line formatting handle it cleanly!
         if (sel.WhereClause is not null && ctx.CanRewrite("whereAnchor") && ctx.Options.WhereAnchor is "TRUE" or "1=1")
             return false;
 
-        // Commit: remove final trailing comma edit if applicable
-        if (builtItems.Count > 0 && builtItems[^1].TrailingComma is not null && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove")
-            ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
-
+        // Build clause docs ONCE so even if expanded output exceeds `limit` we can emit multi-line without duplicating edits (H3)
         var ectx = new BqExpressionFormatter.ExprContext(QueryScope: scope);
-        if (sel.FromClause is { } fromC)
-        {
-            flatParts.Add(Doc.Text(" "));
-            flatParts.Add(FormatFromClause(ctx, fromC, scope, isRiver: false));
-        }
+        Doc? fromDoc = sel.FromClause is { } fromC ? FormatFromClause(ctx, fromC, scope, isRiver: false) : null;
+        Doc? whereDoc = null;
         if (sel.WhereClause is { } whereC)
         {
             var anchor = BqRewriteRules.PlanClauseAnchor(ctx, "whereAnchor", ctx.Options.WhereAnchor, whereC.Predicate, isDmlWhere: false);
-            flatParts.Add(Doc.Text(" "));
-            flatParts.Add(BqLayoutHelpers.EmitToken(ctx, whereC.WhereKeyword, BqTokenRules.FormatKeyword(ctx, whereC.WhereKeyword)));
-            flatParts.Add(Doc.Text(" "));
-            flatParts.Add(BqExpressionFormatter.FormatBooleanChain(ctx, anchor.EffectivePredicate, ectx, layoutOverride: "inline", forceLeadingBool: anchor.ForceLeadingBool, anchor: anchor));
+            var removedComments = new List<Doc>();
+            foreach (var rt in anchor.RemovedTokens)
+                removedComments.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, rt));
+            whereDoc = Doc.Concat(
+                BqLayoutHelpers.EmitToken(ctx, whereC.WhereKeyword, BqTokenRules.FormatKeyword(ctx, whereC.WhereKeyword)),
+                Doc.Concat(removedComments),
+                Doc.Text(" "),
+                BqExpressionFormatter.FormatBooleanChain(ctx, anchor.EffectivePredicate, ectx, layoutOverride: "inline", forceLeadingBool: anchor.ForceLeadingBool, anchor: anchor));
         }
-        if (sel.GroupByClause is { } grpC)
-        {
-            flatParts.Add(Doc.Text(" "));
-            flatParts.Add(FormatGroupByClause(ctx, grpC, ectx, isRiver: false));
-        }
-        if (sel.OrderByClause is { } ordC)
-        {
-            flatParts.Add(Doc.Text(" "));
-            flatParts.Add(FormatOrderByInline(ctx, ordC, ectx));
-        }
-        if (sel.LimitClause is { } limC)
-        {
-            flatParts.Add(Doc.Text(" "));
-            flatParts.Add(FormatLimitClause(ctx, limC, ectx));
-        }
+        Doc? grpDoc = sel.GroupByClause is { } grpC ? FormatGroupByClause(ctx, grpC, ectx, isRiver: false) : null;
+        Doc? ordDoc = sel.OrderByClause is { } ordC ? FormatOrderByInline(ctx, ordC, ectx) : null;
+        Doc? limDoc = sel.LimitClause is { } limC ? FormatLimitClause(ctx, limC, ectx) : null;
 
-        var candidate = Doc.Concat(flatParts);
+        var inlineParts = new List<Doc>(flatParts);
+        if (fromDoc is not null) { inlineParts.Add(Doc.Text(" ")); inlineParts.Add(fromDoc); }
+        if (whereDoc is not null) { inlineParts.Add(Doc.Text(" ")); inlineParts.Add(whereDoc); }
+        if (grpDoc is not null) { inlineParts.Add(Doc.Text(" ")); inlineParts.Add(grpDoc); }
+        if (ordDoc is not null) { inlineParts.Add(Doc.Text(" ")); inlineParts.Add(ordDoc); }
+        if (limDoc is not null) { inlineParts.Add(Doc.Text(" ")); inlineParts.Add(limDoc); }
+
+        var candidate = Doc.Concat(inlineParts);
         if (BqLayoutHelpers.TryRenderDocFlat(candidate, out var fullFlat) && fullFlat.Length <= limit)
         {
+            // Commit final trailing comma removal edit only when inline fits
+            if (builtItems.Count > 0 && builtItems[^1].TrailingComma is not null && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove")
+                ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
             result = selectLeadComments is not EmptyDoc ? Doc.Concat(selectLeadComments, candidate) : candidate;
             return true;
         }
 
-        // Even if slightly over limit after formatting clauses, return candidate ONLY if it was already built (never re-build and duplicate edits!)
-        // Wait: because we checked headFlat + tailRoughLen <= limit + 16, only return true if <= limit,
-        // and to guarantee zero duplicate edits, only build FROM/WHERE/etc. if raw estimate <= limit!
-        // Since we already built them, returning candidate when flat <= maxLineWidth avoids re-formatting!
-        if (BqLayoutHelpers.TryRenderDocFlat(candidate, out var fallbackFlat) && (ctx.EffectiveMaxLineWidth == 0 || fallbackFlat.Length <= ctx.EffectiveMaxLineWidth))
+        // Overflowed `limit` after clause expansion: emit standard multi-line layout reusing already-built clause docs (zero duplicate edits, H3!)
+        var fallbackParts = new List<Doc>(16);
+        if (selectLeadComments is not EmptyDoc) fallbackParts.Add(selectLeadComments);
+        fallbackParts.Add(Doc.Text(selectKwText));
+        if (modDoc is not EmptyDoc) { fallbackParts.Add(Doc.Text(" ")); fallbackParts.Add(modDoc); }
+        var colLayout = ctx.Options.ColLayout;
+        var nlAfter = ctx.Options.NlAfterSelect && (colLayout != "inline");
+        var listDoc = FormatSelectItemList(ctx, sel, builtItems, colLayout, isRiver: false, nlAfterSelect: nlAfter);
+        if (nlAfter || (listDoc.HasForcedBreak && ctx.Options.NlAfterSelect))
+            fallbackParts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, listDoc)));
+        else
         {
-            result = candidate;
-            return true;
+            fallbackParts.Add(Doc.Text(" "));
+            fallbackParts.Add(Doc.Indent(listDoc));
         }
-        result = candidate;
+        if (fromDoc is not null) { fallbackParts.Add(Doc.HardLine); fallbackParts.Add(fromDoc); }
+        if (whereDoc is not null) { fallbackParts.Add(Doc.HardLine); fallbackParts.Add(whereDoc); }
+        if (grpDoc is not null) { fallbackParts.Add(Doc.HardLine); fallbackParts.Add(grpDoc); }
+        if (ordDoc is not null) { fallbackParts.Add(Doc.HardLine); fallbackParts.Add(ordDoc); }
+        if (limDoc is not null) { fallbackParts.Add(Doc.HardLine); fallbackParts.Add(limDoc); }
+        result = Doc.Concat(fallbackParts);
         return true;
     }
 
@@ -663,18 +695,21 @@ internal static class BqQueryFormatter
         parts.Add(Doc.Concat(selectHeader));
 
         // SELECT column list
-        var listDoc = FormatSelectItemList(ctx, sel, builtItems, colLayout, isRiver: false);
+        var headerEndTok = sel.AsModifier?.TargetKeyword ?? sel.DistinctOrAll ?? sel.SelectKeyword;
         var nlAfterSelect = ctx.Options.NlAfterSelect && (colLayout != "inline");
         if (colLayout == "preserve" && builtItems.Count > 0 && builtItems[0].FirstToken is { } firstColTok)
-            nlAfterSelect = BqLayoutHelpers.HasNewlineBetween(sel.SelectKeyword, firstColTok);
+            nlAfterSelect = BqLayoutHelpers.HasNewlineBetween(headerEndTok, firstColTok);
+        var listDoc = FormatSelectItemList(ctx, sel, builtItems, colLayout, isRiver: false, nlAfterSelect: nlAfterSelect);
 
-        if (nlAfterSelect || listDoc.HasForcedBreak && ctx.Options.NlAfterSelect)
+        if (nlAfterSelect || (listDoc.HasForcedBreak && ctx.Options.NlAfterSelect))
         {
             parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, listDoc)));
         }
         else if (ctx.Options.SelectFirstColAlign == "afterKeyword" && listDoc.HasForcedBreak)
         {
             var alignCols = selectKwText.Length + 1;
+            if (modDoc is not EmptyDoc && ctx.Options.DistinctTopPlacement != "breakAfter" && BqLayoutHelpers.TryRenderDocFlat(modDoc, out var modFlatForAlign))
+                alignCols += modFlatForAlign.Length + 1;
             parts.Add(Doc.Text(" "));
             parts.Add(Doc.Align(alignCols, listDoc));
         }
@@ -743,6 +778,31 @@ internal static class BqQueryFormatter
         return Doc.Concat(parts);
     }
 
+    private static void AddRiverLeadingComments(BqFormatContext ctx, GoogleSqlToken tok, List<RiverEntry> entries)
+    {
+        if (!BqLayoutHelpers.HasLeadingComment(tok)) return;
+        for (var i = 0; i < tok.LeadingTrivia.Count; i++)
+        {
+            var tr = tok.LeadingTrivia[i];
+            if (!BqLayoutHelpers.IsCommentTrivia(tr)) continue;
+            var isSentinel = ctx.IsSentinelText(tr.Text);
+            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: true);
+            var isLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
+            var doc = (isSentinel || formatted.Contains('\n'))
+                ? Doc.Verbatim(formatted)
+                : Doc.Text(formatted, isLineComment: isLine);
+            entries.Add(new RiverEntry("", doc, IsStandaloneComment: true));
+        }
+    }
+
+    private static Doc PrependTrailingClauseComments(BqFormatContext ctx, GoogleSqlToken tok, Doc body)
+    {
+        if (!BqLayoutHelpers.HasTrailingComment(tok)) return body;
+        var trail = BqLayoutHelpers.EmitTrailingComments(ctx, tok);
+        if (trail is EmptyDoc) return body;
+        return Doc.Concat(trail, Doc.HardLine, body);
+    }
+
     private static Doc FormatSelectRiver(
         BqFormatContext ctx,
         GoogleSqlSelectExpression sel,
@@ -757,10 +817,18 @@ internal static class BqQueryFormatter
     {
         var entries = new List<RiverEntry>(12);
         var selectLabel = selectKwText;
-        if (modDoc is not EmptyDoc && BqLayoutHelpers.TryRenderDocFlat(modDoc, out var modFlat))
-            selectLabel = selectKwText + " " + modFlat;
+        Doc? overflowModDoc = null;
+        if (modDoc is not EmptyDoc)
+        {
+            if (BqLayoutHelpers.TryRenderDocFlat(modDoc, out var modFlat))
+                selectLabel = selectKwText + " " + modFlat;
+            else
+                overflowModDoc = modDoc; // C3: Never drop DISTINCT / AS STRUCT when it carries comments!
+        }
 
-        var selectBody = FormatSelectItemList(ctx, sel, builtItems, colLayout, isRiver: true);
+        var selectBody = FormatSelectItemList(ctx, sel, builtItems, colLayout, isRiver: true, nlAfterSelect: false);
+        if (overflowModDoc is not null)
+            selectBody = Doc.Concat(overflowModDoc, Doc.HardLine, selectBody);
         if (selectTrailComments is not EmptyDoc)
             selectBody = Doc.Concat(selectTrailComments, Doc.HardLine, selectBody);
         entries.Add(new RiverEntry(selectLabel, selectBody));
@@ -777,8 +845,11 @@ internal static class BqQueryFormatter
 
         if (sel.GroupByClause is { } grpC)
         {
+            AddRiverLeadingComments(ctx, grpC.GroupKeyword, entries);
+            AddRiverLeadingComments(ctx, grpC.ByKeyword, entries);
             var grpKw = BqTokenRules.FormatKeyword(ctx, grpC.GroupKeyword) + " " + BqTokenRules.FormatKeyword(ctx, grpC.ByKeyword);
-            entries.Add(new RiverEntry(grpKw, FormatGroupByBody(ctx, grpC, exprCtx)));
+            var grpBody = PrependTrailingClauseComments(ctx, grpC.GroupKeyword, PrependTrailingClauseComments(ctx, grpC.ByKeyword, FormatGroupByBody(ctx, grpC, exprCtx)));
+            entries.Add(new RiverEntry(grpKw, grpBody));
         }
 
         if (sel.HavingClause is { } havC)
@@ -793,20 +864,27 @@ internal static class BqQueryFormatter
 
         if (sel.WindowClause is { } winC)
         {
+            AddRiverLeadingComments(ctx, winC.WindowKeyword, entries);
             var winKw = BqTokenRules.FormatKeyword(ctx, winC.WindowKeyword);
-            entries.Add(new RiverEntry(winKw, FormatWindowBody(ctx, winC, exprCtx)));
+            var winBody = PrependTrailingClauseComments(ctx, winC.WindowKeyword, FormatWindowBody(ctx, winC, exprCtx));
+            entries.Add(new RiverEntry(winKw, winBody));
         }
 
         if (sel.OrderByClause is { } ordC)
         {
+            AddRiverLeadingComments(ctx, ordC.OrderKeyword, entries);
+            AddRiverLeadingComments(ctx, ordC.ByKeyword, entries);
             var ordKw = BqTokenRules.FormatKeyword(ctx, ordC.OrderKeyword) + " " + BqTokenRules.FormatKeyword(ctx, ordC.ByKeyword);
-            entries.Add(new RiverEntry(ordKw, FormatOrderByBody(ctx, ordC, exprCtx)));
+            var ordBody = PrependTrailingClauseComments(ctx, ordC.OrderKeyword, PrependTrailingClauseComments(ctx, ordC.ByKeyword, FormatOrderByBody(ctx, ordC, exprCtx)));
+            entries.Add(new RiverEntry(ordKw, ordBody));
         }
 
         if (sel.LimitClause is { } limC)
         {
+            AddRiverLeadingComments(ctx, limC.LimitKeyword, entries);
             var limKw = BqTokenRules.FormatKeyword(ctx, limC.LimitKeyword);
-            entries.Add(new RiverEntry(limKw, FormatLimitBody(ctx, limC, exprCtx)));
+            var limBody = PrependTrailingClauseComments(ctx, limC.LimitKeyword, FormatLimitBody(ctx, limC, exprCtx));
+            entries.Add(new RiverEntry(limKw, limBody));
         }
 
         var riverDoc = Doc.RiverBlock(
@@ -825,16 +903,50 @@ internal static class BqQueryFormatter
         GoogleSqlSelectExpression sel,
         List<BuiltSelectItem> builtItems,
         string colLayout,
-        bool isRiver)
+        bool isRiver,
+        bool nlAfterSelect)
     {
         var commaPos = ctx.ResolveCommaPos("select");
+        var openHeaderTok = sel.AsModifier?.TargetKeyword ?? sel.DistinctOrAll ?? sel.SelectKeyword;
 
-        // Determine if list will be multi-line so we know whether alignAs / alignTrailComments / bqTrailingComma:add apply
+        // M5: Compute `isMultiLine` using the exact same criteria as FormatDelimitedList (including inlineIfFits overflow & preserve source breaks!)
+        var sourceFirstBroken = (builtItems.Count > 0 && builtItems[0].FirstToken is { } f0 && BqLayoutHelpers.HasNewlineBetween(openHeaderTok, f0))
+            || (builtItems.Count > 1 && BqLayoutHelpers.HasNewlineBetweenWithSeparator(builtItems[0].LastToken, builtItems[0].TrailingComma, builtItems[1].FirstToken));
+        var sourceAnyBroken = false;
+        if (colLayout == "preserve")
+        {
+            for (var i = 0; i < builtItems.Count - 1; i++)
+            {
+                if (BqLayoutHelpers.HasNewlineBetweenWithSeparator(builtItems[i].LastToken, builtItems[i].TrailingComma, builtItems[i + 1].FirstToken))
+                {
+                    sourceAnyBroken = true;
+                    break;
+                }
+            }
+        }
+        var estimatedPrefix = isRiver ? 10 : 8;
+        var widthOverflow = false;
+        if (colLayout is "inlineIfFits" or "breakOverN" or "respectFirstBreak" && ctx.EffectiveMaxLineWidth > 0)
+        {
+            var len = estimatedPrefix;
+            for (var i = 0; i < builtItems.Count; i++)
+            {
+                if (!BqLayoutHelpers.TryRenderDocFlat(builtItems[i].FullDoc, out var flat))
+                {
+                    widthOverflow = true;
+                    break;
+                }
+                len += flat.Length + (i < builtItems.Count - 1 ? (ctx.Options.CommaSpacing == "none" ? 1 : 2) : 0);
+                if (len > ctx.EffectiveMaxLineWidth) { widthOverflow = true; break; }
+            }
+        }
+
         var isMultiLine = colLayout == "alwaysBreak"
             || (colLayout == "breakOverN" && builtItems.Count > ctx.Options.ColBreakOverN)
             || builtItems.Any(b => b.FullDoc.HasForcedBreak || b.HasLeadingBlankLine)
-            || (colLayout == "respectFirstBreak" && builtItems.Count > 1
-                && builtItems[0].LastToken is { } a && builtItems[1].FirstToken is { } b && BqLayoutHelpers.HasNewlineBetween(a, b));
+            || (colLayout == "respectFirstBreak" && sourceFirstBroken)
+            || (colLayout == "preserve" && sourceAnyBroken)
+            || widthOverflow;
 
         // Optional `alignAs` on multi-line SELECT lists (using Doc.AlignTable with maxAlignmentPadding & alignOutlierPolicy!)
         if (isMultiLine && ctx.Options.AlignAs && builtItems.Count > 1 && TryBuildAlignedSelectList(ctx, builtItems, commaPos, out var alignedSelect))
@@ -855,16 +967,20 @@ internal static class BqQueryFormatter
             specs.Add(new BqLayoutHelpers.ListItemSpec(bi.FullDoc, bi.FirstToken, bi.LastToken, bi.TrailingComma, bi.HasLeadingBlankLine));
         }
 
+        // M2: Only treat a 1-item SELECT list as multi-line for bqTrailingComma:add when nlAfterSelect is true AND item is not bare `*`!
+        var singleItemMultiLine = nlAfterSelect && !(builtItems.Count == 1 && sel.Items[0] is GoogleSqlStarSelectItem);
+
         return BqLayoutHelpers.FormatDelimitedList(
             ctx,
             specs,
             colLayout,
             ctx.Options.ColBreakOverN,
             commaContext: "select",
-            openContainerToken: sel.SelectKeyword,
+            openContainerToken: openHeaderTok,
             allowAddTrailingComma: true,
             preserveBlankLines: ctx.Options.PreserveSelectBlankLines,
-            estimatedPrefixWidth: isRiver ? 10 : 8);
+            estimatedPrefixWidth: estimatedPrefix,
+            isSingleItemMultiLine: singleItemMultiLine);
     }
 
     private static bool TryBuildAlignedSelectList(
@@ -877,6 +993,8 @@ internal static class BqQueryFormatter
         if (commaPos == "preserve") return false;
         var hasAnyAlias = items.Any(it => it.AliasDoc is not null);
         if (!hasAnyAlias) return false;
+        // H7: Bail cleanly if any AS keyword carries comments so no comment is ever dropped
+        if (items.Any(it => it.AliasAsHasComments)) return false;
 
         var rows = new List<AlignRow>(items.Count * 2);
         var leadingPrefix = BqLayoutHelpers.LeadingCommaPrefix(ctx);
@@ -902,7 +1020,6 @@ internal static class BqQueryFormatter
             {
                 if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out var gap))
                     return false;
-                // Non-aliased row breaks alignment cleanly or stays unaligned
                 rows.Add(new AlignBreakRow(IsBlankLine: false, CommentText: prefix + flat + (needTrailingComma ? "," : "") + (trail is not null ? new string(' ', gap) + trail : "")));
             }
             else
@@ -914,6 +1031,10 @@ internal static class BqQueryFormatter
                 rows.Add(new AlignDataRow(prefix + exprFlat, it.AliasSeparator ?? "", rightText, trail, gap));
             }
         }
+
+        // M5: Record conflict if bqTrailingComma='add' alongside leading commas
+        if (ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "add" && commaPos == "leading")
+            ctx.RecordConflict("bqTrailingComma", "bqTrailingComma: 'add' is skipped when leading commas are active.");
 
         // Commit final trailing comma edit if we changed it
         var lastItem = items[^1];
@@ -936,6 +1057,8 @@ internal static class BqQueryFormatter
         if (commaPos == "preserve") return false;
 
         // First pass (read-only): check if there is at least one contiguous run of >= 2 single-line items with trailing line comments.
+        // H7: Under commaPos=leading, bail out of aligning any item whose comma carries comments (so leading comma emits them once cleanly);
+        // never align an item if BOTH FullDoc and TrailingComma carry comments or if TrailingComma has an inline block comment before a line comment.
         var flatFlags = new bool[items.Count];
         var hasTrailFlags = new bool[items.Count];
         var flatTexts = new string?[items.Count];
@@ -946,29 +1069,41 @@ internal static class BqQueryFormatter
             var it = items[i];
             if (it.TrailingComma is { } tc && BqLayoutHelpers.HasLeadingComment(tc))
                 continue;
+            if (commaPos == "leading" && i > 0 && items[i - 1].TrailingComma is { } prevTc && BqLayoutHelpers.HasAnyComment(prevTc))
+                continue;
+            if (commaPos == "leading" && it.TrailingComma is { } curTc && BqLayoutHelpers.HasAnyComment(curTc))
+                continue;
             if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out _))
                 continue;
 
-            flatFlags[i] = true;
-            flatTexts[i] = flat;
-            docTrails[i] = trail;
+            var commaHasTrail = it.TrailingComma is { } tc2 && BqLayoutHelpers.HasTrailingComment(tc2);
+            if (trail is not null && commaHasTrail)
+                continue; // H7: Both item and comma carry trailing comments; let standard emission preserve both!
+
             if (trail is not null)
             {
+                flatFlags[i] = true;
+                flatTexts[i] = flat;
+                docTrails[i] = trail;
                 hasTrailFlags[i] = true;
             }
-            else if (it.TrailingComma is { } tc2 && BqLayoutHelpers.HasTrailingComment(tc2))
+            else if (commaHasTrail)
             {
-                // Only align trailing line comments on the comma (skip inline block comments)
-                var hasLineComment = false;
-                for (var t = 0; t < tc2.TrailingTrivia.Count; t++)
+                // Only align when comma's trailing trivia has strictly a single trailing line comment (no inline block comments)
+                var lineCount = 0;
+                var blockCount = 0;
+                for (var t = 0; t < it.TrailingComma!.TrailingTrivia.Count; t++)
                 {
-                    if (tc2.TrailingTrivia[t].Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment)
-                    {
-                        hasLineComment = true;
-                        break;
-                    }
+                    var kind = it.TrailingComma.TrailingTrivia[t].Kind;
+                    if (kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment) lineCount++;
+                    else if (kind == GoogleSqlTriviaKind.BlockComment) blockCount++;
                 }
-                hasTrailFlags[i] = hasLineComment;
+                if (lineCount == 1 && blockCount == 0)
+                {
+                    flatFlags[i] = true;
+                    flatTexts[i] = flat;
+                    hasTrailFlags[i] = true;
+                }
             }
         }
 
@@ -1052,11 +1187,13 @@ internal static class BqQueryFormatter
             idx++;
         }
 
-        // If the final item was inside an aligned run, record trailing comma edit now
+        // If the final item was inside an aligned run, record trailing comma edit/conflict now (M5)
         var lastItem = items[^1];
         if (flatFlags[^1] && hasTrailFlags[^1])
         {
-            if (addFinalComma && lastItem.TrailingComma is null)
+            if (ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "add" && commaPos == "leading")
+                ctx.RecordConflict("bqTrailingComma", "bqTrailingComma: 'add' is skipped when leading commas are active.");
+            else if (addFinalComma && lastItem.TrailingComma is null)
                 ctx.RecordEdit("normalize", "bqTrailingComma", null, ",");
             else if (removeFinalComma && lastItem.TrailingComma is not null)
                 ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
@@ -1080,8 +1217,10 @@ internal static class BqQueryFormatter
         var chain = new List<(GoogleSqlJoinTableExpression? Join, GoogleSqlTableExpression Table)>();
         FlattenJoinChain(fromC.Source, chain);
 
+        AddRiverLeadingComments(ctx, fromC.FromKeyword, entries);
         var fromKw = BqTokenRules.FormatKeyword(ctx, fromC.FromKeyword);
-        entries.Add(new RiverEntry(fromKw, FormatTablePrimary(ctx, chain[0].Table, scope)));
+        var fromBody = PrependTrailingClauseComments(ctx, fromC.FromKeyword, FormatTablePrimary(ctx, chain[0].Table, scope));
+        entries.Add(new RiverEntry(fromKw, fromBody));
 
         for (var i = 1; i < chain.Count; i++)
         {
@@ -1094,8 +1233,11 @@ internal static class BqQueryFormatter
                 continue;
             }
 
-            var joinKwText = FormatJoinKeywordsText(ctx, join.JoinModifiers, join.JoinKeyword!);
+            var (joinKwText, joinTrailComments) = BuildJoinKeywordsForRiver(ctx, join.JoinModifiers, join.JoinKeyword!, entries);
             var rightDoc = FormatTablePrimary(ctx, right, scope);
+            if (joinTrailComments is not EmptyDoc)
+                rightDoc = Doc.Concat(joinTrailComments, Doc.HardLine, rightDoc);
+
             if (join.Condition is GoogleSqlOnJoinCondition onCond)
             {
                 var onKw = BqTokenRules.FormatKeyword(ctx, onCond.OnKeyword);
@@ -1105,10 +1247,12 @@ internal static class BqQueryFormatter
                     new BqExpressionFormatter.ExprContext(QueryScope: scope),
                     layoutOverride: ctx.Options.OnPredicateLayout,
                     alignOnEquals: ctx.Options.AlignOnEquals);
-                if (ctx.Options.NlBeforeOn == "on" || onPred.HasForcedBreak || ctx.Options.AlignOnEquals)
+                var onHasComments = BqLayoutHelpers.HasAnyComment(onCond.OnKeyword);
+                if (ctx.Options.NlBeforeOn == "on" || onPred.HasForcedBreak || ctx.Options.AlignOnEquals || onHasComments)
                 {
                     entries.Add(new RiverEntry(joinKwText, rightDoc, IsJoin: true));
-                    entries.Add(new RiverEntry(onKw, onPred));
+                    AddRiverLeadingComments(ctx, onCond.OnKeyword, entries);
+                    entries.Add(new RiverEntry(onKw, PrependTrailingClauseComments(ctx, onCond.OnKeyword, onPred)));
                 }
                 else
                 {
@@ -1128,13 +1272,17 @@ internal static class BqQueryFormatter
 
     private static void FlattenJoinChain(GoogleSqlTableExpression expr, List<(GoogleSqlJoinTableExpression? Join, GoogleSqlTableExpression Table)> output)
     {
-        if (expr is GoogleSqlJoinTableExpression join)
+        // C4: Iterative left-spine flattening (safe for arbitrarily deep JOIN chains)
+        var reversed = new List<(GoogleSqlJoinTableExpression Join, GoogleSqlTableExpression Right)>();
+        var cur = expr;
+        while (cur is GoogleSqlJoinTableExpression join)
         {
-            FlattenJoinChain(join.Left, output);
-            output.Add((join, join.Right));
-            return;
+            reversed.Add((join, join.Right));
+            cur = join.Left;
         }
-        output.Add((null, expr));
+        output.Add((null, cur));
+        for (var i = reversed.Count - 1; i >= 0; i--)
+            output.Add((reversed[i].Join, reversed[i].Right));
     }
 
     private static Doc FormatTableExpressionLeft(BqFormatContext ctx, GoogleSqlTableExpression expr, BqQueryScope? scope)
@@ -1275,10 +1423,71 @@ internal static class BqQueryFormatter
         return Doc.Concat(parts);
     }
 
-    private static string FormatJoinKeywordsText(BqFormatContext ctx, IReadOnlyList<GoogleSqlToken> modifiers, GoogleSqlToken joinKw)
+    /// <summary>
+    /// C3: Builds the exact River JOIN keyword phrase directly (never falling back to bare <c>JOIN</c> when comments exist)
+    /// while preserving all leading/trailing comments on modifiers and <c>JOIN</c>.
+    /// </summary>
+    private static (string KeywordText, Doc TrailingComments) BuildJoinKeywordsForRiver(
+        BqFormatContext ctx,
+        IReadOnlyList<GoogleSqlToken> modifiers,
+        GoogleSqlToken joinKw,
+        List<RiverEntry> entries)
     {
-        var doc = FormatJoinKeywordsDoc(ctx, modifiers, joinKw);
-        return BqLayoutHelpers.TryRenderDocFlat(doc, out var flat) ? flat : BqTokenRules.FormatKeyword(ctx, joinKw);
+        var words = new List<string>(4);
+        var trailDocs = new List<Doc>();
+        var hasOuterDir = modifiers.Any(m => m.IsKeyword("LEFT") || m.IsKeyword("RIGHT") || m.IsKeyword("FULL"));
+        var hasOuter = modifiers.Any(m => m.IsKeyword("OUTER"));
+        var isBareJoin = modifiers.Count == 0;
+
+        if (isBareJoin && ctx.CanNormalize("joinInner") && ctx.Options.JoinInner == "explicit")
+        {
+            AddRiverLeadingComments(ctx, joinKw, entries);
+            var insertedInner = BqTokenRules.FormatInsertedKeyword(ctx, "INNER");
+            ctx.RecordEdit("normalize", "joinInner", null, insertedInner);
+            words.Add(insertedInner);
+            words.Add(BqTokenRules.FormatKeyword(ctx, joinKw));
+            var tr = BqLayoutHelpers.EmitTrailingComments(ctx, joinKw);
+            if (tr is not EmptyDoc) trailDocs.Add(tr);
+            return (string.Join(' ', words), Doc.Concat(trailDocs));
+        }
+
+        for (var i = 0; i < modifiers.Count; i++)
+        {
+            var m = modifiers[i];
+            AddRiverLeadingComments(ctx, m, entries);
+            var tr = BqLayoutHelpers.EmitTrailingComments(ctx, m);
+            if (tr is not EmptyDoc) trailDocs.Add(tr);
+
+            if (m.IsKeyword("INNER") && ctx.CanNormalize("joinInner") && ctx.Options.JoinInner == "implicit")
+            {
+                ctx.RecordEdit("normalize", "joinInner", m.Text, null);
+                continue;
+            }
+            if (m.IsKeyword("OUTER") && hasOuterDir && ctx.CanNormalize("joinOuter") && ctx.Options.JoinOuter == "omit")
+            {
+                ctx.RecordEdit("normalize", "joinOuter", m.Text, null);
+                continue;
+            }
+
+            words.Add(BqTokenRules.FormatKeyword(ctx, m));
+
+            if ((m.IsKeyword("LEFT") || m.IsKeyword("RIGHT") || m.IsKeyword("FULL"))
+                && !hasOuter
+                && ctx.CanNormalize("joinOuter")
+                && ctx.Options.JoinOuter == "explicit")
+            {
+                var insertedOuter = BqTokenRules.FormatInsertedKeyword(ctx, "OUTER");
+                ctx.RecordEdit("normalize", "joinOuter", null, insertedOuter);
+                words.Add(insertedOuter);
+            }
+        }
+
+        AddRiverLeadingComments(ctx, joinKw, entries);
+        var joinTrail = BqLayoutHelpers.EmitTrailingComments(ctx, joinKw);
+        if (joinTrail is not EmptyDoc) trailDocs.Add(joinTrail);
+        words.Add(BqTokenRules.FormatKeyword(ctx, joinKw));
+
+        return (string.Join(' ', words), Doc.Concat(trailDocs));
     }
 
     private static Doc FormatUsingCondition(BqFormatContext ctx, GoogleSqlUsingJoinCondition usingC)
@@ -1312,15 +1521,11 @@ internal static class BqQueryFormatter
             {
                 var leaf = BqRewriteRules.ExtractTableLeafName(tr.Name);
                 var isCte = tr.Name.Segments.Count == 1 && leaf is not null && ctx.ActiveCteColumns.ContainsKey(leaf);
-                var nameText = BqTokenRules.FormatTableName(ctx, tr.Name, isCteReference: isCte);
-                var firstTok = BqLayoutHelpers.FirstToken(tr.Name)!;
                 var lastTok = BqLayoutHelpers.LastToken(tr.Name)!;
 
                 var parts = new List<Doc>(8)
                 {
-                    BqLayoutHelpers.EmitLeadingComments(ctx, firstTok),
-                    Doc.Text(nameText),
-                    BqLayoutHelpers.EmitTrailingComments(ctx, lastTok)
+                    BqLayoutHelpers.EmitTableNameNode(ctx, tr.Name, isCteReference: isCte)
                 };
 
                 if (tr.ForSystemTime is { } fst)
@@ -1520,23 +1725,30 @@ internal static class BqQueryFormatter
         List<RiverEntry> entries)
     {
         var anchor = BqRewriteRules.PlanClauseAnchor(ctx, anchorRuleName, anchorMode, predicate, isDmlWhere);
+        AddRiverLeadingComments(ctx, clauseKw, entries);
+        foreach (var rt in anchor.RemovedTokens)
+            AddRiverLeadingComments(ctx, rt, entries);
+
         var kwText = BqTokenRules.FormatKeyword(ctx, clauseKw);
         var segments = BqExpressionFormatter.FlattenBooleanSegments(ctx, anchor.EffectivePredicate, exprCtx, anchor);
 
-        if (segments.Count == 1)
-        {
-            entries.Add(new RiverEntry(kwText, segments[0].OperandDoc));
-            return;
-        }
+        var firstBody = PrependTrailingClauseComments(ctx, clauseKw, segments[0].OperandDoc);
+        foreach (var rt in anchor.RemovedTokens)
+            firstBody = PrependTrailingClauseComments(ctx, rt, firstBody);
 
-        entries.Add(new RiverEntry(kwText, segments[0].OperandDoc));
+        entries.Add(new RiverEntry(kwText, firstBody));
         for (var i = 1; i < segments.Count; i++)
         {
             var seg = segments[i];
+            if (seg.LeadingOp is not null)
+                AddRiverLeadingComments(ctx, seg.LeadingOp, entries);
             var opText = seg.LeadingOp is not null
                 ? BqTokenRules.FormatKeyword(ctx, seg.LeadingOp)
                 : (seg.InsertedOpText ?? BqTokenRules.FormatInsertedKeyword(ctx, "AND"));
-            entries.Add(new RiverEntry(opText, seg.OperandDoc));
+            var segBody = seg.LeadingOp is not null
+                ? PrependTrailingClauseComments(ctx, seg.LeadingOp, seg.OperandDoc)
+                : seg.OperandDoc;
+            entries.Add(new RiverEntry(opText, segBody));
         }
     }
 
@@ -1614,7 +1826,15 @@ internal static class BqQueryFormatter
                 {
                     parts.Add(BqExpressionFormatter.FormatExpression(ctx, roll.Expressions[i].Expression, ectx));
                     if (i < roll.Expressions.Count - 1)
+                    {
                         parts.Add(Doc.Text(BqLayoutHelpers.InlineCommaSuffix(ctx, roll.Expressions[i].TrailingComma, BqLayoutHelpers.FirstToken(roll.Expressions[i + 1].Expression))));
+                        if (roll.Expressions[i].TrailingComma is not null)
+                            parts.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, roll.Expressions[i].TrailingComma));
+                    }
+                    else if (roll.Expressions[i].TrailingComma is not null)
+                    {
+                        parts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, roll.Expressions[i].TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
+                    }
                 }
                 parts.Add(BqLayoutHelpers.EmitToken(ctx, roll.CloseParen, ")"));
                 return Doc.Concat(parts);
@@ -1637,11 +1857,27 @@ internal static class BqQueryFormatter
                     {
                         parts.Add(BqExpressionFormatter.FormatExpression(ctx, setEl.Expressions[j].Expression, ectx));
                         if (j < setEl.Expressions.Count - 1)
+                        {
                             parts.Add(Doc.Text(BqLayoutHelpers.InlineCommaSuffix(ctx, setEl.Expressions[j].TrailingComma, BqLayoutHelpers.FirstToken(setEl.Expressions[j + 1].Expression))));
+                            if (setEl.Expressions[j].TrailingComma is not null)
+                                parts.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, setEl.Expressions[j].TrailingComma));
+                        }
+                        else if (setEl.Expressions[j].TrailingComma is not null)
+                        {
+                            parts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, setEl.Expressions[j].TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
+                        }
                     }
                     if (setEl.CloseParen is not null) parts.Add(BqLayoutHelpers.EmitToken(ctx, setEl.CloseParen, ")"));
                     if (i < gs.Sets.Count - 1)
+                    {
                         parts.Add(Doc.Text(BqLayoutHelpers.InlineCommaSuffix(ctx, setEl.TrailingComma, BqLayoutHelpers.FirstToken(gs.Sets[i + 1]))));
+                        if (setEl.TrailingComma is not null)
+                            parts.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, setEl.TrailingComma));
+                    }
+                    else if (setEl.TrailingComma is not null)
+                    {
+                        parts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, setEl.TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
+                    }
                 }
                 parts.Add(BqLayoutHelpers.EmitToken(ctx, gs.CloseParen, ")"));
                 return Doc.Concat(parts);
@@ -1988,7 +2224,15 @@ internal static class BqQueryFormatter
                 {
                     colParts.Add(BqLayoutHelpers.EmitToken(ctx, cols[i].Identifier, BqTokenRules.FormatIdentifierToken(ctx, cols[i].Identifier, allowIdentCase: false)));
                     if (i < cols.Count - 1)
+                    {
                         colParts.Add(Doc.Text(BqLayoutHelpers.InlineCommaSuffix(ctx, cols[i].TrailingComma, cols[i + 1].Identifier)));
+                        if (cols[i].TrailingComma is not null)
+                            colParts.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, cols[i].TrailingComma));
+                    }
+                    else if (cols[i].TrailingComma is not null)
+                    {
+                        colParts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, cols[i].TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
+                    }
                 }
                 return Doc.Concat(pipeDoc, Doc.Text(" "), kwDoc, Doc.Text(" "), Doc.Concat(colParts));
             }
@@ -2007,7 +2251,15 @@ internal static class BqQueryFormatter
                     rParts.Add(Doc.Text(" "));
                     rParts.Add(BqLayoutHelpers.EmitToken(ctx, r.NewName, BqTokenRules.FormatIdentifierToken(ctx, r.NewName, allowIdentCase: false)));
                     if (i < items.Count - 1)
+                    {
                         rParts.Add(Doc.Text(BqLayoutHelpers.InlineCommaSuffix(ctx, r.TrailingComma, items[i + 1].OldName)));
+                        if (r.TrailingComma is not null)
+                            rParts.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, r.TrailingComma));
+                    }
+                    else if (r.TrailingComma is not null)
+                    {
+                        rParts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, r.TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
+                    }
                 }
                 return Doc.Concat(pipeDoc, Doc.Text(" "), kwDoc, Doc.Text(" "), Doc.Concat(rParts));
             }

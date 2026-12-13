@@ -14,9 +14,17 @@ internal sealed class BqQueryScope
         string? ExistingAlias,
         string? GeneratedAlias,
         bool IsCte,
-        HashSet<string>? KnownColumns)
+        HashSet<string>? KnownColumns,
+        bool IsUnnest = false)
     {
-        public string? EffectiveQualifier => ExistingAlias ?? GeneratedAlias ?? OriginalTableLeaf;
+        public string? EffectiveQualifier
+        {
+            get
+            {
+                var raw = ExistingAlias ?? GeneratedAlias ?? OriginalTableLeaf;
+                return raw is null ? null : BqTokenRules.QuoteIdentifierIfNeeded(raw);
+            }
+        }
     }
 
     public List<TableSourceInfo> Sources { get; } = [];
@@ -32,6 +40,9 @@ internal sealed class BqQueryScope
 
     /// <summary>Set of column aliases defined in SELECT (so ORDER BY / GROUP BY references to aliases are recognized).</summary>
     public HashSet<string> SelectAliases { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Scalar UNNEST aliases and WITH OFFSET aliases that must never be prefixed with a table qualifier.</summary>
+    public HashSet<string> ExemptColumnNames { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public bool HasSingleTable => Sources.Count == 1;
     public TableSourceInfo? SingleSource => Sources.Count == 1 ? Sources[0] : null;
@@ -50,10 +61,11 @@ internal sealed class BqQueryScope
         var clean = BqTokenRules.UnquoteBacktickSingle(rawColName);
         if (ctx.DeclaredVariables.ContainsKey(clean)) return null;
         if (SelectAliases.Contains(clean)) return null;
+        if (ExemptColumnNames.Contains(clean)) return null;
 
         if (Sources.Count == 1)
         {
-            if (ctx.Options.QualifySingleTableExempt) return null;
+            if (ctx.Options.QualifySingleTableExempt || Sources[0].IsUnnest) return null;
             return Sources[0].EffectiveQualifier;
         }
 
@@ -171,21 +183,19 @@ internal static class BqRewriteRules
     private static AnchorPlan TryPlanRemoveExistingAnchor(BqFormatContext ctx, string ruleName, GoogleSqlExpressionNode predicate)
     {
         // NEVER remove bare `WHERE TRUE` / `WHERE 1 = 1`, NEVER remove `OR`, NEVER remove `FALSE` / `1 = 0`.
-        // Because `AND` is left-associative in GoogleSqlParser:
-        //   `TRUE AND a = 1 AND b = 2` parses as `Bin(Bin(TRUE, AND, a = 1), AND, b = 2)`.
-        //   `TRUE AND a = 1` parses as `Bin(TRUE, AND, a = 1)`.
-        //   `TRUE OR a = 1` parses as `Bin(TRUE, OR, a = 1)` -> NOT an AND, so untouched!
-        if (predicate is not GoogleSqlBinaryExpression { Operators: [var topOp] } || !topOp.IsKeyword("AND"))
-            return new AnchorPlan(null, false, predicate, false, []);
+        // Loop iteratively so stacked anchors (`WHERE TRUE AND TRUE AND a = 1`) strip completely in pass 1 (H4).
+        var cur = predicate;
+        var allRemoved = new List<GoogleSqlToken>();
 
-        if (TryStripLeftmostAndAnchor(predicate, out var stripped, out var removedTokens))
+        while (TryStripLeftmostAndAnchor(cur, out var stripped, out var stepRemoved))
         {
-            var removedText = string.Join(' ', removedTokens.Select(t => t.Text));
+            var removedText = string.Join(' ', stepRemoved.Select(t => t.Text));
             ctx.RecordEdit("rewrite", ruleName, removedText, null);
-            return new AnchorPlan(null, false, stripped, false, removedTokens);
+            allRemoved.AddRange(stepRemoved);
+            cur = stripped;
         }
 
-        return new AnchorPlan(null, false, predicate, false, []);
+        return new AnchorPlan(null, false, cur, false, allRemoved);
     }
 
     private static bool TryStripLeftmostAndAnchor(
@@ -193,20 +203,24 @@ internal static class BqRewriteRules
         out GoogleSqlExpressionNode result,
         out List<GoogleSqlToken> removedTokens)
     {
-        if (expr is GoogleSqlBinaryExpression { Operators: [var op] } bin && op.IsKeyword("AND"))
+        // Iterative left-spine walk (C4: zero recursion depth risk on deep AND chains!)
+        var spine = new List<GoogleSqlBinaryExpression>();
+        var cur = expr;
+        while (cur is GoogleSqlBinaryExpression { Operators: [var op] } bin && op.IsKeyword("AND"))
         {
             if (IsAnchorExpression(bin.Left, out var anchorTokens))
             {
                 removedTokens = [.. anchorTokens, op];
-                result = bin.Right;
+                GoogleSqlExpressionNode rebuilt = bin.Right;
+                for (var i = spine.Count - 1; i >= 0; i--)
+                    rebuilt = spine[i] with { Left = rebuilt };
+                result = rebuilt;
                 return true;
             }
-            if (TryStripLeftmostAndAnchor(bin.Left, out var newLeft, out removedTokens))
-            {
-                result = bin with { Left = newLeft };
-                return true;
-            }
+            spine.Add(bin);
+            cur = bin.Left;
         }
+
         result = expr;
         removedTokens = [];
         return false;
@@ -323,7 +337,16 @@ internal static class BqRewriteRules
                         scope.TableNameToGeneratedAlias[leaf] = generated;
                 }
 
-                scope.Sources.Add(new BqQueryScope.TableSourceInfo(tr, leaf, existing, generated, isCte, knownCols));
+                var isImplicitUnnest = tr.WithOffset is not null;
+                if (tr.WithOffset is { } wo)
+                {
+                    var offsetName = wo.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(wo.Alias.Alias.Text) : "offset";
+                    scope.ExemptColumnNames.Add(offsetName);
+                }
+                if (isImplicitUnnest && existing is not null)
+                    scope.ExemptColumnNames.Add(existing);
+
+                scope.Sources.Add(new BqQueryScope.TableSourceInfo(tr, leaf, existing, generated, isCte, knownCols, IsUnnest: isImplicitUnnest));
             }
             else if (node is GoogleSqlSubqueryTableExpression sub)
             {
@@ -334,7 +357,14 @@ internal static class BqRewriteRules
             else if (node is GoogleSqlUnnestTableExpression unnest)
             {
                 var existing = unnest.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(unnest.Alias.Alias.Text) : null;
-                scope.Sources.Add(new BqQueryScope.TableSourceInfo(unnest, null, existing, null, false, null));
+                if (existing is not null)
+                    scope.ExemptColumnNames.Add(existing);
+                if (unnest.WithOffset is { } wo)
+                {
+                    var offsetName = wo.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(wo.Alias.Alias.Text) : "offset";
+                    scope.ExemptColumnNames.Add(offsetName);
+                }
+                scope.Sources.Add(new BqQueryScope.TableSourceInfo(unnest, null, existing, null, false, null, IsUnnest: true));
             }
             else if (node is GoogleSqlTableFunctionExpression tvf)
             {
@@ -388,18 +418,25 @@ internal static class BqRewriteRules
 
     private static void CollectTableSources(GoogleSqlTableExpression expr, List<GoogleSqlTableExpression> output)
     {
-        switch (expr)
+        // Iterative explicit-stack traversal (C4: safe on arbitrarily deep JOIN chains)
+        var stack = new Stack<GoogleSqlTableExpression>();
+        stack.Push(expr);
+        while (stack.Count > 0)
         {
-            case GoogleSqlJoinTableExpression join:
-                CollectTableSources(join.Left, output);
-                CollectTableSources(join.Right, output);
-                break;
-            case GoogleSqlParenthesizedTableExpression paren:
-                CollectTableSources(paren.Inner, output);
-                break;
-            default:
-                output.Add(expr);
-                break;
+            var cur = stack.Pop();
+            switch (cur)
+            {
+                case GoogleSqlJoinTableExpression join:
+                    stack.Push(join.Right);
+                    stack.Push(join.Left);
+                    break;
+                case GoogleSqlParenthesizedTableExpression paren:
+                    stack.Push(paren.Inner);
+                    break;
+                default:
+                    output.Add(cur);
+                    break;
+            }
         }
     }
 

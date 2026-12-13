@@ -175,7 +175,7 @@ internal static class BigQueryFormatterChecks
                 && res.FormattedSql.Contains("ColOne INT64", StringComparison.Ordinal)
                 && res.FormattedSql.Contains("PARTITION BY DATE(PartCol)", StringComparison.Ordinal)
                 && res.FormattedSql.Contains("CLUSTER BY ClusCol", StringComparison.Ordinal),
-                $"identCase skips unaliased BQ SELECT outputs, aliases, backticks, CTEs, DDL definitions, and BQ table paths while casing column refs (got:\n{res.FormattedSql})");
+                $"identCase skips unaliased BQ SELECT outputs, aliases, backticks, CTEs, DDL definitions, and BQ table paths while casing column refs (abort={res.AbortReason}, got:\n{res.FormattedSql})");
 
             // identCase with Casing OFF + Rewrite ON (tests declared rewrite edit path in verifier!)
             var casingOffIdent = Fmt(
@@ -735,6 +735,250 @@ internal static class BigQueryFormatterChecks
                 && cteBetween.FormattedSql.Contains("WITH c\nAS (", StringComparison.Ordinal)
                 && cteBetween.FormattedSql.Contains("BETWEEN 1\n        AND 10", StringComparison.Ordinal),
                 $"cteAsPlacement=newLine and betweenInline=breakAndIndent apply cleanly (got:\n{cteBetween.FormattedSql})");
+        }
+
+        // 16. Adversarial Review Round 1 Regressions (C1-C8, H1-H8, M1-M6, L1-L5)
+        {
+            // C1: Layout-OFF commentStyle=line MUST NOT convert mid-line block comments into line comments
+            var c1Mid = Fmt("SELECT a/*c*/+1 FROM t;",
+                options: new { commentStyle = "line" },
+                enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = false });
+            var c1Eol = Fmt("SELECT a /* eol */\nFROM t;",
+                options: new { commentStyle = "line" },
+                enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = false });
+            check(!c1Mid.Aborted && c1Mid.Report.Verified && c1Mid.Report.Idempotent
+                && c1Mid.FormattedSql.Contains("/* c */+1", StringComparison.Ordinal)
+                && !c1Mid.FormattedSql.Contains("-- c+1", StringComparison.Ordinal)
+                && !c1Eol.Aborted && c1Eol.Report.Verified && c1Eol.FormattedSql.Contains("-- eol\n", StringComparison.Ordinal),
+                $"C1: Layout-OFF commentStyle=line keeps mid-line block comments intact and converts EOL block comments (mid={c1Mid.FormattedSql} | eol={c1Eol.FormattedSql})");
+
+            // C2: qualifyColumns + qualifyExpandStarPrefix MUST NEVER turn COUNT(*) into COUNT(o.*)
+            var c2 = Fmt("SELECT *, COUNT(*) FROM `p.d.orders` AS o;",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, qualifyExpandStarPrefix = true, colLayout = "inline", nlAfterSelect = false });
+            check(!c2.Aborted && c2.Report.Verified && c2.Report.Idempotent
+                && c2.FormattedSql.Contains("SELECT o.*, COUNT(*)", StringComparison.Ordinal)
+                && !c2.FormattedSql.Contains("COUNT(o.*)", StringComparison.Ordinal),
+                $"C2: COUNT(*) is never rewritten to COUNT(o.*) while SELECT * expands to o.* (got: {c2.FormattedSql})");
+
+            // C3: River mode preserves LEFT JOIN, DISTINCT, and clause/removed-anchor comments
+            var c3Sql = """
+                SELECT DISTINCT /* keep */ a
+                -- before from
+                FROM t1
+                -- before join
+                LEFT /* join note */ JOIN t2 ON t1.id = t2.id
+                -- before where
+                WHERE /* anchor note */ TRUE AND a = 1
+                -- before group
+                GROUP BY a
+                -- before order
+                ORDER BY a
+                -- before limit
+                LIMIT 5;
+                """;
+            var c3 = Fmt(c3Sql, options: new { clauseAlign = "river", whereAnchor = "removeExisting" });
+            check(!c3.Aborted && c3.Report.Verified && c3.Report.Idempotent
+                && c3.FormattedSql.Contains("DISTINCT", StringComparison.Ordinal)
+                && c3.FormattedSql.Contains("LEFT JOIN", StringComparison.Ordinal)
+                && c3.FormattedSql.Contains("-- before from", StringComparison.Ordinal)
+                && c3.FormattedSql.Contains("-- before join", StringComparison.Ordinal)
+                && c3.FormattedSql.Contains("/* join note */", StringComparison.Ordinal)
+                && c3.FormattedSql.Contains("/* anchor note */", StringComparison.Ordinal)
+                && c3.FormattedSql.Contains("-- before limit", StringComparison.Ordinal),
+                $"C3: River mode preserves LEFT JOIN, DISTINCT, and all clause/removed-anchor comments (got:\n{c3.FormattedSql})");
+
+            // C4: Deep left-leaning chains (5,000+ `+ 1` terms & 5,000+ `AND` terms) format without StackOverflowException
+            var deepAddSql = "SELECT 1" + string.Concat(Enumerable.Repeat(" + 1", 5000)) + " FROM t;";
+            var deepAdd = Fmt(deepAddSql, options: new { colLayout = "inline", nlAfterSelect = false });
+            check(!deepAdd.Aborted && deepAdd.Report.Verified,
+                $"C4: 5,000-term binary addition chain formats cleanly without stack overflow (abort={deepAdd.AbortReason})");
+
+            var deepAndSql = "SELECT a FROM t WHERE x = 1" + string.Concat(Enumerable.Repeat(" AND x = 1", 2500)) + ";";
+            var deepAnd = Fmt(deepAndSql, options: new { andBreakPolicy = "inline", colLayout = "inline", nlAfterSelect = false });
+            check(!deepAnd.Aborted && deepAnd.Report.Verified,
+                $"C4: 2,500-term AND chain formats cleanly without stack overflow (abort={deepAnd.AbortReason})");
+
+            // C5: bqBackticks=perSegment keeps wildcard tables whole-path quoted
+            var c5 = Fmt("SELECT a FROM `my-proj.ds.events_*`;",
+                options: new { bqBackticks = "perSegment", colLayout = "inline", nlAfterSelect = false });
+            check(!c5.Aborted && c5.Report.Verified && c5.Report.Idempotent
+                && c5.FormattedSql.Contains("FROM `my-proj.ds.events_*`;", StringComparison.Ordinal),
+                $"C5: bqBackticks=perSegment keeps wildcard table whole-path quoted (got: {c5.FormattedSql})");
+
+            // C6: bqBackticks=strip preserves backticks on niladic functions
+            var c6 = Fmt("SELECT `CURRENT_DATE`, `CURRENT_DATETIME`, `CURRENT_TIME`, `CURRENT_TIMESTAMP` FROM t;",
+                options: new { bqBackticks = "strip", colLayout = "inline", nlAfterSelect = false });
+            check(!c6.Aborted && c6.Report.Verified && c6.Report.Idempotent
+                && c6.FormattedSql.Contains("`CURRENT_DATE`, `CURRENT_DATETIME`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`", StringComparison.Ordinal),
+                $"C6: bqBackticks=strip preserves backticks on niladic functions (got: {c6.FormattedSql})");
+
+            // C7: qualifyColumns quotes reserved/hyphenated qualifiers & exempts scalar UNNEST + WITH OFFSET aliases
+            var c7Quoted = Fmt("SELECT id FROM `p.d.my-table`;",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false });
+            var c7Reserved = Fmt("SELECT id FROM t AS `order`;",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false });
+            var c7Unnest = Fmt("SELECT elem FROM UNNEST([1, 2, 3]) AS elem;",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false });
+            var c7Offset = Fmt("SELECT id, pos FROM `p.d.orders` AS o WITH OFFSET AS pos;",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false });
+            check(!c7Quoted.Aborted && c7Quoted.Report.Verified && c7Quoted.FormattedSql.Contains("`my-table`.id", StringComparison.Ordinal)
+                && !c7Reserved.Aborted && c7Reserved.Report.Verified && c7Reserved.FormattedSql.Contains("`order`.id", StringComparison.Ordinal)
+                && !c7Unnest.Aborted && c7Unnest.Report.Verified && c7Unnest.FormattedSql.Contains("SELECT elem\n", StringComparison.Ordinal) && !c7Unnest.FormattedSql.Contains("elem.elem", StringComparison.Ordinal)
+                && !c7Offset.Aborted && c7Offset.Report.Verified && !c7Offset.FormattedSql.Contains("o.pos", StringComparison.Ordinal),
+                $"C7: qualifyColumns quotes reserved/hyphenated qualifiers and exempts scalar UNNEST & WITH OFFSET aliases (q={c7Quoted.FormattedSql} | r={c7Reserved.FormattedSql} | u={c7Unnest.FormattedSql} | o={c7Offset.FormattedSql})");
+
+            // C8: alignOnEquals uses AST binary '=' (never splits inside 'k = v') and preserves comments on AND
+            var c8Str = Fmt("SELECT a FROM t1 a JOIN t2 b ON a.k = 'x = y' AND a.long_key = b.long_key;",
+                options: new { alignOnEquals = true, onPredicateLayout = "alwaysBreak", colLayout = "inline", nlAfterSelect = false });
+            var c8Cmt = Fmt("SELECT a FROM t1 a JOIN t2 b ON a.id = b.id /* c */ AND a.long_key = b.long_key;",
+                options: new { alignOnEquals = true, onPredicateLayout = "alwaysBreak", colLayout = "inline", nlAfterSelect = false });
+            check(!c8Str.Aborted && c8Str.Report.Verified && c8Str.Report.Idempotent
+                && c8Str.FormattedSql.Contains("ON a.k         = 'x = y'", StringComparison.Ordinal)
+                && !c8Cmt.Aborted && c8Cmt.Report.Verified && c8Cmt.FormattedSql.Contains("/* c */", StringComparison.Ordinal),
+                $"C8: alignOnEquals splits strictly on AST '=' and preserves AND comments (str={c8Str.FormattedSql} | cmt={c8Cmt.FormattedSql})");
+
+            // H1: preserve/respectFirstBreak sees newlines attached to trailing commas and AND/OR tokens
+            var h1 = Fmt("SELECT a,\nb FROM t WHERE x = 1 AND\ny = 2;",
+                options: new { colLayout = "preserve", andBreakPolicy = "preserve", nlAfterSelect = false });
+            check(!h1.Aborted && h1.Report.Verified && h1.Report.Idempotent
+                && h1.FormattedSql.Contains("SELECT a,\n    b", StringComparison.Ordinal)
+                && h1.FormattedSql.Contains("WHERE x = 1\n", StringComparison.Ordinal),
+                $"H1: preserve sees newlines after comma and AND tokens (got:\n{h1.FormattedSql})");
+
+            // H2: indentBool=true indents unanchored WHERE/HAVING/QUALIFY continuations
+            var h2 = Fmt("SELECT a FROM t WHERE x = 1 AND y = 2;",
+                options: new { indentBool = true, andBreakPolicy = "alwaysBreak", colLayout = "inline", nlAfterSelect = false });
+            check(!h2.Aborted && h2.Report.Verified && h2.Report.Idempotent
+                && h2.FormattedSql.Contains("WHERE x = 1\n    AND y = 2;", StringComparison.Ordinal),
+                $"H2: indentBool=true indents unanchored WHERE AND lines (got:\n{h2.FormattedSql})");
+
+            // H3: shortStatementInline overflowing limit preserves selectLeadComments and breaks to multi-line
+            var h3 = Fmt("-- leading note\nSELECT col_alpha, col_beta FROM `my-proj.my_dataset.my_table` WHERE id = 1;",
+                options: new { shortStatementInline = "inlineIfFits", shortStatementMaxChars = 50, bqBackticks = "perSegment" });
+            check(!h3.Aborted && h3.Report.Verified && h3.Report.Idempotent
+                && h3.FormattedSql.StartsWith("-- leading note\n", StringComparison.Ordinal)
+                && h3.FormattedSql.Contains("\nFROM ", StringComparison.Ordinal),
+                $"H3: shortStatementInline overflowing limit keeps leading comments and emits multi-line (got:\n{h3.FormattedSql})");
+
+            // H4: Three 2nd-pass idempotence fixes on whereAnchor
+            var h4Inline = Fmt("SELECT a FROM t WHERE x = 1;",
+                options: new { whereAnchor = "TRUE", andBreakPolicy = "inlineIfFits", colLayout = "inline", nlAfterSelect = false });
+            var h4Paren = Fmt("SELECT a FROM t WHERE a = 1 OR b = 2;",
+                options: new { whereAnchor = "TRUE", whereAnchorOrPolicy = "parenthesize", parenSpace = "inside", colLayout = "inline", nlAfterSelect = false });
+            var h4Stacked = Fmt("SELECT a FROM t WHERE TRUE AND TRUE AND a = 1;",
+                options: new { whereAnchor = "removeExisting", colLayout = "inline", nlAfterSelect = false });
+            check(!h4Inline.Aborted && h4Inline.Report.Verified && h4Inline.Report.Idempotent
+                && !h4Paren.Aborted && h4Paren.Report.Verified && h4Paren.Report.Idempotent
+                && h4Paren.FormattedSql.Contains("AND ( a = 1 OR b = 2 )", StringComparison.Ordinal)
+                && !h4Stacked.Aborted && h4Stacked.Report.Verified && h4Stacked.Report.Idempotent
+                && !h4Stacked.FormattedSql.Contains("TRUE", StringComparison.Ordinal),
+                $"H4: whereAnchor idempotence holds for inlineIfFits, parenSpace=inside OR, and stacked removeExisting (i={h4Inline.FormattedSql} | p={h4Paren.FormattedSql} | s={h4Stacked.FormattedSql})");
+
+            // H5: DDL constraint newLine + alignDdl, UPDATE/OPTIONS/SET/DECLARE '=' comments without duplicate edits
+            var h5Ddl = Fmt("CREATE TABLE `p.d.t` (id INTEGER NOT NULL, label STRING NOT NULL);",
+                options: new { alignDdl = true, ddlConstraintLayout = "newLine", bqTypeAliases = "canonical" });
+            var h5EqCmt = Fmt("UPDATE t SET a /* c1 */ = 1, b = CAST(x AS INTEGER) WHERE id = 1;\nSET v1 /* c2 */ = 1;\nSET v2 = 2;",
+                options: new { alignEquals = true, bqTypeAliases = "canonical" });
+            check(!h5Ddl.Aborted && h5Ddl.Report.Verified && h5Ddl.Report.Idempotent
+                && h5Ddl.FormattedSql.Contains("id INT64\n        NOT NULL", StringComparison.Ordinal)
+                && !h5EqCmt.Aborted && h5EqCmt.Report.Verified && h5EqCmt.Report.Idempotent
+                && h5EqCmt.FormattedSql.Contains("/* c1 */", StringComparison.Ordinal)
+                && h5EqCmt.FormattedSql.Contains("/* c2 */", StringComparison.Ordinal),
+                $"H5: ddlConstraintLayout=newLine honored with alignDdl=true, and '=' comments never duplicate edits (ddl=\n{h5Ddl.FormattedSql}\neq=\n{h5EqCmt.FormattedSql})");
+
+            // H6: Layout-OFF range indent preserved + Layout-OFF parseFailurePolicy abort/skipStatement
+            var h6Range = Fmt("BEGIN\n  select a from t;\nEND;",
+                enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
+                range: new FormatSqlRange(2, 2, 2, 19));
+            var h6Abort = Fmt("select a from t;\nSELECT * FROM tbl PIVOT(SUM(x) FOR y IN ('a'));",
+                enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
+                behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
+            var h6Skip = Fmt("select a from t;\nSELECT * FROM tbl PIVOT(SUM(x) FOR y IN ('a'));",
+                enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
+                behavior: new { parseFailurePolicy = "skipStatement", insertFinalNewline = false, verifyFormattingOutput = true });
+            check(!h6Range.Aborted && h6Range.FormattedSql == "BEGIN\n  SELECT a FROM t;\nEND;"
+                && h6Abort.Aborted
+                && !h6Skip.Aborted && h6Skip.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+                $"H6: Layout-OFF range preserves indentation and honors abort/skipStatement (range={h6Range.FormattedSql})");
+
+            // H7: Interior table-name comment, AS comment under alignAs, mid-line trailing block comment, inline comma comments
+            var h7 = Fmt("SELECT a /* c1 */ AS x, b /* c2 */, c FROM proj /* c3 */ .ds.tbl GROUP BY ROLLUP(a /* c4 */, b);",
+                options: new { alignAs = true, commentStyle = "line" });
+            check(!h7.Aborted && h7.Report.Verified && h7.Report.Idempotent
+                && h7.FormattedSql.Contains("/* c1 */", StringComparison.Ordinal)
+                && h7.FormattedSql.Contains("/* c2 */", StringComparison.Ordinal)
+                && h7.FormattedSql.Contains("/* c3 */", StringComparison.Ordinal)
+                && h7.FormattedSql.Contains("/* c4 */", StringComparison.Ordinal),
+                $"H7: Comments on AS, mid-line commas, table-path interior, and ROLLUP commas all survive verbatim (got:\n{h7.FormattedSql})");
+
+            // H8: Nested generic `> >` preserves horizontal space so verifier does not see `>>`
+            var h8 = Fmt("SELECT CAST(x AS ARRAY<ARRAY<INT64> >) FROM t;",
+                options: new { colLayout = "inline", nlAfterSelect = false });
+            check(!h8.Aborted && h8.Report.Verified && h8.Report.Idempotent
+                && h8.FormattedSql.Contains("ARRAY<ARRAY<INT64> >", StringComparison.Ordinal),
+                $"H8: Nested generic `> >` preserves horizontal space (got: {h8.FormattedSql})");
+
+            // M1: SELECT AS MyProtoType preserves user value-type name in both Layout-ON and Layout-OFF
+            var m1On = Fmt("select as MyProtoType a from t;", options: new { typeCase = "upper", colLayout = "inline", nlAfterSelect = false });
+            var m1Off = Fmt("select as MyProtoType a from t;", options: new { typeCase = "upper" },
+                enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = false });
+            check(!m1On.Aborted && m1On.Report.Verified && m1On.FormattedSql.Contains("SELECT AS MyProtoType", StringComparison.Ordinal)
+                && !m1Off.Aborted && m1Off.Report.Verified && m1Off.FormattedSql.Contains("SELECT AS MyProtoType", StringComparison.Ordinal),
+                $"M1: SELECT AS MyProtoType preserves user type name in Layout-ON and Layout-OFF (on={m1On.FormattedSql} | off={m1Off.FormattedSql})");
+
+            // M2: Single-item SELECT with nlAfterSelect=false or bare `*` does NOT get dangling trailing comma under bqTrailingComma=add
+            var m2Single = Fmt("SELECT a FROM t;", options: new { colLayout = "alwaysBreak", nlAfterSelect = false, bqTrailingComma = "add" });
+            var m2Star = Fmt("SELECT * FROM t;", options: new { colLayout = "alwaysBreak", nlAfterSelect = true, bqTrailingComma = "add" });
+            check(!m2Single.Aborted && m2Single.Report.Verified && !m2Single.FormattedSql.Contains("SELECT a,", StringComparison.Ordinal)
+                && !m2Star.Aborted && m2Star.Report.Verified && !m2Star.FormattedSql.Contains("*,", StringComparison.Ordinal),
+                $"M2: bqTrailingComma=add avoids single-line 1-item and bare `*` trailing commas (single={m2Single.FormattedSql} | star={m2Star.FormattedSql})");
+
+            // M3: Directive-like block comments (`/* #Name="..." */`, `/* fmt: off */`) are NOT converted to line comments
+            var m3 = Fmt("/* #Name=\"Sales\" */\n/* fmt: off */\nSELECT 1;", options: new { commentStyle = "line" });
+            check(!m3.Aborted && m3.Report.Verified && m3.Report.Idempotent
+                && m3.FormattedSql.Contains("/* #Name=\"Sales\" */", StringComparison.Ordinal),
+                $"M3: Directive-like block comments are not converted under commentStyle=line (got:\n{m3.FormattedSql})");
+
+            // M4 & L5: Layout-OFF DatePart, non-var Member/SelectAlias, CREATE VIEW inner table, CALL proc, per-statement CTE scoping
+            var m4 = Fmt("DECLARE total INT64 DEFAULT 0;\nSELECT EXTRACT(day FROM d) AS total, o.total FROM t o ORDER BY total;\nCREATE VIEW ds.v AS SELECT a FROM ds.tbl;\nCALL ds.my_proc();",
+                options: new { varCase = "upper", bqBackticks = "always" },
+                enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = false });
+            var l5 = Fmt("WITH c AS (SELECT 1) SELECT * FROM c;\nSELECT * FROM c;",
+                options: new { bqBackticks = "always" },
+                enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false });
+            check(!m4.Aborted && m4.Report.Verified
+                && m4.FormattedSql.Contains("EXTRACT(DAY FROM d) AS total", StringComparison.Ordinal)
+                && m4.FormattedSql.Contains("o.total", StringComparison.Ordinal)
+                && m4.FormattedSql.Contains("ORDER BY total;", StringComparison.Ordinal)
+                && m4.FormattedSql.Contains("FROM `ds.tbl`;", StringComparison.Ordinal)
+                && m4.FormattedSql.Contains("CALL `ds.my_proc`();", StringComparison.Ordinal)
+                && !l5.Aborted && l5.Report.Verified
+                && l5.FormattedSql.Contains("FROM c;\nSELECT * FROM `c`;", StringComparison.Ordinal),
+                $"M4/L5: Layout-OFF handles DatePart, member/alias var guard, CREATE VIEW inner tables, CALL, and per-statement CTE scope (m4=\n{m4.FormattedSql}\nl5=\n{l5.FormattedSql})");
+
+            // M5: alignAs applies when inlineIfFits overflows maxLineWidth
+            var m5 = Fmt("SELECT very_long_col_one AS alias_one, short AS alias_two, another_long_col_three AS alias_three FROM t;",
+                options: new { colLayout = "inlineIfFits", maxLineWidth = 50, alignAs = true });
+            check(!m5.Aborted && m5.Report.Verified && m5.Report.Idempotent
+                && m5.FormattedSql.Contains("short                  AS alias_two", StringComparison.Ordinal),
+                $"M5: alignAs applies when inlineIfFits overflows maxLineWidth (got:\n{m5.FormattedSql})");
+
+            // M6: Single-item broken STRUCT / OPTIONS preserve break under preserve
+            var m6 = Fmt("CREATE TABLE `p.d.t` (x STRUCT<\n  a INT64\n>)\nOPTIONS (\n  description = 'hi'\n);",
+                options: new { bqStructLayout = "preserve", bqDdlOptionsLayout = "preserve" });
+            check(!m6.Aborted && m6.Report.Verified && m6.Report.Idempotent
+                && m6.FormattedSql.Contains("STRUCT<\n", StringComparison.Ordinal)
+                && m6.FormattedSql.Contains("OPTIONS (\n", StringComparison.Ordinal),
+                $"M6: Single-item broken STRUCT and OPTIONS preserve line breaks under preserve (got:\n{m6.FormattedSql})");
+
+            // L1, L2, L3: Raw DDL non-reserved keywords, selectFirstColAlign after DISTINCT, fmt: off=kwCase with asCase=followKw
+            var l1 = Fmt("alter table ds.tbl add column key string;", options: new { kwCase = "upper" });
+            var l2 = Fmt("SELECT DISTINCT a, b FROM t;", options: new { nlAfterSelect = false, colLayout = "alwaysBreak", selectFirstColAlign = "afterKeyword" });
+            var l3 = Fmt("-- fmt: off=kwCase\nselect a as b from t;", options: new { kwCase = "upper", asCase = "followKw", colLayout = "inline", nlAfterSelect = false });
+            check(!l1.Aborted && l1.Report.Verified && l1.FormattedSql.Contains("ALTER TABLE ds.tbl ADD COLUMN key", StringComparison.Ordinal)
+                && !l2.Aborted && l2.Report.Verified && l2.FormattedSql.Contains("SELECT DISTINCT a,\n                b\n", StringComparison.Ordinal)
+                && !l3.Aborted && l3.Report.Verified && l3.FormattedSql.Contains("select a as b", StringComparison.Ordinal),
+                $"L1/L2/L3: Raw DDL keywords, selectFirstColAlign after DISTINCT, and fmt: off=kwCase with asCase=followKw all pass (l1={l1.FormattedSql} | l2={l2.FormattedSql} | l3={l3.FormattedSql})");
         }
 
         await Task.CompletedTask;

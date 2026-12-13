@@ -383,7 +383,7 @@ internal sealed class SqlFormatService
                 formattedMasked = astResult.FormattedSql;
                 // When range starts partially or completely past line 1's leading indent, strip only the
                 // portion already present in `prefix` so line 1 gets exact `baseIndent` total.
-                if (isRange && existingLine1IndentLen > 0 && baseIndent.Length >= existingLine1IndentLen)
+                if (classes.Layout && isRange && existingLine1IndentLen > 0 && baseIndent.Length >= existingLine1IndentLen)
                 {
                     var alreadyEmitted = baseIndent[..existingLine1IndentLen];
                     if (formattedMasked.StartsWith(alreadyEmitted, StringComparison.Ordinal))

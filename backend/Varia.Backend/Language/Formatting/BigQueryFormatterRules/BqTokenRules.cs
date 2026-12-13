@@ -39,6 +39,8 @@ internal static class BqTokenRules
         if (tok.Text.Equals("AS", StringComparison.OrdinalIgnoreCase))
         {
             if (!ctx.IsRuleEnabled("asCase")) return tok.Text;
+            if (ctx.Options.AsCase == "followKw" && !ctx.IsRuleEnabled("kwCase"))
+                return tok.Text;
             if (ctx.Options.KwCaseOverrides.TryGetValue(tok.Text, out var asOverride) && ctx.IsRuleEnabled("kwCase"))
                 return ApplyCase4(tok.Text, asOverride);
             var mode = ctx.Options.AsCase == "followKw" ? ctx.Options.KwCase : ctx.Options.AsCase;
@@ -393,9 +395,11 @@ internal static class BqTokenRules
             return origText;
 
         string target;
-        if (mode == "always")
+        var hasWildcardTable = logicalSegments[^1].Contains('*');
+        if (mode == "always" || (mode == "perSegment" && hasWildcardTable))
         {
-            // Whole-path BigQuery backticks: `proj.ds.tbl` (never inventing missing prefixes!)
+            // Whole-path BigQuery backticks: `proj.ds.tbl` (never inventing missing prefixes;
+            // wildcard tables like `my-proj.ds.events_*` MUST stay whole-path quoted in BigQuery!)
             target = "`" + string.Join('.', logicalSegments) + "`";
         }
         else if (mode == "perSegment")
@@ -481,6 +485,14 @@ internal static class BqTokenRules
         return inner;
     }
 
+    private static readonly HashSet<string> NiladicFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CURRENT_DATE",
+        "CURRENT_DATETIME",
+        "CURRENT_TIME",
+        "CURRENT_TIMESTAMP"
+    };
+
     public static bool IsLegalUnquotedGoogleSqlIdentifier(string ident)
     {
         if (ident.Length == 0) return false;
@@ -490,7 +502,13 @@ internal static class BqTokenRules
             if (!(char.IsAsciiLetterOrDigit(ident[i]) || ident[i] == '_'))
                 return false;
         }
-        return !GoogleSqlParser.ReservedKeywords.Contains(ident);
+        return !GoogleSqlParser.ReservedKeywords.Contains(ident) && !NiladicFunctions.Contains(ident);
+    }
+
+    public static string QuoteIdentifierIfNeeded(string ident)
+    {
+        var unquoted = UnquoteBacktickSingle(ident);
+        return IsLegalUnquotedGoogleSqlIdentifier(unquoted) ? unquoted : "`" + unquoted + "`";
     }
 
     public static string UnquoteBacktickSingle(string text) =>
@@ -559,7 +577,7 @@ internal static class BqTokenRules
                 var body = updated[2..^2].Trim();
                 var marker = ctx.IsRuleEnabled("bqHashComments") && ctx.Options.BqHashComments == "toHash" ? "#" : "--";
                 var candidate = body.Length == 0 ? marker : marker + " " + body;
-                if (!(marker == "#" && SqlFormatSentinels.IsBigQueryDialectPrefix("#" + body)))
+                if (!IsDirectiveLikeCommentBody(body, marker))
                 {
                     updated = candidate;
                     applied.Add("commentStyle");
@@ -601,6 +619,20 @@ internal static class BqTokenRules
             var inner = text[2..^2];
             return inner.Length >= 2 && inner.All(c => c is '*' or '-' or '=');
         }
+        return false;
+    }
+
+    private static bool IsDirectiveLikeCommentBody(string body, string marker)
+    {
+        if (body.Length == 0) return false;
+        if (body.StartsWith("#Name", StringComparison.OrdinalIgnoreCase)
+            || body.StartsWith("#Dialect", StringComparison.OrdinalIgnoreCase)
+            || body.StartsWith("fmt:", StringComparison.OrdinalIgnoreCase)
+            || body.StartsWith("#standardSQL", StringComparison.OrdinalIgnoreCase)
+            || body.StartsWith("#legacySQL", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (marker == "#" && SqlFormatSentinels.IsBigQueryDialectPrefix("#" + body))
+            return true;
         return false;
     }
 
