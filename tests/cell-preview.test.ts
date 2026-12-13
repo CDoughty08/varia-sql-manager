@@ -4,9 +4,10 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { menuForTarget } from '../src/renderer/src/menus/targets'
-import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
+import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
 import * as editor from '../src/renderer/src/editor/create-editor'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
+import { CellPreviews } from '../src/renderer/src/results/CellPreviews'
 import { settingDef } from '../src/shared/settings/catalog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -138,51 +139,90 @@ describe('cell preview commands and menus', () => {
 })
 
 /** A stable entry whose sort, result and residence can change independently while the panel stays mounted. */
-function previewFixture(monaco?: object) {
-  const asked: { row: number; format?: string; signal?: AbortSignal; resolve(value: CellValue): void }[] = []
+function previewFixture(monaco?: object, previews = new CellPreviews()) {
+  const asked: { row: number; view?: number; format?: string; signal?: AbortSignal; resolve(value: CellValue): void }[] = []
   let snapshot = { state: 'complete', rowsAvailable: 3, revision: 0 }
   const handle = (resultId: number, view?: number) => ({
     key: { generation: 1, resultId, view },
     getSnapshot: () => snapshot, subscribe: () => () => {},
     getCell: (row: number, _col: number, o: { format?: string; signal?: AbortSignal }) => new Promise<CellValue>(resolve => {
-      asked.push({ row, ...o, resolve })
+      asked.push({ row, view, ...o, resolve })
     })
   })
   const descriptor = { columns: [{ name: 'payload', dataType: 'json', wire: 'text', role: 'json' }] }
   let entry = { key: 'e1', number: 1, descriptor, handle: handle(1) }
-  let view = handle(1, 2), row = 0, holds = 0
+  const second = { key: 'e2', number: 2, descriptor, handle: handle(3) }
+  const other = { key: 'e1', number: 1, descriptor, handle: handle(4) }
+  let view: ReturnType<typeof handle> | undefined = handle(1, 2), row: number | null = 0
+  let prepared: ReturnType<typeof handle> | undefined
+  const holds = new Set<{ view?: number }>()
   const empty = { subscribe: () => () => {}, getSnapshot: () => 0 }
-  const settings = { values: { 'queryResults.grid.cellPreviewWidth': 380 } }
+  const settings = { values: { 'queryResults.grid.cellPreview': true, 'queryResults.grid.cellPreviewWidth': 380 } }
   const results = {
-    ...empty, selections: empty, selection: () => ({ entry: 'e1', active: { row, column: 0 } }),
-    sortOf: () => ({ view }), focusedEntry: () => entry,
-    holdView: () => {
-      holds++
-      let held = true
-      return () => { if (held) holds--; held = false }
+    ...empty, previews, selections: empty,
+    selection: (_tabId: string, key: string) => row === null ? undefined : { entry: key, active: { row, column: 0 } },
+    sortOf: (tabId: string, key: string) => tabId === 't' && key === entry.key ? { view: prepared ?? view } : undefined,
+    drawnViewOf: (tabId: string, key: string) => tabId === 't' && key === entry.key ? view : undefined,
+    focusedEntry: (tabId: string) => tabId === 't' ? entry : other,
+    holdView: (_tabId: string, _key: string, held: ReturnType<typeof handle>) => {
+      const lease = { view: held.key.view }
+      holds.add(lease)
+      return () => { holds.delete(lease) }
     }
   }
+  const notify = vi.fn()
   const workbench = {
+    notifications: { notify }, documents: { get: (id: string) => ({ name: id + '.sql' }) },
     monaco, results, menuTargets: { register: () => {} }, settings: { ...empty, getSnapshot: () => settings }
   } as unknown as Workbench
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
-  cleanups.push(() => { act(() => root.unmount()); container.remove() })
-  const render = (paneVisible: boolean, next = row) => {
+  cleanups.push(() => { act(() => root.unmount()); container.remove(); cellPreviewRequests.clear('t') })
+  const render = (paneVisible: boolean, next: number | null = row, { tabId = 't', queryId = 'query', shown = 'e1' } = {}) => {
     row = next
-    const tab = { queryId: 'query', sets: [entry] } as unknown as TabResults
-    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(CellPreviewPanel, { tabId: 't', tab, shown: 'e1', paneVisible }) })) })
+    const tab = { queryId, sets: tabId === 't' ? [entry, second] : [other] } as unknown as TabResults
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(CellPreviewPanel, { tabId, tab, shown, paneVisible }) })) })
   }
+  const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+  const language = () => container.querySelector<HTMLSelectElement>('[aria-label="Syntax language"]')!
+  const raw = () => container.querySelector<HTMLButtonElement>('button[title="Show exact stored characters"]')!
+  const pressed = (element: HTMLButtonElement) => element.getAttribute('aria-pressed') === 'true'
   return {
-    asked, render, holds: () => holds,
+    asked, render, holds: () => holds.size, heldViews: () => [...holds].map(lease => lease.view),
+    unmount: () => act(() => { root.render(null) }),
+    request: (row: number, key = 'e1') => act(() => {
+      const source = key === entry.key ? view ?? entry.handle : key === second.key ? second.handle : undefined
+      cellPreviewRequests.request({ tabId: 't', entry: key, row, column: 0, ...source ? { source: previewSource(source as unknown as ResultHandle) } : {} })
+    }),
+    notify,
+    raw: () => act(() => { raw().click() }),
+    canPin: () => !button('Pin Cell Preview').disabled,
+    facts: () => container.querySelector('.profile-facts')?.textContent,
+    stats: () => container.querySelector('.cell-preview-stat')?.textContent,
+    pretty: () => act(() => { container.querySelector<HTMLButtonElement>('button[title="Pretty-print JSON or XML"]')!.click() }),
+    options: () => ({ language: language().value, raw: pressed(raw()), wrap: pressed(button('Word Wrap')), whitespace: pressed(button('Show White Space')) }),
+    customize: () => {
+      act(() => { language().value = 'json'; language().dispatchEvent(new Event('change', { bubbles: true })) })
+      act(() => { raw().click() })
+      act(() => { button('Word Wrap').click() })
+      act(() => { button('Show White Space').click() })
+    },
     answer: (index: number, text: string) => act(async () => {
       asked[index].resolve({ text, formatted: !!asked[index].format, isNull: false, truncated: false, error: false })
     }),
-    pin: () => act(() => { container.querySelector<HTMLButtonElement>('[aria-label="Pin Cell Preview"]')!.click() }),
+    pin: () => act(() => { button('Pin Cell Preview').click() }),
+    unpin: () => act(() => { button('Unpin Cell Preview').click() }),
     pinned: () => !!container.querySelector('[aria-label="Unpin Cell Preview"]'),
     canCopy: () => container.querySelector<HTMLButtonElement>('.cell-preview-copy')?.disabled === false,
     metadata: () => { entry = { ...entry, descriptor: { ...descriptor } } },
+    baseOrder: () => { view = undefined },
     sort: () => { view = handle(1, 3) },
+    prepareSort: () => { prepared = handle(1, 3) },
+    finishSort: () => act(() => { view = prepared; prepared = undefined; results.previews.drawnChanged('t') }),
+    filter: () => {
+      const filtered = { ...snapshot, rowsAvailable: 2 }
+      view = { ...handle(1, 4), getSnapshot: () => filtered }
+    },
     remoteSort: () => {
       const separate = snapshot
       snapshot = { ...snapshot, revision: 2 }
@@ -193,6 +233,270 @@ function previewFixture(monaco?: object) {
     lose: () => { snapshot = { ...snapshot, state: 'lost' } }
   }
 }
+
+describe('CellPreviewPanel remounts', () => {
+  const defaults = { language: 'auto', raw: false, wrap: true, whitespace: false }
+  const customized = { language: 'json', raw: true, wrap: false, whitespace: true }
+
+  it('restores the frozen value and options across a sort, then unpins to the latest selection', async () => {
+    const panel = previewFixture()
+    panel.render(true)
+    const value = 'x'.repeat(previewWorkerThreshold)
+    await panel.answer(0, `{"pinned":"${value}"}`)
+    await panel.answer(1, `{\n  "pinned": "${value}"\n}`)
+    panel.customize()
+    panel.pin()
+    panel.unmount()
+    expect(panel.holds()).toBe(0)
+    panel.sort()
+    panel.render(true, 1)
+    expect(panel.pinned()).toBe(true)
+    expect(panel.facts()).toContain('Row 1')
+    expect(panel.canCopy()).toBe(true)
+    expect(panel.options()).toEqual(customized)
+    expect(panel.stats()).toContain('1 line')
+    panel.pretty()
+    expect(panel.stats()).toContain('3 lines')
+    panel.render(true, 2)
+    expect(panel.asked.map(read => read.format)).toEqual([undefined, 'json'])
+    expect(panel.holds()).toBe(0)
+    panel.unpin()
+    expect(panel.asked.map(read => read.row)).toEqual([0, 0, 2])
+    expect(panel.facts()).toContain('Row 3')
+    expect(panel.canCopy()).toBe(false)
+    await panel.answer(2, '{"current":3}')
+    expect(panel.canCopy()).toBe(true)
+  })
+
+  it('unpins to the newly selected grid without revisiting its previous explicit target', async () => {
+    const panel = previewFixture()
+    panel.render(true, null, { shown: 'e2' })
+    panel.request(2, 'e2')
+    await panel.answer(0, '{"explicit":3}')
+    panel.render(true, 0)
+    await panel.answer(1, '{"pinned":1}')
+    panel.pin()
+    panel.unmount()
+    panel.render(true, null, { shown: 'e2' })
+    expect(panel.pinned()).toBe(true)
+    panel.unpin()
+    expect(panel.facts()).toContain('Select a cell')
+    expect(panel.asked).toHaveLength(2)
+    panel.render(true, 1, { shown: 'e2' })
+    expect(panel.asked[2]).toMatchObject({ row: 1, view: undefined })
+  })
+
+  it('keeps a pin local to its query even when another query uses the same entry key', async () => {
+    const panel = previewFixture()
+    panel.render(true)
+    await panel.answer(0, '{"first":1}')
+    panel.customize()
+    panel.pin()
+    panel.unmount()
+    panel.render(true, 1, { tabId: 'other', queryId: 'other-query' })
+    expect(panel.pinned()).toBe(false)
+    expect(panel.asked.map(read => read.row)).toEqual([0, 1])
+    await panel.answer(1, '{"second":2}')
+    expect(panel.options()).toEqual(defaults)
+    panel.unmount()
+    panel.render(true, 2)
+    expect(panel.pinned()).toBe(true)
+    expect(panel.facts()).toContain('Row 1')
+    expect(panel.options()).toEqual(customized)
+    expect(panel.asked).toHaveLength(2)
+  })
+
+  it('explains a refused pin without losing the value or leaving selection mode', async () => {
+    const panel = previewFixture(undefined, new CellPreviews(undefined, 1))
+    panel.render(true)
+    await panel.answer(0, '{}')
+    panel.pin()
+    expect(panel.pinned()).toBe(false)
+    expect(panel.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ severity: 'warning', message: expect.stringMatching(/Unpin another cell/) }))
+    expect(panel.canCopy()).toBe(true)
+    panel.render(true, 2)
+    expect(panel.asked.map(item => item.row)).toEqual([0, 2])
+    await panel.answer(1, '0')
+    panel.pin()
+    expect(panel.pinned()).toBe(true)
+  })
+
+  it('announces a released pin only when its query returns and only once across subsequent remounts', async () => {
+    const store = new CellPreviews(undefined, 2)
+    const panel = previewFixture(undefined, store)
+    panel.render(true)
+    await panel.answer(0, '{}')
+    panel.pin()
+    panel.render(false)
+    const other = previewFixture(undefined, store)
+    other.render(true, 1, { tabId: 'other', queryId: 'another-query' })
+    await other.answer(0, '[]')
+    other.pin()
+    expect(other.notify).not.toHaveBeenCalled()
+    expect(panel.notify).not.toHaveBeenCalled()
+    panel.render(true)
+    expect(panel.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ severity: 'info', message: expect.stringMatching(/released.*t\.sql/) }))
+    panel.unmount()
+    panel.render(true)
+    expect(panel.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for a large formatted value before pinning in Raw mode so Pretty works on return', async () => {
+    const panel = previewFixture()
+    panel.render(true)
+    await panel.answer(0, '{"x":"' + 'x'.repeat(previewWorkerThreshold) + '"}')
+    panel.raw()
+    expect(panel.canPin()).toBe(false)
+    await panel.answer(1, '{ "x": "formatted" }')
+    expect(panel.canPin()).toBe(true)
+    panel.pin()
+    panel.unmount()
+    panel.render(true)
+    expect(panel.options().raw).toBe(true)
+    panel.pretty()
+    expect(panel.options().raw).toBe(false)
+    expect(panel.asked).toHaveLength(2)
+  })
+
+  it('keeps a language chosen on a frozen sorted cell out of a new preview at the same coordinates', async () => {
+    const panel = previewFixture()
+    panel.render(true)
+    await panel.answer(0, '{}')
+    panel.pin()
+    panel.customize()
+    panel.baseOrder()
+    panel.render(true)
+    expect(panel.options().language).toBe('json')
+    panel.request(0)
+    await panel.answer(1, '{"new":1}')
+    expect(panel.pinned()).toBe(false)
+    expect(panel.options().language).toBe('auto')
+  })
+
+  it('resets the language override if a new row order occupies the same position while unmounted', async () => {
+    const panel = previewFixture()
+    panel.render(true)
+    await panel.answer(0, '{}')
+    panel.customize()
+    panel.unmount()
+    panel.sort()
+    panel.render(true)
+    await panel.answer(1, '{"other":1}')
+    expect(panel.options()).toEqual({ ...customized, language: 'auto' })
+  })
+
+  it('reads a saved explicit target once without a selection and follows the next selection', async () => {
+    const panel = previewFixture()
+    panel.render(true, null)
+    panel.request(1)
+    await panel.answer(0, '{"explicit":2}')
+    panel.unmount()
+    panel.render(true, null)
+    panel.render(true, null)
+    expect(panel.asked.map(read => read.row)).toEqual([1, 1])
+    expect(panel.canCopy()).toBe(false)
+    await panel.answer(1, '{"explicit":2}')
+    expect(panel.facts()).toContain('Row 2')
+    panel.render(true, 2)
+    expect(panel.asked.map(read => read.row)).toEqual([1, 1, 2])
+    panel.unmount()
+    panel.render(true, null)
+    expect(panel.asked).toHaveLength(3)
+    expect(panel.facts()).toContain('Select a cell')
+  })
+
+  it('consumes a buffered request before restoring a pin or reading the selected row', async () => {
+    const panel = previewFixture()
+    panel.render(true)
+    await panel.answer(0, '{"pinned":1}')
+    panel.pin()
+    panel.unmount()
+    panel.request(2)
+    panel.render(true, 1)
+    expect(panel.pinned()).toBe(false)
+    expect(panel.asked.map(read => read.row)).toEqual([0, 2])
+    expect(panel.facts()).toContain('Row 3')
+    expect(cellPreviewRequests.take('t')).toBeUndefined()
+    await panel.answer(1, '{"explicit":3}')
+    panel.render(true, 0)
+    expect(panel.asked.map(read => read.row)).toEqual([0, 2, 0])
+  })
+
+  it('honors an explicit cell sent just before the newly focused grid reaches the panel', async () => {
+    const panel = previewFixture()
+    panel.render(true, 0)
+    await panel.answer(0, '{"first":1}')
+    panel.request(2, 'e2')
+    panel.render(true, 0, { shown: 'e2' })
+    expect(panel.asked.map(read => read.row)).toEqual([0, 2])
+    expect(panel.facts()).toContain('Row 3')
+  })
+
+  it.each(['filter', 'sort'] as const)('keeps a pin when a buffered request became stale after a %s', async change => {
+    const panel = previewFixture()
+    panel.render(true)
+    await panel.answer(0, '{"pinned":1}')
+    panel.pin()
+    panel.unmount()
+    panel.request(2)
+    panel[change]()
+    panel.render(true, 1)
+    expect(panel.pinned()).toBe(true)
+    expect(panel.canCopy()).toBe(true)
+    expect(panel.asked).toHaveLength(1)
+  })
+
+  it.each(['filter', 'sort'] as const)('falls back to the selection if a %s invalidated the saved explicit row during unmount', async change => {
+    const panel = previewFixture()
+    panel.render(true, 0)
+    panel.request(2)
+    await panel.answer(1, '{"explicit":3}')
+    panel.unmount()
+    panel[change]()
+    panel.render(true, 0)
+    expect(panel.asked.map(read => read.row)).toEqual([0, 2, 0])
+    expect(panel.facts()).toContain('Row 1')
+  })
+
+  it('ignores a buffered request for a removed grid and reads the surviving selection once', () => {
+    const panel = previewFixture()
+    panel.request(2, 'removed')
+    panel.render(true, 1)
+    expect(panel.asked.map(read => read.row)).toEqual([1])
+  })
+
+  it('remembers display choices by entry without retaining unpinned text', async () => {
+    const panel = previewFixture()
+    panel.render(true)
+    await panel.answer(0, '{"first":1}')
+    panel.customize()
+    panel.render(true, 0, { shown: 'e2' })
+    await panel.answer(1, '{"second":2}')
+    expect(panel.options()).toEqual(defaults)
+    panel.unmount()
+    panel.render(true, 0)
+    expect(panel.asked).toHaveLength(3)
+    expect(panel.canCopy()).toBe(false)
+    await panel.answer(2, '{"first":1}')
+    expect(panel.options()).toEqual(customized)
+  })
+
+  it.each(['query', 'replace', 'revise'] as const)('drops the old pin and choices on %s while unmounted', async change => {
+    const panel = previewFixture()
+    panel.render(true)
+    await panel.answer(0, '{"old":1}')
+    panel.customize()
+    panel.pin()
+    panel.unmount()
+    if (change !== 'query') panel[change]()
+    panel.render(true, 1, change === 'query' ? { queryId: 'rerun' } : {})
+    expect(panel.pinned()).toBe(false)
+    expect(panel.canCopy()).toBe(false)
+    expect(panel.asked.map(read => read.row)).toEqual([0, 1])
+    await panel.answer(1, '{"new":2}')
+    expect(panel.options()).toEqual(defaults)
+  })
+})
 
 describe('CellPreviewPanel component', () => {
   it('reads only the latest visible cell and aborts both raw and formatted reads on hide', async () => {
@@ -223,6 +527,30 @@ describe('CellPreviewPanel component', () => {
     expect(panel.asked).toHaveLength(4)
     await panel.answer(3, '{}')
     expect(panel.canCopy()).toBe(true)
+  })
+
+  it.each(['base', 'sorted'] as const)('keeps the displayed %s order for Preview Cell until the prepared sort reaches the grid', async order => {
+    const panel = previewFixture()
+    if (order === 'base') panel.baseOrder()
+    panel.render(true, 0)
+    await panel.answer(0, '{"first":1}')
+    panel.prepareSort()
+    panel.render(true)
+    expect(panel.asked).toHaveLength(1)
+    panel.request(2)
+    expect(panel.asked[1]).toMatchObject({ row: 2, view: order === 'base' ? undefined : 2 })
+    expect(panel.heldViews()).toEqual(order === 'base' ? [] : [2])
+    panel.finishSort()
+    expect(panel.asked[1].signal?.aborted).toBe(true)
+    expect(panel.heldViews()).toEqual([3])
+    expect(panel.asked[2]).toMatchObject({ row: 0, view: 3 })
+    await panel.answer(1, '{"stale":3}')
+    expect(panel.heldViews()).toEqual([3])
+    expect(panel.canCopy()).toBe(false)
+    await panel.answer(2, '{"sorted":1}')
+    expect(panel.holds()).toBe(0)
+    expect(panel.canCopy()).toBe(true)
+    expect(panel.asked).toHaveLength(3)
   })
 
   it('does not read an obsolete explicit target when selection and visibility change together', () => {
@@ -346,11 +674,13 @@ describe('CellPreviewPanel component', () => {
     cleanups.push(() => { (window as unknown as { varia?: unknown }).varia = prevVaria })
 
     const results = {
+      previews: new CellPreviews(),
       subscribe: () => () => {},
       getSnapshot: () => 0,
       selections: { subscribe: (l: () => void) => { selListeners.add(l); return () => selListeners.delete(l) }, getSnapshot: () => revision },
       selection: () => selection,
       sortOf: () => undefined,
+      drawnViewOf: () => undefined,
       focusedEntry: () => tab.sets[0],
       viewState: () => ({ grids: new Map() })
     }
