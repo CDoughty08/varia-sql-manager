@@ -5,8 +5,8 @@
 // Buffer Pool breakdown (`sys.dm_os_buffer_descriptors`) is intentionally NEVER a live tick: it runs strictly as a
 // manual one-shot snapshot (`activity.bufferPoolSnapshot`, OPTION (MAXDOP 1)) after explicit user confirmation.
 import { useMemo } from 'react'
-import { probeSpecs, tableSpecs, type ActivityTable } from '../../../../shared/activity/catalog'
-import { useWorkbench } from '../../core/WorkbenchContext'
+import { activityLimits, probeSpecs, tableSpecs, type ActivityTable } from '../../../../shared/activity/catalog'
+import { useServiceSelector, useWorkbench } from '../../core/WorkbenchContext'
 import { LocalGrid } from '../../grid/LocalGrid'
 import Icon from '../../Icon'
 import { Chip, ChipGroup } from '../../kit/Chip'
@@ -64,8 +64,30 @@ export function bufferPoolStatus(panel: BufferPoolPanel): string {
     `captured in ${formatCount(Math.round(result.elapsedMs))} ms`
   ]
   if (result.capturedAt) parts.push(`at ${new Date(result.capturedAt).toLocaleTimeString()}`)
-  if (result.truncated) parts.push('truncated to top databases')
+  if (result.truncated) parts.push(`top ${formatCount(result.databases.length)} databases shown · totals cover the entire buffer pool`)
   return parts.join(' · ')
+}
+
+/** Rough scan throughput measured on SQL Server 2025 (~700k 8 KiB descriptors/s ≈ 5,468 MB/s on an idle box). */
+const estimatedBufferPoolScanMbPerSec = 5_400
+const bufferPoolBudgetSeconds = Math.round(activityLimits.bufferPoolBudgetMs / 1_000)
+
+function formatPoolSize(mb: number): string {
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GiB` : `${formatCount(Math.round(mb))} MB`
+}
+
+/** Confirm detail copy for the manual Buffer Pool Snapshot, incorporating the live MEMORYCLERK_SQLBUFFERPOOL estimate when known. */
+export function bufferPoolConfirmDetail(bufferPoolMb?: number): string {
+  if (typeof bufferPoolMb === 'number' && Number.isFinite(bufferPoolMb) && bufferPoolMb >= 0) {
+    const size = formatPoolSize(bufferPoolMb)
+    const estSeconds = bufferPoolMb / estimatedBufferPoolScanMbPerSec
+    const estText = estSeconds < 1 ? '< 1 s' : `~${formatCount(Math.ceil(estSeconds))} s`
+    if (estSeconds >= bufferPoolBudgetSeconds * 0.75) {
+      return `Estimated buffer pool size: ${size} (from MEMORYCLERK_SQLBUFFERPOOL; roughly ${estText} at ~5 GiB/s on an idle server). Scanning sys.dm_os_buffer_descriptors with OPTION (MAXDOP 1) may exceed the ${bufferPoolBudgetSeconds} s timeout or add CPU/latch pressure under load.`
+    }
+    return `Estimated buffer pool size: ${size} (from MEMORYCLERK_SQLBUFFERPOOL; roughly ${estText} on an idle server). Executes a single bounded query against sys.dm_os_buffer_descriptors with OPTION (MAXDOP 1) and a ${bufferPoolBudgetSeconds} s timeout (never repeated automatically).`
+  }
+  return `This executes a single bounded query against sys.dm_os_buffer_descriptors with OPTION (MAXDOP 1) and a ${bufferPoolBudgetSeconds} s timeout (never repeated automatically). On servers with very large buffer pools (hundreds of GiB), scanning all buffer descriptors may add CPU/latch pressure or exceed the ${bufferPoolBudgetSeconds} s budget.`
 }
 
 const liveViews: Readonly<Record<MemoryLiveTable, { readonly label: string; readonly empty: string; readonly status: (facts: TableFacts) => string }>> = {
@@ -153,6 +175,8 @@ function MemoryLiveView({ table, state, handle, snapshot }: {
 function BufferPoolView({ state }: { readonly state: MonitorState }) {
   const { activity } = useWorkbench()
   const panel = state.bufferPool
+  const rawBufferPoolMb = useServiceSelector(activity.facts, snap => snap.byMonitor[state.id]?.status?.bufferPoolMb)
+  const bufferPoolMb = typeof rawBufferPoolMb === 'number' ? rawBufferPoolMb : undefined
   const table = useMemo(() => bufferPoolTable(panel.result?.databases ?? []), [panel.result])
 
   return <>
@@ -161,13 +185,13 @@ function BufferPoolView({ state }: { readonly state: MonitorState }) {
         detail="Reading sys.dm_os_buffer_descriptors scans all buffer pool pages and can briefly contend on large-RAM servers, so Varia never polls it on a live timer. Run a bounded one-shot snapshot with OPTION (MAXDOP 1) only when you need it."
         actions={[{ label: 'Capture Buffer Pool Snapshot…', run: () => activity.askBufferPoolSnapshot(state.id) }]} />}
       {panel.status === 'confirm' && <EmptyState icon="warning" title="Run one-shot Buffer Pool Snapshot?"
-        detail="This executes a single bounded query against sys.dm_os_buffer_descriptors with OPTION (MAXDOP 1) and a 15 s timeout (never repeated automatically). On servers with hundreds of GB of RAM, scanning buffer descriptors may briefly add CPU or latch pressure."
+        detail={bufferPoolConfirmDetail(bufferPoolMb)}
         actions={[
           { label: 'Run Snapshot Now', run: () => { void activity.captureBufferPoolSnapshot(state.id) } },
           { label: 'Cancel', run: () => activity.cancelBufferPoolConfirm(state.id) }
         ]} />}
       {panel.status === 'loading' && <EmptyState icon="loading" title="Capturing Buffer Pool Snapshot…"
-        detail="Scanning sys.dm_os_buffer_descriptors with OPTION (MAXDOP 1) (at most 15 s)…"
+        detail={`Scanning sys.dm_os_buffer_descriptors with OPTION (MAXDOP 1) (at most ${bufferPoolBudgetSeconds} s)…`}
         actions={[{ label: 'Cancel', run: () => activity.cancelBufferPoolSnapshot(state.id) }]} />}
       {panel.status === 'failed' && <div className="activity-pane-notice">
         <InlineError message={panel.error ?? 'Buffer pool snapshot could not be captured.'}

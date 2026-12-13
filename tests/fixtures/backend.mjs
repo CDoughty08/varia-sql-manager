@@ -1604,9 +1604,11 @@ function activitySessionPlan(params) {
   if (row.command === null) {
     return { sessionId: params.sessionId, mode: params.mode, state: 'noRequest', elapsedMs: 2, note: `Session ${params.sessionId} has no matching active request running right now.` }
   }
-  const xml = `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.564" Build="16.0.1000.6"><BatchSequence><Batch><Statements><StmtSimple StatementText="SELECT 1" StatementId="1" StatementCompId="1" StatementType="SELECT"><QueryPlan><RelOp NodeId="0" PhysicalOp="Constant Scan" LogicalOp="Constant Scan" EstimateRows="1" EstimatedTotalSubtreeCost="0.000001157" EstimateCPU="0.000001157" EstimateIO="0"><OutputList /><ConstantScan /></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+  const large = !!controlDirectory && existsSync(join(controlDirectory, 'activity-large-plan'))
+  const pad = large ? `<!-- ${'x'.repeat(8_500_000)} -->` : ''
+  const xml = `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.564" Build="16.0.1000.6">${pad}<BatchSequence><Batch><Statements><StmtSimple StatementText="SELECT 1" StatementId="1" StatementCompId="1" StatementType="SELECT"><QueryPlan><RelOp NodeId="0" PhysicalOp="Constant Scan" LogicalOp="Constant Scan" EstimateRows="1" EstimatedTotalSubtreeCost="0.000001157" EstimateCPU="0.000001157" EstimateIO="0"><OutputList /><ConstantScan /></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
   return {
-    sessionId: row.sessionId, mode: params.mode, state: 'present', elapsedMs: 3,
+    sessionId: row.sessionId, mode: params.mode, state: 'present', elapsedMs: large ? 24 : 3,
     planXml: xml, source: params.mode === 'live' ? 'liveStatisticsXml' : 'queryPlan',
     requestId: params.sqlRequestId ?? 0, database: row.database, xmlBytes: Buffer.byteLength(xml, 'utf8')
   }
@@ -1827,7 +1829,7 @@ function activityMemorySample(live, probe, revision = revisionOf(probe)) {
     live.kept.set(key, kept)
     return { table, descriptor: describe(result), revision, ...(retired ? { retired } : {}) }
   })
-  return { tables }
+  return { tables, status: [{ id: 'bufferPoolMb', value: 400 }] }
 }
 /** A sort update's re-sort, as LiveService.cs sends it: the probe's last sample again in its new sort (the fake rows are the
  *  same until the next sample), marked resorted, with only its tables; undefined for a probe without snapshot tables. */

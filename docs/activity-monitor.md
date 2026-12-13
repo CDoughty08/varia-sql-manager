@@ -508,14 +508,14 @@ Probe `activity.memory`; key `type`; at most 30 rows. Default order: Pages (MB) 
 
 | Column | Id | Type | Unit | Shown | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Memory Clerk | `type` | text | — | Yes | sys.dm_os_memory_clerks.type, aggregated across NUMA memory nodes (top 30 by page memory). |
+| Memory Clerk | `type` | text | — | Yes | sys.dm_os_memory_clerks.type, aggregated across NUMA memory nodes (excluding DAC node 64; top 30 by page memory). |
 | Pages (MB) | `pagesMb` | decimal | MB | Yes | Total page allocator memory used by the clerk, in MB. |
 | Share (%) | `sharePercent` | decimal | % | Yes | Share of the top memory clerks' total page memory. |
 | VM Committed (MB) | `vmCommittedMb` | decimal | MB | Yes | Virtual memory committed by the clerk, in MB. |
 | VM Reserved (MB) | `vmReservedMb` | decimal | MB |  | Virtual memory reserved by the clerk, in MB. |
 | AWE (MB) | `aweMb` | decimal | MB |  | AWE / locked-pages memory allocated by the clerk, in MB. |
 | Shared Committed (MB) | `sharedCommittedMb` | decimal | MB |  | Shared memory committed by the clerk, in MB. |
-| Nodes | `nodes` | int | count | Yes | Memory nodes reporting this clerk. |
+| Nodes | `nodes` | int | count | Yes | Distinct NUMA memory nodes (memory_node_id, excluding DAC node 64) reporting this clerk. |
 
 ## Filters
 
@@ -729,14 +729,15 @@ row, else the active row of the session pane focused last. None has a key.
 **Plan Peek** (`activity.sessionPlan`) fetches either the live execution plan (`sys.dm_exec_query_statistics_xml`) or the cached plan
 (`sys.dm_exec_query_plan` with automatic `sys.dm_exec_text_query_plan` fallback for deeply nested XML) for a running request, binding
 (`session_id`, `request_id`, `connection_id`) alongside `login_time` and `start_time` to guard against session reuse.
-Showplan XML is capped at 16,711,680 UTF-8 bytes (16 MiB minus wire headroom) and opens directly in Varia's Execution Plan viewer
-with the connection and database context preserved. On SQL Server 2016 and 2017, live query statistics require trace flag 7412 or lightweight query profiling (enabled by default from SQL Server 2019).
+Showplan XML is streamed in a single pass, capped at 16,711,680 UTF-8 bytes (16 MiB minus wire headroom), and opens directly in Varia's Execution Plan viewer
+with the connection and database context preserved. Live execution plans require SQL Server 2016 SP1 or later (SQL Server 2016 RTM returns `unavailable` pointing to View Cached Plan); on SQL Server 2016 SP1 and 2017, lightweight query profiling requires trace flag 7412 or `query_thread_profile` (enabled by default from SQL Server 2019).
 
-**TempDB & Memory** (`activity.memory`) runs as the fifth probe of the monitor's one live subscription and pauses whenever the pane is hidden.
-It explicitly queries `tempdb.sys.dm_db_file_space_usage`, `tempdb.sys.dm_db_session_space_usage`, `tempdb.sys.dm_db_task_space_usage` and
-the top 30 `sys.dm_os_memory_clerks` rows, and is gated off on Azure SQL Database. Buffer pool breakdown
+**TempDB & Memory** (`activity.memory`) runs as the fifth probe of the monitor's one live subscription and pauses whenever the pane is hidden or showing the Buffer Pool sub-view.
+It explicitly queries `tempdb.sys.dm_db_file_space_usage`, active net TempDB holders from `tempdb.sys.dm_db_session_space_usage` and `tempdb.sys.dm_db_task_space_usage`, and
+the top 30 `sys.dm_os_memory_clerks` rows (counting distinct NUMA nodes, excluding DAC node 64), and is gated off on Azure SQL Database. Buffer pool breakdown
 (`sys.dm_os_buffer_descriptors`) is never polled on a live timer: it runs strictly on explicit user demand via `activity.bufferPoolSnapshot` with `OPTION (MAXDOP 1)`
-within 15 s, returning up to 200 databases.
+within 60 s, returning up to 200 databases while computing pool-wide totals and shares across every cached database in the same scan.
+The confirmation step reads the live `MEMORYCLERK_SQLBUFFERPOOL` size when available to estimate scan duration (~700k descriptors/s or ~5.3 GiB/s on an idle box, covering roughly 320 GiB within 60 s on an idle server and less under load); very large buffer pools may still hit the budget, and the scan holds one of the two per-connection live gates while running (cancellable at any time).
 
 The Details flyout is a nonmodal panel beside the monitor, which keeps sampling: the session's identity and state, its
 current statement, batch and last batch, its waits, transactions and tempdb usage, and its locks on Load locks. Waits,
@@ -865,7 +866,7 @@ includes it.
 | `detailsRunning` | 32 | Details reads main tracks for cancellation at once |
 | `sessionPlanBudgetMs` | 15,000 | Milliseconds a View Live Plan or View Cached Plan read may take before it answers TIMEOUT |
 | `sessionPlanMaxBytes` | 16,711,680 | Maximum UTF-8 bytes of Showplan XML returned by activity.sessionPlan (16 MiB minus frame headroom) |
-| `bufferPoolBudgetMs` | 15,000 | Milliseconds a manual buffer pool snapshot (activity.bufferPoolSnapshot) may take before it answers TIMEOUT |
+| `bufferPoolBudgetMs` | 60,000 | Milliseconds a manual buffer pool snapshot (activity.bufferPoolSnapshot) may take before it answers TIMEOUT |
 | `killSessions` | 64 | Sessions one Kill Process request may end |
 | `killBudgetMs` | 25,000 | Milliseconds a Kill Process request may take; past it, sessions not yet tried are left alone and reported so |
 | `killMessageChars` | 2,000 | Characters of a Kill outcome's message |

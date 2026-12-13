@@ -589,7 +589,8 @@ internal sealed class ActivityReader : ILiveSqlReader
             if (generation == startedGeneration) lastMemory = new(spec, built);
             current = new(filters, StringComparer.Ordinal);
         }
-        return new(null, MemoryTables(spec, built, current, refiltered: false), errors);
+        LiveStatus[]? status = built.BufferPoolMb is { } bufferPoolMb ? [new("bufferPoolMb", bufferPoolMb)] : null;
+        return new(null, MemoryTables(spec, built, current, refiltered: false), errors, Status: status);
     }
 
     private List<LiveReaderTable> MemoryTables(LiveProbeJson spec, ActivityMemorySample built, Dictionary<string, ActivityFilter> current, bool refiltered)

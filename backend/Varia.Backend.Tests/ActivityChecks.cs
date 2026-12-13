@@ -85,7 +85,9 @@ internal static class ActivityChecks
         foreach (var (name, probe) in Catalog.Probes)
         {
             var statements = ActivitySql.Statements(name, render);
-            if (statements[0].Id != "clock") problems.Add(name + " does not start with the clock");
+            // activity.memory computes no rates, so it intentionally omits the clock query.
+            if (name != "activity.memory" && statements[0].Id != "clock") problems.Add(name + " does not start with the clock");
+            if (name == "activity.memory" && statements.Any(s => s.Id == "clock")) problems.Add(name + " includes an unused clock statement");
             var feeds = statements.SelectMany(statement => statement.Feeds).ToHashSet(StringComparer.Ordinal);
             bool Known(string feed) => feed == "clock" || probe.Tables.Contains(feed) || probe.Series.Contains(feed) || feed == "wait.*" && probe.Series.Any(series => series.StartsWith("wait.", StringComparison.Ordinal));
             problems.AddRange(feeds.Where(feed => !Known(feed)).Select(feed => name + " feeds the unknown " + feed));
@@ -118,9 +120,9 @@ internal static class ActivityChecks
         var failing = results.Where(result => result.Problems.Count > 0).Select(result => result.Name + ": " + string.Join("; ", result.Problems)).ToList();
         var renders = ActivitySql.Renders().ToList();
         // Without server state the sessions probe reads one statement (the caller's own session); Details' eight statements,
-        // Kill's one, Plan Peek's four, Buffer Pool Snapshot's one and activity.memory's four are linted with every render,
+        // Kill's one, Plan Peek's four, Buffer Pool Snapshot's one and activity.memory's three are linted with every render,
         // the two Agent name reads with every render that reads server state; the capability probe is linted once.
-        check(failing.Count == 0 && renders.Count == 5 * 2 * 2 * 2 && results.Count == renders.Count / 2 * (7 + 5 + 4 + 3 + 4 + 8 + 1 + 4 + 1) + renders.Count / 2 * (7 + 1 + 4 + 3 + 4 + 8 + 1 + 4 + 1) + renders.Count / 2 * 2 + 1,
+        check(failing.Count == 0 && renders.Count == 5 * 2 * 2 * 2 && results.Count == renders.Count / 2 * (7 + 5 + 4 + 3 + 3 + 8 + 1 + 4 + 1) + renders.Count / 2 * (7 + 1 + 4 + 3 + 3 + 8 + 1 + 4 + 1) + renders.Count / 2 * 2 + 1,
             "every Activity Monitor statement, Details', Kill's, Plan Peek's, Buffer Pool Snapshot's and Memory's included, passes its lint for every band, kind of server, capability and permission, with the capability probe: " + string.Join(" | ", failing.Take(3)));
         var render = new ActivityRender(17, "box");
         var sessions = ActivitySql.Statements("activity.sessions", render).Single(statement => statement.Id == "sessions");

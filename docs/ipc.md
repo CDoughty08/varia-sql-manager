@@ -667,16 +667,18 @@ pool. Refusals: Azure SQL Database, Managed Instance and other cloud editions, b
 - `activity.sessionPlan { connectionId, requestId, mode: live | cached, sessionId: 1–32,767, loginTime, sqlRequestId?: int,
   sqlConnectionId?: uuid, startTime? }` reads on the Activity Monitor pool (READ UNCOMMITTED, `LOCK_TIMEOUT` 1000) under
   one live gate within 15 s. A preflight verifies `(session_id, login_time)` and pins `connection_id` against SPID reuse
-  before querying `sys.dm_exec_query_statistics_xml` (`live`; requires lightweight profiling / TF 7412 on SQL Server
-  2016–2017) or `sys.dm_exec_query_plan` with `sys.dm_exec_text_query_plan` fallback (`cached`, including SQL error 6335
-  depth-limit fallback), refusing Showplan XML over 16 MiB (`tooLarge`). Answers `{ sessionId, mode, state: present |
-  ended | changed | noRequest | unavailable | tooLarge | unknown, planXml?, xmlBytes?, source?, requestId?, database?,
-  command?, note?, elapsedMs, error? }`.
+  before querying `sys.dm_exec_query_statistics_xml` (`live`; requires SQL Server 2016 SP1+ — error 208 on 2016 RTM maps
+  to `unavailable` — and lightweight profiling / TF 7412 on SQL Server 2016 SP1–2017) or `sys.dm_exec_query_plan` with
+  `sys.dm_exec_text_query_plan` fallback (`cached`, including SQL error 6335 depth-limit fallback), streaming a single
+  `CONVERT(nvarchar(max), ...)` sequentially in C# and refusing Showplan XML over 16,711,680 UTF-8 bytes (`tooLarge`).
+  Answers `{ sessionId, mode, state: present | ended | changed | noRequest | unavailable | tooLarge | unknown, planXml?,
+  xmlBytes?, source?, requestId?, database?, note?, elapsedMs, error? }`.
 - `activity.bufferPoolSnapshot { connectionId, requestId }` runs strictly on explicit user confirmation (never on a
-  repeating `LiveService` timer) on the Activity Monitor pool under one live gate within 15 s, scanning
+  repeating `LiveService` timer) on the Activity Monitor pool under one live gate within 60 s (deadline 65 s), scanning
   `sys.dm_os_buffer_descriptors` with `OPTION (MAXDOP 1)` (refused `NOT_SUPPORTED` on Azure SQL Database) and returning at
-  most 200 databases: `{ databases: { databaseId, database, pageCount, cachedMb, dirtyMb, cleanMb, freeSpaceMb,
-  sharePercent }[], totalPages, totalCachedMb, totalDirtyMb, totalFreeSpaceMb, truncated, capturedAt?, elapsedMs, error? }`.
+  most 200 databases with pool-wide totals and shares computed across all cached databases in the same scan:
+  `{ databases: { databaseId, database, pageCount, cachedMb, dirtyMb, cleanMb, freeSpaceMb, sharePercent }[], totalPages,
+  totalCachedMb, totalDirtyMb, totalFreeSpaceMb, truncated, capturedAt?, elapsedMs, error? }`.
 - `activity.kill { connectionId, sessions: { sessionId, loginTime, hostProcessId: int | null }[1..64] }` (distinct) runs
   on the object actions' connection one batch per session that checks it is not its own, a user session with that login
   time and host process, and not this backend's, then `KILL`. Answers `{ results: { sessionId, outcome: killed | ended |

@@ -8,7 +8,8 @@ namespace Varia.Backend.Activity;
 internal sealed record ActivityMemorySample(
     List<LiveRow>? TempdbSpace, long TempdbSpaceMore,
     List<LiveRow>? TempdbSessions, long TempdbSessionsMore,
-    List<LiveRow>? MemoryClerks, long MemoryClerksMore);
+    List<LiveRow>? MemoryClerks, long MemoryClerksMore,
+    long? BufferPoolMb = null);
 
 /// <summary>Builds the <c>activity.memory</c> probe's three snapshot tables (<c>tempdbSpace</c>, <c>tempdbSessions</c>,
 /// <c>memoryClerks</c>) from <c>tempdb.sys.dm_db_file_space_usage</c>, <c>tempdb.sys.dm_db_session_space_usage</c>,
@@ -42,8 +43,8 @@ internal sealed class ActivityMemoryProbe
     {
         var (spaceRows, spaceMore) = BuildTempdbSpace(results.GetValueOrDefault("tempdbFiles"));
         var (sessionRows, sessionMore) = BuildTempdbSessions(results.GetValueOrDefault("tempdbSessions"));
-        var (clerkRows, clerkMore) = BuildMemoryClerks(results.GetValueOrDefault("memoryClerks"));
-        return new(spaceRows, spaceMore, sessionRows, sessionMore, clerkRows, clerkMore);
+        var (clerkRows, clerkMore, bufferPoolMb) = BuildMemoryClerks(results.GetValueOrDefault("memoryClerks"));
+        return new(spaceRows, spaceMore, sessionRows, sessionMore, clerkRows, clerkMore, bufferPoolMb);
     }
 
     private (List<LiveRow>? Rows, long More) BuildTempdbSpace(ActivityResult? result)
@@ -97,6 +98,7 @@ internal sealed class ActivityMemoryProbe
             var netUserPages = Math.Max(0L, (sessUserAlloc - sessUserDealloc) + (taskUserAlloc - taskUserDealloc));
             var netInternalPages = Math.Max(0L, (sessIntAlloc - sessIntDealloc) + (taskIntAlloc - taskIntDealloc));
             var netPages = netUserPages + netInternalPages;
+            if (netPages <= 0) continue;
             var sessionAllocPages = sessUserAlloc + sessIntAlloc;
             var taskAllocPages = taskUserAlloc + taskIntAlloc;
 
@@ -117,24 +119,28 @@ internal sealed class ActivityMemoryProbe
         return (rows, Math.Max(0, result.Rows.Count - cap));
     }
 
-    private (List<LiveRow>? Rows, long More) BuildMemoryClerks(ActivityResult? result)
+    private (List<LiveRow>? Rows, long More, long? BufferPoolMb) BuildMemoryClerks(ActivityResult? result)
     {
-        if (result is null) return (null, 0);
+        if (result is null) return (null, 0, null);
         var cap = (int)catalog.Limit("memoryClerks");
         var taken = result.Rows.Take(cap).ToList();
         var totalPagesKb = taken.Sum(row => Math.Max(0L, result.Long(row, "pages_kb") ?? 0));
+        long? bufferPoolMb = null;
         var rows = new List<LiveRow>(taken.Count);
         foreach (var row in taken)
         {
+            var clerkType = result.Text(row, "clerk_type") ?? "";
             var pagesKb = Math.Max(0L, result.Long(row, "pages_kb") ?? 0);
             var vmReservedKb = Math.Max(0L, result.Long(row, "vm_reserved_kb") ?? 0);
             var vmCommittedKb = Math.Max(0L, result.Long(row, "vm_committed_kb") ?? 0);
             var aweKb = Math.Max(0L, result.Long(row, "awe_kb") ?? 0);
             var sharedCommittedKb = Math.Max(0L, result.Long(row, "shared_committed_kb") ?? 0);
             var sharePct = totalPagesKb > 0 ? Math.Clamp(pagesKb * 100.0 / totalPagesKb, 0.0, 100.0) : 0.0;
+            if (string.Equals(clerkType, "MEMORYCLERK_SQLBUFFERPOOL", StringComparison.OrdinalIgnoreCase))
+                bufferPoolMb = (long)Math.Round(pagesKb / KbPerMb);
 
             var cells = clerks.New();
-            clerks.Set(cells, "type", LiveCell.Of(result.Text(row, "clerk_type") ?? ""));
+            clerks.Set(cells, "type", LiveCell.Of(clerkType));
             clerks.Set(cells, "pagesMb", ActivityRowWriter.Decimal(pagesKb / KbPerMb, 2));
             clerks.Set(cells, "sharePercent", ActivityRowWriter.Decimal(sharePct, 1));
             clerks.Set(cells, "vmCommittedMb", ActivityRowWriter.Decimal(vmCommittedKb / KbPerMb, 2));
@@ -144,10 +150,13 @@ internal sealed class ActivityMemoryProbe
             clerks.Set(cells, "nodes", LiveCell.Of(result.Int(row, "node_count") ?? 0));
             rows.Add(new LiveRow(cells));
         }
-        return (rows, Math.Max(0, result.Rows.Count - cap));
+        return (rows, Math.Max(0, result.Rows.Count - cap), bufferPoolMb);
     }
 
-    /// <summary>Turns the manual one-shot <c>activity.bufferPoolSnapshot</c> rows into a bounded database breakdown.</summary>
+    /// <summary>Turns the manual one-shot <c>activity.bufferPoolSnapshot</c> rows into a bounded database breakdown.
+    /// Pool-wide totals (<c>pool_total_pages</c>, <c>pool_dirty_pages</c>, <c>pool_free_bytes</c> from window aggregates
+    /// over the same scan) drive the summary figures and every database's <c>Share (%)</c> even when truncated at
+    /// <paramref name="rowCap"/>.</summary>
     public static ActivityBufferPoolSnapshotResult BuildBufferPoolSnapshot(
         IReadOnlyList<object?[]> rows,
         int rowCap,
@@ -156,9 +165,9 @@ internal sealed class ActivityMemoryProbe
     {
         var truncated = rows.Count > rowCap;
         var taken = rows.Take(rowCap).ToList();
-        var totalPages = 0L;
-        var totalDirtyPages = 0L;
-        var totalFreeBytes = 0L;
+        var takenPages = 0L;
+        var takenDirtyPages = 0L;
+        var takenFreeBytes = 0L;
         var raw = new List<(int DatabaseId, string Name, long Pages, long DirtyPages, long FreeBytes)>(taken.Count);
         foreach (var row in taken)
         {
@@ -169,11 +178,21 @@ internal sealed class ActivityMemoryProbe
             var pages = Math.Max(0L, row[2] is null ? 0L : Convert.ToInt64(row[2], CultureInfo.InvariantCulture));
             var dirty = Math.Clamp(row[3] is null ? 0L : Convert.ToInt64(row[3], CultureInfo.InvariantCulture), 0L, pages);
             var freeBytes = Math.Max(0L, row[4] is null ? 0L : Convert.ToInt64(row[4], CultureInfo.InvariantCulture));
-            totalPages += pages;
-            totalDirtyPages += dirty;
-            totalFreeBytes += freeBytes;
+            takenPages += pages;
+            takenDirtyPages += dirty;
+            takenFreeBytes += freeBytes;
             raw.Add((databaseId, name, pages, dirty, freeBytes));
         }
+        var hasPoolTotals = taken.Count > 0 && taken[0].Length >= 8 && taken[0][5] is not null;
+        var totalPages = hasPoolTotals
+            ? Math.Max(takenPages, Convert.ToInt64(taken[0][5], CultureInfo.InvariantCulture))
+            : takenPages;
+        var totalDirtyPages = hasPoolTotals && taken[0][6] is not null
+            ? Math.Clamp(Math.Max(takenDirtyPages, Convert.ToInt64(taken[0][6], CultureInfo.InvariantCulture)), 0L, totalPages)
+            : takenDirtyPages;
+        var totalFreeBytes = hasPoolTotals && taken[0][7] is not null
+            ? Math.Max(takenFreeBytes, Convert.ToInt64(taken[0][7], CultureInfo.InvariantCulture))
+            : takenFreeBytes;
         var databases = new List<ActivityBufferPoolDatabaseDto>(raw.Count);
         foreach (var entry in raw)
         {

@@ -219,6 +219,9 @@ export const shownPanes = (state: Pick<MonitorState, 'primary' | 'secondary' | '
 /** Every live probe of the source, with the monitor's interval and paused unless a shown pane reads it. */
 export function probeSettings(state: MonitorState): { probe: LiveProbeId; intervalMs: number; paused: boolean }[] {
   const running = new Set<ActivityProbe>(paneProbes(shownPanes(state)))
+  // Pause the live TempDB & Memory probe while the manual Buffer Pool sub-view is shown so it doesn't run three extra
+  // queries every 5 s or share the remaining live gate during a manual snapshot.
+  if (state.tempdbMemory === 'bufferPool') running.delete('activity.memory')
   return activityLiveProbes.map(probe => ({ probe, intervalMs: probeIntervalMs(probe, state.intervalSeconds, state.queriesIntervalSeconds), paused: !running.has(probe) }))
 }
 
@@ -300,7 +303,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   /** TempDB & Memory pane's active sub-view (TempDB Files, TempDB Sessions, Memory Clerks, or manual Buffer Pool). */
   setTempDbMemoryView(id: string, view: TempDbMemoryView): void {
     const state = this.get(id)
-    if (state && state.tempdbMemory !== view) this.put({ ...state, tempdbMemory: view })
+    if (state && state.tempdbMemory !== view) this.update(state, { ...state, tempdbMemory: view })
   }
   /** Keeps a filter change, and sends the args only when what the backend reads changed: the filter box's draft text and
    *  Resource Waits' table change the view alone. */

@@ -6,7 +6,7 @@ import { planLimits } from '../src/shared/plans'
 import { activityBufferPoolSnapshotRequestSchema, activitySessionPlanRequestSchema } from '../src/shared/activity/schema'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import TempDbMemoryPane, { bufferPoolStatus, memoryEmptyNote, memoryTableIndex, memoryClerksStatus, tempdbSessionsStatus, tempdbSpaceStatus } from '../src/renderer/src/activity/panes/TempDbMemoryPane'
+import TempDbMemoryPane, { bufferPoolConfirmDetail, bufferPoolStatus, memoryEmptyNote, memoryTableIndex, memoryClerksStatus, tempdbSessionsStatus, tempdbSpaceStatus } from '../src/renderer/src/activity/panes/TempDbMemoryPane'
 import { bufferPoolTable, planTabTitle, type SessionRef } from '../src/renderer/src/activity/session-actions'
 import type { LiveHandle, LiveSnapshot } from '../src/renderer/src/live/LiveService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -97,6 +97,15 @@ describe('Activity Monitor live/cached plan peek and TempDB & Memory', () => {
     activity.setPane(id, 'secondary', 'tempdbMemory')
     const resumed = liveViews.last.calls.findLast(call => call.method === 'setProbe' && call.probe === 'activity.memory')
     expect(resumed).toEqual({ method: 'setProbe', probe: 'activity.memory', patch: { paused: false } })
+
+    // Switching to the manual Buffer Pool sub-view pauses activity.memory; switching back resumes it.
+    activity.setTempDbMemoryView(id, 'bufferPool')
+    const pausedForBufferPool = liveViews.last.calls.findLast(call => call.method === 'setProbe' && call.probe === 'activity.memory')
+    expect(pausedForBufferPool).toEqual({ method: 'setProbe', probe: 'activity.memory', patch: { paused: true } })
+
+    activity.setTempDbMemoryView(id, 'tempdbSpace')
+    const resumedFromBufferPool = liveViews.last.calls.findLast(call => call.method === 'setProbe' && call.probe === 'activity.memory')
+    expect(resumedFromBufferPool).toEqual({ method: 'setProbe', probe: 'activity.memory', patch: { paused: false } })
 
     activity.setPane(id, 'secondary', 'waits')
     const repaused = liveViews.last.calls.findLast(call => call.method === 'setProbe' && call.probe === 'activity.memory')
@@ -324,6 +333,15 @@ describe('TempDbMemoryPane layout and status formatting', () => {
     expect(bufferPoolStatus({ status: 'confirm', generation: 0 })).toContain('never polled automatically')
     expect(bufferPoolStatus({ status: 'loading', generation: 1 })).toContain('OPTION (MAXDOP 1)')
     expect(bufferPoolStatus({ status: 'failed', error: 'Busy', generation: 1 })).toBe('Busy')
+    expect(bufferPoolStatus({
+      status: 'ready', generation: 1,
+      result: { databases: [{ databaseId: 5, database: 'Sales', pageCount: 128, cachedMb: 1, dirtyMb: 0, cleanMb: 1, freeSpaceMb: 0, sharePercent: 0.5 }], totalPages: 25600, totalCachedMb: 200, totalDirtyMb: 0, totalFreeSpaceMb: 0, truncated: true, elapsedMs: 12 }
+    })).toContain('totals cover the entire buffer pool')
+    expect(bufferPoolConfirmDetail()).toContain('60 s timeout')
+    expect(bufferPoolConfirmDetail(400)).toContain('400 MB')
+    expect(bufferPoolConfirmDetail(400)).toContain('< 1 s')
+    expect(bufferPoolConfirmDetail(320 * 1024)).toContain('320.0 GiB')
+    expect(bufferPoolConfirmDetail(320 * 1024)).toContain('may exceed the 60 s timeout')
     expect(planTabTitle('live', 52, 0)).toBe('Live Plan - SPID 52.sqlplan')
     expect(planTabTitle('live', 52, 3)).toBe('Live Plan - SPID 52 (Req 3).sqlplan')
     expect(planTabTitle('cached', 52)).toBe('Cached Plan - SPID 52.sqlplan')

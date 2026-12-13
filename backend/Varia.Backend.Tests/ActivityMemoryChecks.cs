@@ -1,4 +1,8 @@
+using System.Collections;
 using System.Data;
+using System.Data.Common;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Varia.Backend.Activity;
@@ -10,12 +14,12 @@ using Varia.Backend.Results;
 namespace Varia.Backend.Tests;
 
 /// <summary>Offline (and live) checks for QOL-16: the 5th Activity Monitor probe (<c>activity.memory</c>: TempDB file
-/// space, TempDB sessions, top 30 memory clerks), direct plan peek (<c>activity.sessionPlan</c>: live &amp; cached with
-/// <c>dm_exec_text_query_plan</c> fallback, SPID-reuse protection and 16 MiB cap), and manual one-shot buffer pool
-/// snapshot (<c>activity.bufferPoolSnapshot</c>, <c>OPTION (MAXDOP 1)</c>).</summary>
+/// space, active TempDB sessions, top 30 memory clerks), direct plan peek (<c>activity.sessionPlan</c>: live &amp; cached
+/// with <c>dm_exec_text_query_plan</c> fallback, SPID-reuse protection, single-pass UTF-8 cap, SQL 2016 RTM error 208
+/// mapping), and manual one-shot buffer pool snapshot (<c>activity.bufferPoolSnapshot</c>, <c>OPTION (MAXDOP 1)</c>,
+/// pool-wide totals).</summary>
 internal static class ActivityMemoryChecks
 {
-    public const string Argument = "--activity-memory-checks";
     private static readonly ActivityCatalog Catalog = ActivityCatalog.Current;
     private static readonly LiveCatalog LiveCat = LiveCatalog.Current;
 
@@ -43,20 +47,29 @@ internal static class ActivityMemoryChecks
         var tempdbSessions = memoryStatements.Single(s => s.Id == "tempdbSessions");
         var memoryClerks = memoryStatements.Single(s => s.Id == "memoryClerks");
 
-        check(tempdbFiles.Text.Contains("FROM tempdb.sys.dm_db_file_space_usage", StringComparison.Ordinal)
+        check(memoryStatements.Count == 3 && memoryStatements.All(s => s.Id != "clock")
+            && tempdbFiles.Text.Contains("FROM tempdb.sys.dm_db_file_space_usage", StringComparison.Ordinal)
             && tempdbSessions.Text.Contains("FROM tempdb.sys.dm_db_session_space_usage", StringComparison.Ordinal)
             && tempdbSessions.Text.Contains("FROM tempdb.sys.dm_db_task_space_usage", StringComparison.Ordinal)
+            && !tempdbSessions.Text.Contains("OR ss.user_objects_alloc_page_count > 0", StringComparison.OrdinalIgnoreCase)
+            && !tempdbSessions.Text.Contains("OR ss.internal_objects_alloc_page_count > 0", StringComparison.OrdinalIgnoreCase)
             && !tempdbFiles.Text.Contains("FROM sys.dm_db_file_space_usage", StringComparison.OrdinalIgnoreCase)
             && !tempdbSessions.Text.Contains("FROM sys.dm_db_session_space_usage", StringComparison.OrdinalIgnoreCase)
             && !tempdbSessions.Text.Contains("FROM sys.dm_db_task_space_usage", StringComparison.OrdinalIgnoreCase)
-            && memoryClerks.Text.Contains("FROM sys.dm_os_memory_clerks", StringComparison.Ordinal),
-            "activity.memory explicitly queries tempdb.sys.dm_db_* (never unqualified sys.dm_db_*, which queries master) and sys.dm_os_memory_clerks");
+            && memoryClerks.Text.Contains("FROM sys.dm_os_memory_clerks", StringComparison.Ordinal)
+            && memoryClerks.Text.Contains("COUNT(DISTINCT c.memory_node_id) AS node_count", StringComparison.Ordinal)
+            && memoryClerks.Text.Contains("WHERE c.memory_node_id <> 64", StringComparison.Ordinal)
+            && !memoryClerks.Text.Contains("COUNT(*) AS node_count", StringComparison.Ordinal),
+            "activity.memory drops unused clock, queries tempdb.sys.dm_db_* with net-only session filtering, and counts distinct non-DAC memory nodes per clerk");
 
         check(!Catalog.Probes.ContainsKey("activity.bufferPoolSnapshot") && !LiveCat.Probes.ContainsKey("activity.bufferPoolSnapshot")
             && ActivitySql.BufferPoolSnapshot.Text.Contains("sys.dm_os_buffer_descriptors", StringComparison.Ordinal)
+            && ActivitySql.BufferPoolSnapshot.Text.Contains("SUM(COUNT_BIG(*)) OVER () AS pool_total_pages", StringComparison.Ordinal)
+            && ActivitySql.BufferPoolSnapshot.Text.Contains("pool_dirty_pages", StringComparison.Ordinal)
+            && ActivitySql.BufferPoolSnapshot.Text.Contains("pool_free_bytes", StringComparison.Ordinal)
             && ActivitySql.BufferPoolSnapshot.Text.EndsWith("OPTION (MAXDOP 1);", StringComparison.Ordinal)
             && ActivitySql.Lint(ActivitySql.BufferPoolSnapshot, render).Count == 0,
-            "sys.dm_os_buffer_descriptors lives strictly in the manual one-shot activity.bufferPoolSnapshot RPC with OPTION (MAXDOP 1), never in a live probe");
+            "sys.dm_os_buffer_descriptors lives strictly in the manual one-shot activity.bufferPoolSnapshot RPC with OPTION (MAXDOP 1) and pool-wide window totals");
 
         // Negative lint checks: dm_os_buffer_descriptors on any live probe, missing MAXDOP 1, tempdb outside tempdbStatements, or Azure SQL DB.
         var badLiveBufferPool = memoryClerks with { Text = memoryClerks.Text.Replace("sys.dm_os_memory_clerks", "sys.dm_os_buffer_descriptors", StringComparison.Ordinal) };
@@ -72,7 +85,8 @@ internal static class ActivityMemoryChecks
             "ActivitySql.Lint rejects dm_os_buffer_descriptors on live probes, missing OPTION (MAXDOP 1), stray tempdb references, and Azure SQL DB (EngineEdition 5)");
 
         // Plan peek SQL binds (session_id, request_id, connection_id) + login_time + start_time, supports MARS
-        // parent_connection_id and NULL r.connection_id via LEFT JOIN, converts XML once via CROSS APPLY, and passes lint.
+        // parent_connection_id and NULL r.connection_id via LEFT JOIN, projects plan_xml once as the final column for
+        // sequential C# streaming (no folded CROSS APPLY + DATALENGTH double-CONVERT), and passes lint.
         var planStatements = ActivitySql.Statements(ActivityPlanSql.Method, render);
         check(planStatements.Count == 4
             && planStatements.All(s => ActivitySql.Lint(s, render).Count == 0)
@@ -82,15 +96,18 @@ internal static class ActivityMemoryChecks
             && ActivityPlanSql.Cached.Text.Contains("sys.dm_exec_query_plan", StringComparison.Ordinal)
             && ActivityPlanSql.CachedText.Text.Contains("sys.dm_exec_text_query_plan", StringComparison.Ordinal)
             && new[] { ActivityPlanSql.Live, ActivityPlanSql.Cached }.All(s =>
-                s.Text.Contains("CROSS APPLY (SELECT CONVERT(nvarchar(max),", StringComparison.Ordinal)
-                && s.Text.Split("CONVERT(nvarchar(max),").Length == 2)
+                s.Text.Split("CONVERT(nvarchar(max),").Length == 2
+                && !s.Text.Contains("CROSS APPLY", StringComparison.OrdinalIgnoreCase)
+                && !s.Text.Contains("DATALENGTH", StringComparison.OrdinalIgnoreCase))
             && new[] { ActivityPlanSql.Live, ActivityPlanSql.Cached, ActivityPlanSql.CachedText }.All(s =>
-                s.Text.Contains("@session_id", StringComparison.Ordinal)
+                s.Columns[^1] == "plan_xml"
+                && !s.Text.Contains("@max_utf16_bytes", StringComparison.Ordinal)
+                && s.Text.Contains("@session_id", StringComparison.Ordinal)
                 && s.Text.Contains("@sql_request_id", StringComparison.Ordinal)
                 && s.Text.Contains("@sql_connection_id", StringComparison.Ordinal)
                 && s.Text.Contains("@login_time", StringComparison.Ordinal)
                 && s.Text.Contains("@start_time", StringComparison.Ordinal)),
-            "activity.sessionPlan statements bind (session_id, request_id, connection_id, login_time, start_time), match MARS parent_connection_id with LEFT JOIN, serialize XML once via CROSS APPLY, and pass lint");
+            "activity.sessionPlan statements bind (session_id, request_id, connection_id, login_time, start_time), serialize XML once as the final plan_xml column for sequential streaming, and pass lint");
     }
 
     private static void MemoryProbeRowsAndReader(Action<bool, string> check)
@@ -103,7 +120,6 @@ internal static class ActivityMemoryChecks
 
         var results = new Dictionary<string, ActivityResult>(StringComparer.Ordinal)
         {
-            ["clock"] = MakeResult(Stmt("clock"), new Dictionary<string, object?> { ["ms_ticks"] = 50_000L, ["sqlserver_start_time_ms_ticks"] = 100L }),
             ["tempdbFiles"] = MakeResult(Stmt("tempdbFiles"),
                 new Dictionary<string, object?>
                 {
@@ -126,6 +142,16 @@ internal static class ActivityMemoryChecks
                     ["internal_objects_alloc_page_count"] = 100L, ["internal_objects_dealloc_page_count"] = 100L,
                     ["task_user_alloc"] = 0L, ["task_user_dealloc"] = 0L,
                     ["task_internal_alloc"] = 128L, ["task_internal_dealloc"] = 0L
+                },
+                // Session that allocated and freed a #temp table (net 0) must not be emitted.
+                new Dictionary<string, object?>
+                {
+                    ["session_id"] = 59, ["login_name"] = "pooled_user", ["database_name"] = "SalesDb", ["status"] = "sleeping",
+                    ["host_name"] = "APP-02", ["program_name"] = "PoolWorker",
+                    ["user_objects_alloc_page_count"] = 64L, ["user_objects_dealloc_page_count"] = 64L,
+                    ["internal_objects_alloc_page_count"] = 32L, ["internal_objects_dealloc_page_count"] = 32L,
+                    ["task_user_alloc"] = 0L, ["task_user_dealloc"] = 0L,
+                    ["task_internal_alloc"] = 0L, ["task_internal_dealloc"] = 0L
                 }),
             ["memoryClerks"] = MakeResult(Stmt("memoryClerks"),
                 new Dictionary<string, object?>
@@ -153,14 +179,41 @@ internal static class ActivityMemoryChecks
 
         check(built.TempdbSessions is { Count: 1 } && SessCell(0, "sessionId") == "58" && SessCell(0, "userObjectsMb") == "2.00"
             && SessCell(0, "internalObjectsMb") == "1.00" && SessCell(0, "netMb") == "3.00",
-            "tempdbSessions sums net session + task user and internal object pages into MB");
+            "tempdbSessions sums net session + task user and internal object pages into MB and excludes net-zero freed #temp sessions");
 
-        check(built.MemoryClerks is { Count: 2 } && ClerkCell(0, "type") == "MEMORYCLERK_SQLBUFFERPOOL"
-            && ClerkCell(0, "pagesMb") == "300.00" && ClerkCell(0, "sharePercent") == "75.0"
-            && ClerkCell(1, "type") == "CACHESTORE_SQLCP" && ClerkCell(1, "pagesMb") == "100.00" && ClerkCell(1, "sharePercent") == "25.0",
-            "memoryClerks converts pages_kb to MB and computes each clerk's share of top clerk memory");
+        check(built.MemoryClerks is { Count: 2 } && built.BufferPoolMb == 300L
+            && ClerkCell(0, "type") == "MEMORYCLERK_SQLBUFFERPOOL" && ClerkCell(0, "pagesMb") == "300.00" && ClerkCell(0, "sharePercent") == "75.0" && ClerkCell(0, "nodes") == "2"
+            && ClerkCell(1, "type") == "CACHESTORE_SQLCP" && ClerkCell(1, "pagesMb") == "100.00" && ClerkCell(1, "sharePercent") == "25.0" && ClerkCell(1, "nodes") == "1",
+            "memoryClerks converts pages_kb to MB, computes share, reports distinct node count, and extracts BufferPoolMb from MEMORYCLERK_SQLBUFFERPOOL");
 
-        // Verify ActivityReader runs activity.memory end-to-end with @rowCap = cap + 1 and supports in-memory recompute.
+        // Two clerk rows of the same type on the same memory_node_id (plus a DAC node 64 row) aggregate to node_count == 1.
+        var rawClerks = new (string Type, int MemoryNodeId, long PagesKb)[]
+        {
+            ("USERSTORE_TOKENPERM", 0, 512),
+            ("USERSTORE_TOKENPERM", 0, 1536),
+            ("USERSTORE_TOKENPERM", 64, 64)
+        };
+        var groupedClerks = rawClerks
+            .Where(r => r.MemoryNodeId != 64)
+            .GroupBy(r => r.Type)
+            .Select(g => new Dictionary<string, object?>
+            {
+                ["clerk_type"] = g.Key,
+                ["pages_kb"] = g.Sum(x => x.PagesKb),
+                ["vm_reserved_kb"] = 0L, ["vm_committed_kb"] = 0L, ["awe_kb"] = 0L, ["shared_committed_kb"] = 0L,
+                ["node_count"] = g.Select(x => x.MemoryNodeId).Distinct().Count()
+            }).ToArray();
+        var singleNodeSample = probe.Build(new Dictionary<string, ActivityResult>(StringComparer.Ordinal)
+        {
+            ["memoryClerks"] = MakeResult(Stmt("memoryClerks"), groupedClerks)
+        });
+        check(singleNodeSample.MemoryClerks is { Count: 1 }
+            && probe.ClerksWriter.Reader(singleNodeSample.MemoryClerks[0])("type") == "USERSTORE_TOKENPERM"
+            && probe.ClerksWriter.Reader(singleNodeSample.MemoryClerks[0])("pagesMb") == "2.00"
+            && probe.ClerksWriter.Reader(singleNodeSample.MemoryClerks[0])("nodes") == "1",
+            "two clerk rows of the same type on the same memory_node_id (excluding DAC node 64) report node_count == 1");
+
+        // Verify ActivityReader runs activity.memory end-to-end with @rowCap = cap + 1, emits bufferPoolMb status, and supports in-memory recompute.
         var seenCaps = new Dictionary<string, int>(StringComparer.Ordinal);
         var host = new FakeLiveHost();
         var reader = new ActivityReader(host, Guid.NewGuid().ToString(), catalog: Catalog)
@@ -185,9 +238,10 @@ internal static class ActivityMemoryChecks
         var due = new LiveDue(probeState, Gap: "baseline", Skipped: 0, ElapsedMs: null, Sort: null, Tracks: new Dictionary<int, LiveTrackArgs>(), TakenAt: 10_000);
         var sample = reader.ReadAsync(null!, "", due, null, CancellationToken.None).GetAwaiter().GetResult();
         check(sample.Tables.Count == 3 && sample.Errors.Count == 0
-            && seenCaps["tempdbFiles"] == 257 && seenCaps["tempdbSessions"] == 201 && seenCaps["memoryClerks"] == 31
+            && sample.Status is [{ Id: "bufferPoolMb", Value: 300L }]
+            && seenCaps.Count == 3 && seenCaps["tempdbFiles"] == 257 && seenCaps["tempdbSessions"] == 201 && seenCaps["memoryClerks"] == 31
             && reader.CanRecomputeProbe("activity.memory"),
-            "ActivityReader runs activity.memory with cap+1 parameters (257/201/31), emits 3 snapshot tables, and caches for in-memory recompute");
+            "ActivityReader runs activity.memory (3 statements, no clock) with cap+1 parameters (257/201/31), emits bufferPoolMb status and 3 snapshot tables, and caches for in-memory recompute");
 
         var plan = reader.ApplyArgs(new ActivityLiveArgs(Filters: [new ActivityFilterDto("memoryClerks", Text: "BUFFER")]));
         var recomputed = reader.Recompute(due);
@@ -256,22 +310,35 @@ internal static class ActivityMemoryChecks
         {
             if (stmt.Id == "identity") return Task.FromResult(new List<object?[]> { new object?[] { 52, true, true, sqlConnGuid } });
             capturedConnParam = parameters["@sql_connection_id"] as Guid?;
-            return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", (long)(sampleXml.Length * 2), sampleXml } });
+            return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", sampleXml } });
         };
         var liveOk = await actions.SessionPlanAsync(new(Guid.NewGuid().ToString(), connId, "live", 52, "2026-11-09T08:00:00.000"), CancellationToken.None).ConfigureAwait(false);
         check(liveOk.State == "present" && liveOk.Source == "liveStatisticsXml" && liveOk.PlanXml == sampleXml
+            && liveOk.XmlBytes == Encoding.UTF8.GetByteCount(sampleXml)
             && liveOk.Database == "SalesDb" && capturedConnParam == sqlConnGuid,
-            "SessionPlanAsync (live) returns Showplan XML with database context and pins connection_id across identity and plan reads");
+            "SessionPlanAsync (live) returns Showplan XML with UTF-8 byte count, database context, and pinned connection_id");
 
-        // 4. Live plan NULL (SQL 2016-2017 without TF 7412) -> state='unavailable' with TF 7412 guidance.
+        // 4. Live plan NULL (SQL 2016 SP1–2017 without TF 7412) -> state='unavailable' with TF 7412 guidance.
         actions.TestReadAsync = (stmt, _, _) =>
         {
             if (stmt.Id == "identity") return Task.FromResult(new List<object?[]> { new object?[] { 52, true, true, sqlConnGuid } });
-            return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", null, null } });
+            return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", null } });
         };
         var liveUnavailable = await actions.SessionPlanAsync(new(Guid.NewGuid().ToString(), connId, "live", 52, "2026-11-09T08:00:00.000"), CancellationToken.None).ConfigureAwait(false);
         check(liveUnavailable.State == "unavailable" && liveUnavailable.Note is not null && liveUnavailable.Note.Contains("7412", StringComparison.Ordinal),
-            "SessionPlanAsync (live) explains SQL 2016-2017 trace flag 7412 / lightweight profiling when query_statistics_xml returns NULL");
+            "SessionPlanAsync (live) explains SQL 2016 SP1–2017 trace flag 7412 / lightweight profiling when query_statistics_xml returns NULL");
+
+        // 4b. SQL Server 2016 RTM (error 208: Invalid object name 'sys.dm_exec_query_statistics_xml') -> state='unavailable' naming SP1 and View Cached Plan.
+        actions.TestReadAsync = (stmt, _, _) =>
+        {
+            if (stmt.Id == "identity") return Task.FromResult(new List<object?[]> { new object?[] { 52, true, true, sqlConnGuid } });
+            throw ConnectionFailureChecks.Sql(208, 1, 16, "SQL2016RTM", "Invalid object name 'sys.dm_exec_query_statistics_xml'.");
+        };
+        var rtmUnavailable = await actions.SessionPlanAsync(new(Guid.NewGuid().ToString(), connId, "live", 52, "2026-11-09T08:00:00.000"), CancellationToken.None).ConfigureAwait(false);
+        check(rtmUnavailable.State == "unavailable" && rtmUnavailable.Error is null && rtmUnavailable.Note is not null
+            && rtmUnavailable.Note.Contains("2016 SP1", StringComparison.Ordinal)
+            && rtmUnavailable.Note.Contains("View Cached Plan", StringComparison.Ordinal),
+            "SessionPlanAsync (live) maps SQL Server 2016 RTM error 208 to state='unavailable' naming SQL Server 2016 SP1 and View Cached Plan");
 
         // 5. Cached plan falls back to sys.dm_exec_text_query_plan when sys.dm_exec_query_plan returns NULL.
         var calledStatements = new List<string>();
@@ -279,8 +346,8 @@ internal static class ActivityMemoryChecks
         {
             calledStatements.Add(stmt.Id);
             if (stmt.Id == "identity") return Task.FromResult(new List<object?[]> { new object?[] { 52, true, true, sqlConnGuid } });
-            if (stmt.Id == "cached") return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", new byte[] { 1, 2 }, 0, -1, null, null } });
-            return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", (long)(sampleXml.Length * 2), sampleXml } });
+            if (stmt.Id == "cached") return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", new byte[] { 1, 2 }, 0, -1, null } });
+            return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", sampleXml } });
         };
         var cachedFallback = await actions.SessionPlanAsync(new(Guid.NewGuid().ToString(), connId, "cached", 52, "2026-11-09T08:00:00.000"), CancellationToken.None).ConfigureAwait(false);
         check(cachedFallback.State == "present" && cachedFallback.Source == "textQueryPlan" && cachedFallback.PlanXml == sampleXml
@@ -295,23 +362,64 @@ internal static class ActivityMemoryChecks
             {
                 skippedCalls.Add(stmt.Id);
                 if (stmt.Id == "identity") return Task.FromResult(new List<object?[]> { new object?[] { 52, true, true, sqlConnGuid } });
-                return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", emptyHandle, 0, -1, null, null } });
+                return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", emptyHandle, 0, -1, null } });
             };
             var noHandle = await actions.SessionPlanAsync(new(Guid.NewGuid().ToString(), connId, "cached", 52, "2026-11-09T08:00:00.000"), CancellationToken.None).ConfigureAwait(false);
             check(noHandle.State == "unavailable" && skippedCalls.SequenceEqual(["identity", "cached"]),
                 "SessionPlanAsync (cached) skips redundant dm_exec_text_query_plan round-trip when plan_handle is null or all zero bytes");
         }
 
-        // 6. 16 MiB XML cap enforcement (both SQL-side oversized bytes and C#-side UTF-8 cap).
+        // 6. Single-pass UTF-8 streaming reader (ReadBoundedUtf8Async): exact boundary, early stop, split surrogate pair.
+        var exactRes = await SessionActions.ReadBoundedUtf8Async(new StringReader(new string('a', 128)), 128, CancellationToken.None, chunkSize: 64).ConfigureAwait(false);
+        using var oversizedStream = new CountingStringReader(new string('b', 100_000));
+        var overRes = await SessionActions.ReadBoundedUtf8Async(oversizedStream, 128, CancellationToken.None, chunkSize: 64).ConfigureAwait(false);
+        var surrogateInput = new string('z', 63) + "\U0001F600" + "end"; // 4-byte emoji split across 64-char chunk boundary
+        var surrogateRes = await SessionActions.ReadBoundedUtf8Async(new StringReader(surrogateInput), 256, CancellationToken.None, chunkSize: 64).ConfigureAwait(false);
+        check(!exactRes.TooLarge && exactRes.Utf8Bytes == 128 && exactRes.Text?.Length == 128
+            && overRes.TooLarge && overRes.Text is null && overRes.Utf8Bytes == 192 && oversizedStream.CharsRead == 192
+            && !surrogateRes.TooLarge && surrogateRes.Text == surrogateInput && surrogateRes.Utf8Bytes == Encoding.UTF8.GetByteCount(surrogateInput),
+            "ReadBoundedUtf8Async enforces exact UTF-8 byte cap, stops streaming immediately past the cap, and counts split surrogate pairs accurately");
+
+        // 6b. SessionPlanAsync reports consistent UTF-8 bytes and dynamic cap note (from SessionPlanMaxBytes) for both oversized paths.
         actions.SessionPlanMaxBytes = 128;
         actions.TestReadAsync = (stmt, _, _) =>
         {
             if (stmt.Id == "identity") return Task.FromResult(new List<object?[]> { new object?[] { 52, true, true, sqlConnGuid } });
-            return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", 400L, new string('x', 200) } });
+            return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", new string('é', 80) } }); // 80 chars = 160 UTF-8 bytes
         };
-        var tooLarge = await actions.SessionPlanAsync(new(Guid.NewGuid().ToString(), connId, "live", 52, "2026-11-09T08:00:00.000"), CancellationToken.None).ConfigureAwait(false);
-        check(tooLarge.State == "tooLarge" && tooLarge.PlanXml is null && tooLarge.XmlBytes == 200,
-            "SessionPlanAsync refuses plans exceeding the 16 MiB XML cap with state='tooLarge' and no XML payload");
+        var tooLargeString = await actions.SessionPlanAsync(new(Guid.NewGuid().ToString(), connId, "live", 52, "2026-11-09T08:00:00.000"), CancellationToken.None).ConfigureAwait(false);
+        actions.TestReadAsync = (stmt, _, _) =>
+        {
+            if (stmt.Id == "identity") return Task.FromResult(new List<object?[]> { new object?[] { 52, true, true, sqlConnGuid } });
+            return Task.FromResult(new List<object?[]> { new object?[] { 0, DateTime.UtcNow, sqlConnGuid, "SalesDb", new SessionActions.OversizedPlanText(192) } });
+        };
+        var tooLargeStream = await actions.SessionPlanAsync(new(Guid.NewGuid().ToString(), connId, "live", 52, "2026-11-09T08:00:00.000"), CancellationToken.None).ConfigureAwait(false);
+        check(tooLargeString.State == "tooLarge" && tooLargeString.PlanXml is null && tooLargeString.XmlBytes == 160
+            && tooLargeString.Note is not null && tooLargeString.Note.Contains("128-byte UTF-8", StringComparison.Ordinal)
+            && tooLargeStream.State == "tooLarge" && tooLargeStream.PlanXml is null && tooLargeStream.XmlBytes == 192
+            && tooLargeStream.Note == tooLargeString.Note,
+            "SessionPlanAsync refuses oversized plans with consistent UTF-8 XmlBytes and dynamic cap note built from SessionPlanMaxBytes");
+
+        // 6c. SqlException thrown by command.Cancel() or reader.DisposeAsync() while aborting an oversized LOB stream
+        // MUST NOT convert an already-classified tooLarge result into SQL_ERROR / state='unknown'.
+        var cancelSqlEx = ConnectionFailureChecks.Sql(0, 0, 11, "SQL1", "Operation cancelled by user.");
+        var disposeSqlEx = ConnectionFailureChecks.Sql(0, 0, 11, "SQL1", "A severe error occurred on the current command.");
+        var fakeReader = new FakeSequentialPlanReader(
+            ActivityPlanSql.Live.Columns,
+            [0, DateTime.UtcNow, sqlConnGuid, "SalesDb", new string('x', 100_000)],
+            disposeError: disposeSqlEx);
+        var (abortedRows, abortedFlag) = await SessionActions.ReadSequentialPlanRowAsync(
+            fakeReader, ActivityPlanSql.Live.Columns, 128, () => throw cancelSqlEx, CancellationToken.None).ConfigureAwait(false);
+        actions.TestReadAsync = (stmt, _, _) =>
+        {
+            if (stmt.Id == "identity") return Task.FromResult(new List<object?[]> { new object?[] { 52, true, true, sqlConnGuid } });
+            return Task.FromResult(abortedRows);
+        };
+        var abortedTooLarge = await actions.SessionPlanAsync(new(Guid.NewGuid().ToString(), connId, "live", 52, "2026-11-09T08:00:00.000"), CancellationToken.None).ConfigureAwait(false);
+        check(abortedFlag && fakeReader.Disposed && abortedRows.Count == 1
+            && abortedRows[0][4] is SessionActions.OversizedPlanText { Utf8Bytes: > 128 }
+            && abortedTooLarge.State == "tooLarge" && abortedTooLarge.Error is null && abortedTooLarge.PlanXml is null,
+            "ReadSequentialPlanRowAsync swallows SqlException from Cancel() and reader.DisposeAsync() on oversized abort so SessionPlanAsync still returns state='tooLarge'");
     }
 
     private static async Task BufferPoolOfflineAsync(Action<bool, string> check)
@@ -340,9 +448,9 @@ internal static class ActivityMemoryChecks
             seenRowCap = Convert.ToInt32(parameters["@rowCap"]);
             return Task.FromResult(new List<object?[]>
             {
-                new object?[] { 5, "SalesDb", 1280L, 256L, 2L * 1024 * 1024, now },
-                new object?[] { 32767, null, 256L, 0L, 0L, now },
-                new object?[] { 9, null, 256L, 64L, 1024 * 1024L, now }
+                new object?[] { 5, "SalesDb", 1280L, 256L, 2L * 1024 * 1024, 1792L, 320L, 3L * 1024 * 1024, now },
+                new object?[] { 32767, null, 256L, 0L, 0L, 1792L, 320L, 3L * 1024 * 1024, now },
+                new object?[] { 9, null, 256L, 64L, 1024 * 1024L, 1792L, 320L, 3L * 1024 * 1024, now }
             });
         };
         var snap = await actions.BufferPoolSnapshotAsync(new(Guid.NewGuid().ToString(), connId), CancellationToken.None).ConfigureAwait(false);
@@ -353,10 +461,33 @@ internal static class ActivityMemoryChecks
             && snap.Databases[2].Database == "database 9",
             "BufferPoolSnapshotAsync aggregates MB/dirty/clean/free/share, names ResourceDB 32767 and unknown DBs, and enforces @rowCap = 201");
 
-        // Truncation check (> 200 rows).
-        var manyRows = Enumerable.Range(1, 201).Select(id => new object?[] { id, "Db" + id, 128L, 0L, 0L, now }).ToList();
+        // Pool-wide totals & Share (%) check with > 200 databases (205 cached databases; top 201 returned by SQL with pool totals).
+        // DB 1 has 2560 pages (20 MB), dirty 512 (4 MB), free 1 MiB; DBs 2..205 (204 DBs) each have 128 pages (1 MB), dirty 16, free 64 KiB.
+        const long poolTotalPages = 2560L + 204L * 128L; // 28,672 pages = 224.0 MB (top 200 would only be 219.0 MB!)
+        const long poolDirtyPages = 512L + 204L * 16L;   // 3,776 pages = 29.5 MB
+        const long poolFreeBytes = 1_048_576L + 204L * 65_536L; // 14,417,920 bytes = 13.75 MB
+        var manyRows = new List<object?[]>(201)
+        {
+            new object?[] { 1, "BigDb", 2560L, 512L, 1_048_576L, poolTotalPages, poolDirtyPages, poolFreeBytes, now }
+        };
+        for (var id = 2; id <= 201; id++)
+            manyRows.Add([id, "Db" + id, 128L, 16L, 65_536L, poolTotalPages, poolDirtyPages, poolFreeBytes, now]);
         var truncated = ActivityMemoryProbe.BuildBufferPoolSnapshot(manyRows, 200, 12, now.ToString("O"));
-        check(truncated.Truncated && truncated.Databases.Count == 200, "BuildBufferPoolSnapshot caps at 200 databases and sets Truncated=true");
+        var expectedTopShare = Math.Round(2560L * 100.0 / poolTotalPages, 1); // 8.9%, NOT 9.1% from top-200 sum
+        check(truncated.Truncated && truncated.Databases.Count == 200
+            && truncated.TotalPages == poolTotalPages
+            && truncated.TotalCachedMb == 224.0
+            && truncated.TotalDirtyMb == 29.5
+            && truncated.TotalFreeSpaceMb == 13.75
+            && truncated.Databases[0].SharePercent == expectedTopShare,
+            "BuildBufferPoolSnapshot uses full pool-wide totals and Share (%) across all >200 databases even when truncated at rowCap");
+
+        // Timeout message honestly names very large buffer pools instead of telling the user to retry when less busy.
+        var timeoutMsg = ActivityErrors.BufferPoolTimeout(60_000);
+        check(timeoutMsg.Contains("60 seconds", StringComparison.Ordinal)
+            && timeoutMsg.Contains("Very large buffer pools", StringComparison.Ordinal)
+            && !timeoutMsg.Contains("less busy", StringComparison.OrdinalIgnoreCase),
+            "ActivityErrors.BufferPoolTimeout names the budget and explains very large buffer pools honestly");
     }
 
     private static void ServiceWiring(Action<bool, string> check, JsonSerializerOptions json)
@@ -378,7 +509,9 @@ internal static class ActivityMemoryChecks
     }
 
     /// <summary>Live SQL Server check (runs only when VARIA_TEST_SQL_SERVER is configured): verifies activity.memory
-    /// via ActivityReader, activity.sessionPlan (cached and live), and activity.bufferPoolSnapshot end-to-end.</summary>
+    /// (including distinct non-DAC node counts and active-net-only TempDB session filtering), real active-request plan
+    /// peek (<c>present</c> for cached + <c>changed</c> on mismatched login_time / connection_id), and
+    /// <c>activity.bufferPoolSnapshot</c> end-to-end.</summary>
     public static async Task LiveAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, JsonSerializerOptions json)
     {
         var liveHost = (ILiveHost)service;
@@ -400,17 +533,142 @@ internal static class ActivityMemoryChecks
                 && sample.Tables[0].Rows.Count > 0 && sample.Tables[2].Rows.Count > 0,
                 "live activity.memory probe returns TempDB file space, TempDB sessions, and memory clerks without errors");
 
-            // 2. Exercise activity.sessionPlan (cached + live) against our own session's login_time.
-            await using var cmd = new SqlCommand("SELECT login_time FROM sys.dm_exec_sessions WHERE session_id = @@SPID;", monitor);
-            var loginTime = ((DateTime)(await cmd.ExecuteScalarAsync().ConfigureAwait(false))!).ToString("yyyy-MM-dd'T'HH:mm:ss.fff");
-            foreach (var mode in new[] { "cached", "live" })
+            // 1b. Verify memoryClerks counts distinct non-DAC memory nodes, NOT raw clerk rows.
+            var expectedNodes = new Dictionary<string, int>(StringComparer.Ordinal);
+            await using (var clerkCmd = new SqlCommand(
+                "SELECT type, COUNT(DISTINCT memory_node_id) AS distinct_nodes FROM sys.dm_os_memory_clerks WHERE memory_node_id <> 64 GROUP BY type;",
+                monitor))
+            await using (var rdr = await clerkCmd.ExecuteReaderAsync().ConfigureAwait(false))
             {
-                var peek = (ActivitySessionPlanResult)await service.DispatchAsync(
+                while (await rdr.ReadAsync().ConfigureAwait(false))
+                    expectedNodes[rdr.GetString(0)] = rdr.GetInt32(1);
+            }
+            var clerkWriter = new ActivityRowWriter(Catalog.Table("memoryClerks"));
+            var nodesMatch = sample.Tables[2].Rows.All(row =>
+            {
+                var read = clerkWriter.Reader(row);
+                var type = read("type");
+                var nodes = int.TryParse(read("nodes"), out var parsed) ? parsed : -1;
+                return type is not null && expectedNodes.TryGetValue(type, out var expected) && nodes == expected;
+            });
+            check(nodesMatch, "live memoryClerks Nodes column equals COUNT(DISTINCT memory_node_id) excluding DAC node 64 for every returned clerk");
+
+            // 1c. Verify tempdbSessions filters on active net > 0 (a dropped #temp table with net 0 is excluded).
+            await using (var tempConn = liveHost.PoolConnection(info.Id, null, Catalog.PoolSuffix))
+            {
+                await liveHost.OpenAsync(tempConn, CancellationToken.None).ConfigureAwait(false);
+                int tempSpid;
+                await using (var prep = new SqlCommand(
+                    "CREATE TABLE #varia_qol16_probe (id int NOT NULL, pad char(4000) NOT NULL); "
+                    + "INSERT INTO #varia_qol16_probe (id, pad) SELECT TOP (64) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), REPLICATE('a', 4000) FROM sys.all_objects; "
+                    + "SELECT @@SPID;", tempConn))
+                {
+                    tempSpid = Convert.ToInt32(await prep.ExecuteScalarAsync().ConfigureAwait(false));
+                }
+                var sessWriter = new ActivityRowWriter(Catalog.Table("tempdbSessions"));
+                var holdingSample = await reader.ReadAsync(monitor, "", due, null, CancellationToken.None).ConfigureAwait(false);
+                var foundHolding = holdingSample.Tables[1].Rows.Any(row => sessWriter.Reader(row)("sessionId") == tempSpid.ToString(CultureInfo.InvariantCulture));
+                await using (var drop = new SqlCommand("DROP TABLE #varia_qol16_probe;", tempConn))
+                    await drop.ExecuteNonQueryAsync().ConfigureAwait(false);
+                var freedSample = await reader.ReadAsync(monitor, "", due, null, CancellationToken.None).ConfigureAwait(false);
+                var stillListedAfterDrop = freedSample.Tables[1].Rows.Any(row => sessWriter.Reader(row)("sessionId") == tempSpid.ToString(CultureInfo.InvariantCulture));
+                check(foundHolding && !stillListedAfterDrop,
+                    "live tempdbSessions includes a session holding #temp space and excludes it once the #temp table is dropped (net 0)");
+            }
+
+            // 2. Exercise activity.sessionPlan against a REAL running request (WAITFOR DELAY) on a second connection.
+            await using var target = liveHost.PoolConnection(info.Id, null, Catalog.PoolSuffix);
+            await liveHost.OpenAsync(target, CancellationToken.None).ConfigureAwait(false);
+            int targetSpid;
+            DateTime targetLoginDt;
+            Guid targetConnGuid;
+            await using (var idCmd = new SqlCommand(
+                "SELECT s.session_id, s.login_time, c.connection_id FROM sys.dm_exec_sessions AS s JOIN sys.dm_exec_connections AS c ON c.session_id = s.session_id WHERE s.session_id = @@SPID;",
+                target))
+            await using (var idRdr = await idCmd.ExecuteReaderAsync().ConfigureAwait(false))
+            {
+                await idRdr.ReadAsync().ConfigureAwait(false);
+                targetSpid = idRdr.GetInt16(0);
+                targetLoginDt = idRdr.GetDateTime(1);
+                targetConnGuid = idRdr.GetGuid(2);
+            }
+            var targetLoginTime = targetLoginDt.ToString("yyyy-MM-dd'T'HH:mm:ss.fff", CultureInfo.InvariantCulture);
+
+            using var waitforCts = new CancellationTokenSource();
+            await using var waitforCmd = new SqlCommand("WAITFOR DELAY '00:00:15';", target) { CommandTimeout = 30 };
+            var runningTask = waitforCmd.ExecuteNonQueryAsync(waitforCts.Token);
+            try
+            {
+                // Wait until SQL Server exposes the running request in sys.dm_exec_requests.
+                int? activeReqId = null;
+                string? activeStartTime = null;
+                Guid? activeReqConnId = null;
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < deadline && activeReqId is null)
+                {
+                    await using var pollCmd = new SqlCommand(
+                        "SELECT request_id, start_time, connection_id FROM sys.dm_exec_requests WHERE session_id = @spid;", monitor);
+                    pollCmd.Parameters.AddWithValue("@spid", targetSpid);
+                    await using var pollRdr = await pollCmd.ExecuteReaderAsync().ConfigureAwait(false);
+                    if (await pollRdr.ReadAsync().ConfigureAwait(false))
+                    {
+                        activeReqId = pollRdr.GetInt32(0);
+                        activeStartTime = pollRdr.GetDateTime(1).ToString("yyyy-MM-dd'T'HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                        activeReqConnId = pollRdr.IsDBNull(2) ? targetConnGuid : pollRdr.GetGuid(2);
+                        break;
+                    }
+                    await Task.Delay(50).ConfigureAwait(false);
+                }
+                check(activeReqId is not null, "live target WAITFOR request appeared in sys.dm_exec_requests");
+
+                // Cached plan MUST return state='present' with real Showplan XML and consistent UTF-8 byte count.
+                var cachedPeek = (ActivitySessionPlanResult)await service.DispatchAsync(
                     "activity.sessionPlan",
-                    JsonSerializer.SerializeToElement(new ActivitySessionPlanArgs(Guid.NewGuid().ToString(), info.Id, mode, spid, loginTime), json),
+                    JsonSerializer.SerializeToElement(new ActivitySessionPlanArgs(
+                        Guid.NewGuid().ToString(), info.Id, "cached", targetSpid, targetLoginTime,
+                        SqlRequestId: activeReqId, SqlConnectionId: activeReqConnId?.ToString("D"), StartTime: activeStartTime), json),
                     json).ConfigureAwait(false);
-                check(peek.Error is null && peek.State is "present" or "noRequest" or "unavailable",
-                    $"live activity.sessionPlan ({mode}) executes cleanly against the server (state={peek.State})");
+                check(cachedPeek.Error is null && cachedPeek.State == "present"
+                    && cachedPeek.PlanXml is not null && cachedPeek.PlanXml.Contains("<ShowPlanXML", StringComparison.Ordinal)
+                    && cachedPeek.XmlBytes == Encoding.UTF8.GetByteCount(cachedPeek.PlanXml),
+                    $"live activity.sessionPlan (cached) returns state='present' with real Showplan XML ({cachedPeek.XmlBytes} UTF-8 bytes)");
+
+                // Live plan runs cleanly against the active request (present or unavailable depending on profiling/operator state).
+                var livePeek = (ActivitySessionPlanResult)await service.DispatchAsync(
+                    "activity.sessionPlan",
+                    JsonSerializer.SerializeToElement(new ActivitySessionPlanArgs(
+                        Guid.NewGuid().ToString(), info.Id, "live", targetSpid, targetLoginTime,
+                        SqlRequestId: activeReqId, SqlConnectionId: activeReqConnId?.ToString("D"), StartTime: activeStartTime), json),
+                    json).ConfigureAwait(false);
+                check(livePeek.Error is null && livePeek.State is "present" or "unavailable",
+                    $"live activity.sessionPlan (live) executes cleanly against active request (state={livePeek.State})");
+
+                // Wrong login_time MUST return state='changed' without returning any plan.
+                var wrongLogin = (ActivitySessionPlanResult)await service.DispatchAsync(
+                    "activity.sessionPlan",
+                    JsonSerializer.SerializeToElement(new ActivitySessionPlanArgs(
+                        Guid.NewGuid().ToString(), info.Id, "cached", targetSpid,
+                        targetLoginDt.AddHours(-1).ToString("yyyy-MM-dd'T'HH:mm:ss.fff", CultureInfo.InvariantCulture),
+                        SqlRequestId: activeReqId, SqlConnectionId: activeReqConnId?.ToString("D"), StartTime: activeStartTime), json),
+                    json).ConfigureAwait(false);
+                check(wrongLogin.Error is null && wrongLogin.State == "changed" && wrongLogin.PlanXml is null,
+                    "live activity.sessionPlan returns state='changed' when login_time does not match");
+
+                // Wrong connection_id MUST return state='changed' without returning any plan.
+                var wrongConn = (ActivitySessionPlanResult)await service.DispatchAsync(
+                    "activity.sessionPlan",
+                    JsonSerializer.SerializeToElement(new ActivitySessionPlanArgs(
+                        Guid.NewGuid().ToString(), info.Id, "cached", targetSpid, targetLoginTime,
+                        SqlRequestId: activeReqId, SqlConnectionId: Guid.NewGuid().ToString("D"), StartTime: activeStartTime), json),
+                    json).ConfigureAwait(false);
+                check(wrongConn.Error is null && wrongConn.State == "changed" && wrongConn.PlanXml is null,
+                    "live activity.sessionPlan returns state='changed' when sqlConnectionId does not match");
+            }
+            finally
+            {
+                waitforCts.Cancel();
+                try { await runningTask.ConfigureAwait(false); }
+                catch (Exception) { }
             }
         }
 
@@ -419,8 +677,87 @@ internal static class ActivityMemoryChecks
             "activity.bufferPoolSnapshot",
             JsonSerializer.SerializeToElement(new ActivityBufferPoolSnapshotArgs(Guid.NewGuid().ToString(), info.Id), json),
             json).ConfigureAwait(false);
-        check(snap.Error is null && snap.TotalPages > 0 && snap.Databases.Count > 0,
-            "live activity.bufferPoolSnapshot returns non-empty database breakdown");
+        check(snap.Error is null && snap.TotalPages > 0 && snap.Databases.Count > 0
+            && (snap.Truncated || snap.Databases.Sum(d => d.PageCount) == snap.TotalPages),
+            $"live activity.bufferPoolSnapshot returns non-empty database breakdown ({snap.TotalPages} pages, {snap.TotalCachedMb} MB in {snap.ElapsedMs} ms)");
+    }
+
+    private sealed class CountingStringReader(string source) : TextReader
+    {
+        private int position;
+        public int CharsRead => position;
+
+        public override int Read(char[] buffer, int index, int count)
+        {
+            var available = Math.Min(count, source.Length - position);
+            if (available <= 0) return 0;
+            source.CopyTo(position, buffer, index, available);
+            position += available;
+            return available;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(Read(buffer.Span));
+
+        public override int Read(Span<char> buffer)
+        {
+            var available = Math.Min(buffer.Length, source.Length - position);
+            if (available <= 0) return 0;
+            source.AsSpan(position, available).CopyTo(buffer);
+            position += available;
+            return available;
+        }
+    }
+
+    private sealed class FakeSequentialPlanReader(IReadOnlyList<string> columns, object?[] values, Exception? disposeError = null) : DbDataReader
+    {
+        private bool readOnce;
+        public bool Disposed { get; private set; }
+        public override int FieldCount => columns.Count;
+        public override bool HasRows => true;
+        public override bool IsClosed => Disposed;
+        public override int RecordsAffected => -1;
+        public override int Depth => 0;
+        public override object this[int ordinal] => values[ordinal] ?? DBNull.Value;
+        public override object this[string name] => this[GetOrdinal(name)];
+        public override bool Read() => !readOnce && (readOnce = true);
+        public override Task<bool> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(Read());
+        public override string GetName(int ordinal) => columns[ordinal];
+        public override int GetOrdinal(string name) => columns.ToList().FindIndex(c => string.Equals(c, name, StringComparison.OrdinalIgnoreCase));
+        public override bool IsDBNull(int ordinal) => values[ordinal] is null;
+        public override Task<bool> IsDBNullAsync(int ordinal, CancellationToken cancellationToken) => Task.FromResult(IsDBNull(ordinal));
+        public override object GetValue(int ordinal) => values[ordinal] ?? DBNull.Value;
+        public override TextReader GetTextReader(int ordinal) => new StringReader((string)values[ordinal]!);
+        public override ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            if (disposeError is not null) throw disposeError;
+            return ValueTask.CompletedTask;
+        }
+        protected override void Dispose(bool disposing)
+        {
+            Disposed = true;
+            base.Dispose(disposing);
+        }
+        public override bool NextResult() => false;
+        public override string GetDataTypeName(int ordinal) => GetFieldType(ordinal).Name;
+        public override Type GetFieldType(int ordinal) => values[ordinal]?.GetType() ?? typeof(object);
+        public override int GetValues(object[] dest) { Array.Copy(values, dest, values.Length); return values.Length; }
+        public override bool GetBoolean(int ordinal) => (bool)values[ordinal]!;
+        public override byte GetByte(int ordinal) => (byte)values[ordinal]!;
+        public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length) => throw new NotSupportedException();
+        public override char GetChar(int ordinal) => (char)values[ordinal]!;
+        public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length) => throw new NotSupportedException();
+        public override DateTime GetDateTime(int ordinal) => (DateTime)values[ordinal]!;
+        public override decimal GetDecimal(int ordinal) => (decimal)values[ordinal]!;
+        public override double GetDouble(int ordinal) => (double)values[ordinal]!;
+        public override float GetFloat(int ordinal) => (float)values[ordinal]!;
+        public override Guid GetGuid(int ordinal) => (Guid)values[ordinal]!;
+        public override short GetInt16(int ordinal) => (short)values[ordinal]!;
+        public override int GetInt32(int ordinal) => (int)values[ordinal]!;
+        public override long GetInt64(int ordinal) => (long)values[ordinal]!;
+        public override string GetString(int ordinal) => (string)values[ordinal]!;
+        public override IEnumerator GetEnumerator() => throw new NotSupportedException();
     }
 
     private sealed class FakeLiveHost : ILiveHost

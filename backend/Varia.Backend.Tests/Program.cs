@@ -191,12 +191,6 @@ if (args is [SafetyClassifierChecks.Argument])
     Console.WriteLine("Passed " + passed + " safety classifier checks.");
     return;
 }
-if (args is [ActivityMemoryChecks.Argument])
-{
-    await ActivityMemoryChecks.RunAsync(Check, json);
-    Console.WriteLine("Passed " + passed + " activity memory checks.");
-    return;
-}
 if (args is ["--bigquery-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();

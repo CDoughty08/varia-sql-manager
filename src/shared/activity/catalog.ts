@@ -139,7 +139,7 @@ export const activityLimits = {
   facetColumns: 7, facetValues: 100, facetChars: 128,
   filterText: 400, columnFilters: 8, columnFilterValues: 50, columnFilterChars: 256, columnsPerProjection: 64,
   detailsChars: 1_000_000, detailsPreviewChars: 65_536, detailsWaits: 20, detailsTransactions: 50, detailsLocks: 1_000, detailsBudgetMs: 10_000, detailsRunning: 32,
-  sessionPlanBudgetMs: 15_000, sessionPlanMaxBytes: 16_711_680, bufferPoolBudgetMs: 15_000,
+  sessionPlanBudgetMs: 15_000, sessionPlanMaxBytes: 16_711_680, bufferPoolBudgetMs: 60_000,
   killSessions: 64, killBudgetMs: 25_000, killMessageChars: 2_000, cancelIds: 16, cancelTombstones: 64, cancelTombstoneMs: 60_000,
   sessionId: 32_767,
   /** The largest file latency threshold, in ms (activityMonitor.fileLatency*). */
@@ -495,14 +495,14 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
     defaultSort: [{ column: 'pagesMb', descending: true }],
     textColumns: ['type'],
     columns: [
-      c('type', 'Memory Clerk', 'text', '', true, 'sys.dm_os_memory_clerks.type, aggregated across NUMA memory nodes (top 30 by page memory).'),
+      c('type', 'Memory Clerk', 'text', '', true, 'sys.dm_os_memory_clerks.type, aggregated across NUMA memory nodes (excluding DAC node 64; top 30 by page memory).'),
       c('pagesMb', 'Pages (MB)', 'decimal', 'MB', true, 'Total page allocator memory used by the clerk, in MB.'),
       c('sharePercent', 'Share (%)', 'decimal', '%', true, 'Share of the top memory clerks\' total page memory.'),
       c('vmCommittedMb', 'VM Committed (MB)', 'decimal', 'MB', true, 'Virtual memory committed by the clerk, in MB.'),
       c('vmReservedMb', 'VM Reserved (MB)', 'decimal', 'MB', false, 'Virtual memory reserved by the clerk, in MB.'),
       c('aweMb', 'AWE (MB)', 'decimal', 'MB', false, 'AWE / locked-pages memory allocated by the clerk, in MB.'),
       c('sharedCommittedMb', 'Shared Committed (MB)', 'decimal', 'MB', false, 'Shared memory committed by the clerk, in MB.'),
-      c('nodes', 'Nodes', 'int', 'count', true, 'Memory nodes reporting this clerk.')
+      c('nodes', 'Nodes', 'int', 'count', true, 'Distinct NUMA memory nodes (memory_node_id, excluding DAC node 64) reporting this clerk.')
     ]
   }
 }

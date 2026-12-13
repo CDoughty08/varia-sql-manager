@@ -24,10 +24,12 @@ internal sealed record ActivityStatement(string Probe, string Id, string Text, I
 
 /// <summary>The Activity Monitor's constant SQL: one text per probe, statement and render, written from Microsoft Learn's
 /// documented DMV columns (never SSMS's). Values are parameters; no metadata built-ins, temp tables, tempdb writes,
-/// sys.sysprocesses or locks DMV; every TOP is ordered. The offline lint renders and checks every variant. Three
-/// statements have exemptions, each held to that statement: Details' on-demand locks statement reads sys.dm_tran_locks,
-/// Kill's batch runs one dynamic KILL built from its int parameter, and the capability probe (<see cref="Capabilities"/>)
-/// is the only statement that may ask what the login may do.</summary>
+/// sys.sysprocesses or locks DMV; every TOP is ordered. The offline lint renders and checks every variant. Scoped
+/// exemptions, each held strictly to its statement: the capability probe (<see cref="Capabilities"/>) asks what the login
+/// may do; Details' on-demand locks statement reads sys.dm_tran_locks; Kill's batch runs one dynamic KILL built from its
+/// int parameter; <c>activity.memory</c>'s TempDB statements read <c>tempdb.sys.dm_db_*</c> (off Azure SQL DB); and only
+/// the manual one-shot <c>activity.bufferPoolSnapshot</c> may read <c>sys.dm_os_buffer_descriptors</c> (with
+/// <c>OPTION (MAXDOP 1)</c>, off Azure SQL DB, never a live probe).</summary>
 internal static partial class ActivitySql
 {
     /// <summary>A probe never waits more than a second behind a lock and loses deadlocks (D-live's live prologue).</summary>
@@ -428,13 +430,13 @@ internal static partial class ActivitySql
 
     // --- TempDB & Memory probe (activity.memory) and manual one-shot buffer pool snapshot -----------------------------
 
-    /// <summary>The fifth Activity Monitor probe (<c>activity.memory</c>): TempDB file space allocation and top TempDB
+    /// <summary>The fifth Activity Monitor probe (<c>activity.memory</c>): TempDB file space allocation and active TempDB
     /// sessions explicitly queried from <c>tempdb.sys.*</c> (never unqualified <c>sys.*</c>, which queries <c>master</c>!)
-    /// plus top 30 memory clerks from <c>sys.dm_os_memory_clerks</c>. Gated off on Azure SQL Database and paused whenever
-    /// the TempDB &amp; Memory pane is hidden.</summary>
+    /// plus top 30 memory clerks from <c>sys.dm_os_memory_clerks</c> (excluding DAC node 64). Computes no rates, so no
+    /// clock query is needed. Gated off on Azure SQL Database and paused whenever the TempDB &amp; Memory pane is hidden or
+    /// showing the manual Buffer Pool sub-view.</summary>
     private static IReadOnlyList<ActivityStatement> Memory() =>
     [
-        Clock("activity.memory"),
         new("activity.memory", "tempdbFiles",
             "SELECT TOP (@rowCap) f.file_id, mf.name AS file_name,\n"
             + "       f.total_page_count, f.allocated_extent_page_count, f.unallocated_extent_page_count,\n"
@@ -461,14 +463,10 @@ internal static partial class ActivitySql
             + "                  SUM(t.internal_objects_dealloc_page_count) AS task_internal_dealloc\n"
             + "           FROM tempdb.sys.dm_db_task_space_usage AS t\n"
             + "           GROUP BY t.session_id) AS ts ON ts.session_id = ss.session_id\n"
-            + "WHERE (ss.user_objects_alloc_page_count - ss.user_objects_dealloc_page_count\n"
-            + "       + ss.internal_objects_alloc_page_count - ss.internal_objects_dealloc_page_count\n"
-            + "       + ISNULL(ts.task_user_alloc, 0) - ISNULL(ts.task_user_dealloc, 0)\n"
-            + "       + ISNULL(ts.task_internal_alloc, 0) - ISNULL(ts.task_internal_dealloc, 0)) > 0\n"
-            + "   OR ss.user_objects_alloc_page_count > 0\n"
-            + "   OR ss.internal_objects_alloc_page_count > 0\n"
-            + "   OR ISNULL(ts.task_user_alloc, 0) > 0\n"
-            + "   OR ISNULL(ts.task_internal_alloc, 0) > 0\n"
+            + "WHERE (CASE WHEN (ss.user_objects_alloc_page_count - ss.user_objects_dealloc_page_count + ISNULL(ts.task_user_alloc, 0) - ISNULL(ts.task_user_dealloc, 0)) > 0\n"
+            + "            THEN (ss.user_objects_alloc_page_count - ss.user_objects_dealloc_page_count + ISNULL(ts.task_user_alloc, 0) - ISNULL(ts.task_user_dealloc, 0)) ELSE 0 END\n"
+            + "     + CASE WHEN (ss.internal_objects_alloc_page_count - ss.internal_objects_dealloc_page_count + ISNULL(ts.task_internal_alloc, 0) - ISNULL(ts.task_internal_dealloc, 0)) > 0\n"
+            + "            THEN (ss.internal_objects_alloc_page_count - ss.internal_objects_dealloc_page_count + ISNULL(ts.task_internal_alloc, 0) - ISNULL(ts.task_internal_dealloc, 0)) ELSE 0 END) > 0\n"
             + "ORDER BY (CASE WHEN (ss.user_objects_alloc_page_count - ss.user_objects_dealloc_page_count + ISNULL(ts.task_user_alloc, 0) - ISNULL(ts.task_user_dealloc, 0)) > 0\n"
             + "               THEN (ss.user_objects_alloc_page_count - ss.user_objects_dealloc_page_count + ISNULL(ts.task_user_alloc, 0) - ISNULL(ts.task_user_dealloc, 0)) ELSE 0 END\n"
             + "        + CASE WHEN (ss.internal_objects_alloc_page_count - ss.internal_objects_dealloc_page_count + ISNULL(ts.task_internal_alloc, 0) - ISNULL(ts.task_internal_dealloc, 0)) > 0\n"
@@ -486,8 +484,9 @@ internal static partial class ActivitySql
             + "       SUM(c.virtual_memory_committed_kb) AS vm_committed_kb,\n"
             + "       SUM(c.awe_allocated_kb) AS awe_kb,\n"
             + "       SUM(c.shared_memory_committed_kb) AS shared_committed_kb,\n"
-            + "       COUNT(*) AS node_count\n"
+            + "       COUNT(DISTINCT c.memory_node_id) AS node_count\n"
             + "FROM sys.dm_os_memory_clerks AS c\n"
+            + "WHERE c.memory_node_id <> 64\n"
             + "GROUP BY c.type\n"
             + "HAVING SUM(c.pages_kb) > 0 OR SUM(c.virtual_memory_committed_kb) > 0 OR SUM(c.awe_allocated_kb) > 0\n"
             + "ORDER BY SUM(c.pages_kb) DESC, c.type;",
@@ -496,19 +495,26 @@ internal static partial class ActivitySql
     ];
 
     /// <summary>Manual one-shot buffer pool breakdown (<c>activity.bufferPoolSnapshot</c>, <c>OPTION (MAXDOP 1)</c>):
-    /// never sampled by a repeating <c>LiveService</c> probe to avoid buffer-pool latch stalls on large-RAM servers.</summary>
+    /// never sampled by a repeating <c>LiveService</c> probe to avoid buffer-pool latch stalls on large-RAM servers.
+    /// Window aggregates compute pool-wide totals across every database in the same scan before <c>TOP (@rowCap)</c>
+    /// trims the returned list, so totals and <c>Share (%)</c> reflect the entire buffer pool even when &gt; 200
+    /// databases are cached.</summary>
     public static readonly ActivityStatement BufferPoolSnapshot = new("activity.bufferPoolSnapshot", "bufferPool",
         "SELECT TOP (@rowCap) b.database_id, d.name AS database_name,\n"
         + "       COUNT_BIG(*) AS page_count,\n"
         + "       SUM(CASE WHEN b.is_modified = 1 THEN CONVERT(bigint, 1) ELSE CONVERT(bigint, 0) END) AS dirty_page_count,\n"
         + "       SUM(CONVERT(bigint, b.free_space_in_bytes)) AS free_space_bytes,\n"
+        + "       SUM(COUNT_BIG(*)) OVER () AS pool_total_pages,\n"
+        + "       SUM(SUM(CASE WHEN b.is_modified = 1 THEN CONVERT(bigint, 1) ELSE CONVERT(bigint, 0) END)) OVER () AS pool_dirty_pages,\n"
+        + "       SUM(SUM(CONVERT(bigint, b.free_space_in_bytes))) OVER () AS pool_free_bytes,\n"
         + "       SYSDATETIMEOFFSET() AS captured_at\n"
         + "FROM sys.dm_os_buffer_descriptors AS b\n"
         + "LEFT JOIN sys.databases AS d ON d.database_id = b.database_id\n"
         + "GROUP BY b.database_id, d.name\n"
         + "ORDER BY COUNT_BIG(*) DESC, b.database_id\n"
         + "OPTION (MAXDOP 1);",
-        ["database_id", "database_name", "page_count", "dirty_page_count", "free_space_bytes", "captured_at"],
+        ["database_id", "database_name", "page_count", "dirty_page_count", "free_space_bytes",
+            "pool_total_pages", "pool_dirty_pages", "pool_free_bytes", "captured_at"],
         [Int("@rowCap")], ["bufferPool"], NoLiterals);
 
     /// <summary>Statements of the session actions, which are methods rather than probes: their lint knows them by name.</summary>
