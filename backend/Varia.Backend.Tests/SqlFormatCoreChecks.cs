@@ -979,6 +979,223 @@ internal static class SqlFormatCoreChecks
             && dashLegacyNorm.FormattedSql == "-- legacySQL\nSELECT 1"
             && !BigQueryErrors.IsLegacySql(dashLegacyNorm.FormattedSql),
             "Round 2 M2: bqHashComments: toHash + normCommentSpace: true keeps -- legacySQL idempotent across passes");
+
+        // 31. Named EXEC/EXECUTE stored procedure argument labels are excluded from local variable casing
+        var execPreserveExact = service.Format(new FormatSqlArgs(
+            "DECLARE @id int = 7; EXEC dbo.GetItem @ID = @id;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execPreserveExact.Aborted && execPreserveExact.Report.Verified && execPreserveExact.Report.Idempotent
+            && !execPreserveExact.Changed
+            && execPreserveExact.FormattedSql == "DECLARE @id int = 7; EXEC dbo.GetItem @ID = @id;",
+            "EXEC named parameter label @ID is preserved when local declaration is @id");
+
+        var execMatchRhs = service.Format(new FormatSqlArgs(
+            "DECLARE @Id int = 7; EXEC dbo.GetItem @ID = @id;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execMatchRhs.Aborted && execMatchRhs.Report.Verified && execMatchRhs.Report.Idempotent
+            && execMatchRhs.FormattedSql == "DECLARE @Id int = 7; EXEC dbo.GetItem @ID = @Id;",
+            "EXEC named parameter label @ID is preserved while RHS local reference @id matches declaration @Id");
+
+        var execComplex = service.Format(new FormatSqlArgs(
+            "DECLARE @Rc int, @Id int = 7, @OutVal int; EXEC @rc = [dbo].[GetItem] @ID = @id, @Flag = DEFAULT, @Out = @outval OUTPUT;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execComplex.Aborted && execComplex.Report.Verified && execComplex.Report.Idempotent
+            && execComplex.FormattedSql == "DECLARE @Rc int, @Id int = 7, @OutVal int; EXEC @Rc = [dbo].[GetItem] @ID = @Id, @Flag = DEFAULT, @Out = @OutVal OUTPUT;",
+            "EXEC matches return-status @Rc and RHS @Id/@OutVal while preserving named labels @ID, @Flag, and @Out");
+
+        var execProcVarAndGroup = service.Format(new FormatSqlArgs(
+            "DECLARE @ProcName nvarchar(128) = N'dbo.GetItem', @Id int = 7; EXECUTE @procname @ID = @id; EXEC [srv].[db]..[GetItem];1 @ID = @id;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execProcVarAndGroup.Aborted && execProcVarAndGroup.Report.Verified && execProcVarAndGroup.Report.Idempotent
+            && execProcVarAndGroup.FormattedSql == "DECLARE @ProcName nvarchar(128) = N'dbo.GetItem', @Id int = 7; EXECUTE @ProcName @ID = @Id; EXEC [srv].[db]..[GetItem];1 @ID = @Id;",
+            "EXECUTE @procName and multi-part ;1 group number preserve named @ID label while matching @ProcName and @Id");
+
+        var execSpExecuteSql = service.Format(new FormatSqlArgs(
+            "DECLARE @Id int = 7; EXEC sp_executesql N'SELECT @ID', N'@ID int', @ID = @id;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execSpExecuteSql.Aborted && execSpExecuteSql.Report.Verified && execSpExecuteSql.Report.Idempotent
+            && execSpExecuteSql.FormattedSql == "DECLARE @Id int = 7; EXEC sp_executesql N'SELECT @ID', N'@ID int', @ID = @Id;",
+            "EXEC sp_executesql preserves named @ID after positional strings while matching RHS @Id");
+
+        var execFollowedBySetSelect = service.Format(new FormatSqlArgs(
+            "DECLARE @id int = 1, @other int = 2; EXEC dbo.GetItem @ID = @ID SET @ID = 2; SELECT @ID = Col FROM dbo.t WHERE @ID = @OTHER;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execFollowedBySetSelect.Aborted && execFollowedBySetSelect.Report.Verified && execFollowedBySetSelect.Report.Idempotent
+            && execFollowedBySetSelect.FormattedSql == "DECLARE @id int = 1, @other int = 2; EXEC dbo.GetItem @ID = @id SET @id = 2; SELECT @id = Col FROM dbo.t WHERE @id = @other;",
+            "SET, SELECT, and WHERE local variable assignments/references still match declarations after semicolon-free EXEC");
+
+        var execLowerAndUpper = service.Format(new FormatSqlArgs(
+            "DECLARE @Id int = 7; EXEC dbo.GetItem @ID = @Id;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "lower" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        var execUpper = service.Format(new FormatSqlArgs(
+            "DECLARE @id int = 7; EXEC dbo.GetItem @id = @id;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "upper" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execLowerAndUpper.Aborted && execLowerAndUpper.Report.Verified
+            && execLowerAndUpper.FormattedSql == "DECLARE @id int = 7; EXEC dbo.GetItem @ID = @id;"
+            && !execUpper.Aborted && execUpper.Report.Verified
+            && execUpper.FormattedSql == "DECLARE @ID int = 7; EXEC dbo.GetItem @id = @ID;",
+            "varCase lower/upper preserve named EXEC parameter labels while casing local variables");
+
+        var execNonProcForms = service.Format(new FormatSqlArgs(
+            "DECLARE @Sql nvarchar(100) = N'SELECT 1', @User sysname = N'app'; EXEC (@sql); EXECUTE AS USER = @user;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execNonProcForms.Aborted && execNonProcForms.Report.Verified && execNonProcForms.Report.Idempotent
+            && execNonProcForms.FormattedSql == "DECLARE @Sql nvarchar(100) = N'SELECT 1', @User sysname = N'app'; EXEC (@Sql); EXECUTE AS USER = @User;",
+            "EXEC (@sql) and EXECUTE AS USER = @user still match local variable declarations");
+
+        const string execRangeDoc = "DECLARE @Id int = 7;\nEXEC dbo.GetItem\n    @ID = @Id;";
+        var execRangeRes = service.Format(new FormatSqlArgs(
+            execRangeDoc,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(3, 5, 3, 14),
+            Options: JsonSerializer.SerializeToElement(new { varCase = "lower" }, WireJson)));
+        check(!execRangeRes.Aborted && execRangeRes.Report.Verified && execRangeRes.Report.Idempotent
+            && execRangeRes.FormattedSql == "DECLARE @Id int = 7;\nEXEC dbo.GetItem\n    @ID = @id;",
+            "Range formatting mid-EXEC preserves named parameter label @ID while casing local reference @Id");
+
+        // 32. Adversarial review follow-ups: EXEC edge forms, SQLCMD/Jinja range sentinel lockstep (M1), RECEIVE exit (M2), batch-first bare proc calls (L3)
+        var execRcAndProcVar = service.Format(new FormatSqlArgs(
+            "DECLARE @Rc int, @Proc nvarchar(128) = N'dbo.GetItem', @Id int = 7; EXEC @rc = @proc @ID = @id;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execRcAndProcVar.Aborted && execRcAndProcVar.Report.Verified && execRcAndProcVar.Report.Idempotent
+            && execRcAndProcVar.FormattedSql == "DECLARE @Rc int, @Proc nvarchar(128) = N'dbo.GetItem', @Id int = 7; EXEC @Rc = @Proc @ID = @Id;",
+            "EXEC @rc = @proc @ID = @id matches @Rc, @Proc, and @Id while preserving named label @ID");
+
+        var execWithOptions = service.Format(new FormatSqlArgs(
+            "DECLARE @Id int = 7; EXEC dbo.GetItem @ID = @id WITH RECOMPILE; EXEC dbo.GetItem @ID = @id WITH RESULT SETS ((Col1 int));",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execWithOptions.Aborted && execWithOptions.Report.Verified && execWithOptions.Report.Idempotent
+            && execWithOptions.FormattedSql == "DECLARE @Id int = 7; EXEC dbo.GetItem @ID = @Id WITH RECOMPILE; EXEC dbo.GetItem @ID = @Id WITH RESULT SETS ((Col1 int));",
+            "EXEC WITH RECOMPILE and WITH RESULT SETS preserve @ID and match @Id");
+
+        var execCallerAndGrant = service.Format(new FormatSqlArgs(
+            "CREATE PROC dbo.MyProc WITH EXECUTE AS CALLER AS BEGIN DECLARE @id int = 1; SET @ID = 2; END; GRANT EXECUTE ON dbo.GetItem TO MyRole; SET @ID = 3;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execCallerAndGrant.Aborted && execCallerAndGrant.Report.Verified && execCallerAndGrant.Report.Idempotent
+            && execCallerAndGrant.FormattedSql == "CREATE PROC dbo.MyProc WITH EXECUTE AS CALLER AS BEGIN DECLARE @id int = 1; SET @id = 2; END; GRANT EXECUTE ON dbo.GetItem TO MyRole; SET @id = 3;",
+            "CREATE PROC WITH EXECUTE AS CALLER and GRANT EXECUTE ON do not enter EXEC arg state");
+
+        var execInsertIfElse = service.Format(new FormatSqlArgs(
+            "DECLARE @Id int = 1; INSERT INTO #t EXEC dbo.GetItem @ID = @id; IF @id = 1 EXEC dbo.GetItem @ID = @id ELSE SET @id = 2;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execInsertIfElse.Aborted && execInsertIfElse.Report.Verified && execInsertIfElse.Report.Idempotent
+            && execInsertIfElse.FormattedSql == "DECLARE @Id int = 1; INSERT INTO #t EXEC dbo.GetItem @ID = @Id; IF @Id = 1 EXEC dbo.GetItem @ID = @Id ELSE SET @Id = 2;",
+            "INSERT INTO #t EXEC and IF ... EXEC ... ELSE SET preserve @ID and match all local @Id references");
+
+        var execExprArgs = service.Format(new FormatSqlArgs(
+            "DECLARE @Id int = 7; EXEC dbo.GetItem @A = (1 + 2), @B = -1, @C = +@id, @D = @id OUT;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execExprArgs.Aborted && execExprArgs.Report.Verified && execExprArgs.Report.Idempotent
+            && execExprArgs.FormattedSql == "DECLARE @Id int = 7; EXEC dbo.GetItem @A = (1 + 2), @B = -1, @C = +@Id, @D = @Id OUT;",
+            "EXEC preserves @A/@B/@C/@D across parenthesized, unary, and OUT argument values while matching @Id");
+
+        // M1: Range formatting preserves InitialExecState across SQLCMD/Jinja sentinels and directives with unmatched '('
+        const string sqlcmdExecRange = ":setvar Label (v1\nEXEC $(DbName).dbo.GetItem\n    @ID = @Id;";
+        var sqlcmdExecRangeRes = service.Format(new FormatSqlArgs(
+            sqlcmdExecRange,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(3, 5, 3, 14),
+            Options: JsonSerializer.SerializeToElement(new { varCase = "lower" }, WireJson)));
+        check(!sqlcmdExecRangeRes.Aborted && sqlcmdExecRangeRes.Report.Verified && sqlcmdExecRangeRes.Report.Idempotent
+            && sqlcmdExecRangeRes.FormattedSql == ":setvar Label (v1\nEXEC $(DbName).dbo.GetItem\n    @ID = @id;",
+            "M1: Range formatting mid-EXEC preserves @ID after :setvar with unmatched '(' and $(DbName) proc prefix");
+
+        const string jinjaExecRange = "{# note ( #}\nEXEC {{ proc_name }}\n    @ID = @Id;";
+        var jinjaExecRangeRes = service.Format(new FormatSqlArgs(
+            jinjaExecRange,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(3, 5, 3, 14),
+            Options: JsonSerializer.SerializeToElement(new { varCase = "lower" }, WireJson)));
+        check(!jinjaExecRangeRes.Aborted && jinjaExecRangeRes.Report.Verified && jinjaExecRangeRes.Report.Idempotent
+            && jinjaExecRangeRes.FormattedSql == "{# note ( #}\nEXEC {{ proc_name }}\n    @ID = @id;",
+            "M1: Range formatting mid-EXEC preserves @ID after Jinja comment/expression sentinels");
+
+        const string gluedSqlcmdExecRange = "EXEC dbo.$(Env)_GetItem\n    @ID = @Id;";
+        var gluedSqlcmdExecRangeRes = service.Format(new FormatSqlArgs(
+            gluedSqlcmdExecRange,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(2, 5, 2, 14),
+            Options: JsonSerializer.SerializeToElement(new { varCase = "lower" }, WireJson)));
+        check(!gluedSqlcmdExecRangeRes.Aborted && gluedSqlcmdExecRangeRes.Report.Verified && gluedSqlcmdExecRangeRes.Report.Idempotent
+            && gluedSqlcmdExecRangeRes.FormattedSql == "EXEC dbo.$(Env)_GetItem\n    @ID = @id;",
+            "M1: Range formatting mid-EXEC preserves @ID after glued SQLCMD proc name dbo.$(Env)_GetItem");
+
+        const string gluedJinjaExecRange = "EXEC dbo.Get{{ suffix }}\n    @ID = @Id;";
+        var gluedJinjaExecRangeRes = service.Format(new FormatSqlArgs(
+            gluedJinjaExecRange,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(2, 5, 2, 14),
+            Options: JsonSerializer.SerializeToElement(new { varCase = "lower" }, WireJson)));
+        check(!gluedJinjaExecRangeRes.Aborted && gluedJinjaExecRangeRes.Report.Verified && gluedJinjaExecRangeRes.Report.Idempotent
+            && gluedJinjaExecRangeRes.FormattedSql == "EXEC dbo.Get{{ suffix }}\n    @ID = @id;",
+            "M1: Range formatting mid-EXEC preserves @ID after glued Jinja proc name dbo.Get{{ suffix }}");
+
+        const string gluedMultiSentinelRange = "EXEC $(SchemaPrefix)dbo.$(A)$(B)\n    @ID = @Id;";
+        var gluedMultiSentinelRangeRes = service.Format(new FormatSqlArgs(
+            gluedMultiSentinelRange,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(2, 5, 2, 14),
+            Options: JsonSerializer.SerializeToElement(new { varCase = "lower" }, WireJson)));
+        check(!gluedMultiSentinelRangeRes.Aborted && gluedMultiSentinelRangeRes.Report.Verified && gluedMultiSentinelRangeRes.Report.Idempotent
+            && gluedMultiSentinelRangeRes.FormattedSql == "EXEC $(SchemaPrefix)dbo.$(A)$(B)\n    @ID = @id;",
+            "M1: Range formatting mid-EXEC preserves @ID after glued prefix/adjacent sentinels $(SchemaPrefix)dbo.$(A)$(B)");
+
+        // M2: Semicolon-free EXEC exits cleanly on RECEIVE
+        var execThenReceive = service.Format(new FormatSqlArgs(
+            "DECLARE @id int = 7, @handle uniqueidentifier, @body varbinary(100); EXEC dbo.GetItem @ID = @ID RECEIVE TOP (1) @HANDLE = conversation_handle, @BODY = message_body FROM dbo.MyQueue;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!execThenReceive.Aborted && execThenReceive.Report.Verified && execThenReceive.Report.Idempotent
+            && execThenReceive.FormattedSql == "DECLARE @id int = 7, @handle uniqueidentifier, @body varbinary(100); EXEC dbo.GetItem @ID = @id RECEIVE TOP (1) @handle = conversation_handle, @body = message_body FROM dbo.MyQueue;",
+            "M2: Semicolon-free EXEC exits on RECEIVE so @handle and @body match local declarations");
+
+        // L3: Batch-first bare procedure calls (at document start and after GO / GO 2)
+        var bareBatchFirst = service.Format(new FormatSqlArgs(
+            "dbo.GetItem @ID = 7;\nGO\nDECLARE @id int = 7;\nGO 2\nsp_executesql N'SELECT @ID', N'@ID int', @ID = 7;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "lower" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!bareBatchFirst.Aborted && bareBatchFirst.Report.Verified && bareBatchFirst.Report.Idempotent
+            && bareBatchFirst.FormattedSql == "dbo.GetItem @ID = 7;\nGO\nDECLARE @id int = 7;\nGO 2\nsp_executesql N'SELECT @ID', N'@ID int', @ID = 7;",
+            "L3: Batch-first bare procedure calls (at start and after GO/GO 2) preserve named @ID parameter labels");
+
+        var batchFirstLabelAndSelect = service.Format(new FormatSqlArgs(
+            "StartLabel:\nDECLARE @id int = 1;\nSET @ID = 2;",
+            Dialect: Providers.SqlServer,
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!batchFirstLabelAndSelect.Aborted && batchFirstLabelAndSelect.Report.Verified
+            && batchFirstLabelAndSelect.FormattedSql == "StartLabel:\nDECLARE @id int = 1;\nSET @id = 2;",
+            "L3: Batch-first GOTO label does not stay in EXEC state and still matches local @id in SET");
     }
 
     private static void TsCsharpParityGoldenChecks(Action<bool, string> check)
