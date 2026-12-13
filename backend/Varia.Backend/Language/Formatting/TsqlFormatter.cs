@@ -391,12 +391,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         int StartLine,
         string? GoKeyword = null,
         string? GoCount = null,
-        string? GoTrailingComment = null);
+        IReadOnlyList<string>? GoTrailingComments = null);
 
     private static List<BatchSegment> SplitBatchesOnGo(string sql, CancellationToken cancellationToken)
     {
         var tokens = SqlFormatLexer.Tokenize(sql, SqlFormatDialect.Tsql, cancellationToken);
-        var goLines = new List<(int LineStartOffset, int LineEndOffset, int Line, string GoWord, string? Count, string? Comment)>();
+        var goLines = new List<(int LineStartOffset, int LineEndOffset, int Line, string GoWord, string? Count, IReadOnlyList<string>? Comments)>();
 
         var idx = 0;
         while (idx < tokens.Count)
@@ -419,28 +419,24 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 && sig[0].Text.Equals("GO", StringComparison.OrdinalIgnoreCase))
             {
                 string? count = null;
-                string? comment = null;
-                var validGo = false;
+                var commentStart = 1;
+                if (sig.Count >= 2 && sig[1].Kind == SqlTokenKind.Number && IsAsciiDigits(sig[1].Text))
+                {
+                    count = sig[1].Text;
+                    commentStart = 2;
+                }
 
-                if (sig.Count == 1)
+                var validGo = true;
+                List<string>? comments = null;
+                for (var c = commentStart; c < sig.Count; c++)
                 {
-                    validGo = true;
-                }
-                else if (sig.Count == 2 && sig[1].Kind == SqlTokenKind.Number && IsAsciiDigits(sig[1].Text))
-                {
-                    count = sig[1].Text;
-                    validGo = true;
-                }
-                else if (sig.Count == 2 && sig[1].IsComment)
-                {
-                    comment = sig[1].Text;
-                    validGo = true;
-                }
-                else if (sig.Count == 3 && sig[1].Kind == SqlTokenKind.Number && IsAsciiDigits(sig[1].Text) && sig[2].IsComment)
-                {
-                    count = sig[1].Text;
-                    comment = sig[2].Text;
-                    validGo = true;
+                    if (!sig[c].IsComment)
+                    {
+                        validGo = false;
+                        break;
+                    }
+                    comments ??= [];
+                    comments.Add(sig[c].Text);
                 }
 
                 if (validGo)
@@ -449,7 +445,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     var endOff = lineEndIdx < tokens.Count
                         ? tokens[lineEndIdx].Start + tokens[lineEndIdx].Length
                         : sql.Length;
-                    goLines.Add((startOff, endOff, sig[0].Line, sig[0].Text, count, comment));
+                    goLines.Add((startOff, endOff, sig[0].Line, sig[0].Text, count, comments));
                 }
             }
 
@@ -468,7 +464,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 result.Add(new BatchSegment(false, batchSql, currentLine));
                 currentLine += CountNewlines(batchSql);
             }
-            result.Add(new BatchSegment(true, sql[go.LineStartOffset..go.LineEndOffset], go.Line, go.GoWord, go.Count, go.Comment));
+            result.Add(new BatchSegment(true, sql[go.LineStartOffset..go.LineEndOffset], go.Line, go.GoWord, go.Count, go.Comments));
             cursor = go.LineEndOffset;
             currentLine = go.Line + 1;
         }
@@ -496,22 +492,27 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         }
 
         var text = string.IsNullOrEmpty(seg.GoCount) ? goWord : $"{goWord} {seg.GoCount}";
-        if (string.IsNullOrEmpty(seg.GoTrailingComment))
+        if (seg.GoTrailingComments is not { Count: > 0 })
             return Doc.Text(text);
 
-        var comment = TsqlTokenStream.NormalizeStandaloneComment(
-            seg.GoTrailingComment,
-            isBlockComment: seg.GoTrailingComment.StartsWith("/*", StringComparison.Ordinal),
-            allowStyleConversion: true,
-            options,
-            classes,
-            disabledRules,
-            sentinelPrefix,
-            declaredEdits);
+        var parts = new List<Doc>(1 + seg.GoTrailingComments.Count) { Doc.Text(text) };
+        for (var i = 0; i < seg.GoTrailingComments.Count; i++)
+        {
+            var rawComment = seg.GoTrailingComments[i];
+            var isLast = i == seg.GoTrailingComments.Count - 1;
+            var comment = TsqlTokenStream.NormalizeStandaloneComment(
+                rawComment,
+                isBlockComment: rawComment.StartsWith("/*", StringComparison.Ordinal),
+                allowStyleConversion: isLast,
+                options,
+                classes,
+                disabledRules,
+                sentinelPrefix,
+                declaredEdits);
+            parts.Add(Doc.LineSuffix(comment, i == 0 ? options.TrailCommentGap : 1, comment.StartsWith("--", StringComparison.Ordinal)));
+        }
 
-        return Doc.Concat(
-            Doc.Text(text),
-            Doc.LineSuffix(comment, options.TrailCommentGap, comment.StartsWith("--", StringComparison.Ordinal)));
+        return Doc.Concat(parts);
     }
 
     private static string? FindNextWord(IReadOnlyList<SqlFormatToken> tokens, int start)
@@ -544,12 +545,25 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
     private static string TrimOuterBlankLines(string text)
     {
-        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        var start = 0;
-        while (start < lines.Length && string.IsNullOrWhiteSpace(lines[start])) start++;
-        var end = lines.Length - 1;
-        while (end >= start && string.IsNullOrWhiteSpace(lines[end])) end--;
-        if (start > end) return string.Empty;
-        return string.Join('\n', lines[start..(end + 1)]);
+        var firstNonBlankStart = -1;
+        var lastNonBlankEnd = -1;
+        var pos = 0;
+        while (pos < text.Length)
+        {
+            var lineStart = pos;
+            while (pos < text.Length && text[pos] is not ('\r' or '\n')) pos++;
+            var lineEnd = pos;
+            if (!text.AsSpan(lineStart, lineEnd - lineStart).IsWhiteSpace())
+            {
+                if (firstNonBlankStart < 0) firstNonBlankStart = lineStart;
+                lastNonBlankEnd = lineEnd;
+            }
+            if (pos < text.Length)
+            {
+                if (text[pos] == '\r' && pos + 1 < text.Length && text[pos + 1] == '\n') pos += 2;
+                else pos++;
+            }
+        }
+        return firstNonBlankStart < 0 ? string.Empty : text[firstNonBlankStart..lastNonBlankEnd];
     }
 }

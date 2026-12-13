@@ -39,19 +39,34 @@ internal sealed partial class SqlService
             throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.");
         }
 
-        var catalog = dialect == Providers.SqlServer && !string.IsNullOrEmpty(args.ConnectionId)
-            ? TryBuildTsqlFormatCatalog(args.ConnectionId)
+        var catalog = dialect == Providers.SqlServer
+            && !string.IsNullOrEmpty(args.ConnectionId)
+            && NeedsTsqlFormatCatalog(args)
+            ? TryBuildTsqlFormatCatalog(args.ConnectionId, token)
             : null;
 
         return sqlFormatter.Format(args with { Dialect = dialect }, token, catalog);
     }
 
     private const int MaxFormatCatalogTables = 8_192;
+    private const int MaxFormatCatalogColumns = 131_072;
+
+    private static bool NeedsTsqlFormatCatalog(FormatSqlArgs args)
+    {
+        var classes = SqlFormatOptionsParser.ParseEnabledClasses(args.EnabledClasses);
+        if (!classes.Rewrite) return false;
+        var options = SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, args.Options, args.BaseVersion);
+        return options.QualifyColumns != "preserve"
+            || options.AutoGenAliases != "preserve"
+            || options.QualifyDefaultSchema != "preserve"
+            || options.IdentCase != "preserve";
+    }
 
     /// <summary>Builds a bounded, strictly in-memory <see cref="SqlFormatCatalogMetadata"/> snapshot from the active
     /// database's hot Search Objects index tiers without issuing any SQL Server queries or blocking on cold disk loads.</summary>
-    private SqlFormatCatalogMetadata? TryBuildTsqlFormatCatalog(string connectionId)
+    private SqlFormatCatalogMetadata? TryBuildTsqlFormatCatalog(string connectionId, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (!connections.TryGetValue(connectionId, out var connText)) return null;
         var database = DatabaseOf(connectionId, connText);
         if (string.IsNullOrEmpty(database)) return null;
@@ -67,41 +82,52 @@ internal sealed partial class SqlService
         if (lease is null || (lease.Hot & IndexLedgerTier.Names) == 0) return null;
 
         var table = lease.Table;
-        var hasChildren = (lease.Hot & IndexLedgerTier.Children) != 0 && !table.ChildrenCold;
-        var indexToTable = new Dictionary<int, (string Schema, string Name, List<string> Columns)>();
+        var hasChildren = (!db.Held.Tiered || (lease.Hot & IndexLedgerTier.Children) != 0) && !table.ChildrenCold;
+        var indexToTable = new Dictionary<int, (string Schema, string Name, string Kind, List<string> Columns)>();
 
         for (var at = 0; at < table.NamesCount && indexToTable.Count < MaxFormatCatalogTables; at++)
         {
+            if ((at & 1023) == 0) token.ThrowIfCancellationRequested();
             if (table.Parent(at) >= 0) continue;
             var kind = table.Kind(at);
             if (kind is not ("table" or "view" or "synonym")) continue;
             var schema = table.Schema(at);
             var name = table.Name(at);
             if (string.IsNullOrEmpty(name)) continue;
-            indexToTable[at] = (string.IsNullOrEmpty(schema) ? "dbo" : schema, name, []);
+            indexToTable[at] = (string.IsNullOrEmpty(schema) ? "dbo" : schema, name, kind, []);
         }
 
+        var truncatedColumns = false;
         if (hasChildren && indexToTable.Count > 0)
         {
+            var totalCols = 0;
             for (var at = 0; at < table.Count; at++)
             {
+                if ((at & 1023) == 0) token.ThrowIfCancellationRequested();
                 var parent = table.Parent(at);
                 if (parent < 0 || !indexToTable.TryGetValue(parent, out var entry)) continue;
                 if (table.Kind(at) != "column") continue;
                 var colName = table.Name(at);
-                if (!string.IsNullOrEmpty(colName)) entry.Columns.Add(colName);
+                if (string.IsNullOrEmpty(colName)) continue;
+                if (++totalCols > MaxFormatCatalogColumns)
+                {
+                    truncatedColumns = true;
+                    break;
+                }
+                entry.Columns.Add(colName);
             }
         }
 
         var catalogTables = new List<SqlFormatCatalogTable>(indexToTable.Count);
-        foreach (var (_, (schema, name, cols)) in indexToTable)
+        foreach (var (_, (schema, name, kind, cols)) in indexToTable)
         {
-            catalogTables.Add(new SqlFormatCatalogTable(schema, name, cols));
+            var columnsComplete = hasChildren && !truncatedColumns && kind is "table" or "view";
+            catalogTables.Add(new SqlFormatCatalogTable(schema, name, cols, columnsComplete));
         }
 
         return new SqlFormatCatalogMetadata(
             DefaultSchema: "dbo",
-            IsCaseSensitiveOrBinary: db.CaseSensitive == true,
+            IsCaseSensitiveOrBinary: db.CaseSensitive != false || db.DottedI,
             Tables: catalogTables);
     }
 

@@ -352,9 +352,24 @@ internal sealed class TsqlDocContext
                 if (i > 0) inlineParts.Add(Doc.Text(InlineCommaSeparator()));
                 inlineParts.Add(items[i].Content);
                 if (items[i].TrailingComment is { } tc)
-                    inlineParts.Add(Doc.LineSuffix(tc.FormattedText, Options.TrailCommentGap, tc.IsLineComment));
+                    inlineParts.Add(Doc.Text(" " + tc.FormattedText));
             }
             return Doc.Concat(inlineParts);
+        }
+
+        // If any non-final item has a trailing comment (including a block comment converted from `--`),
+        // force a break before emitting `Doc.LineSuffix` so the comment stays attached to its item rather
+        // than jumping to the end of a flattened single-line list.
+        if (!forceBreak)
+        {
+            for (var i = 0; i < items.Count - 1; i++)
+            {
+                if (items[i].TrailingComment is not null)
+                {
+                    forceBreak = true;
+                    break;
+                }
+            }
         }
 
         // `alwaysBreak` or `inlineIfFits` (width-driven Doc.Group)
@@ -753,9 +768,10 @@ internal sealed class TsqlDocContext
             return Casing.Keyword(origText);
 
         var targetBase = mode.Equals(longForm, StringComparison.OrdinalIgnoreCase) ? longForm : shortForm;
-        var target = Casing.Keyword(targetBase, isInserted: !origText.Equals(targetBase, StringComparison.OrdinalIgnoreCase));
+        var isChanging = !origText.Equals(targetBase, StringComparison.OrdinalIgnoreCase);
+        var target = Casing.Keyword(isChanging ? targetBase : origText, isInserted: isChanging);
 
-        if (!origText.Equals(targetBase, StringComparison.OrdinalIgnoreCase))
+        if (isChanging)
         {
             DeclaredEdits.Add(new DeclaredTokenEdit("normalize", ruleKey, origText, target));
         }

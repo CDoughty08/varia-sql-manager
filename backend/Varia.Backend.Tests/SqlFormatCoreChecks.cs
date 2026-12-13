@@ -1590,6 +1590,42 @@ internal static class SqlFormatCoreChecks
             normClasses,
             declaredEdits: [swapEdit]);
         check(!tamperedCast.Verified, "C5: Unrelated tampering `CAST(x AS int)` -> `CAST(x = int)` is REJECTED despite declared reorder edit");
+
+        // Round 2 H8: Ordered contiguous hunk verification rejects token reversal (`[b, =]` vs `[=, b]`) and cross-clause smuggling
+        var tamperedReversedTokens = SqlFormatVerifier.Verify(
+            "SELECT a AS b, c FROM dbo.T;",
+            "SELECT a, c = b FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapEdit]);
+        check(!tamperedReversedTokens.Verified, "Round 2 H8: Tampered `SELECT a AS b, c` -> `SELECT a, c = b` is REJECTED by ordered hunk verification");
+
+        var tamperedCrossClause = SqlFormatVerifier.Verify(
+            "SELECT a AS b, c FROM dbo.T;",
+            "SELECT a, b = c FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapEdit]);
+        check(!tamperedCrossClause.Verified, "Round 2 H8: Cross-clause smuggling `SELECT a AS b, c` -> `SELECT a, b = c` is REJECTED by ordered hunk verification");
+
+        // Round 2 C3: Interior comments in declared span edits do not pollute code-token hunks
+        var swapWithInteriorComment = new DeclaredTokenEdit("normalize", "colAliasStyle", "a /* note */ AS b", "b = a");
+        var verifiedInteriorComment = SqlFormatVerifier.Verify(
+            "SELECT a /* note */ AS b FROM dbo.T;",
+            "SELECT b = a /* note */ FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapWithInteriorComment]);
+        check(verifiedInteriorComment.Verified, $"Round 2 C3: Declared span edit with interior block comment verifies cleanly: {verifiedInteriorComment.AbortReason}");
+
+        // Round 2 C4: FlushSuffixes breaks consecutive `--` line comments onto separate lines instead of fusing into one token
+        var doubleLineSuffixDoc = Doc.Concat(
+            Doc.Text("SELECT 1;"),
+            Doc.LineSuffix("-- c1", 2, isLineComment: true),
+            Doc.LineSuffix("-- c2", 2, isLineComment: true));
+        var printedDoubleSuffix = SqlFormatCore.Print(doubleLineSuffixDoc, new DocPrintConfig(InsertFinalNewline: false));
+        check(printedDoubleSuffix.Text == "SELECT 1;  -- c1\n-- c2",
+            $"Round 2 C4: Consecutive LineSuffix line comments emit on separate lines: {printedDoubleSuffix.Text}");
     }
 
     private sealed class RogueDialectFormatter(SqlFormatDialect dialect, Func<string, string> transform) : ISqlDialectFormatter

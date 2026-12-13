@@ -29,9 +29,10 @@ internal sealed class TsqlExpressionPrinter
         ctx.Depth++;
         try
         {
-            return expr switch
+            var usedPreservingFallback = false;
+            var result = expr switch
             {
-                ColumnReferenceExpression col => FormatColumnRef(col, scope),
+                ColumnReferenceExpression col => FormatColumnRef(col, scope, out usedPreservingFallback),
                 StringLiteral str => FormatStringLiteral(str),
                 BinaryLiteral bin => Doc.Text(ctx.Casing.NumberLiteral(ctx.Stream.GetRawSlice(bin.FirstTokenIndex, bin.LastTokenIndex))),
                 NumericLiteral num => Doc.Text(ctx.Casing.NumberLiteral(ctx.Stream.GetRawSlice(num.FirstTokenIndex, num.LastTokenIndex))),
@@ -55,12 +56,23 @@ internal sealed class TsqlExpressionPrinter
                 IIfCall iif => FormatIif(iif, scope),
                 LeftFunctionCall left => FormatLeftRight("LEFT", left.Parameters, left.FirstTokenIndex, left.LastTokenIndex, scope),
                 RightFunctionCall right => FormatLeftRight("RIGHT", right.Parameters, right.FirstTokenIndex, right.LastTokenIndex, scope),
-                FunctionCall fn => FormatFunctionCall(fn, scope),
+                FunctionCall fn => FormatFunctionCall(fn, scope, out usedPreservingFallback),
                 SearchedCaseExpression sc => FormatSearchedCase(sc, scope),
                 SimpleCaseExpression simple => FormatSimpleCase(simple, scope),
                 ScalarSubquery subq => FormatSubquery(subq.QueryExpression, subq.FirstTokenIndex, subq.LastTokenIndex, scope),
-                _ => ctx.EmitFragmentTokensPreserving(expr)
+                _ => FormatFallbackScalar(expr, out usedPreservingFallback)
             };
+
+            if (!usedPreservingFallback
+                && expr is PrimaryExpression { Collation: not null } prim
+                && expr is not StringLiteral)
+            {
+                var collateKw = ctx.Kw(TSqlTokenType.Collate, prim.FirstTokenIndex, prim.Collation.FirstTokenIndex - 1, "COLLATE");
+                var collationText = TsqlIdentifierRules.RawIdentifierText(prim.Collation);
+                result = Doc.Concat(result, Doc.Text($" {collateKw} {collationText}"));
+            }
+
+            return result;
         }
         finally
         {
@@ -68,8 +80,18 @@ internal sealed class TsqlExpressionPrinter
         }
     }
 
-    public Doc FormatColumnRef(ColumnReferenceExpression col, TsqlQueryScope? scope, bool isWildcardInSelect = false)
+    private Doc FormatFallbackScalar(ScalarExpression expr, out bool usedPreservingFallback)
     {
+        usedPreservingFallback = true;
+        return ctx.EmitFragmentTokensPreserving(expr);
+    }
+
+    public Doc FormatColumnRef(ColumnReferenceExpression col, TsqlQueryScope? scope, bool isWildcardInSelect = false) =>
+        FormatColumnRef(col, scope, out _, isWildcardInSelect);
+
+    private Doc FormatColumnRef(ColumnReferenceExpression col, TsqlQueryScope? scope, out bool usedPreservingFallback, bool isWildcardInSelect = false)
+    {
+        usedPreservingFallback = false;
         if (col.ColumnType == ColumnType.Wildcard)
         {
             if (col.MultiPartIdentifier is { Identifiers.Count: > 0 } starIds)
@@ -92,7 +114,7 @@ internal sealed class TsqlExpressionPrinter
                         && qSrc.IsAliased;
                     var role = isAliasQual ? TsqlIdentifierRole.Alias
                         : (starIds.Count >= 2 && i == starIds.Count - 2 ? TsqlIdentifierRole.Schema : TsqlIdentifierRole.Table);
-                    if (i > 0) parts.Add(Doc.Text("."));
+                    if (i > 0) parts.Add(Doc.Text(DotSeparatorBetween(starIds[i - 1].LastTokenIndex, starIds[i].FirstTokenIndex)));
                     parts.Add(Doc.Text(ctx.Identifiers.FormatIdentifier(starIds[i], role)));
                 }
                 parts.Add(Doc.Text(".*"));
@@ -112,10 +134,16 @@ internal sealed class TsqlExpressionPrinter
         }
 
         if (col.ColumnType != ColumnType.Regular)
+        {
+            usedPreservingFallback = true;
             return ctx.EmitFragmentTokensPreserving(col, preserveOriginalLineBreaks: false);
+        }
 
         if (col.MultiPartIdentifier is null || col.MultiPartIdentifier.Identifiers.Count == 0)
+        {
+            usedPreservingFallback = true;
             return ctx.EmitFragmentTokensPreserving(col, preserveOriginalLineBreaks: false);
+        }
 
         var (insertQual, replaceQual, stripSchema, catColSpelling) = ctx.Scope.ResolveColumn(col, scope);
         var idents = col.MultiPartIdentifier.Identifiers;
@@ -142,7 +170,7 @@ internal sealed class TsqlExpressionPrinter
 
         for (var i = 0; i < idents.Count; i++)
         {
-            if (i > 0) outParts.Add(Doc.Text("."));
+            if (i > 0) outParts.Add(Doc.Text(DotSeparatorBetween(idents[i - 1].LastTokenIndex, idents[i].FirstTokenIndex)));
             var id = idents[i];
             var isLast = i == idents.Count - 1;
 
@@ -167,6 +195,17 @@ internal sealed class TsqlExpressionPrinter
         }
 
         return Doc.Concat(outParts);
+    }
+
+    internal string DotSeparatorBetween(int prevTokIdx, int nextTokIdx)
+    {
+        var dots = 0;
+        var hi = Math.Min(nextTokIdx, ctx.Stream.Count);
+        for (var k = Math.Max(0, prevTokIdx + 1); k < hi; k++)
+        {
+            if (ctx.Stream[k].TokenType == TSqlTokenType.Dot) dots++;
+        }
+        return dots > 1 ? new string('.', dots) : ".";
     }
 
     private Doc FormatStringLiteral(StringLiteral str)
@@ -358,28 +397,65 @@ internal sealed class TsqlExpressionPrinter
         return FormatArgCall(fnText, ctx.FnParenGap(firstIdx, openParenIdx), args);
     }
 
-    private Doc FormatFunctionCall(FunctionCall fn, TsqlQueryScope? scope)
+    private Doc FormatFunctionCall(FunctionCall fn, TsqlQueryScope? scope, out bool usedPreservingFallback)
     {
-        // Preserve COLLATE, IGNORE/RESPECT NULLS, WITHIN GROUP (ORDER BY ...), and any trailing clauses cleanly
-        if (fn.Collation is not null || fn.IgnoreRespectNulls is not null)
+        usedPreservingFallback = false;
+        // Preserve COLLATE, IGNORE/RESPECT NULLS, WITHIN GROUP, TRIM(... FROM ...), JSON_OBJECT / JSON_ARRAYAGG clauses
+        if (fn.Collation is not null
+            || fn.IgnoreRespectNulls is not null
+            || fn.WithinGroupClause is not null
+            || fn.TrimOptions is not null
+            || fn.JsonParameters is { Count: > 0 }
+            || fn.JsonOrderByClause is not null
+            || fn.AbsentOrNullOnNull is { Count: > 0 }
+            || fn.ReturnType is { Count: > 0 }
+            || fn.WithArrayWrapper)
         {
+            usedPreservingFallback = true;
+            return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
+        }
+
+        var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, fn.FunctionName.LastTokenIndex + 1, fn.LastTokenIndex);
+        var closeParenIdx = FindMatchingCloseParen(openParenIdx, fn.LastTokenIndex);
+        if (openParenIdx < 0 || closeParenIdx < 0)
+        {
+            usedPreservingFallback = true;
+            return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
+        }
+
+        // TRIM(' ' FROM Name) has a FROM keyword inside parens even when TrimOptions is null
+        if (fn.FunctionName.Value.Equals("TRIM", StringComparison.OrdinalIgnoreCase)
+            && ctx.Stream.FindTokenIndex(TSqlTokenType.From, openParenIdx + 1, closeParenIdx - 1) >= 0)
+        {
+            usedPreservingFallback = true;
             return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
         }
 
         if (fn.OverClause is null)
         {
-            if (fn.LastTokenIndex >= fn.FirstTokenIndex && ctx.Stream[fn.LastTokenIndex].TokenType != TSqlTokenType.RightParenthesis)
+            if (closeParenIdx != fn.LastTokenIndex
+                && ctx.Stream.FindNextCodeToken(closeParenIdx + 1, fn.LastTokenIndex + 1) >= 0)
+            {
+                usedPreservingFallback = true;
                 return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
+            }
         }
         else
         {
-            // If anything sits between the closing `)` of the call and `OVER`, or after `OVER` (e.g. `WITHIN GROUP` or `COLLATE`), fall back cleanly.
+            // Verify that the matching `)` for the function's own `(` is the exact code token before `OVER`,
+            // so `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x) OVER (...)` always falls back cleanly.
             var prevBeforeOver = ctx.Stream.FindPrevCodeToken(fn.OverClause.FirstTokenIndex - 1, fn.FirstTokenIndex);
-            if (prevBeforeOver < 0 || ctx.Stream[prevBeforeOver].TokenType != TSqlTokenType.RightParenthesis)
+            if (prevBeforeOver != closeParenIdx)
+            {
+                usedPreservingFallback = true;
                 return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
+            }
             if (fn.LastTokenIndex > fn.OverClause.LastTokenIndex
                 && ctx.Stream.FindNextCodeToken(fn.OverClause.LastTokenIndex + 1, fn.LastTokenIndex + 1) >= 0)
+            {
+                usedPreservingFallback = true;
                 return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
+            }
         }
 
         var parts = new List<Doc>();
@@ -388,7 +464,7 @@ internal sealed class TsqlExpressionPrinter
         {
             for (var i = 0; i < mpt.MultiPartIdentifier.Identifiers.Count; i++)
             {
-                if (i > 0) parts.Add(Doc.Text("."));
+                if (i > 0) parts.Add(Doc.Text(DotSeparatorBetween(mpt.MultiPartIdentifier.Identifiers[i - 1].LastTokenIndex, mpt.MultiPartIdentifier.Identifiers[i].FirstTokenIndex)));
                 parts.Add(Doc.Text(ctx.Identifiers.FormatIdentifier(mpt.MultiPartIdentifier.Identifiers[i], TsqlIdentifierRole.Schema)));
             }
             parts.Add(Doc.Text("."));
@@ -404,7 +480,6 @@ internal sealed class TsqlExpressionPrinter
             ? ctx.Identifiers.FormatIdentifier(fnIdent, TsqlIdentifierRole.Other)
             : (fnIdent.QuoteType == QuoteType.NotQuoted ? ctx.Casing.FunctionName(fnIdent.Value) : TsqlIdentifierRules.RawIdentifierText(fnIdent));
 
-        var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, fnIdent.LastTokenIndex + 1, fn.LastTokenIndex);
         parts.Add(Doc.Text(fnRendered + ctx.FnParenGap(fnIdent.LastTokenIndex, openParenIdx) + "("));
 
         if (fn.UniqueRowFilter is UniqueRowFilter.Distinct or UniqueRowFilter.All)
@@ -450,6 +525,16 @@ internal sealed class TsqlExpressionPrinter
         if (dataType is SqlDataTypeReference sqlType)
         {
             ctx.CheckVarcharWithoutLengthLint(sqlType);
+            // Multi-word SQL data type names (e.g. `DOUBLE PRECISION`, `CHARACTER VARYING(10)`, `NATIONAL CHAR(5)`)
+            var typeNameEnd = sqlType.Parameters is { Count: > 0 }
+                ? ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, sqlType.FirstTokenIndex, sqlType.Parameters[0].FirstTokenIndex - 1) - 1
+                : sqlType.LastTokenIndex;
+            if (sqlType.Name?.SchemaIdentifier is null
+                && typeNameEnd > sqlType.FirstTokenIndex
+                && ctx.Stream.FindNextCodeToken(sqlType.FirstTokenIndex + 1, typeNameEnd + 1) >= 0)
+            {
+                return ctx.EmitFragmentTokensPreserving(sqlType, preserveOriginalLineBreaks: false);
+            }
             var parts = new List<Doc>();
             if (sqlType.Name?.SchemaIdentifier is { } sch)
             {
@@ -651,6 +736,17 @@ internal sealed class TsqlExpressionPrinter
         var comma = ctx.InlineCommaSeparator();
         var orderKw = ctx.Kw(TSqlTokenType.Order, orderBy.FirstTokenIndex, orderBy.LastTokenIndex, "ORDER");
         var byKw = ctx.Kw(TSqlTokenType.By, orderBy.FirstTokenIndex, orderBy.LastTokenIndex, "BY");
+        if (orderBy.All)
+        {
+            var allKw = ctx.Kw(TSqlTokenType.All, orderBy.FirstTokenIndex, orderBy.LastTokenIndex, "ALL");
+            var sortPart = orderBy.AllSortOrder switch
+            {
+                SortOrder.Ascending => " " + ctx.Kw(TSqlTokenType.Asc, orderBy.FirstTokenIndex, orderBy.LastTokenIndex, "ASC"),
+                SortOrder.Descending => " " + ctx.Kw(TSqlTokenType.Desc, orderBy.FirstTokenIndex, orderBy.LastTokenIndex, "DESC"),
+                _ => ""
+            };
+            return Doc.Text($"{orderKw} {byKw} {allKw}{sortPart}");
+        }
         var parts = new List<Doc> { Doc.Text($"{orderKw} {byKw} ") };
         for (var i = 0; i < orderBy.OrderByElements.Count; i++)
         {
@@ -1395,6 +1491,8 @@ internal sealed class TsqlExpressionPrinter
             BooleanComparisonType.LessThanOrEqualTo => "<=",
             BooleanComparisonType.NotEqualToBrackets => ctx.NormalizeInequality("<>"),
             BooleanComparisonType.NotEqualToExclamation => ctx.NormalizeInequality("!="),
+            BooleanComparisonType.NotLessThan => "!<",
+            BooleanComparisonType.NotGreaterThan => "!>",
             _ => "="
         };
         var qStart = subCmp.Expression.LastTokenIndex + 1;
@@ -1423,8 +1521,9 @@ internal sealed class TsqlExpressionPrinter
     {
         var inner = formatQuery(query, scope, /* isCteOrSubquery */ true);
         var style = ctx.Options.SubqueryParenStyle;
+        var prevCode = openParenIdx > 0 ? ctx.Stream.FindPrevCodeToken(openParenIdx - 1) : -1;
         var parenOnNewLine = style == "newLine"
-            || (style == "preserve" && openParenIdx > 0 && ctx.Stream.HasNewlineBetween(openParenIdx - 1, openParenIdx));
+            || (style == "preserve" && prevCode >= 0 && ctx.Stream.HasNewlineBetween(prevCode, openParenIdx));
 
         if (!inner.HasForcedBreak && ctx.Options.ShortStatementInline == "inlineIfFits")
         {
@@ -1450,6 +1549,24 @@ internal sealed class TsqlExpressionPrinter
             Doc.Indent(Doc.Concat(Doc.HardLine, inner)),
             Doc.HardLine,
             Doc.Text(")"));
+    }
+
+    private int FindMatchingCloseParen(int openParenIdx, int maxIdx)
+    {
+        if (openParenIdx < 0) return -1;
+        var hi = Math.Min(maxIdx, ctx.Stream.Count - 1);
+        var depth = 0;
+        for (var i = openParenIdx; i <= hi; i++)
+        {
+            var tt = ctx.Stream[i].TokenType;
+            if (tt == TSqlTokenType.LeftParenthesis) depth++;
+            else if (tt == TSqlTokenType.RightParenthesis)
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
     }
 
     private static Doc JoinWith(List<Doc> docs, Doc sep)

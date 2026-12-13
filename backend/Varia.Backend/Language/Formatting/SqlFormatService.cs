@@ -95,6 +95,8 @@ internal sealed class SqlFormatService
         var baseIndent = rangeSlice.BaseIndent;
         var existingLine1IndentLen = rangeSlice.ExistingLine1IndentLen;
         var allowTrimEndOfSlice = !isRange || suffix.Length == 0 || suffix[0] is '\r' or '\n';
+        var preserveLeadingSliceNewlines = isRange && prefix.Length > 0 && !prefix.EndsWith('\n');
+        var preserveTrailingSliceNewlines = isRange && suffix.Length > 0 && suffix[0] is not ('\r' or '\n');
 
         var run = RunSinglePass(
             targetSlice,
@@ -107,6 +109,8 @@ internal sealed class SqlFormatService
             isRange,
             existingLine1IndentLen,
             allowTrimEndOfSlice,
+            preserveLeadingSliceNewlines,
+            preserveTrailingSliceNewlines,
             rangeSlice.Boundary,
             args.EditorIndentSize,
             args.EditorInsertSpaces,
@@ -156,6 +160,8 @@ internal sealed class SqlFormatService
                             isRange: false,
                             existingLine1IndentLen: 0,
                             allowTrimEndOfSlice: true,
+                            preserveLeadingSliceNewlines: false,
+                            preserveTrailingSliceNewlines: false,
                             RangeBoundaryContext.FullDocument,
                             args.EditorIndentSize,
                             args.EditorInsertSpaces,
@@ -177,6 +183,8 @@ internal sealed class SqlFormatService
                         isRange: true,
                         existingLine1IndentLen,
                         allowTrimEndOfSlice,
+                        preserveLeadingSliceNewlines,
+                        preserveTrailingSliceNewlines,
                         rangeSlice.Boundary,
                         args.EditorIndentSize,
                         args.EditorInsertSpaces,
@@ -276,6 +284,8 @@ internal sealed class SqlFormatService
         bool isRange,
         int existingLine1IndentLen,
         bool allowTrimEndOfSlice,
+        bool preserveLeadingSliceNewlines,
+        bool preserveTrailingSliceNewlines,
         RangeBoundaryContext boundary,
         int? editorIndentSize,
         bool? editorInsertSpaces,
@@ -394,15 +404,27 @@ internal sealed class SqlFormatService
             else
             {
                 formattedMasked = astResult.FormattedSql;
+                var leadingNl = preserveLeadingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding) : "";
+                var trailingNl = preserveTrailingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: false, forcedLineEnding) : "";
+
                 // When range starts partially or completely past line 1's leading indent, strip only the
-                // portion already present in `prefix` so line 1 gets exact `baseIndent` total.
-                if (isRange && existingLine1IndentLen > 0 && baseIndent.Length >= existingLine1IndentLen)
+                // portion already present in `prefix` so line 1 gets exact `baseIndent` total (unless a
+                // preserved leading newline moves formatted content onto a new line).
+                if (isRange && leadingNl.Length == 0 && existingLine1IndentLen > 0 && baseIndent.Length >= existingLine1IndentLen)
                 {
                     var alreadyEmitted = baseIndent[..existingLine1IndentLen];
                     if (formattedMasked.StartsWith(alreadyEmitted, StringComparison.Ordinal))
                     {
                         formattedMasked = formattedMasked[existingLine1IndentLen..];
                     }
+                }
+                if (leadingNl.Length > 0 && !formattedMasked.StartsWith('\n') && !formattedMasked.StartsWith('\r'))
+                {
+                    formattedMasked = leadingNl + formattedMasked;
+                }
+                if (trailingNl.Length > 0 && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
+                {
+                    formattedMasked += trailingNl;
                 }
                 declaredEdits.AddRange(astResult.DeclaredEdits);
             }
@@ -544,6 +566,30 @@ internal sealed class SqlFormatService
 
     private static IReadOnlyList<T> CapList<T>(IReadOnlyList<T> items, int max) =>
         items.Count <= max ? items : items.Take(max).ToArray();
+
+    private static string ExtractBoundaryNewlines(string text, bool leading, string? forcedLineEnding)
+    {
+        string raw;
+        if (leading)
+        {
+            var i = 0;
+            while (i < text.Length && text[i] is ' ' or '\t') i++;
+            var nlStart = i;
+            while (i < text.Length && text[i] is '\r' or '\n') i++;
+            raw = i > nlStart ? text[nlStart..i] : "";
+        }
+        else
+        {
+            var end = text.Length;
+            while (end > 0 && text[end - 1] is ' ' or '\t') end--;
+            var nlEnd = end;
+            while (end > 0 && text[end - 1] is '\r' or '\n') end--;
+            raw = nlEnd > end ? text[end..nlEnd] : "";
+        }
+        if (raw.Length == 0 || forcedLineEnding is null) return raw;
+        return raw.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\r", "\n", StringComparison.Ordinal)
+            .Replace("\n", forcedLineEnding, StringComparison.Ordinal);
+    }
 
     // ── Protected-Tokenizer In-Place Casing & Token-Level Normalize Pass ──
 

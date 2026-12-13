@@ -313,7 +313,7 @@ internal static class SqlFormatCore
                 case LineDoc line:
                     if (line.Hard || cmd.Mode == Mode.Break)
                     {
-                        FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                        FlushSuffixes(sb, pendingSuffixes, cmd.Indent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
                         EmitNewLine(sb, cmd.Indent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
                         lastWasVerbatim = false;
                     }
@@ -328,7 +328,7 @@ internal static class SqlFormatCore
 
                 case BlankLinesDoc blanks:
                 {
-                    FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                    FlushSuffixes(sb, pendingSuffixes, cmd.Indent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
                     var clamped = Math.Min(blanks.Count, config.MaxBlankLines);
                     if (!lastWasVerbatim) TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
                     sb.Append(config.LineEnding);
@@ -392,7 +392,7 @@ internal static class SqlFormatCore
             }
         }
 
-        FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+        FlushSuffixes(sb, pendingSuffixes, startIndent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
 
         if (!lastWasVerbatim)
             TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
@@ -570,7 +570,7 @@ internal static class SqlFormatCore
                 }
                 if (emittedAny)
                 {
-                    FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                    FlushSuffixes(sb, pendingSuffixes, baseIndent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
                     EmitNewLine(sb, baseIndent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
                 }
                 if (br.IsBlankLine)
@@ -593,7 +593,7 @@ internal static class SqlFormatCore
             {
                 if (emittedAny)
                 {
-                    FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                    FlushSuffixes(sb, pendingSuffixes, baseIndent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
                     EmitNewLine(sb, baseIndent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
                 }
 
@@ -912,11 +912,24 @@ internal static class SqlFormatCore
         atLineStart = true;
     }
 
-    private static void FlushSuffixes(StringBuilder sb, List<LineSuffixDoc> suffixes, DocPrintConfig config, ref int currentCol, ref bool atLineStart, ref bool lastWasVerbatim)
+    private static void FlushSuffixes(
+        StringBuilder sb,
+        List<LineSuffixDoc> suffixes,
+        IndentFrame indent,
+        DocPrintConfig config,
+        int baseVisualWidth,
+        ref int currentCol,
+        ref bool atLineStart,
+        ref bool lastWasVerbatim)
     {
         if (suffixes.Count == 0) return;
+        var prevWasLineComment = false;
         foreach (var suffix in suffixes)
         {
+            if (prevWasLineComment)
+            {
+                EmitNewLine(sb, indent, config, baseVisualWidth, trimLine: config.TrimTrailingWhitespace, ref currentCol, ref atLineStart);
+            }
             if (!atLineStart)
             {
                 sb.Append(' ', suffix.MinGap);
@@ -925,9 +938,17 @@ internal static class SqlFormatCore
             sb.Append(suffix.Value);
             currentCol = AdvanceVisualColumn(currentCol, suffix.Value, config.TabWidth);
             atLineStart = false;
+            prevWasLineComment = EndsWithLineComment(suffix.Value);
         }
         suffixes.Clear();
         lastWasVerbatim = false;
+    }
+
+    private static bool EndsWithLineComment(string value)
+    {
+        var lastLf = value.LastIndexOf('\n');
+        var span = lastLf >= 0 ? value.AsSpan(lastLf + 1) : value.AsSpan();
+        return span.TrimStart().StartsWith("--", StringComparison.Ordinal);
     }
 
     private static void TrimCurrentLineTrailingSpaces(StringBuilder sb, bool trim)

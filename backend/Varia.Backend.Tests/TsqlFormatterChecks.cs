@@ -38,6 +38,7 @@ internal static class TsqlFormatterChecks
         LayoutAlignmentRiverAndCommentsChecks(service, check);
         BuiltInProfilesAndRpcChecks(service, check);
         Round1AdversarialRegressionChecks(service, check);
+        Round2AdversarialRegressionChecks(service, check);
         await RpcAndParseFailureChecksAsync(check);
     }
 
@@ -1095,5 +1096,282 @@ internal static class TsqlFormatterChecks
         check(!l4.Aborted && l4.Report.Verified && l4.Report.Idempotent
             && !l4.Report.Conflicts.Any(c => c.Rule == "whereAnchor"),
             "L4: -- fmt: off=whereAnchor suppresses whereAnchor + boolPos: after conflict notice");
+    }
+
+    private static void Round2AdversarialRegressionChecks(SqlFormatService service, Action<bool, string> check)
+    {
+        // C1: FunctionCall with WITHIN GROUP OVER, TRIM(... FROM ...), JSON_OBJECT, JSON_ARRAYAGG
+        var c1a = Fmt(service, "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY Amount) OVER (PARTITION BY CustomerId) FROM dbo.Orders;");
+        check(!c1a.Aborted && c1a.Report.Verified && c1a.Report.Idempotent
+            && c1a.FormattedSql.Contains("WITHIN GROUP (ORDER BY Amount) OVER (PARTITION BY CustomerId)", StringComparison.Ordinal),
+            $"R2-C1a: PERCENTILE_CONT WITHIN GROUP OVER preserved cleanly: {c1a.AbortReason ?? c1a.FormattedSql}");
+
+        var c1b = Fmt(service, "SELECT TRIM(LEADING ' ' FROM Name), TRIM(' ' FROM Name), JSON_OBJECT('id': Id, 'name': Name ABSENT ON NULL), JSON_ARRAYAGG(Name ORDER BY Id NULL ON NULL) FROM dbo.Customers;");
+        check(!c1b.Aborted && c1b.Report.Verified && c1b.Report.Idempotent
+            && c1b.FormattedSql.Contains("TRIM(LEADING ' ' FROM Name)", StringComparison.Ordinal)
+            && c1b.FormattedSql.Contains("TRIM(' ' FROM Name)", StringComparison.Ordinal)
+            && c1b.FormattedSql.Contains("JSON_OBJECT(", StringComparison.Ordinal)
+            && c1b.FormattedSql.Contains("JSON_ARRAYAGG(", StringComparison.Ordinal),
+            $"R2-C1b: TRIM(... FROM ...), JSON_OBJECT, and JSON_ARRAYAGG preserved cleanly: {c1b.AbortReason ?? c1b.FormattedSql}");
+
+        // C2: PrimaryExpression.Collation, SET cursor/method, GROUP BY ALL / WITH ROLLUP / WITH CUBE, ORDER BY ALL, SELECT INTO ... ON
+        var c2Collate = Fmt(service, "SELECT Name COLLATE Latin1_General_CS_AS, @x COLLATE DATABASE_DEFAULT FROM dbo.Customers;");
+        check(!c2Collate.Aborted && c2Collate.Report.Verified && c2Collate.Report.Idempotent
+            && c2Collate.FormattedSql.Contains("Name COLLATE Latin1_General_CS_AS", StringComparison.Ordinal)
+            && c2Collate.FormattedSql.Contains("@x COLLATE DATABASE_DEFAULT", StringComparison.Ordinal),
+            $"R2-C2a: PrimaryExpression COLLATE preserved cleanly: {c2Collate.AbortReason ?? c2Collate.FormattedSql}");
+
+        var c2Set = Fmt(service, "SET @cur = CURSOR LOCAL FAST_FORWARD FOR SELECT Id FROM dbo.Orders;\nSET @xml.modify('delete /root/item[1]');");
+        check(!c2Set.Aborted && c2Set.Report.Verified && c2Set.Report.Idempotent
+            && c2Set.FormattedSql.Contains("CURSOR LOCAL FAST_FORWARD FOR", StringComparison.Ordinal)
+            && c2Set.FormattedSql.Contains("@xml.modify('delete /root/item[1]')", StringComparison.Ordinal),
+            $"R2-C2b: SET @cur = CURSOR and SET @xml.modify(...) preserved cleanly: {c2Set.AbortReason ?? c2Set.FormattedSql}");
+
+        var c2GroupOrderInto = Fmt(service, """
+            SELECT Region, COUNT(*) AS Cnt
+            INTO dbo.RegionSummary ON [PRIMARY]
+            FROM dbo.Customers
+            GROUP BY ALL Region WITH ROLLUP
+            ORDER BY ALL DESC;
+            """);
+        check(!c2GroupOrderInto.Aborted && c2GroupOrderInto.Report.Verified && c2GroupOrderInto.Report.Idempotent
+            && c2GroupOrderInto.FormattedSql.Contains("INTO dbo.RegionSummary ON [PRIMARY]", StringComparison.Ordinal)
+            && c2GroupOrderInto.FormattedSql.Contains("GROUP BY ALL", StringComparison.Ordinal)
+            && c2GroupOrderInto.FormattedSql.Contains("WITH ROLLUP", StringComparison.Ordinal)
+            && c2GroupOrderInto.FormattedSql.Contains("ORDER BY ALL DESC", StringComparison.Ordinal),
+            $"R2-C2c: INTO ... ON, GROUP BY ALL ... WITH ROLLUP, ORDER BY ALL DESC preserved in Left mode: {c2GroupOrderInto.AbortReason ?? c2GroupOrderInto.FormattedSql}");
+
+        var c2River = Fmt(service, """
+            SELECT Region, COUNT(*) AS Cnt
+            INTO dbo.RegionSummary ON [PRIMARY]
+            FROM dbo.Customers
+            GROUP BY ALL Region WITH CUBE
+            ORDER BY ALL ASC;
+            """, options: new { clauseAlign = "river" });
+        check(!c2River.Aborted && c2River.Report.Verified && c2River.Report.Idempotent
+            && c2River.FormattedSql.Contains("dbo.RegionSummary ON [PRIMARY]", StringComparison.Ordinal)
+            && c2River.FormattedSql.Contains("WITH CUBE", StringComparison.Ordinal)
+            && c2River.FormattedSql.Contains("ALL ASC", StringComparison.Ordinal),
+            $"R2-C2d: INTO ... ON, GROUP BY ALL ... WITH CUBE, ORDER BY ALL preserved in River mode: {c2River.AbortReason ?? c2River.FormattedSql}");
+
+        // C3: colAliasStyle with interior block comment + comment normalization inside coalesced span
+        var c3 = Fmt(service, "SELECT a /* note */ AS b, c /* outer /* inner */ */ AS d FROM dbo.Orders;",
+            options: new { colAliasStyle = "equalsLeft", nestedBlockComments = "flatten" });
+        check(!c3.Aborted && c3.Report.Verified && c3.Report.Idempotent
+            && c3.FormattedSql.Contains("b = a", StringComparison.Ordinal)
+            && c3.FormattedSql.Contains("/* note */", StringComparison.Ordinal)
+            && c3.FormattedSql.Contains("/* outer  inner  */", StringComparison.Ordinal),
+            $"R2-C3: colAliasStyle preserves interior comment and nested comment normalization edits: {c3.AbortReason ?? c3.FormattedSql}");
+
+        // C4: Trailing comment on FROM/JOIN + statement end comment + stray comments stay idempotent across passes
+        var c4 = Fmt(service, """
+            SELECT a, b
+            FROM dbo.Orders o -- main table
+            JOIN dbo.Customers c ON c.Id = o.CustomerId; -- end of stmt
+
+            SELECT 2;
+            """);
+        check(!c4.Aborted && c4.Report.Verified && c4.Report.Idempotent
+            && c4.FormattedSql.Contains("FROM dbo.Orders o  -- main table", StringComparison.Ordinal)
+            && c4.FormattedSql.Contains(";  -- end of stmt", StringComparison.Ordinal),
+            $"R2-C4: FROM/JOIN and statement trailing comments stay attached and idempotent: {c4.AbortReason ?? c4.FormattedSql}");
+
+        // C5: BEGIN ... END ; and BEGIN TRY ... END CATCH ; with whitespace/comment before semicolon
+        var c5a = Fmt(service, "IF @x = 1 BEGIN SELECT 1; END /* done */ ;");
+        check(!c5a.Aborted && c5a.Report.Verified && c5a.Report.Idempotent
+            && c5a.FormattedSql.Contains("END", StringComparison.Ordinal)
+            && c5a.FormattedSql.Contains("/* done */", StringComparison.Ordinal),
+            $"R2-C5a: BEGIN ... END /* done */ ; does not drop END keyword: {c5a.AbortReason ?? c5a.FormattedSql}");
+
+        var c5b = Fmt(service, "IF @x = 1 BEGIN SELECT 1; END ;",
+            options: new { forceBeginEnd = "removeRedundant" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true });
+        check(!c5b.Aborted && c5b.Report.Verified && c5b.Report.Idempotent
+            && !c5b.FormattedSql.Contains("BEGIN", StringComparison.Ordinal)
+            && !c5b.FormattedSql.Contains("END", StringComparison.Ordinal),
+            $"R2-C5b: forceBeginEnd: removeRedundant handles whitespace before `;` after END cleanly: {c5b.AbortReason ?? c5b.FormattedSql}");
+
+        var c5c = Fmt(service, "BEGIN TRY SELECT 1; END TRY BEGIN CATCH SELECT 2; END CATCH ;",
+            options: new { semicolons = "preserve" });
+        check(!c5c.Aborted && c5c.Report.Verified && c5c.Report.Idempotent
+            && c5c.FormattedSql.Contains("END CATCH;", StringComparison.Ordinal),
+            $"R2-C5c: TRY...CATCH handles whitespace before `;` after END CATCH cleanly: {c5c.AbortReason ?? c5c.FormattedSql}");
+
+        // C6: MERGE INTO dbo.Orders AS o with autoGenAliases never emits duplicate alias
+        var c6 = Fmt(service, "MERGE INTO dbo.Orders AS o USING dbo.OrderNotes AS n ON o.Id = n.OrderId WHEN MATCHED THEN DELETE;",
+            options: new { autoGenAliases = "initials", tableAliasAs = "omit" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true },
+            catalog: CiCatalog);
+        check(!c6.Aborted && c6.Report.Verified && c6.Report.Idempotent
+            && c6.FormattedSql.Contains("MERGE INTO dbo.Orders o", StringComparison.Ordinal)
+            && !c6.FormattedSql.Contains("dbo.Orders o AS o", StringComparison.Ordinal)
+            && !c6.FormattedSql.Contains("dbo.Orders o o", StringComparison.Ordinal),
+            $"R2-C6/L2: MERGE target alias honors tableAliasAs and never duplicates under autoGenAliases: {c6.AbortReason ?? c6.FormattedSql}");
+
+        // H1: DECLARE with alignEquals: true does not duplicate inner edits (e.g. sqlBrackets or inequalityOp)
+        var h1 = Fmt(service, "DECLARE @a [int] = 1, @longVar [varchar](10) = CASE WHEN 1 != 2 THEN 'y' ELSE 'n' END;",
+            options: new { alignEquals = true, sqlBrackets = "strip", inequalityOp = "<>" });
+        check(!h1.Aborted && h1.Report.Verified && h1.Report.Idempotent
+            && h1.FormattedSql.Contains("@a int", StringComparison.Ordinal)
+            && h1.FormattedSql.Contains("1 <> 2", StringComparison.Ordinal),
+            $"R2-H1: DECLARE with alignEquals formats type/value once without duplicate edits: {h1.AbortReason ?? h1.FormattedSql}");
+
+        // H2: NormalizeSynonym preserves lowercase when already matching under Casing OFF; join hints read source tokens
+        var h2 = Fmt(service, "begin transaction; select a from dbo.Orders inner hash join dbo.Customers on 1 = 1; commit transaction;",
+            options: new { tsqlSynTran = "transaction" },
+            enabledClasses: new { layout = true, casing = false, normalize = true, rewrite = false });
+        check(!h2.Aborted && h2.Report.Verified && h2.Report.Idempotent
+            && h2.FormattedSql.Contains("begin transaction;", StringComparison.Ordinal)
+            && h2.FormattedSql.Contains("inner hash join", StringComparison.Ordinal)
+            && !h2.FormattedSql.Contains("TRANSACTION", StringComparison.Ordinal)
+            && !h2.FormattedSql.Contains("HASH", StringComparison.Ordinal),
+            $"R2-H2: Casing OFF preserves matching lowercase transaction and HASH join hint: {h2.AbortReason ?? h2.FormattedSql}");
+
+        // H3: ColumnsComplete = false (e.g. synonym or cold children) never falsely qualifies in multi-table query
+        var incompleteCat = new SqlFormatCatalogMetadata(
+            DefaultSchema: "dbo",
+            IsCaseSensitiveOrBinary: false,
+            Tables:
+            [
+                new SqlFormatCatalogTable("dbo", "Orders", ["Id", "CustomerId"], ColumnsComplete: true),
+                new SqlFormatCatalogTable("dbo", "SynCustomers", [], ColumnsComplete: false)
+            ]);
+        var h3 = Fmt(service, "SELECT Id FROM dbo.Orders o JOIN dbo.SynCustomers s ON s.OrderId = o.Id;",
+            options: new { qualifyColumns = "qualify" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true },
+            catalog: incompleteCat);
+        check(!h3.Aborted && h3.Report.Verified && h3.Report.Idempotent
+            && h3.FormattedSql.Contains("SELECT\n    Id\n", StringComparison.Ordinal)
+            && !h3.FormattedSql.Contains("o.Id\n", StringComparison.Ordinal),
+            $"R2-H3: Incomplete catalog table (ColumnsComplete: false) prevents unsafe column qualification: {h3.AbortReason ?? h3.FormattedSql}");
+
+        // H4: Preserve trailing `;` on IF/WHILE ending with BEGIN...END; when Normalize OFF or semicolons: preserve, including nested WHILE
+        var h4 = Fmt(service, "if @x = 1 while @y = 1 begin set @z = 1; end;",
+            options: new { semicolons = "preserve" },
+            enabledClasses: new { layout = true, casing = false, normalize = false, rewrite = false });
+        check(!h4.Aborted && h4.Report.Verified && h4.Report.Idempotent
+            && h4.FormattedSql.Contains("end;", StringComparison.Ordinal),
+            $"R2-H4: Nested IF...WHILE...BEGIN...END; preserves trailing `;` when Normalize OFF: {h4.AbortReason ?? h4.FormattedSql}");
+
+        // H5: colLayout: inlineIfFits + commentStyle: block and inListLayout: inline with block comments stay idempotent
+        var h5a = Fmt(service, "SELECT\n    a, -- c1\n    b\nFROM dbo.Orders;",
+            options: new { colLayout = "inlineIfFits", commentStyle = "block" });
+        check(!h5a.Aborted && h5a.Report.Verified && h5a.Report.Idempotent
+            && h5a.FormattedSql.Contains("a,  /* c1 */\n", StringComparison.Ordinal),
+            $"R2-H5a: colLayout: inlineIfFits + commentStyle: block keeps /* c1 */ on item a and stays idempotent: {h5a.AbortReason ?? h5a.FormattedSql}");
+
+        var h5b = Fmt(service, "SELECT Id FROM dbo.Orders WHERE Id IN (1 /* a */, 2 /* b */);",
+            options: new { inListLayout = "inline" });
+        check(!h5b.Aborted && h5b.Report.Verified && h5b.Report.Idempotent
+            && h5b.FormattedSql.Contains("IN (1 /* a */, 2 /* b */);", StringComparison.Ordinal),
+            $"R2-H5b: inListLayout: inline emits block comments inline inside parens and stays idempotent: {h5b.AbortReason ?? h5b.FormattedSql}");
+
+        // H6: Range selection ending with `-- note\n` followed by next statement preserves trailing newline
+        var h6Range = service.Format(new FormatSqlArgs(
+            "select 1; -- note\nSELECT 2;",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 1, 2, 1)));
+        check(!h6Range.Aborted && h6Range.Report.Verified && h6Range.Report.Idempotent
+            && h6Range.FormattedSql == "SELECT 1;  -- note\nSELECT 2;",
+            $"R2-H6: Range ending with `-- note\\n` before next line preserves boundary newline: {h6Range.AbortReason ?? h6Range.FormattedSql}");
+
+        // H7: FROM dbo.Orders WITH (NOLOCK) AS o keeps hints before alias when nolockWith != addWith (e.g. preserve / Normalize OFF)
+        var h7 = Fmt(service, "SELECT o.Id FROM dbo.Orders WITH (NOLOCK) AS o;",
+            options: new { nolockWith = "preserve" },
+            enabledClasses: new { layout = true, casing = true, normalize = false, rewrite = false });
+        check(!h7.Aborted && h7.Report.Verified && h7.Report.Idempotent
+            && h7.FormattedSql.Contains("FROM dbo.Orders WITH (NOLOCK) AS o;", StringComparison.Ordinal),
+            $"R2-H7: Hints before alias stay in original order when Normalize OFF / nolockWith: preserve: {h7.AbortReason ?? h7.FormattedSql}");
+
+        // M1: subqueryParenStyle: preserve and tsqlOptionClauseLayout: preserve handle comments/spaces before `(` / OPTION
+        var m1 = Fmt(service, "SELECT a FROM dbo.Orders WHERE Id IN\n    (SELECT Id FROM dbo.Orders)\n    OPTION (RECOMPILE);",
+            options: new { subqueryParenStyle = "preserve", tsqlOptionClauseLayout = "preserve" });
+        check(!m1.Aborted && m1.Report.Verified && m1.Report.Idempotent
+            && m1.FormattedSql.Contains("IN\n    (", StringComparison.Ordinal)
+            && m1.FormattedSql.Contains("\nOPTION (RECOMPILE);", StringComparison.Ordinal),
+            $"R2-M1: subqueryParenStyle & tsqlOptionClauseLayout preserve breaks across intervening whitespace/comments: {m1.AbortReason ?? m1.FormattedSql}");
+
+        // M2: River whereAnchor + whereAnchorOrPolicy: parenthesize + parenSpace: inside is idempotent
+        var m2 = Fmt(service, "SELECT Id FROM dbo.Orders WHERE a = 1 OR b = 2;",
+            options: new { clauseAlign = "river", whereAnchor = "1=1", whereAnchorOrPolicy = "parenthesize", parenSpace = "inside" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true });
+        check(!m2.Aborted && m2.Report.Verified && m2.Report.Idempotent
+            && m2.FormattedSql.Contains("( a = 1 OR b = 2 )", StringComparison.Ordinal),
+            $"R2-M2: River whereAnchor parenthesize honors parenSpace: inside idempotently: {m2.AbortReason ?? m2.FormattedSql}");
+
+        // M3: Skipped parse-error statement preserves interior CRLF inside multi-line string literal
+        var m3Input = "SELECT 'line1\r\nline2' FROM ???;\r\nSELECT 1;";
+        var m3 = Fmt(service, m3Input,
+            behavior: new { parseFailurePolicy = "skipStatement", lineEndings = "preserve", insertFinalNewline = false });
+        check(!m3.Aborted && m3.Report.Verified && m3.Report.Idempotent
+            && m3.FormattedSql.Contains("'line1\r\nline2'", StringComparison.Ordinal),
+            $"R2-M3: TrimOuterBlankLines preserves interior CRLF in skipped statement string literal: {m3.AbortReason ?? m3.FormattedSql}");
+
+        // M4: Multi-part `..` preserved on column/star; omitted schema matches dbo in UPDATE; cross-db skips autoGenAliases
+        var m4a = Fmt(service, "SELECT MyDb..Orders.Id, MyDb..Orders.* FROM MyDb..Orders;",
+            options: new { autoGenAliases = "initials" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true },
+            catalog: CiCatalog);
+        check(!m4a.Aborted && m4a.Report.Verified && m4a.Report.Idempotent
+            && m4a.FormattedSql.Contains("MyDb..Orders.Id", StringComparison.Ordinal)
+            && m4a.FormattedSql.Contains("MyDb..Orders.*", StringComparison.Ordinal)
+            && m4a.FormattedSql.Contains("FROM MyDb..Orders;", StringComparison.Ordinal),
+            $"R2-M4a: MyDb..Orders.Id and MyDb..Orders.* preserve double-dot and skip autoGenAliases: {m4a.AbortReason ?? m4a.FormattedSql}");
+
+        var m4b = Fmt(service, "UPDATE Orders SET Status = 'Closed' FROM dbo.Orders WHERE Orders.Id = 1;",
+            options: new { autoGenAliases = "initials" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true },
+            catalog: CiCatalog);
+        check(!m4b.Aborted && m4b.Report.Verified && m4b.Report.Idempotent
+            && m4b.FormattedSql.Contains("FROM dbo.Orders\n", StringComparison.Ordinal),
+            $"R2-M4b: UPDATE Orders ... FROM dbo.Orders matches default schema and avoids breaking alias: {m4b.AbortReason ?? m4b.FormattedSql}");
+
+        // M5: Multi-word SQL data types (`DOUBLE PRECISION`, `CHARACTER VARYING(20)`), `!<` / `!>`, multiline ON guard
+        var m5a = Fmt(service, "CREATE TABLE dbo.T (A DOUBLE PRECISION, B CHARACTER VARYING(20), C NATIONAL CHAR(5));");
+        check(!m5a.Aborted && m5a.Report.Verified && m5a.Report.Idempotent
+            && m5a.FormattedSql.Contains("DOUBLE PRECISION", StringComparison.OrdinalIgnoreCase)
+            && m5a.FormattedSql.Contains("CHARACTER VARYING(20)", StringComparison.OrdinalIgnoreCase)
+            && m5a.FormattedSql.Contains("NATIONAL CHAR(5)", StringComparison.OrdinalIgnoreCase),
+            $"R2-M5a: Multi-word SQL data types preserved cleanly: {m5a.AbortReason ?? m5a.FormattedSql}");
+
+        var m5b = Fmt(service, "SELECT a.Id FROM dbo.Orders a JOIN dbo.Customers b ON a.Id !< b.Id AND a.Total !> 100 WHERE a.Id !< ALL (SELECT Id FROM dbo.Customers);",
+            options: new { nlBeforeOn = "on", alignOnEquals = true });
+        check(!m5b.Aborted && m5b.Report.Verified && m5b.Report.Idempotent
+            && m5b.FormattedSql.Contains("!<", StringComparison.Ordinal)
+            && m5b.FormattedSql.Contains("!>", StringComparison.Ordinal),
+            $"R2-M5b: Legacy !< and !> operators preserved in aligned ON and subquery comparison: {m5b.AbortReason ?? m5b.FormattedSql}");
+
+        // M6: Trailing comments after optional commas across UPDATE SET, DECLARE, CREATE TABLE, EXEC, CREATE PROC, VALUES
+        var m6 = Fmt(service, """
+            UPDATE dbo.Orders
+            SET Status = 'A', -- first
+                Total = 10 -- second
+            WHERE Id = 1;
+            DECLARE @a INT = 1, -- alpha
+                    @b INT = 2; -- beta
+            CREATE TABLE dbo.T (
+                Id INT, -- pk
+                Name NVARCHAR(50) -- label
+            );
+            """, options: new { alignEquals = true, alignDdl = true });
+        check(!m6.Aborted && m6.Report.Verified && m6.Report.Idempotent
+            && m6.FormattedSql.Contains("-- first", StringComparison.Ordinal)
+            && m6.FormattedSql.Contains("-- alpha", StringComparison.Ordinal)
+            && m6.FormattedSql.Contains("-- pk", StringComparison.Ordinal),
+            $"R2-M6: Trailing comments after commas attach cleanly across UPDATE SET, DECLARE, CREATE TABLE: {m6.AbortReason ?? m6.FormattedSql}");
+
+        // L1 & L2: GO with multiple trailing comments, WINDOW with comments before it, DECLARE @x INT NOT NULL
+        var l1 = Fmt(service, "SELECT 1;\ngo /* a */ -- b\nSELECT 2;",
+            options: new { goCase = "upper" });
+        check(!l1.Aborted && l1.Report.Verified && l1.Report.Idempotent
+            && l1.FormattedSql.Contains("GO  /* a */ -- b", StringComparison.Ordinal),
+            $"R2-L1: GO with multiple trailing comments preserves all comments on GO line: {l1.AbortReason ?? l1.FormattedSql}");
+
+        var l2 = Fmt(service, "DECLARE @x INT NOT NULL = 1;\nSELECT SUM(Total) OVER w FROM dbo.Orders /* w comment */ WINDOW w AS (PARTITION BY CustomerId);",
+            options: new { kwCase = "upper" });
+        check(!l2.Aborted && l2.Report.Verified && l2.Report.Idempotent
+            && l2.FormattedSql.Contains("@x int NOT NULL = 1;", StringComparison.Ordinal)
+            && l2.FormattedSql.Contains("WINDOW w AS (PARTITION BY CustomerId);", StringComparison.Ordinal),
+            $"R2-L2: DECLARE NOT NULL and WINDOW with intervening comment preserve cleanly: {l2.AbortReason ?? l2.FormattedSql}");
     }
 }

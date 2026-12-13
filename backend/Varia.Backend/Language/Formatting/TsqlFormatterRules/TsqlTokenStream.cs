@@ -239,6 +239,26 @@ internal sealed class TsqlTokenStream
         return null;
     }
 
+    /// <summary>
+    /// Takes a trailing end-of-line comment after <paramref name="itemLastTok"/>, stepping over an optional
+    /// same-line trailing comma (e.g. <c>a = 1, -- note</c> or <c>@p INT, /* note */</c>).
+    /// </summary>
+    public TsqlCommentInfo? TryTakeTrailingCommentAfterOptionalComma(int itemLastTok, int stopBeforeIdx)
+    {
+        if (itemLastTok < 0) return null;
+        var direct = TryTakeTrailingLineComment(itemLastTok, stopBeforeIdx);
+        if (direct is not null) return direct;
+
+        var commaAfter = FindTokenIndex(TSqlTokenType.Comma, itemLastTok + 1, stopBeforeIdx - 1);
+        if (commaAfter >= 0 && !HasNewlineBetween(itemLastTok, commaAfter))
+        {
+            var afterComma = TryTakeTrailingLineComment(commaAfter, stopBeforeIdx);
+            if (afterComma is not null) return afterComma;
+            return TryTakeInlineBlockComment(itemLastTok, commaAfter);
+        }
+        return null;
+    }
+
     public string FormatCommentToken(TSqlParserToken tok, bool allowStyleConversion)
     {
         var orig = tok.Text ?? string.Empty;

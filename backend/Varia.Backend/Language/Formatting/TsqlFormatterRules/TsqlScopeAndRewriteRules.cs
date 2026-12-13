@@ -170,7 +170,8 @@ internal sealed class TsqlScopeAndRewriteRules
         IEnumerable<TableReference>? tableReferences,
         IReadOnlyDictionary<string, IReadOnlyList<string>>? cteColumns,
         TsqlQueryScope? parent = null,
-        NamedTableReference? dmlTarget = null)
+        NamedTableReference? dmlTarget = null,
+        string? dmlTargetAlias = null)
     {
         var scope = new TsqlQueryScope { Parent = parent };
         if (parent is not null)
@@ -184,6 +185,8 @@ internal sealed class TsqlScopeAndRewriteRules
 
         // First collect all existing aliases in this query so autoGenAliases never collides with them.
         var usedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(dmlTargetAlias))
+            usedAliases.Add(dmlTargetAlias);
         var flatRefs = new List<TableReference>();
         if (tableReferences is not null)
         {
@@ -207,15 +210,19 @@ internal sealed class TsqlScopeAndRewriteRules
             switch (tr)
             {
                 case NamedTableReference named:
+                {
+                    var isDmlTarget = dmlTarget is not null && (ReferenceEquals(named, dmlTarget) || SameTableRef(named, dmlTarget));
+                    var effectiveAlias = named.Alias?.Value ?? (isDmlTarget ? dmlTargetAlias : null);
                     AddSchemaObjectSource(
                         scope,
                         named,
                         named.SchemaObject,
-                        named.Alias?.Value,
-                        skipAutoAlias: dmlTarget is not null && (ReferenceEquals(named, dmlTarget) || SameTableRef(named, dmlTarget)),
+                        effectiveAlias,
+                        skipAutoAlias: isDmlTarget,
                         usedAliases,
                         cteColumns);
                     break;
+                }
 
                 case SchemaObjectFunctionTableReference tvf when IsLegacyTableHintCall(tvf):
                     AddSchemaObjectSource(
@@ -344,14 +351,15 @@ internal sealed class TsqlScopeAndRewriteRules
             if (cat is not null)
             {
                 cols = cat.Columns;
-                complete = true;
+                complete = cat.ColumnsComplete;
                 catalogName = cat.Name;
                 resolvedSchema = cat.Schema;
             }
         }
 
         string? generatedAlias = null;
-        if (CanAutoGenAliases && string.IsNullOrEmpty(explicitAlias) && !string.IsNullOrEmpty(bareName) && !skipAutoAlias)
+        var hasDatabaseOrServer = schemaObject.DatabaseIdentifier is not null || schemaObject.ServerIdentifier is not null;
+        if (CanAutoGenAliases && string.IsNullOrEmpty(explicitAlias) && !string.IsNullOrEmpty(bareName) && !skipAutoAlias && !hasDatabaseOrServer)
         {
             generatedAlias = GenerateAlias(bareName, options.AutoGenAliases, usedAliases);
             usedAliases.Add(generatedAlias);
@@ -736,12 +744,19 @@ internal sealed class TsqlScopeAndRewriteRules
         }
     }
 
-    private static bool SameTableRef(NamedTableReference a, NamedTableReference b) =>
+    private bool SameTableRef(NamedTableReference a, NamedTableReference b) =>
         SameSchemaObject(a.SchemaObject, b.SchemaObject);
 
-    private static bool SameSchemaObject(SchemaObjectName a, SchemaObjectName b) =>
-        string.Equals(a.BaseIdentifier?.Value, b.BaseIdentifier?.Value, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(a.SchemaIdentifier?.Value, b.SchemaIdentifier?.Value, StringComparison.OrdinalIgnoreCase);
+    private bool SameSchemaObject(SchemaObjectName a, SchemaObjectName b)
+    {
+        var defaultSchema = metadata?.DefaultSchema ?? "dbo";
+        var aSchema = string.IsNullOrEmpty(a.SchemaIdentifier?.Value) ? defaultSchema : a.SchemaIdentifier.Value;
+        var bSchema = string.IsNullOrEmpty(b.SchemaIdentifier?.Value) ? defaultSchema : b.SchemaIdentifier.Value;
+        return string.Equals(a.BaseIdentifier?.Value, b.BaseIdentifier?.Value, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(aSchema, bSchema, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.DatabaseIdentifier?.Value, b.DatabaseIdentifier?.Value, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.ServerIdentifier?.Value, b.ServerIdentifier?.Value, StringComparison.OrdinalIgnoreCase);
+    }
 
     private static List<string> InferQueryOutputColumns(
         QueryExpression? query,
