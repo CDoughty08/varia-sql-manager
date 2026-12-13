@@ -4,12 +4,13 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { menuForTarget } from '../src/renderer/src/menus/targets'
-import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd } from '../src/renderer/src/results/cell-preview'
+import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
+import * as editor from '../src/renderer/src/editor/create-editor'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { settingDef } from '../src/shared/settings/catalog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import type { ResultHandle, RowWindow, WindowOptions, WindowShape } from '../src/renderer/src/results/ResultClient'
+import type { CellValue, ResultHandle, RowWindow, WindowOptions, WindowShape } from '../src/renderer/src/results/ResultClient'
 import type { GridViewState, TabResults } from '../src/renderer/src/results/ResultsService'
 import { GridView } from '../src/renderer/src/grid/GridView'
 import { workbenchFixture } from './fixtures/workbench'
@@ -136,7 +137,181 @@ describe('cell preview commands and menus', () => {
   })
 })
 
+/** A stable entry whose sort, result and residence can change independently while the panel stays mounted. */
+function previewFixture(monaco?: object) {
+  const asked: { row: number; format?: string; signal?: AbortSignal; resolve(value: CellValue): void }[] = []
+  let snapshot = { state: 'complete', rowsAvailable: 3, revision: 0 }
+  const handle = (resultId: number, view?: number) => ({
+    key: { generation: 1, resultId, view },
+    getSnapshot: () => snapshot, subscribe: () => () => {},
+    getCell: (row: number, _col: number, o: { format?: string; signal?: AbortSignal }) => new Promise<CellValue>(resolve => {
+      asked.push({ row, ...o, resolve })
+    })
+  })
+  const descriptor = { columns: [{ name: 'payload', dataType: 'json', wire: 'text', role: 'json' }] }
+  let entry = { key: 'e1', number: 1, descriptor, handle: handle(1) }
+  let view = handle(1, 2), row = 0, holds = 0
+  const empty = { subscribe: () => () => {}, getSnapshot: () => 0 }
+  const settings = { values: { 'queryResults.grid.cellPreviewWidth': 380 } }
+  const results = {
+    ...empty, selections: empty, selection: () => ({ entry: 'e1', active: { row, column: 0 } }),
+    sortOf: () => ({ view }), focusedEntry: () => entry,
+    holdView: () => {
+      holds++
+      let held = true
+      return () => { if (held) holds--; held = false }
+    }
+  }
+  const workbench = {
+    monaco, results, menuTargets: { register: () => {} }, settings: { ...empty, getSnapshot: () => settings }
+  } as unknown as Workbench
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  cleanups.push(() => { act(() => root.unmount()); container.remove() })
+  const render = (paneVisible: boolean, next = row) => {
+    row = next
+    const tab = { queryId: 'query', sets: [entry] } as unknown as TabResults
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(CellPreviewPanel, { tabId: 't', tab, shown: 'e1', paneVisible }) })) })
+  }
+  return {
+    asked, render, holds: () => holds,
+    answer: (index: number, text: string) => act(async () => {
+      asked[index].resolve({ text, formatted: !!asked[index].format, isNull: false, truncated: false, error: false })
+    }),
+    pin: () => act(() => { container.querySelector<HTMLButtonElement>('[aria-label="Pin Cell Preview"]')!.click() }),
+    pinned: () => !!container.querySelector('[aria-label="Unpin Cell Preview"]'),
+    canCopy: () => container.querySelector<HTMLButtonElement>('.cell-preview-copy')?.disabled === false,
+    metadata: () => { entry = { ...entry, descriptor: { ...descriptor } } },
+    sort: () => { view = handle(1, 3) },
+    remoteSort: () => {
+      const separate = snapshot
+      snapshot = { ...snapshot, revision: 2 }
+      view = { ...handle(2), getSnapshot: () => separate }
+    },
+    replace: () => { entry = { ...entry, handle: handle(2) }; view = handle(2, 1) },
+    revise: () => { snapshot = { ...snapshot, revision: 1 } },
+    lose: () => { snapshot = { ...snapshot, state: 'lost' } }
+  }
+}
+
 describe('CellPreviewPanel component', () => {
+  it('reads only the latest visible cell and aborts both raw and formatted reads on hide', async () => {
+    const panel = previewFixture()
+    panel.render(false)
+    panel.render(false, 1)
+    panel.render(false, 2)
+    expect(panel.asked).toHaveLength(0)
+    panel.render(true)
+    expect(panel.asked[0].row).toBe(2)
+    expect(panel.holds()).toBe(1)
+    panel.render(false)
+    expect(panel.holds()).toBe(0)
+    expect(panel.asked[0].signal?.aborted).toBe(true)
+    const large = '{"x":"' + 'x'.repeat(previewWorkerThreshold) + '"}'
+    await panel.answer(0, large)
+    expect(panel.asked).toHaveLength(1)
+    panel.render(true, 1)
+    await panel.answer(1, large)
+    expect(panel.asked[2]).toMatchObject({ row: 1, format: 'json' })
+    expect(panel.holds()).toBe(1)
+    panel.render(false)
+    expect(panel.holds()).toBe(0)
+    expect(panel.asked[2].signal?.aborted).toBe(true)
+    await panel.answer(2, 'obsolete')
+    expect(panel.canCopy()).toBe(false)
+    panel.render(true)
+    expect(panel.asked).toHaveLength(4)
+    await panel.answer(3, '{}')
+    expect(panel.canCopy()).toBe(true)
+  })
+
+  it('does not read an obsolete explicit target when selection and visibility change together', () => {
+    const panel = previewFixture()
+    panel.render(false)
+    act(() => { cellPreviewRequests.request({ tabId: 't', entry: 'e1', row: 1, column: 0 }) })
+    panel.render(true, 2)
+    expect(panel.asked.map(item => item.row)).toEqual([2])
+  })
+
+  it('does not restart an in-flight raw or formatted read when only the descriptor is republished', async () => {
+    const panel = previewFixture()
+    panel.render(true)
+    panel.metadata()
+    panel.render(true)
+    expect(panel.asked).toHaveLength(1)
+    await panel.answer(0, '{"x":"' + 'x'.repeat(previewWorkerThreshold) + '"}')
+    panel.metadata()
+    panel.render(true)
+    expect(panel.asked.map(read => read.format)).toEqual([undefined, 'json'])
+    expect(panel.holds()).toBe(1)
+  })
+
+  it('releases the Monaco model and cancels a pending fill on hide, then rebuilds from the pin without a read', async () => {
+    const instance = { updateOptions: vi.fn(), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
+    const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(71)
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+    cleanups.push(() => { create.mockRestore(); frame.mockRestore(); cancel.mockRestore() })
+    const createModel = vi.fn(() => ({
+      updateOptions: vi.fn(), setValue: vi.fn(), dispose: vi.fn(), getLanguageId: () => 'json'
+    }))
+    const panel = previewFixture({ editor: { createModel } })
+    panel.render(false)
+    expect(create).not.toHaveBeenCalled()
+    panel.render(true)
+    await panel.answer(0, '{"x":"' + 'x'.repeat(previewWorkerThreshold) + '"}')
+    await panel.answer(1, 'x'.repeat(previewWorkerThreshold))
+    expect(createModel).toHaveBeenCalledTimes(1)
+    const model = createModel.mock.results[0].value
+    expect(model.setValue).toHaveBeenCalled()
+    panel.pin()
+    panel.render(false)
+    expect(cancel).toHaveBeenCalledWith(71)
+    expect(model.dispose).toHaveBeenCalledTimes(1)
+    expect(instance.setModel).toHaveBeenLastCalledWith(null)
+    panel.render(true)
+    expect(createModel).toHaveBeenCalledTimes(2)
+    expect(createModel.mock.results[1].value.setValue).toHaveBeenCalled()
+    expect(panel.asked).toHaveLength(2)
+  })
+
+  it('pins a remote sorted cell to the base result even if the view has its own revision', async () => {
+    const panel = previewFixture()
+    panel.remoteSort()
+    panel.render(true)
+    await panel.answer(0, '{}')
+    panel.pin()
+    expect(panel.pinned()).toBe(true)
+    panel.render(false)
+    panel.sort()
+    panel.render(true, 1)
+    expect(panel.pinned()).toBe(true)
+    expect(panel.asked).toHaveLength(1)
+    panel.revise()
+    panel.render(true)
+    expect(panel.pinned()).toBe(false)
+  })
+
+  it.each(['replace', 'revise', 'lose'] as const)('restores a frozen pin without reading after sorting, and drops it on %s', async change => {
+    const panel = previewFixture()
+    panel.render(true)
+    await panel.answer(0, '{}')
+    panel.pin()
+    panel.render(false)
+    panel.sort()
+    panel.render(true, 1)
+    expect(panel.pinned()).toBe(true)
+    expect(panel.canCopy()).toBe(true)
+    expect(panel.asked).toHaveLength(1)
+    panel[change]()
+    panel.render(false)
+    expect(panel.pinned()).toBe(false)
+    expect(panel.asked).toHaveLength(1)
+    panel.render(true)
+    expect(panel.canCopy()).toBe(false)
+    expect(panel.asked.map(item => item.row)).toEqual(change === 'lose' ? [0] : [0, 1])
+  })
+
   it('loads the selected cell, renders metadata and copy raw, and honors pin state', async () => {
     const getCell = vi.fn(async (_row: number, col: number) => col === 0
       ? { isNull: false, text: '{"env":"prod","tags":["a","b"]}', truncated: false, error: false }

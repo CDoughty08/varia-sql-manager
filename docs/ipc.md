@@ -2561,8 +2561,11 @@ cells and 4,000,000 characters; 1,024 characters per cell by default, at most 2,
 'json'` pretty-prints it with `doc-format.ts` unless only a prefix is stored, and reports `formatted`) and `close`, plus
 `onQueryEvent`, `onMemory`, `onGeneration` and `applySummary`. It forgets a result once released or its generation is
 gone (handles report `released` or `lost`). The grid reads tiles of 128 rows × 32 columns, at most 512 characters per
-displayed cell, through one shared window cache of 256 windows and 16,777,216 UTF-16 units (LRU, indexed by result). A
-tile is re-read only from where its rows end: newly arrived rows (at most 10 reads a second), or the rest at once when
+displayed cell, through one shared window cache of 256 windows and 16,777,216 UTF-16 units (LRU, indexed by result).
+
+Between the renderer and its worker, prefetch has a request ID and a completion reply. It can share a read
+without pinning pages. Hiding a grid withdraws its interest, including requests waiting for worker attachment.
+A shared read is cancelled only after its last consumer leaves. A tile is re-read only from where its rows end: newly arrived rows (at most 10 reads a second), or the rest at once when
 the worker answered short because the pages exceed its cache. `release(keys)` closes up to 1,024 results a request (a
 run's sets at once on re-execute, tab close or Close Results, so the port's 64-request cap is not hit); ids wait while
 the port is down, and `TOO_MANY_REQUESTS` refusals are re-sent after 250 ms. A failed worker is recreated and

@@ -39,9 +39,9 @@ const released = 'These results were closed. Execute the query again to see them
 
 interface CachedPage { readonly id: string; readonly result: string; readonly firstRow: number; readonly rowCount: number; readonly view: PageView; readonly bytes: number }
 interface Read { readonly rid: number; readonly key: ResultKey; readonly result: string; readonly wires: readonly WireKind[]; nextRow: number; readonly end: number; readonly waiters: Set<Waiter>; cancelled: boolean }
-/** A window, cell or prefetch waiting for reads. Prefetches have no id and are never answered. */
+/** Prefetches can share a read with windows, cells and measurements without pinning pages. */
 interface Waiter {
-  readonly id: number | undefined
+  readonly id: number
   readonly key: ResultKey
   readonly result: string
   readonly wires: readonly WireKind[]
@@ -97,7 +97,7 @@ export class ResultsWorkerCore {
   private readonly indexes = new Map<string, CachedPage[]>()
   private readonly reads = new Map<number, Read>()
   private readonly waiters = new Map<number, Waiter>()
-  private readonly prefetches = new Set<Waiter>()
+  private readonly prefetches = new Map<number, Waiter>()
   private readonly closes = new Map<number, number>()
   /** results.rowBytes requests in flight: the page's id by rid. */
   private readonly sizes = new Map<number, number>()
@@ -151,7 +151,7 @@ export class ResultsWorkerCore {
   attach(port: PortLike): void {
     if (this.port && this.port !== port) {
       this.endLives(() => true, 'PORT_CLOSED', portClosed)
-      for (const waiter of [...this.waiters.values(), ...this.prefetches]) {
+      for (const waiter of [...this.waiters.values(), ...this.prefetches.values()]) {
         this.finishWaiter(waiter)
         this.error(waiter.id, 'PORT_CLOSED', portClosed)
       }
@@ -182,7 +182,7 @@ export class ResultsWorkerCore {
       case 'attach': return
       case 'window': return this.window(request)
       case 'cell': return this.cell(request.id, request.key, request.wires, request.row, request.col, request.format)
-      case 'prefetch': return this.prefetch(request.key, request.wires, request.first, request.count)
+      case 'prefetch': return this.prefetch(request.id, request.key, request.wires, request.first, request.count)
       case 'cancel': return this.cancel(request.id)
       case 'close': return this.close(request.id, request.generation, request.resultIds)
       case 'rowBytes': return this.rowBytes(request)
@@ -239,8 +239,8 @@ export class ResultsWorkerCore {
     return rid
   }
 
-  private error(id: number | undefined, code: ErrorCode, message: string): void {
-    if (id !== undefined) this.post({ type: 'error', id, code, message })
+  private error(id: number, code: ErrorCode, message: string): void {
+    this.post({ type: 'error', id, code, message })
   }
 
   /** Requests for another generation than the current one can never be served. Before the first backend message the
@@ -259,7 +259,7 @@ export class ResultsWorkerCore {
       const rows = this.covered(resultOf(request.key), bounded.first, count)
       const { text, flags } = this.build(bounded, rows)
       this.post({ type: 'window', id: request.id, first: bounded.first, count: rows, colStart, colEnd, text, flags }, [flags.buffer])
-    }, request.viewer)
+    }, { viewer: request.viewer })
   }
 
   /** The widest display text per column over the rows asked for (those cached once the reads end), in monospace
@@ -314,18 +314,19 @@ export class ResultsWorkerCore {
     })
   }
 
-  private prefetch(key: ResultKey, wires: readonly WireKind[], first: number, count: number): void {
-    this.wait(undefined, key, wires, Math.max(0, first), Math.max(0, Math.min(count, this.limits.readRows)), () => {})
+  private prefetch(id: number, key: ResultKey, wires: readonly WireKind[], first: number, count: number): void {
+    this.wait(id, key, wires, Math.max(0, first), Math.max(0, Math.min(count, this.limits.readRows)),
+      () => this.post({ type: 'prefetched', id }), { prefetch: true })
   }
 
-  private wait(id: number | undefined, key: ResultKey, wires: readonly WireKind[], first: number, count: number, answer: () => void, viewer?: number): void {
+  private wait(id: number, key: ResultKey, wires: readonly WireKind[], first: number, count: number, answer: () => void, { viewer, prefetch }: { viewer?: number; prefetch?: boolean } = {}): void {
     if (this.stale(key)) return this.error(id, 'RESULT_UNAVAILABLE', resultUnavailable)
     const result = resultOf(key)
     const waiter: Waiter = { id, key, result, wires, first, count, reads: new Set(), settle: () => this.finishWaiter(waiter, answer) }
     const gaps = this.missing(result, first, first + count)
     if (gaps.length === 0) return waiter.settle()
     if (!this.port) return this.error(id, 'PORT_CLOSED', portClosed)
-    if (id === undefined) this.prefetches.add(waiter)
+    if (prefetch) this.prefetches.set(id, waiter)
     else this.waiters.set(id, waiter)
     // Share only rows still to come. Cancelling a wider window can evict the prefix of a read another window needs.
     const flying = [...this.reads.values()].filter(item => !item.cancelled && item.result === result && item.nextRow < item.end).sort((a, b) => a.nextRow - b.nextRow)
@@ -350,9 +351,9 @@ export class ResultsWorkerCore {
   }
 
   private finishWaiter(waiter: Waiter, answer?: () => void): void {
-    const pinned = waiter.id !== undefined && this.waiters.get(waiter.id) === waiter
+    const pinned = this.waiters.get(waiter.id) === waiter
     if (pinned) this.waiters.delete(waiter.id)
-    this.prefetches.delete(waiter)
+    this.prefetches.delete(waiter.id)
     for (const read of waiter.reads) read.waiters.delete(waiter)
     waiter.reads.clear()
     // A cell retry can reuse this id, so unlink first. A pending window can pin more pages than fit (even beyond
@@ -417,7 +418,7 @@ export class ResultsWorkerCore {
       this.post({ type: 'liveEnd', id, result: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
       return
     }
-    const waiter = this.waiters.get(id)
+    const waiter = this.waiters.get(id) ?? this.prefetches.get(id)
     if (!waiter) return
     const reads = [...waiter.reads]
     this.finishWaiter(waiter)
@@ -610,7 +611,7 @@ export class ResultsWorkerCore {
   private backend(generation: number, status: BackendStatus): void {
     if (generation !== this.generation) {
       this.generation = generation
-      for (const waiter of [...this.waiters.values(), ...this.prefetches]) {
+      for (const waiter of [...this.waiters.values(), ...this.prefetches.values()]) {
         if (waiter.key.generation === generation) continue
         this.finishWaiter(waiter)
         this.error(waiter.id, 'RESULT_UNAVAILABLE', resultUnavailable)

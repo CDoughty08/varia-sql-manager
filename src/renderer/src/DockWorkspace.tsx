@@ -96,12 +96,15 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
   // Compare and Match require Results on screen. Minimize and restore can leave both focus and dock state unchanged.
   useEffect(() => {
     const page = resultsDocument ? documentPage(resultsDocument) : workbench.live.page
-    const refresh = () => workbench.commands.notifyWorkspaceChanged()
+    const refresh = () => {
+      shown.resultsVisibilityChanged()
+      workbench.commands.notifyWorkspaceChanged()
+    }
     const stop = page.subscribe(refresh)
     // The new owner may already have changed visibility before the subscription moved.
     refresh()
     return stop
-  }, [resultsDocument, workbench.live, workbench.commands])
+  }, [resultsDocument, shown, workbench.live, workbench.commands])
 
   function revealOutput(view: OutputPaneId | undefined, options?: { focus?: boolean }) {
     const shell = shellRef.current

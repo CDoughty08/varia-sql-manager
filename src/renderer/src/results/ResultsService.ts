@@ -393,6 +393,8 @@ export interface TabResults {
 export interface GridViewState {
   topRow: number; virtualTop: number; scrollLeft: number; widths?: Float64Array
   userSized?: Set<number>; sized: boolean; selection?: GridSelection
+  /** Opt-in for this comparison's statistics. A replacement result starts without it. */
+  profileStatistics?: boolean
   /** A follow-tail grid (a live log): whether its last frame showed the last row. A grid built over a state with false
    *  opens where it was rather than at the tail. */
   following?: boolean
@@ -410,7 +412,12 @@ export interface GridViewState {
  * has one), `focused` the entry whose grid last had the focus, `collapsed` the entries shown as their caption alone (a
  * caption toggles it), `grids` each grid's own state.
  */
-export interface TabViewState { stackScrollTop: number; weights?: ReadonlyMap<EntryKey, number>; focused?: EntryKey; grids: Map<EntryKey, GridViewState>; collapsed: ReadonlySet<EntryKey> }
+export interface TabViewState {
+  stackScrollTop: number; weights?: ReadonlyMap<EntryKey, number>; focused?: EntryKey
+  grids: Map<EntryKey, GridViewState>; collapsed: ReadonlySet<EntryKey>
+  /** The grid last focused in this query, even when a toolbar or a caption now has focus. */
+  profiled?: { readonly entry: EntryKey; readonly ordinal?: number }
+}
 /** How a view is drawn, read from its grid state: transposed or as a table, and, transposed, the column that heads its
  *  drawn columns (Using Column as Headers). */
 export interface ViewOrientation { readonly transposed: boolean; readonly headerColumn?: number }
@@ -754,13 +761,14 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     // The focus follows a group by its ordinal into the next run, as names and highlights do; nothing derived is rebuilt,
     // so a focused Pivot leaves the focus on its group's Table, and a focused comparison leaves none.
     // A run that ended before it returned that group passes the wish on.
-    const was = this.views.get(tabId)?.focused, previous = this.runs.get(tabId)
+    const { focused: was, profiled } = this.views.get(tabId) ?? {}, previous = this.runs.get(tabId)
     const refocus = was === undefined || was === summaryEntryKey ? previous?.refocus : previous?.slots.get(was)?.group
     this.disposeRun(tabId)
     this.clearJobNotice(tabId)
     this.selectionAnnounced.delete(tabId)
     const multi: MultiRunState | undefined = o.multi && o.multi.targets.length > 0 ? { mode: o.multi.mode, targets: initialMultiTargetStates(o.multi.targets) } : undefined
     const viewState = emptyView()
+    if (profiled?.ordinal !== undefined && profiled.ordinal > 0 && !multi && !o.bare) viewState.profiled = profiled
     if (multi) viewState.focused = summaryEntryKey
     this.views.set(tabId, viewState)
     const run: Run = {
@@ -2618,9 +2626,10 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     run.entries.set(entry.key, entry)
     run.slots.set(entry.key, { view: 'table', group: entry.ordinal, revision: 1, sources: [] })
     run.shape = undefined
+    const view = this.viewState(run.tabId)
+    if (view.profiled && view.profiled.ordinal === entry.ordinal) view.profiled = { entry: entry.key, ordinal: entry.ordinal }
     if (run.refocus === entry.ordinal) {
       run.refocus = undefined
-      const view = this.viewState(run.tabId)
       view.focused ??= entry.key
     }
   }
@@ -3210,6 +3219,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       }
       if (!view) continue
       view.grids.delete(key)
+      if (view.profiled?.entry === key) view.profiled = undefined
       if (view.collapsed.has(key)) { collapsed ??= new Set(view.collapsed); collapsed.delete(key) }
       // The others keep their shares of what is left.
       if (view.weights?.has(key)) { weights ??= new Map(view.weights); weights.delete(key) }

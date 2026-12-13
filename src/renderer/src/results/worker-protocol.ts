@@ -78,7 +78,7 @@ export type WorkerRequest =
   | MeasureRequest
   /** One cell's whole stored value; with `format`, pretty-printed as XML or JSON when it is well formed and complete. */
   | { readonly type: 'cell'; readonly id: number; readonly key: ResultKey; readonly wires: readonly WireKind[]; readonly row: number; readonly col: number; readonly format?: ValueFormat }
-  | { readonly type: 'prefetch'; readonly key: ResultKey; readonly wires: readonly WireKind[]; readonly first: number; readonly count: number }
+  | { readonly type: 'prefetch'; readonly id: number; readonly key: ResultKey; readonly wires: readonly WireKind[]; readonly first: number; readonly count: number }
   | { readonly type: 'cancel'; readonly id: number }
   | { readonly type: 'close'; readonly id: number; readonly generation: number; readonly resultIds: readonly number[] }
   /** Row sizes (results.rowBytes), relayed to main as they are. */
@@ -118,6 +118,7 @@ export type WorkerRequest =
 
 /** Worker → UI. A window's `flags` buffer and a measure's `widths` buffer are transferred. */
 export type WorkerResponse =
+  | { readonly type: 'prefetched'; readonly id: number }
   | { readonly type: 'window'; readonly id: number; readonly first: number; readonly count: number; readonly colStart: number; readonly colEnd: number; readonly text: string[]; readonly flags: Uint8Array }
   | { readonly type: 'measure'; readonly id: number; readonly rows: number; readonly widths: Uint16Array }
   | { readonly type: 'cell'; readonly id: number; readonly text: string; readonly isNull: boolean; readonly truncated: boolean; readonly error: boolean; readonly formatted: boolean }

@@ -83,7 +83,8 @@ export interface ResultHandle extends Disposable {
   getWindow(first: number, count: number, o?: WindowOptions): Promise<RowWindow>
   /** A window fetched recently with the same arguments, from the client's window cache, without asking the worker. */
   peekWindow(first: number, count: number, o?: WindowShape): RowWindow | undefined
-  prefetch(first: number, count: number): void
+  /** Warm worker pages without pinning them. Aborting withdraws only this caller's interest. */
+  prefetch(first: number, count: number, signal?: AbortSignal): void
   /** The widest display text of each column in [colStart, colEnd) over the rows, in monospace columns (≤ 512). */
   measure(first: number, count: number, colStart: number, colEnd: number, signal?: AbortSignal): Promise<{ rows: number; widths: Uint16Array }>
   /** The full stored value of one cell; with `format`, the worker pretty-prints it (`formatted`) when it can. */
@@ -307,6 +308,7 @@ export class ResultClient implements Disposable {
   readonly windows: WindowCache
   private worker: WorkerLike
   private attached!: Promise<void>
+  private awaitingPort!: Set<(error?: Error) => void>
   private resolveAttached!: () => void
   private rejectAttached!: (error: Error) => void
   private expecting = false
@@ -382,9 +384,13 @@ export class ResultClient implements Disposable {
         const s = shape(o)
         return this.windows.get(WindowCache.key(state.id, Math.max(0, Math.floor(first)), Math.floor(count), s.colStart, s.colEnd, s.maxCellChars, s.display))
       },
-      prefetch: (first, count) => {
-        if (state.snapshot.state === 'lost' || state.snapshot.state === 'released' || this.failure) return
-        void this.attached.then(() => this.worker.postMessage({ type: 'prefetch', key: state.key, wires: state.wires, first, count: Math.min(count, state.snapshot.rowsAvailable - first) }), () => {})
+      prefetch: (first, count, signal) => {
+        const revision = state.snapshot.revision
+        void this.request(id => {
+          this.usable(state)
+          if (state.handle !== handle || state.snapshot.revision !== revision) throw abortError()
+          return { type: 'prefetch', id, key: state.key, wires: state.wires, first, count: Math.min(count, state.snapshot.rowsAvailable - first) }
+        }, signal).catch(() => { /* Speculation only. The grid asks for visible rows independently. */ })
       },
       measure: async (first, count, colStart, colEnd, signal) => {
         this.usable(state)
@@ -863,6 +869,7 @@ export class ResultClient implements Disposable {
     this.window.removeEventListener('message', this.onWindowMessage)
     if (this.closeRetry !== undefined) this.timers.clearTimeout(this.closeRetry)
     this.worker.terminate()
+    this.rejectAttached(new ResultError('PORT_CLOSED', closedSentence))
     this.rejectAll(new ResultError('PORT_CLOSED', closedSentence))
     this.endLives({ ok: false, error: closedSentence, code: 'PORT_CLOSED' })
     this.queryListeners.clear()
@@ -904,8 +911,10 @@ export class ResultClient implements Disposable {
     const worker = this.createWorker()
     this.portReady = false
     this.attached = new Promise((resolve, reject) => { this.resolveAttached = resolve; this.rejectAttached = reject })
-    // A request made before the port arrives waits for it; one that never arrives is reported where it is awaited.
-    this.attached.catch(() => {})
+    // Use one subscription per worker. An abandoned request can detach even if the port never arrives.
+    const waiting = new Set<(error?: Error) => void>()
+    this.awaitingPort = waiting
+    this.attached.then(() => { for (const finish of waiting) finish() }, error => { for (const finish of waiting) finish(error) })
     worker.addEventListener('message', event => { if (this.worker === worker) this.received(event.data) })
     worker.addEventListener('error', () => { if (this.worker === worker) this.workerFailed() })
     worker.addEventListener('messageerror', () => { if (this.worker === worker) this.workerFailed() })
@@ -966,13 +975,35 @@ export class ResultClient implements Disposable {
     for (const request of pending) request.reject(error)
   }
 
+  private waitForPort(signal: AbortSignal): Promise<void> {
+    const waiting = this.awaitingPort
+    return new Promise((resolve, reject) => {
+      const abort = () => finish(abortError())
+      const finish = (error?: Error) => {
+        waiting.delete(finish)
+        signal.removeEventListener('abort', abort)
+        if (error) reject(error)
+        else resolve()
+      }
+      waiting.add(finish)
+      signal.addEventListener('abort', abort, { once: true })
+    })
+  }
+
   /** Sends a worker request. Aborting it rejects at once; with `late`, an answer that still comes (sent before the cancel
    *  reached the worker) goes to `late`, and the worker's answer to the cancel ends the wait. */
   private async request(build: (id: number) => WorkerRequest, signal?: AbortSignal, late?: (message: WorkerResponse) => void, progress?: OperationProgressListener): Promise<WorkerResponse> {
+    if (this.disposed) throw new ResultError('PORT_CLOSED', closedSentence)
     if (this.failure) throw new ResultError('RESULT_DECODER_FAILED', this.failure)
-    await this.attached
     if (signal?.aborted) throw abortError()
+    const worker = this.worker
+    if (signal && this.expecting) await this.waitForPort(signal)
+    else await this.attached
+    if (signal?.aborted) throw abortError()
+    if (this.disposed) throw new ResultError('PORT_CLOSED', closedSentence)
+    if (this.worker !== worker || this.failure) throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
     const id = this.nextId++
+    const request = build(id)
     return new Promise<WorkerResponse>((resolve, reject) => {
       const onAbort = () => {
         if (!this.pending.has(id)) return
@@ -987,13 +1018,18 @@ export class ResultClient implements Disposable {
         reject: error => { signal?.removeEventListener('abort', onAbort); reject(error) },
         ...progress ? { progress } : {}
       })
-      this.worker.postMessage(build(id))
+      try { worker.postMessage(request) }
+      catch (error) {
+        this.pending.delete(id)
+        signal?.removeEventListener('abort', onAbort)
+        reject(error)
+      }
     })
   }
 
   private received(message: WorkerResponse): void {
     switch (message.type) {
-      case 'window': case 'cell': case 'closed': case 'rowBytes': case 'measure': case 'stats': case 'liveUpdated': case 'view': case 'viewClosed': case 'identity': case 'search': case 'profile': case 'selectionStats': case 'distinct': case 'combined': {
+      case 'window': case 'prefetched': case 'cell': case 'closed': case 'rowBytes': case 'measure': case 'stats': case 'liveUpdated': case 'view': case 'viewClosed': case 'identity': case 'search': case 'profile': case 'selectionStats': case 'distinct': case 'combined': {
         const pending = this.pending.get(message.id)
         this.pending.delete(message.id)
         pending?.resolve(message)
@@ -1200,11 +1236,15 @@ export class ResultClient implements Disposable {
     const revision = state.snapshot.revision
     let response: WorkerResponse
     try {
-      response = await this.request(id => ({
-        type: 'window', id, key: state.key, wires: state.wires, first: start, count: rows, colStart, colEnd, maxCellChars,
-        textBudget: Math.min(o.textBudget ?? 1_000_000, wire.worker.windowCharacters), ...display ? { display: true } : {}, ...o.viewer === undefined ? {} : { viewer: o.viewer }
-      }), o.signal)
+      response = await this.request(id => {
+        this.usable(state)
+        return {
+          type: 'window', id, key: state.key, wires: state.wires, first: start, count: rows, colStart, colEnd, maxCellChars,
+          textBudget: Math.min(o.textBudget ?? 1_000_000, wire.worker.windowCharacters), ...display ? { display: true } : {}, ...o.viewer === undefined ? {} : { viewer: o.viewer }
+        }
+      }, o.signal)
     } finally { this.windowRequests-- }
+    if (o.signal?.aborted) throw abortError()
     if (response.type !== 'window') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
     if (state.snapshot.revision !== revision) return { first: start, count: 0, colStart, colEnd, text: [], flags: new Uint8Array(0) }
     const window: RowWindow = { first: response.first, count: response.count, colStart: response.colStart, colEnd: response.colEnd, text: response.text, flags: response.flags }
