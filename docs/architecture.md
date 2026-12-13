@@ -113,6 +113,9 @@ only when a summary line stops being true.
   most one backend generation and never re-sent. UI result caches are 256 windows and 16 Mi units; the worker cache is
   64 MiB.
 - **Failures are values.** IPC returns `{ ok: false, error }`, and the UI stays responsive.
+- **Development profile.** The unpackaged development launcher selects the checkout's private `.varia-dev/` for
+  Electron user and session data before creating stores or taking the instance lock. Startup stops if isolation
+  fails. The Vite renderer serves source and dependency directories only. Smoke runs still supply their own profiles.
 - **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts.json`, `inspector-vitals.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
   quarantined, never overwritten. `src/main/shortcut-store.ts` re-reads before every write, refuses a stale save with
   `STALE` by revision, salvages damaged entries and keeps unknown records verbatim.
@@ -129,6 +132,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   fails, startup stops and the next launch retries. The directory itself records completion. Session and library
   deletions cannot trigger another import. The SQL layout upgrade uses the same versioned marker. Layout files,
   appearance, shortcuts, search index keys and SSIS stores remain in their original locations.
+- **SQL layout compatibility.** `src/shared/legacy-sql-layouts.ts` owns the SQL v1–3 pane catalogue, validation and
+  conversion used by the v4 reader. The live SQL dock still uses v3. The future split owner in `results/output-split.ts`
+  keeps each query's position and fractions in memory. Only the last position and last completed Below and Right
+  fractions use `varia.split.queryOutput.*` in page storage. A pending Below seed needs a valid saved fraction
+  before acknowledgement. Failed reads or writes leave the seed pending for retry.
 - **Profile files and the 0.9.0 migration.** The current names are `mssql-connections.json`,
   `bigquery-connections.json`, `mssql-saved-passwords.json`, `WorkbenchSession/` and `WorkbenchAutoRecover/`
   (`profileFiles` in `src/main/profile-migration.ts`). Before the affected stores read, startup resumes any unfinished
@@ -668,10 +676,16 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   (READ UNCOMMITTED, or READ COMMITTED for an SSISDB with RCSI; LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW), under the live
   gates and one budget per probe (shared by an `ActivityReader` probe's statements); failures are values that back off.
   The out-of-band open-transaction observer (`Plans/TxnObserverSql.cs`, run by `SqlService.TransactionObserver.cs`) mirrors `LivePlanSql`'s three permission scopes and `LiveSql` lint to query `sys.dm_exec_sessions`, `sys.dm_exec_connections`, and `sys.dm_tran_active_transactions` on a separate short-timeout pooled connection by `(@spid, @client)`.
+- **Execution plan memory.** `PlanPreparationCache` limits concurrent assembly independently of XML reads.
+  Its `MountedPlans` registry charges models held by the viewer even after cache eviction and reserves
+  both sides of Compare together. A paused viewer retains navigation state and releases the graph.
+  See [Execution plan limits](execution-plans.md#limits).
 - **Live visibility.** Report the selected view, including group maximization and a child window's visibility.
   Let `LiveService` apply main-window hiding and the SSIS workspace throttle separately. A docked plan
   selected behind SSIS still samples at the background interval, but its snapshot counts as off screen
-  for eviction. Plan history and estimates do not keep the live view selected.
+  for eviction. Estimates replace the live view in the plan pane. Plan History is a separate main-window
+  document. Its service keeps the picks and frozen comparison XML while the document is hidden, and its
+  viewers own the preparations and workers only while visible. Closing the document leaves retained snapshots intact.
 - **Views.** Views open live data only through `LiveService` (`src/renderer/src/live/`), which pauses hidden views, ends
   dormant ones and follows Reconnect; badges and summaries read `LiveService.peek` and never subscribe. Charts draw only
   through `ChartView` (`live/ChartView.ts`): a canvas from the probe's ring, at most one draw a frame and none off screen

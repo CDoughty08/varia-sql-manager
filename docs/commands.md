@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (638)
+## Commands (639)
 
 ### File
 
@@ -105,6 +105,7 @@ keys it uses are listed below.
 | Show Results | `window.results` | — | — | — | Always | Window › Results |
 | Show Messages | `window.messages` | — | — | — | Always | Window › Messages |
 | Show Execution Plan | `window.plan` | — | — | — | Always | Window › Execution Plan |
+| Plan History | `window.planHistory` | — | — | — | Always | Window › Plan History |
 | Show Client Statistics | `window.statistics` | — | — | — | Always | Window › Client Statistics |
 | Toggle Results Pane | `view.toggleResultsPane` | Ctrl+R | Ctrl+R | ⌘R | Always; checked when `outputPaneVisible` | Window › Show Results Pane |
 | Switch Between Query and Results | `window.switchPane` | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), ⇧F6 (`!activityMonitorFocus`) | `activeDocumentIsText` | — |
@@ -946,6 +947,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `1_panes` | Prop**e**rties | `ssisWindow.properties` | Always |
 | `1_panes` | **C**olumn Lineage | `ssisWindow.columnLineage` | Always |
 | `1_panes` | E**x**ecution Plan | `window.plan` | Always |
+| `1_panes` | Plan Histor**y** | `window.planHistory` | Always |
 | `1_panes` | S**h**ow Results Pane | `view.toggleResultsPane` | Always |
 | `1_panes` | Panel **T**abs | `window.togglePanelTabs` | Always |
 | `1_panes` | **C**lient Statistics | `window.statistics` | Always |

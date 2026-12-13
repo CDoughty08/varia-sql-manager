@@ -159,6 +159,7 @@ Window
   Res&ults  ++++
   &Messages  ++++
   E&xecution Plan  ++++
+  Plan Histor&y  ++++
   S&how Results Pane  Ctrl+R [x]  ++++
   Panel &Tabs [ ]  ++++
   &Client Statistics  ++++

@@ -9,8 +9,8 @@ import { resolve } from 'node:path'
 import { explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocumentName, activeGroupEditorText, backendReady, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
-  documentTab, editorGroups, editorStatus, editorTextbox, expectEditorShown, explorerTree, gridCell, movePane,
-  multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputStatus,
+  documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, expectEditorShown, explorerTree, gridCell, messages, movePane,
+  multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, popoutTabs, pressToClose, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
   submitConnect, tabNameBox, toolbarButton
 } from './fixtures/ui.mjs'
@@ -235,9 +235,12 @@ try {
   await page.keyboard.press(`${mod}+\\`)
   await expect(editorGroups(page)).toHaveCount(2)
 
-  // Inside popA: add a 2nd query, pin SQLQuery1.sql, F2-rename SQLQuery4.sql -> Popout Split, split it right.
+  // Capture both identities before giving the split queries the same name.
   await newQueryInGroupButton(editorGroups(popA).first()).click()
   await expect(documentTab(popA, 'SQLQuery4.sql')).toBeVisible()
+  const original = editorGroupForDocument(popA, { id: await documentTabId(documentTab(popA, 'SQLQuery1.sql')) })
+  const split = editorGroupForDocument(popA, { id: await documentTabId(documentTab(popA, 'SQLQuery4.sql')) })
+  await expect(original).toHaveCount(0)
   await pinDocumentButton(popA, 'SQLQuery1.sql').click()
   await expect(pinDocumentButton(popA, 'SQLQuery1.sql', true)).toBeVisible()
   await documentTab(popA, 'SQLQuery4.sql').focus()
@@ -249,6 +252,22 @@ try {
   await documentTab(popA, 'Popout Split').focus()
   await popA.keyboard.press(`${mod}+\\`)
   await expect(editorGroups(popA)).toHaveCount(2)
+  await documentTab(split, 'Popout Split').focus()
+  await popA.keyboard.press('F2')
+  await expect(tabNameBox(split)).toBeFocused()
+  await tabNameBox(split).fill('SQLQuery1.sql')
+  await popA.keyboard.press('Enter')
+  await expect(documentTab(popA, 'SQLQuery1.sql')).toHaveCount(2)
+  await expect(editorViewLines(original)).toContainText('undo_boundary')
+  await editorTextbox(split).focus()
+  await expect(editorTextbox(split)).toBeFocused()
+  await expect(editorViewLines(split)).not.toContainText('undo_boundary')
+  await documentTab(split, 'SQLQuery1.sql').focus()
+  await popA.keyboard.press('F2')
+  await expect(tabNameBox(split)).toBeFocused()
+  await tabNameBox(split).fill('Popout Split')
+  await popA.keyboard.press('Enter')
+  await expect(documentTab(split, 'Popout Split')).toBeVisible()
 
   // Window-scoped Join All Editor Groups inside popA collapses popA to 1 group while Main keeps its 2 groups.
   await popA.keyboard.press('F1')
@@ -362,7 +381,8 @@ try {
   await expect(crossEngineGuardStrip(tsqlPane)).toBeVisible()
   await crossPop.keyboard.press('F5')
   expect(await application.evaluate(() => globalThis.__qpState.multiCalls)).toBe(0)
-  const messagesLog = page.getByRole('log', { name: 'Messages', exact: true })
+  const crossId = await documentTabId(documentTab(crossPop, crossTabName))
+  const messagesLog = messages(outputPane(page, { panel: 'messages', documentId: crossId }))
   await expect(messagesLog).toContainText('READ_ONLY_VIOLATION')
   // Move caret to GoogleSQL pane Ln 1 first so clicking Go to line 2 proves cross-dialect focus & caret jump to T-SQL Ln 2.
   await bqPane.locator('.monaco-editor .view-lines').first().click()
@@ -376,15 +396,19 @@ try {
 
   // 5. Results coordination: F5 from popped-out query with Results docked in Main AND with Results popped out in a 2nd OS window (F8/F6).
   await selectOpenDocument(page, 'SQLQuery2.sql')
+  const documentId = await documentTabId(documentTab(page, 'SQLQuery2.sql'))
   const queryPop = await openQueryPopout(() => tabMenuItem(page, 'SQLQuery2.sql', 'Move into New Window'))
+  const query = editorGroupForDocument(queryPop, { id: documentId })
+  const docked = outputPane(page, { panel: 'results', documentId })
   await queryPop.getByRole('combobox', { name: 'Query server', exact: true }).selectOption({ label: 'prod-sql-01' })
-  await editorTextbox(queryPop).focus()
+  await editorTextbox(query).focus()
   await queryPop.keyboard.press(`${mod}+a`)
   await queryPop.keyboard.insertText('SELECT 4242 AS popout_val')
   await queryPop.keyboard.press('F5')
-  await expect(outputStatus(page)).toContainText(/^Completed/)
-  await expect(gridCell(resultGrid(page), 0, 1)).toBeVisible()
-  const firstResultId = await resultIdOf(resultGrid(page))
+  await expect(outputStatus(docked)).toContainText(/^Completed/)
+  await expect(gridCell(resultGrid(docked), 0, 1)).toBeVisible()
+  await expect(outputPane(page, { documentId: crossId })).toHaveCount(0)
+  const firstResultId = await resultIdOf(resultGrid(docked))
   const resultsPop = await (async () => {
     const opened = application.waitForEvent('window', { timeout: 30000 })
     opened.catch(() => {})
@@ -396,19 +420,22 @@ try {
     return win
   })()
   expect(await windowCount()).toBe(3)
-  await editorTextbox(queryPop).focus()
+  const detached = outputPane(resultsPop, { panel: 'results', documentId })
+  await expect(docked).toHaveCount(0)
+  await expect.poll(() => resultIdOf(resultGrid(detached))).toBe(firstResultId)
+  await editorTextbox(query).focus()
   await queryPop.keyboard.press('F5')
   await expect.poll(() => application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(2)
-  await expect.poll(() => resultIdOf(resultGrid(resultsPop))).not.toBe(firstResultId)
-  await expect(outputStatus(resultsPop)).toContainText(/^Completed/)
-  await expect(gridCell(resultGrid(resultsPop), 0, 1)).toBeVisible()
+  await expect.poll(() => resultIdOf(resultGrid(detached))).not.toBe(firstResultId)
+  await expect(outputStatus(detached)).toContainText(/^Completed/)
+  await expect(gridCell(resultGrid(detached), 0, 1)).toBeVisible()
   // F8 focuses Object Explorer in Main Window; F6 moves focus into popped-out Results, and F6 again returns focus to popped-out query.
   await queryPop.keyboard.press('F8')
   await expect(explorerTree(page)).toBeFocused()
   await page.keyboard.press('F6')
   await expect.poll(() => resultsPop.evaluate(() => !!document.activeElement?.closest('[data-pane="results"]'))).toBe(true)
   await resultsPop.keyboard.press('F6')
-  await expect(editorTextbox(queryPop)).toBeFocused()
+  await expect(editorTextbox(query)).toBeFocused()
   console.log('Query popout checks: F5 with popped-out Results + popped-out query and F8/F6 coordination work.')
 
   expect(await application.evaluate(() => globalThis.__qpState.unhandled)).toEqual([])

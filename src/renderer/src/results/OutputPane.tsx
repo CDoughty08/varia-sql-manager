@@ -11,7 +11,7 @@ import ResultsStack, { stackNeed } from '../grid/ResultsStack'
 import ResultsTabs, { selectedEntry, tabsNeed } from '../grid/ResultsTabs'
 import ResultPlans from '../plans/ResultPlans'
 import EstimatedPlans from '../plans/EstimatedPlans'
-import RetainedPlans from '../plans/RetainedPlans'
+import PlanHistoryButton from '../plans/PlanHistoryButton'
 import type { EstimatedPlanState } from '../services/queries'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
@@ -281,7 +281,7 @@ const viewNames: Record<OutputPaneId, string> = { results: 'Results', messages: 
  * also holds the run summary and the copy and save strips, so they show once, wherever the panels are.
  */
 function OutputPane({ pane, tabId, query, connected, hint }: Props) {
-  const { results, panes, queries, queryPlans, retainedPlans, settings, pivot, compare } = useWorkbench()
+  const { results, panes, queries, queryPlans, settings, pivot, compare } = useWorkbench()
   const previewOpen = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.cellPreview'])
   const previewLeft = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.cellPreviewPosition'] === 'left')
   const profileOpen = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.columnProfile'])
@@ -291,14 +291,12 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const compareOpen = useServiceSelector(compare, snapshot => !!snapshot.pickers[tabId])
   // The set the profile describes: the grid that last had focus in this tab.
   const [, profileChanged] = useReducer((n: number) => n + 1, 0)
-  const historyCount = useServiceSelector(retainedPlans, snapshot => pane === 'plan' ? snapshot.entries.length : 0)
-  const [historyOpen, setHistoryOpen] = useState(false)
   const livePlan = useServiceSelector(queryPlans, snapshot => snapshot[tabId])
   const tab = useServiceSelector(results, snapshot => tabId ? snapshot[tabId] : undefined)
   const estimated = useServiceSelector(queries, snapshot => snapshot[tabId]?.estimated)
   const statisticsCount = useServiceSelector(queries.statistics, snapshot => snapshot[tabId]?.length ?? 0)
   // The dock stays selected behind SSIS even though the expensive viewer unmounts.
-  const sampling = pane === 'plan' && !historyOpen && !estimated && livePlan?.running && !livePlan.released &&
+  const sampling = pane === 'plan' && !estimated && livePlan?.running && !livePlan.released &&
     livePlan.queryId === tab?.queryId ? livePlan.queryId : undefined
   useLayoutEffect(() => sampling ? panes.selectLivePlan(tabId, sampling) : undefined, [panes, tabId, sampling])
   const paneVisible = useServiceSelector(panes, snapshot => !!snapshot[pane])
@@ -393,7 +391,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
         {views.map(view => <button key={view} {...tabProps(view)} aria-label={labels[view]}><span className="output-tab-label">{viewNames[view]}</span>{badges[view]}</button>)}
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} />}
-      {pane === 'plan' && <button type="button" aria-pressed={historyOpen} onClick={() => setHistoryOpen(value => !value)}>Plan history ({historyCount})</button>}
+      {pane === 'plan' && <PlanHistoryButton />}
       {pane === 'plan' && estimated ? <span className="output-status">Estimated{estimated.loading ? ' · Compiling…' : estimated.released ? ' · Released' : estimated.error ? ' · Unavailable' : ''}</span>
         : leader && tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}
       {/* Visual progress only: the output's live region announces how a copy or save ended. */}
@@ -406,8 +404,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
       {leader && <OperationStrip tabId={tabId} />}
       <PaneMenuButton pane={pane} />
     </div>
-    {pane === 'plan' && historyOpen ? <div className="output-view" role="tabpanel" id={panelId} aria-labelledby={views.length ? tabIds[pane] : undefined} aria-label={views.length ? undefined : 'Plan history'}><RetainedPlans active={paneVisible} /></div>
-      : pane === 'plan' && estimated ? <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={tabIds[pane]}>{paneVisible && <EstimatedPlans state={estimated} tabId={tabId} visible={paneVisible} />}</div>
+    {pane === 'plan' && estimated ? <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={tabIds[pane]}>{paneVisible && <EstimatedPlans state={estimated} tabId={tabId} visible={paneVisible} />}</div>
       : pane === 'statistics' ? <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={views.length ? tabIds[pane] : undefined} aria-label={views.length ? undefined : 'Client Statistics'}><ClientStatisticsPane tabId={tabId} /></div>
       : !tab ? <EmptyState className="output-empty" icon={emptyIcons[pane]} title={emptyTitles[pane]} detail={!query ? 'Query results appear here for query tabs.' : hint ?? (connected ? 'Execute a query to view results and messages.' : 'Connect this query to a server to execute it.')} />
       : <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={tabIds[pane]}>

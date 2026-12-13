@@ -24,6 +24,7 @@
 
 #### Execution plans
 
+- **Plan History.** Open **Window › Plan History** to revisit snapshots after closing your queries. The same tab opens from the Command Palette or a plan in a popout. Switch tabs or open frozen XML and return to your comparison. Closing the tab ends the comparison and keeps the snapshots until the window closes or reloads.
 - **Actionable missing-index scripts in Execution Plans:** Statements with Showplan missing-index suggestions now expose **Script Missing Index…** and **Copy Script** (plus **Copy All** and **Open All** for multiple suggestions) in both the **Missing indexes** Properties section and a zero-shift **Missing Index** toolbar chip popover. Generated `CREATE NONCLUSTERED INDEX` scripts unquote and re-escape identifiers safely, order `EQUALITY` before `INEQUALITY` and `INCLUDE` columns, avoid `USE [db];`, and open directly in a query tab bound to the plan's connection and database.
 
 ### Fixes
@@ -39,7 +40,7 @@
 - **Cell Preview.** Switch queries and return to the same pinned value. Each result remembers your display choices. If pins fill the shared memory allowance, Varia releases the least recently viewed hidden pins first and tells you when you return. Hiding the preview releases the unpinned value and its editor.
 - **Busy grids.** When several grids are loading, they take turns reading rows. A newly opened grid can start showing data while the others continue loading. If the same rows keep falling out of the cache, the grid pauses those reads and offers Retry.
 - **Hidden Results.** Grids pause drawing and automatic reads while your query keeps running. Returning to Results restores the latest rows and cell preview. Each comparison remembers whether you chose to show value statistics.
-- **Execution plans.** Opening several graphs at once shares the work across two layout workers. Hiding a graph stops its pending layout and leaves other graphs running.
+- **Execution plans.** Opening several graphs at once shares the work across two layout workers. Hiding a graph stops its pending layout and leaves other graphs running. When large plans fill the shared memory budget, choose **Load plan** or **Load comparison** to switch graphs without running the query again.
 - **Pivot refresh.** Switching queries or minimizing the Results window pauses automatic Pivot rebuilds. When you return, the Pivot uses the latest filters. Builds you start yourself keep running.
 - **Lower memory use.** Large query results can fit more rows in the same memory limit, including results with precise floating-point values. Keeping a small selection in an unsorted result uses less memory. The grid also releases excess cached pages after overlapping reads finish or are cancelled.
 - **Smaller search index allocations.** Building editor lookups and saving small indexes use less temporary memory. Large dictionaries release their storage when the last indexed texts are removed.

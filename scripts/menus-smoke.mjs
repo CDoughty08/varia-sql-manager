@@ -1,4 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
+import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
@@ -1038,7 +1039,8 @@ try {
   await submitConnect(gridConnect.window, gridConnect.dialog)
   await typeSql('SELECT Id, Name, Note FROM dbo.Notes -- MENUS_GRID_FIXTURE')
   await page.keyboard.press('F5')
-  const grid = anyResultGrid(page).first(), outputMenu = menu('Query output'), eol = process.platform === 'win32' ? '\r\n' : '\n'
+  const output = outputPane(page, { panel: 'results' })
+  const grid = resultGrid(output), outputMenu = menu('Query output'), eol = process.platform === 'win32' ? '\r\n' : '\n'
   const cell = (row, column, of = grid) => gridCell(of, row, column), selected = () => grid.locator(gridPart.selectedCell)
   const outputLabels = () => menuItemNames(outputMenu)
   await expect(grid).toContainText('n3')
@@ -1046,14 +1048,7 @@ try {
   await expect(page.getByRole('grid', { name: 'Result 1 of 1, 3 rows, 3 columns', exact: true })).toBeVisible()
   // Earlier steps shrank the window, so the output panel may be short. Every row must show: Playwright scrolls a cell
   // into view before pressing it, and that scroll would close a menu the press had just opened.
-  const outputTop = (await outputPane(page).boundingBox()).y
-  // With the output at its minimum height its sash is dv-maximum rather than dv-enabled: it can still move up.
-  const sashes = await Promise.all((await page.locator('.dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash:not(.dv-disabled)').all()).map(sash => sash.boundingBox()))
-  const above = sashes.filter(box => box && box.y < outputTop).sort((a, b) => b.y - a.y)[0]
-  await page.mouse.move(above.x + above.width / 2, above.y + above.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(above.x + above.width / 2, Math.min(above.y, 260), { steps: 5 })
-  await page.mouse.up()
+  await enlargeOutput(output)
   await expect.poll(() => grid.locator(gridPart.scroller).evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true)
   await expect(grid.getByRole('columnheader').nth(2)).toContainText('(No column name)')
   // A right-click selects the cell under it first; Copy copies its value.

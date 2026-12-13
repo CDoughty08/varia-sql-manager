@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { boundedLayoutData, maxLayoutStateBytes, type GenericLayoutLoad } from '../shared/dock-layout-schema'
+import { maxLayoutStateBytes as legacyLayoutBytes } from '../shared/legacy-sql-layouts'
 import { parseSqlLayoutFile, upgradeSqlLayoutState, type SqlLayoutUpgradeReport } from '../shared/sql-layout-upgrade'
 import { emptySqlLayoutState, parseSqlLayoutState, sqlLayoutFile, type SqlLayoutState, type SqlWorkspaceLayout } from '../shared/sql-layouts-v4'
 import { copyForQuarantine, quarantine, readJsonFile, writeJsonAtomic } from './json-file'
@@ -141,7 +142,7 @@ export class SqlLayoutStore {
       else if (marker.kind === 'later' || marker.kind === 'corrupt') {
         warning = 'The profile migration record could not confirm an upgrade. Using the default workspace. You can import an exported layout.'
       } else {
-        const legacy = await readJsonFile(join(this.directory, previousLayoutName), maxLayoutStateBytes)
+        const legacy = await readJsonFile(join(this.directory, previousLayoutName), legacyLayoutBytes)
         if (legacy.kind !== 'missing') {
           const upgrade = upgradeSqlLayoutState(legacy.kind === 'ok' ? legacy.value : null)
           state = upgrade.state

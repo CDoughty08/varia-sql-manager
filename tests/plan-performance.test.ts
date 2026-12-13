@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { planLimits, type PlanDocument } from '../src/shared/plans'
+import { MountedPlans, PlanReservation, mountedLimits } from '../src/renderer/src/plans/mounted-plans'
 import { PlanPreparationCache, preparationLimits } from '../src/renderer/src/plans/preparation'
 import { LabelPool } from '../src/renderer/src/plans/labels'
 import { layoutPlans } from '../src/renderer/src/plans/layout'
@@ -15,7 +16,76 @@ const signal = () => new AbortController().signal
 const source = (key = '1:7:0') => ({ key, result: { generation: 1, resultId: 7 }, label: 'Plan', read: vi.fn(async () => '<ShowPlanXML/>') })
 const parser = () => vi.fn(async () => ({ ok: true as const, value: document }))
 
+describe('mounted plan memory', () => {
+  const sample = (count: number) => [{ ...document.statements[0], nodes: Array(count).fill(document.statements[0].nodes[0]) }]
+
+  it('charges shared models once, reserves each graph and yields an inactive viewer before a visible one', () => {
+    const pool = new MountedPlans(), model = sample(8_000)
+    const first = new PlanReservation(pool), hidden = new PlanReservation(pool), next = new PlanReservation(pool)
+    first.active = next.active = true
+    expect(first.reserve([model])).toBe(true)
+    expect(hidden.reserve([model])).toBe(true)
+    expect(pool.stats).toMatchObject({ nodes: 8_000, layoutNodes: 16_000, viewers: 2 })
+    expect(next.reserve([sample(6_000)])).toBe(true)
+    expect(hidden.isPaused()).toBe(true)
+    expect(first.isPaused()).toBe(false)
+    expect(pool.stats).toMatchObject({ nodes: 14_000, layoutNodes: 14_000 })
+    // A late request for a paused viewer does not restart or displace its neighbor.
+    expect(hidden.reserve([model])).toBe(false)
+    expect(next.isPaused()).toBe(false)
+  })
+
+  it('never evicts a smaller view in vain and grants both maximum-size comparison sides on explicit load', () => {
+    const pool = new MountedPlans(), main = new PlanReservation(pool), inactive = new PlanReservation(pool)
+    const compare = new PlanReservation(pool), views = [sample(planLimits.nodes), sample(planLimits.nodes)]
+    main.active = compare.active = true
+    main.reserve([sample(6_000)])
+    inactive.reserve([sample(10)])
+    expect(compare.reserve([views[0]], [views[1]])).toBe(false)
+    expect(pool.stats.nodes).toBe(6_010)
+    expect(inactive.isPaused()).toBe(false)
+    compare.load()
+    expect(compare.reserve([views[0]], [views[1]])).toBe(true)
+    expect(pool.stats).toMatchObject({ nodes: 20_000, layoutNodes: 20_000, viewers: 1 })
+    expect(inactive.isPaused()).toBe(true)
+    expect(main.isPaused()).toBe(true)
+    compare.release()
+    expect(pool.stats.nodes).toBe(0)
+  })
+
+  it('bounds text even for tiny plans and allows a single valid multi-source view to run alone', () => {
+    const pool = new MountedPlans(), large = new PlanReservation(pool), small = new PlanReservation(pool)
+    const statements = sample(1)
+    pool.measure(statements, mountedLimits.units + 1)
+    large.active = small.active = true
+    expect(large.reserve([statements])).toBe(true)
+    expect(small.reserve([sample(1)])).toBe(false)
+    large.release()
+    small.load()
+    expect(small.reserve([sample(1)])).toBe(true)
+    expect(pool.stats.nodes).toBe(1)
+  })
+})
+
 describe('bounded plan preparation', () => {
+  it('bounds whole partial models and cancels an assembly before it starts reading', async () => {
+    const cache = new PlanPreparationCache(), parse = parser()
+    let resolve!: (xml: string) => void
+    const wait = new Promise<string>(done => { resolve = done })
+    const active = [1, 2].map(i => cache.load('busy' + i, [source('first'), { ...source('held'), read: () => wait }], parse, signal()))
+    await vi.waitFor(() => expect(parse).toHaveBeenCalledTimes(2))
+    const blocked = source('queued')
+    const later = cache.load('queued', [blocked], parse, signal())
+    expect(cache.stats.pending).toBe(2)
+    const cancelled = expect(later).rejects.toMatchObject({ name: 'AbortError' })
+    cache.close('queued')
+    await cancelled
+    expect(blocked.read).not.toHaveBeenCalled()
+    resolve('<ShowPlanXML/>')
+    await Promise.all(active)
+    expect(cache.mounted.stats.nodes).toBe(0)
+    cache.dispose()
+  })
   it('reuses reads and parses across viewer remounts and streaming appends', async () => {
     const cache = new PlanPreparationCache(), parse = parser(), first = source(), second = source('1:8:0')
     const load = (sources = [first]) => loadPlanSources(sources, parse, signal(), (source, signal) => cache.prepare('tab', source, parse, signal))

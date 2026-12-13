@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { boundedLayoutData, createLayoutStateParser, maxLayoutFileBytes, maxLayoutStateBytes, positiveLayoutSize } from './dock-layout-schema'
-import { isOutputPane, migrateLayoutV1, parseWorkspaceLayout, type WorkspaceLayout } from './layouts'
+import { boundedLayoutData, createLayoutStateParser, maxLayoutStateBytes, positiveLayoutSize } from './dock-layout-schema'
+import { isOutputPane, maxLayoutFileBytes, migrateLayoutV1, parseWorkspaceLayout, type WorkspaceLayout } from './legacy-sql-layouts'
 import { emptySqlLayoutState, parseSqlLayout, parseSqlLayoutState, type SqlLayoutState, type SqlWorkspaceLayout } from './sql-layouts-v4'
 
 export interface SqlLayoutUpgradeReport {

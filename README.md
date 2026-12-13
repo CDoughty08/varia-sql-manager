@@ -96,6 +96,9 @@ npm ci
 npm run dev        # build the backend and start Electron with hot reload
 ```
 
+Each checkout keeps its own `npm run dev` settings, connections and query recovery data in the ignored
+`.varia-dev/` directory. Keep that directory private. The installed app and `npm start` use the regular profile.
+
 ```sh
 npm run build && npm start   # production build, no dev server
 ```

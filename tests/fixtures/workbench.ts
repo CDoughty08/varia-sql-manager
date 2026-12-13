@@ -128,6 +128,8 @@ import { NotificationService } from '../../src/renderer/src/core/notifications'
 import { SafetyPromptService } from '../../src/renderer/src/services/safety-prompts'
 import { providerSwitchToast } from '../../src/renderer/src/languages/query-language'
 import { UpdateService } from '../../src/renderer/src/updates/UpdateService'
+import { PlanHistoryService } from '../../src/renderer/src/plans/PlanHistoryService'
+import { RetainedPlansService } from '../../src/renderer/src/plans/RetainedPlansService'
 import { ReleaseNotesService } from '../../src/renderer/src/release-notes/ReleaseNotesService'
 import { HelpService } from '../../src/renderer/src/help/HelpService'
 import { GestureService } from '../../src/renderer/src/core/gestures'
@@ -537,6 +539,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const ssisEditorGroups = new EditorGroupService(ssisDocuments)
   const ssisCloseSuccessor = ssisDocuments.useCloseSuccessor(id => ssisEditorGroups.successor(id))
   const updates = new UpdateService(api)
+  const retainedPlans = new RetainedPlansService()
+  const planHistory = new PlanHistoryService(documents, retainedPlans, vi.fn())
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
@@ -624,6 +628,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   // BigQuery's estimate chip: no estimates (the cost service's own tests cover it).
   const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {} }
   const workbench = {
+    retainedPlans,
+    planHistory,
     sqlLanguage,
     indexCompletion,
     sqlDiagnostics,
@@ -838,6 +844,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     editorGroups.dispose()
     ssisEditorGroups.dispose()
     updates.dispose()
+    planHistory.dispose()
+    retainedPlans.dispose()
     releaseNotes.dispose()
     help.dispose()
     documents.dispose()
@@ -870,6 +878,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisPanes,
     attachLayoutHost: () => ({ dispose: () => {} }),
     workspace,
+    retainedPlans,
+    planHistory,
     ssisStudio,
     explorer,
     databaseList,
