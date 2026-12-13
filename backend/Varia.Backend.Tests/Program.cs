@@ -84,6 +84,11 @@ if (args is [RoomPoolBench.Argument])
     RoomPoolBench.Run();
     return;
 }
+if (args is [XlsxExportBench.Argument, ..])
+{
+    await XlsxExportBench.RunAsync(args);
+    return;
+}
 // The pivot benchmark, run by hand (docs/pivot-performance-findings.md): measures only, no checks.
 if (args is [PivotBench.Argument, ..])
 {
@@ -189,6 +194,12 @@ if (args is [SafetyClassifierChecks.Argument])
 {
     await SafetyClassifierChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " safety classifier checks.");
+    return;
+}
+if (args is [XlsxWriterChecks.Argument])
+{
+    await XlsxWriterChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " xlsx writer checks.");
     return;
 }
 if (args is ["--bigquery-checks"])
@@ -1063,7 +1074,8 @@ if (liveGroup is null)
         ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check)),
         ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check)),
         ("BackendSafety", () => BackendSafetyChecks.RunAsync(Check)),
-        ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check))
+        ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check)),
+        ("XlsxWriter", () => XlsxWriterChecks.RunAsync(Check))
     ];
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)
@@ -1085,7 +1097,7 @@ if (liveGroup is null)
     }
     // The result suites again with every complete result packed (ResultStore.DefaultPacking is AsyncLocal, so packed suites
     // share the offline lane pool with the raw pass without a mid-run barrier).
-    string[] packedPass = ["Store", "View", "Filter", "Identity", "Diff", "ResultSearch", "Profile", "SelectionStats", "Pivot", "Distinct", "FloatExact", "SearchNarrowing", "PageFilter", "ParallelResult", "CellLength", "Text", "TransposedText", "ResultCombiner"];
+    string[] packedPass = ["Store", "View", "Filter", "Identity", "Diff", "ResultSearch", "Profile", "SelectionStats", "Pivot", "Distinct", "FloatExact", "SearchNarrowing", "PageFilter", "ParallelResult", "CellLength", "Text", "TransposedText", "ResultCombiner", "XlsxWriter"];
     Check(packedPass.All(suiteNames.Contains), "every suite of the packed pass is an offline suite");
     Varia.Backend.Results.ResultStore.DefaultPacking = Varia.Backend.Results.PagePacking.EveryComplete;
     try { Check(new Varia.Backend.Results.ResultStore(1L << 20, 1L << 20).Packing == Varia.Backend.Results.PagePacking.EveryComplete, "the packed pass's stores pack every complete result"); }

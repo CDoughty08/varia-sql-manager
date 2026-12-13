@@ -48,7 +48,9 @@ export class MountedPlans {
 
   reserve(owner: PlanReservation, views: readonly Model[][], interim = false): boolean {
     const models = views.flat().filter(s => s.length).map(s => this.measure(s))
-    const canReplace = owner.requested && owner.active
+    // Once admitted, an active viewer can grow as samples arrive. A new automatic
+    // viewer still has to wait, and cannot displace a visible graph on first load.
+    const canReplace = owner.active && (owner.requested || this.owners.has(owner))
     if (!interim) owner.requested = false
     if (!models.length) { this.release(owner); return true }
     // One viewer can display a blend of live and completed statements, capped by completedPlanView.
@@ -73,17 +75,25 @@ export class MountedPlans {
     const victims: PlanReservation[] = []
     for (const visible of [false, true]) {
       if (visible && !canReplace) break
-      for (const other of kept.keys()) {
+      if (fits()) break
+      const candidates = [...kept].filter(([other]) => other.active === visible)
+      candidates.sort(([, a], [, b]) => b.layoutNodes - a.layoutNodes)
+      for (const [other] of candidates) {
         if (fits()) break
-        if (other.active !== visible) continue
         kept.delete(other)
         victims.push(other)
       }
     }
     if (!fits()) { owner.pause(); return false }
+    // A shared model or a different dimension of the limit can make an earlier
+    // removal redundant. Restore visible views first, before notifying anyone.
+    for (const victim of victims.reverse()) {
+      kept.set(victim, this.owners.get(victim)!)
+      if (!fits()) kept.delete(victim)
+    }
     this.release(owner)
     this.owners.set(owner, claim)
-    for (const victim of victims) victim.pause()
+    for (const victim of victims) if (!kept.has(victim)) victim.pause()
     return true
   }
 }

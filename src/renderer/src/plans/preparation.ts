@@ -108,11 +108,9 @@ export class PlanPreparationCache implements Disposable {
     try {
       const model = await this.assemblies.run(stop.signal, async () => {
         let units = 0
-        const model = await loadPlanSources(sources, parse, stop.signal, async (source, current, remaining) => {
-          const prepared = await this.prepare(scope, source, parse, current, remaining)
-          units += prepared.units ?? 0
-          return prepared
-        })
+        const model = await loadPlanSources(sources, parse, stop.signal,
+          (source, current, remaining) => this.prepare(scope, source, parse, current, remaining),
+          accepted => { units += accepted })
         stop.signal.throwIfAborted()
         this.mounted.measure(model.statements, units)
         return model

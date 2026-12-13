@@ -880,7 +880,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     reveal: (connectionId, hit) => { void objectSearch.reveal(explorer, connectionId, hit).then(outcome => { if (!outcome.ok && !outcome.cancelled) commands.reportError(outcome.message) }, onUnexpectedError) },
     peek: node => { peekTabs.open(node) }
   })
-  const planHistory = new PlanHistoryService(documents, retainedPlans, id => focusLater(() => {
+  const planHistory = new PlanHistoryService(documents, retainedPlans, planPreparation, id => focusLater(() => {
     if (workspace.active !== 'sql' || documents.getSnapshot().activeId !== id) return
     const root = findInWindows(`[data-plan-history="${CSS.escape(id)}"]`)
     root?.querySelector<HTMLElement>('select:not(:disabled), button:not(:disabled)')?.focus()

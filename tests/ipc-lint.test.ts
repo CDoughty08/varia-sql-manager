@@ -81,6 +81,8 @@ await import(${JSON.stringify(core)})`
       [join('src', 'shared', 'theme', 'choice.ts'), 'themePreviewSchema = z.object(', 'the renderer\'s own value, never a backend answer'],
       [join('src', 'main', 'index.ts'), 'recoveryIds: z.array(', 'array elements of a request the renderer sends'],
       [join('src', 'main', 'validation.ts'), 'rows: z.array(z.array(z.string().max(localTableLimits.cellChars).nullable())', 'NULL cells of a local table the renderer sends to save, never a backend answer'],
+      [join('src', 'main', 'validation.ts'), 'viewIds: z.array(u32.nullable())', 'per-sheet view ids of a save request the renderer sends, never a backend answer'],
+      [join('src', 'main', 'validation.ts'), 'sheetHeaderColumns: z.array(z.number().int().min(0).max(limits.page.maxColumns - 1).nullable())', 'per-sheet transposed header columns of a save request the renderer sends, never a backend answer'],
       [join('src', 'main', 'ssis-host', 'execution-client.ts'), 'cells: z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable())', 'NULL cells in wideRow chunk array from Varia.SsisHost execution.viewerBatch'],
       [join('src', 'main', 'ssis-host', 'execution-client.ts'), 'rows: z.array(z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable())', 'NULL cells in row arrays from Varia.SsisHost execution.viewerBatch']
     ]

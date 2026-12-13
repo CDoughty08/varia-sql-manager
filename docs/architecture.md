@@ -676,8 +676,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   Let `LiveService` apply main-window hiding and the SSIS workspace throttle separately. A docked plan
   selected behind SSIS still samples at the background interval, but its snapshot counts as off screen
   for eviction. Estimates replace the live view in the plan pane. Plan History is a separate main-window
-  document. Its service keeps the picks and frozen comparison XML while the document is hidden, and its
-  viewers own the preparations and workers only while visible. Closing the document leaves retained snapshots intact.
+  document. Its service owns the frozen XML, parse scopes, navigation, pause state and failures. Hidden
+  comparisons release their models and worker. Returning can rejoin submitted parses until the comparison
+  ends or the inputs change. Closing the document leaves retained snapshots intact.
 - **Views.** Views open live data only through `LiveService` (`src/renderer/src/live/`), which pauses hidden views, ends
   dormant ones and follows Reconnect; badges and summaries read `LiveService.peek` and never subscribe. Charts draw only
   through `ChartView` (`live/ChartView.ts`): a canvas from the probe's ring, at most one draw a frame and none off screen
