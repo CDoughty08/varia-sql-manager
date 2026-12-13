@@ -245,7 +245,8 @@ internal sealed record DocPrintConfig(
     bool RangeStartsAtStatementBoundary = true,
     bool RangeReachesDocumentEnd = true,
     bool RangeEndsAtClauseOrStatementBoundary = true,
-    int MaxOutputCharacters = 0);
+    int MaxOutputCharacters = 0,
+    bool DocumentHasTemplateSentinels = false);
 
 internal sealed record DocPrintResult(
     string Text,

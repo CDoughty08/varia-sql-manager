@@ -2133,6 +2133,138 @@ internal static class BigQueryFormatterChecks
                 $"PR987-R2-Nit: Multi-action ALTER TABLE & ASSERT casing (multi={nitAlterMulti.FormattedSql} | type={nitAlterType.FormattedSql} | assert={nitAssert.FormattedSql})");
         }
 
+        // 27. PR #987 Round 2 Adversarial Review Regressions (C1, H1-H3, M1-M5, L1-L3)
+        {
+            // C1: bqTrailingComma='remove' never drops interior commas at unclosed range end or before `-- fmt: skip`
+            var c1Range = Fmt("select a,\n  b,\n  c\nfrom t;",
+                options: new { bqTrailingComma = "remove", colLayout = "alwaysBreak", indentSize = 2 },
+                range: new FormatSqlRange(1, 1, 3, 1));
+            var c1RangeAligned = Fmt("select a as x,\n  b as yy,\n  c as z\nfrom t;",
+                options: new { bqTrailingComma = "remove", colLayout = "alwaysBreak", alignAs = true, indentSize = 2 },
+                range: new FormatSqlRange(1, 1, 3, 1));
+            var c1Skip = Fmt("select a,\n  b,\n  -- fmt: skip\n  c\nfrom t;",
+                options: new { bqTrailingComma = "remove", colLayout = "alwaysBreak", indentSize = 2 });
+            check(!c1Range.Aborted && c1Range.Report.Verified && c1Range.Report.Idempotent
+                && c1Range.FormattedSql.Contains("  b,\n  c", StringComparison.Ordinal)
+                && !c1RangeAligned.Aborted && c1RangeAligned.Report.Verified && c1RangeAligned.Report.Idempotent
+                && c1RangeAligned.FormattedSql.Contains("yy,\n  c", StringComparison.Ordinal)
+                && !c1Skip.Aborted && c1Skip.Report.Verified && c1Skip.Report.Idempotent
+                && c1Skip.FormattedSql.Contains("  b,\n", StringComparison.Ordinal),
+                $"PR987-Adv3-C1: bqTrailingComma=remove preserves interior commas at range end & before fmt:skip (range=\n{c1Range.FormattedSql}\n| align=\n{c1RangeAligned.FormattedSql}\n| skip=\n{c1Skip.FormattedSql})");
+
+            // H1: Non-reserved BigQuery keywords (`offset`, `update`, `return`) are valid implicit column aliases, NOT clause boundaries
+            var bqStdH1 = new { bqTrailingComma = "add", semicolons = "finalOptional", colLayout = "alwaysBreak", indentSize = 2 };
+            var h1Offset = Fmt("select a,\n  b\n  offset\nfrom t;", options: bqStdH1, range: new FormatSqlRange(1, 1, 3, 1));
+            var h1Update = Fmt("select a,\n  b\n  update\nfrom t;", options: bqStdH1, range: new FormatSqlRange(1, 1, 3, 1));
+            var h1Return = Fmt("select a,\n  b\n  return\nfrom t;", options: bqStdH1, range: new FormatSqlRange(1, 1, 3, 1));
+            check(!h1Offset.Aborted && h1Offset.Report.Verified && !h1Offset.FormattedSql.Contains("b,", StringComparison.Ordinal)
+                && !h1Update.Aborted && h1Update.Report.Verified && !h1Update.FormattedSql.Contains("b,", StringComparison.Ordinal)
+                && !h1Return.Aborted && h1Return.Report.Verified && !h1Return.FormattedSql.Contains("b,", StringComparison.Ordinal),
+                $"PR987-Adv3-H1: Non-reserved BQ keywords (offset/update/return) treated as unclosed range continuations (offset={h1Offset.FormattedSql} | upd={h1Update.FormattedSql} | ret={h1Return.FormattedSql})");
+
+            // H2: FormatRawTokenSpan never rewrites column identifiers (`integer`, `boolean`, `date`, `string`) inside ASSERT
+            var h2Assert = Fmt("assert (select count(*) from t where x = integer and not boolean and date > '2020-01-01') = 0;",
+                options: new { bqTypeAliases = "canonical", typeCase = "upper", kwCase = "upper", fnCase = "upper" });
+            check(!h2Assert.Aborted && h2Assert.Report.Verified && h2Assert.Report.Idempotent
+                && h2Assert.FormattedSql.Contains("WHERE x = integer AND NOT boolean AND date > '2020-01-01'", StringComparison.Ordinal)
+                && h2Assert.FormattedSql.Contains("SELECT COUNT(*)", StringComparison.Ordinal),
+                $"PR987-Adv3-H2: ASSERT preserves column identifiers integer/boolean/date verbatim (got: {h2Assert.FormattedSql})");
+
+            // H3: Layout-OFF flat JOIN chain scales linearly (n=500 vs 4n=2000 allocation ratio < 6.0)
+            static string BuildFlatJoinChainSql(int joins)
+            {
+                var sb = new System.Text.StringBuilder(joins * 28 + 32);
+                sb.Append("SELECT t0.id FROM ds.t0 AS t0");
+                for (var i = 1; i <= joins; i++)
+                    sb.Append($" JOIN ds.t{i} AS t{i} ON t{i}.id = t0.id");
+                sb.Append(';');
+                return sb.ToString();
+            }
+            var h3OffClasses = new { layout = false, casing = true, normalize = true, rewrite = false };
+            _ = Fmt(BuildFlatJoinChainSql(10), options: new { bqBackticks = "always" }, enabledClasses: h3OffClasses);
+            var joinSqlN = BuildFlatJoinChainSql(500);
+            var joinSql4N = BuildFlatJoinChainSql(2000);
+            var allocJoinNStart = GC.GetAllocatedBytesForCurrentThread();
+            var joinResN = Fmt(joinSqlN, options: new { bqBackticks = "always" }, enabledClasses: h3OffClasses);
+            var allocJoinN = GC.GetAllocatedBytesForCurrentThread() - allocJoinNStart;
+            var allocJoin4NStart = GC.GetAllocatedBytesForCurrentThread();
+            var joinRes4N = Fmt(joinSql4N, options: new { bqBackticks = "always" }, enabledClasses: h3OffClasses);
+            var allocJoin4N = GC.GetAllocatedBytesForCurrentThread() - allocJoin4NStart;
+            var joinAllocRatio = allocJoinN > 0 ? (double)allocJoin4N / allocJoinN : 99.0;
+            check(!joinResN.Aborted && joinResN.Report.Verified
+                && !joinRes4N.Aborted && joinRes4N.Report.Verified
+                && joinAllocRatio < 6.0,
+                $"PR987-Adv3-H3: Layout-OFF flat JOIN chain scales linearly (n=500: {allocJoinN / 1024} KB, 4n=2000: {allocJoin4N / 1024} KB, ratio={joinAllocRatio:F2} < 6.0)");
+
+            // M1: Verifier resyncs realistic stacked whereAnchor='removeExisting' predicates (with trailing AND / 1 = 1 AND / multi-statement)
+            var m1True40 = "SELECT x FROM t WHERE " + string.Concat(Enumerable.Repeat("TRUE AND ", 40)) + "a = 1 AND b = 2;";
+            var m1Eq20 = "SELECT x FROM t WHERE " + string.Concat(Enumerable.Repeat("1 = 1 AND ", 20)) + "a = 1;";
+            var m1Multi = m1True40 + "\nSELECT y FROM u WHERE " + string.Concat(Enumerable.Repeat("TRUE AND ", 40)) + "c = 3 AND d = 4;";
+            var m1Res1 = Fmt(m1True40, options: new { whereAnchor = "removeExisting" });
+            var m1Res2 = Fmt(m1Eq20, options: new { whereAnchor = "removeExisting" });
+            var m1Res3 = Fmt(m1Multi, options: new { whereAnchor = "removeExisting" });
+            check(!m1Res1.Aborted && m1Res1.Report.Verified && m1Res1.Report.Idempotent && !m1Res1.FormattedSql.Contains("TRUE", StringComparison.Ordinal)
+                && !m1Res2.Aborted && m1Res2.Report.Verified && m1Res2.Report.Idempotent && !m1Res2.FormattedSql.Contains("1 = 1", StringComparison.Ordinal)
+                && !m1Res3.Aborted && m1Res3.Report.Verified && m1Res3.Report.Idempotent && !m1Res3.FormattedSql.Contains("TRUE", StringComparison.Ordinal),
+                $"PR987-Adv3-M1: Verifier resyncs 40x TRUE AND a=1 AND b=2, 20x 1=1 AND a=1, and multi-statement stacked anchors (r1={m1Res1.AbortReason}, r2={m1Res2.AbortReason}, r3={m1Res3.AbortReason})");
+
+            // M2: UPDATE SET ... FROM ... & Pipe `|> CROSS JOIN` / `|> AS` range-var tracking under bqBackticks='always' (Layout ON & OFF)
+            const string m2UpdSql = "UPDATE ds.t SET x = (SELECT SUM(v) FROM u.items) FROM ds.u WHERE t.id = u.id;";
+            const string m2PipeSql = "FROM ds.orders o |> CROSS JOIN o.items;";
+            var m2UpdOn = Fmt(m2UpdSql, options: new { bqBackticks = "always" });
+            var m2UpdOff = Fmt(m2UpdSql, options: new { bqBackticks = "always" }, enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = true });
+            var m2PipeOn = Fmt(m2PipeSql, options: new { bqBackticks = "always" });
+            var m2PipeOff = Fmt(m2PipeSql, options: new { bqBackticks = "always" }, enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = true });
+            check(!m2UpdOn.Aborted && m2UpdOn.Report.Verified && m2UpdOn.FormattedSql.Contains("`ds.t`", StringComparison.Ordinal) && m2UpdOn.FormattedSql.Contains("`ds.u`", StringComparison.Ordinal) && !m2UpdOn.FormattedSql.Contains("`u.items`", StringComparison.Ordinal)
+                && !m2UpdOff.Aborted && m2UpdOff.Report.Verified && m2UpdOff.FormattedSql.Contains("`ds.t`", StringComparison.Ordinal) && m2UpdOff.FormattedSql.Contains("`ds.u`", StringComparison.Ordinal) && !m2UpdOff.FormattedSql.Contains("`u.items`", StringComparison.Ordinal)
+                && !m2PipeOn.Aborted && m2PipeOn.Report.Verified && m2PipeOn.FormattedSql.Contains("`ds.orders`", StringComparison.Ordinal) && !m2PipeOn.FormattedSql.Contains("`o.items`", StringComparison.Ordinal)
+                && !m2PipeOff.Aborted && m2PipeOff.Report.Verified && m2PipeOff.FormattedSql.Contains("`ds.orders`", StringComparison.Ordinal) && !m2PipeOff.FormattedSql.Contains("`o.items`", StringComparison.Ordinal),
+                $"PR987-Adv3-M2: UPDATE SET...FROM and Pipe |> CROSS JOIN protect correlated paths (Layout ON & OFF) (updOn={m2UpdOn.FormattedSql} | pipeOn={m2PipeOn.FormattedSql})");
+
+            // M3: Range formatting on line 2 of templated dbt/Dataform documents does not append `;`
+            var m3Dataform = Fmt("config { type: \"view\" }\nselect * from t", range: new FormatSqlRange(2, 1, 2, 16));
+            var m3Jinja = Fmt("{% set x = 1 %}\nselect a from t", range: new FormatSqlRange(2, 1, 2, 16));
+            check(!m3Dataform.Aborted && m3Dataform.Report.Verified && m3Dataform.Report.Idempotent && !m3Dataform.FormattedSql.Contains(';')
+                && !m3Jinja.Aborted && m3Jinja.Report.Verified && m3Jinja.Report.Idempotent && !m3Jinja.FormattedSql.Contains(';'),
+                $"PR987-Adv3-M3: Range formatting inside templated document appends no ';' (df={m3Dataform.FormattedSql} | jinja={m3Jinja.FormattedSql})");
+
+            // M4: River + SELECT DISTINCT + standalone comment before item 0 stays 2nd-pass idempotent
+            var m4River = Fmt("select distinct\n  /* col comment */\n  a as col_a,\n  long_col as col_b\nfrom t;",
+                options: new { clauseAlign = "river", commaPos = "leading", alignAs = true, alignOnEquals = true, alignCaseThen = true });
+            check(!m4River.Aborted && m4River.Report.Verified && m4River.Report.Idempotent
+                && m4River.FormattedSql.Contains("SELECT DISTINCT /* col comment */", StringComparison.Ordinal),
+                $"PR987-Adv3-M4: River SELECT DISTINCT with item-0 block comment is 2nd-pass idempotent (abort={m4River.AbortReason}, got:\n{m4River.FormattedSql})");
+
+            // M5: explicitAsc='always' and whereAnchor='TRUE' do not insert before protected spans (`{% if %}` / `-- fmt: skip`)
+            var m5Asc = Fmt("select a from t order by a {% if rev %} desc {% endif %}", options: new { explicitAsc = "always" });
+            var m5Where = Fmt("select a from t where x = 1 or y = 2\n-- fmt: skip\nand z = 3;",
+                options: new { whereAnchor = "TRUE", whereAnchorOrPolicy = "parenthesize" });
+            check(!m5Asc.Aborted && m5Asc.Report.Verified && m5Asc.Report.Idempotent && !m5Asc.FormattedSql.Contains("ASC", StringComparison.Ordinal)
+                && !m5Where.Aborted && m5Where.Report.Verified && m5Where.Report.Idempotent && !m5Where.FormattedSql.Contains("(x = 1 OR y = 2)", StringComparison.Ordinal),
+                $"PR987-Adv3-M5: explicitAsc & whereAnchor guarded before protected spans (asc={m5Asc.FormattedSql} | where={m5Where.FormattedSql})");
+
+            // L1: Layout-OFF MERGE visits merge.Source BEFORE registering source's own alias (`USING s.tbl AS s` -> `` `s.tbl` ``)
+            var l1MergeOff = Fmt("MERGE ds.t AS t USING s.tbl AS s ON t.id = s.id WHEN MATCHED THEN DELETE;",
+                options: new { bqBackticks = "always" },
+                enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = true });
+            check(!l1MergeOff.Aborted && l1MergeOff.Report.Verified
+                && l1MergeOff.FormattedSql.Contains("USING `s.tbl` AS s", StringComparison.Ordinal),
+                $"PR987-Adv3-L1: Layout-OFF MERGE quotes USING s.tbl AS s cleanly (got: {l1MergeOff.FormattedSql})");
+
+            // L3: SqlFormatCatalogMetadata marks duplicate (schema, name) pairs ambiguous (null)
+            var dupMeta = new SqlFormatCatalogMetadata("ds", false,
+            [
+                new SqlFormatCatalogTable("ds", "dup", ["a"]),
+                new SqlFormatCatalogTable("ds", "dup", ["b"]),
+                new SqlFormatCatalogTable("ds", "uniq", ["c"])
+            ]);
+            check(dupMeta.FindTable("ds", "dup") is null
+                && dupMeta.FindUniqueTableInDefaultSchema("dup") is null
+                && dupMeta.FindTable("ds", "uniq") is { Name: "uniq" }
+                && dupMeta.FindUniqueTableInDefaultSchema("uniq") is { Name: "uniq" },
+                "PR987-Adv3-L3: SqlFormatCatalogMetadata marks duplicate (schema, name) ambiguous");
+        }
+
         await Task.CompletedTask;
     }
 }

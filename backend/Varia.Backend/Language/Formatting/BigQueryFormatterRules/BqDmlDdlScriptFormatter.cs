@@ -589,13 +589,22 @@ internal static class BqDmlDdlScriptFormatter
         if (upd.Alias is not null)
             parts.Add(FormatTableAlias(ctx, upd.Alias));
 
-        var dmlRangeVars = new ScopedNameSet(ctx.VisibleRangeVariables);
+        var dmlTargetRangeVars = new ScopedNameSet(ctx.VisibleRangeVariables);
         if (upd.Alias is not null)
-            dmlRangeVars.Add(BqTokenRules.UnquoteBacktickSingle(upd.Alias.Alias.Text));
+            dmlTargetRangeVars.Add(BqTokenRules.UnquoteBacktickSingle(upd.Alias.Alias.Text));
         else if (BqRewriteRules.ExtractTableLeafName(upd.Target) is { } updLeaf)
-            dmlRangeVars.Add(updLeaf);
+            dmlTargetRangeVars.Add(updLeaf);
 
-        var prevRangeVars = ctx.PushRangeVariables(dmlRangeVars);
+        // M2: SET and WHERE see both the UPDATE target AND all FROM tables (e.g. `UPDATE ds.t SET x = (SELECT SUM(v) FROM u.items) FROM ds.u`),
+        // while FROM itself still accumulates left-to-right starting from `dmlTargetRangeVars`.
+        var setWhereRangeVars = dmlTargetRangeVars;
+        if (upd.FromClause is { } updFrom)
+        {
+            setWhereRangeVars = new ScopedNameSet(dmlTargetRangeVars);
+            BqQueryFormatter.CollectTableRangeVariables(updFrom.Source, setWhereRangeVars);
+        }
+
+        var prevRangeVars = ctx.PushRangeVariables(setWhereRangeVars);
         try
         {
             parts.Add(Doc.HardLine);
@@ -614,8 +623,7 @@ internal static class BqDmlDdlScriptFormatter
             if (upd.FromClause is { } fromC)
             {
                 parts.Add(Doc.HardLine);
-                parts.Add(BqQueryFormatter.FormatFromClause(ctx, fromC, scope: null, isRiver: false, dmlRangeVars));
-                BqQueryFormatter.CollectTableRangeVariables(fromC.Source, dmlRangeVars);
+                parts.Add(BqQueryFormatter.FormatFromClause(ctx, fromC, scope: null, isRiver: false, dmlTargetRangeVars));
             }
             if (upd.WhereClause is { } whereC)
             {
@@ -1246,13 +1254,17 @@ internal static class BqDmlDdlScriptFormatter
 
             var isLast = i == built.Count - 1;
             var prefix = (i > 0 && commaPos == "leading") ? leadingPrefix : "";
+            var canRemoveLast = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
+                && b.TrailingComma is { } lastDdlTc
+                && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, lastDdlTc)
+                && !ctx.IsAtUnclosedRangeEnd(lastDdlTc);
             var hasComma = !isLast
                 ? commaPos != "leading"
-                : (b.TrailingComma is not null && !(ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"));
+                : (b.TrailingComma is not null && !canRemoveLast);
 
             if (b.TypedColName is not null && b.TypedRightDoc is not null)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.TypedRightDoc, out var rightFlat, out var trail, out var gap, pendingBlockEdits, allowFill: false))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.TypedRightDoc, out var rightFlat, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -1270,7 +1282,7 @@ internal static class BqDmlDdlScriptFormatter
             }
             else
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowFill: false))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -1292,7 +1304,9 @@ internal static class BqDmlDdlScriptFormatter
             ctx.RecordEdit("normalize", rule, before, after);
 
         var lastTc = built[^1].TrailingComma;
-        if (lastTc is not null && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove")
+        if (lastTc is not null && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
+            && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, lastTc)
+            && !ctx.IsAtUnclosedRangeEnd(lastTc))
             ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
 
         result = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
@@ -1474,7 +1488,7 @@ internal static class BqDmlDdlScriptFormatter
         var len = prefixWidth;
         for (var i = 0; i < built.Count; i++)
         {
-            if (!BqLayoutHelpers.TryRenderDocFlat(built[i].FullDoc, out var flat)) return false;
+            if (!BqLayoutHelpers.TryRenderDocFlat(built[i].FullDoc, out var flat, ctx: ctx, maxLength: maxW - len)) return false;
             len += flat.Length;
             if (i < built.Count - 1) len += 2;
             if (len > maxW) return false;
@@ -1502,8 +1516,8 @@ internal static class BqDmlDdlScriptFormatter
                 ctx.Rollback(cp);
                 return false;
             }
-            if (!BqLayoutHelpers.TryRenderDocFlat(b.LeftDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RightDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowFill: false))
+            if (!BqLayoutHelpers.TryRenderDocFlat(b.LeftDoc, out var lhsFlat, pendingBlockEdits, allowFill: false, ctx: ctx)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RightDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx))
             {
                 ctx.Rollback(cp);
                 return false;
@@ -1520,16 +1534,23 @@ internal static class BqDmlDdlScriptFormatter
             }
             var isLast = i == built.Count - 1;
             var prefix = (i > 0 && commaPos == "leading") ? leadingPrefix : "";
+            var canRemoveLastOpt = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
+                && b.Item.TrailingComma is { } lastOptTc
+                && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, lastOptTc)
+                && !ctx.IsAtUnclosedRangeEnd(lastOptTc);
             var hasComma = !isLast
                 ? commaPos != "leading"
-                : (b.Item.TrailingComma is not null && !(ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"));
+                : (b.Item.TrailingComma is not null && !canRemoveLastOpt);
             rows.Add(new AlignDataRow(prefix + lhsFlat, "=", rhsFlat + (hasComma ? "," : ""), trail, gap));
         }
 
         foreach (var (rule, before, after) in pendingBlockEdits)
             ctx.RecordEdit("normalize", rule, before, after);
 
-        if (built[^1].Item.TrailingComma is not null && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove")
+        if (built[^1].Item.TrailingComma is { } finalOptTc
+            && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
+            && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, finalOptTc)
+            && !ctx.IsAtUnclosedRangeEnd(finalOptTc))
             ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
 
         result = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
@@ -1996,11 +2017,47 @@ internal static class BqDmlDdlScriptFormatter
             || (cur.IsKeyword("RENAME") && (next.IsKeyword("COLUMN") || next.IsKeyword("TO")))
             || (cur.IsKeyword("SET") && (next.IsKeyword("OPTIONS") || next.IsKeyword("DEFAULT") || next.IsKeyword("DATA"))));
 
+    private static bool IsRawTypeNamePosition(IReadOnlyList<GoogleSqlToken> tokens, int i, int typeAngleDepth, bool inCastAfterAs)
+    {
+        if (typeAngleDepth > 0)
+        {
+            // Inside ARRAY<type>, RANGE<type>, STRUCT<col type, ...>: skip STRUCT field names immediately after `<` or `,` when followed by a type name
+            var prev = tokens[i - 1];
+            if (prev.Kind is GoogleSqlTokenKind.LessThan or GoogleSqlTokenKind.Comma)
+            {
+                if (i + 1 < tokens.Count && tokens[i + 1].Kind == GoogleSqlTokenKind.Word && BqTokenRules.IsBuiltInTypeName(tokens[i + 1].Text))
+                    return false;
+            }
+            return true;
+        }
+        if (inCastAfterAs)
+            return true;
+        // `SET DATA TYPE <type>`
+        if (i >= 2 && tokens[i - 1].IsKeyword("TYPE") && tokens[i - 2].IsKeyword("DATA"))
+            return true;
+        // `ADD COLUMN <col> <type>`
+        if (i >= 2 && tokens[i - 1].Kind is GoogleSqlTokenKind.Word or GoogleSqlTokenKind.BacktickIdentifier
+            && tokens[i - 2].IsKeyword("COLUMN")
+            && (i < 3 || tokens[i - 3].IsKeyword("ADD")))
+            return true;
+        // `ADD COLUMN IF NOT EXISTS <col> <type>`
+        if (i >= 5 && tokens[i - 1].Kind is GoogleSqlTokenKind.Word or GoogleSqlTokenKind.BacktickIdentifier
+            && tokens[i - 2].IsKeyword("EXISTS") && tokens[i - 3].IsKeyword("NOT")
+            && tokens[i - 4].IsKeyword("IF") && tokens[i - 5].IsKeyword("COLUMN"))
+            return true;
+        return false;
+    }
+
     public static Doc FormatRawTokenSpan(BqFormatContext ctx, IReadOnlyList<GoogleSqlToken> tokens, bool leadingSpace)
     {
         if (tokens.Count == 0) return Doc.Empty;
         var parts = new List<Doc>(tokens.Count * 2 + 1);
         var prevWasKeyword = false;
+        var prevWasType = false;
+        var typeAngleDepth = 0;
+        var parenDepth = 0;
+        var castParenDepths = new Stack<int>();
+
         for (var i = 0; i < tokens.Count; i++)
         {
             var tok = tokens[i];
@@ -2016,15 +2073,42 @@ internal static class BqDmlDdlScriptFormatter
                     parts.Add(Doc.Text(" "));
             }
 
-            // H1 & M2: Guard ReservedKeywords only against dot-adjacent member/qualifier positions,
-            // and guard NonReservedDdlUtilityKeywords against both dot-adjacent and IdentifierIntroKeywords positions
-            // (allowing comma-separated ALTER TABLE actions like `, ADD COLUMN ...` and built-in types/functions).
+            if (tok.Kind == GoogleSqlTokenKind.OpenParen)
+            {
+                parenDepth++;
+                if (i > 0 && (tokens[i - 1].IsKeyword("CAST") || tokens[i - 1].IsKeyword("SAFE_CAST")))
+                    castParenDepths.Push(parenDepth);
+            }
+            else if (tok.Kind == GoogleSqlTokenKind.CloseParen)
+            {
+                if (castParenDepths.Count > 0 && castParenDepths.Peek() == parenDepth)
+                    castParenDepths.Pop();
+                if (parenDepth > 0) parenDepth--;
+            }
+            else if (tok.Kind == GoogleSqlTokenKind.LessThan && prevWasType)
+            {
+                typeAngleDepth++;
+            }
+            else if (tok.Kind == GoogleSqlTokenKind.GreaterThan && typeAngleDepth > 0)
+            {
+                typeAngleDepth--;
+            }
+
+            // H1, M2 & H2: Guard ReservedKeywords only against dot-adjacent member/qualifier positions,
+            // guard NonReservedDdlUtilityKeywords against dot-adjacent and IdentifierIntroKeywords positions
+            // (allowing comma-separated ALTER TABLE actions like `, ADD COLUMN ...`), and apply FormatTypeName
+            // strictly in syntactic type positions (never rewriting column names like `integer`/`boolean`/`date` in ASSERT!).
             var followedByDot = nextTok is { Kind: GoogleSqlTokenKind.Dot };
             var precededByDot = i > 0 && tokens[i - 1].Kind == GoogleSqlTokenKind.Dot;
             var precededByCommaAction = i > 0 && tokens[i - 1].Kind == GoogleSqlTokenKind.Comma && IsCommaSeparatedDdlActionKeyword(tok, nextTok);
             var precededByIdentPos = i > 0 && !precededByCommaAction && (tokens[i - 1].Kind is GoogleSqlTokenKind.Dot or GoogleSqlTokenKind.OpenParen or GoogleSqlTokenKind.Comma
                 || (prevWasKeyword && IdentifierIntroKeywords.Contains(tokens[i - 1].Text) && !IsKnownKeywordPair(tokens[i - 1], tok)));
+            var inCastAfterAs = castParenDepths.Count > 0 && castParenDepths.Peek() == parenDepth
+                && i > 0 && prevWasKeyword && tokens[i - 1].IsKeyword("AS");
+            var isTypePos = tok.Kind == GoogleSqlTokenKind.Word && !followedByDot && !precededByDot
+                && IsRawTypeNamePosition(tokens, i, typeAngleDepth, inCastAfterAs);
             var isKw = false;
+            var isType = false;
             string formatted;
             if (tok.Kind == GoogleSqlTokenKind.Word && tok.Role == GoogleSqlTokenRole.Keyword)
             {
@@ -2034,6 +2118,7 @@ internal static class BqDmlDdlScriptFormatter
             else if (tok.Kind == GoogleSqlTokenKind.Word && tok.Role == GoogleSqlTokenRole.TypeName)
             {
                 formatted = BqTokenRules.FormatTypeName(ctx, tok);
+                isType = true;
             }
             else if (tok.Kind == GoogleSqlTokenKind.Word && !followedByDot && !precededByDot
                 && nextTok is { Kind: GoogleSqlTokenKind.OpenParen }
@@ -2041,6 +2126,11 @@ internal static class BqDmlDdlScriptFormatter
                 && BqTokenRules.IsBuiltInFunction(tok.Text))
             {
                 formatted = BqTokenRules.FormatBuiltInFunctionToken(ctx, tok);
+            }
+            else if (isTypePos && BqTokenRules.IsBuiltInTypeName(tok.Text))
+            {
+                formatted = BqTokenRules.FormatTypeName(ctx, tok);
+                isType = true;
             }
             else if (tok.Kind == GoogleSqlTokenKind.Word && !followedByDot && !precededByDot
                 && GoogleSqlParser.ReservedKeywords.Contains(tok.Text))
@@ -2053,11 +2143,6 @@ internal static class BqDmlDdlScriptFormatter
             {
                 formatted = BqTokenRules.FormatKeyword(ctx, tok);
                 isKw = true;
-            }
-            else if (tok.Kind == GoogleSqlTokenKind.Word && !followedByDot && !precededByIdentPos
-                && BqTokenRules.IsBuiltInTypeName(tok.Text))
-            {
-                formatted = BqTokenRules.FormatTypeName(ctx, tok);
             }
             else if (tok.Kind == GoogleSqlTokenKind.StringLiteral)
             {
@@ -2076,6 +2161,7 @@ internal static class BqDmlDdlScriptFormatter
                 formatted = tok.Text;
             }
             prevWasKeyword = isKw;
+            prevWasType = isType;
             parts.Add(BqLayoutHelpers.EmitToken(ctx, tok, formatted, isVerbatim: tok.Kind == GoogleSqlTokenKind.StringLiteral && tok.IsTripleQuoted));
         }
         return Doc.Concat(parts);

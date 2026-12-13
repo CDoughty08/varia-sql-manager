@@ -677,14 +677,14 @@ internal static class BqQueryFormatter
             {
                 flatParts.Add(Doc.Text(BqLayoutHelpers.InlineCommaSuffix(ctx, builtItems[i].TrailingComma, builtItems[i + 1].FirstToken)));
             }
-            else if (builtItems[i].TrailingComma is not null)
+            else if (builtItems[i].TrailingComma is { } finalTc)
             {
-                // Preserve existing trailing comma if Normalize off or preserve; remove only if remove
-                if (ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove")
-                {
-                    // Handled below only if we commit!
-                }
-                else
+                // Preserve existing trailing comma if Normalize off, preserve, or comma is at protected span / unclosed range end (C1)
+                var canRemoveFinal = ctx.CanNormalize("bqTrailingComma")
+                    && ctx.Options.BqTrailingComma == "remove"
+                    && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, finalTc)
+                    && !ctx.IsAtUnclosedRangeEnd(finalTc);
+                if (!canRemoveFinal)
                 {
                     flatParts.Add(Doc.Text(","));
                 }
@@ -744,8 +744,11 @@ internal static class BqQueryFormatter
         {
             if (fullFlat.Length <= limit)
             {
-                // Commit final trailing comma removal edit only when inline fits
-                if (builtItems.Count > 0 && builtItems[^1].TrailingComma is not null && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove")
+                // Commit final trailing comma removal edit only when inline fits and comma is not protected (C1)
+                if (builtItems.Count > 0 && builtItems[^1].TrailingComma is { } commitTc
+                    && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
+                    && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, commitTc)
+                    && !ctx.IsAtUnclosedRangeEnd(commitTc))
                     ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
                 result = selectLeadComments is not EmptyDoc ? Doc.Concat(selectLeadComments, candidate) : candidate;
                 return true;
@@ -939,18 +942,46 @@ internal static class BqQueryFormatter
         var entries = new List<RiverEntry>(12);
         var selectLabel = selectKwText;
         Doc? overflowModDoc = null;
+        GoogleSqlToken? foldedHeaderTrailTok = null;
         if (modDoc is not EmptyDoc)
         {
-            // H1: Only fold DISTINCT/ALL/AS STRUCT into selectLabel when SELECT itself has no trailing comment;
-            // otherwise place modDoc in selectBody after SELECT's trailing comment so token order stays 100% idempotent!
+            // H1 / M4: Fold DISTINCT/ALL/AS STRUCT into selectLabel only when SELECT has no trailing comment and
+            // modifier tokens have no leading comments (or interior comments); hoist any trailing comment on the final
+            // modifier token via PrependTrailingClauseComments so Pass 1 and Pass 2 keep identical river gutter width!
+            var distinctHasLead = sel.DistinctOrAll is not null && BqLayoutHelpers.HasLeadingComment(sel.DistinctOrAll);
+            var distinctHasTrailNl = sel.DistinctOrAll is not null && BqLayoutHelpers.HasTrailingCommentFollowedByNewline(sel.DistinctOrAll);
+            var asHasLeadOrInterior = sel.AsModifier is not null
+                && (BqLayoutHelpers.HasLeadingComment(sel.AsModifier.AsKeyword)
+                    || BqLayoutHelpers.HasTrailingComment(sel.AsModifier.AsKeyword)
+                    || BqLayoutHelpers.HasLeadingComment(sel.AsModifier.TargetKeyword));
+            var asHasTrailNl = sel.AsModifier is not null && BqLayoutHelpers.HasTrailingCommentFollowedByNewline(sel.AsModifier.TargetKeyword);
+
             if (BqLayoutHelpers.HasTrailingComment(sel.SelectKeyword))
             {
                 overflowModDoc = modDoc;
             }
+            else if (!distinctHasLead && !asHasLeadOrInterior && (asHasTrailNl || (distinctHasTrailNl && sel.AsModifier is null)))
+            {
+                var labelParts = new List<string>(4) { selectKwText };
+                if (sel.DistinctOrAll is not null)
+                    labelParts.Add(BqTokenRules.FormatKeyword(ctx, sel.DistinctOrAll));
+                if (sel.AsModifier is { } asMod)
+                {
+                    labelParts.Add(BqTokenRules.FormatKeyword(ctx, asMod.AsKeyword));
+                    var targetText = asMod.TargetKeyword.IsKeyword("STRUCT")
+                        ? BqTokenRules.FormatTypeName(ctx, asMod.TargetKeyword)
+                        : asMod.TargetKeyword.IsKeyword("VALUE")
+                            ? BqTokenRules.FormatKeyword(ctx, asMod.TargetKeyword)
+                            : asMod.TargetKeyword.Text;
+                    labelParts.Add(targetText);
+                }
+                selectLabel = string.Join(' ', labelParts);
+                foldedHeaderTrailTok = asHasTrailNl ? sel.AsModifier!.TargetKeyword : sel.DistinctOrAll;
+            }
             else
             {
                 var modBlockEdits = new List<(string Rule, string Before, string After)>();
-                if (BqLayoutHelpers.TryRenderDocFlat(modDoc, out var modFlat, modBlockEdits))
+                if (BqLayoutHelpers.TryRenderDocFlat(modDoc, out var modFlat, modBlockEdits, ctx: ctx))
                 {
                     foreach (var (rule, before, after) in modBlockEdits)
                         ctx.RecordEdit("normalize", rule, before, after);
@@ -966,6 +997,8 @@ internal static class BqQueryFormatter
         var selectBody = FormatSelectItemList(ctx, sel, builtItems, colLayout, isRiver: true, nlAfterSelect: false);
         if (overflowModDoc is not null)
             selectBody = Doc.Concat(overflowModDoc, Doc.HardLine, selectBody);
+        if (foldedHeaderTrailTok is not null)
+            selectBody = PrependTrailingClauseComments(ctx, foldedHeaderTrailTok, selectBody);
         // H2: Use EmitRiverClauseTrailingComments via PrependTrailingClauseComments (matching FROM/WHERE/GROUP BY/ORDER BY!)
         selectBody = PrependTrailingClauseComments(ctx, sel.SelectKeyword, selectBody);
         entries.Add(new RiverEntry(selectLabel, selectBody));
@@ -1110,9 +1143,9 @@ internal static class BqQueryFormatter
             || (colLayout == "preserve" && sourceAnyBroken)
             || widthOverflow;
 
-        // SF6: In River mode, a standalone leading comment/sentinel on item 0 moves into SELECT's trailing trivia on pass 2;
-        // suppress alignment consistently when SELECT carries trailing comments so pass 1 and pass 2 agree!
-        var riverHeaderHasTrail = isRiver && BqLayoutHelpers.HasTrailingComment(sel.SelectKeyword);
+        // SF6 / M4: In River mode, a standalone leading comment/sentinel on item 0 moves into openHeaderTok's trailing trivia on pass 2;
+        // suppress alignment consistently when the SELECT header carries trailing comments so pass 1 and pass 2 agree!
+        var riverHeaderHasTrail = isRiver && (BqLayoutHelpers.HasTrailingComment(openHeaderTok) || BqLayoutHelpers.HasTrailingComment(sel.SelectKeyword));
 
         // Optional `alignAs` on multi-line SELECT lists (using Doc.AlignTable with maxAlignmentPadding & alignOutlierPolicy!)
         if (!riverHeaderHasTrail && isMultiLine && ctx.Options.AlignAs && builtItems.Count > 1 && TryBuildAlignedSelectList(ctx, builtItems, commaPos, out var alignedSelect))
@@ -1169,8 +1202,10 @@ internal static class BqQueryFormatter
         var leadingPrefix = BqLayoutHelpers.LeadingCommaPrefix(ctx);
         var lastEndsWithProtected = BqLayoutHelpers.EndsWithProtectedSpan(ctx, items[^1].LastToken)
             || ctx.IsAtUnclosedRangeEnd(items[^1].LastToken);
+        var lastCommaProtected = items[^1].TrailingComma is { } ltc
+            && (BqLayoutHelpers.EndsWithProtectedSpan(ctx, ltc) || ctx.IsAtUnclosedRangeEnd(ltc));
         var addFinalComma = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "add" && commaPos != "leading" && !lastEndsWithProtected;
-        var removeFinalComma = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove";
+        var removeFinalComma = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove" && !lastCommaProtected;
 
         for (var i = 0; i < items.Count; i++)
         {
@@ -1339,8 +1374,10 @@ internal static class BqQueryFormatter
         var leadingPrefix = BqLayoutHelpers.LeadingCommaPrefix(ctx);
         var lastEndsWithProtected = BqLayoutHelpers.EndsWithProtectedSpan(ctx, items[^1].LastToken)
             || ctx.IsAtUnclosedRangeEnd(items[^1].LastToken);
+        var lastCommaProtected = items[^1].TrailingComma is { } ltc
+            && (BqLayoutHelpers.EndsWithProtectedSpan(ctx, ltc) || ctx.IsAtUnclosedRangeEnd(ltc));
         var addFinalComma = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "add" && commaPos != "leading" && !lastEndsWithProtected;
-        var removeFinalComma = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove";
+        var removeFinalComma = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove" && !lastCommaProtected;
 
         var parts = new List<Doc>(items.Count * 4);
         var idx = 0;
@@ -2197,6 +2234,7 @@ internal static class BqQueryFormatter
         };
 
         var ascMode = ctx.CanNormalize("explicitAsc") ? ctx.Options.ExplicitAsc : "preserve";
+        var exprLast = BqLayoutHelpers.LastToken(item.Expression);
         if (item.DirectionKeyword is not null)
         {
             if (item.DirectionKeyword.IsKeyword("ASC") && ascMode == "omit")
@@ -2210,7 +2248,9 @@ internal static class BqQueryFormatter
                 parts.Add(BqLayoutHelpers.EmitToken(ctx, item.DirectionKeyword, BqTokenRules.FormatKeyword(ctx, item.DirectionKeyword)));
             }
         }
-        else if (ascMode == "always" && !ctx.IsAtUnclosedRangeEnd(BqLayoutHelpers.LastToken(item.Expression)))
+        else if (ascMode == "always"
+            && !ctx.IsAtUnclosedRangeEnd(exprLast)
+            && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, exprLast))
         {
             var insertedAsc = BqTokenRules.FormatInsertedKeyword(ctx, "ASC");
             ctx.RecordEdit("normalize", "explicitAsc", null, insertedAsc);
@@ -2279,98 +2319,113 @@ internal static class BqQueryFormatter
 
     private static Doc FormatPipeQuery(BqFormatContext ctx, GoogleSqlPipeQueryExpression pipeQ, bool isCteOrSubquery)
     {
-        var inputDoc = FormatQuery(ctx, pipeQ.Input, isCteOrSubquery);
-        var stageDocs = new List<(Doc StageDoc, GoogleSqlPipeStage Stage)>(pipeQ.Stages.Count);
-        foreach (var stage in pipeQ.Stages)
-            stageDocs.Add((FormatPipeStage(ctx, stage), stage));
-
-        var anyForced = inputDoc.HasForcedBreak;
-        if (!anyForced)
+        var outerRangeVars = ctx.VisibleRangeVariables;
+        var pipeRangeVars = new ScopedNameSet(outerRangeVars);
+        var prevRangeVars = ctx.PushRangeVariables(pipeRangeVars);
+        try
         {
-            for (var i = 0; i < stageDocs.Count; i++)
+            var inputDoc = FormatQuery(ctx, pipeQ.Input, isCteOrSubquery);
+            if (pipeQ.Input is GoogleSqlFromQueryExpression fromQ)
+                CollectTableRangeVariables(fromQ.FromClause.Source, pipeRangeVars);
+            else if (pipeQ.Input is GoogleSqlSelectExpression { FromClause: { } selFrom })
+                CollectTableRangeVariables(selFrom.Source, pipeRangeVars);
+
+            var stageDocs = new List<(Doc StageDoc, GoogleSqlPipeStage Stage)>(pipeQ.Stages.Count);
+            foreach (var stage in pipeQ.Stages)
+                stageDocs.Add((FormatPipeStage(ctx, stage, pipeRangeVars), stage));
+
+            var anyForced = inputDoc.HasForcedBreak;
+            if (!anyForced)
             {
-                var forced = i == stageDocs.Count - 1
-                    ? BqLayoutHelpers.HasInternalForcedBreak(stageDocs[i].StageDoc)
-                    : stageDocs[i].StageDoc.HasForcedBreak;
-                if (forced) { anyForced = true; break; }
-            }
-        }
-        var sourceFirstBroken = pipeQ.Stages.Count > 0
-            && BqLayoutHelpers.LastToken(pipeQ.Input) is { } inLast
-            && BqLayoutHelpers.HasNewlineBetween(inLast, pipeQ.Stages[0].PipeToken);
-
-        var mode = ctx.Options.BqPipeLayout;
-        if (mode == "preserve")
-        {
-            var preserveParts = new List<Doc>(stageDocs.Count * 3 + 1) { inputDoc };
-            GoogleSqlToken? prevLast = BqLayoutHelpers.LastToken(pipeQ.Input);
-            for (var i = 0; i < stageDocs.Count; i++)
-            {
-                var (sDoc, stage) = stageDocs[i];
-                var broke = (prevLast is not null && BqLayoutHelpers.HasNewlineBetween(prevLast, stage.PipeToken))
-                    || (i > 0 && stageDocs[i - 1].StageDoc.HasForcedBreak);
-                var stageForced = BqLayoutHelpers.HasInternalForcedBreak(sDoc);
-                if (broke || stageForced)
-                    preserveParts.Add(ctx.Options.BqPipeIndent ? Doc.Indent(Doc.Concat(Doc.HardLine, sDoc)) : Doc.Concat(Doc.HardLine, sDoc));
-                else
-                    preserveParts.Add(Doc.Concat(Doc.Text(" "), sDoc));
-                prevLast = BqLayoutHelpers.LastToken(stage);
-            }
-            return Doc.Concat(preserveParts);
-        }
-
-        var forceBreak = anyForced || mode switch
-        {
-            "alwaysBreak" => true,
-            "breakOverN" => pipeQ.Stages.Count > ctx.Options.BqPipeBreakOverN,
-            "respectFirstBreak" => sourceFirstBroken,
-            "inline" => false,
-            _ => false
-        };
-
-        if (!forceBreak && mode is "inlineIfFits" or "breakOverN" or "respectFirstBreak")
-        {
-            var maxW = ctx.EffectiveMaxLineWidth;
-            if (maxW > 0)
-            {
-                if (!BqLayoutHelpers.TryRenderDocFlat(inputDoc, out var inFlat))
+                for (var i = 0; i < stageDocs.Count; i++)
                 {
-                    forceBreak = true;
+                    var forced = i == stageDocs.Count - 1
+                        ? BqLayoutHelpers.HasInternalForcedBreak(stageDocs[i].StageDoc, ctx)
+                        : stageDocs[i].StageDoc.HasForcedBreak;
+                    if (forced) { anyForced = true; break; }
                 }
-                else
+            }
+            var sourceFirstBroken = pipeQ.Stages.Count > 0
+                && BqLayoutHelpers.LastToken(pipeQ.Input) is { } inLast
+                && BqLayoutHelpers.HasNewlineBetween(inLast, pipeQ.Stages[0].PipeToken);
+
+            var mode = ctx.Options.BqPipeLayout;
+            if (mode == "preserve")
+            {
+                var preserveParts = new List<Doc>(stageDocs.Count * 3 + 1) { inputDoc };
+                GoogleSqlToken? prevLast = BqLayoutHelpers.LastToken(pipeQ.Input);
+                for (var i = 0; i < stageDocs.Count; i++)
                 {
-                    var total = inFlat.Length;
-                    for (var i = 0; i < stageDocs.Count; i++)
+                    var (sDoc, stage) = stageDocs[i];
+                    var broke = (prevLast is not null && BqLayoutHelpers.HasNewlineBetween(prevLast, stage.PipeToken))
+                        || (i > 0 && stageDocs[i - 1].StageDoc.HasForcedBreak);
+                    var stageForced = BqLayoutHelpers.HasInternalForcedBreak(sDoc, ctx);
+                    if (broke || stageForced)
+                        preserveParts.Add(ctx.Options.BqPipeIndent ? Doc.Indent(Doc.Concat(Doc.HardLine, sDoc)) : Doc.Concat(Doc.HardLine, sDoc));
+                    else
+                        preserveParts.Add(Doc.Concat(Doc.Text(" "), sDoc));
+                    prevLast = BqLayoutHelpers.LastToken(stage);
+                }
+                return Doc.Concat(preserveParts);
+            }
+
+            var forceBreak = anyForced || mode switch
+            {
+                "alwaysBreak" => true,
+                "breakOverN" => pipeQ.Stages.Count > ctx.Options.BqPipeBreakOverN,
+                "respectFirstBreak" => sourceFirstBroken,
+                "inline" => false,
+                _ => false
+            };
+
+            if (!forceBreak && mode is "inlineIfFits" or "breakOverN" or "respectFirstBreak")
+            {
+                var maxW = ctx.EffectiveMaxLineWidth;
+                if (maxW > 0)
+                {
+                    if (!BqLayoutHelpers.TryRenderDocFlat(inputDoc, out var inFlat, ctx: ctx, maxLength: maxW))
                     {
-                        var sDoc = stageDocs[i].StageDoc;
-                        if (i == stageDocs.Count - 1)
+                        forceBreak = true;
+                    }
+                    else
+                    {
+                        var total = inFlat.Length;
+                        for (var i = 0; i < stageDocs.Count; i++)
                         {
-                            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(sDoc, out var sFlat, out _, out _, excludeEndBlockComment: true)) { forceBreak = true; break; }
-                            total += 1 + sFlat.Length;
+                            var sDoc = stageDocs[i].StageDoc;
+                            if (i == stageDocs.Count - 1)
+                            {
+                                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(sDoc, out var sFlat, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: maxW - total)) { forceBreak = true; break; }
+                                total += 1 + sFlat.Length;
+                            }
+                            else
+                            {
+                                if (!BqLayoutHelpers.TryRenderDocFlat(sDoc, out var sFlat, ctx: ctx, maxLength: maxW - total)) { forceBreak = true; break; }
+                                total += 1 + sFlat.Length;
+                            }
+                            if (total > maxW) { forceBreak = true; break; }
                         }
-                        else
-                        {
-                            if (!BqLayoutHelpers.TryRenderDocFlat(sDoc, out var sFlat)) { forceBreak = true; break; }
-                            total += 1 + sFlat.Length;
-                        }
-                        if (total > maxW) { forceBreak = true; break; }
                     }
                 }
             }
-        }
 
-        var parts = new List<Doc>(stageDocs.Count * 3 + 1) { inputDoc };
-        foreach (var (sDoc, _) in stageDocs)
-        {
-            if (forceBreak)
-                parts.Add(ctx.Options.BqPipeIndent ? Doc.Indent(Doc.Concat(Doc.HardLine, sDoc)) : Doc.Concat(Doc.HardLine, sDoc));
-            else
-                parts.Add(Doc.Concat(Doc.Text(" "), sDoc));
+            var parts = new List<Doc>(stageDocs.Count * 3 + 1) { inputDoc };
+            foreach (var (sDoc, _) in stageDocs)
+            {
+                if (forceBreak)
+                    parts.Add(ctx.Options.BqPipeIndent ? Doc.Indent(Doc.Concat(Doc.HardLine, sDoc)) : Doc.Concat(Doc.HardLine, sDoc));
+                else
+                    parts.Add(Doc.Concat(Doc.Text(" "), sDoc));
+            }
+            return Doc.Concat(parts);
         }
-        return Doc.Concat(parts);
+        finally
+        {
+            ctx.RestoreRangeVariables(prevRangeVars);
+        }
     }
 
-    private static Doc FormatPipeStage(BqFormatContext ctx, GoogleSqlPipeStage stage)
+    private static Doc FormatPipeStage(BqFormatContext ctx, GoogleSqlPipeStage stage, ScopedNameSet pipeRangeVars)
     {
         var pipeDoc = BqLayoutHelpers.EmitToken(ctx, stage.PipeToken, "|>");
         var ectx = new BqExpressionFormatter.ExprContext();
@@ -2530,6 +2585,7 @@ internal static class BqQueryFormatter
             {
                 var kwDoc = BqLayoutHelpers.EmitToken(ctx, stage.OperatorKeywords[0], BqTokenRules.FormatKeyword(ctx, stage.OperatorKeywords[0]));
                 var id = (GoogleSqlIdentifierExpression)stage.PayloadNodes[0];
+                pipeRangeVars.Add(BqTokenRules.UnquoteBacktickSingle(id.Identifier.Text));
                 return Doc.Concat(pipeDoc, Doc.Text(" "), kwDoc, Doc.Text(" "), BqLayoutHelpers.EmitToken(ctx, id.Identifier, BqTokenRules.FormatIdentifierToken(ctx, id.Identifier, allowIdentCase: false)));
             }
 

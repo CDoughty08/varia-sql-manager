@@ -113,7 +113,7 @@ internal sealed class BqFormatContext
             out _tokensFollowedByProtectedSpan,
             out var hasTemplates,
             out var lastCodeStart);
-        HasTemplateSentinels = hasTemplates;
+        HasTemplateSentinels = hasTemplates || printConfig.DocumentHasTemplateSentinels;
         LastCodeTokenStart = lastCodeStart;
         CollectDeclaredVariablesAndTempFunctions(script, cancellationToken);
     }

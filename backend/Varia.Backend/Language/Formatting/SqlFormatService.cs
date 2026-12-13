@@ -367,7 +367,8 @@ internal sealed class SqlFormatService
                 RangeStartsAtStatementBoundary: startsAtStatementBoundary,
                 RangeReachesDocumentEnd: reachesDocumentEnd,
                 RangeEndsAtClauseOrStatementBoundary: endsAtClauseOrStatementBoundary,
-                MaxOutputCharacters: MaxOutputCharacters);
+                MaxOutputCharacters: MaxOutputCharacters,
+                DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels);
 
             var astResult = astFormatter.Format(
                 mask.MaskedSql,
@@ -407,7 +408,8 @@ internal sealed class SqlFormatService
                     mask.DirectivesSeen,
                     mask.ProfileOverrideDirective,
                     mask.ProtectedSpans,
-                    mask.Entries.Count);
+                    mask.Entries.Count,
+                    extraInactiveRules);
             }
 
             if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "abort")
@@ -424,7 +426,8 @@ internal sealed class SqlFormatService
                     mask.DirectivesSeen,
                     mask.ProfileOverrideDirective,
                     mask.ProtectedSpans,
-                    mask.Entries.Count);
+                    mask.Entries.Count,
+                    extraInactiveRules);
             }
 
             if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "casingOnly")
@@ -513,7 +516,8 @@ internal sealed class SqlFormatService
                 mask.DirectivesSeen,
                 mask.ProfileOverrideDirective,
                 mask.ProtectedSpans,
-                mask.Entries.Count);
+                mask.Entries.Count,
+                extraInactiveRules);
         }
 
         return new SinglePassOutput(
@@ -550,22 +554,31 @@ internal sealed class SqlFormatService
         return CapList(merged, MaxInactiveRules);
     }
 
-    private static readonly HashSet<string> ClauseOrStatementBoundaryKeywords = new(StringComparer.OrdinalIgnoreCase)
+    // H1: Strictly RESERVED BigQuery clause/statement keywords that can NEVER be implicit column aliases
+    // (excludes non-reserved keywords like OFFSET, UPDATE, RETURN, DELETE, INSERT, BEGIN, DROP, ALTER, etc.).
+    private static readonly HashSet<string> BigQueryReservedBoundaryKeywords = new(StringComparer.OrdinalIgnoreCase)
     {
-        "FROM", "WHERE", "GROUP", "HAVING", "WINDOW", "QUALIFY", "ORDER", "LIMIT", "OFFSET", "FETCH",
-        "UNION", "INTERSECT", "EXCEPT", "INTO", "END", "ELSE", "ELSEIF", "WHEN", "UNTIL", "EXCEPTION",
-        "SELECT", "WITH", "DECLARE", "SET", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER",
-        "DROP", "BEGIN", "IF", "LOOP", "WHILE", "FOR", "REPEAT", "RETURN", "CALL", "RAISE", "ASSERT",
-        "EXPORT", "LOAD", "TRUNCATE", "GRANT", "REVOKE", "GO"
+        "FROM", "WHERE", "GROUP", "HAVING", "WINDOW", "QUALIFY", "ORDER", "LIMIT", "FETCH",
+        "UNION", "INTERSECT", "EXCEPT", "INTO", "END", "ELSE", "WHEN",
+        "SELECT", "WITH", "SET", "MERGE", "CREATE", "IF", "FOR"
+    };
+
+    private static readonly HashSet<string> TsqlBoundaryKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "FROM", "WHERE", "GROUP", "HAVING", "WINDOW", "ORDER", "OFFSET", "FETCH",
+        "UNION", "INTERSECT", "EXCEPT", "INTO", "END", "ELSE", "WHEN",
+        "SELECT", "WITH", "SET", "MERGE", "CREATE", "IF", "GO"
     };
 
     private static bool IsClauseOrStatementBoundaryToken(SqlFormatToken? nextSig, SqlFormatDialect dialect)
     {
-        _ = dialect;
         if (nextSig is not { } tok) return true;
         if (tok.Kind == SqlTokenKind.Punctuation && tok.Text is ";" or ")") return true;
         if (tok.Kind == SqlTokenKind.Operator && tok.Text == "|>") return true;
-        return tok.Kind == SqlTokenKind.Word && ClauseOrStatementBoundaryKeywords.Contains(tok.Text);
+        if (tok.Kind != SqlTokenKind.Word) return false;
+        return dialect == SqlFormatDialect.BigQuery
+            ? BigQueryReservedBoundaryKeywords.Contains(tok.Text)
+            : TsqlBoundaryKeywords.Contains(tok.Text);
     }
 
     private static IReadOnlySet<string> MergeDisabledRules(IReadOnlySet<string> sliceRules, IReadOnlySet<string>? inheritedRules)
@@ -1685,7 +1698,8 @@ internal sealed class SqlFormatService
         ExecArgState InitialExecState = ExecArgState.None,
         bool StartsAtBatchStart = true,
         bool AfterGoCountPending = false,
-        bool SuffixHasProtectedSpan = false)
+        bool SuffixHasProtectedSpan = false,
+        bool DocumentHasTemplateSentinels = false)
     {
         public static RangeBoundaryContext FullDocument => new(
             LineOffset: 0,
@@ -1702,7 +1716,8 @@ internal sealed class SqlFormatService
             InitialExecState: ExecArgState.None,
             StartsAtBatchStart: true,
             AfterGoCountPending: false,
-            SuffixHasProtectedSpan: false);
+            SuffixHasProtectedSpan: false,
+            DocumentHasTemplateSentinels: false);
     }
 
     internal sealed record RangeSlice(
@@ -2044,6 +2059,16 @@ internal sealed class SqlFormatService
         var existingLine1IndentLen = Math.Clamp(startOffset - lineStart, 0, baseIndent.Length);
         var sliceStartsAtLineStart = (startOffset - lineStart) == existingLine1IndentLen;
 
+        var documentHasTemplateSentinels = false;
+        for (var eIdx = 0; eIdx < entries.Count; eIdx++)
+        {
+            if (entries[eIdx].Kind is "JE" or "JB" or "JC" or "DFB" or "DFE")
+            {
+                documentHasTemplateSentinels = true;
+                break;
+            }
+        }
+
         var boundary = new RangeBoundaryContext(
             LineOffset: sliceStartLine - 1,
             SliceEndLine: sliceEndLine,
@@ -2061,7 +2086,8 @@ internal sealed class SqlFormatService
             InitialExecState: leadingParenDepth == 0 ? leadingExecState : ExecArgState.None,
             StartsAtBatchStart: leadingParenDepth == 0 && leadingAtBatchStart,
             AfterGoCountPending: leadingParenDepth == 0 && leadingAfterGoCountPending,
-            SuffixHasProtectedSpan: suffixHasProtectedSpan);
+            SuffixHasProtectedSpan: suffixHasProtectedSpan,
+            DocumentHasTemplateSentinels: documentHasTemplateSentinels);
 
         return new RangeSlice(
             sql[..startOffset],

@@ -26,7 +26,7 @@ internal sealed record SqlFormatCatalogMetadata(
     bool IsCaseSensitiveOrBinary,
     IReadOnlyList<SqlFormatCatalogTable> Tables)
 {
-    private Dictionary<(string Schema, string Name), SqlFormatCatalogTable>? bySchemaAndName;
+    private Dictionary<(string Schema, string Name), SqlFormatCatalogTable?>? bySchemaAndName;
     private Dictionary<string, SqlFormatCatalogTable?>? uniqueInDefaultSchema;
 
     public SqlFormatCatalogTable? FindTable(string? schema, string name)
@@ -49,13 +49,14 @@ internal sealed record SqlFormatCatalogMetadata(
         if (bySchemaAndName is not null) return;
         var strCmp = IsCaseSensitiveOrBinary ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
         var pairCmp = new SchemaNameComparer(strCmp);
-        var byPair = new Dictionary<(string Schema, string Name), SqlFormatCatalogTable>(Tables.Count, pairCmp);
+        var byPair = new Dictionary<(string Schema, string Name), SqlFormatCatalogTable?>(Tables.Count, pairCmp);
         var byDefault = new Dictionary<string, SqlFormatCatalogTable?>(Tables.Count, strCmp);
 
         for (var i = 0; i < Tables.Count; i++)
         {
             var t = Tables[i];
-            byPair.TryAdd((t.Schema, t.Name), t);
+            if (!byPair.TryAdd((t.Schema, t.Name), t))
+                byPair[(t.Schema, t.Name)] = null; // mark duplicate (schema, name) ambiguous
             if (!string.IsNullOrEmpty(DefaultSchema) && strCmp.Equals(t.Schema, DefaultSchema))
             {
                 if (!byDefault.TryAdd(t.Name, t))

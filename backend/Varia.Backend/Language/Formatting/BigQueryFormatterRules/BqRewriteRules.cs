@@ -156,9 +156,10 @@ internal static class BqRewriteRules
             return empty with { ForceLeadingBool = true };
         }
 
-        // Range safety (MF3): never insert an anchor or wrap a partial predicate in parens when
-        // the range cuts off mid-predicate (e.g. `where x = 1 or y = 2\n  and z = 3;`).
-        if (ctx.IsAtUnclosedRangeEnd(BqLayoutHelpers.LastToken(predicate)))
+        // Range & protected-span safety (MF3 / M5): never insert an anchor or wrap a partial predicate in parens
+        // when the range cuts off mid-predicate or a protected span (`-- fmt: skip` / `{% if %}`) immediately follows.
+        var predLast = BqLayoutHelpers.LastToken(predicate);
+        if (ctx.IsAtUnclosedRangeEnd(predLast) || BqLayoutHelpers.EndsWithProtectedSpan(ctx, predLast))
             return empty;
 
         // Top-level OR safety check:

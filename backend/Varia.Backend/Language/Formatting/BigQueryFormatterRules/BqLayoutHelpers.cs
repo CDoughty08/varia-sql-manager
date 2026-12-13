@@ -1479,6 +1479,14 @@ internal static class BqLayoutHelpers
         if (ctx.Options.BqTrailingComma == "remove")
         {
             if (!hasExisting) return Doc.Empty;
+            // C1: Never drop an interior comma sitting before a protected span (`-- fmt: skip` / `{% if %}`) or an unclosed range end!
+            if (EndsWithProtectedSpan(ctx, sourceTrailingComma) || ctx.IsAtUnclosedRangeEnd(sourceTrailingComma))
+            {
+                return Doc.Concat(
+                    EmitLeadingComments(ctx, sourceTrailingComma!),
+                    Doc.Text(","),
+                    EmitTrailingComments(ctx, sourceTrailingComma!));
+            }
             ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
             return EmitOmittedTokenComments(ctx, sourceTrailingComma);
         }

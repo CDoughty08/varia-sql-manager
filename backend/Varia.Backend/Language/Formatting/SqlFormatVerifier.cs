@@ -783,12 +783,31 @@ internal static class SqlFormatVerifier
         var inserted = new List<SqlFormatToken>();
         var i = 0;
         var j = 0;
+        var origEnd = orig.Count;
+        var fmtEnd = fmt.Count;
         var iter = 0;
         int[,]? dp = null;
         Dictionary<(SqlTokenKind Kind, string Key), List<int>>? origPositions = null;
         Dictionary<(SqlTokenKind Kind, string Key), List<int>>? fmtPositions = null;
 
-        while (i < orig.Count && j < fmt.Count)
+        // O(N) common-prefix and common-suffix stripping resolves single-site large deletions/insertions
+        // (e.g. 40..5,000 stacked WHERE anchors even when trailing expressions contain `AND` or `=`) directly!
+        while (i < origEnd && j < fmtEnd && SingleTokenMatches(orig[i], fmt[j], allowCaseDiff))
+        {
+            if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (!string.Equals(orig[i].Text, fmt[j].Text, StringComparison.Ordinal)) casing++;
+            i++;
+            j++;
+        }
+        while (origEnd > i && fmtEnd > j && SingleTokenMatches(orig[origEnd - 1], fmt[fmtEnd - 1], allowCaseDiff))
+        {
+            if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (!string.Equals(orig[origEnd - 1].Text, fmt[fmtEnd - 1].Text, StringComparison.Ordinal)) casing++;
+            origEnd--;
+            fmtEnd--;
+        }
+
+        while (i < origEnd && j < fmtEnd)
         {
             if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
 
@@ -801,9 +820,9 @@ internal static class SqlFormatVerifier
             }
 
             // O(1) fast path for equal-length 1-to-1 operator normalization (e.g. `!=` -> `<>`) without running the DP window.
-            if (orig.Count - i == fmt.Count - j
+            if (origEnd - i == fmtEnd - j
                 && orig[i].Kind == SqlTokenKind.Operator && fmt[j].Kind == SqlTokenKind.Operator
-                && i + 1 < orig.Count && j + 1 < fmt.Count
+                && i + 1 < origEnd && j + 1 < fmtEnd
                 && SingleTokenMatches(orig[i + 1], fmt[j + 1], allowCaseDiff))
             {
                 removed.Add(orig[i++]);
@@ -812,8 +831,8 @@ internal static class SqlFormatVerifier
             }
 
             // Compute exact LCS over bounded lookahead window [i..i+m) x [j..j+n) using a single reused DP buffer.
-            var m = Math.Min(ResyncLookahead, orig.Count - i);
-            var n = Math.Min(ResyncLookahead, fmt.Count - j);
+            var m = Math.Min(ResyncLookahead, origEnd - i);
+            var n = Math.Min(ResyncLookahead, fmtEnd - j);
             dp ??= new int[ResyncLookahead + 1, ResyncLookahead + 1];
             for (var b = 0; b <= n; b++) dp[m, b] = 0;
             for (var a = 0; a < m; a++) dp[a, n] = 0;
@@ -829,25 +848,29 @@ internal static class SqlFormatVerifier
                 }
             }
 
-            if (dp[0, 0] == 0)
+            var largeSkewWeakMatch = Math.Abs((origEnd - i) - (fmtEnd - j)) > ResyncLookahead / 2
+                && dp[0, 0] < Math.Max(2, Math.Min(m, n) / 4);
+
+            if (dp[0, 0] == 0 || largeSkewWeakMatch)
             {
                 // Large contiguous deletion or insertion (> ResyncLookahead tokens, e.g. stripping 40..5000 stacked
-                // WHERE anchors): lazily index token positions once in O(N) and find the nearest resync point in O(log N)
-                // instead of blindly consuming both sides of the window!
-                if (i + m < orig.Count || j + n < fmt.Count)
+                // WHERE anchors even when a trailing `AND`/`=` accidentally matches once inside the 64-token window):
+                // lazily index token positions once in O(N) and find the nearest resync anchor in O(log N)!
+                if (i + m < origEnd || j + n < fmtEnd)
                 {
                     origPositions ??= BuildTokenPositionIndex(orig, allowCaseDiff, cancellationToken);
                     fmtPositions ??= BuildTokenPositionIndex(fmt, allowCaseDiff, cancellationToken);
 
+                    var requirePairMatch = dp[0, 0] > 0;
                     var bestCost = int.MaxValue;
                     var bestK = -1;
                     var bestL = -1;
 
-                    if (i + m < orig.Count)
+                    if (i + m < origEnd)
                     {
                         for (var b = 0; b < n; b++)
                         {
-                            var k = FindNextPosition(origPositions, fmt[j + b], i + m, allowCaseDiff);
+                            var k = FindNextAnchorPosition(origPositions, orig, origEnd, fmt, fmtEnd, j + b, i + m, allowCaseDiff, requirePairMatch);
                             if (k >= 0)
                             {
                                 var cost = (k - i) + b;
@@ -861,11 +884,11 @@ internal static class SqlFormatVerifier
                         }
                     }
 
-                    if (j + n < fmt.Count)
+                    if (j + n < fmtEnd)
                     {
                         for (var a = 0; a < m; a++)
                         {
-                            var l = FindNextPosition(fmtPositions, orig[i + a], j + n, allowCaseDiff);
+                            var l = FindNextAnchorPosition(fmtPositions, fmt, fmtEnd, orig, origEnd, i + a, j + n, allowCaseDiff, requirePairMatch);
                             if (l >= 0)
                             {
                                 var cost = a + (l - j);
@@ -895,12 +918,15 @@ internal static class SqlFormatVerifier
                     }
                 }
 
-                // No common token inside the window or further ahead: skip the whole window instead of one token per DP.
-                for (var a = 0; a < m; a++) removed.Add(orig[i + a]);
-                for (var b = 0; b < n; b++) inserted.Add(fmt[j + b]);
-                i += m;
-                j += n;
-                continue;
+                if (dp[0, 0] == 0)
+                {
+                    // No common token inside the window or further ahead: skip the whole window instead of one token per DP.
+                    for (var a = 0; a < m; a++) removed.Add(orig[i + a]);
+                    for (var b = 0; b < n; b++) inserted.Add(fmt[j + b]);
+                    i += m;
+                    j += n;
+                    continue;
+                }
             }
 
             // Follow optimal LCS traceback until we hit the first matching anchor token (and consume it).
@@ -931,8 +957,8 @@ internal static class SqlFormatVerifier
         }
 
         SqlFormatMetrics.AddWork(iter);
-        while (i < orig.Count) removed.Add(orig[i++]);
-        while (j < fmt.Count) inserted.Add(fmt[j++]);
+        while (i < origEnd) removed.Add(orig[i++]);
+        while (j < fmtEnd) inserted.Add(fmt[j++]);
         return (casing, removed, inserted);
     }
 
@@ -957,17 +983,36 @@ internal static class SqlFormatVerifier
         return map;
     }
 
-    private static int FindNextPosition(
-        Dictionary<(SqlTokenKind Kind, string Key), List<int>> index,
-        SqlFormatToken tok,
-        int minPos,
-        bool allowCaseDiff)
+    private static int FindNextAnchorPosition(
+        Dictionary<(SqlTokenKind Kind, string Key), List<int>> targetIndex,
+        List<SqlFormatToken> target,
+        int targetEnd,
+        List<SqlFormatToken> probe,
+        int probeEnd,
+        int probeIdx,
+        int minTargetPos,
+        bool allowCaseDiff,
+        bool requirePairMatch)
     {
+        var tok = probe[probeIdx];
         var key = (tok.Kind, allowCaseDiff && IsCaseable(tok.Kind) ? tok.Text.ToUpperInvariant() : tok.Text);
-        if (!index.TryGetValue(key, out var positions)) return -1;
-        var posIdx = positions.BinarySearch(minPos);
+        if (!targetIndex.TryGetValue(key, out var positions)) return -1;
+        var posIdx = positions.BinarySearch(minTargetPos);
         if (posIdx < 0) posIdx = ~posIdx;
-        return posIdx < positions.Count ? positions[posIdx] : -1;
+        if (!requirePairMatch || probeIdx + 1 >= probeEnd)
+            return posIdx < positions.Count && positions[posIdx] < targetEnd ? positions[posIdx] : -1;
+
+        var nextProbe = probe[probeIdx + 1];
+        // Check a bounded number of candidate occurrences for a 2-token match so O(1) lookup stays strictly linear overall
+        var limit = Math.Min(positions.Count, posIdx + 8);
+        for (var p = posIdx; p < limit; p++)
+        {
+            var candidate = positions[p];
+            if (candidate >= targetEnd) break;
+            if (candidate + 1 < targetEnd && SingleTokenMatches(target[candidate + 1], nextProbe, allowCaseDiff))
+                return candidate;
+        }
+        return -1;
     }
 
     private static bool TokenBagsMatch(
