@@ -49,7 +49,7 @@ interface DocumentEntry {
   syncing?: boolean
 }
 /** A text document opened from a value: its tab name, its text, and what it holds. */
-export interface TextDocument { readonly name: string; readonly text: string; readonly kind: Exclude<DocumentKind, 'sql'>; readonly file?: QueryDocument['file']; readonly eol?: LineEnding }
+export interface TextDocument { readonly name: string; readonly text: string; readonly kind: Exclude<DocumentKind, 'sql'>; readonly file?: QueryDocument['file']; readonly eol?: LineEnding; readonly connectionId?: string; readonly database?: string }
 export interface OpenMultiQueryOptions {
   readonly mode: 'same' | 'cross'
   readonly targets: readonly MultiDocumentTarget[]
@@ -752,7 +752,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
    */
   openText(o: TextDocument): QueryDocument {
     const first = chunkEnd(o.text, 0, gridLimits.documentFirstChunk)
-    const document = this.add(o.name, o.text.slice(0, first), '', undefined, false, o.file, o.kind, o.text.length > gridLimits.documentBracketChars, o.eol)
+    const document = this.add(o.name, o.text.slice(0, first), o.database ?? '', o.connectionId, false, o.file, o.kind, o.text.length > gridLimits.documentBracketChars, o.eol)
     if (first < o.text.length) this.fill(document.id, o.text, first)
     return document
   }

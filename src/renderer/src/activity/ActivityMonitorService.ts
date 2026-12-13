@@ -9,10 +9,11 @@ import {
   activityIntervalsSeconds, activityIntervalDefaults, activityLimits, fileLatencyDefaults, fileViews, probeSpecs, sessionToggles, viewChips, waitToggles, type ActivityPane, type ActivityProbe, type ActivityTable,
   type ChartWindowMinutes, type FileView, type ViewChip
 } from '../../../shared/activity/catalog'
-import type { ActivityColumnFilter, ActivityDetailsResult } from '../../../shared/activity/schema'
+import type { ActivityBufferPoolSnapshotResult, ActivityColumnFilter, ActivityDetailsResult, SessionPlanMode } from '../../../shared/activity/schema'
+import { planLimits } from '../../../shared/plans'
 import type { VariaApi } from '../../../shared/contracts'
 import type { LiveRowActions } from '../menus/targets'
-import { jobUnavailable, killOffer, killReport, sameSession, type KillReport, type SessionRef } from './session-actions'
+import { jobUnavailable, killOffer, killReport, planTabTitle, sameSession, type KillReport, type SessionRef } from './session-actions'
 import type { LiveFacet, LiveArgs } from '../../../shared/live/schema'
 
 /** The activity source's args as the live layer sends them (src/shared/activity/schema.ts's ActivityLiveArgs, mutable). */
@@ -59,6 +60,12 @@ export interface MonitorState {
   readonly waits: WaitsFilter
   /** Data File I/O: its view chip, and the latency thresholds (the activityMonitor.fileLatency* settings) that tone rows. */
   readonly files: FilesFilter
+  /** TempDB & Memory pane sub-view: live TempDB files, live TempDB sessions, live top 30 memory clerks, or manual one-shot buffer pool snapshot. */
+  readonly tempdbMemory: TempDbMemoryView
+  /** Manual one-shot buffer pool snapshot state (sys.dm_os_buffer_descriptors — NEVER polled on a live timer). */
+  readonly bufferPool: BufferPoolPanel
+  /** A Plan Peek RPC currently in flight (View Live Plan / View Cached Plan). */
+  readonly planBusy?: { readonly sessionId: number; readonly mode: SessionPlanMode }
   /** The Details flyout, while it is open (nonmodal: the monitor goes on sampling beside it). */
   readonly details?: DetailsPanel
   /** Kill Process's confirm, while it asks or runs. */
@@ -94,6 +101,15 @@ export interface FilesFilter {
   readonly warningMs: number
   readonly errorMs: number
 }
+export type TempDbMemoryView = 'tempdbSpace' | 'tempdbSessions' | 'memoryClerks' | 'bufferPool'
+export interface BufferPoolPanel {
+  readonly status: 'idle' | 'confirm' | 'loading' | 'ready' | 'failed'
+  readonly result?: ActivityBufferPoolSnapshotResult
+  readonly error?: string
+  readonly generation: number
+}
+export const defaultTempDbMemoryView: TempDbMemoryView = 'tempdbSpace'
+export const defaultBufferPoolPanel: BufferPoolPanel = { status: 'idle', generation: 0 }
 export const defaultWaitsFilter: WaitsFilter = { table: 'waitCategories', hideBenign: waitToggles.hideBenign.default }
 export const defaultFilesFilter: FilesFilter = { view: 'all', warningMs: fileLatencyDefaults.warning, errorMs: fileLatencyDefaults.error }
 export interface ProcessesFilter {
@@ -158,18 +174,22 @@ export const monitorTitle = (server: string) => `${server} - Activity Monitor`
 
 export interface ActivityMonitorServiceOptions extends CustomDocumentTargetOptions {
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot'>
-  readonly connections: Pick<ConnectionService, 'get'>
+  readonly connections: Pick<ConnectionService, 'get'> & Partial<Pick<ConnectionService, 'subscribe'>>
   readonly live: { open(spec: LiveSpec, owner: LiveOwner): LiveHandle }
   /** What a monitor's subscription follows: its tab (documentOwner in the app). */
   readonly owner: (documentId: string) => LiveOwner
   readonly settings: () => SettingsValues
   /** Puts focus in the monitor's view once it has rendered. */
   readonly focus?: (documentId: string) => void
-  /** Details and Kill Process (activity.details, activity.kill, varia:activity-cancel), and Stop Job (AG-2's guarded `stopJob`
-   *  object action); without it they say they are unavailable. */
-  readonly api?: Pick<VariaApi, 'activityDetails' | 'activityKill' | 'cancelActivity'> & Partial<Pick<VariaApi, 'executeObjectAction'>>
+  /** Details, Kill Process, Plan Peek, Buffer Pool Snapshot, and Stop Job; without it they say they are unavailable. */
+  readonly api?: Pick<VariaApi, 'activityDetails' | 'activityKill' | 'cancelActivity'>
+    & Partial<Pick<VariaApi, 'executeObjectAction' | 'activitySessionPlan' | 'activityBufferPoolSnapshot'>>
   /** Open Job and the Agent Job links (AG-16): the job's document on the connection, focused if open, at its History. */
   readonly openJob?: (connectionId: string, name: string) => void
+  /** Opens returned Showplan XML directly in Varia's Pixi Execution Plan tab with connection/database context. */
+  readonly openPlan?: (xml: string, title: string, connectionId: string, database?: string) => void
+  /** Routes transient plan-peek outcomes (unavailable, SPID reused, tooLarge, error) to toasts with zero layout shift. */
+  readonly notify?: (kind: 'info' | 'warning' | 'error', message: string) => void
   readonly newId?: () => string
 }
 
@@ -189,6 +209,7 @@ export function initialMonitor(id: string, server: string, values: SettingsValue
     windowMinutes: (chartWindowsMinutes as readonly number[]).includes(window) ? window as ChartWindowMinutes : defaultChartWindowMinutes,
     processes: defaultProcessesFilter, waits: defaultWaitsFilter,
     files: { view: 'all', warningMs: latencyMs(values['activityMonitor.fileLatencyWarningMs'], fileLatencyDefaults.warning), errorMs: latencyMs(values['activityMonitor.fileLatencyErrorMs'], fileLatencyDefaults.error) },
+    tempdbMemory: defaultTempDbMemoryView, bufferPool: defaultBufferPoolPanel,
     paused: false, splitRatio: splitLimits.default, expanded: tileSpecs.flatMap((tile, index) => tile.defaultExpanded ? [index] : []), generation: 0
   }
 }
@@ -213,11 +234,16 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   /** Each monitor's tile tones as last shown, so a view remounted by a tab switch never repeats a crossing already said. */
   private readonly tones = new Map<string, readonly (TileTone | undefined)[]>()
   private readonly registration: Disposable
+  private readonly connectionsSubscription?: () => void
   private readonly contextStore = new (class extends SnapshotStore<ActivityContextState> { set(value: ActivityContextState) { this.publish(value) } clear() { this.clearListeners() } })({ byDocument: {} })
   /** Each monitor's session panes' row actions, the last focused first: what Details and Kill from the palette act on. */
   private readonly sessionRows = new Map<string, LiveRowActions[]>()
   /** Each monitor's Details read in flight, cancelled when the flyout closes or reads again. */
   private readonly detailsRequests = new Map<string, string>()
+  /** Each monitor's Plan Peek read in flight, cancelled on close or re-invoke. */
+  private readonly planRequests = new Map<string, string>()
+  /** Each monitor's manual Buffer Pool Snapshot read in flight, cancelled on close or Cancel click. */
+  private readonly bufferPoolRequests = new Map<string, string>()
   private reports = 0
   private readonly targetBindings: CustomDocumentTargets
   private disposed = false
@@ -226,6 +252,13 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     super({ monitors: {} })
     this.targetBindings = new CustomDocumentTargets(options)
     this.registration = options.documents.registerProvider(this)
+    this.connectionsSubscription = options.connections.subscribe?.(() => {
+      for (const id of Object.keys(this.getSnapshot().monitors)) {
+        if (this.live(id)) continue
+        if (this.planRequests.has(id) || this.get(id)?.planBusy) this.cancelPlan(id)
+        if (this.bufferPoolRequests.has(id)) this.cancelBufferPoolSnapshot(id)
+      }
+    })
   }
 
   /** The monitors' context keys (activityPaused, activitySplit) for the active document. */
@@ -263,6 +296,11 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const view = change.view !== undefined && (fileViews as readonly string[]).includes(change.view) ? change.view : state.files.view
     const files: FilesFilter = { view, warningMs: latencyMs(change.warningMs ?? state.files.warningMs, state.files.warningMs), errorMs: latencyMs(change.errorMs ?? state.files.errorMs, state.files.errorMs) }
     this.filter(state, { ...state, files })
+  }
+  /** TempDB & Memory pane's active sub-view (TempDB Files, TempDB Sessions, Memory Clerks, or manual Buffer Pool). */
+  setTempDbMemoryView(id: string, view: TempDbMemoryView): void {
+    const state = this.get(id)
+    if (state && state.tempdbMemory !== view) this.put({ ...state, tempdbMemory: view })
   }
   /** Keeps a filter change, and sends the args only when what the backend reads changed: the filter box's draft text and
    *  Resource Waits' table change the view alone. */
@@ -525,17 +563,177 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     if (state?.killReport) this.put({ ...state, killReport: undefined })
   }
 
+  // --- Direct Plan Peek (activity.sessionPlan) ------------------------------------------------------------------------
+
+  private cancelPlan(id: string): void {
+    const requestId = this.planRequests.get(id)
+    this.planRequests.delete(id)
+    if (requestId) this.options.api?.cancelActivity([requestId]).catch(onUnexpectedError)
+    const state = this.get(id)
+    if (state?.planBusy) this.put({ ...state, planBusy: undefined })
+  }
+
+  /** Fetches the live or cached Showplan XML for `session` and opens it in Varia's Pixi Execution Plan viewer. */
+  async viewSessionPlan(id: string, session: SessionRef, mode: SessionPlanMode): Promise<void> {
+    const state = this.get(id), document = this.options.documents.get(id), connectionId = document?.connectionId
+    const targetId = document?.targetId, generation = connectionId ? this.options.connections.get(connectionId)?.generation : undefined
+    const api = this.options.api
+    if (!state) return
+    if (!api?.activitySessionPlan || !this.options.openPlan || !connectionId || !this.live(id)) {
+      this.options.notify?.('warning', 'Execution plan peek is not available: reconnect this Activity Monitor first.')
+      return
+    }
+    const stillBound = () => {
+      const currentDoc = this.options.documents.get(id)
+      const currentConn = connectionId ? this.options.connections.get(connectionId) : undefined
+      return currentDoc?.connectionId === connectionId && currentDoc?.targetId === targetId
+        && currentConn?.generation === generation && this.live(id)
+    }
+    this.cancelPlan(id)
+    const requestId = this.options.newId?.() ?? crypto.randomUUID()
+    this.planRequests.set(id, requestId)
+    this.put({ ...this.get(id)!, planBusy: { sessionId: session.sessionId, mode } })
+    try {
+      const result = await api.activitySessionPlan({
+        requestId,
+        connectionId,
+        mode,
+        sessionId: session.sessionId,
+        loginTime: session.loginTime,
+        ...session.sqlRequestId !== undefined ? { sqlRequestId: session.sqlRequestId } : {},
+        ...session.startTime ? { startTime: session.startTime } : {},
+        ...session.sqlConnectionId ? { sqlConnectionId: session.sqlConnectionId } : {}
+      })
+      if (this.planRequests.get(id) !== requestId) return
+      this.planRequests.delete(id)
+      const now = this.get(id)
+      if (now?.planBusy) this.put({ ...now, planBusy: undefined })
+      if (!stillBound()) return
+      if (!result.ok) {
+        if (result.code !== 'CANCELLED') this.options.notify?.('error', result.error)
+        return
+      }
+      const value = result.value
+      if (value.state === 'present' && value.planXml) {
+        const title = planTabTitle(mode, value.sessionId, value.requestId ?? session.sqlRequestId)
+        this.options.openPlan(value.planXml, title, connectionId, value.database ?? session.database)
+        if (value.planXml.length > planLimits.characters) {
+          this.options.notify?.('info', 'Execution plan exceeds the 8 MiB graph limit; opened in XML source view.')
+        }
+        return
+      }
+      if (value.error) {
+        this.options.notify?.('error', value.error.message)
+        return
+      }
+      this.options.notify?.('warning', value.note ?? `No ${mode} execution plan was available for session ${session.sessionId}.`)
+    } catch (error) {
+      if (this.planRequests.get(id) !== requestId) return
+      this.planRequests.delete(id)
+      const now = this.get(id)
+      if (now?.planBusy) this.put({ ...now, planBusy: undefined })
+      if (!stillBound()) return
+      this.options.notify?.('error', error instanceof Error ? error.message : 'Execution plan could not be loaded.')
+    }
+  }
+
+  // --- Manual One-Shot Buffer Pool Snapshot (activity.bufferPoolSnapshot) ---------------------------------------------
+
+  /** Asks the user to confirm before scanning sys.dm_os_buffer_descriptors (never runs automatically on a live timer). */
+  askBufferPoolSnapshot(id: string): void {
+    const state = this.get(id)
+    if (!state || state.bufferPool.status === 'loading') return
+    this.put({ ...state, bufferPool: { ...state.bufferPool, status: 'confirm', error: undefined } })
+  }
+
+  cancelBufferPoolConfirm(id: string): void {
+    const state = this.get(id)
+    if (!state || state.bufferPool.status !== 'confirm') return
+    this.put({ ...state, bufferPool: { ...state.bufferPool, status: state.bufferPool.result ? 'ready' : 'idle' } })
+  }
+
+  cancelBufferPoolSnapshot(id: string): void {
+    const requestId = this.bufferPoolRequests.get(id)
+    this.bufferPoolRequests.delete(id)
+    if (requestId) this.options.api?.cancelActivity([requestId]).catch(onUnexpectedError)
+    const state = this.get(id)
+    if (state && (state.bufferPool.status === 'loading' || state.bufferPool.status === 'failed')) {
+      this.put({ ...state, bufferPool: { ...state.bufferPool, status: state.bufferPool.result ? 'ready' : 'idle', error: undefined } })
+    }
+  }
+
+  /** Runs the strictly manual one-shot buffer pool snapshot (OPTION (MAXDOP 1)) after explicit user confirmation. */
+  async captureBufferPoolSnapshot(id: string): Promise<void> {
+    const state = this.get(id), document = this.options.documents.get(id), connectionId = document?.connectionId
+    const targetId = document?.targetId, generation = connectionId ? this.options.connections.get(connectionId)?.generation : undefined
+    const api = this.options.api
+    if (!state) return
+    if (!api?.activityBufferPoolSnapshot || !connectionId || !this.live(id)) {
+      this.put({ ...state, bufferPool: { ...state.bufferPool, status: 'failed', error: 'Buffer pool snapshot is not available: reconnect this Activity Monitor first.' } })
+      return
+    }
+    const stillBound = () => {
+      const currentDoc = this.options.documents.get(id)
+      const currentConn = connectionId ? this.options.connections.get(connectionId) : undefined
+      return currentDoc?.connectionId === connectionId && currentDoc?.targetId === targetId
+        && currentConn?.generation === generation && this.live(id)
+    }
+    this.cancelBufferPoolSnapshot(id)
+    const requestId = this.options.newId?.() ?? crypto.randomUUID()
+    const current = this.get(id)!
+    const generationNum = current.bufferPool.generation + 1
+    this.bufferPoolRequests.set(id, requestId)
+    this.put({ ...current, bufferPool: { ...current.bufferPool, status: 'loading', error: undefined, generation: generationNum } })
+    try {
+      const result = await api.activityBufferPoolSnapshot({ requestId, connectionId })
+      if (this.bufferPoolRequests.get(id) !== requestId) return
+      this.bufferPoolRequests.delete(id)
+      const now = this.get(id)
+      if (!now || now.bufferPool.generation !== generationNum) return
+      if (!stillBound()) {
+        this.put({ ...now, bufferPool: { ...now.bufferPool, status: now.bufferPool.result ? 'ready' : 'idle', error: undefined } })
+        return
+      }
+      if (!result.ok) {
+        if (result.code === 'CANCELLED') {
+          this.put({ ...now, bufferPool: { ...now.bufferPool, status: now.bufferPool.result ? 'ready' : 'idle' } })
+        } else {
+          this.put({ ...now, bufferPool: { ...now.bufferPool, status: 'failed', error: result.error } })
+        }
+        return
+      }
+      if (result.value.error) {
+        this.put({ ...now, bufferPool: { ...now.bufferPool, status: 'failed', error: result.value.error.message } })
+        return
+      }
+      this.put({ ...now, bufferPool: { status: 'ready', result: result.value, error: undefined, generation: generationNum } })
+    } catch (error) {
+      if (this.bufferPoolRequests.get(id) !== requestId) return
+      this.bufferPoolRequests.delete(id)
+      const now = this.get(id)
+      if (!now || now.bufferPool.generation !== generationNum) return
+      if (!stillBound()) {
+        this.put({ ...now, bufferPool: { ...now.bufferPool, status: now.bufferPool.result ? 'ready' : 'idle', error: undefined } })
+        return
+      }
+      this.put({ ...now, bufferPool: { ...now.bufferPool, status: 'failed', error: error instanceof Error ? error.message : 'Buffer pool snapshot failed.' } })
+    }
+  }
+
   /** Subscribes again (Retry after an error, or after the view ended): history starts over with a new handle. */
   retry(id: string): void {
     const state = this.get(id)
     if (!state) return
+    this.cancelPlan(id)
+    this.cancelBufferPoolSnapshot(id)
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
     this.ticks.get(id)?.dispose()
     this.ticks.delete(id)
     // A new subscription sends its facets and status values again.
     this.setFacts(id, undefined)
-    this.put({ ...state, generation: state.generation + 1 })
+    const fresh = this.get(id) ?? state
+    this.put({ ...fresh, generation: fresh.generation + 1 })
     this.startView(id)
   }
 
@@ -633,6 +831,8 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     for (const key of [...this.gridStates.keys()]) if (key.startsWith(id + '/')) this.gridStates.delete(key)
     this.setFacts(id, undefined)
     this.cancelDetails(id)
+    this.cancelPlan(id)
+    this.cancelBufferPoolSnapshot(id)
     this.sessionRows.delete(id)
     try { handle?.dispose() } catch (error) { onUnexpectedError(error) }
     if (!this.get(id)) return
@@ -651,8 +851,11 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     for (const tick of this.ticks.values()) tick.dispose()
     this.ticks.clear()
     for (const id of [...this.detailsRequests.keys()]) this.cancelDetails(id)
+    for (const id of [...this.planRequests.keys()]) this.cancelPlan(id)
+    for (const id of [...this.bufferPoolRequests.keys()]) this.cancelBufferPoolSnapshot(id)
     this.sessionRows.clear()
     this.factsStore.clear()
+    this.connectionsSubscription?.()
     this.registration.dispose()
     this.clearListeners()
     this.contextStore.clear()

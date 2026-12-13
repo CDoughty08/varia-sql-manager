@@ -49,12 +49,21 @@ internal sealed partial class SessionActions
         killGates = new(1, 2, host.IsConnected);
         DetailsBudgetMs = (int)this.catalog.Limit("detailsBudgetMs");
         KillBudgetMs = (int)this.catalog.Limit("killBudgetMs");
+        SessionPlanBudgetMs = (int)this.catalog.Limit("sessionPlanBudgetMs");
+        SessionPlanMaxBytes = this.catalog.Limit("sessionPlanMaxBytes");
+        BufferPoolBudgetMs = (int)this.catalog.Limit("bufferPoolBudgetMs");
     }
 
     /// <summary>The budgets (the catalogue's) and Kill's gate wait; the checks shorten them. Details waits for a live gate
     /// as long as its budget allows (C-critic G12).</summary>
     internal int DetailsBudgetMs { get; set; }
     internal int KillBudgetMs { get; set; }
+    internal int SessionPlanBudgetMs { get; set; }
+    internal long SessionPlanMaxBytes { get; set; }
+    internal int BufferPoolBudgetMs { get; set; }
+    /// <summary>Optional offline statement runner for unit checks (bypasses SqlConnection while exercising full validation,
+    /// SPID-reuse checks, dm_exec_text_query_plan fallback, 16 MiB XML cap, and buffer pool aggregation).</summary>
+    internal Func<ActivityStatement, IReadOnlyDictionary<string, object?>, CancellationToken, Task<List<object?[]>>>? TestReadAsync { get; set; }
     private int poolClears;
     /// <summary>How many times Details cleared the monitor's pool (the checks read it: ClearPool itself cannot be seen offline).</summary>
     internal int PoolClears => Volatile.Read(ref poolClears);
@@ -111,6 +120,33 @@ internal sealed partial class SessionActions
         }
         if (checkedSessions.Select(session => session.Item1).Distinct().Count() != checkedSessions.Count) throw Invalid("each session may be named once.");
         return checkedSessions;
+    }
+
+    /// <summary>Re-checks activitySessionPlanRequestSchema: ids, mode, session id, login time, and optional request/connection bindings.</summary>
+    public (DateTime LoginTime, DateTime? StartTime, Guid? SqlConnectionId) Validate(ActivitySessionPlanArgs args)
+    {
+        if (!Guid.TryParse(args.ConnectionId, out _)) throw Invalid("connectionId.");
+        if (!Guid.TryParse(args.RequestId, out _)) throw Invalid("requestId.");
+        if (args.Mode is not ("live" or "cached")) throw Invalid("mode.");
+        if (args.SessionId < 1 || args.SessionId > SessionLimit) throw Invalid("sessionId.");
+        var loginTime = ParseLoginTime(args.LoginTime) ?? throw Invalid("loginTime.");
+        if (args.SqlRequestId is < 0) throw Invalid("sqlRequestId.");
+        DateTime? startTime = null;
+        if (args.StartTime is not null) startTime = ParseLoginTime(args.StartTime) ?? throw Invalid("startTime.");
+        Guid? sqlConnectionId = null;
+        if (args.SqlConnectionId is not null)
+        {
+            if (!Guid.TryParse(args.SqlConnectionId, out var parsed)) throw Invalid("sqlConnectionId.");
+            sqlConnectionId = parsed;
+        }
+        return (loginTime, startTime, sqlConnectionId);
+    }
+
+    /// <summary>Re-checks activityBufferPoolSnapshotRequestSchema: requestId and connectionId.</summary>
+    public static void Validate(ActivityBufferPoolSnapshotArgs args)
+    {
+        if (!Guid.TryParse(args.ConnectionId, out _)) throw Invalid("connectionId.");
+        if (!Guid.TryParse(args.RequestId, out _)) throw Invalid("requestId.");
     }
 
     private ActivityRender? RenderOf(string connectionId)
@@ -508,6 +544,347 @@ internal sealed partial class SessionActions
 
     /// <summary>A disconnect: the connection's kill gate goes.</summary>
     public void Forget(string connectionId) => killGates.Forget(connectionId);
+
+    // --- Direct Plan Peek (activity.sessionPlan) ------------------------------------------------------------------------
+
+    internal const string LivePlanUnavailableNote =
+        "No live execution plan is available for this request. On SQL Server 2016–2017, lightweight query profiling requires trace flag 7412 or the query_thread_profile Extended Event (enabled by default in SQL Server 2019 and later). Try View Cached Plan instead.";
+
+    public async Task<ActivitySessionPlanResult> SessionPlanAsync(ActivitySessionPlanArgs args, CancellationToken token)
+    {
+        var (loginTime, startTime, sqlConnectionId) = Validate(args);
+        var watch = Stopwatch.StartNew();
+        if (RenderOf(args.ConnectionId) is not { } render)
+            return new(args.SessionId, args.Mode, "unknown", watch.ElapsedMilliseconds, Error: ActivityErrors.Create("NOT_SUPPORTED", catalog.UnavailableMessage));
+        var permission = Permission(args.ConnectionId, host);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(SessionPlanBudgetMs);
+        var gated = false;
+        try
+        {
+            return await live.RunGatedAsync(args.ConnectionId, SessionPlanBudgetMs, inside =>
+            {
+                gated = true;
+                return ReadSessionPlanAsync(args, loginTime, startTime, sqlConnectionId, render, permission, watch, inside);
+            }, budget.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!gated && budget.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            throw new RequestException("BUSY", DetailsBusy);
+        }
+        catch (Exception error) when (budget.IsCancellationRequested && !token.IsCancellationRequested && error is OperationCanceledException or SqlException or InvalidOperationException)
+        {
+            return new(args.SessionId, args.Mode, "unknown", watch.ElapsedMilliseconds, Error: ActivityErrors.Create("TIMEOUT", ActivityErrors.SessionPlanTimeout(SessionPlanBudgetMs)));
+        }
+    }
+
+    private async Task<ActivitySessionPlanResult> ReadSessionPlanAsync(
+        ActivitySessionPlanArgs args,
+        DateTime loginTime,
+        DateTime? startTime,
+        Guid? sqlConnectionId,
+        ActivityRender render,
+        string permission,
+        Stopwatch watch,
+        CancellationToken token)
+    {
+        var statements = ActivitySql.Statements(ActivityPlanSql.Method, render).ToDictionary(statement => statement.Id, StringComparer.Ordinal);
+        SqlConnection? connection = null;
+        var healthy = false;
+        var opened = false;
+        try
+        {
+            if (TestReadAsync is null)
+            {
+                connection = host.MonitorConnection(args.ConnectionId);
+                try
+                {
+                    await host.OpenAsync(connection, token).ConfigureAwait(false);
+                    opened = true;
+                }
+                catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY")
+                {
+                    return new(args.SessionId, args.Mode, "unknown", watch.ElapsedMilliseconds, Error: ActivityErrors.SignIn(error));
+                }
+                catch (SqlException error) when (!token.IsCancellationRequested)
+                {
+                    return new(args.SessionId, args.Mode, "unknown", watch.ElapsedMilliseconds, Error: ActivityErrors.From(error, permission, connecting: true));
+                }
+            }
+
+            Task<List<object?[]>> Run(ActivityStatement statement, Func<ActivityParameter, object?> values) =>
+                TestReadAsync is { } fake
+                    ? fake(statement, statement.Parameters.ToDictionary(p => p.Name, values, StringComparer.Ordinal), token)
+                    : ReadAsync(connection!, statement, values, 1, token);
+
+            // Bind session identity (session_id, login_time, connection_id) before fetching any plan.
+            Guid? boundConnectionId = sqlConnectionId;
+            try
+            {
+                var identity = await Run(statements["identity"], parameter => parameter.Name switch
+                {
+                    "@session_id" => args.SessionId,
+                    "@login_time" => loginTime,
+                    "@sql_connection_id" => sqlConnectionId,
+                    _ => throw new InvalidOperationException("No value for " + parameter.Name)
+                }).ConfigureAwait(false);
+                if (identity.Count == 0)
+                {
+                    healthy = true;
+                    return new(args.SessionId, args.Mode, "ended", watch.ElapsedMilliseconds,
+                        Note: $"Session {args.SessionId} has ended (or this login cannot see it).");
+                }
+                if (identity[0][1] is not true || identity[0][2] is not true)
+                {
+                    healthy = true;
+                    return new(args.SessionId, args.Mode, "changed", watch.ElapsedMilliseconds,
+                        Note: $"Session {args.SessionId} ended and its ID was reused by another connection. No plan was loaded.");
+                }
+                if (boundConnectionId is null && identity[0][3] is Guid resolved) boundConnectionId = resolved;
+            }
+            catch (SqlException error) when (!token.IsCancellationRequested)
+            {
+                var failure = ActivityErrors.From(error, permission);
+                healthy = connection is not null && connection.State == ConnectionState.Open && failure.Code != "CONNECTION_LOST";
+                return new(args.SessionId, args.Mode, "unknown", watch.ElapsedMilliseconds, Error: failure);
+            }
+
+            var maxUtf16Bytes = SessionPlanMaxBytes * 2L;
+            object? PlanParam(ActivityParameter parameter) => parameter.Name switch
+            {
+                "@session_id" => args.SessionId,
+                "@login_time" => loginTime,
+                "@sql_request_id" => args.SqlRequestId,
+                "@sql_connection_id" => boundConnectionId,
+                "@start_time" => startTime,
+                "@max_utf16_bytes" => maxUtf16Bytes,
+                _ => throw new InvalidOperationException("No value for " + parameter.Name)
+            };
+
+            ActivitySessionPlanResult EvaluatePlan(object?[] row, int reqIdx, int dbIdx, int bytesIdx, int xmlIdx, string source, string unavailableNote)
+            {
+                var requestId = row[reqIdx] is null ? (int?)null : Convert.ToInt32(row[reqIdx], CultureInfo.InvariantCulture);
+                var database = row[dbIdx] as string;
+                var rawBytes = row[bytesIdx] is null ? (long?)null : Long(row[bytesIdx]);
+                if (row[xmlIdx] is string xml && xml.Length > 0)
+                {
+                    var utf8Bytes = Encoding.UTF8.GetByteCount(xml);
+                    if (utf8Bytes > SessionPlanMaxBytes)
+                    {
+                        return new(args.SessionId, args.Mode, "tooLarge", watch.ElapsedMilliseconds,
+                            RequestId: requestId, Database: database, XmlBytes: utf8Bytes,
+                            Note: "The execution plan exceeded the 16 MiB size limit and was not loaded.");
+                    }
+                    return new(args.SessionId, args.Mode, "present", watch.ElapsedMilliseconds,
+                        PlanXml: xml, Source: source, RequestId: requestId, Database: database, XmlBytes: utf8Bytes);
+                }
+                if (rawBytes is > 0)
+                {
+                    return new(args.SessionId, args.Mode, "tooLarge", watch.ElapsedMilliseconds,
+                        RequestId: requestId, Database: database, XmlBytes: rawBytes.Value / 2,
+                        Note: "The execution plan exceeded the 16 MiB size limit and was not loaded.");
+                }
+                return new(args.SessionId, args.Mode, "unavailable", watch.ElapsedMilliseconds,
+                    RequestId: requestId, Database: database, Note: unavailableNote);
+            }
+
+            if (args.Mode == "live")
+            {
+                try
+                {
+                    var rows = await Run(statements["live"], PlanParam).ConfigureAwait(false);
+                    healthy = true;
+                    if (rows.Count == 0)
+                    {
+                        return new(args.SessionId, args.Mode, "noRequest", watch.ElapsedMilliseconds,
+                            Note: $"Session {args.SessionId} has no matching active request running right now.");
+                    }
+                    return EvaluatePlan(rows[0], 0, 3, 4, 5, "liveStatisticsXml", LivePlanUnavailableNote);
+                }
+                catch (SqlException error) when (!token.IsCancellationRequested)
+                {
+                    var failure = ActivityErrors.From(error, permission);
+                    healthy = connection is not null && connection.State == ConnectionState.Open && failure.Code != "CONNECTION_LOST";
+                    return new(args.SessionId, args.Mode, "unknown", watch.ElapsedMilliseconds, Error: failure);
+                }
+            }
+
+            // Cached plan: try sys.dm_exec_query_plan first, falling back to sys.dm_exec_text_query_plan when NULL or error 6335 (XML nesting > 128).
+            var tryTextFallback = false;
+            try
+            {
+                var rows = await Run(statements["cached"], PlanParam).ConfigureAwait(false);
+                if (rows.Count == 0)
+                {
+                    healthy = true;
+                    return new(args.SessionId, args.Mode, "noRequest", watch.ElapsedMilliseconds,
+                        Note: $"Session {args.SessionId} has no matching active request running right now.");
+                }
+                var evaluated = EvaluatePlan(rows[0], 0, 3, 7, 8, "queryPlan", "SQL Server has no cached execution plan for this request.");
+                var hasPlanHandle = rows[0][4] is byte[] { Length: > 0 } handleBytes && handleBytes.Any(b => b != 0);
+                if (evaluated.State != "unavailable" || !hasPlanHandle)
+                {
+                    healthy = true;
+                    return evaluated;
+                }
+                // Fall back to sys.dm_exec_text_query_plan only when a non-zero plan_handle exists.
+                tryTextFallback = true;
+            }
+            catch (SqlException error) when (!token.IsCancellationRequested && IsXmlNestingLimitError(error))
+            {
+                tryTextFallback = true;
+            }
+            catch (SqlException error) when (!token.IsCancellationRequested)
+            {
+                var failure = ActivityErrors.From(error, permission);
+                healthy = connection is not null && connection.State == ConnectionState.Open && failure.Code != "CONNECTION_LOST";
+                return new(args.SessionId, args.Mode, "unknown", watch.ElapsedMilliseconds, Error: failure);
+            }
+
+            if (tryTextFallback)
+            {
+                try
+                {
+                    var fallbackRows = await Run(statements["cachedText"], PlanParam).ConfigureAwait(false);
+                    healthy = true;
+                    if (fallbackRows.Count == 0)
+                    {
+                        return new(args.SessionId, args.Mode, "noRequest", watch.ElapsedMilliseconds,
+                            Note: $"Session {args.SessionId} has no matching active request running right now.");
+                    }
+                    return EvaluatePlan(fallbackRows[0], 0, 3, 4, 5, "textQueryPlan",
+                        "SQL Server has no cached execution plan for this request.");
+                }
+                catch (SqlException error) when (!token.IsCancellationRequested)
+                {
+                    var failure = ActivityErrors.From(error, permission);
+                    healthy = connection is not null && connection.State == ConnectionState.Open && failure.Code != "CONNECTION_LOST";
+                    return new(args.SessionId, args.Mode, "unknown", watch.ElapsedMilliseconds, Error: failure);
+                }
+            }
+
+            healthy = true;
+            return new(args.SessionId, args.Mode, "unavailable", watch.ElapsedMilliseconds,
+                Note: "SQL Server has no cached execution plan for this request.");
+        }
+        finally
+        {
+            if (connection is not null)
+            {
+                if (!healthy && !opened && token.IsCancellationRequested) healthy = true;
+                else if (!healthy) healthy = await LiveConnections.AnswersAsync(connection).ConfigureAwait(false);
+                if (!healthy)
+                {
+                    Interlocked.Increment(ref poolClears);
+                    try { SqlConnection.ClearPool(connection); }
+                    catch (InvalidOperationException) { }
+                }
+                await connection.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static bool IsXmlNestingLimitError(SqlException error) =>
+        error.Number == 6335 || error.Errors.Cast<SqlError>().Any(e => e.Number == 6335);
+
+    // --- Manual One-Shot Buffer Pool Snapshot (activity.bufferPoolSnapshot) ---------------------------------------------
+
+    public async Task<ActivityBufferPoolSnapshotResult> BufferPoolSnapshotAsync(ActivityBufferPoolSnapshotArgs args, CancellationToken token)
+    {
+        Validate(args);
+        var watch = Stopwatch.StartNew();
+        if (RenderOf(args.ConnectionId) is not { } render)
+            return new([], 0, 0, 0, 0, false, null, watch.ElapsedMilliseconds, ActivityErrors.Create("NOT_SUPPORTED", catalog.UnavailableMessage));
+        var permission = Permission(args.ConnectionId, host);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(BufferPoolBudgetMs);
+        var gated = false;
+        try
+        {
+            return await live.RunGatedAsync(args.ConnectionId, BufferPoolBudgetMs, inside =>
+            {
+                gated = true;
+                return ReadBufferPoolSnapshotAsync(args, render, permission, watch, inside);
+            }, budget.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!gated && budget.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            throw new RequestException("BUSY", DetailsBusy);
+        }
+        catch (Exception error) when (budget.IsCancellationRequested && !token.IsCancellationRequested && error is OperationCanceledException or SqlException or InvalidOperationException)
+        {
+            return new([], 0, 0, 0, 0, false, null, watch.ElapsedMilliseconds, ActivityErrors.Create("TIMEOUT", ActivityErrors.BufferPoolTimeout(BufferPoolBudgetMs)));
+        }
+    }
+
+    private async Task<ActivityBufferPoolSnapshotResult> ReadBufferPoolSnapshotAsync(
+        ActivityBufferPoolSnapshotArgs args,
+        ActivityRender render,
+        string permission,
+        Stopwatch watch,
+        CancellationToken token)
+    {
+        var statement = ActivitySql.Statements("activity.bufferPoolSnapshot", render).Single();
+        var rowCap = (int)catalog.Limit("bufferPoolRows");
+        SqlConnection? connection = null;
+        var healthy = false;
+        var opened = false;
+        try
+        {
+            if (TestReadAsync is null)
+            {
+                connection = host.MonitorConnection(args.ConnectionId);
+                try
+                {
+                    await host.OpenAsync(connection, token).ConfigureAwait(false);
+                    opened = true;
+                }
+                catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY")
+                {
+                    return new([], 0, 0, 0, 0, false, null, watch.ElapsedMilliseconds, ActivityErrors.SignIn(error));
+                }
+                catch (SqlException error) when (!token.IsCancellationRequested)
+                {
+                    return new([], 0, 0, 0, 0, false, null, watch.ElapsedMilliseconds, ActivityErrors.From(error, permission, connecting: true));
+                }
+            }
+
+            List<object?[]> rows;
+            try
+            {
+                rows = TestReadAsync is { } fake
+                    ? await fake(statement, new Dictionary<string, object?>(StringComparer.Ordinal) { ["@rowCap"] = rowCap + 1 }, token).ConfigureAwait(false)
+                    : await ReadAsync(connection!, statement, parameter => parameter.Name == "@rowCap" ? rowCap + 1 : throw new InvalidOperationException("No value for " + parameter.Name), rowCap + 1, token).ConfigureAwait(false);
+            }
+            catch (SqlException error) when (!token.IsCancellationRequested)
+            {
+                var failure = ActivityErrors.From(error, permission);
+                healthy = connection is not null && connection.State == ConnectionState.Open && failure.Code != "CONNECTION_LOST";
+                return new([], 0, 0, 0, 0, false, null, watch.ElapsedMilliseconds, failure);
+            }
+
+            healthy = true;
+            var capturedAt = rows.FirstOrDefault() is { Length: >= 6 } first && first[5] is DateTimeOffset at
+                ? at.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture)
+                : DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
+            return ActivityMemoryProbe.BuildBufferPoolSnapshot(rows, rowCap, watch.ElapsedMilliseconds, capturedAt);
+        }
+        finally
+        {
+            if (connection is not null)
+            {
+                if (!healthy && !opened && token.IsCancellationRequested) healthy = true;
+                else if (!healthy) healthy = await LiveConnections.AnswersAsync(connection).ConfigureAwait(false);
+                if (!healthy)
+                {
+                    Interlocked.Increment(ref poolClears);
+                    try { SqlConnection.ClearPool(connection); }
+                    catch (InvalidOperationException) { }
+                }
+                await connection.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
 }
 
 /// <summary>The session actions' failures as values: live error codes with sentences about Details or Kill. Messages name no
@@ -519,6 +896,8 @@ internal static class ActivityErrors
     public const string KillFailed = "Kill Process could not finish for this session: whether it ended is unknown. Refresh to see.";
 
     public static string DetailsTimeout(int budgetMs) => "Reading the session took longer than " + Seconds(budgetMs) + ". Refresh to try again.";
+    public static string SessionPlanTimeout(int budgetMs) => "Reading the execution plan took longer than " + Seconds(budgetMs) + ". Try again.";
+    public static string BufferPoolTimeout(int budgetMs) => "Capturing the buffer pool snapshot took longer than " + Seconds(budgetMs) + ". Try again when the server is less busy.";
     public static string KillTimeout(int budgetMs) => "Kill Process took longer than " + Seconds(budgetMs) + "; the sessions not listed were not tried.";
     private static string Seconds(int ms) => (ms + 999) / 1000 is var seconds && seconds == 1 ? "1 second" : seconds + " seconds";
 

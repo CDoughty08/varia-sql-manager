@@ -191,6 +191,12 @@ if (args is [SafetyClassifierChecks.Argument])
     Console.WriteLine("Passed " + passed + " safety classifier checks.");
     return;
 }
+if (args is [ActivityMemoryChecks.Argument])
+{
+    await ActivityMemoryChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " activity memory checks.");
+    return;
+}
 if (args is ["--bigquery-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -1013,6 +1019,7 @@ if (liveGroup is null)
         ("ActivityResource", Sync(() => ActivityResourceChecks.Run(Check))),
         ("ActivityQuery", Sync(() => ActivityQueryChecks.Run(Check))),
         ("ActivityAction", () => ActivityActionChecks.RunAsync(Check, json)),
+        ("ActivityMemory", () => ActivityMemoryChecks.RunAsync(Check, json)),
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
         ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
         ("SsisCoreAudit", () => SsisCoreAuditChecks.RunAsync(Check)),
@@ -1065,6 +1072,19 @@ if (liveGroup is null)
         ("BackendSafety", () => BackendSafetyChecks.RunAsync(Check)),
         ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check))
     ];
+    if (args is ["--suite", var onlySuites])
+    {
+        var names = onlySuites.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal);
+        var chosen = offlineSuites.Where(suite => names.Contains(suite.Name)).ToArray();
+        if (chosen.Length != names.Count)
+        {
+            var missing = names.Where(n => offlineSuites.All(s => s.Name != n));
+            throw new ArgumentException("Unknown offline suite(s): " + string.Join(", ", missing));
+        }
+        await OfflineSuites.RunAsync(chosen, serial: true);
+        Console.WriteLine("Passed " + passed + " offline checks in suite(s): " + string.Join(", ", chosen.Select(s => s.Name)) + ".");
+        return;
+    }
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)
         && OfflineSuites.PureManaged.All(suiteNames.Contains) && OfflineSuites.PureManaged.All(name => !OfflineSuites.Alone.Contains(name))
@@ -1618,6 +1638,7 @@ try
     await Suite("ActivityResources", () => ActivityResourceLiveChecks.RunAsync(Check, service, info, json));
     await Suite("ActivityQuery", () => ActivityQueryLiveChecks.RunAsync(Check, service, info));
     await Suite("ActivityAction", () => ActivityActionLiveChecks.RunAsync(Check, service, info, Live, json));
+    await Suite("ActivityMemory", () => ActivityMemoryChecks.LiveAsync(Check, service, info, json));
     await Suite("SsisCreate", () => SsisCreateLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("Entra", () => EntraChecks.LiveAsync(Check, Live("master"), json));
     await Suite("Agent", () => AgentLiveChecks.RunAsync(Check, service, info, json));

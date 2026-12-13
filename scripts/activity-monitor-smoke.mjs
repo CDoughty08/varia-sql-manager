@@ -165,7 +165,7 @@ try {
   expect(subscribed.at(-1).params).toMatchObject({
     source: 'activity',
     args: { filters: [{ table: 'sessions', view: 'all', showSystem: false, showVaria: false }, { table: 'waitCategories', hideBenign: true }, { table: 'waitTypes', hideBenign: true }, { table: 'files', fileView: 'all', latencyWarningMs: 20, latencyErrorMs: 50 }] },
-    probes: [{ probe: 'activity.overview', intervalMs: 2000 }, { probe: 'activity.sessions', intervalMs: 2000 }, { probe: 'activity.resources', intervalMs: 5000 }, { probe: 'activity.queries', intervalMs: 30000, paused: true }]
+    probes: [{ probe: 'activity.overview', intervalMs: 2000 }, { probe: 'activity.sessions', intervalMs: 2000 }, { probe: 'activity.resources', intervalMs: 5000 }, { probe: 'activity.queries', intervalMs: 30000, paused: true }, { probe: 'activity.memory', intervalMs: 5000, paused: true }]
   })
   // Sessions and Resource Waits show on first open, so their probes run from the start.
   expect(subscribed.at(-1).params.probes.slice(0, 3).map(probe => probe.paused)).toEqual([undefined, undefined, undefined])

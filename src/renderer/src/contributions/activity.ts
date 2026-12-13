@@ -90,6 +90,8 @@ export function activityContribution({ commands, activity, documents, connection
     commands.register('activity.killProcess', rowAction('kill')),
     commands.register('activity.openJob', rowAction('openJob')),
     commands.register('activity.stopJob', rowAction('stopJob')),
+    commands.register('activity.viewLivePlan', rowAction('viewLivePlan')),
+    commands.register('activity.viewCachedPlan', rowAction('viewCachedPlan')),
     commands.register('activity.close', { when: args => !!monitorOf(args), run: async args => { await commands.execute('file.close', { tabId: monitorOf(args) }, 'toolbar') } })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }

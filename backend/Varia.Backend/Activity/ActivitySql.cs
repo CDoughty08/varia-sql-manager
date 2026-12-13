@@ -104,7 +104,7 @@ internal static partial class ActivitySql
     [
         "session_id", "login_time", "host_process_id", "is_user_process", "login_name", "original_login_name", "host_name", "program_name", "client_interface_name", "status",
         "database_id", "database_name", "cpu_time", "reads", "writes", "logical_reads", "memory_usage", "open_transaction_count", "last_request_start_time", "last_request_end_time",
-        "transaction_isolation_level", "workload_group", "client_net_address", "net_transport", "encrypt_option", "auth_scheme", "request_id", "request_rank", "request_count",
+        "transaction_isolation_level", "workload_group", "connection_id", "client_net_address", "net_transport", "encrypt_option", "auth_scheme", "request_id", "request_rank", "request_count",
         "lowest_request_id", "request_status", "command", "start_time", "total_elapsed_time", "request_cpu_time", "request_logical_reads", "blocking_session_id", "wait_type",
         "wait_time", "wait_resource", "last_wait_type", "request_open_transactions", "percent_complete", "granted_query_memory", "dop", "query_hash", "request_database_id"
     ];
@@ -142,7 +142,7 @@ internal static partial class ActivitySql
             SessionRows("SELECT s.session_id, s.login_time, s.host_process_id, s.is_user_process, s.login_name, s.original_login_name, s.host_name,\n"
                 + "       s.program_name, s.client_interface_name, s.status, s.database_id, d.name AS database_name, s.cpu_time, s.reads, s.writes, s.logical_reads,\n"
                 + "       s.memory_usage, s.open_transaction_count, s.last_request_start_time, s.last_request_end_time, s.transaction_isolation_level,\n"
-                + "       g.name AS workload_group, c.client_net_address, c.net_transport, c.encrypt_option, c.auth_scheme,\n",
+                + "       g.name AS workload_group, c.connection_id, c.client_net_address, c.net_transport, c.encrypt_option, c.auth_scheme,\n",
                 "FROM sys.dm_exec_sessions AS s\n"
                 + "LEFT JOIN sys.dm_exec_connections AS c ON c.session_id = s.session_id AND c.parent_connection_id IS NULL\n"
                 + Requests
@@ -175,7 +175,7 @@ internal static partial class ActivitySql
             "SELECT TOP (@take) r.session_id, r.request_id, r.start_time, r.status, r.command, r.total_elapsed_time, r.cpu_time, r.logical_reads, r.reads, r.writes,\n"
             + "       r.row_count, r.dop, r.wait_type, r.blocking_session_id, r.percent_complete, r.database_id, d.name AS database_name,\n"
             + "       mg.requested_memory_kb, mg.granted_memory_kb, mg.required_memory_kb, mg.used_memory_kb, mg.max_used_memory_kb, mg.wait_time_ms AS grant_wait_ms,\n"
-            + "       r.query_hash, r.plan_handle, r.statement_start_offset, r.statement_end_offset,\n"
+            + "       r.query_hash, r.plan_handle, r.statement_start_offset, r.statement_end_offset, r.connection_id,\n"
             // The session's identity from this statement, not the sessions one: a session id reused between the two must not
             // give a request another session's login time, which Kill Process would then act on.
             + "       s.login_time, s.host_process_id, s.login_name, s.host_name, s.open_transaction_count,\n"
@@ -190,7 +190,7 @@ internal static partial class ActivitySql
             + "ORDER BY r.cpu_time DESC, r.session_id, r.request_id;",
             ["session_id", "request_id", "start_time", "status", "command", "total_elapsed_time", "cpu_time", "logical_reads", "reads", "writes", "row_count", "dop", "wait_type",
                 "blocking_session_id", "percent_complete", "database_id", "database_name", "requested_memory_kb", "granted_memory_kb", "required_memory_kb", "used_memory_kb",
-                "max_used_memory_kb", "grant_wait_ms", "query_hash", "plan_handle", "statement_start_offset", "statement_end_offset", "login_time", "host_process_id",
+                "max_used_memory_kb", "grant_wait_ms", "query_hash", "plan_handle", "statement_start_offset", "statement_end_offset", "connection_id", "login_time", "host_process_id",
                 "login_name", "host_name", "open_transaction_count", "statement_text"],
             [Int("@take")], ["activeQueries"], NoLiterals)
     ];
@@ -201,7 +201,7 @@ internal static partial class ActivitySql
         SessionRows("SELECT s.session_id, s.login_time, s.host_process_id, s.is_user_process, s.login_name, s.original_login_name, s.host_name,\n"
             + "       s.program_name, s.client_interface_name, s.status, s.database_id, d.name AS database_name, s.cpu_time, s.reads, s.writes, s.logical_reads,\n"
             + "       s.memory_usage, s.open_transaction_count, s.last_request_start_time, s.last_request_end_time, s.transaction_isolation_level,\n"
-            + "       CONVERT(sysname, NULL) AS workload_group, CONVERT(varchar(48), NULL) AS client_net_address, CONVERT(nvarchar(40), NULL) AS net_transport,\n"
+            + "       CONVERT(sysname, NULL) AS workload_group, CONVERT(uniqueidentifier, NULL) AS connection_id, CONVERT(varchar(48), NULL) AS client_net_address, CONVERT(nvarchar(40), NULL) AS net_transport,\n"
             + "       CONVERT(nvarchar(40), NULL) AS encrypt_option, CONVERT(nvarchar(40), NULL) AS auth_scheme,\n",
             "FROM sys.dm_exec_sessions AS s\n" + Requests + "LEFT JOIN sys.databases AS d ON d.database_id = COALESCE(r.database_id, s.database_id)\n",
             "CASE WHEN r.session_blocked = 1 THEN 0 WHEN r.session_id IS NOT NULL THEN 1 ELSE 2 END"),
@@ -426,8 +426,93 @@ internal static partial class ActivitySql
         + "ORDER BY s.job_id, s.step_id;",
         ["job_id", "step_id", "step_name"], [Int("@take"), .. Enumerable.Range(0, AgentJobSlots).SelectMany(slot => new[] { JobId("@job" + slot), Int("@step" + slot) })], AgentJobFeeds, NoLiterals);
 
+    // --- TempDB & Memory probe (activity.memory) and manual one-shot buffer pool snapshot -----------------------------
+
+    /// <summary>The fifth Activity Monitor probe (<c>activity.memory</c>): TempDB file space allocation and top TempDB
+    /// sessions explicitly queried from <c>tempdb.sys.*</c> (never unqualified <c>sys.*</c>, which queries <c>master</c>!)
+    /// plus top 30 memory clerks from <c>sys.dm_os_memory_clerks</c>. Gated off on Azure SQL Database and paused whenever
+    /// the TempDB &amp; Memory pane is hidden.</summary>
+    private static IReadOnlyList<ActivityStatement> Memory() =>
+    [
+        Clock("activity.memory"),
+        new("activity.memory", "tempdbFiles",
+            "SELECT TOP (@rowCap) f.file_id, mf.name AS file_name,\n"
+            + "       f.total_page_count, f.allocated_extent_page_count, f.unallocated_extent_page_count,\n"
+            + "       f.user_object_reserved_page_count, f.internal_object_reserved_page_count, f.version_store_reserved_page_count\n"
+            + "FROM tempdb.sys.dm_db_file_space_usage AS f\n"
+            + "LEFT JOIN sys.master_files AS mf ON mf.database_id = 2 AND mf.file_id = f.file_id\n"
+            + "ORDER BY f.total_page_count DESC, f.file_id;",
+            ["file_id", "file_name", "total_page_count", "allocated_extent_page_count", "unallocated_extent_page_count",
+                "user_object_reserved_page_count", "internal_object_reserved_page_count", "version_store_reserved_page_count"],
+            [Int("@rowCap")], ["tempdbSpace"], NoLiterals),
+        new("activity.memory", "tempdbSessions",
+            "SELECT TOP (@rowCap) s.session_id, s.login_name, d.name AS database_name, s.status, s.host_name, s.program_name,\n"
+            + "       ss.user_objects_alloc_page_count, ss.user_objects_dealloc_page_count,\n"
+            + "       ss.internal_objects_alloc_page_count, ss.internal_objects_dealloc_page_count,\n"
+            + "       ISNULL(ts.task_user_alloc, 0) AS task_user_alloc, ISNULL(ts.task_user_dealloc, 0) AS task_user_dealloc,\n"
+            + "       ISNULL(ts.task_internal_alloc, 0) AS task_internal_alloc, ISNULL(ts.task_internal_dealloc, 0) AS task_internal_dealloc\n"
+            + "FROM tempdb.sys.dm_db_session_space_usage AS ss\n"
+            + "JOIN sys.dm_exec_sessions AS s ON s.session_id = ss.session_id\n"
+            + "LEFT JOIN sys.databases AS d ON d.database_id = s.database_id\n"
+            + "LEFT JOIN (SELECT t.session_id,\n"
+            + "                  SUM(t.user_objects_alloc_page_count) AS task_user_alloc,\n"
+            + "                  SUM(t.user_objects_dealloc_page_count) AS task_user_dealloc,\n"
+            + "                  SUM(t.internal_objects_alloc_page_count) AS task_internal_alloc,\n"
+            + "                  SUM(t.internal_objects_dealloc_page_count) AS task_internal_dealloc\n"
+            + "           FROM tempdb.sys.dm_db_task_space_usage AS t\n"
+            + "           GROUP BY t.session_id) AS ts ON ts.session_id = ss.session_id\n"
+            + "WHERE (ss.user_objects_alloc_page_count - ss.user_objects_dealloc_page_count\n"
+            + "       + ss.internal_objects_alloc_page_count - ss.internal_objects_dealloc_page_count\n"
+            + "       + ISNULL(ts.task_user_alloc, 0) - ISNULL(ts.task_user_dealloc, 0)\n"
+            + "       + ISNULL(ts.task_internal_alloc, 0) - ISNULL(ts.task_internal_dealloc, 0)) > 0\n"
+            + "   OR ss.user_objects_alloc_page_count > 0\n"
+            + "   OR ss.internal_objects_alloc_page_count > 0\n"
+            + "   OR ISNULL(ts.task_user_alloc, 0) > 0\n"
+            + "   OR ISNULL(ts.task_internal_alloc, 0) > 0\n"
+            + "ORDER BY (CASE WHEN (ss.user_objects_alloc_page_count - ss.user_objects_dealloc_page_count + ISNULL(ts.task_user_alloc, 0) - ISNULL(ts.task_user_dealloc, 0)) > 0\n"
+            + "               THEN (ss.user_objects_alloc_page_count - ss.user_objects_dealloc_page_count + ISNULL(ts.task_user_alloc, 0) - ISNULL(ts.task_user_dealloc, 0)) ELSE 0 END\n"
+            + "        + CASE WHEN (ss.internal_objects_alloc_page_count - ss.internal_objects_dealloc_page_count + ISNULL(ts.task_internal_alloc, 0) - ISNULL(ts.task_internal_dealloc, 0)) > 0\n"
+            + "               THEN (ss.internal_objects_alloc_page_count - ss.internal_objects_dealloc_page_count + ISNULL(ts.task_internal_alloc, 0) - ISNULL(ts.task_internal_dealloc, 0)) ELSE 0 END) DESC,\n"
+            + "         (ss.user_objects_alloc_page_count + ss.internal_objects_alloc_page_count + ISNULL(ts.task_user_alloc, 0) + ISNULL(ts.task_internal_alloc, 0)) DESC,\n"
+            + "         s.session_id;",
+            ["session_id", "login_name", "database_name", "status", "host_name", "program_name",
+                "user_objects_alloc_page_count", "user_objects_dealloc_page_count", "internal_objects_alloc_page_count", "internal_objects_dealloc_page_count",
+                "task_user_alloc", "task_user_dealloc", "task_internal_alloc", "task_internal_dealloc"],
+            [Int("@rowCap")], ["tempdbSessions"], NoLiterals),
+        new("activity.memory", "memoryClerks",
+            "SELECT TOP (@rowCap) c.type AS clerk_type,\n"
+            + "       SUM(c.pages_kb) AS pages_kb,\n"
+            + "       SUM(c.virtual_memory_reserved_kb) AS vm_reserved_kb,\n"
+            + "       SUM(c.virtual_memory_committed_kb) AS vm_committed_kb,\n"
+            + "       SUM(c.awe_allocated_kb) AS awe_kb,\n"
+            + "       SUM(c.shared_memory_committed_kb) AS shared_committed_kb,\n"
+            + "       COUNT(*) AS node_count\n"
+            + "FROM sys.dm_os_memory_clerks AS c\n"
+            + "GROUP BY c.type\n"
+            + "HAVING SUM(c.pages_kb) > 0 OR SUM(c.virtual_memory_committed_kb) > 0 OR SUM(c.awe_allocated_kb) > 0\n"
+            + "ORDER BY SUM(c.pages_kb) DESC, c.type;",
+            ["clerk_type", "pages_kb", "vm_reserved_kb", "vm_committed_kb", "awe_kb", "shared_committed_kb", "node_count"],
+            [Int("@rowCap")], ["memoryClerks"], NoLiterals)
+    ];
+
+    /// <summary>Manual one-shot buffer pool breakdown (<c>activity.bufferPoolSnapshot</c>, <c>OPTION (MAXDOP 1)</c>):
+    /// never sampled by a repeating <c>LiveService</c> probe to avoid buffer-pool latch stalls on large-RAM servers.</summary>
+    public static readonly ActivityStatement BufferPoolSnapshot = new("activity.bufferPoolSnapshot", "bufferPool",
+        "SELECT TOP (@rowCap) b.database_id, d.name AS database_name,\n"
+        + "       COUNT_BIG(*) AS page_count,\n"
+        + "       SUM(CASE WHEN b.is_modified = 1 THEN CONVERT(bigint, 1) ELSE CONVERT(bigint, 0) END) AS dirty_page_count,\n"
+        + "       SUM(CONVERT(bigint, b.free_space_in_bytes)) AS free_space_bytes,\n"
+        + "       SYSDATETIMEOFFSET() AS captured_at\n"
+        + "FROM sys.dm_os_buffer_descriptors AS b\n"
+        + "LEFT JOIN sys.databases AS d ON d.database_id = b.database_id\n"
+        + "GROUP BY b.database_id, d.name\n"
+        + "ORDER BY COUNT_BIG(*) DESC, b.database_id\n"
+        + "OPTION (MAXDOP 1);",
+        ["database_id", "database_name", "page_count", "dirty_page_count", "free_space_bytes", "captured_at"],
+        [Int("@rowCap")], ["bufferPool"], NoLiterals);
+
     /// <summary>Statements of the session actions, which are methods rather than probes: their lint knows them by name.</summary>
-    private static readonly HashSet<string> Methods = new(["activity.details", "activity.kill"], StringComparer.Ordinal);
+    private static readonly HashSet<string> Methods = new(["activity.details", "activity.kill", ActivityPlanSql.Method, "activity.bufferPoolSnapshot"], StringComparer.Ordinal);
 
     /// <summary>The probe's (or session action's) statements for a render, in the order they run. Azure SQL Database's variants arrive with AM6.</summary>
     public static IReadOnlyList<ActivityStatement> Statements(string probe, ActivityRender render)
@@ -440,8 +525,11 @@ internal static partial class ActivitySql
             "activity.sessions" => Sessions(render.ServerState),
             "activity.resources" => Resources(),
             "activity.queries" => Queries(render.TotalSpills),
+            "activity.memory" => Memory(),
             "activity.details" => Details(),
             "activity.kill" => [Kill()],
+            ActivityPlanSql.Method => ActivityPlanSql.All,
+            "activity.bufferPoolSnapshot" => [BufferPoolSnapshot],
             _ => throw new RequestException("BACKEND_ERROR", "Unknown Activity Monitor probe or method.")
         };
     }
@@ -476,7 +564,7 @@ internal static partial class ActivitySql
     private static readonly string[] Forbidden =
     [
         .. CatalogSql.Builtins, "DB_NAME(", "FILE_NAME(", "OBJECT_ID(", "INDEXPROPERTY(", "SERVERPROPERTY(", "HAS_PERMS_BY_NAME(", "COL_LENGTH(", "sys.sysprocesses", "sys.sysperfinfo",
-        "fn_varbintohexstr", "dm_tran_locks", "sp_executesql", "tempdb"
+        "fn_varbintohexstr", "dm_tran_locks", "dm_os_buffer_descriptors", "sp_executesql", "tempdb"
     ];
     /// <summary>What the capability probe alone may call.</summary>
     private static readonly string[] CapabilityTokens = ["HAS_PERMS_BY_NAME(", "COL_LENGTH("];
@@ -484,7 +572,7 @@ internal static partial class ActivitySql
     private static readonly (string Token, int Since)[] Gates = [("total_cpu_usage_ms", 13), ("total_scheduler_delay_ms", 13), ("r.dop", 13), ("total_grant_kb", 13), ("dm_exec_input_buffer", 13), ("dm_exec_session_wait_stats", 13)];
     private static readonly string[] SpillTokens = ["total_spills", "last_spills"];
     private static readonly string[] AzureOnly = ["dm_db_resource_stats", "sys.database_files", "dm_db_wait_stats"];
-    private static readonly string[] NeverOnAzure = ["sys.master_files"];
+    private static readonly string[] NeverOnAzure = ["sys.master_files", "tempdb.sys.", "dm_os_buffer_descriptors"];
 
     [GeneratedRegex(@"N?'(?:[^']|'')*'")]
     private static partial Regex LiteralPattern();
@@ -512,6 +600,8 @@ internal static partial class ActivitySql
     private const string KillText = "DECLARE @kill_text nvarchar(32) = N'KILL ' + CONVERT(nvarchar(11), @session_id) + N';';";
     private static bool IsKill(ActivityStatement statement) => statement is { Probe: "activity.kill", Id: "kill" };
     private static bool IsLocks(ActivityStatement statement) => statement is { Probe: "activity.details", Id: "locks" };
+    private static bool IsTempdbRead(ActivityStatement statement) => statement is { Probe: "activity.memory", Id: "tempdbFiles" or "tempdbSessions" };
+    private static bool IsBufferPool(ActivityStatement statement) => statement is { Probe: "activity.bufferPoolSnapshot", Id: "bufferPool" };
 
     /// <summary>Problems with one rendered statement; empty when it passes.</summary>
     public static List<string> Lint(ActivityStatement statement, ActivityRender render)
@@ -520,10 +610,16 @@ internal static partial class ActivitySql
         var problems = new List<string>();
         var code = Regex.Replace(LiteralPattern().Replace(text, "''"), @"--[^\n]*|/\*.*?\*/", " ", RegexOptions.Singleline);
         var capabilities = statement == Capabilities;
-        // Only the capability probe asks what the login may do, and only Details' on-demand locks statement reads sys.dm_tran_locks.
+        // Scoped exemptions: capability probe asks permissions; Details locks reads dm_tran_locks; activity.memory reads
+        // tempdb.sys.dm_db_* DMVs; only the manual one-shot buffer pool snapshot may read dm_os_buffer_descriptors.
         foreach (var token in CatalogSql.Uses(code, Forbidden))
-            if (!(capabilities && CapabilityTokens.Contains(token)) && !(token == "dm_tran_locks" && IsLocks(statement)))
+            if (!(capabilities && CapabilityTokens.Contains(token))
+                && !(token == "dm_tran_locks" && IsLocks(statement))
+                && !(token == "tempdb" && IsTempdbRead(statement) && code.Contains("tempdb.sys.dm_db_", StringComparison.OrdinalIgnoreCase))
+                && !(token == "dm_os_buffer_descriptors" && IsBufferPool(statement)))
                 problems.Add("uses " + token);
+        if (IsBufferPool(statement) && !text.EndsWith("OPTION (MAXDOP 1);", StringComparison.Ordinal))
+            problems.Add("does not end with OPTION (MAXDOP 1)");
         problems.AddRange(CatalogSql.SecretUses(code));
         problems.AddRange(CatalogSql.GluedNumbers(code));
         if (code.Contains('#')) problems.Add("names a temporary object");

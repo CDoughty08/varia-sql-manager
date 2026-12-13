@@ -1439,6 +1439,18 @@ internal sealed record ActivityDetailsResult(int SessionId, string State, long E
 internal sealed record ActivityKillOutcomeDto(int SessionId, string Outcome, string? Message = null);
 /// <summary>Results: the sessions tried, in order; Error says why the rest were not.</summary>
 internal sealed record ActivityKillResult(List<ActivityKillOutcomeDto> Results, long ElapsedMs, ActivityError? Error = null);
+/// <summary>activity.sessionPlan (src/shared/activity/schema.ts): View Live Plan or View Cached Plan bound against SPID reuse.</summary>
+internal sealed record ActivitySessionPlanArgs(string RequestId, string ConnectionId, string Mode, int SessionId, string LoginTime,
+    int? SqlRequestId = null, string? StartTime = null, string? SqlConnectionId = null);
+internal sealed record ActivitySessionPlanResult(int SessionId, string Mode, string State, long ElapsedMs,
+    string? PlanXml = null, string? Source = null, int? RequestId = null, string? Database = null, long? XmlBytes = null,
+    string? Note = null, ActivityError? Error = null);
+/// <summary>activity.bufferPoolSnapshot (src/shared/activity/schema.ts): manual one-shot buffer pool breakdown (OPTION (MAXDOP 1)).</summary>
+internal sealed record ActivityBufferPoolSnapshotArgs(string RequestId, string ConnectionId);
+internal sealed record ActivityBufferPoolDatabaseDto(int DatabaseId, string Database, double CachedMb, double DirtyMb, double CleanMb,
+    double FreeSpaceMb, double SharePercent, long PageCount);
+internal sealed record ActivityBufferPoolSnapshotResult(List<ActivityBufferPoolDatabaseDto> Databases, double TotalCachedMb, double TotalDirtyMb,
+    double TotalFreeSpaceMb, long TotalPages, bool Truncated, string? CapturedAt, long ElapsedMs, ActivityError? Error = null);
 
 /// <summary>What the Connect dialog shows under a failed connection: SQL Server's error number, state and class (level), and
 /// the server that answered, plus <c>Reason</c> "certificate" when the server's TLS certificate was not trusted (the dialog

@@ -25,6 +25,11 @@
 
 - **Actionable missing-index scripts in Execution Plans:** Statements with Showplan missing-index suggestions now expose **Script Missing Index…** and **Copy Script** (plus **Copy All** and **Open All** for multiple suggestions) in both the **Missing indexes** Properties section and a zero-shift **Missing Index** toolbar chip popover. Generated `CREATE NONCLUSTERED INDEX` scripts unquote and re-escape identifiers safely, order `EQUALITY` before `INEQUALITY` and `INCLUDE` columns, avoid `USE [db];`, and open directly in a query tab bound to the plan's connection and database.
 
+#### Activity Monitor
+
+- **Direct Live and Cached Plan Peek (`activity.sessionPlan`):** Processes, Active Expensive Queries, and Session Details now offer **View Live Plan** (`sys.dm_exec_query_statistics_xml`, with clear lightweight profiling / SQL Server 2016–2017 trace flag 7412 availability guidance) and **View Cached Plan** (`sys.dm_exec_query_plan` with `sys.dm_exec_text_query_plan` fallback and a 16 MiB cap). Every request pins `(session_id, login_time, request_id, connection_id, start_time)` to prevent SPID reuse and opens the Showplan XML directly in Varia's Execution Plan tab with connection and database context.
+- **TempDB & Memory pane and manual one-shot Buffer Pool Snapshot (`activity.memory`, `activity.bufferPoolSnapshot`):** Added a **TempDB & Memory** pane as the fifth probe in Activity Monitor's single live subscription (paused whenever hidden and gated off on Azure SQL Database), querying `tempdb.sys.dm_db_file_space_usage`, `tempdb.sys.dm_db_session_space_usage`, `tempdb.sys.dm_db_task_space_usage`, and the top 30 `sys.dm_os_memory_clerks`. Buffer pool breakdown (`sys.dm_os_buffer_descriptors`) runs strictly as an explicitly confirmed, cancellable one-shot snapshot with `OPTION (MAXDOP 1)` and is never polled on a live timer.
+
 ### Fixes
 
 #### Results and object search

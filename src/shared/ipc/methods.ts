@@ -241,8 +241,12 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // Activity Monitor's session actions. Details answers its own 10 s budget as an error: TIMEOUT value, inside this deadline;
   // main cancels it from the renderer (varia:activity-cancel). Kill answers its own 25 s budget the same way, with the
   // outcomes of the sessions it tried, so the deadline never leaves a kill's outcome unknown; it is never re-sent.
+  // Plan Peek (activity.sessionPlan) and manual one-shot Buffer Pool Snapshot (activity.bufferPoolSnapshot) answer their
+  // own 15 s budgets as TIMEOUT values under the live gates and are cancellable via varia:activity-cancel; SQL Server only.
   'activity.details': { kind: 'unary', lane: 'live', deadlineMs: 15_000 },
   'activity.kill': { kind: 'unary', lane: 'actions', deadlineMs: 30_000 },
+  'activity.sessionPlan': { kind: 'unary', lane: 'live', deadlineMs: 20_000 },
+  'activity.bufferPoolSnapshot': { kind: 'unary', lane: 'live', deadlineMs: 20_000 },
   // SQL Server Agent's capability read: one small batch in msdb on the Object Explorer pool, on its own slot per connection (as
   // Peek, never queued behind the tree's paging). Its own 10 s budget starts once it holds that slot and ends as a TIMEOUT value (unless msdb already refused the login: then the profile with no role). SQL Server only (no `providers`), so a BigQuery handle gets UNSUPPORTED_PROVIDER.
   'agent.profile': { kind: 'unary', lane: 'explorer', deadlineMs: 15_000 },

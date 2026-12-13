@@ -1251,6 +1251,17 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session that runs a SQL Server Agent job step first.',
     menus: [{ menu: 'output.context', group: '0_session', order: 4, mnemonic: 'p', when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
+  // Direct execution plan peek (QOL-16): live query statistics XML or cached plan XML for the selected session/request.
+  'activity.viewLivePlan': {
+    title: 'View Live Plan', category: 'Activity Monitor', icon: 'execution-plan', keywords: ['live', 'plan', 'execution', 'query', 'statistics', 'showplan', 'session'], methods: ['activity.sessionPlan'],
+    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session in Sessions, Blocking or Active Expensive Queries first.',
+    menus: [{ menu: 'output.context', group: '0_session', order: 5, when: "outputView == 'live' && outputLiveRows == 'session'" }]
+  },
+  'activity.viewCachedPlan': {
+    title: 'View Cached Plan', category: 'Activity Monitor', icon: 'execution-plan', keywords: ['cached', 'plan', 'execution', 'query', 'showplan', 'session'], methods: ['activity.sessionPlan'],
+    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session in Sessions, Blocking or Active Expensive Queries first.',
+    menus: [{ menu: 'output.context', group: '0_session', order: 6, when: "outputView == 'live' && outputLiveRows == 'session'" }]
+  },
   // SSMS's Shift+Esc.
   'activity.close': {
     title: 'Close Activity Monitor', category: 'Activity Monitor', icon: 'close', precondition: 'activeDocumentIsActivityMonitor && !documentBusy', unavailableHint: openMonitor,

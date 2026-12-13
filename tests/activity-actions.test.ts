@@ -40,23 +40,30 @@ describe('Activity Monitor session actions', () => {
       [{ ...session, loginTime: 'yesterday' }], [{ ...session, extra: 1 }], [null]]) expect(() => validateRequest('activity.kill', { ...kill, sessions }), JSON.stringify(sessions).slice(0, 80)).toThrow('Invalid request')
     for (const patch of [{ connectionId: 'x' }, { requestId: crypto.randomUUID() }]) expect(() => validateRequest('activity.kill', { ...kill, ...patch })).toThrow('Invalid request')
   })
-  it('runs Details on lane live and Kill on lane actions, each answering its own budget inside its deadline', () => {
+  it('runs Details, Plan Peek and Buffer Pool Snapshot on lane live and Kill on lane actions, each answering its own budget inside its deadline', () => {
     expect(methodPolicies['activity.details']).toEqual({ kind: 'unary', lane: 'live', deadlineMs: 15_000 })
+    expect(methodPolicies['activity.sessionPlan']).toEqual({ kind: 'unary', lane: 'live', deadlineMs: 20_000 })
+    expect(methodPolicies['activity.bufferPoolSnapshot']).toEqual({ kind: 'unary', lane: 'live', deadlineMs: 20_000 })
     expect(methodPolicies['activity.kill']).toEqual({ kind: 'unary', lane: 'actions', deadlineMs: 30_000 })
     expect(deadlineFor('activity.details', details)).toEqual({ deadlineMs: 15_000, backstopMs: 20_000 })
     expect(deadlineFor('activity.kill', kill)).toEqual({ deadlineMs: 30_000, backstopMs: 35_000 })
     expect(activityLimits.detailsBudgetMs).toBeLessThan(15_000)
+    expect(activityLimits.sessionPlanBudgetMs).toBeLessThan(20_000)
+    expect(activityLimits.bufferPoolBudgetMs).toBeLessThan(20_000)
     expect(activityLimits.killBudgetMs).toBeLessThan(30_000)
-    expect(Object.keys(requestSchemas)).toEqual(expect.arrayContaining(['activity.details', 'activity.kill']))
+    expect(Object.keys(requestSchemas)).toEqual(expect.arrayContaining(['activity.details', 'activity.sessionPlan', 'activity.bufferPoolSnapshot', 'activity.kill']))
   })
-  it('routes only Details to varia:activity-cancel: Kill carries no requestId and is never cancelled', () => {
+  it('routes Details, Plan Peek and Buffer Pool Snapshot to varia:activity-cancel: Kill carries no requestId and is never cancelled', () => {
     const channels = { explorer: 'explorer', scripting: 'scripting', actions: 'actions', ssis: 'ssis', activity: 'activity', connections: 'connections' }
     expect(cancellableRequests('activity.details', channels)).toBe('activity')
+    expect(cancellableRequests('activity.sessionPlan', channels)).toBe('activity')
+    expect(cancellableRequests('activity.bufferPoolSnapshot', channels)).toBe('activity')
     expect(cancellableRequests('activity.kill', channels)).toBeUndefined()
     const main = readFileSync(join('src', 'main', 'index.ts'), 'utf8')
     expect(main).toContain("handle('varia:activity-cancel', value => ({ cancelled: activityRequests.cancel(activityCancelSchema.parse(value).requestIds) }))")
     const preload = readFileSync(join('src', 'preload', 'index.ts'), 'utf8')
-    for (const line of ["activityDetails: params => request('activity.details', params)", "activityKill: params => request('activity.kill', params)",
+    for (const line of ["activityDetails: params => request('activity.details', params)", "activitySessionPlan: params => request('activity.sessionPlan', params)",
+      "activityBufferPoolSnapshot: params => request('activity.bufferPoolSnapshot', params)", "activityKill: params => request('activity.kill', params)",
       "cancelActivity: requestIds => ipcRenderer.invoke('varia:activity-cancel', { requestIds })"]) expect(preload).toContain(line)
   })
   it('turns closing Details into one user CANCEL frame, and remembers a cancel that came first', () => {

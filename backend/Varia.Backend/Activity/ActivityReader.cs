@@ -22,6 +22,7 @@ internal sealed class ActivityReader : ILiveSqlReader
     public const string SessionsProbe = "activity.sessions";
     public const string ResourcesProbe = "activity.resources";
     public const string QueriesProbe = "activity.queries";
+    public const string MemoryProbe = "activity.memory";
     private readonly ActivityCatalog catalog;
     private readonly ILiveHost host;
     private readonly string connectionId;
@@ -30,6 +31,7 @@ internal sealed class ActivityReader : ILiveSqlReader
     private readonly ActivitySessionRows sessions;
     private readonly ActivityResourceRows resources;
     private readonly ActivityQueryRows queries;
+    private readonly ActivityMemoryProbe memory;
     /// <summary>The Agent job and step names the sessions' program names lead to (AG-16), kept for this connection.</summary>
     private readonly AgentJobNames jobNames;
     /// <summary>Statements that failed for good on this connection, by probe, render and statement: reported each sample, not
@@ -49,10 +51,12 @@ internal sealed class ActivityReader : ILiveSqlReader
     private CachedSessions? lastSessions;
     private CachedResources? lastResources;
     private CachedQueries? lastQueries;
+    private CachedMemory? lastMemory;
 
     private sealed record CachedSessions(LiveProbeJson Spec, ActivitySessionsSample Built, bool HasSessions, bool HasEdges);
     private sealed record CachedResources(LiveProbeJson Spec, ActivityResourcesSample Built, int WarningMs, int ErrorMs);
     private sealed record CachedQueries(LiveProbeJson Spec, QuerySample Sample, bool TextsRefused);
+    private sealed record CachedMemory(LiveProbeJson Spec, ActivityMemorySample Built);
 
     /// <param name="jobClock">The Agent name cache's clock in milliseconds; checks pass one they can move.</param>
     public ActivityReader(ILiveHost host, string connectionId, ActivityLiveArgs? args = null, ActivityCatalog? catalog = null, Func<long>? jobClock = null)
@@ -63,6 +67,7 @@ internal sealed class ActivityReader : ILiveSqlReader
         sessions = new(this.catalog);
         resources = new(this.catalog);
         queries = new(this.catalog);
+        memory = new(this.catalog);
         jobNames = new(this.catalog, jobClock);
         if (args is not null) Apply(args);
     }
@@ -154,6 +159,7 @@ internal sealed class ActivityReader : ILiveSqlReader
         SessionsProbe => lastSessions is not null,
         ResourcesProbe => lastResources is not null,
         QueriesProbe => lastQueries is not null,
+        MemoryProbe => lastMemory is not null,
         _ => false
     };
 
@@ -244,6 +250,18 @@ internal sealed class ActivityReader : ILiveSqlReader
             var cells = queries.FilterCells();
             return new(null, [new(Index(cached.Spec, "recentQueries"), rows, ranked.More, row => filter.Matches(cells(row)), Refiltered: true)], []);
         }
+        if (id == MemoryProbe)
+        {
+            CachedMemory? cached;
+            Dictionary<string, ActivityFilter> current;
+            lock (gate)
+            {
+                if (lastMemory is null) return null;
+                cached = lastMemory;
+                current = new(filters, StringComparer.Ordinal);
+            }
+            return new(null, MemoryTables(cached.Spec, cached.Built, current, refiltered: true), []);
+        }
         return null;
     }
 
@@ -255,6 +273,7 @@ internal sealed class ActivityReader : ILiveSqlReader
             lastSessions = null;
             lastResources = null;
             lastQueries = null;
+            lastMemory = null;
         }
         sessions.Reset();
         resources.Reset();
@@ -318,6 +337,7 @@ internal sealed class ActivityReader : ILiveSqlReader
 
         if (spec.Id == OverviewProbe) return new(ActivityOverview.Raw([.. spec.Series.Select(series => series.Id)], results, catalog, io), [], errors);
         if (spec.Id == ResourcesProbe) return Resources(spec, sampleTime, results, errors, startedGeneration);
+        if (spec.Id == MemoryProbe) return Memory(spec, results, errors, startedGeneration);
         if (spec.Id != SessionsProbe) throw Bug("No reader for this Activity Monitor probe.");
         if (capabilities.ServerState && results.TryGetValue("sessions", out var sessionRows)) await AgentJobsAsync(connection, prologue, sessionRows, testText, token).ConfigureAwait(false);
         return Sessions(spec, sampleTime, results, errors, capabilities, startedGeneration);
@@ -560,6 +580,40 @@ internal sealed class ActivityReader : ILiveSqlReader
         return tables;
     }
 
+    private LiveReaderSample Memory(LiveProbeJson spec, Dictionary<string, ActivityResult> results, List<LiveProbeError> errors, long startedGeneration)
+    {
+        var built = memory.Build(results);
+        Dictionary<string, ActivityFilter> current;
+        lock (gate)
+        {
+            if (generation == startedGeneration) lastMemory = new(spec, built);
+            current = new(filters, StringComparer.Ordinal);
+        }
+        return new(null, MemoryTables(spec, built, current, refiltered: false), errors);
+    }
+
+    private List<LiveReaderTable> MemoryTables(LiveProbeJson spec, ActivityMemorySample built, Dictionary<string, ActivityFilter> current, bool refiltered)
+    {
+        ActivityFilter Filter(string table) => current.GetValueOrDefault(table) ?? ActivityFilter.Compile(catalog, new(table));
+        var tables = new List<LiveReaderTable>();
+        if (built.TempdbSpace is { } spaceRows)
+        {
+            var filter = Filter("tempdbSpace");
+            tables.Add(new(Index(spec, "tempdbSpace"), spaceRows, built.TempdbSpaceMore, row => filter.Matches(memory.SpaceWriter.Reader(row)), Refiltered: refiltered));
+        }
+        if (built.TempdbSessions is { } sessionRows)
+        {
+            var filter = Filter("tempdbSessions");
+            tables.Add(new(Index(spec, "tempdbSessions"), sessionRows, built.TempdbSessionsMore, row => filter.Matches(memory.SessionsWriter.Reader(row)), Refiltered: refiltered));
+        }
+        if (built.MemoryClerks is { } clerkRows)
+        {
+            var filter = Filter("memoryClerks");
+            tables.Add(new(Index(spec, "memoryClerks"), clerkRows, built.MemoryClerksMore, row => filter.Matches(memory.ClerksWriter.Reader(row)), Refiltered: refiltered));
+        }
+        return tables;
+    }
+
     /// <summary>The server's local time the probe's clock statement read (GETDATE(), the time query statistics are in).</summary>
     private static DateTime? ServerLocal(IReadOnlyDictionary<string, ActivityResult> results) =>
         results.TryGetValue("clock", out var clock) && clock.Rows is [var row, ..] ? clock.Time(row, "server_local_time") : null;
@@ -607,6 +661,9 @@ internal sealed class ActivityReader : ILiveSqlReader
         ("edges", "@edgeCap") => (int)catalog.Limit("blockingEdges") + 1,
         ("activeQueries", "@take") => (int)catalog.Limit("activeQueries") + 1,
         ("files", "@rowCap") => (int)catalog.Limit("files") + 1,
+        ("tempdbFiles", "@rowCap") => (int)catalog.Limit("tempdbFiles") + 1,
+        ("tempdbSessions", "@rowCap") => (int)catalog.Limit("tempdbSessions") + 1,
+        ("memoryClerks", "@rowCap") => (int)catalog.Limit("memoryClerks") + 1,
         _ => throw new RequestException("BACKEND_ERROR", "An Activity Monitor statement has a parameter the source does not fill.")
     };
 
