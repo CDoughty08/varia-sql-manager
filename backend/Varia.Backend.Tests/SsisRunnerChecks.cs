@@ -287,7 +287,8 @@ static class SsisRunnerChecks
         JsonElement? hybridLeafReq = null;
         JsonElement? hybridLeafAck = null;
         JsonElement? hybridRunReply = null;
-        while (hybridRunReply is null)
+        // Completing the leaf can release the run before its acknowledgement is sent. Wait for 911 only if requested.
+        while (hybridRunReply is null || (hybridLeafReq.HasValue && hybridLeafAck is null))
         {
             var f = reader.Read() ?? throw new InvalidOperationException("Unexpected EOF waiting for hybrid RPC run");
             if (f.Header.Kind == FrameKind.Event)
