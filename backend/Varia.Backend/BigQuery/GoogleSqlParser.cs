@@ -743,6 +743,37 @@ internal static class GoogleSqlParser
             return Consume(role);
         }
 
+        (GoogleSqlToken First, IReadOnlyList<GoogleSqlToken>? Additional) ConsumeStringOrBytesLiteral(
+            GoogleSqlTokenRole role,
+            bool allowBytes,
+            string? description = null)
+        {
+            if (Current.Kind != GoogleSqlTokenKind.StringLiteral)
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, $"Expected {description ?? "string literal"}, found {DescribeToken(Current)}.");
+            if (!allowBytes && Current.IsBytesString)
+                throw Fail(GoogleSqlDiagnosticCode.UnexpectedToken, $"Expected {description ?? "string literal"}, found bytes literal.");
+
+            var first = Consume(role);
+            var isBytes = first.IsBytesString;
+            var prev = first;
+            List<GoogleSqlToken>? additional = null;
+
+            // GoogleSQL concatenates adjacent string/bytes literal chunks separated only by
+            // whitespace or comments, rejecting mixed string/bytes chunks and unseparated chunks.
+            while (Current.Kind == GoogleSqlTokenKind.StringLiteral)
+            {
+                if (Current.Start == prev.End)
+                    throw Fail(GoogleSqlDiagnosticCode.UnexpectedToken, "Adjacent string or bytes literals must be separated by whitespace or comments.");
+                if (Current.IsBytesString != isBytes)
+                    throw Fail(GoogleSqlDiagnosticCode.UnexpectedToken, "Cannot concatenate string and bytes literals.");
+                var next = Consume(role);
+                (additional ??= []).Add(next);
+                prev = next;
+            }
+
+            return (first, additional);
+        }
+
         GoogleSqlToken ConsumeKeyword(string keyword, GoogleSqlTokenRole role = GoogleSqlTokenRole.Keyword)
         {
             if (!Current.IsKeyword(keyword))
@@ -2340,8 +2371,8 @@ internal static class GoogleSqlParser
                     var isOpaqueLanguage = language is not null && !string.Equals(language, "SQL", StringComparison.OrdinalIgnoreCase);
                     if (isOpaqueLanguage && Current.Kind == GoogleSqlTokenKind.StringLiteral)
                     {
-                        var bodyTok = Consume(GoogleSqlTokenRole.OpaqueBody);
-                        clauses.Add(new GoogleSqlOpaqueBodyClause(asKw, language!, bodyTok));
+                        var (bodyTok, extraBodyToks) = ConsumeStringOrBytesLiteral(GoogleSqlTokenRole.OpaqueBody, allowBytes: false, "routine body literal");
+                        clauses.Add(new GoogleSqlOpaqueBodyClause(asKw, language!, bodyTok, extraBodyToks));
                     }
                     else if (objKind == GoogleSqlCreateObjectKind.Function && Current.Kind == GoogleSqlTokenKind.OpenParen && !PeekStartsQuery(1))
                     {
@@ -2372,9 +2403,11 @@ internal static class GoogleSqlParser
                     var toks = new List<GoogleSqlToken>
                     {
                         Consume(GoogleSqlTokenRole.Keyword),
-                        Consume(GoogleSqlTokenRole.Keyword),
-                        ConsumeKind(GoogleSqlTokenKind.StringLiteral, GoogleSqlTokenRole.Literal, "collation string")
+                        Consume(GoogleSqlTokenRole.Keyword)
                     };
+                    var (colFirst, colExtra) = ConsumeStringOrBytesLiteral(GoogleSqlTokenRole.Literal, allowBytes: false, "collation string");
+                    toks.Add(colFirst);
+                    if (colExtra is not null) toks.AddRange(colExtra);
                     clauses.Add(new GoogleSqlDdlTokenClause(toks));
                 }
                 else if (Current.IsKeyword("CLONE") || Current.IsKeyword("COPY") || Current.IsKeyword("LIKE") || Current.IsKeyword("REMOTE") || Current.IsKeyword("WITH"))
@@ -3048,8 +3081,8 @@ internal static class GoogleSqlParser
                     if (Current.IsKeyword("COLLATE"))
                     {
                         var colKw = Consume(GoogleSqlTokenRole.Keyword);
-                        var colLit = ConsumeKind(GoogleSqlTokenKind.StringLiteral, GoogleSqlTokenRole.Literal, "collation literal");
-                        collate = new(colKw, colLit);
+                        var (colLit, extraColLits) = ConsumeStringOrBytesLiteral(GoogleSqlTokenRole.Literal, allowBytes: false, "collation literal");
+                        collate = new(colKw, colLit, extraColLits);
                     }
                     return new GoogleSqlSimpleTypeNode(typeTok, parameters, collate);
                 }
@@ -3361,8 +3394,8 @@ internal static class GoogleSqlParser
                 if (Current.IsKeyword("COLLATE"))
                 {
                     var colKw = Consume(GoogleSqlTokenRole.Keyword);
-                    var colLit = ConsumeKind(GoogleSqlTokenKind.StringLiteral, GoogleSqlTokenRole.Literal, "collation string");
-                    expr = new GoogleSqlCollateExpression(expr, new GoogleSqlCollateClause(colKw, colLit));
+                    var (colLit, extraColLits) = ConsumeStringOrBytesLiteral(GoogleSqlTokenRole.Literal, allowBytes: false, "collation string");
+                    expr = new GoogleSqlCollateExpression(expr, new GoogleSqlCollateClause(colKw, colLit, extraColLits));
                     continue;
                 }
 
@@ -3375,8 +3408,14 @@ internal static class GoogleSqlParser
         {
             var tok = Current;
 
-            if (tok.Kind is GoogleSqlTokenKind.NumberLiteral or GoogleSqlTokenKind.StringLiteral)
+            if (tok.Kind == GoogleSqlTokenKind.NumberLiteral)
                 return new GoogleSqlLiteralExpression(Consume(GoogleSqlTokenRole.Literal));
+
+            if (tok.Kind == GoogleSqlTokenKind.StringLiteral)
+            {
+                var (first, additional) = ConsumeStringOrBytesLiteral(GoogleSqlTokenRole.Literal, allowBytes: true);
+                return new GoogleSqlLiteralExpression(first, additional);
+            }
 
             if (tok.Kind is GoogleSqlTokenKind.Parameter or GoogleSqlTokenKind.PositionalParameter)
                 return new GoogleSqlIdentifierExpression(Consume(GoogleSqlTokenRole.ParameterName));
@@ -3447,15 +3486,15 @@ internal static class GoogleSqlParser
                 if (upper == "RANGE" && Peek(1).Kind == GoogleSqlTokenKind.LessThan)
                 {
                     var rangeType = ParseType();
-                    var lit = ConsumeKind(GoogleSqlTokenKind.StringLiteral, GoogleSqlTokenRole.Literal, "RANGE literal");
-                    return new GoogleSqlTypedLiteralExpression(rangeType, lit);
+                    var (lit, extraLits) = ConsumeStringOrBytesLiteral(GoogleSqlTokenRole.Literal, allowBytes: false, "RANGE literal");
+                    return new GoogleSqlTypedLiteralExpression(rangeType, lit, extraLits);
                 }
 
                 if (TypedLiteralKeywords.Contains(upper) && Peek(1).Kind == GoogleSqlTokenKind.StringLiteral)
                 {
                     var typeTok = Consume(GoogleSqlTokenRole.TypeName);
-                    var litTok = Consume(GoogleSqlTokenRole.Literal);
-                    return new GoogleSqlTypedLiteralExpression(new GoogleSqlSimpleTypeNode(typeTok, null, null), litTok);
+                    var (litTok, extraLits) = ConsumeStringOrBytesLiteral(GoogleSqlTokenRole.Literal, allowBytes: false, "typed literal");
+                    return new GoogleSqlTypedLiteralExpression(new GoogleSqlSimpleTypeNode(typeTok, null, null), litTok, extraLits);
                 }
 
                 if (upper == "SUBSTRING" && Peek(1).Kind == GoogleSqlTokenKind.OpenParen)

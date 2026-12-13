@@ -1238,5 +1238,162 @@ internal static class GoogleSqlParserChecks
                 && swSpan.ElapsedMilliseconds < 1_000,
                 $"Nit: reading .Span on all 7,999 binary nodes of 8k-term chain is O(1) amortized ({swSpan.ElapsedMilliseconds} ms, rootSpan={rootSpan.Start}..{rootSpan.End}), preserves record equality, and invalidates on `with` clone");
         }
+
+        // 16. PR #958 Review: Multi-part adjacent string and bytes literals (whitespace/comment separated, raw/bytes/typed/COLLATE, mixed/unseparated rejection)
+        {
+            // Basic adjacent string literals (single, double, triple-quoted)
+            const string basicSql = "SELECT 'a' 'b', 'c' \"d\" '''e''' \"\"\"f\"\"\";";
+            var basicParsed = ParseAndAssertRoundTrip(basicSql, "Multi-part string literals (quote styles)");
+            var basicSel = (GoogleSqlSelectExpression)((GoogleSqlQueryStatement)basicParsed.Statements.Single()).Query;
+            var basicLit1 = (GoogleSqlLiteralExpression)((GoogleSqlExpressionSelectItem)basicSel.Items[0]).Expression;
+            var basicLit2 = (GoogleSqlLiteralExpression)((GoogleSqlExpressionSelectItem)basicSel.Items[1]).Expression;
+            check(basicLit1.Tokens.Count == 2
+                && basicLit1.Token.Text == "'a'"
+                && basicLit1.AdditionalTokens is [{ Text: "'b'" }]
+                && basicLit1.Span.Start == 7
+                && basicLit1.Span.End == 14
+                && basicLit2.Tokens.Count == 4
+                && basicLit2.ToFullText() == "'c' \"d\" '''e''' \"\"\"f\"\"\"",
+                "Multi-part string literals keep all chunks and trivia in one GoogleSqlLiteralExpression");
+
+            // Raw + non-raw string chunks
+            const string rawSql = "SELECT r'abc' 'def' R\"ghi\" r'''jkl''';";
+            var rawParsed = ParseAndAssertRoundTrip(rawSql, "Multi-part raw + standard string literals");
+            var rawSel = (GoogleSqlSelectExpression)((GoogleSqlQueryStatement)rawParsed.Statements.Single()).Query;
+            var rawLit = (GoogleSqlLiteralExpression)((GoogleSqlExpressionSelectItem)rawSel.Items.Single()).Expression;
+            check(rawLit.Tokens.Count == 4
+                && rawLit.Token.IsRawString
+                && !rawLit.Token.IsBytesString
+                && !rawLit.Tokens[1].IsRawString
+                && rawLit.Tokens[2].IsRawString
+                && rawLit.Tokens[3].IsRawString
+                && rawLit.Tokens[3].IsTripleQuoted,
+                "Multi-part raw + non-raw string chunks parse into one GoogleSqlLiteralExpression");
+
+            // Comment-separated chunks (block, dash line, hash line, and comment without spaces)
+            const string commentSql = "SELECT 'a' /* mid */ 'b' -- line\n 'c' # hash comment\n 'd', 'x'/*tight*/'y';";
+            var commentParsed = ParseAndAssertRoundTrip(commentSql, "Comment-separated multi-part string literals");
+            var commentSel = (GoogleSqlSelectExpression)((GoogleSqlQueryStatement)commentParsed.Statements.Single()).Query;
+            var commentLit1 = (GoogleSqlLiteralExpression)((GoogleSqlExpressionSelectItem)commentSel.Items[0]).Expression;
+            var commentLit2 = (GoogleSqlLiteralExpression)((GoogleSqlExpressionSelectItem)commentSel.Items[1]).Expression;
+            check(commentLit1.Tokens.Count == 4
+                && commentLit1.DescendantTokens().Count() == 4
+                && commentLit1.ToFullText() == "'a' /* mid */ 'b' -- line\n 'c' # hash comment\n 'd'"
+                && commentLit1.Span.StartLine == 1 && commentLit1.Span.EndLine == 3
+                && commentLit2.Tokens.Count == 2
+                && commentLit2.ToFullText() == "'x'/*tight*/'y'",
+                "Comment-separated string chunks (/* */, --, #, no-space /* */) stay in one expression with verbatim trivia");
+
+            // Multi-part bytes literals (all prefix orders and quote styles + comments)
+            const string bytesSql = "SELECT b'a' br'b' B\"\"\"c\"\"\", rb'x' /* mid */ B'y' -- line\n b'''z''';";
+            var bytesParsed = ParseAndAssertRoundTrip(bytesSql, "Multi-part bytes literals");
+            var bytesSel = (GoogleSqlSelectExpression)((GoogleSqlQueryStatement)bytesParsed.Statements.Single()).Query;
+            var bytesLit1 = (GoogleSqlLiteralExpression)((GoogleSqlExpressionSelectItem)bytesSel.Items[0]).Expression;
+            var bytesLit2 = (GoogleSqlLiteralExpression)((GoogleSqlExpressionSelectItem)bytesSel.Items[1]).Expression;
+            check(bytesLit1.Tokens.Count == 3
+                && bytesLit1.Tokens.All(t => t.IsBytesString)
+                && bytesLit1.Tokens[1].IsRawString
+                && bytesLit2.Tokens.Count == 3
+                && bytesLit2.Tokens.All(t => t.IsBytesString)
+                && bytesLit2.ToFullText() == "rb'x' /* mid */ B'y' -- line\n b'''z'''",
+                "Multi-part bytes literals (b, B, br, rb, triple-quoted, comment-separated) parse into one expression");
+
+            // Multi-part literals followed by aliases and a valid second statement
+            const string followSql = "SELECT 'a' 'b' AS col, 'c' 'd' col2; SELECT 1;";
+            var followParsed = ParseAndAssertRoundTrip(followSql, "Multi-part literals with aliases and following statement");
+            var followSel = (GoogleSqlSelectExpression)((GoogleSqlQueryStatement)followParsed.Statements[0]).Query;
+            var followItem0 = (GoogleSqlExpressionSelectItem)followSel.Items[0];
+            var followItem1 = (GoogleSqlExpressionSelectItem)followSel.Items[1];
+            check(followParsed.Statements.Count == 2
+                && followParsed.Statements[1] is GoogleSqlQueryStatement
+                && followItem0.Expression is GoogleSqlLiteralExpression { AdditionalTokens.Count: 1 }
+                && followItem0.Alias is { AsKeyword: not null, Alias.Text: "col" }
+                && followItem1.Expression is GoogleSqlLiteralExpression { AdditionalTokens.Count: 1 }
+                && followItem1.Alias is { AsKeyword: null, Alias.Text: "col2" },
+                "Multi-part string literals preserve explicit/implicit aliases and valid following statements");
+
+            // Multi-part literals in DECLARE, OPTIONS, DEFAULT COLLATE, JS UDF body, typed literals, and COLLATE
+            const string contextsSql =
+                "DECLARE x STRING DEFAULT 'a' 'b';\n" +
+                "CREATE TABLE d.t (c STRING COLLATE 'und:' 'ci') DEFAULT COLLATE 'und:' 'ci' OPTIONS(description = 'line 1 ' 'line 2');\n" +
+                "CREATE TEMP FUNCTION f() RETURNS INT64 LANGUAGE js AS 'return ' '1;';\n" +
+                "SELECT JSON '{\"a\":' '1}', DATE '2024-' '01-01', RANGE<DATE> '[2020-01-01,' ' 2020-01-02)', 'x' 'y' COLLATE 'und:' 'ci';";
+            var contextsParsed = ParseAndAssertRoundTrip(contextsSql, "Multi-part literals in DECLARE, OPTIONS, DEFAULT COLLATE, JS UDF, typed literals, COLLATE");
+            var udfCreate = (GoogleSqlCreateStatement)contextsParsed.Statements[2];
+            var ctxSel = (GoogleSqlSelectExpression)((GoogleSqlQueryStatement)contextsParsed.Statements[3]).Query;
+            var udfBody = udfCreate.Clauses.OfType<GoogleSqlOpaqueBodyClause>().Single();
+            var jsonLit = (GoogleSqlTypedLiteralExpression)((GoogleSqlExpressionSelectItem)ctxSel.Items[0]).Expression;
+            var dateLit = (GoogleSqlTypedLiteralExpression)((GoogleSqlExpressionSelectItem)ctxSel.Items[1]).Expression;
+            var rangeLit = (GoogleSqlTypedLiteralExpression)((GoogleSqlExpressionSelectItem)ctxSel.Items[2]).Expression;
+            var collateExpr = (GoogleSqlCollateExpression)((GoogleSqlExpressionSelectItem)ctxSel.Items[3]).Expression;
+            var collateLit = (GoogleSqlLiteralExpression)collateExpr.Expression;
+            check(contextsParsed.Statements.Count == 4
+                && contextsParsed.Statements[0] is GoogleSqlDeclareStatement
+                && contextsParsed.Statements[1] is GoogleSqlCreateStatement
+                && udfBody.BodyTokens.Count == 2 && udfBody.BodyTokens[0].Text == "'return '" && udfBody.BodyTokens[1].Text == "'1;'"
+                && jsonLit.LiteralTokens.Count == 2 && jsonLit.LiteralTokens[0].Text == "'{\"a\":'" && jsonLit.LiteralTokens[1].Text == "'1}'"
+                && dateLit.LiteralTokens.Count == 2 && dateLit.LiteralTokens[0].Text == "'2024-'" && dateLit.LiteralTokens[1].Text == "'01-01'"
+                && rangeLit.LiteralTokens.Count == 2 && rangeLit.LiteralTokens[0].Text == "'[2020-01-01,'" && rangeLit.LiteralTokens[1].Text == "' 2020-01-02)'"
+                && collateLit.Tokens.Count == 2 && collateLit.Tokens[0].Text == "'x'" && collateLit.Tokens[1].Text == "'y'"
+                && collateExpr.Collate.CollationTokens.Count == 2
+                && collateExpr.Collate.CollationTokens[0].Text == "'und:'"
+                && collateExpr.Collate.CollationTokens[1].Text == "'ci'",
+                "Multi-part string literals work across DECLARE, OPTIONS, DEFAULT COLLATE, JS UDF body, typed literals (JSON/DATE/RANGE), and COLLATE with symmetric token-list views");
+
+            // O(1) zero-copy token-view indexing across a 10,000-chunk string literal
+            var manyChunksSql = "SELECT " + string.Join(" ", Enumerable.Repeat("'a'", 10_000)) + ";";
+            var manyChunksParsed = ParseAndAssertRoundTrip(manyChunksSql, "10,000-chunk multi-part string literal");
+            var manyChunksSel = (GoogleSqlSelectExpression)((GoogleSqlQueryStatement)manyChunksParsed.Statements.Single()).Query;
+            var manyChunksLit = (GoogleSqlLiteralExpression)((GoogleSqlExpressionSelectItem)manyChunksSel.Items.Single()).Expression;
+            var swChunks = Stopwatch.StartNew();
+            var chunkChars = 0;
+            for (var i = 0; i < manyChunksLit.Tokens.Count; i++)
+                chunkChars += manyChunksLit.Tokens[i].Length;
+            var enumCount = 0;
+            foreach (var chunkTok in manyChunksLit.Tokens)
+                enumCount += chunkTok.Text == "'a'" ? 1 : 0;
+            swChunks.Stop();
+            check(manyChunksLit.Tokens.Count == 10_000
+                && chunkChars == 30_000
+                && enumCount == 10_000
+                && swChunks.ElapsedMilliseconds < 1_000,
+                $"GoogleSqlTokenSequenceView provides O(1) zero-copy indexing and enumeration over 10,000 literal chunks ({swChunks.ElapsedMilliseconds} ms)");
+
+            // Mixed string + bytes chunks MUST still fail (while keeping lossless round-trip and sibling recovery)
+            foreach (var (mixedSql, label) in new[]
+            {
+                ("SELECT 'a' b'b'; SELECT 1;", "string then bytes"),
+                ("SELECT b'a' 'b'; SELECT 1;", "bytes then string"),
+                ("SELECT r'a' rb'b'; SELECT 1;", "raw string then raw bytes"),
+                ("SELECT br'a' r'b'; SELECT 1;", "raw bytes then raw string"),
+                ("SELECT 'a' 'b' b'c'; SELECT 1;", "two strings then bytes"),
+                ("SELECT DATE '2024-' b'01-01'; SELECT 1;", "typed literal mixed bytes"),
+                ("SELECT DATE b'2024-01-01'; SELECT 1;", "typed literal bytes")
+            })
+            {
+                var mixedParsed = ParseAndAssertRoundTrip(mixedSql, $"Mixed literal rejection: {label}", expectClean: false);
+                check(mixedParsed.Statements.Count == 2
+                    && mixedParsed.Statements[0] is GoogleSqlUnparsedStatement
+                    && mixedParsed.Statements[1] is GoogleSqlQueryStatement
+                    && mixedParsed.Diagnostics.Any(d => d.Code == GoogleSqlDiagnosticCode.UnexpectedToken),
+                    $"Mixed string/bytes literal fails cleanly and recovers sibling statement ({label})");
+            }
+
+            // Unseparated adjacent literals (no whitespace or comment between them) MUST also fail
+            foreach (var (unsepSql, label) in new[]
+            {
+                ("SELECT 'a''b'; SELECT 1;", "unseparated single-quoted strings"),
+                ("SELECT 'a'\"b\"; SELECT 1;", "unseparated mixed-quote strings"),
+                ("SELECT b'a'b'b'; SELECT 1;", "unseparated bytes literals")
+            })
+            {
+                var unsepParsed = ParseAndAssertRoundTrip(unsepSql, $"Unseparated literal rejection: {label}", expectClean: false);
+                check(unsepParsed.Statements.Count == 2
+                    && unsepParsed.Statements[0] is GoogleSqlUnparsedStatement
+                    && unsepParsed.Statements[1] is GoogleSqlQueryStatement
+                    && unsepParsed.Diagnostics.Any(d => d.Code == GoogleSqlDiagnosticCode.UnexpectedToken),
+                    $"Unseparated adjacent literals fail cleanly and recover sibling statement ({label})");
+            }
+        }
     }
 }

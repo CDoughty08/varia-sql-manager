@@ -185,6 +185,51 @@ internal sealed record GoogleSqlToken(
     }
 }
 
+/// <summary>Zero-copy O(1)-indexed view over a leading token followed by optional additional tokens.</summary>
+internal readonly struct GoogleSqlTokenSequenceView(
+    GoogleSqlToken first,
+    IReadOnlyList<GoogleSqlToken>? additional) : IReadOnlyList<GoogleSqlToken>
+{
+    public int Count => 1 + (additional?.Count ?? 0);
+
+    public GoogleSqlToken this[int index] => index switch
+    {
+        0 => first,
+        > 0 when additional is not null && index <= additional.Count => additional[index - 1],
+        _ => throw new ArgumentOutOfRangeException(nameof(index))
+    };
+
+    public Enumerator GetEnumerator() => new(first, additional);
+
+    IEnumerator<GoogleSqlToken> IEnumerable<GoogleSqlToken>.GetEnumerator()
+    {
+        yield return first;
+        if (additional is not null)
+        {
+            for (var i = 0; i < additional.Count; i++)
+                yield return additional[i];
+        }
+    }
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() =>
+        ((IEnumerable<GoogleSqlToken>)this).GetEnumerator();
+
+    public struct Enumerator(GoogleSqlToken first, IReadOnlyList<GoogleSqlToken>? additional)
+    {
+        private int _index = -1;
+
+        public GoogleSqlToken Current => _index == 0 ? first : additional![_index - 1];
+
+        public bool MoveNext()
+        {
+            var count = 1 + (additional?.Count ?? 0);
+            if (_index + 1 >= count) return false;
+            _index++;
+            return true;
+        }
+    }
+}
+
 /// <summary>Structured diagnostic codes emitted by <see cref="GoogleSqlParser"/>.</summary>
 internal enum GoogleSqlDiagnosticCode : byte
 {
@@ -1020,12 +1065,16 @@ internal sealed record GoogleSqlAsExpressionClause(
 internal sealed record GoogleSqlOpaqueBodyClause(
     GoogleSqlToken AsKeyword,
     string Language,
-    GoogleSqlToken BodyToken) : GoogleSqlNode
+    GoogleSqlToken BodyToken,
+    IReadOnlyList<GoogleSqlToken>? AdditionalBodyTokens = null) : GoogleSqlNode
 {
+    public GoogleSqlTokenSequenceView BodyTokens => new(BodyToken, AdditionalBodyTokens);
+
     internal override void CollectChildren(List<object> children)
     {
         children.Add(AsKeyword);
         children.Add(BodyToken);
+        AddChildren(children, AdditionalBodyTokens);
     }
 }
 
@@ -2199,12 +2248,16 @@ internal sealed record GoogleSqlTypeParameterList(
 
 internal sealed record GoogleSqlCollateClause(
     GoogleSqlToken CollateKeyword,
-    GoogleSqlToken CollationLiteral) : GoogleSqlNode
+    GoogleSqlToken CollationLiteral,
+    IReadOnlyList<GoogleSqlToken>? AdditionalCollationTokens = null) : GoogleSqlNode
 {
+    public GoogleSqlTokenSequenceView CollationTokens => new(CollationLiteral, AdditionalCollationTokens);
+
     internal override void CollectChildren(List<object> children)
     {
         children.Add(CollateKeyword);
         children.Add(CollationLiteral);
+        AddChildren(children, AdditionalCollationTokens);
     }
 }
 
@@ -2274,19 +2327,31 @@ internal sealed record GoogleSqlStructFieldType(
 
 internal abstract record GoogleSqlExpressionNode : GoogleSqlNode;
 
-internal sealed record GoogleSqlLiteralExpression(GoogleSqlToken Token) : GoogleSqlExpressionNode
+internal sealed record GoogleSqlLiteralExpression(
+    GoogleSqlToken Token,
+    IReadOnlyList<GoogleSqlToken>? AdditionalTokens = null) : GoogleSqlExpressionNode
 {
-    internal override void CollectChildren(List<object> children) => children.Add(Token);
+    public GoogleSqlTokenSequenceView Tokens => new(Token, AdditionalTokens);
+
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(Token);
+        AddChildren(children, AdditionalTokens);
+    }
 }
 
 internal sealed record GoogleSqlTypedLiteralExpression(
     GoogleSqlTypeNode Type,
-    GoogleSqlToken LiteralToken) : GoogleSqlExpressionNode
+    GoogleSqlToken LiteralToken,
+    IReadOnlyList<GoogleSqlToken>? AdditionalLiteralTokens = null) : GoogleSqlExpressionNode
 {
+    public GoogleSqlTokenSequenceView LiteralTokens => new(LiteralToken, AdditionalLiteralTokens);
+
     internal override void CollectChildren(List<object> children)
     {
         children.Add(Type);
         children.Add(LiteralToken);
+        AddChildren(children, AdditionalLiteralTokens);
     }
 }
 
