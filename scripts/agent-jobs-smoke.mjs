@@ -412,6 +412,39 @@ try {
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
   console.log("Error logs passed: the Agent error log shows its rows and a row's message, and Recycle asks first and starts a new log.")
 
+  step = 'server error logs'
+  // QOL-15: Management › SQL Server Logs lists SQL Server error log archives; View SQL Server Log on Archive #1 opens the
+  // Log File Viewer with Archive #1 checked and its fixture rows showing; Recycle asks first (Enter cancels), cycles the log,
+  // and relists Management › SQL Server Logs in Object Explorer.
+  await expandExplorerPath(page, 'server-a', 'Management', 'SQL Server Logs')
+  await expect(await revealExplorerRow(page, 'server-a', 'Management', 'SQL Server Logs', 'Current - 2026-11-22 14:35')).toBeVisible()
+  await chooseExplorerMenuItem(page, ['server-a', 'Management', 'SQL Server Logs', 'Archive #1 - 2026-11-10 08:00'], 'View SQL Server Log')
+  await expect(documentTab(page, 'Log File Viewer - server-a')).toHaveAttribute('aria-selected', 'true')
+  const serverSources = viewer().getByRole('region', { name: 'Select logs', exact: true })
+  const serverErrorLogList = serverSources.getByRole('list', { name: 'SQL Server error logs', exact: true })
+  await expect(serverErrorLogList.getByRole('checkbox', { name: 'Archive #1 - 2026-11-10 08:00', exact: true })).toBeChecked()
+  const serverLogGrid = liveGrid(page, 'SQL Server log')
+  await expect(serverLogGrid).toContainText('SQL Server is terminating because of a system shutdown.')
+  expect((await calls('live.subscribe')).find(call => call.source === 'server.errorLog')).toMatchObject({ args: { logs: [1], days: 7 }, probes: [{ probe: 'server.errorLog.read' }] })
+  const serverRecycleCalls = async () => (await calls('actions.execute')).filter(call => call.action === 'recycleServerErrorLog')
+  await viewer().getByRole('button', { name: 'Recycle SQL Server Log…', exact: true }).click()
+  const serverRecycle = page.getByRole('alertdialog', { name: 'Recycle SQL Server Error Log', exact: true })
+  await expect(serverRecycle.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(serverRecycle).toHaveCount(0)
+  expect(await serverRecycleCalls()).toEqual([])
+  await viewer().getByRole('button', { name: 'Recycle SQL Server Log…', exact: true }).click()
+  await serverRecycle.getByRole('button', { name: 'Recycle', exact: true }).click()
+  await expect(serverRecycle).toHaveCount(0)
+  await expect(viewer().getByRole('status').filter({ hasText: 'Started a new SQL Server error log' })).toBeVisible()
+  expect((await serverRecycleCalls()).at(-1)).toMatchObject({ target: { kind: 'server' } })
+  // workbench.ts serverRecycled relists Management › SQL Server Logs in Object Explorer with the rotated archives.
+  await expect(await revealExplorerRow(page, 'server-a', 'Management', 'SQL Server Logs', 'Current - 2026-11-22 15:05')).toBeVisible()
+  await expect(await revealExplorerRow(page, 'server-a', 'Management', 'SQL Server Logs', 'Archive #2 - 2026-11-10 08:00')).toBeVisible()
+  await page.getByRole('button', { name: 'Close Log File Viewer - server-a', exact: true }).click()
+  await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
+  console.log('SQL Server error logs passed: Management › SQL Server Logs opens Archive #1, shows its rows, recycles with Cancel-focused confirmation, and relists the folder.')
+
   step = 'light'
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
   await page.screenshot({ path: 'artifacts/agent-jobs-light.png' })

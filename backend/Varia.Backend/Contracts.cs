@@ -1028,8 +1028,8 @@ internal sealed record AgentHistoryDeleteDto(List<string>? Jobs, bool? All = nul
 internal sealed record AgentHistoryMessageArgs(string ConnectionId, string RequestId, string JobId, int InstanceId, int? StepId = null, int? RunDate = null);
 /// <summary>The row's message (null when the row has none), or why it could not be read.</summary>
 internal sealed record AgentHistoryMessageResult(string? Message, long ElapsedMs, ActionError? Error = null);
-/// <summary>agent.errorLogs (AG-5b): the Log File Viewer's SQL Server Agent error logs.</summary>
-internal sealed record AgentErrorLogsArgs(string ConnectionId, string RequestId);
+/// <summary>agent.errorLogs (AG-5b, QOL-15): the Log File Viewer's SQL Server Agent (default) or SQL Server error logs.</summary>
+internal sealed record AgentErrorLogsArgs(string ConnectionId, string RequestId, string? Source = null);
 /// <summary>One error log: its archive number (0 is Current), its date (server time, yyyy-MM-ddTHH:mm:ss) and size, where listed.</summary>
 internal sealed record AgentErrorLogDto(int Archive, string? Date = null, long? Bytes = null);
 /// <summary>The logs in archive order; Archives is false where the server lists none (Current alone).</summary>

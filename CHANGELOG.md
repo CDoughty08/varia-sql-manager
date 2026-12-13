@@ -32,6 +32,10 @@
 
 - **Actionable missing-index scripts in Execution Plans:** Statements with Showplan missing-index suggestions now expose **Script Missing Index…** and **Copy Script** (plus **Copy All** and **Open All** for multiple suggestions) in both the **Missing indexes** Properties section and a zero-shift **Missing Index** toolbar chip popover. Generated `CREATE NONCLUSTERED INDEX` scripts unquote and re-escape identifiers safely, order `EQUALITY` before `INEQUALITY` and `INCLUDE` columns, avoid `USE [db];`, and open directly in a query tab bound to the plan's connection and database.
 
+#### SQL Server & Object Explorer
+
+- **SQL Server Error Logs in Object Explorer and unified Log File Viewer:** Activated **Management › SQL Server Logs** in Object Explorer (enabled on box SQL Server, SQL Server Express, and Azure SQL Managed Instance; hidden on Azure SQL Database) backed by the new `server.errorLog` live source (`ServerLogReader`, `xp_readerrorlog` log type `1` under a shared 10,000-row budget with archive date-skipping, severity-aware row tones, Managed Instance `sp_readmierrorlog` oldest-first handling, and Linux `xp_enumerrorlogs` fallback). Upgraded the Log File Viewer with a **Log sources** checkboxes rail (`SQL Server`, `SQL Server Agent`, `Job History`) that merges checked SQL Server and Agent error logs newest-first into one unified grid and details pane (while keeping Job History runs synchronized with shared filters, and supporting SQL Server Express where Agent is disabled), and added **Recycle SQL Server Error Log…** (`recycleServerErrorLog` via `ActionService`, `master.dbo.sp_cycle_errorlog`, box SQL Server only).
+
 ### Fixes
 
 #### Results and object search

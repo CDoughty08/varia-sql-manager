@@ -45,7 +45,10 @@ export function sortOrder(table: LocalTableData, keys: readonly LocalSortKey[]):
 /** The descriptor a grid reads a local table's columns from: text columns of a complete result no backend holds. */
 export function localDescriptor(table: LocalTableData, truncatedCells = 0): ResultDescriptor {
   const rows = table.rows.length
-  const columns: ResultColumn[] = table.columns.map(column => ({ name: column.name, dataType: column.kind === 'number' ? 'decimal' : 'nvarchar', wire: 'text', nullable: true }))
+  const columns: ResultColumn[] = table.columns.map(column => ({
+    name: column.name, dataType: column.kind === 'number' ? 'decimal' : 'nvarchar', wire: 'text', nullable: true,
+    ...column.role ? { role: column.role } : {}
+  }))
   return { generation: 0, resultId: 0, index: 0, batchNumber: 0, iteration: 0, kind: 'rows', columns, rowsRead: rows, rowsStored: rows, rowsAvailable: rows, bytesStored: 0, truncatedCells, state: 'complete', incomplete: false }
 }
 

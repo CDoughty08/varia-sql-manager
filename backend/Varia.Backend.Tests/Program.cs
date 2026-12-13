@@ -196,6 +196,12 @@ if (args is [SafetyClassifierChecks.Argument])
     Console.WriteLine("Passed " + passed + " safety classifier checks.");
     return;
 }
+if (args is [ServerLogChecks.Argument])
+{
+    await ServerLogChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " server error log checks.");
+    return;
+}
 if (args is [StatementScopeChecks.Argument])
 {
     await StatementScopeChecks.RunAsync(Check);
@@ -1083,6 +1089,7 @@ if (liveGroup is null)
         ("AgentProxy", () => AgentProxyChecks.RunAsync(Check)),
         ("AgentHistory", () => AgentHistoryChecks.RunAsync(Check)),
         ("AgentErrorLog", () => AgentErrorLogChecks.RunAsync(Check)),
+        ("ServerLog", () => ServerLogChecks.RunAsync(Check)),
         ("AgentObject", () => AgentObjectChecks.RunAsync(Check)),
         ("AgentSchedule", () => AgentScheduleChecks.RunAsync(Check)),
         ("AgentTree", () => AgentTreeChecks.RunAsync(Check)),
