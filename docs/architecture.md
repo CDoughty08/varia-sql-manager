@@ -408,6 +408,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - The Tabs layout (`ResultsTabs`, `queryResults.grid.layout`) mounts only the focused entry's `ResultGrid`; switching
     unmounts the other (its `GridShell` returns pool and registration, state stays in `GridViewState`) and releases
     nothing in the backend.
+  - A query's selected Results panel can belong to a minimized window. `DockWorkspace` listens to the owner
+    and `PaneService.onScreen` combines window and dock visibility. `OutputPane` passes it to both grid
+    layouts and their drawers. Hidden grids stay mounted but suspend frames, automatic reads, selection
+    summaries and sort preparation. A hidden sort can swap immediately and release the old view. On reveal,
+    read the latest state even when the size is unchanged. Keep explicit jobs and streaming independent.
+    Keep the profiled entry per query and the value statistics choice per comparison in grid view state.
   - `GridView` works in drawn rows and columns for geometry, pools and scrolling, and meets the result's rows and columns
     at named seams (`selection`/`select`, `sourceRange`, a cell's lookup in `paintCell`, `targetOf`, `buttonColumn`, Open
     Value and Fit), each the identity in a table; saved state, marks and callbacks are always in result coordinates.

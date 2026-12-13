@@ -28,6 +28,8 @@ export const gridLimits = {
   tileRows: 128, tileColumns: 32, maxCellChars: 512, textBudget: 2_100_000,
   uiCacheWindows: 256, uiCacheUnits: 16_777_216,
   fetchesPerGrid: 4, fetchesPerClient: 16, abortAfterFrames: 2, frontierPerSecond: 10,
+  /** Read-ahead shares the window limit. Measurements, row sizes and statistics have their own pool. */
+  speculativeReads: 4, detailReads: 4, refillRetries: 2,
   fastScrollViewports: 3, settleMs: 50, prefetchIdleFrames: 2, prefetchViewports: 2,
   /** A read refused because main's results port is full (many grids reading at once) is tried again after this. */
   busyRetryMs: 250,

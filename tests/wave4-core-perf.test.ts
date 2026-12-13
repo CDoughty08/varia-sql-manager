@@ -247,6 +247,18 @@ describe('H34: App & DockWorkspace isolate unrelated store emissions and resize 
     // Calling flush() with Layout Manager closed never triggers a DockWorkspace React re-render.
     await act(async () => { await handleRef.current?.flush(false) })
     expect(dockRenders).toBe(dockBeforeNoise)
+
+    // Switching workspaces changes visibility even though the dock's selected panel stays the same.
+    act(() => f.panes.set({ ...f.panes.getSnapshot(), results: true }))
+    expect(f.panes.onScreen('results')).toBe(true)
+    const changes: boolean[] = []
+    const stop = f.panes.subscribeResultsVisibility(() => changes.push(f.panes.onScreen('results')))
+    try {
+      act(() => { f.workspace.switchTo('ssis') })
+      act(() => { f.workspace.switchTo('sql') })
+      expect(changes).toEqual([false, true])
+      expect(dockRenders).toBe(dockBeforeNoise)
+    } finally { stop() }
   })
 })
 

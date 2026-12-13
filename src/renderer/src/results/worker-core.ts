@@ -39,9 +39,9 @@ const released = 'These results were closed. Execute the query again to see them
 
 interface CachedPage { readonly id: string; readonly result: string; readonly firstRow: number; readonly rowCount: number; readonly view: PageView; readonly bytes: number }
 interface Read { readonly rid: number; readonly key: ResultKey; readonly result: string; readonly wires: readonly WireKind[]; nextRow: number; readonly end: number; readonly waiters: Set<Waiter>; cancelled: boolean }
-/** A window, cell or prefetch waiting for reads. Prefetches have no id and are never answered. */
+/** Prefetches can share a read with windows, cells and measurements without pinning pages. */
 interface Waiter {
-  readonly id: number | undefined
+  readonly id: number
   readonly key: ResultKey
   readonly result: string
   readonly wires: readonly WireKind[]
@@ -97,18 +97,14 @@ export class ResultsWorkerCore {
   private readonly indexes = new Map<string, CachedPage[]>()
   private readonly reads = new Map<number, Read>()
   private readonly waiters = new Map<number, Waiter>()
-  private readonly prefetches = new Set<Waiter>()
+  private readonly prefetches = new Map<number, Waiter>()
   private readonly closes = new Map<number, number>()
-  /** results.rowBytes requests in flight: the page's id by rid. */
-  private readonly sizes = new Map<number, number>()
+  /** A backend restart can retire a detail request before it answers. The renderer still counts its slot. */
+  private readonly details = new Map<number, { readonly id: number; readonly generation: number; readonly type: 'rowBytes' | 'profile' | 'selectionStats' }>()
   /** results.view requests in flight: the page's id, the result and the view it replaces, by rid. */
   private readonly sorts = new Map<number, { readonly id: number; readonly key: ResultKey; readonly replaces?: number; cancelled?: boolean }>()
   /** results.search requests in flight: the page's id by rid. */
   private readonly searches = new Map<number, number>()
-  /** results.profile requests in flight: the page's id by rid. */
-  private readonly profiles = new Map<number, number>()
-  /** results.selectionStats requests in flight: the page's id by rid. */
-  private readonly selectionStatsMap = new Map<number, number>()
   /** Distinct snapshot requests in flight (results.distinct and its windows, ticks and close): the page's id by rid. */
   private readonly distincts = new Map<number, number>()
   /** results.viewClose requests in flight: the page's id by rid. */
@@ -151,14 +147,16 @@ export class ResultsWorkerCore {
   attach(port: PortLike): void {
     if (this.port && this.port !== port) {
       this.endLives(() => true, 'PORT_CLOSED', portClosed)
-      for (const waiter of [...this.waiters.values(), ...this.prefetches]) {
+      for (const waiter of [...this.waiters.values(), ...this.prefetches.values()]) {
         this.finishWaiter(waiter)
         this.error(waiter.id, 'PORT_CLOSED', portClosed)
       }
       for (const read of this.reads.values()) read.cancelled = true
       this.reads.clear()
       // Main drops answers meant for the old port, so requests asked on it would never settle.
-      for (const requests of [this.closes, this.sizes, this.viewCloses, this.profiles, this.selectionStatsMap, this.distincts, this.searches, this.identities]) for (const [rid, id] of [...requests]) {
+      for (const { id } of this.details.values()) this.error(id, 'PORT_CLOSED', portClosed)
+      this.details.clear()
+      for (const requests of [this.closes, this.viewCloses, this.distincts, this.searches, this.identities]) for (const [rid, id] of [...requests]) {
         requests.delete(rid)
         this.error(id, 'PORT_CLOSED', portClosed)
       }
@@ -182,7 +180,7 @@ export class ResultsWorkerCore {
       case 'attach': return
       case 'window': return this.window(request)
       case 'cell': return this.cell(request.id, request.key, request.wires, request.row, request.col, request.format)
-      case 'prefetch': return this.prefetch(request.key, request.wires, request.first, request.count)
+      case 'prefetch': return this.prefetch(request.id, request.key, request.wires, request.first, request.count)
       case 'cancel': return this.cancel(request.id)
       case 'close': return this.close(request.id, request.generation, request.resultIds)
       case 'rowBytes': return this.rowBytes(request)
@@ -224,8 +222,10 @@ export class ResultsWorkerCore {
   /** A long request's progress goes to the page request it serves, while that request still waits for its answer. */
   private progress(rid: number, phase: OperationPhase, percent: number | undefined): void {
     const sort = this.sorts.get(rid)
+    const detail = this.details.get(rid)
     // A sort, pivot or diff the page gave up reports nothing more.
-    const id = sort ? (sort.cancelled ? undefined : sort.id) : this.diffs.get(rid)?.cancelled ? undefined : this.profiles.get(rid) ?? this.distincts.get(rid) ?? this.identities.get(rid)
+    if (sort?.cancelled || this.diffs.get(rid)?.cancelled) return
+    const id = sort?.id ?? (detail?.type === 'profile' ? detail.id : undefined) ?? this.distincts.get(rid) ?? this.identities.get(rid)
     if (id !== undefined) this.post({ type: 'progress', id, phase, ...percent === undefined ? {} : { percent } })
   }
 
@@ -234,13 +234,13 @@ export class ResultsWorkerCore {
   /** The next port rid, skipping those still in use (a live stream may outlive 2^31 reads). */
   private allocate(): number {
     let rid = this.nextRid
-    while (this.reads.has(rid) || this.closes.has(rid) || this.sizes.has(rid) || this.profiles.has(rid) || this.selectionStatsMap.has(rid) || this.distincts.has(rid) || this.searches.has(rid) || this.sorts.has(rid) || this.viewCloses.has(rid) || this.identities.has(rid) || this.combines.has(rid) || this.orphanCloses.has(rid) || this.lives.has(rid) || this.updates.has(rid)) rid = rid >= 2 ** 31 - 1 ? 1 : rid + 1
+    while (this.reads.has(rid) || this.closes.has(rid) || this.details.has(rid) || this.distincts.has(rid) || this.searches.has(rid) || this.sorts.has(rid) || this.viewCloses.has(rid) || this.identities.has(rid) || this.combines.has(rid) || this.orphanCloses.has(rid) || this.lives.has(rid) || this.updates.has(rid)) rid = rid >= 2 ** 31 - 1 ? 1 : rid + 1
     this.nextRid = rid >= 2 ** 31 - 1 ? 1 : rid + 1
     return rid
   }
 
-  private error(id: number | undefined, code: ErrorCode, message: string): void {
-    if (id !== undefined) this.post({ type: 'error', id, code, message })
+  private error(id: number, code: ErrorCode, message: string): void {
+    this.post({ type: 'error', id, code, message })
   }
 
   /** Requests for another generation than the current one can never be served. Before the first backend message the
@@ -259,7 +259,7 @@ export class ResultsWorkerCore {
       const rows = this.covered(resultOf(request.key), bounded.first, count)
       const { text, flags } = this.build(bounded, rows)
       this.post({ type: 'window', id: request.id, first: bounded.first, count: rows, colStart, colEnd, text, flags }, [flags.buffer])
-    }, request.viewer)
+    }, { viewer: request.viewer })
   }
 
   /** The widest display text per column over the rows asked for (those cached once the reads end), in monospace
@@ -314,18 +314,19 @@ export class ResultsWorkerCore {
     })
   }
 
-  private prefetch(key: ResultKey, wires: readonly WireKind[], first: number, count: number): void {
-    this.wait(undefined, key, wires, Math.max(0, first), Math.max(0, Math.min(count, this.limits.readRows)), () => {})
+  private prefetch(id: number, key: ResultKey, wires: readonly WireKind[], first: number, count: number): void {
+    this.wait(id, key, wires, Math.max(0, first), Math.max(0, Math.min(count, this.limits.readRows)),
+      () => this.post({ type: 'prefetched', id }), { prefetch: true })
   }
 
-  private wait(id: number | undefined, key: ResultKey, wires: readonly WireKind[], first: number, count: number, answer: () => void, viewer?: number): void {
+  private wait(id: number, key: ResultKey, wires: readonly WireKind[], first: number, count: number, answer: () => void, { viewer, prefetch }: { viewer?: number; prefetch?: boolean } = {}): void {
     if (this.stale(key)) return this.error(id, 'RESULT_UNAVAILABLE', resultUnavailable)
     const result = resultOf(key)
     const waiter: Waiter = { id, key, result, wires, first, count, reads: new Set(), settle: () => this.finishWaiter(waiter, answer) }
     const gaps = this.missing(result, first, first + count)
     if (gaps.length === 0) return waiter.settle()
     if (!this.port) return this.error(id, 'PORT_CLOSED', portClosed)
-    if (id === undefined) this.prefetches.add(waiter)
+    if (prefetch) this.prefetches.set(id, waiter)
     else this.waiters.set(id, waiter)
     // Share only rows still to come. Cancelling a wider window can evict the prefix of a read another window needs.
     const flying = [...this.reads.values()].filter(item => !item.cancelled && item.result === result && item.nextRow < item.end).sort((a, b) => a.nextRow - b.nextRow)
@@ -350,9 +351,9 @@ export class ResultsWorkerCore {
   }
 
   private finishWaiter(waiter: Waiter, answer?: () => void): void {
-    const pinned = waiter.id !== undefined && this.waiters.get(waiter.id) === waiter
+    const pinned = this.waiters.get(waiter.id) === waiter
     if (pinned) this.waiters.delete(waiter.id)
-    this.prefetches.delete(waiter)
+    this.prefetches.delete(waiter.id)
     for (const read of waiter.reads) read.waiters.delete(waiter)
     waiter.reads.clear()
     // A cell retry can reuse this id, so unlink first. A pending window can pin more pages than fit (even beyond
@@ -374,12 +375,9 @@ export class ResultsWorkerCore {
       // Main answers the cancelled search (CANCELLED), which settles the page's request.
       if (search === id) return this.send({ t: 'cancel', rid })
     }
-    for (const [rid, profile] of this.profiles) {
-      // Main answers the cancelled profile (CANCELLED), which settles the page's request.
-      if (profile === id) return this.send({ t: 'cancel', rid })
-    }
-    for (const [rid, statsId] of this.selectionStatsMap) {
-      if (statsId === id) return this.send({ t: 'cancel', rid })
+    // A profile or summary receives a terminal reply to cancellation. Row sizes finish normally.
+    for (const [rid, detail] of this.details) {
+      if (detail.id === id && detail.type !== 'rowBytes') return this.send({ t: 'cancel', rid })
     }
     for (const [rid, distinct] of this.distincts) {
       // Main answers the cancelled request (CANCELLED), which settles the page's request.
@@ -417,7 +415,7 @@ export class ResultsWorkerCore {
       this.post({ type: 'liveEnd', id, result: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
       return
     }
-    const waiter = this.waiters.get(id)
+    const waiter = this.waiters.get(id) ?? this.prefetches.get(id)
     if (!waiter) return
     const reads = [...waiter.reads]
     this.finishWaiter(waiter)
@@ -442,7 +440,7 @@ export class ResultsWorkerCore {
     if (!this.port) return this.error(request.id, 'PORT_CLOSED', portClosed)
     if (this.stale(request.key)) return this.error(request.id, 'RESULT_UNAVAILABLE', resultUnavailable)
     const rid = this.allocate()
-    this.sizes.set(rid, request.id)
+    this.details.set(rid, { id: request.id, generation: request.key.generation, type: request.type })
     this.send({ t: 'rowBytes', rid, generation: request.key.generation, resultId: request.key.resultId, firstRow: request.firstRow, count: request.count, ...(request.key.view === undefined ? {} : { viewId: request.key.view }) })
   }
 
@@ -469,7 +467,7 @@ export class ResultsWorkerCore {
     if (!this.port) return this.error(request.id, 'PORT_CLOSED', portClosed)
     if (this.stale(request.key)) return this.error(request.id, 'RESULT_UNAVAILABLE', resultUnavailable)
     const rid = this.allocate()
-    this.profiles.set(rid, request.id)
+    this.details.set(rid, { id: request.id, generation: request.key.generation, type: request.type })
     const { generation, resultId, view } = request.key
     this.send({ t: 'profile', rid, generation, resultId, columns: [...request.columns], ...(view === undefined ? {} : { viewId: view }) })
   }
@@ -491,7 +489,7 @@ export class ResultsWorkerCore {
     if (!this.port) return this.error(request.id, 'PORT_CLOSED', portClosed)
     if (this.stale(request.key)) return this.error(request.id, 'RESULT_UNAVAILABLE', resultUnavailable)
     const rid = this.allocate()
-    this.selectionStatsMap.set(rid, request.id)
+    this.details.set(rid, { id: request.id, generation: request.key.generation, type: request.type })
     const { generation, resultId, view } = request.key
     this.send({
       t: 'selectionStats', rid, generation, resultId,
@@ -610,7 +608,12 @@ export class ResultsWorkerCore {
   private backend(generation: number, status: BackendStatus): void {
     if (generation !== this.generation) {
       this.generation = generation
-      for (const waiter of [...this.waiters.values(), ...this.prefetches]) {
+      for (const [rid, detail] of this.details) {
+        if (detail.generation === generation) continue
+        this.details.delete(rid)
+        this.error(detail.id, 'RESULT_UNAVAILABLE', resultUnavailable)
+      }
+      for (const waiter of [...this.waiters.values(), ...this.prefetches.values()]) {
         if (waiter.key.generation === generation) continue
         this.finishWaiter(waiter)
         this.error(waiter.id, 'RESULT_UNAVAILABLE', resultUnavailable)
@@ -809,16 +812,16 @@ export class ResultsWorkerCore {
       this.post({ type: 'search', id: search, result: result as ResultsSearchResult })
       return
     }
-    const profile = this.profiles.get(rid)
-    if (profile !== undefined) {
-      this.profiles.delete(rid)
-      this.post({ type: 'profile', id: profile, result: result as ResultsProfileResult })
-      return
-    }
-    const statsId = this.selectionStatsMap.get(rid)
-    if (statsId !== undefined) {
-      this.selectionStatsMap.delete(rid)
-      this.post({ type: 'selectionStats', id: statsId, result: result as ResultsSelectionStatsResult })
+    const detail = this.details.get(rid)
+    if (detail) {
+      this.details.delete(rid)
+      const { id, type } = detail
+      if (type === 'profile') this.post({ type, id, result: result as ResultsProfileResult })
+      else if (type === 'selectionStats') this.post({ type, id, result: result as ResultsSelectionStatsResult })
+      else {
+        const rows = result as ResultsRowBytesResult
+        this.post({ type, id, firstRow: rows.firstRow, bytes: rows.bytes, rowsAvailable: rows.rowsAvailable, estimated: rows.estimated })
+      }
       return
     }
     const distinct = this.distincts.get(rid)
@@ -862,13 +865,6 @@ export class ResultsWorkerCore {
       this.post({ type: 'combined', id: combine.id, result: combined })
       return
     }
-    const sizes = this.sizes.get(rid)
-    if (sizes !== undefined) {
-      this.sizes.delete(rid)
-      const rows = result as ResultsRowBytesResult
-      this.post({ type: 'rowBytes', id: sizes, firstRow: rows.firstRow, bytes: rows.bytes, rowsAvailable: rows.rowsAvailable, estimated: rows.estimated })
-      return
-    }
     const close = this.closes.get(rid)
     if (close !== undefined) {
       this.closes.delete(rid)
@@ -908,15 +904,10 @@ export class ResultsWorkerCore {
       this.searches.delete(rid)
       return this.error(search, code, message)
     }
-    const profile = this.profiles.get(rid)
-    if (profile !== undefined) {
-      this.profiles.delete(rid)
-      return this.error(profile, code, message)
-    }
-    const statsId = this.selectionStatsMap.get(rid)
-    if (statsId !== undefined) {
-      this.selectionStatsMap.delete(rid)
-      return this.error(statsId, code, message)
+    const detail = this.details.get(rid)
+    if (detail) {
+      this.details.delete(rid)
+      return this.error(detail.id, code, message)
     }
     const distinct = this.distincts.get(rid)
     if (distinct !== undefined) {
@@ -938,11 +929,6 @@ export class ResultsWorkerCore {
     if (combine) {
       this.combines.delete(rid)
       return this.error(combine.id, code, message)
-    }
-    const sizes = this.sizes.get(rid)
-    if (sizes !== undefined) {
-      this.sizes.delete(rid)
-      return this.error(sizes, code, message)
     }
     const close = this.closes.get(rid)
     if (close !== undefined) {

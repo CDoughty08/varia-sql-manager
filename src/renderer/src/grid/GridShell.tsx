@@ -10,9 +10,9 @@ import type { WhitespaceMode } from './whitespace'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 
-/** What a grid's source gives GridView; the shell adds its elements, the client, the platform, the white space setting, its
+/** What a grid's source gives GridView; the shell adds its elements, the platform, the white space setting, its
  *  status and errors, and the header's sort buttons and funnels. */
-export type GridSpec = Omit<GridViewOptions, 'root' | 'scroller' | 'client' | 'platform' | 'whitespace' | 'onStatus' | 'onError' | 'sort' | 'onSort' | 'filtered' | 'filterable' | 'onFilter'> & {
+export type GridSpec = Omit<GridViewOptions, 'root' | 'scroller' | 'platform' | 'whitespace' | 'onStatus' | 'onError' | 'sort' | 'onSort' | 'filtered' | 'filterable' | 'onFilter'> & {
   /** False for a grid whose table does not sort (a live log): its headers get no sort buttons. */
   readonly sortable?: boolean
 }
@@ -124,7 +124,7 @@ export interface GridShellProps {
 export interface GridShellBusy { readonly shown: boolean; readonly held: boolean; readonly column?: number; readonly percent?: number; readonly label: string }
 
 export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, summary, children }: GridShellProps) {
-  const { resultClient, platform, settings } = useWorkbench()
+  const { platform, settings } = useWorkbench()
   const setting = useServiceSelector(settings, snapshot => ownWhitespace ?? snapshot.values['queryResults.grid.whitespace'])
   const filterWidth = useServiceSelector(settings, snapshot => funnels ? snapshot.values['queryResults.grid.filterPopupWidth'] : undefined)
   const filterHeight = useServiceSelector(settings, snapshot => funnels ? snapshot.values['queryResults.grid.filterPopupHeight'] : undefined)
@@ -184,7 +184,7 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
     const now = latest.current
     const create = ({ sortable = true, ...spec }: GridSpec): GridView => {
       const view = new GridView({
-        ...spec, root: rootRef.current!, scroller: scrollRef.current!, client: resultClient, platform, whitespace: latest.current.whitespace,
+        ...spec, root: rootRef.current!, scroller: scrollRef.current!, platform, whitespace: latest.current.whitespace,
         onStatus: setStatus, onError: onUnexpectedError, sort: latest.current.sort,
         ...now.onSort && sortable ? { onSort: (column: number, add: boolean) => latest.current.onSort?.(column, add) } : {},
         ...now.funnels ? {
@@ -210,7 +210,7 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
       setFunnel(undefined)
       setStatus({})
     }
-  }, [mountKey, resultClient, platform])
+  }, [mountKey, platform])
   // A read here that found the result expired is told once, so its other surfaces stop offering loads that cannot work.
   const expiredSeen = !!(status.tileError && status.expired), seen = expired?.seen
   useEffect(() => { if (expiredSeen) seen?.() }, [expiredSeen, seen])

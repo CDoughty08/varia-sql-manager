@@ -11,6 +11,7 @@ import { beginCopy, latestCopy, type CopyGeneration } from '../grid/copy-generat
 import { columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, isTransposedSingleCellSelection, isTransposedSingleColumnSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
 import { MessagesViewState } from './messages-view-state'
 import { cellPreviewRequests } from './cell-preview'
+import { CellPreviews } from './CellPreviews'
 import { kindInfo } from '../documents'
 import type { DocumentService, TextDocument } from '../services/documents'
 import type { DistinctList, ResultClient, ResultHandle, ResultView } from './ResultClient'
@@ -393,6 +394,8 @@ export interface TabResults {
 export interface GridViewState {
   topRow: number; virtualTop: number; scrollLeft: number; widths?: Float64Array
   userSized?: Set<number>; sized: boolean; selection?: GridSelection
+  /** Opt-in for this comparison's statistics. A replacement result starts without it. */
+  profileStatistics?: boolean
   /** A follow-tail grid (a live log): whether its last frame showed the last row. A grid built over a state with false
    *  opens where it was rather than at the tail. */
   following?: boolean
@@ -410,7 +413,12 @@ export interface GridViewState {
  * has one), `focused` the entry whose grid last had the focus, `collapsed` the entries shown as their caption alone (a
  * caption toggles it), `grids` each grid's own state.
  */
-export interface TabViewState { stackScrollTop: number; weights?: ReadonlyMap<EntryKey, number>; focused?: EntryKey; grids: Map<EntryKey, GridViewState>; collapsed: ReadonlySet<EntryKey> }
+export interface TabViewState {
+  stackScrollTop: number; weights?: ReadonlyMap<EntryKey, number>; focused?: EntryKey
+  grids: Map<EntryKey, GridViewState>; collapsed: ReadonlySet<EntryKey>
+  /** The grid last focused in this query, even when a toolbar or a caption now has focus. */
+  profiled?: { readonly entry: EntryKey; readonly ordinal?: number }
+}
 /** How a view is drawn, read from its grid state: transposed or as a table, and, transposed, the column that heads its
  *  drawn columns (Using Column as Headers). */
 export interface ViewOrientation { readonly transposed: boolean; readonly headerColumn?: number }
@@ -658,6 +666,10 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   private readonly now: () => number
   private readonly newId: () => string
   private readonly runs = new Map<string, Run>()
+  /** Pins and drawer choices outlive individual mounts, but never their result or this workbench. */
+  readonly previews: CellPreviews
+  /** A delayed BigQuery switch must not consume a preview request made after that switch. */
+  private readonly previewRevisions = new WeakMap<ResultHandle, number>()
   private readonly views = new Map<string, TabViewState>()
   /** Each tab's last choice to open or close the Messages strip: a strip the user opened starts open in the next run. */
   private readonly stripChoices = new Map<string, boolean>()
@@ -726,6 +738,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     layout?: () => 'stacked' | 'tabs'
     /** Calls the listener when settings change so `steppable` updates when the layout toggles. Returns the unsubscribe. */
     onLayoutChange?: (listener: () => void) => () => void
+    /** The window-wide Cell Preview setting, including changes while no drawer is mounted. */
+    cellPreview?: { get(): boolean; subscribe(listener: () => void): () => void }
   }) {
     super({})
     this.client = o.client
@@ -741,6 +755,20 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (o.onSortTextChange) this.subscriptions.push(o.onSortTextChange(() => { const next = this.sortText(); if (next !== sortText) { sortText = next; this.resort() } }))
     let currentLayout = this.layout?.()
     if (o.onLayoutChange) this.subscriptions.push(o.onLayoutChange(() => { const next = this.layout?.(); if (next !== currentLayout) { currentLayout = next; this.updateContext() } }))
+    const { cellPreview } = o
+    let previewOpen = cellPreview?.get() ?? true
+    this.previews = new CellPreviews((tabId, queryId, entry) => {
+      const run = this.runs.get(tabId)
+      if (this.disposed || !previewOpen || !run || run.queryId !== queryId || run.status === 'closed' || run.status === 'lost') return
+      return run.entries.get(entry)?.handle
+    })
+    if (cellPreview) this.subscriptions.push(cellPreview.subscribe(() => {
+      const next = cellPreview.get()
+      if (next === previewOpen) return
+      previewOpen = next
+      // An explicit request can be waiting for the drawer to open.
+      if (!previewOpen) this.resetPreviews()
+    }))
     this.frame = o.frame ?? (callback => requestFrame(callback))
     this.timers = o.timers ?? browserTimers
     this.now = o.now ?? (() => Date.now())
@@ -748,7 +776,15 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.newId = o.newId ?? (() => crypto.randomUUID())
     const events = o.events.subscribe(event => { if (event.type === 'documents.closed') this.release(event.tabId) })
     // A new backend lost every result: nothing is left to save or close, or to turn back.
-    const generations = this.client.onGeneration(() => { this.updateContext(); this.updateTurned(); this.updateComparing() })
+    const generations = this.client.onGeneration(generation => {
+      // The first generation announcement may arrive after a result of that generation has opened.
+      for (const [tabId, run] of this.runs) {
+        if (run.sets.some(entry => entry.handle.key.generation !== generation)) this.resetPreviews(tabId)
+      }
+      this.updateContext()
+      this.updateTurned()
+      this.updateComparing()
+    })
     this.subscriptions.push(() => events.dispose(), () => generations.dispose(), this.api.onResultsJob(progress => this.progress(progress)))
   }
 
@@ -757,19 +793,19 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    *  result), so its strip moves to the new run. */
   begin(tabId: string, queryId: string, onSession?: (session: Extract<QueryEvent, { type: 'session.opened' }>) => void, o: BeginRunOptions = {}): void {
     if (this.disposed) return
-    cellPreviewRequests.clear(tabId)
     // A late debounced announcement belongs to the previous run.
     this.clearAnnouncement(tabId)
     // The focus follows a group by its ordinal into the next run, as names and highlights do; nothing derived is rebuilt,
     // so a focused Pivot leaves the focus on its group's Table, and a focused comparison leaves none.
     // A run that ended before it returned that group passes the wish on.
-    const was = this.views.get(tabId)?.focused, previous = this.runs.get(tabId)
+    const { focused: was, profiled } = this.views.get(tabId) ?? {}, previous = this.runs.get(tabId)
     const refocus = was === undefined || was === summaryEntryKey ? previous?.refocus : previous?.slots.get(was)?.group
     this.disposeRun(tabId)
     this.clearJobNotice(tabId)
     this.selectionAnnounced.delete(tabId)
     const multi: MultiRunState | undefined = o.multi && o.multi.targets.length > 0 ? { mode: o.multi.mode, targets: initialMultiTargetStates(o.multi.targets) } : undefined
     const viewState = emptyView()
+    if (profiled?.ordinal !== undefined && profiled.ordinal > 0 && !multi && !o.bare) viewState.profiled = profiled
     if (multi) viewState.focused = summaryEntryKey
     this.views.set(tabId, viewState)
     const run: Run = {
@@ -1000,6 +1036,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       if (end.messages?.length) run.messages = [...run.messages, ...end.messages].slice(-resultLimits.messages)
       else run.messages = [...run.messages, { text: run.error, kind: 'error' as const }].slice(-resultLimits.messages)
     }
+    if (run.status === 'lost') this.resetPreviews(tabId)
     if (end.notice) run.notices = [{ text: end.notice, kind: 'info' }]
     run.endedAt = this.now()
     this.openStripFor(run, run.messages)
@@ -1052,7 +1089,6 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
 
   /** The tab closed: its results are released and forgotten (a running save still finishes its file). */
   release(tabId: string): void {
-    cellPreviewRequests.clear(tabId)
     this.clearJobNotice(tabId)
     this.disposeRun(tabId)
     this.operations.forget(tabId, { closed: true })
@@ -1381,8 +1417,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (grids && state) grids.set(key, carriedState(state, uniqueNames(old.descriptor.columns, descriptor.columns), descriptor.columns.length))
     this.settle(run, descriptor)
     run.emptied = false
-    this.publishNow(tabId)
-    this.releaseEntries(run, [old], [...this.saves.values()].flatMap(save => save.handle === old.handle && save.done ? [save.done] : []))
+    this.publishReplacement(run, old)
     if (sort && (sort.keys.length > 0 || sort.filters.length > 0)) this.notify(tabId, `${distinctName(entry, run.sets)} ran again, so its sort and filters were removed.`)
   }
 
@@ -1625,8 +1660,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       if (grids && state) grids.set(combinedKey, carriedState(state, moved, nextDescriptor.columns.length))
       this.settle(run, nextDescriptor)
       if (run.combining.get(combinedKey) === abort) run.combining.delete(combinedKey)
-      this.publishNow(tabId)
-      this.releaseEntries(run, [old], [...this.saves.values()].flatMap(save => save.handle === old.handle && save.done ? [save.done] : []))
+      this.publishReplacement(run, old)
       return combinedKey
     } catch (error) {
       const current = this.runs.get(tabId)
@@ -1883,12 +1917,12 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     return {
       dispose: () => {
         if (this.controllers.get(key) !== controller) return
+        const run = this.runs.get(tabId), previous = run && this.drawnView(run, key)
         this.controllers.delete(key)
         this.drawing.delete(key)
         // No grid draws it now (collapsed, or its tab switched away): the views it held close but the current one
         // (drawnView), so a cleared sort's view does not wait for the grid to be shown again.
-        const run = this.runs.get(tabId)
-        if (run) this.closeHeld(run, key)
+        if (run) this.closeHeld(run, key, previous)
       }
     }
   }
@@ -2580,11 +2614,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   /** The grid now shows `view` (undefined: its result's own order): the views it held before close. */
   viewShown(tabId: string, key: EntryKey, view: ResultHandle | undefined): void {
     const run = this.runs.get(tabId), set = this.entry(run, key), held = set && run?.held.get(set.key)
-    if (!set) return
+    if (!run || !set) return
+    const previous = this.drawnView(run, set.key)
     this.drawing.add(set.key)
-    if (!held) return
-    held.shown = view
-    this.closeHeld(run!, set.key)
+    if (held) held.shown = view
+    this.closeHeld(run, set.key, previous)
   }
 
   /** Cancels a copy or save by its job id (Cancel on its strip). */
@@ -2670,6 +2704,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (this.disposed) return
     this.disposed = true
     for (const unsubscribe of this.subscriptions) unsubscribe()
+    this.resetPreviews()
     for (const tabId of [...this.runs.keys()]) this.disposeRun(tabId)
     for (const save of this.saves.values()) this.cancelRunning(save)
     for (const timer of [...this.announcements.values(), ...this.noticeTimers.values()]) this.timers.clearTimeout(timer)
@@ -2773,9 +2808,10 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     run.entries.set(entry.key, entry)
     run.slots.set(entry.key, { view: 'table', group: entry.ordinal, revision: 1, sources: [] })
     run.shape = undefined
+    const view = this.viewState(run.tabId)
+    if (view.profiled && view.profiled.ordinal === entry.ordinal) view.profiled = { entry: entry.key, ordinal: entry.ordinal }
     if (run.refocus === entry.ordinal) {
       run.refocus = undefined
-      const view = this.viewState(run.tabId)
       view.focused ??= entry.key
     }
   }
@@ -2922,11 +2958,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     run.emptied = false
     // A rebuild the user asked for shows the results; one that followed its Table's filters by itself leaves the pane alone.
     if (!pivot?.followed) run.view = 'results'
-    // Published now, before the old result is released: no snapshot ever points a grid at a released handle.
-    this.publishNow(tabId)
-    // A save of the old Pivot may still be in its file dialog, before main checks the result is there: it is released
-    // once that save ends, so rebuilding never fails a save the user started.
-    this.releaseEntries(run, [old], [...this.saves.values()].flatMap(save => save.handle === old.handle && save.done ? [save.done] : []))
+    this.publishReplacement(run, old)
     if (comparison) return key
     const keys = (sort?.keys ?? []).flatMap(item => { const at = moved.get(item.column); return at === undefined ? [] : [{ ...item, column: at }] })
     if (keys.length) this.applySort(tabId, run, key, keys)
@@ -2939,6 +2971,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    *  region say what changed. */
   private switched(tabId: string, run: Run, descriptor: ResultDescriptor, announce = true): string {
     const entry = run.sets.find(set => set.descriptor.resultId === descriptor.resultId)
+    const previous = entry && this.drawnView(run, entry.key)
     const grid = entry ? this.views.get(tabId)?.grids.get(entry.key) : undefined
     if (entry && grid?.selection) { grid.selection = undefined; this.controllers.get(entry.key)?.repaint(); this.selectionChanged() }
     // Its sort and filters went with the old pages (the backend dropped their views): the grid shows the result again.
@@ -2956,6 +2989,12 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       sorts.delete(entry.key)
       run.sorts = sorts
     }
+    const revision = descriptor.revision ?? 0
+    if (entry && revision > (this.previewRevisions.get(entry.handle) ?? entry.descriptor.revision ?? 0) && revision >= (entry.handle.getSnapshot().revision ?? 0)) {
+      this.previewRevisions.set(entry.handle, revision)
+      this.releasePreview(tabId, entry)
+    }
+    if (previous) this.previews.drawnChanged(tabId)
     // The stack sized it by the older revision's rows: it settles again from this one (a load, once it completes).
     const settledKey = setKey(descriptor)
     if (run.settled.has(settledKey)) {
@@ -3027,7 +3066,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       const count = (pins.get(view) ?? 1) - 1
       if (count > 0) pins.set(view, count)
       else pins.delete(view)
-      if (run.held.get(key) === held && this.runs.get(tabId) === run) this.closeHeld(run, key)
+      if (run.held.get(key) === held && this.runs.get(tabId) === run) this.closeHeld(run, key, this.drawnView(run, key))
     }
   }
 
@@ -3107,8 +3146,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const current = run.sorts.get(index)
     if (keys.length === 0 && filters.length === 0) {
       // The view closes once the grid shows the rows in SQL Server's order (viewShown).
+      const previous = this.drawnView(run, index)
       this.setSort(tabId, run, index, undefined)
-      this.closeHeld(run, index)
+      this.closeHeld(run, index, previous)
       return
     }
     const mode = this.sortText(), sort = keys.map(key => ({ column: key.column, descending: key.descending, mode }))
@@ -3146,8 +3186,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       held.views.add(view)
       run.held.set(index, held)
       const resolved = filters.map((item, at): GridFilter => ({ ...item, filter: view.filters[at] ?? item.filter }))
+      const previous = this.drawnView(run, index)
       this.setSort(tabId, run, index, { keys: sort, filters: resolved, applied: resolved, view, sorting: false, approximate: view.approximate, stale: !view.complete })
-      this.closeHeld(run, index)
+      this.closeHeld(run, index, previous)
       this.nameFilters(tabId, run, index, set)
       built?.()
       // The set finished while this view was built (refreshSorts skipped it): build it from every row now.
@@ -3275,17 +3316,20 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     return this.drawing.has(key) ? run.held.get(key)?.shown as ResultView | undefined : run.sorts.get(key)?.view
   }
 
-  /** Closes the grid's views but its current one and the one it shows. */
-  private closeHeld(run: Run, index: EntryKey): void {
+  /** Closes unused views. A mounted grid changes its row order on swap, an unmounted grid when the sort lands.
+   *  Notify Cell Preview only when the view used by commands actually changed. */
+  private closeHeld(run: Run, index: EntryKey, previous: ResultView | undefined): void {
     const held = run.held.get(index)
-    if (!held) return
-    const keep = run.sorts.get(index)?.view
-    for (const view of [...held.views]) {
-      if (view === keep || view === this.drawnView(run, index) || held.pins?.has(view)) continue
-      held.views.delete(view)
-      void view.close()
+    if (held) {
+      const keep = run.sorts.get(index)?.view, drawn = this.drawnView(run, index)
+      for (const view of [...held.views]) {
+        if (view === keep || view === drawn || held.pins?.has(view)) continue
+        held.views.delete(view)
+        void view.close()
+      }
+      if (held.views.size === 0) run.held.delete(index)
     }
-    if (held.views.size === 0) run.held.delete(index)
+    if (previous !== this.drawnView(run, index)) this.previews.drawnChanged(run.tabId)
   }
 
   private setSort(tabId: string, run: Run, index: EntryKey, sort: GridSort | undefined): void {
@@ -3319,7 +3363,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    */
   private drop(tabId: string, run: Run, entries: readonly ResultSetEntry[], plans: readonly ResultSetEntry[] = []): void {
     const gone = [...entries, ...plans]
-    if (gone.length === 0) return
+    if (gone.length === 0) return this.resetPreviews(tabId)
     const keys = new Set(gone.map(entry => entry.key))
     const view = this.views.get(tabId)
     let sorts: Map<EntryKey, GridSort> | undefined, collapsed: Set<EntryKey> | undefined, weights: Map<EntryKey, number> | undefined
@@ -3365,6 +3409,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       }
       if (!view) continue
       view.grids.delete(key)
+      if (view.profiled?.entry === key) view.profiled = undefined
       if (view.collapsed.has(key)) { collapsed ??= new Set(view.collapsed); collapsed.delete(key) }
       // The others keep their shares of what is left.
       if (view.weights?.has(key)) { weights ??= new Map(view.weights); weights.delete(key) }
@@ -3395,7 +3440,32 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     }
     if (plans.length) run.planSets = run.planSets.filter(entry => !keys.has(entry.key))
     if (this.copying && this.runs.get(this.copying.tabId) === run && keys.has(this.copying.job.entry)) this.cancelRunning(this.copying)
+    if (!run.sets.length) this.resetPreviews(tabId)
+    else for (const entry of entries) this.releasePreview(tabId, entry)
     this.releaseEntries(run, gone)
+  }
+
+  private resetPreviews(tabId?: string): void {
+    if (tabId === undefined) {
+      cellPreviewRequests.clearAll()
+      this.previews.reset()
+    } else {
+      cellPreviewRequests.clear(tabId)
+      this.previews.clear(tabId)
+    }
+  }
+
+  private releasePreview(tabId: string, entry: ResultSetEntry): void {
+    cellPreviewRequests.clear(tabId, entry.key)
+    this.previews.release(tabId, entry.key, entry.handle)
+  }
+
+  /** A replacement reuses its entry key. Forget the old cell before publishing the new source, then release the
+   *  old handle once any save (including a file dialog) has finished with it. */
+  private publishReplacement(run: Run, old: ResultSetEntry): void {
+    this.releasePreview(run.tabId, old)
+    this.publishNow(run.tabId)
+    this.releaseEntries(run, [old], [...this.saves.values()].flatMap(save => save.handle === old.handle && save.done ? [save.done] : []))
   }
 
   /** Releases stored results in one request and disposes their handles. A close may race a bounded XML copy: the copy
@@ -3444,7 +3514,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
 
   private disposeRun(tabId: string): void {
     const run = this.runs.get(tabId)
-    if (!run) return
+    if (!run) return this.resetPreviews(tabId)
     run.subscription?.dispose()
     // A load ends with its result, which the backend stops on release: its events concern no one now.
     // A sample or re-run is given up too (no reason: its lines are not this tab's now), and its result, if one comes, released.

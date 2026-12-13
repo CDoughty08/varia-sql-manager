@@ -1,6 +1,7 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { ColumnProfile, ProfileLengths } from '../../../shared/contracts'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
+import { isElement } from '../core/focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { sqlTypeLabel } from '../grid/measure'
 import { selectedColumns } from '../grid/selection'
@@ -30,6 +31,8 @@ interface Profiles {
    *  they ran, so a set still loading gives each chunk its own count. */
   readonly columns: ReadonlyMap<number, Profiled>
   readonly loading: boolean
+  /** An explicit Cancel keeps the cards it has. Hiding and showing the pane must not restart this request. */
+  readonly cancelled?: boolean
   readonly error?: string
   /** The handle the grid showed when the request failed: a view of the same rows shown after that asks again. */
   readonly failed?: ResultHandle
@@ -45,10 +48,10 @@ interface CardProps {
   readonly hint: string
   /** A comparison's column: its change counts (drawn as a stacked bar and said in a line), whether it is a key column,
    *  and whether the panel shows value statistics (else the card has only its changes). */
-  readonly changes?: ColumnChangeCounts; readonly isKey?: boolean; readonly statistics?: boolean
+  readonly changes?: ColumnChangeCounts; readonly isKey?: boolean; readonly statistics?: boolean; readonly pendingText?: string
 }
 // Memoised: a selection move re-renders the panel, and only the cards whose highlight or Tab stop changed redraw.
-const ProfileCard = memo(function ProfileCard({ column, name, type, profile, rows, selected, current, tabStop, cardRef, onPick, hint, changes, isKey, statistics = true }: CardProps) {
+const ProfileCard = memo(function ProfileCard({ column, name, type, profile, rows, selected, current, tabStop, cardRef, onPick, hint, changes, isKey, statistics = true, pendingText }: CardProps) {
   const histogram = statistics ? profile?.histogram : undefined
   return <section ref={cardRef} className={'profile-card' + (selected ? ' selected' : '') + (current ? ' current' : '')} aria-label={isKey ? `${name}, key column` : name}
     aria-current={current || undefined} aria-describedby={hint} data-column={column} tabIndex={tabStop ? 0 : -1} onClick={() => onPick(column)}>
@@ -61,7 +64,7 @@ const ProfileCard = memo(function ProfileCard({ column, name, type, profile, row
     </>}
     {!statistics ? null : profile ? <dl className="profile-figures">
       {profileLines(profile, rows).map(([label, value]) => <div key={label}><dt>{label}</dt><dd title={value}>{value}</dd></div>)}
-    </dl> : <div className="profile-pending">Profiling…</div>}
+    </dl> : <div className="profile-pending">{pendingText ?? 'Profiling…'}</div>}
     {histogram && <>
       <div className="profile-histogram" aria-hidden="true" title={`Histogram ${histogramCaptions[histogram.basis]}`}>
         {histogramHeights(histogram.counts).map((height, index) => <i key={index} style={{ height: height + '%' }} />)}
@@ -122,7 +125,9 @@ export const profileWidthIn = (width: number, results: number | undefined, besid
 /** How long the width waits after the last arrow key (or drag) before it is saved, so a held key writes settings once. */
 const widthSaveDelay = 300
 
-export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false }: { tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean }) {
+export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivotOpen = false, paneVisible = true }: {
+  tabId: string; tab: TabResults; shown?: EntryKey; pivotOpen?: boolean; paneVisible?: boolean
+}) {
   const { results, commands, settings, profilePeek, gestures, compare } = useWorkbench()
   useServiceSnapshot(results)
   // Its side and width (queryResults.grid.columnProfilePosition, columnProfileWidth); a drag shows its width at once and
@@ -156,7 +161,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const [room, setRoom] = useState<{ results: number; beside: number } | undefined>(undefined)
   useLayoutEffect(() => {
     const host = panel.current?.parentElement
-    if (!host) return
+    if (!paneVisible || !host) return
     // Only a change of width redraws the panel, not every resize callback (a window or dock sash drag sends one a frame).
     const measure = () => {
       const pivot = host.querySelector<HTMLElement>(':scope > .pivot-panel')
@@ -167,7 +172,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     const pivot = host.querySelector(':scope > .pivot-panel')
     const watch = observeResize(pivot ? [host, pivot] : host, measure)
     return () => watch.dispose()
-  }, [pivotOpen])
+  }, [pivotOpen, paneVisible])
   const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
   const width = profileWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside)
   // Moving to the other side moves the panel's element or the grids' (React keeps one in place), and the page drops the
@@ -175,12 +180,12 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const side = useRef(docksLeft), restore = useRef<{ focus: HTMLElement | null; scrolls: [Element, number, number][] } | undefined>(undefined)
   if (side.current !== docksLeft && !restore.current) {
     const host = panel.current?.parentElement
-    if (host) {
+    if (host && paneVisible) {
       const active = host.ownerDocument.activeElement
       const scrolls: [Element, number, number][] = []
       // Only what can scroll: the grids' scrollers, the stack, the results' tab strip and the cards (not every pooled cell of a large result).
       for (const element of host.querySelectorAll('.rg-scroll, .rs-stack, .rt-strip, .profile-cards')) if (element.scrollTop || element.scrollLeft) scrolls.push([element, element.scrollTop, element.scrollLeft])
-      restore.current = { focus: active instanceof HTMLElement && host.contains(active) ? active : null, scrolls }
+      restore.current = { focus: isElement(active) && host.contains(active) ? active : null, scrolls }
     }
   }
   useLayoutEffect(() => {
@@ -197,10 +202,19 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const panelRef = useCallback((element: HTMLElement | null) => { panel.current = element; menuTarget(element) }, [menuTarget])
   // The grid the pane last saw take the focus, else the one the stack says had it (the first, before any did).
   const entry = entryOf(tab.sets, shownEntry) ?? entryOf(tab.sets, results.focusedEntry(tabId)?.key)
-  // A comparison's cards lead with each column's changes; its value statistics show only when asked for, remembered while
-  // the panel lives.
-  const compared = useSyncExternalStore(compare.subscribe, () => entry?.descriptor.kind === 'diff' ? compare.getSnapshot().info.get(setKey(entry.descriptor)) : undefined)
-  const [statistics, setStatistics] = useState(false)
+  // A comparison needs explicit opt-in even before its change counts arrive. The choice follows this grid through
+  // remounts. Replacing the comparison creates a fresh grid state even if the entry key stays the same.
+  const grid = entry?.descriptor.kind === 'diff' ? results.gridState(tabId, entry.key) : undefined
+  const compared = useSyncExternalStore(compare.subscribe, () => grid && entry ? compare.getSnapshot().info.get(setKey(entry.descriptor)) : undefined)
+  const statistics = !!grid?.profileStatistics
+  const [, refreshStatistics] = useReducer((version: number) => version + 1, 0)
+  const toggleStatistics = () => {
+    if (!paneVisible || !grid || !entry || results.currentEntry(tabId, entry.key)?.handle !== entry.handle) return
+    // A passive reveal respects Cancel. Explicitly switching statistics back on starts a fresh request.
+    if (!statistics) setProfiles(previous => previous?.base === entry.handle && (previous.cancelled || previous.failed) ? undefined : previous)
+    grid.profileStatistics = !statistics
+    refreshStatistics()
+  }
   const diffColumns = useMemo(() => {
     if (!compared || !entry) return undefined
     const keys = diffKeyFlags(compared.match, entry.descriptor.columns.slice(0, visibleColumnCount(entry.descriptor)).map(column => column.name))
@@ -222,31 +236,35 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   // What a request reads through, read when one starts: a sort alone changes the view but not the rows, so starts none.
   const reading = useRef({ base, handle, view, key: entry?.key, filters, settled })
   reading.current = { base, handle, view, key: entry?.key, filters, settled }
-  const needProfile = !diffColumns || statistics
+  const needProfile = !grid || statistics
   // A profile that failed is asked again when the grid shows another view of the same rows (a sort after closing other
   // results, say), as a new view always did before sorts kept the profile. Other rows start a request anyway.
   const [retry, setRetry] = useState(0)
+  const enabled = paneVisible && needProfile
+  const wasEnabled = useRef(false)
   useEffect(() => {
-    if (!needProfile) return
+    // Revealing the panel already checks the newest view. Retry separately only during a visible sort.
+    const retrySort = wasEnabled.current && enabled
+    wasEnabled.current = enabled
+    if (!retrySort) return
     const last = latest.current
     if (last?.error && last.failed !== handle && last.base === base && last.of.filters === filters && last.of.settled === settled) setRetry(count => count + 1)
-  }, [handle, needProfile])
+  }, [handle, enabled])
   useEffect(() => {
     const { handle, view, key } = reading.current
-    if (!needProfile) {
-      setProfiles(prev => prev?.loading ? { ...prev, loading: false } : prev)
-      return
-    }
-    if (!base || !handle || !held || key === undefined) return
+    // An interrupted refresh still carries earlier cards. Only a finished request can satisfy a later reveal.
+    if (!enabled || !base || !handle || !held || key === undefined) return
     const wanted = columnKey ? columnKey.split(',').map(Number) : []
     const existing = latest.current
-    if (existing && existing.base === base && existing.of.filters === filters && existing.of.settled === settled && !existing.loading && !existing.error
-      && existing.columns.size === wanted.length && wanted.every(col => existing.columns.has(col))) return
+    if (existing && existing.base === base && existing.of.filters === filters && existing.of.settled === settled && !existing.loading) {
+      if (existing.cancelled || existing.failed === handle) return
+      if (!existing.error && existing.columns.size === wanted.length && wanted.every(col => existing.columns.has(col))) return
+    }
     const abort = new AbortController()
     const of: ProfiledRows = { filters, settled }
     // The same filters over more rows (the set completed): the cards stay until their new figures arrive.
     const previous = latest.current?.base === base && latest.current.of.filters === filters && profiledRevision(latest.current.of.settled) === profiledRevision(settled) ? latest.current : undefined
-    let current: Profiles = previous ? { ...previous, of, loading: true, error: undefined, failed: undefined } : { base, of, columns: new Map(), loading: true }
+    let current: Profiles = previous ? { ...previous, of, loading: true, cancelled: undefined, error: undefined, failed: undefined } : { base, of, columns: new Map(), loading: true }
     setProfiles(current)
     // The grid may sort again while this reads its view: the view stays open until the profile is done with it.
     let reader = handle
@@ -254,7 +272,11 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     const done = () => { release?.(); release = undefined }
     // The toolbar's strip and the grid's bar show it; their Cancel (or Escape in the grid) stops it, keeping the cards it has.
     let cancelled = false, outcome: 'done' | 'dropped' = 'dropped'
-    const ticket = results.operations.begin(tabId, { kind: 'profile', target: entryTitle(entry!), entry: entry!.key, cancel: () => { cancelled = true; abort.abort() } })
+    const ticket = results.operations.begin(tabId, { kind: 'profile', target: entryTitle(entry!), entry: entry!.key, cancel: () => {
+      cancelled = true
+      abort.abort()
+      setProfiles({ ...current, loading: false, cancelled: true })
+    } })
     const parts = wanted.length ? chunked(wanted, wire.profile.maxColumns) : [[]]
     void (async () => {
       try {
@@ -283,13 +305,13 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
         setProfiles({ ...current, loading: false })
         outcome = 'done'
       } catch (error) {
-        if (abort.signal.aborted) { if (cancelled) setProfiles({ ...current, loading: false }); return }
+        if (abort.signal.aborted) return
         setProfiles({ ...current, loading: false, error: error instanceof Error ? error.message : String(error), failed: reading.current.handle })
       } finally { done(); ticket.end(cancelled ? 'cancelled' : outcome) }
     })()
-    return () => { abort.abort(); done() }
-  }, [results, tabId, base, held, filters, settled, columnKey, retry, needProfile])
-  const shown = profiles && profiles.base === base && profiles.of.filters === filters ? profiles : undefined
+    return () => { abort.abort(); done(); ticket.end(cancelled ? 'cancelled' : 'dropped') }
+  }, [results, tabId, base, held, filters, settled, columnKey, retry, enabled])
+  const shown = held && profiles && profiles.base === base && profiles.of.filters === filters && profiledRevision(profiles.of.settled) === profiledRevision(settled) ? profiles : undefined
   const name = entry ? entryTitle(entry) : ''
   // A comparison's name is long and is what the panel is about: it stands on its own line under the title ("Column
   // profile", then "Differences: Result 1 → Result 3"), and the facts beside the title keep only the rows.
@@ -340,6 +362,12 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   }, [])
   useLayoutEffect(() => {
     const element = scroller.current
+    if (!paneVisible) {
+      committed.current = undefined
+      hadFocus.current = false
+      left.current.clear()
+      return
+    }
     const prev = committed.current
     if (prev && prev.entry === entry?.key && prev.key !== motionKey && element && ghosts.current) {
       const scrollDelta = lastScrollTop.current - prev.scrollTop
@@ -352,20 +380,20 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     const scrollTop = element?.scrollTop ?? 0
     lastScrollTop.current = scrollTop
     committed.current = { key: motionKey, entry: entry?.key, places: element ? measureCards(cardEls.current) : new Map(), scrollTop }
-  }, [motionKey, entry?.key])
+  }, [motionKey, entry?.key, paneVisible])
   // Refresh cached card coordinates after layout or card-height changes without triggering a FLIP animation.
   useLayoutEffect(() => {
     const element = scroller.current
-    if (!element || !committed.current) return
+    if (!paneVisible || !element || !committed.current) return
     const scrollTop = element.scrollTop
     lastScrollTop.current = scrollTop
     committed.current = { ...committed.current, places: measureCards(cardEls.current), scrollTop }
-  }, [width, docksLeft, room, profiles, statistics, held])
+  }, [width, docksLeft, room, profiles, statistics, held, paneVisible])
   // The active cell's column's card scrolls into view as the selection moves (as little as it takes).
   useLayoutEffect(() => {
     const card = active === undefined ? undefined : cardEls.current.get(active)
-    if (card && scroller.current) revealCard(card, scroller.current)
-  }, [active, entry?.key, motionKey])
+    if (paneVisible && card && scroller.current) revealCard(card, scroller.current)
+  }, [active, entry?.key, motionKey, paneVisible])
   // Said once when the list narrows or widens, not at every selection move (the grid reads out the selection itself).
   const [said, setSaid] = useState('')
   const count = useRef(list.columns.length)
@@ -408,7 +436,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     // A drag that ends where it began, or is cancelled, falls back to a width still being saved, not the older saved one.
     onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }} onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }} onCommit={saveWidth}
     onReset={() => { if (pendingSave.current) { clearTimeout(pendingSave.current.timer); pendingSave.current = undefined } setDragWidth(undefined); void settings.choose('queryResults.grid.columnProfileWidth', profileWidthBounds.defaultWidth) }} />
-  return <aside ref={panelRef} className={'profile-panel column-profile' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Column profile" {...subject ? { 'aria-description': subject } : {}} aria-busy={shown?.loading || undefined}
+  return <aside ref={panelRef} className={'profile-panel column-profile' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Column profile" {...subject ? { 'aria-description': subject } : {}} aria-busy={enabled && shown?.loading || undefined}
     onPointerMove={event => profilePeek.pointer(tabId, gestures.matches('output.profilePeekHover', event))} onPointerLeave={() => profilePeek.pointer(undefined)}>
     {!docksLeft && sash}
     <div className={'profile-head' + (subject ? ' with-subject' : '')}>
@@ -426,13 +454,13 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
       {peeking && <Icon name="eye" />}<span>{strip}</span>
       {!peeking && <button type="button" className="profile-strip-action" onClick={() => void commands.execute('output.toggleProfileSelectedColumns', undefined, 'toolbar')}>Show all</button>}
     </div>}
-    {diffColumns && held && <div className="profile-statistics">
-      <button type="button" className="profile-strip-action" aria-pressed={statistics} onClick={() => setStatistics(on => !on)}>Show value statistics</button>
+    {grid && held && <div className="profile-statistics">
+      <button type="button" className="profile-strip-action" aria-pressed={statistics} onClick={toggleStatistics}>Show value statistics</button>
       {statistics && <span>Values shown: new side, old side for removed rows</span>}
     </div>}
-    {sizes && (!diffColumns || statistics) && <div className="profile-note">{sizes}</div>}
+    {sizes && needProfile && <div className="profile-note">{sizes}</div>}
     {!held ? <div className="profile-note">{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</div>
-      : shown?.error ? <div className="profile-note error" role="status">The profile could not be computed: {shown.error}</div>
+      : needProfile && shown?.error ? <div className="profile-note error" role="status">The profile could not be computed: {shown.error}</div>
       : list.only && list.columns.length === 0 ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div> : null}
     <div className="profile-cards" ref={scroller} onKeyDown={cardKeys}
       onFocus={() => { hadFocus.current = true }}
@@ -443,7 +471,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
         const profiled = shown?.columns.get(column), diff = diffColumns?.[column]
         return <ProfileCard key={column} column={column} name={info.name || '(No column name)'} type={sqlTypeLabel(info)} profile={profiled?.profile} rows={profiled?.rows ?? 0}
           selected={selected.has(column)} current={column === active} tabStop={column === tabStop} cardRef={cardRef(column)} onPick={pick} hint={hint}
-          {...diff ? { changes: diff.changes, isKey: diff.isKey } : {}} {...diffColumns ? { statistics } : {}} />
+          {...diff ? { changes: diff.changes, isKey: diff.isKey } : {}} statistics={needProfile} pendingText={shown?.cancelled ? 'Cancelled' : shown?.failed ? 'Unavailable' : undefined} />
       })}
     </div>
     <div className="visually-hidden" role="status">{said}</div>

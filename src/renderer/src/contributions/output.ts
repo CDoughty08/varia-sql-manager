@@ -14,7 +14,7 @@ import { commandView, currentGrid, outputRun } from './output-target'
 import { jumpResult, pickerRequests, stackReveals, stepResult, stepView } from '../grid/result-picker'
 import { focusHeld } from '../core/modal'
 import { isHiddenColumn } from '../grid/hidden-columns'
-import { cellPreviewRequests } from '../results/cell-preview'
+import { cellPreviewRequests, previewSource } from '../results/cell-preview'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 
@@ -271,7 +271,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     if (!cell || cell.capturedPlan || results.getSnapshot()[cell.tabId]?.bare) return undefined
     const { tabId, entry, row, column, set } = cell
     const info = set.descriptor.columns[column]
-    return info && !isHiddenColumn(info) ? { tabId, entry, row, column } : undefined
+    return info && !isHiddenColumn(info) ? { tabId, entry, row, column, source: previewSource(results.drawnViewOf(tabId, entry) ?? set.handle) } : undefined
   }
   const registrations = [
     commands.register('output.find', {
