@@ -94,6 +94,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
   private disposed = false
   private listSeq = 0
   private detailSeq = 0
+  private readonly pendingReads = new Map<string, ReturnType<QueryHistoryApi['get']>>()
+  private readonly inserts = new Map<string, { target: QueryHistoryService['insertTarget']; revision: number | undefined; promise: Promise<boolean> }>()
   private hasLoaded = false
   private visibleCount = 0
   private dirtyWhileHidden = false
@@ -171,7 +173,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
         ?? snap.documents.find(doc => isQueryDocument(doc))
     // Replacing the token on every destination change also detects a switch away and back during a read.
     const previous = this.insertTarget
-    if (!previous || previous.activeId !== snap.activeId || previous.id !== target?.id ||
+    // With no query open, moving among tools doesn't change the destination of the new-tab fallback.
+    if (!previous || (target && previous.activeId !== snap.activeId) || previous.id !== target?.id ||
       previous.activePane !== target?.activePane || previous.crossView !== target?.crossView) {
       this.insertTarget = { activeId: snap.activeId, id: target?.id, activePane: target?.activePane, crossView: target?.crossView }
     }
@@ -414,13 +417,22 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     if (entryId) void this.loadSelectedSql(entryId)
   }
 
+  /** Share the selected entry's read with immediate actions. Never retain a settled SQL payload here. */
+  private readEntry(api: QueryHistoryApi, entryId: string): ReturnType<QueryHistoryApi['get']> {
+    const pending = this.pendingReads.get(entryId)
+    if (pending) return pending
+    const promise = api.get(entryId).finally(() => this.pendingReads.delete(entryId))
+    this.pendingReads.set(entryId, promise)
+    return promise
+  }
+
   private async loadSelectedSql(entryId: string): Promise<void> {
     const api = this.historyApi
     if (!api || this.disposed) return
     const seq = ++this.detailSeq
     this.publish({ ...this.getSnapshot(), selectedSqlLoading: true, selectedSqlError: undefined })
     try {
-      const response = await api.get(entryId)
+      const response = await this.readEntry(api, entryId)
       if (this.disposed || seq !== this.detailSeq || this.getSnapshot().selectedId !== entryId) return
       if (!response.ok) {
         this.publish({ ...this.getSnapshot(), selectedSqlLoading: false, selectedSqlError: response.error })
@@ -526,15 +538,30 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     }
     const api = this.historyApi
     if (!api) return { entry }
-    const response = await api.get(entryId)
-    if (!response.ok || !response.value) return { entry }
-    return { entry: response.value, sql: response.value.sqlText }
+    const seq = this.detailSeq
+    try {
+      const response = await this.readEntry(api, entryId)
+      if (response.ok && response.value) {
+        const snapshot = this.getSnapshot()
+        if (!this.disposed && seq === this.detailSeq && snapshot.selectedId === entryId && snapshot.selectedSqlError) {
+          this.publish({ ...snapshot, selectedSql: response.value.sqlText, selectedSqlLoading: false, selectedSqlError: undefined })
+        }
+        return { entry: response.value, sql: response.value.sqlText }
+      }
+    } catch { /* Each action checks ownership before reporting a failed read. */ }
+    return { entry }
+  }
+
+  private readFailed(): false {
+    this.options.notifications?.notify({ severity: 'error', message: 'Could not load the SQL for this history entry.' })
+    return false
   }
 
   async openInNewTab(entryId: string): Promise<boolean> {
     if (this.disposed) return false
     const { entry, sql } = await this.resolveSql(entryId)
-    if (this.disposed || sql === undefined) return false
+    if (this.disposed) return false
+    if (sql === undefined) return this.readFailed()
     return this.openSql(entry, sql)
   }
 
@@ -560,26 +587,36 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     return true
   }
 
-  async insertAtCaret(entryId: string): Promise<boolean> {
-    if (this.disposed) return false
-    // The preview can still be loading. Another query can receive focus or replace a closed target meanwhile.
+  insertAtCaret(entryId: string): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false)
+    // One edit per pending entry and destination. A deliberate request after changing targets supersedes
+    // the stale one, which must neither insert nor show a cancellation notice for the new request.
     const { documents, notifications } = this.options
     const target = this.insertTarget
-    const revision = target?.id && documents.revision(target.id)
-    const { entry, sql } = await this.resolveSql(entryId)
-    if (this.disposed || sql === undefined) return false
-    if (target !== this.insertTarget || (target?.id && documents.revision(target.id) !== revision)) {
-      notifications?.notify({ severity: 'info', message: 'The target changed while the history entry was loading. Select the intended query and try Insert at Caret again.' })
-      return false
-    }
-    return target?.id ? documents.insertAtCaret(target.id, sql) : this.openSql(entry, sql)
+    const revision = target?.id ? documents.revision(target.id) : undefined
+    const pending = this.inserts.get(entryId)
+    if (pending && pending.target === target && pending.revision === revision) return pending.promise
+    const ownsRequest = () => this.inserts.get(entryId)?.promise === promise
+    const promise: Promise<boolean> = this.resolveSql(entryId).then(({ entry, sql }) => {
+      if (!ownsRequest()) return false
+      if (sql === undefined) return this.readFailed()
+      if (target !== this.insertTarget || (target?.id && documents.revision(target.id) !== revision)) {
+        notifications?.notify({ severity: 'info', message: 'Insert at Caret was cancelled because the destination changed while the history entry was loading.' })
+        return false
+      }
+      return target?.id ? documents.insertAtCaret(target.id, sql) : this.openSql(entry, sql)
+    }).finally(() => { if (ownsRequest()) this.inserts.delete(entryId) })
+    this.inserts.set(entryId, { target, revision, promise })
+    return promise
   }
 
   async copySql(entryId: string): Promise<boolean> {
     if (this.disposed || !this.options.api.writeClipboardText) return false
     const { sql } = await this.resolveSql(entryId)
-    if (this.disposed || sql === undefined) return false
+    if (this.disposed) return false
+    if (sql === undefined) return this.readFailed()
     const result = await this.options.api.writeClipboardText(sql)
+    if (this.disposed) return false
     if (!result.ok) {
       this.options.notifications?.notify({ severity: 'error', message: result.error })
       return false
@@ -591,6 +628,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.inserts.clear()
+    this.pendingReads.clear()
     this.registration.dispose()
     this.docSub()
     this.settingsSub()

@@ -53,7 +53,7 @@
 
 #### Query editor
 
-- **Query History.** Insert at Caret cancels if you switch queries, change dialect panes, edit the query or close it while the history entry loads.
+- **Query History.** Insert at Caret cancels if you leave the target, change dialect views, edit the query or close it while the history entry loads. Repeated clicks during a pending insert add the SQL once.
 - **Keeping execution plans.** When memory fills, Varia releases finished live snapshots before running ones and gives priority to plans you can see. The viewer explains when it has released an estimate or a live snapshot. Cancelling a query at a safety prompt keeps the earlier plan within the same memory limits.
 - **Loading several execution plans.** Opening or comparing multiple plans at once now queues extra requests so they can load as soon as a slot is free.
 - **Editor keeps its size after a tab switch:** After switching query tabs, or closing the active tab, the editor could be taller than its space by the height of the query toolbar, hiding its last lines and the end of its scrollbar, and an edit could then slide it up under the toolbar until the editor was resized. The editor now takes the right size as soon as a tab is shown and can no longer slide under its toolbar. Switching between two execution plan tabs that both show XML source had the same fault and is fixed too.
