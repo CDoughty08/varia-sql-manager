@@ -44,7 +44,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
-        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "language.classifySafety", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
+        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "language.classifySafety", "language.formatSql", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
         "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
         "ssisStudio.createPackage", "ssisStudio.addExistingPackage", "ssisStudio.renamePackage", "ssisStudio.duplicatePackage", "ssisStudio.deletePackage", "ssisStudio.setEntryPointPackage",
@@ -653,7 +653,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
         // Editor lookups, completion and hover run slotless under the search service's own waiter caps so cold-part waits never consume metadata slots.
-        "language.lookup" or "language.complete" or "language.hover" or "language.classifySafety" => RequestLane.Lookup,
+        "language.lookup" or "language.complete" or "language.hover" or "language.classifySafety" or "language.formatSql" => RequestLane.Lookup,
         "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "query.transactionAction" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit" or "explorer.search.close" or "network.configure"
             or "live.update" or "language.status" or "language.refresh" or "language.close" => RequestLane.Control,
         SynthesizeMethod when hooks => RequestLane.Metadata,
@@ -844,6 +844,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), context),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
         "language.classifySafety" => await ClassifySafetyAsync(Read<ClassifySafetyArgs>(parameters, json), Token(context)),
+        "language.formatSql" => FormatSql(Read<FormatSqlArgs>(parameters, json), Token(context)),
         _ when method.StartsWith("ssisStudio.", StringComparison.Ordinal) => await ssisStudio.DispatchAsync(method, parameters, json, Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")

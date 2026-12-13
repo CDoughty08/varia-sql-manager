@@ -127,9 +127,12 @@ only when a summary line stops being true.
   most one backend generation and never re-sent. UI result caches are 256 windows and 16 Mi units; the worker cache is
   64 MiB.
 - **Failures are values.** IPC returns `{ ok: false, error }`, and the UI stays responsive.
-- **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts.json`, `inspector-vitals.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
+- **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts.json`, `inspector-vitals.json`, `sql-formatting-profiles.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
   quarantined, never overwritten. `src/main/shortcut-store.ts` re-reads before every write, refuses a stale save with
-  `STALE` by revision, salvages damaged entries and keeps unknown records verbatim.
+  `STALE` by revision, salvages damaged entries and keeps unknown records verbatim. `src/main/sql-formatting-profiles.ts`
+  serializes all reads/writes, enforces strict Zod bounds (`512 KiB`, `64` custom profiles, `256` scoped connection defaults),
+  honors `profilePathsRefused`, and exposes four main-only channels (`formatting:listState`, `formatting:saveProfile`,
+  `formatting:deleteProfile`, `formatting:setScopedDefault`).
 
 ## Connections
 
@@ -142,7 +145,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   original age. An atomic directory rename publishes the entire set, even for an empty profile. If preparation
   fails, startup stops and the next launch retries. The directory itself records completion. Session and library
   deletions cannot trigger another import. The SQL layout upgrade uses the same versioned marker. Layout files,
-  appearance, shortcuts, search index keys and SSIS stores remain in their original locations.
+  appearance, shortcuts, `sql-formatting-profiles.json` (portable formatting profiles with their own `baseVersion`
+  pinning and no credentials or downgrade-unsafe safety settings), search index keys and SSIS stores remain in their
+  original `<userData>` locations.
 - **Profile files and the 0.9.0 migration.** The current names are `mssql-connections.json`,
   `bigquery-connections.json`, `mssql-saved-passwords.json`, `WorkbenchSession/` and `WorkbenchAutoRecover/`
   (`profileFiles` in `src/main/profile-migration.ts`). Before the affected stores read, startup resumes any unfinished
