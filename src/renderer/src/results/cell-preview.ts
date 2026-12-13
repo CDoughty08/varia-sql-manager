@@ -56,22 +56,6 @@ export function detectPreviewLanguage(column: Pick<ResultColumn, 'role' | 'wire'
   return 'plaintext'
 }
 
-/** Zero-allocation single-pass line counter. */
-export function countPreviewLines(text: string): number {
-  if (text.length === 0) return 0
-  let lines = 1
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i)
-    if (code === 0x0d) {
-      if (text.charCodeAt(i + 1) === 0x0a) i++
-      lines++
-    } else if (code === 0x0a) {
-      lines++
-    }
-  }
-  return lines
-}
-
 /** Zero-allocation single-pass scan of line count, UTF-8 byte count, and EOL style. */
 export function inspectPreviewText(text: string): { readonly lines: number; readonly bytes: number; readonly eol: PreviewEol } {
   if (text.length === 0) return { lines: 0, bytes: 0, eol: '' }
