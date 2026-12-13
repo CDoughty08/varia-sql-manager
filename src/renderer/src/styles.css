@@ -3401,6 +3401,19 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .empty-state-detail { margin: 0; max-width: 48ch; }
 .empty-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--varia-space-2); margin-top: var(--varia-space-2); }
 .empty-state-actions button:not(.primary) { border-color: var(--varia-button-border); }
+
+/* A paused graph can sit above another split or in a shallow output pane. Keep Load reachable. */
+.plan-paused { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; overflow: auto; container: plan-paused / size; }
+.plan-paused > .empty-state { flex: 1 0 auto; }
+@container plan-paused (max-height: 159px) {
+  .plan-paused > .empty-state { padding: var(--varia-space-1); gap: var(--varia-space-1); }
+  .plan-paused .empty-state-icon { display: none; }
+  .plan-paused .empty-state-actions { margin-top: 0; }
+}
+@container plan-paused (max-height: 100px) and (min-width: 360px) {
+  .plan-paused > .empty-state { display: grid; grid-template-columns: auto auto; align-content: center; column-gap: var(--varia-space-3); text-align: left; }
+  .plan-paused .empty-state-actions { grid-column: 2; grid-row: 1 / 3; }
+}
 .inline-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
 .inline-error > .codicon { flex: none; color: var(--varia-errorForeground); }
 .inline-error-body { display: flex; flex: 1; flex-direction: column; gap: var(--varia-space-1); min-width: 0; }

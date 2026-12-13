@@ -33,6 +33,7 @@ import PaneMenuButton from '../PaneMenuButton'
 import PlanDocument from '../plans/PlanDocument'
 import DeadlockDocument from '../deadlocks/DeadlockDocument'
 import RecentDeadlocksDocument from '../deadlocks/RecentDeadlocksDocument'
+import { PlanHistoryDocument } from '../plans/RetainedPlans'
 import DatabaseProperties from '../properties/DatabaseProperties'
 import TableProperties from '../properties/TableProperties'
 import { withKey } from '../query-context'
@@ -128,6 +129,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
   }
   if (!visible) return null
   const id = api.id
+  if (kind === 'planHistory') return <PlanHistoryDocument documentId={id} />
   return <div className="document-view">
     {kind === 'tableDesigner' && <TableDesigner documentId={id} />}
     {kind === 'databaseProperties' && <DatabaseProperties documentId={id} />}

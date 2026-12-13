@@ -1,6 +1,7 @@
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EmptyState from '../kit/EmptyState'
+import { documentOwner } from '../live/LiveService'
 import PlanViewer from './PlanViewer'
 import type { PlanMissingIndexTarget } from './PlanProperties'
 import { isPlanSqlConnection, resolvePlanSqlConnectionId } from './missing-index-script'
@@ -19,12 +20,19 @@ const size = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MiB`
 const position = (entry: RetainedPlan) => `${entry.batchNumber ? `Batch ${entry.batchNumber}` : 'Batch unavailable'}, repetition ${entry.iteration}`
 const description = (entry: RetainedPlan) => `${entry.label} · ${position(entry)} · ${entry.context.name} · ${new Date(entry.context.startedAt).toLocaleString()}${entry.pinned ? ' · Pinned' : ''}`
 
-/** A window-wide XML history, available from Execution Plan even after all originating tabs close. */
+/** Dockview unmounts background tabs. Also release the viewers if the editor, SQL workspace or main window hides. */
+export function PlanHistoryDocument({ documentId }: { documentId: string }) {
+  const { documents, panes, editorGroups, live } = useWorkbench()
+  const owner = useMemo(() => documentOwner(documentId, documents, panes, editorGroups), [documentId, documents, panes, editorGroups])
+  const visible = useSyncExternalStore(owner.subscribe, owner.visible)
+  const hidden = useSyncExternalStore(live.page.subscribe, () => live.page.hidden() || !!live.page.workspaceHidden?.())
+  return visible && !hidden ? <div className="document-view" data-plan-history={documentId}><RetainedPlans active /></div> : null
+}
+
 export default function RetainedPlans({ active, openQueryTab }: { active: boolean; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
-  const { retainedPlans, documents, files, planPreparation, connections } = useWorkbench()
+  const { retainedPlans, planHistory, documents, files, planPreparation, connections } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), busy = useServiceSnapshot(documents).busy
-  const [selected, setSelected] = useState(history.entries[0]?.id ?? '')
-  const [comparing, setComparing] = useState(false)
+  const { selected, picks } = useServiceSnapshot(planHistory)
   const entry = history.entries.find(entry => entry.id === selected) ?? history.entries[0]
   const entryConnectionId = useOptionalSelector(connections, list => {
     const id = entry?.context.connectionId
@@ -42,17 +50,17 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
     documents.openText({ name, text: entry.xml, kind: 'sqlplan' })
     documents.focusActive()
   }
-  if (comparing) return <PlanComparison initialSnapshot={entry?.id} active={active} close={() => setComparing(false)} />
+  if (picks) return <PlanComparison active={active} close={() => planHistory.endComparison()} />
   return <section className="retained-plans" aria-label="Retained plans" data-retained-plans="">
     <div className="retained-plan-controls">
-      <label>Snapshot <select aria-label="Retained plan" value={entry?.id ?? ''} disabled={!entry} onChange={event => setSelected(event.target.value)}>
+      <label>Snapshot <select aria-label="Retained plan" value={entry?.id ?? ''} disabled={!entry} onChange={event => planHistory.select(event.target.value)}>
         {!entry && <option value="">No retained plans</option>}
         {history.entries.map(item => <option key={item.id} value={item.id}>{description(item)}</option>)}
       </select></label>
       <button type="button" disabled={!entry} aria-label={entry?.pinned ? 'Unpin snapshot' : 'Pin snapshot'} aria-pressed={entry?.pinned ?? false} onClick={() => entry && retainedPlans.pin(entry.id, !entry.pinned)}>{entry?.pinned ? 'Unpin' : 'Pin'}</button>
       <button type="button" disabled={!entry || busy} aria-label="Open snapshot document" onClick={() => open()}>Open</button>
       <button type="button" disabled={!entry || busy} aria-label="Save plan as…" onClick={() => open(true)}>Save as…</button>
-      <button type="button" onClick={() => setComparing(true)}>Compare plans</button>
+      <button type="button" onClick={() => planHistory.beginComparison()}>Compare plans</button>
       <button type="button" disabled={!entry} aria-label="Remove snapshot" onClick={() => entry && retainedPlans.remove(entry.id)}>Remove</button>
       <button type="button" disabled={!history.pending && !history.entries.some(entry => !entry.pinned)} onClick={() => retainedPlans.clear()}>Clear unpinned</button>
       <button type="button" disabled={!history.pending && !history.entries.length} onClick={() => retainedPlans.clear(true)}>Clear all snapshots</button>

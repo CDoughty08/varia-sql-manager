@@ -286,14 +286,18 @@ export const commandCatalog = {
     title: 'Show Execution Plan', category: 'View', icon: 'execution-plan', keywords: ['output', 'showplan', 'plan'],
     menus: [{ menu: 'window', group: '1_panes', order: 5, title: 'Execution Plan', mnemonic: 'x' }]
   },
+  'window.planHistory': {
+    title: 'Plan History', category: 'View', icon: 'plan-history', keywords: ['execution', 'showplan', 'retained', 'snapshots', 'compare'], providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'window', group: '1_panes', order: 6, mnemonic: 'y' }]
+  },
   'window.statistics': {
     title: 'Show Client Statistics', category: 'View', icon: 'graph', keywords: ['output', 'bytes', 'timing'],
-    menus: [{ menu: 'window', group: '1_panes', order: 8, title: 'Client Statistics', mnemonic: 'c' }]
+    menus: [{ menu: 'window', group: '1_panes', order: 9, title: 'Client Statistics', mnemonic: 'c' }]
   },
   // SSMS's Ctrl+R: hides the output panels (closing them keeps the results) or shows them again. It never reloads the window.
   'view.toggleResultsPane': {
     title: 'Toggle Results Pane', category: 'View', icon: 'output', keywords: ['results', 'messages', 'output', 'hide', 'show'], toggled: 'outputPaneVisible', providers: both,
-    keybindings: [{ key: 'mod+r' }], menus: [{ menu: 'window', group: '1_panes', order: 6, title: 'Show Results Pane', mnemonic: 'h' }]
+    keybindings: [{ key: 'mod+r' }], menus: [{ menu: 'window', group: '1_panes', order: 7, title: 'Show Results Pane', mnemonic: 'h' }]
   },
   // SSMS's F6: between the query editor and its results (the grid that last had focus, else the first, else Messages).
   'window.switchPane': {
@@ -1852,7 +1856,7 @@ export const commandCatalog = {
   // The results toolbar's layout toggle (queryResults.grid.layout): every result stacked, or one at a time under tabs.
   'output.toggleResultsTabs': {
     title: 'Show Results as Tabs', category: 'Query', icon: 'window', keywords: ['tabs', 'stacked', 'stack', 'groups', 'results', 'one', 'grid'], providers: both,
-    toggled: 'resultsTabs', menus: [{ menu: 'window', group: '1_panes', order: 9, title: 'Results as Tabs', mnemonic: 'b' }, { menu: 'output.tools', group: '1_layout', order: 1, title: 'Results as Tabs', mnemonic: 'b' }]
+    toggled: 'resultsTabs', menus: [{ menu: 'window', group: '1_panes', order: 10, title: 'Results as Tabs', mnemonic: 'b' }, { menu: 'output.tools', group: '1_layout', order: 1, title: 'Results as Tabs', mnemonic: 'b' }]
   },
   // Moving through the Tabs layout without the mouse, from the grid or the editor: the next or previous result or
   // comparison tab (a result's tab shows the view it last showed), the selected result's other view (Table and Pivot), and
@@ -1918,7 +1922,7 @@ export const commandCatalog = {
   },
   'output.goToResult': {
     title: 'Go to Result…', category: 'Query', icon: 'search', keywords: ['tab', 'result', 'overflow', 'picker', 'list', 'find', 'pivot', 'comparison', 'jump'], precondition: 'resultsTabs && hasResults', providers: both,
-    unavailableHint: 'Show results as tabs, with results to go to.', keybindings: [{ key: 'mod+shift+o' }], menus: [{ menu: 'window', group: '1_panes', order: 10, mnemonic: 'g' }, { menu: 'output.tools', group: '1_layout', order: 2, mnemonic: 'g' }]
+    unavailableHint: 'Show results as tabs, with results to go to.', keybindings: [{ key: 'mod+shift+o' }], menus: [{ menu: 'window', group: '1_panes', order: 11, mnemonic: 'g' }, { menu: 'output.tools', group: '1_layout', order: 2, mnemonic: 'g' }]
   },
   'output.toggleRowSize': {
     title: 'Show Row Size in Results', category: 'Query', icon: 'list-flat', keywords: ['row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
@@ -1957,7 +1961,7 @@ export const commandCatalog = {
   // A panel alone in its dock group hides its tab, as VS Code's single views do; this shows those tabs again for dragging.
   'window.togglePanelTabs': {
     title: 'Toggle Panel Tabs', category: 'View', icon: 'layout', keywords: ['panel', 'tab', 'header', 'dock', 'drag'], toggled: 'panelTabsVisible', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'window', group: '1_panes', order: 7, title: 'Panel Tabs', mnemonic: 't' }, { menu: 'dockTab.context', group: '3_tabs', order: 1, title: 'Show Panel Tabs', mnemonic: 's' }, { menu: 'explorer.tools', group: '6_tabs', order: 1, title: 'Show Panel Tabs', mnemonic: 's' }]
+    menus: [{ menu: 'window', group: '1_panes', order: 8, title: 'Panel Tabs', mnemonic: 't' }, { menu: 'dockTab.context', group: '3_tabs', order: 1, title: 'Show Panel Tabs', mnemonic: 's' }, { menu: 'explorer.tools', group: '6_tabs', order: 1, title: 'Show Panel Tabs', mnemonic: 's' }]
   },
   // SSIS Studio outer dock panes (Window menu & Command Palette).
   'ssisWindow.solutionExplorer': {

@@ -2,6 +2,7 @@ import type { RendererRole } from '../../../shared/commands/catalog'
 import type { ApiResult, ReloadPins, VariaApi } from '../../../shared/contracts'
 import type { CommandId, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
+import { withSqlWorkspace } from '../services/workspace'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 const windowRoles: readonly (readonly [CommandId, RendererRole])[] = [
@@ -10,10 +11,11 @@ const windowRoles: readonly (readonly [CommandId, RendererRole])[] = [
 ]
 
 /** Zoom, full screen, reload, and developer tools: Electron's roles, which main runs for custom menus and the palette. */
-export function windowContribution({ commands }: Pick<Workbench, 'commands'>, api: Pick<VariaApi, 'runRole'>, reloadPins?: () => ReloadPins | undefined): Disposable {
+export function windowContribution({ commands, planHistory, workspace }: Pick<Workbench, 'commands' | 'planHistory' | 'workspace'>, api: Pick<VariaApi, 'runRole'>, reloadPins?: () => ReloadPins | undefined): Disposable {
   const registrations = windowRoles.map(([id, role]) => commands.register(id, { run: async () => {
     const pins = role === 'reload' ? reloadPins?.() : undefined
     unwrap(await (pins ? api.runRole(role, pins) : api.runRole(role)))
   } }))
+  registrations.push(commands.register('window.planHistory', { run: withSqlWorkspace(workspace, () => planHistory.open()) }))
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }
 }

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import { act, createElement, type RefObject } from 'react'
+import { act, createElement, StrictMode, type RefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultSsisLayout, emptySsisLayoutState, isSsisPopoutPane, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../src/shared/ssis-studio/layouts'
@@ -33,6 +33,7 @@ function deferred<T>() {
 }
 
 function mountSsisDockShell(options?: {
+  strict?: boolean
   beforeClose?: (id: SsisPaneId) => boolean | Promise<boolean>
   allowPopout?: boolean
   initialLayout?: SsisWorkspaceLayout | null
@@ -64,7 +65,7 @@ function mountSsisDockShell(options?: {
   cleanups.push(unmount)
 
   act(() => {
-    root.render(createElement(WorkbenchProvider, {
+    const shell = createElement(WorkbenchProvider, {
       workbench: f as unknown as Workbench,
       children: createElement(DockShell<SsisPaneId, SsisPopoutPaneId, SsisWorkspaceLayout, SsisLayoutState>, {
         ref: handleRef,
@@ -112,12 +113,29 @@ function mountSsisDockShell(options?: {
           f.ssisPanes.set(each(showing), each(location))
         }
       })
-    }))
+    })
+    root.render(options?.strict ? createElement(StrictMode, null, shell) : shell)
   })
-  return { f, host, handleRef, saveLayouts, unmount }
+  return { f, host, handleRef, loadLayouts, saveLayouts, unmount }
 }
 
 describe('DockShell shared outer dock', () => {
+  it('finishes loading in Strict Mode and releases the dock on real unmount', async () => {
+    const first = mountSsisDockShell({ strict: true })
+    await flushMicrotasks()
+    expect(first.loadLayouts).toHaveBeenCalledOnce()
+    const handle = first.handleRef.current!
+    expect(handle.location('editor')).toBe('grid')
+    const api = handle.getApi()
+    expect(api).toBeTruthy()
+    first.unmount()
+    expect(handle.getApi()).toBeNull()
+    const second = mountSsisDockShell({ strict: true })
+    await flushMicrotasks()
+    expect(second.handleRef.current?.getApi()).not.toBe(api)
+    expect(second.handleRef.current?.location('editor')).toBe('grid')
+  })
+
   it('reveals, tabs, closes, and resets SSIS outer panes while tracking ssisPanes visibility', async () => {
     const { f, host, handleRef } = mountSsisDockShell()
     await flushMicrotasks()

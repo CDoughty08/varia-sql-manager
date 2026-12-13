@@ -97,6 +97,12 @@ npm ci
 npm run dev        # build the backend and start Electron with hot reload
 ```
 
+Each checkout gets its own `npm run dev` profile under `Varia-dev/<checkout hash>` in local application data
+(`%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux).
+It holds settings, connections, saved password ciphertext, query recovery files, browser storage and the search
+index. Keep it private. The development server uses a fixed port per checkout. If the port is busy, free it
+before restarting. The installed app and `npm start` use the regular profile.
+
 ```sh
 npm run build && npm start   # production build, no dev server
 ```
