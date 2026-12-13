@@ -12,26 +12,34 @@ import { columnTitle } from './selection'
 
 export interface ColumnPickerRequest {
   readonly tabId: string
-  readonly entry?: string
-  readonly anchor?: HTMLElement
-  readonly at: number
+  readonly entry: string
+  /** Result handle, query run and orientation must still match, including for clicks before React redraws. */
+  readonly current: () => boolean
+  /** New input or navigation cancels the initial focus. The picker’s own keystrokes must not cancel clicks. */
+  readonly canFocus: () => boolean
 }
 
 const requestTtlMs = 2000
 
 class ColumnPickerRequests {
-  private readonly pending = new Map<string, ColumnPickerRequest>()
+  // Like deferred focus, only the last request can win. A toolbar may never mount if its tab closes.
+  private pending?: ColumnPickerRequest
+  private expiry?: ReturnType<typeof setTimeout>
   private readonly emitter = new Emitter<string>()
 
-  request(tabId: string, entry?: string, anchor?: HTMLElement, now = performance.now()): void {
-    this.pending.set(tabId, { tabId, ...(entry ? { entry } : {}), ...(anchor ? { anchor } : {}), at: now })
-    this.emitter.emit(tabId)
+  request(request: ColumnPickerRequest): void {
+    clearTimeout(this.expiry)
+    this.pending = request
+    this.expiry = setTimeout(() => { this.pending = undefined }, requestTtlMs)
+    this.emitter.emit(request.tabId)
   }
 
-  take(tabId: string, now = performance.now()): ColumnPickerRequest | undefined {
-    const req = this.pending.get(tabId)
-    this.pending.delete(tabId)
-    return req && now - req.at <= requestTtlMs ? req : undefined
+  take(tabId: string): ColumnPickerRequest | undefined {
+    const req = this.pending
+    if (req?.tabId !== tabId) return undefined
+    clearTimeout(this.expiry)
+    this.pending = undefined
+    return req.current() && req.canFocus() ? req : undefined
   }
 
   subscribe(listener: (tabId: string) => void): Disposable {
@@ -54,6 +62,8 @@ export interface ColumnPickerPopoverProps {
   /** Trigger element to anchor below (and restore focus to on Escape). */
   readonly anchor: HTMLElement | null
   readonly id?: string
+  readonly tabId?: string
+  canFocus?(): boolean
   onToggleVisible(column: number): void
   onTogglePin(column: number): { readonly blockedReason?: string } | void
   onMove(column: number, direction: -1 | 1): void
@@ -100,7 +110,7 @@ export function filterPickerColumns(
  * move up/down reordering, click-to-jump scrolling, and Show All / Unpin All / Reset Order quick actions.
  */
 const ColumnPickerPopover = memo(function ColumnPickerPopover({
-  columns, layout, widths, viewportWidth, rowHeader = 0, anchor, id,
+  columns, layout, widths, viewportWidth, rowHeader = 0, anchor, id, tabId, canFocus,
   onToggleVisible, onTogglePin, onMove, onJump, onShowAll, onUnpinAll, onResetOrder, onClose
 }: ColumnPickerPopoverProps) {
   const autoId = useId()
@@ -163,7 +173,7 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
   const closeRef = useRef(onClose)
   closeRef.current = onClose
 
-  // Mount portal in anchor's document body (supports popped-out Results windows) and sync row height to `--varia-row`.
+  // Mount in the owning query’s window and sync row height to `--varia-row`.
   useLayoutEffect(() => {
     const doc = anchor?.ownerDocument ?? document
     setHost(doc.body)
@@ -205,11 +215,14 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
     return () => { win?.removeEventListener('resize', update) }
   }, [anchor, host, filtered.length, notice])
 
-  // Auto-focus search input on mount.
+  // The initial render is hidden until positioned. Do not move focus again when filtering or resizing.
+  const focused = useRef(false)
   useLayoutEffect(() => {
-    if (!host) return
+    if (!place || focused.current) return
+    focused.current = true
+    if (canFocus && !canFocus()) { closeRef.current(false); return }
     searchRef.current?.focus({ preventScroll: true })
-  }, [host])
+  }, [place, canFocus])
 
   // Keep active index bounded when filter shrinks.
   useEffect(() => {
@@ -235,12 +248,15 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
       closeRef.current(false)
     }
     const onBlur = () => closeRef.current(false)
+    const owner = anchor?.closest('[data-output-owner]')
+    owner?.addEventListener('varia-dismiss-output', onBlur)
     const adoption = windows.onDidAdopt(() => {
       if ((anchor?.ownerDocument ?? document).body !== host) closeRef.current(false)
     })
     doc.addEventListener('pointerdown', onPointerDown, true)
     win?.addEventListener('blur', onBlur)
     return () => {
+      owner?.removeEventListener('varia-dismiss-output', onBlur)
       doc.removeEventListener('pointerdown', onPointerDown, true)
       win?.removeEventListener('blur', onBlur)
       adoption.dispose()
@@ -263,7 +279,7 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
       pendingFocusIndexRef.current = undefined
       const doc = anchor?.ownerDocument ?? document
       const activeEl = doc.activeElement
-      const lostFocus = !popoverRef.current?.contains(activeEl) || (activeEl instanceof HTMLButtonElement && activeEl.disabled)
+      const lostFocus = !popoverRef.current?.contains(activeEl) || activeEl?.matches('button:disabled')
       if (lostFocus) {
         const clamped = Math.max(0, Math.min(filtered.length - 1, pendingIdx))
         const replacement = filtered.length > 0 ? rowRefs.current.get(filtered[clamped]) : undefined
@@ -486,6 +502,7 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
   return createPortal(
     <div
       ref={popoverRef}
+      data-output-owner={tabId}
       id={popoverId}
       tabIndex={-1}
       className="state-chip-popover column-picker-popover"

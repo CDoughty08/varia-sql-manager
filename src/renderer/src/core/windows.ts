@@ -21,6 +21,7 @@ export class WindowRegistry {
   private inputVersion = 0
   private focusVersion = 0
   private readonly adoptions = new Set<() => void>()
+  private readonly windowListeners = new Set<() => void>()
   private readonly activeListeners = new Set<() => void>()
   private notifiedActive: Window | undefined
   constructor(readonly main: Window | undefined) {
@@ -68,16 +69,23 @@ export class WindowRegistry {
     const events = ['pointerdown', 'keydown'] as const
     for (const event of events) target.addEventListener(event, used, true)
     target.addEventListener('focus', focused)
+    for (const listener of [...this.windowListeners]) listener()
     this.notifyActive()
     return { dispose: () => {
       for (const event of events) target.removeEventListener(event, used, true)
       target.removeEventListener('focus', focused)
-      this.windows.delete(target)
+      if (!this.windows.delete(target)) return
       this.workspaces.delete(target)
       this.popoutKinds.delete(target)
       if (this.last === target) this.last = undefined
+      for (const listener of [...this.windowListeners]) listener()
       this.notifyActive()
     } }
+  }
+  /** Registration changes include background windows that never receive focus. */
+  onDidChangeWindows(listener: () => void): Disposable {
+    this.windowListeners.add(listener)
+    return { dispose: () => { this.windowListeners.delete(listener) } }
   }
   /** Fires when the active workbench window changes (between the main window and a popout). */
   onDidChangeActive(listener: () => void): Disposable {
@@ -106,6 +114,12 @@ export class WindowRegistry {
   activeDocument(): Document | undefined {
     const target = this.active()
     return target && target !== this.main ? target.document : mainDocument()
+  }
+  /** Monaco can retain text or widget focus in several documents. Limit its command lookup to the input window,
+   *  keeping each window’s local focus and selection intact for native menus and later reactivation. */
+  editorsForInput<T extends { getContainerDomNode?(): { readonly ownerDocument: Document } }>(editors: readonly T[]): readonly T[] {
+    const page = this.activeDocument()
+    return page ? editors.filter(editor => !editor.getContainerDomNode || editor.getContainerDomNode().ownerDocument === page) : editors
   }
   /** The focused element of the window the user is in (`document.activeElement` there). */
   activeElement(): Element | null { return this.activeDocument()?.activeElement ?? null }

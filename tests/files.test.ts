@@ -552,7 +552,7 @@ describe('file commands', () => {
     api.closeQuerySession.mockResolvedValueOnce({ ok: true, value: { closed: true, note: { code: 'commitNotApplied', message: 'Boom' } } })
     await files.close(first.id)
     expect(documents.get(first.id)).toBeUndefined()
-    expect(queries.sessionNote).toHaveBeenCalledExactlyOnceWith(first.id, { code: 'commitNotApplied', message: 'Boom' }, first.name)
+    expect(queries.sessionNote).toHaveBeenCalledExactlyOnceWith(first.id, { code: 'commitNotApplied', message: 'Boom' }, first.name, true)
     const second = documents.create('second.sql', '', 'master', 'server-a')
     queries.confirmSessions.mockImplementation(async () => new Map([[second.id, 'rollback']]))
     api.closeQuerySession.mockResolvedValueOnce({ ok: true, value: { closed: true, note: { code: 'sessionExpired' } } })

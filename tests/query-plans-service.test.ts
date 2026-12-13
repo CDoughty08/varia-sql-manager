@@ -20,6 +20,13 @@ const frame: LivePlanFrame = { batch: 1, iteration: 1, revision: 1, document: { 
 function fixture() {
   const docs = documentFixture(), tab = docs.documents.create('Live.sql', 'SELECT 1', 'master', 'connection')
   const queries = new Store<QuerySnapshot>({}), results = new Store<ReturnType<ResultsService['getSnapshot']>>({}), panes = new PaneService()
+  const hosts = new Store<Record<string, 'main' | 'behind-ssis' | 'popout' | 'minimized'>>({})
+  panes.bindOutput({
+    subscribe: hosts.subscribe,
+    hostVisible: id => !!hosts.getSnapshot()[id] && hosts.getSnapshot()[id] !== 'minimized',
+    onScreen: id => ['main', 'popout'].includes(hosts.getSnapshot()[id]),
+    popout: id => ['popout', 'minimized'].includes(hosts.getSnapshot()[id])
+  })
   const handles: { state: Store<LiveSnapshot>; owner: LiveOwner; dispose: ReturnType<typeof vi.fn>; tick(plan?: LivePlanFrame): void; pending(): () => void }[] = []
   const live = { open: vi.fn<LiveService['open']>((_spec, owner) => {
     const state = new Store<LiveSnapshot>({ connectionId: 'connection', status: 'live', probes: {} })
@@ -48,7 +55,7 @@ function fixture() {
     const snapshot = queries.getSnapshot()
     queries.set({ ...snapshot, [id]: { livePlan: snapshot[id].livePlan, summary: { status: 'completed' } as QueryResult } })
   }
-  return { ...docs, tab, queries, results, panes, handles, service, reserve, begin, start, finish }
+  return { ...docs, tab, queries, results, panes, hosts, handles, service, reserve, begin, start, finish }
 }
 
 describe('query plan lifecycle', () => {
@@ -69,15 +76,13 @@ describe('query plan lifecycle', () => {
     expect(f.handles[0].dispose).toHaveBeenCalledOnce()
     f.service.dispose(); f.documents.dispose(); f.panes.dispose()
   })
-  it('samples the selected run behind SSIS and observes only its current Plan window', () => {
+  it('samples each selected plan behind SSIS and follows it between windows', () => {
     const f = fixture()
     f.start('run')
     const { owner } = f.handles[0], changed = vi.fn()
     const stop = owner.subscribe(changed)
-    const hidden = f.panes.getSnapshot()
-    const selected = { editor: false, plan: true }
-    const grid = { editor: 'grid', plan: 'grid', explorer: 'closed', messages: 'closed', statistics: 'closed', results: 'closed' } as const
-    f.panes.set(hidden, grid, undefined, selected)
+    f.hosts.set({ [f.tab.id]: 'behind-ssis' })
+    f.panes.showPlan(f.tab.id, 'live', 'run')
     const old = f.panes.selectLivePlan(f.tab.id, 'old')
     expect(owner.visible()).toBe(false)
     const current = f.panes.selectLivePlan(f.tab.id, 'run')
@@ -85,48 +90,60 @@ describe('query plan lifecycle', () => {
     expect(owner.visible()).toBe(true)
     expect(owner.popout?.()).toBe(false)
     expect(f.panes.planOnScreen(f.tab.id, 'live', 'run')).toBe(false)
-    const child = () => Object.assign(new EventTarget(), { visibilityState: 'visible', defaultView: { closed: false } })
-    const first = child(), second = child()
-    const move = (page: typeof first) => f.panes.set({ ...hidden, plan: true }, { ...grid, plan: 'window' }, undefined,
-      { ...selected, planPage: page as unknown as Document })
-    move(first)
+    f.hosts.set({ [f.tab.id]: 'popout' })
+    expect(f.panes.planOnScreen(f.tab.id, 'live', 'run')).toBe(true)
     expect(owner.popout?.()).toBe(true)
     expect(owner.visible()).toBe(true)
     changed.mockClear()
-    first.visibilityState = 'hidden'
-    first.dispatchEvent(new Event('visibilitychange'))
+    f.hosts.set({ [f.tab.id]: 'minimized' })
     expect(changed).toHaveBeenCalledOnce()
     expect(owner.visible()).toBe(false)
     const handle = f.handles[0]
     handle.state.set({ ...handle.state.getSnapshot(), status: 'paused' })
     expect(f.service.getSnapshot()[f.tab.id].note).toContain('paused')
-    move(second)
+    f.hosts.set({ [f.tab.id]: 'popout' })
     expect(owner.visible()).toBe(true)
     handle.state.set({ ...handle.state.getSnapshot(), status: 'live' })
     expect(f.service.getSnapshot()[f.tab.id].note).toBe('Waiting for the next live sample.')
-    changed.mockClear()
-    first.dispatchEvent(new Event('visibilitychange'))
-    expect(changed).not.toHaveBeenCalled()
-    second.defaultView.closed = true
-    expect(owner.visible()).toBe(false)
-    f.panes.set(hidden, grid, undefined, selected)
+    f.hosts.set({ [f.tab.id]: 'behind-ssis' })
+    expect(owner.popout?.()).toBe(false)
     expect(owner.visible()).toBe(true)
     current()
     expect(owner.visible()).toBe(false)
     stop()
     f.service.dispose(); f.documents.dispose(); f.panes.dispose()
   })
+  it('samples two visible queries independently of activation, minimization and the main workspace', () => {
+    const f = fixture()
+    const a = f.tab.id, b = f.documents.create('Live.sql', 'SELECT 2', 'master', 'connection').id
+    f.start('first', a)
+    f.start('second', b)
+    f.panes.selectLivePlan(a, 'first')
+    f.panes.selectLivePlan(b, 'second')
+    const visibility = () => f.handles.map(({ owner }) => [owner.visible(), owner.popout?.()])
+    f.hosts.set({ [a]: 'behind-ssis', [b]: 'popout' })
+    expect(visibility()).toEqual([[true, false], [true, true]])
+    f.hosts.set({ [a]: 'main', [b]: 'minimized' })
+    expect(visibility()).toEqual([[true, false], [false, true]])
+    f.documents.activate(a)
+    f.hosts.set({ [b]: 'popout' })
+    expect(visibility()).toEqual([[false, false], [true, true]])
+    f.service.dispose(); f.documents.dispose(); f.panes.dispose()
+  })
+
   it('keeps its last sample while hidden and stops its subscription on completion', () => {
     const f = fixture()
     f.start('run')
     const handle = f.handles[0]
     expect(handle.owner.visible()).toBe(false)
-    f.panes.set({ ...f.panes.getSnapshot(), plan: true })
+    f.hosts.set({ [f.tab.id]: 'main' })
     expect(handle.owner.visible()).toBe(false)
     f.panes.selectLivePlan(f.tab.id, 'run')
     expect(handle.owner.visible()).toBe(true)
     handle.tick()
     f.documents.create('Other.sql', '', 'master', 'connection')
+    expect(handle.owner.visible()).toBe(true)
+    f.hosts.set({})
     expect(handle.owner.visible()).toBe(false)
     expect(f.service.getSnapshot()[f.tab.id].model.statements).toHaveLength(1)
     f.queries.set({ [f.tab.id]: { livePlan: { queryId: 'run', connectionId: 'connection' }, error: 'Cancelled' } })

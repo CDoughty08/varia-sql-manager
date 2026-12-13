@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { QueryResult } from '../../../shared/contracts'
+import { focusOutput } from '../contributions/output-focus'
+import { argsFor, outputTarget } from '../menus/targets'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
@@ -138,7 +140,8 @@ export const keysOf = (sort: GridSort | undefined) => (sort?.keys.map(key => `${
  * shell with its own source (LiveGridPane).
  */
 function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, sort, view, group, bare, incompleteNoted, onFocus, onWide }: ResultGridProps) {
-  const { results, commands, gridStats, panes, settings, resultsSearch, highlights, compare, pivot, queries, resultVisibility, resultMemory, documents } = useWorkbench()
+  const workbench = useWorkbench()
+  const { results, commands, gridStats, panes, settings, resultsSearch, highlights, compare, pivot, queries, resultVisibility, resultMemory, documents } = workbench
   // The tab's engine: a BigQuery result's strips say where its limits are set.
   const provider = useSyncExternalStore(documents.subscribe, () => documents.get(tabId)?.provider)
   // The query still running that made the rows shown: an estimate runs without results, and a finished run's results stay
@@ -310,7 +313,10 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
       },
       onFirstCell: () => results.selectionChanged(),
       // Edit › Copy's copy event; Ctrl+C and Ctrl+A are the catalogue's output.copy and output.selectAll.
-      onCopy: () => { void commands.execute('output.copy', undefined, 'keybinding') },
+      onCopy: () => {
+        const target = rootEl.current && outputTarget(rootEl.current)
+        if (target) void commands.execute('output.copy', argsFor({ ...target, drawn: shownRef.current.handle }), 'keybinding')
+      },
       onEscape: () => results.cancelTabJob(tabId),
       onWide: wide => latest.current.onWide?.(key, wide),
       onOpenValue: (row, column) => {
@@ -493,9 +499,10 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     }
   }, [tabId, key])
   const goTo = useCallback((target: EntryKey) => {
+    if (results.currentEntry(tabId, key)?.handle !== entry.handle || !results.currentEntry(tabId, target)) return
     results.focusEntry(tabId, target)
-    focusResultGrid(rootEl.current?.ownerDocument, tabId, target)
-  }, [results, tabId])
+    focusOutput(workbench, tabId, { entry: target })
+  }, [workbench, results, tabId, key, entry.handle])
   const lead: StripLead | undefined = compared && sources?.length === 2 && note === compareNote
     ? { links: sources.map(source => source.entry === undefined ? { label: source.name, closed: true, title: `${source.name} was closed after it was compared` } : { label: source.name, title: `Go to ${source.name}`, run: () => goTo(source.entry!) }), detail: [compareDetails(compared), highlightText(marked, { comparison: true })].filter(Boolean).join(' ') }
     : undefined
@@ -543,15 +550,6 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     strip={note ? { text: note, ...action ? { action } : {}, ...lead ? { lead } : {}, ...quiet ? { quiet } : {} } : undefined} {...rerun ? { expired: { ...rerun, ...expiredMark ? { shown: true } : {}, seen: onExpired } } : {}} rootRef={setRootEl}
     summary={snapshot.state === 'open' || shownRows > 0 || turnedView || !!sort?.filters.length ? <SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? entryNumber(entry)} /> : undefined}
     head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined} />
-}
-
-/** Gives the keyboard focus to a result's grid in `owner` (a popped-out pane has its own document). A grid just added, or
- *  one a layout mounts only once it is selected (Tabs), is drawn a few frames later: it is looked for at each of the next
- *  few frames, and given up on after them. */
-export function focusResultGrid(owner: Document | undefined, tabId: string, key: EntryKey, frames = 10): void {
-  const grid = owner?.querySelector<HTMLElement>(`[data-result-grid][data-tab-id="${CSS.escape(tabId)}"][data-result-entry="${CSS.escape(key)}"]`)
-  if (grid) grid.focus()
-  else if (frames > 0) owner?.defaultView?.requestAnimationFrame(() => focusResultGrid(owner, tabId, key, frames - 1))
 }
 
 /**

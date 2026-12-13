@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 // The benchmark floor checker (scripts/check-bench.mjs) and tests/bench/floors.json, which CI enforces on Linux.
 interface Spec { title: string; unit: string; better: 'higher' | 'lower'; target: number; floor: number | null; live?: boolean }
 interface Floors { metrics: Record<string, Spec> }
-interface Result { harness: 'node' | 'e2e' | 'grid' | 'startup'; live?: boolean; view?: { width: number; height: number }; platform?: string; arch?: string; cpus?: number; cpu?: string; node?: string; metrics: Record<string, { value: number; unit: string }> }
+interface Result { harness: 'node' | 'e2e' | 'grid' | 'startup'; live?: boolean; stress?: boolean; view?: { width: number; height: number }; platform?: string; arch?: string; cpus?: number; cpu?: string; node?: string; metrics: Record<string, { value: number; unit: string }> }
 interface Row { id: string; status: 'target' | 'floor' | 'below' | 'report' | 'missing'; required: boolean }
 interface CheckBench { compare(floors: Floors, results: Result[]): Row[]; failed(rows: Row[]): Row[]; markdown(rows: Row[], results: Result[]): string }
 
@@ -33,6 +33,22 @@ describe('benchmark floors', () => {
       expect(floors.metrics[id].floor, id).not.toBeNull()
     }
     expect(floors.metrics['e2e.copy64MiB.eventLoopP99Ms'].floor).toBeNull()
+    const outputs = Object.keys(floors.metrics).filter(id => id.startsWith('grid.output.'))
+    expect(outputs).toHaveLength(13)
+    expect(floors.metrics['grid.output.firstRevealMs'].floor).toBeNull()
+    expect(floors.metrics['grid.output.remountMs'].floor).toBe(500)
+    for (const id of outputs) {
+      if (id !== 'grid.output.firstRevealMs') expect(floors.metrics[id].floor, id).not.toBeNull()
+    }
+    expect(floors.metrics['grid.output.readPeak'].floor).toBe(20)
+  })
+
+  it('include work done before the benchmark key handler and finish on the next frame', () => {
+    const source = readFileSync('scripts/fixtures/output-bench.mjs', 'utf8')
+    const key = source.slice(source.indexOf('async function keyToPaint'), source.indexOf('export async function revealOutput'))
+    expect(key).toMatch(/observer\.observe\([\s\S]*?const start = event =>[\s\S]*?at = event\.timeStamp\s+check\(\)/)
+    expect(key.match(/requestAnimationFrame\(/g)).toHaveLength(1)
+    expect(key).toContain('performance.now() - at')
   })
 
   // A jump's main-thread task time is measured around the wait for its paint. A wait that looked at the view every
@@ -115,6 +131,10 @@ describe('benchmark floors', () => {
       { harness: 'grid', live: false, view: { width: 1600, height: 1000 }, platform: 'linux', arch: 'x64', cpus: 2, cpu: 'Test CPU', node: 'v24.0.0', metrics: { 'grid.wheel.frameP95Ms': { value: 2.5, unit: 'ms' } } }
     ]
     const table = markdown(compare(floors, results), results)
+    expect(table).not.toContain('stress (--stress)')
+    const grid = results.find(result => result.harness === 'grid')!
+    expect(markdown([], [{ ...grid, stress: true }])).toContain(', stress (--stress)')
+    expect(markdown([], [{ ...grid, stress: false }])).toContain(', standard')
     expect(table).toContain('- node: linux x64, 4 × Test CPU, Node v24.0.0')
     expect(table).toContain('- grid: linux x64, 2 × Test CPU, Node v24.0.0, 1600 × 1000 window, no live SQL')
     expect(table).toMatch(/\| Grid: frame\(\) during a 3 s wheel scroll over 1,000,000 rows, p95 \| 2\.5 ms \| ≤ 3 ms \| ≤ 8 ms \| meets target \|/)

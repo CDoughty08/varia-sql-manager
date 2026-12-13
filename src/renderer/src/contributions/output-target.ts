@@ -3,6 +3,7 @@ import type { Workbench } from '../core/workbench'
 import { pendingFocusedWindow } from '../core/focus'
 import { windows } from '../core/windows'
 import { outputOf, type MenuTargetService, type OutputTarget } from '../menus/targets'
+import { focusedOutputOwner } from './output-focus'
 import { isSummaryActive, type ResultsService } from '../results/ResultsService'
 
 /** The Query Output view that has focus, read as its menu would be: keys and the Edit menu act on it. */
@@ -42,15 +43,33 @@ export function outputRun({ documents, results, menuTargets }: Sources, args?: C
   if (args?.target && !view || view?.view === 'live') return undefined
   const named = view?.tabId ?? args?.tabId
   if (named === undefined && (args?.outputQueryId !== undefined || args?.outputEntry !== undefined)) return undefined
-  const tabId = named ?? documents.getSnapshot().activeId
+  const tabId = named ?? focusedOutputOwner() ?? documents.getSnapshot().activeId
   const tab = tabId ? results.getSnapshot()[tabId] : undefined
   if (!tab || view?.queryId !== undefined && view.queryId !== tab.queryId) return undefined
   if (args?.outputQueryId !== undefined && args.outputQueryId !== tab.queryId) return undefined
-  if (args?.outputEntry === null && !isSummaryActive(tab)) return undefined
+  if (args?.outputEntry === null && (!isSummaryActive(tab) || view?.view === 'grid')) return undefined
+  if (args?.outputEntry && view?.view === 'grid' && (args.outputEntry.key !== view.entry || !currentGrid(results, tabId, args.outputEntry.key, args.outputEntry))) return undefined
   const key = view?.view === 'grid' ? view.entry : args?.outputEntry?.key
-  const grid = key !== undefined ? currentGrid(results, tabId, key, view ?? args?.outputEntry ?? undefined) : undefined
+  const grid = key !== undefined ? currentGrid(results, tabId, key, view?.view === 'grid' ? view : args?.outputEntry ?? undefined) : undefined
   if ((view?.view === 'grid' || args?.outputEntry) && !grid) return undefined
   return { tabId, tab, view, grid }
+}
+
+/** Freeze the run and any grid a tool would use before a menu or palette can restore another control’s focus.
+ *  Compare requires a used grid. Save and Transpose can also use the first grid. */
+export function captureTool(sources: Sources, args?: CommandArgs, fallback?: 'used' | 'first'): CommandArgs | undefined {
+  const target = commandView(sources.menuTargets, args)
+  if (target?.view === 'live') return { ...args, target }
+  const run = outputRun(sources, args, target)
+  if (!run) return args
+  const { tab, tabId, grid } = run
+  const entry = grid?.set ?? (fallback === 'first' ? sources.results.focusedEntry(tabId)
+    : fallback === 'used' && tab.focused ? sources.results.currentEntry(tabId, tab.focused) : undefined)
+  return {
+    ...args, tabId, outputQueryId: tab.queryId,
+    ...target && (target.view === 'grid' || fallback !== 'used') ? { target } : {},
+    ...entry && args?.outputEntry === undefined ? { outputEntry: { key: entry.key, result: entry.handle.key } } : {}
+  }
 }
 
 /** Grid tools also accept the named query's last grid from its toolbar or the palette. */

@@ -16,8 +16,8 @@ export function ownDiffEditor(
   function dispose() {
     if (disposed) return
     disposed = true
-    // Monaco can defer releasing the editor's reference after detach. Explicitly dispose
-    // our view model to cancel pending comparisons while both text models still exist.
+    // Monaco 0.58 never disposes the view model behind setModel, even when it created it.
+    // Dispose it after the editor to cancel comparisons before either text model is released.
     for (const release of [
       () => diff.setModel(null),
       () => diff.dispose(),

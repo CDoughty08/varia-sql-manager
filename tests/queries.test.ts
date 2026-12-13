@@ -59,6 +59,23 @@ function estimateFixture() {
   return { ...f, onScreen, create, state, characters, fill }
 }
 describe('query orchestration', () => {
+  it('announces an estimate only after publishing its outcome and ignores a forgotten request', async () => {
+    const f = fixture(), finished: string[] = []
+    f.bus.subscribe(event => {
+      if (event.type !== 'query.estimateFinished') return
+      const state = f.queries.getSnapshot()[event.tabId]
+      if (!state?.running && state?.estimated?.requestId === event.requestId) finished.push(event.requestId)
+    })
+    await f.queries.estimate(f.tab.id)
+    const pending = deferred<Awaited<ReturnType<VariaApi['estimatePlan']>>>()
+    f.queryApi.estimatePlan.mockReturnValueOnce(pending.promise)
+    const run = f.queries.estimate(f.tab.id)
+    f.queries.forget(f.tab.id)
+    pending.resolve(estimateResponse(32))
+    await run
+    expect(finished).toEqual([f.queryApi.estimatePlan.mock.calls[0][0].requestId])
+    expect(f.events.filter(event => event.type === 'query.estimateFinished')).toHaveLength(1)
+  })
   it('collects session choices without cancelling an execution until the complete preflight is applied', async () => {
     const f = fixture(), pending = deferred<ApiResult<QueryResult>>()
     f.queryApi.execute.mockReturnValueOnce(pending.promise)
@@ -1004,9 +1021,9 @@ describe('BigQuery execution', () => {
     const notify = vi.fn<(text: string) => void>(); queries.notify = notify
     const tab = docs.documents.create('orders.sql', 'SELECT 1', 'sales')
     queries.addSessionMessage(tab.id, 'Waiting for the job.')
-    expect(addMessage).toHaveBeenLastCalledWith(tab.id, 'Waiting for the job.', 'info')
+    expect(addMessage).toHaveBeenLastCalledWith(tab.id, 'Waiting for the job.', 'info', false)
     queries.sessionNote(tab.id, { code: 'abortFailed', message: 'Access Denied' })
-    expect(addMessage).toHaveBeenLastCalledWith(tab.id, expect.stringMatching(/^orders\.sql: Varia could not end the BigQuery session \(Access Denied\)/), 'error')
+    expect(addMessage).toHaveBeenLastCalledWith(tab.id, expect.stringMatching(/^orders\.sql: Varia could not end the BigQuery session \(Access Denied\)/), 'error', false)
     expect(notify).not.toHaveBeenCalled()
     queries.sessionNote('gone', { code: 'commitNotApplied', message: 'Boom' }, 'old.sql')
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^old\.sql: the commit was not applied/))

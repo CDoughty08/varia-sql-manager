@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
-import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputEmpty, outputPane, outputStatus, queryBarButton, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputAnnouncer, outputView, outputEmpty, outputPane, outputStatus, queryBarButton, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-results-profile-'))
@@ -176,12 +176,18 @@ try {
   await strip('Result 1').getByRole('button', { name: 'Load into memory', exact: true }).click()
   // The load reads the job's rows again from the first, with jobs.getQueryResults, past the block cache.
   await expect.poll(() => fake.results.slice(pagesBefore).some(read => read.table === table && read.start === 0), { timeout: 60000 }).toBe(true)
+  // The query announces its informational message in place. Info alone has no Messages strip.
+  const loadedMessage = 'The result was loaded into memory.'
+  await expect(outputAnnouncer(page)).toContainText(loadedMessage, { timeout: 60000 })
+  await expect(outputView(page, /^Results/)).toHaveAttribute('aria-selected', 'true')
   await expect.poll(() => stripText('Result 1'), { timeout: 60000 }).not.toMatch(/windowed in BigQuery|Loading into memory/)
   await gridCell(resultGrid(page, 'Result 1'), 0, 0).click()
   await page.keyboard.press('Control+End')
   await expect(gridCell(resultGrid(page, 'Result 1'), 59_999, 1)).toHaveText('row 59999', { timeout: 30000 })
   expect(await stripText('Result 1')).not.toMatch(/windowed in BigQuery/)
   expect(fake.inserted.length).toBe(loaded)
+  await expect(outputView(page, /^Results/)).toHaveAttribute('aria-selected', 'true')
+  await page.screenshot({ path: resolve('artifacts', 'bigquery-loaded-results.png') })
   console.log('BigQuery results checks: Load into memory reads a windowed result into memory in place, with no job.')
 
   // Automatically, by size: the same query's 60,000 short rows fit half the room the query may take, so they stay in memory.

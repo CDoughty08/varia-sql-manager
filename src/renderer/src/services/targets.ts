@@ -51,7 +51,7 @@ export class TargetService {
    * transaction is committed or rolled back as the user answers, and Cancel leaves the query where it was. Choosing the
    * server it already uses keeps the session, with its open transaction, temp tables, and SET options.
    */
-  async changeConnection(tabId: string, connectionId?: string): Promise<void> {
+  async changeConnection(tabId: string, connectionId?: string, direct = false): Promise<void> {
     const document = this.documents.get(tabId)
     if (!document || !isQueryDocument(document) || document.multiMode) return
     const candidate = connectionId === undefined ? undefined : this.connections.get(connectionId)
@@ -66,8 +66,8 @@ export class TargetService {
     await this.runDocumentTask(async () => {
       const plan = await this.queries.confirmSessions(next ? 'changeConnection' : 'disconnectQuery', [tabId], next ? { bigQuery: isBigQueryConnection(next) } : undefined)
       if (!plan) return
-      const note = await this.documents.endSession(tabId, plan.get(tabId))
-      if (note) this.queries.sessionNote?.(tabId, note)
+      const note = await this.documents.endSession(tabId, plan.get(tabId), { direct })
+      if (note) this.queries.sessionNote?.(tabId, note, undefined, direct)
       if (next) {
         const current = this.connections.get(next.id)
         if (!isLiveConnection(current) || current.generation !== next.generation || targetId && this.targetForConnection(next.id) !== targetId)
@@ -82,7 +82,7 @@ export class TargetService {
    * Cancel leaves the query as it was. `ended` runs once the session has ended, just before the switch (the drop releases
    * the query's results there). Returns whether the query switched.
    */
-  async toMultiServer(tabId: string, targets: readonly MultiDocumentTarget[], ended?: () => void): Promise<boolean> {
+  async toMultiServer(tabId: string, targets: readonly MultiDocumentTarget[], ended?: () => void, direct = false): Promise<boolean> {
     const document = this.documents.get(tabId)
     if (!document || !isQueryDocument(document) || document.multiMode || !targets.length) return false
     const live = (target: MultiDocumentTarget) => {
@@ -94,13 +94,13 @@ export class TargetService {
     await this.runDocumentTask(async () => {
       const plan = await this.queries.confirmSessions('changeConnection', [tabId], { bigQuery: targets[0]!.provider === 'bigquery' })
       if (!plan) return
-      const note = await this.documents.endSession(tabId, plan.get(tabId))
+      const note = await this.documents.endSession(tabId, plan.get(tabId), { direct })
       const now = this.documents.get(tabId)
       if (!now || now.multiMode || targets.some((target, index) => live(target) !== generations[index]))
         throw new Error('A server changed while ending the query session. Drag the servers onto the query again.')
       ended?.()
       this.documents.toMultiServer(tabId, targets)
-      if (note) this.queries.sessionNote?.(tabId, note)
+      if (note) this.queries.sessionNote?.(tabId, note, undefined, direct)
       switched = true
     })
     return switched
@@ -126,9 +126,9 @@ export class TargetService {
       // A running query is asked about first (Cancel Query and Switch), then an open transaction, as on close.
       const plan = await this.queries.confirmSessions('switchLocation', [tabId])
       if (!plan || this.documents.get(tabId)?.connectionId !== connectionId) return
-      const note = await this.documents.endSession(tabId, plan.get(tabId))
+      const note = await this.documents.endSession(tabId, plan.get(tabId), { direct: true })
       this.queries.sessionEnded?.(tabId)
-      if (note) this.queries.sessionNote?.(tabId, note)
+      if (note) this.queries.sessionNote?.(tabId, note, undefined, true)
       this.update(tabId, { database: dataset })
     })
   }
@@ -148,9 +148,9 @@ export class TargetService {
       const plan = await this.queries.confirmSessions('freshMode', [tabId])
       if (!plan || this.documents.get(tabId)?.connectionId !== connectionId) return
       if (connectionId) {
-        const note = await this.documents.endSession(tabId, plan.get(tabId))
+        const note = await this.documents.endSession(tabId, plan.get(tabId), { direct: true })
         this.queries.sessionEnded?.(tabId)
-        if (note) this.queries.sessionNote?.(tabId, note)
+        if (note) this.queries.sessionNote?.(tabId, note, undefined, true)
       }
       this.documents.update(tabId, { bigQueryMode: mode })
       switched = true

@@ -320,16 +320,26 @@ internal static class ColdSearchChecks
             $"T-5: database chip returns only SalesDb cold hits ({scopedCold.Count})");
 
         // Pinned generation replaced mid-scan -> skipped & marked partial!
-        var pinHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "InvoiceCalc", In: "definitions", Database: "SalesDb", Surface: "tab:pin"), CancellationToken.None);
+        // The writer can take longer than the idle timeout under load. Test idle expiry separately
+        // in LifecycleCapIdleCloseAndClearAsync and require the scan to account for the pinned unit here.
         var salesV2 = BuildSqlUnit(service.Budget, service.Pool, "SalesDb", b =>
         {
             AddObj(b, "procedure", "storedProcedures", "dbo", "NewProc", "CREATE PROC dbo.NewProc AS SELECT 1;");
         }, modules: 1);
         salesV2.Number = service.Store.ReadNumber();
+        service.Limits.ColdIdleTimeout = TimeSpan.Zero;
+        var pinnedGeneration = sales.Generation;
+        var pinHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "InvoiceCalc", In: "definitions", Database: "SalesDb", Surface: "tab:pin"), CancellationToken.None);
+        check(pinnedGeneration > 0 && pinHot.Cold is { UnitsTotal: 1 }, "T-5: search starts with one saved SalesDb unit");
         conn.Put(salesV2);
         await service.Store.Idle();
-        var (_, _, _, pinPartial) = await DrainColdAsync(service, connId, pinHot.Cold!.SearchId);
-        check(pinPartial, "T-5: unit whose pinned generation was replaced mid-scan is skipped and marks search partial");
+        check(salesV2.DiskCopy == IndexDiskCopy.Saved && salesV2.Generation > pinnedGeneration,
+            $"T-5: replacement saved before first batch (before={pinnedGeneration}, after={salesV2.Generation}, copy={salesV2.DiskCopy})");
+        var (pinHits, pinPatches, pinAdded, pinPartial) = await DrainColdAsync(service, connId, pinHot.Cold!.SearchId,
+            batch => check(batch is { UnitsDone: 1, UnitsTotal: 1 },
+                $"T-5: scan accounted for the pinned unit (units={batch.UnitsDone}/{batch.UnitsTotal}, elapsed={batch.ElapsedMs}ms)"));
+        check(pinPartial && pinHits.Count == 0 && pinPatches.Count == 0 && pinAdded == 0,
+            "T-5: unit whose pinned generation was replaced mid-scan is skipped and marks search partial");
     }
 
     // ---- 5. Pre-filter equivalence vs full scan + BigQuery column Type + raw UTF-16 + non-ASCII ----
@@ -1090,7 +1100,7 @@ internal static class ColdSearchChecks
     // ---- Helpers ----
 
     private static async Task<(List<ObjectSearchHit> Hits, List<ObjectSearchPatch> Patches, int TotalAdded, bool Partial)> DrainColdAsync(
-        ObjectSearchService service, string connectionId, string searchId)
+        ObjectSearchService service, string connectionId, string searchId, Action<ObjectSearchMoreResult>? onDone = null)
     {
         var hits = new List<ObjectSearchHit>();
         var patches = new List<ObjectSearchPatch>();
@@ -1103,7 +1113,11 @@ internal static class ColdSearchChecks
             patches.AddRange(batch.Patches);
             total += batch.TotalAdded;
             partial |= batch.Partial;
-            if (batch.Done) return (hits, patches, total, partial);
+            if (batch.Done)
+            {
+                onDone?.Invoke(batch);
+                return (hits, patches, total, partial);
+            }
         }
         throw new InvalidOperationException("Cold search did not complete within 200 batches.");
     }

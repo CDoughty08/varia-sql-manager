@@ -334,14 +334,14 @@ export function pickerSummary(rows: readonly PickerRow[], shown: number): string
  */
 export const pickerRequestMs = 2000
 class PickerRequests {
-  private readonly pending = new Map<string, number>()
+  private readonly pending = new Map<string, { at: number; current?: () => boolean }>()
   private readonly emitter = new Emitter<string>()
-  request(tabId: string, now = performance.now()): void { this.pending.set(tabId, now); this.emitter.emit(tabId) }
+  request(tabId: string, now = performance.now(), current?: () => boolean): void { this.pending.set(tabId, { at: now, current }); this.emitter.emit(tabId) }
   /** Whether a request for the tab was waiting and is still fresh; it is taken either way. */
   take(tabId: string, now = performance.now()): boolean {
-    const at = this.pending.get(tabId)
+    const request = this.pending.get(tabId)
     this.pending.delete(tabId)
-    return at !== undefined && now - at <= pickerRequestMs
+    return request !== undefined && now - request.at <= pickerRequestMs && (request.current?.() ?? true)
   }
   subscribe(listener: (tabId: string) => void): Disposable { return this.emitter.subscribe(listener) }
 }
@@ -354,14 +354,16 @@ export const pickerRequests = new PickerRequests()
  * command) takes the request when it mounts, as Go to Result…'s picker does; one no stack took in time lapses.
  */
 class StackReveals {
-  private readonly pending = new Map<string, { readonly key: EntryKey; readonly at: number }>()
+  private readonly pending = new Map<string, { readonly key: EntryKey; readonly at: number; readonly current?: () => boolean }>()
   private readonly emitter = new Emitter<string>()
-  request(tabId: string, key: EntryKey, now = performance.now()): void { this.pending.set(tabId, { key, at: now }); this.emitter.emit(tabId) }
+  request(tabId: string, key: EntryKey, now = performance.now(), current?: () => boolean): void { this.pending.set(tabId, { key, at: now, current }); this.emitter.emit(tabId) }
   /** The view a request for the tab asked for, if one waits and is still fresh; it is taken either way. */
-  take(tabId: string, now = performance.now()): EntryKey | undefined {
+  take(tabId: string, now = performance.now()): EntryKey | undefined { return this.takeRequest(tabId, now)?.key }
+  /** A virtual stack can mount the grid several frames after it accepts the request. Retain the guard until focus. */
+  takeRequest(tabId: string, now = performance.now()) {
     const request = this.pending.get(tabId)
     this.pending.delete(tabId)
-    return request && now - request.at <= pickerRequestMs ? request.key : undefined
+    return request && now - request.at <= pickerRequestMs && (request.current?.() ?? true) ? request : undefined
   }
   subscribe(listener: (tabId: string) => void): Disposable { return this.emitter.subscribe(listener) }
 }

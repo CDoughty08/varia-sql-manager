@@ -5,7 +5,9 @@ import { join, resolve, sep } from 'node:path'
 import { createDockview, type IContentRenderer } from 'dockview-react'
 import { LayoutStore } from '../src/main/layout-store'
 import { defaultSsisLayout, emptySsisLayoutState, parseSsisLayoutFile, parseSsisLayoutState, ssisLayoutFile } from '../src/shared/ssis-studio/layouts'
-import { canPopOut, dockReference, emptyLayoutState, hidesHeader, layoutFile, outputIndex, paneIds, paneTitles, parseLayoutFile, parseLayoutState, parseWorkspaceLayout, withoutHeaderState, type PaneId, type WorkspaceLayout } from '../src/shared/layouts'
+import { dockReference, hidesHeader, withoutHeaderState, type PaneId as DockPaneId } from '../src/shared/layouts'
+import { canPopOut, emptyLayoutState, layoutFile, paneIds, paneTitles, parseLayoutFile, parseLayoutState, parseWorkspaceLayout, type PaneId, type WorkspaceLayout } from '../src/shared/legacy-sql-layouts'
+import { legacyLayoutStore } from './fixtures/legacy-layout-store'
 
 const dockviewCleanups: (() => void)[] = []
 
@@ -36,7 +38,7 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true })
 })
 
-describe('workspace layout validation', () => {
+describe('legacy workspace layout validation', () => {
   it('restores the optional statistics pane and leaves older layouts without it valid', () => {
     const layout = fixture()
     expect(layout.panels.statistics).toBeUndefined()
@@ -192,7 +194,7 @@ describe('version 1 layouts', () => {
     expect(layoutFile(imported).version).toBe(3)
     const path = join(directory, 'preferences.json')
     await writeFile(path, JSON.stringify({ version: 1, current: floating, saved: [] }))
-    const store = new LayoutStore(path), loaded = await store.load()
+    const store = legacyLayoutStore(path), loaded = await store.load()
     expect(loaded.warning).toBeUndefined()
     expect((await readdir(directory)).some(name => name.includes('.invalid-'))).toBe(false)
     expect(loaded.state.current).not.toHaveProperty('floatingGroups')
@@ -207,42 +209,25 @@ describe('version 1 layouts', () => {
     expect(() => parseLayoutFile({ kind: 'varia-workspace-layout', version: 1, layout: fixture() })).toThrow('unknown panel')
     const path = join(directory, 'preferences.json')
     await writeFile(path, JSON.stringify({ version: 1, current: fixture(), saved: [] }))
-    const loaded = await new LayoutStore(path).load()
+    const loaded = await legacyLayoutStore(path).load()
     expect(loaded.state).toEqual(emptyLayoutState())
     expect(loaded.warning).toContain('preserved')
     expect((await readdir(directory)).some(name => name.includes('.invalid-'))).toBe(true)
   })
 })
 
-describe('output panel order', () => {
-  it('puts an output panel after those before it in Results, Messages, Execution plan, else before those after it, else last', () => {
-    expect(outputIndex('messages', ['results', 'plan'])).toBe(1)
-    expect(outputIndex('results', ['messages', 'plan'])).toBe(0)
-    expect(outputIndex('plan', ['explorer', 'results', 'messages', 'editor'])).toBe(3)
-    expect(outputIndex('messages', ['explorer', 'plan'])).toBe(1)
-    expect(outputIndex('results', ['explorer', 'editor'])).toBeUndefined()
-  })
-})
-
 describe('dock headers', () => {
-  it('hide only for a docked group with one panel or only output panels, unless panel tabs are shown', () => {
+  it('hide only for a docked group with one panel, unless panel tabs are shown', () => {
     expect([hidesHeader({ location: 'grid', panels: ['editor'] }, false), hidesHeader({ location: 'grid', panels: ['editor', 'explorer'] }, false),
       hidesHeader({ location: 'popout', panels: ['editor'] }, false), hidesHeader({ location: 'grid', panels: ['editor'] }, true)]).toEqual([true, false, false, false])
-    // The output panels' toolbars tab between them, so their group needs no dock tabs; tabbed with another panel it does.
-    expect([hidesHeader({ location: 'grid', panels: ['results', 'messages', 'plan'] }, false), hidesHeader({ location: 'grid', panels: ['messages', 'plan'] }, false),
-      hidesHeader({ location: 'grid', panels: ['results', 'explorer'] }, false),
-      hidesHeader({ location: 'grid', panels: ['results', 'messages', 'plan'] }, true), hidesHeader({ location: 'grid', panels: [] }, false)]).toEqual([true, true, false, false, false])
+    expect(hidesHeader({ location: 'grid', panels: [] }, false)).toBe(false)
   })
-  it('dock a panel beside a docked panel, never inside a popout window, or at the grid\'s edge when none is docked', () => {
-    const at = (id: PaneId, panels: [string, string][]) => dockReference(id, panels.map(([panel, location]) => ({ id: panel, location })))?.id
-    expect(at('results', [['explorer', 'grid'], ['editor', 'grid'], ['results', 'grid']])).toBe('editor')
-    expect(at('editor', [['explorer', 'grid'], ['editor', 'grid'], ['results', 'grid']])).toBe('explorer')
-    // The preferred panel is popped out: another docked one stands in for it.
-    expect(at('editor', [['explorer', 'popout'], ['editor', 'grid'], ['results', 'grid']])).toBe('results')
-    expect(at('results', [['explorer', 'grid'], ['editor', 'popout'], ['results', 'grid']])).toBe('explorer')
-    expect(at('explorer', [['explorer', 'popout'], ['editor', 'popout'], ['results', 'grid']])).toBe('results')
+  it('docks only against the other grid panel', () => {
+    const at = (id: DockPaneId, panels: [DockPaneId, string][]) => dockReference(id, panels.map(([panel, location]) => ({ id: panel, location })))?.id
+    expect(at('explorer', [['explorer', 'grid'], ['editor', 'grid']])).toBe('editor')
+    expect(at('editor', [['explorer', 'grid'], ['editor', 'grid']])).toBe('explorer')
     expect(at('editor', [['explorer', 'popout'], ['editor', 'grid']])).toBeUndefined()
-    expect(at('editor', [['explorer', 'popout'], ['editor', 'popout'], ['results', 'popout']])).toBeUndefined()
+    expect(at('explorer', [['explorer', 'grid']])).toBeUndefined()
   })
   it('stay out of saved layouts, so loading one follows the rule rather than the save', () => {
     const layout = fixture()
@@ -446,7 +431,7 @@ describe('legacy floatingGroups migration', () => {
     const legacyCurrent = { ...base, activeGroup: 'floating', floatingGroups: [{ data: { id: 'floating', views: ['plan'], activeView: 'plan' }, position: pos }] }
     const path = join(directory, 'preferences.json')
     await writeFile(path, JSON.stringify({ version, current: legacyCurrent, saved: [] }))
-    const store = new LayoutStore(path), loaded = await store.load()
+    const store = legacyLayoutStore(path), loaded = await store.load()
     expect(loaded.warning).toBeUndefined()
     expect((await readdir(directory)).some(name => name.includes('.invalid-'))).toBe(false)
     expect(loaded.state.version).toBe(3)
@@ -461,18 +446,18 @@ describe('legacy floatingGroups migration', () => {
 describe('layout preferences and files', () => {
   it('remembers current and named layouts across store instances and serializes concurrent writes', async () => {
     const path = join(directory, 'preferences.json')
-    const store = new LayoutStore(path)
+    const store = legacyLayoutStore(path)
     expect((await store.load()).state).toEqual(emptyLayoutState())
     const first = { version: 3 as const, current: fixture(), saved: [{ id: crypto.randomUUID(), name: 'Analysis', layout: fixture() }] }
     const last = { ...first, saved: [{ ...first.saved[0], name: 'Last write' }] }
     await Promise.all([store.save(first), store.save(last)])
-    expect((await new LayoutStore(path).load()).state).toEqual(last)
+    expect((await legacyLayoutStore(path).load()).state).toEqual(last)
     expect((await readdir(directory)).filter(name => name.endsWith('.tmp'))).toEqual([])
   })
   it('keeps a corrupt preferences file and returns a recoverable default', async () => {
     const path = join(directory, 'preferences.json')
     await writeFile(path, '{unfinished')
-    const loaded = await new LayoutStore(path).load()
+    const loaded = await legacyLayoutStore(path).load()
     expect(loaded.state).toEqual(emptyLayoutState())
     expect(loaded.warning).toContain('preserved')
     const backup = (await readdir(directory)).find(name => name.includes('.invalid-'))!
@@ -481,13 +466,13 @@ describe('layout preferences and files', () => {
   it('quarantines preferences that are not UTF-8 instead of failing, so autosave cannot destroy them', async () => {
     const path = join(directory, 'preferences.json')
     await writeFile(path, Buffer.from([0x7b, 0xff, 0xfe, 0x7d]))
-    const loaded = await new LayoutStore(path).load()
+    const loaded = await legacyLayoutStore(path).load()
     expect(loaded.state).toEqual(emptyLayoutState())
     expect(loaded.warning).toContain('preserved')
     expect((await readdir(directory)).some(name => name.includes('.invalid-'))).toBe(true)
   })
   it('imports and exports validated layout files and rejects oversized files', async () => {
-    const store = new LayoutStore(join(directory, 'preferences.json'))
+    const store = legacyLayoutStore(join(directory, 'preferences.json'))
     const path = join(directory, 'analysis.json')
     await store.export(path, fixture())
     expect(await store.import(path)).toEqual(fixture())
@@ -496,7 +481,7 @@ describe('layout preferences and files', () => {
   })
   it('does not overwrite files or preferences when layout validation fails', async () => {
     const path = join(directory, 'preferences.json'), exported = join(directory, 'exported.json')
-    const store = new LayoutStore(path)
+    const store = legacyLayoutStore(path)
     await store.save(emptyLayoutState()); await writeFile(exported, 'original')
     expect(() => store.save({ version: 2, current: { invalid: true }, saved: [] })).toThrow()
     await expect(store.export(exported, {} as WorkspaceLayout)).rejects.toThrow()
@@ -504,7 +489,7 @@ describe('layout preferences and files', () => {
     expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(emptyLayoutState())
   })
   it('does not move a directory mistaken for a preferences file', async () => {
-    const store = new LayoutStore(directory)
+    const store = legacyLayoutStore(directory)
     await expect(store.load()).rejects.toThrow('regular file')
     await expect(store.save(emptyLayoutState())).rejects.toThrow()
     expect(await readdir(directory)).toEqual([])
@@ -512,7 +497,7 @@ describe('layout preferences and files', () => {
   it('serializes concurrent load() calls and saves on a corrupt file without ENOENT or clobbering the new write', async () => {
     const path = join(directory, 'preferences.json')
     await writeFile(path, '{unfinished')
-    const store = new LayoutStore(path)
+    const store = legacyLayoutStore(path)
     const next = { version: 3 as const, current: fixture(), saved: [{ id: crypto.randomUUID(), name: 'Kept', layout: fixture() }] }
     const [first, second] = await Promise.all([store.load(), store.load(), store.save(next)])
     expect(first.warning).toContain('preserved')
@@ -523,7 +508,7 @@ describe('layout preferences and files', () => {
   it('loads and re-serializes an existing v3 workspace-layouts.json identically across SSIS layout saves and resets', async () => {
     const sqlPath = join(directory, 'workspace-layouts.json')
     const ssisPath = join(directory, 'ssis-layouts.json')
-    const sqlStore = new LayoutStore(sqlPath)
+    const sqlStore = legacyLayoutStore(sqlPath)
     const ssisStore = new LayoutStore(ssisPath, {
       emptyState: emptySsisLayoutState,
       parseState: parseSsisLayoutState,

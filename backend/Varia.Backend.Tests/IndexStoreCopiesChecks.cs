@@ -994,22 +994,37 @@ internal static class IndexStoreCopiesChecks
             await search6.Store.WaitAsync(CancellationToken.None);
             await search6.Store.Idle();
 
-            var gateBlock = new ManualResetEventSlim(false);
-            var gateEntered = new ManualResetEventSlim(false);
-            var blocking = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "GateBlockerDb", 840);
-            blocking.Number = search6.Store.ReadNumber();
-            var blockerSaved = false;
-            search6.Store.Saving = _ =>
+            // Each round starts with an idle store. Wait for the writer to lease this read and
+            // hold it until the competing saves are queued, even if the test continuation stalls.
+            TaskCompletionSource? releaseWriter = null;
+            async Task PauseWriterAsync(DatabaseIndex read, Action queue, string message)
             {
-                if (blockerSaved) return;
-                blockerSaved = true;
-                gateEntered.Set();
-                gateBlock.Wait(TimeSpan.FromSeconds(5));
-            };
-            cOne.Put(blocking);
-            check(gateEntered.Wait(TimeSpan.FromSeconds(5)), "store-copies R4 #86.1: writer paused on blocker save");
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                releaseWriter = resume;
+                search6.Store.Saving = _ =>
+                {
+                    if (!read.Leased(IndexLedgerTier.Names)) return;
+                    entered.TrySetResult();
+                    resume.Task.GetAwaiter().GetResult();
+                };
+                queue();
+                // A skipped save drains the store without entering the hook. Keep a deadlock watchdog too.
+                await Task.WhenAny(entered.Task, search6.Store.Idle()).WaitAsync(TimeSpan.FromMinutes(1));
+                check(entered.Task.IsCompletedSuccessfully && search6.Store.IsSaveQueued(read), message);
+            }
+            void ResumeWriter()
+            {
+                search6.Store.Saving = null;
+                releaseWriter?.TrySetResult();
+            }
+
             try
             {
+                var blocking = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "GateBlockerDb", 840);
+                blocking.Number = search6.Store.ReadNumber();
+                await PauseWriterAsync(blocking, () => cOne.Put(blocking), "store-copies R4 #86.1: writer paused on blocker save");
+
                 // Queue a non-Announced live save on cTwo, then coalesce an Announced save for the same unit on cOne behind it.
                 var coalLive = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "CoalesceNotifyDb", 841);
                 coalLive.Number = search6.Store.ReadNumber();
@@ -1032,7 +1047,7 @@ internal static class IndexStoreCopiesChecks
                 check(search6.Store.IsSaveQueued(batchDs),
                     "store-copies R4 #86.4: IsSaveQueued returns true for queued SaveBatch read");
 
-                gateBlock.Set();
+                ResumeWriter();
                 await search6.Store.Idle();
                 check(!search6.Store.IsSaveQueued(batchDs),
                     "store-copies R4 #86.4: IsSaveQueued returns false once SaveBatch finishes");
@@ -1068,13 +1083,9 @@ internal static class IndexStoreCopiesChecks
                 cTwo.Put(existingNew);
                 await search6.Store.Idle();
 
-                gateBlock.Reset();
-                gateEntered.Reset();
-                blockerSaved = false;
                 var blocker2 = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "GateBlockerDb2", 844);
                 blocker2.Number = search6.Store.ReadNumber();
-                cOne.Put(blocker2);
-                check(gateEntered.Wait(TimeSpan.FromSeconds(5)), "store-copies R5 #90.1: writer paused on second blocker");
+                await PauseWriterAsync(blocker2, () => cOne.Put(blocker2), "store-copies R5 #90.1: writer paused on second blocker");
 
                 // (a) Queue Announced FIRST on cOne, then displace it with a live Put on cTwo.
                 var dispAnn = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "DisplacedAnnDb", 845);
@@ -1102,7 +1113,7 @@ internal static class IndexStoreCopiesChecks
                 cThree.Put(fallOld); // live save that will fail Accept (oldLostNum < existingNew.Number)
                 cOne.Sink!.Announced(IndexUnitKind.Database, fallAnn); // coalesced behind fallOld -> sets NotifySaved=true!
 
-                gateBlock.Set();
+                ResumeWriter();
                 await search6.Store.Idle();
                 check(Until(() => dispLive.DiskCopy == IndexDiskCopy.Saved && dispAnn.DiskCopy == IndexDiskCopy.Saved, 60_000)
                     && dispAnn.Generation == dispLive.Generation,
@@ -1113,22 +1124,19 @@ internal static class IndexStoreCopiesChecks
 
                 // Round 6 (#94 #1): In-flight Announced save paused inside Saving (currentName == name, already dequeued from pending),
                 // then cancelled by a live Put on cTwo -> propagates NotifySaved = true via currentNotifySaved so BOTH end Saved!
-                gateBlock.Reset();
-                gateEntered.Reset();
-                blockerSaved = false;
                 var inFlightAnn = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "InFlightCancelAnnDb", 851);
                 inFlightAnn.Number = search6.Store.ReadNumber();
                 inFlightAnn.Sync = syncA;
                 inFlightAnn.SaveWhenHeld = false;
                 cOne.Put(inFlightAnn);
                 inFlightAnn.SaveWhenHeld = true;
-                cOne.Sink!.Announced(IndexUnitKind.Database, inFlightAnn); // enters Saving and pauses in-flight!
-                check(gateEntered.Wait(TimeSpan.FromSeconds(5)), "store-copies R6 #94.1: in-flight Announced save paused in Saving");
+                await PauseWriterAsync(inFlightAnn, () => cOne.Sink!.Announced(IndexUnitKind.Database, inFlightAnn),
+                    "store-copies R6 #94.1: in-flight Announced save paused in Saving");
                 var inFlightLive = IndexCacheCoreChecks.Unit(search6.Budget, search6.Pool, "InFlightCancelAnnDb", 851);
                 inFlightLive.Number = search6.Store.ReadNumber();
                 inFlightLive.Sync = syncA;
                 cTwo.Put(inFlightLive); // cancels in-flight Announced and must carry NotifySaved = true!
-                gateBlock.Set();
+                ResumeWriter();
                 await search6.Store.Idle();
                 check(Until(() => inFlightLive.DiskCopy == IndexDiskCopy.Saved && inFlightAnn.DiskCopy == IndexDiskCopy.Saved, 60_000)
                     && inFlightAnn.Generation == inFlightLive.Generation,
@@ -1138,8 +1146,7 @@ internal static class IndexStoreCopiesChecks
             }
             finally
             {
-                search6.Store.Saving = null;
-                gateBlock.Set();
+                ResumeWriter();
             }
 
             search6.Forget("r3-c1");
