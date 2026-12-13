@@ -10,6 +10,7 @@ const timeoutMs = 20_000
 const idleMs = 15_000
 const fallback = 'Use the operator outline or open the XML source if available.'
 type Reply = { ok: true; layout: PlanLayout } | { ok: false; error: string }
+const queueTimeout: Reply = { ok: false, error: 'This graph spent 20 seconds waiting for a layout worker. Choose Retry plan viewer to try again.' }
 const timeout: Reply = { ok: false, error: 'The plan could not be laid out within 20 seconds. ' + fallback }
 interface Job {
   owner: symbol
@@ -75,24 +76,27 @@ export class PlanLayoutWorkers implements Disposable {
     const failed = () => this.finish(id, { ok: false, error: 'The plan layout worker failed. ' + fallback })
     worker.onerror = worker.onmessageerror = failed
     worker.onmessage = ({ data }: MessageEvent<Reply & { id: number }>) => {
-      if (data.id === id) this.finish(id, data)
+      if (data.id === id) this.finish(id, data, true)
     }
     if (performance.now() >= job.deadline) return this.finish(id, timeout)
     try { worker.postMessage({ id, statements: job.statements }) }
     catch { failed() }
   }
 
-  private finish(id: number, reply?: Reply): void {
+  private finish(id: number, reply?: Reply, responded = false): void {
     const job = this.jobs.get(id)
     if (!job) return
-    if (reply?.ok && performance.now() >= job.deadline) reply = timeout
+    if (responded && performance.now() >= job.deadline) reply = timeout
+    if (reply === timeout && !job.worker) reply = queueTimeout
     this.jobs.delete(id)
     clearTimeout(job.timer)
     const worker = job.worker
     if (worker) {
       this.active--
       worker.onmessage = worker.onerror = worker.onmessageerror = null
-      if (reply?.ok) this.keepWarm(worker, job.owner)
+      // A handled rejection leaves the worker usable. Cancel busy work immediately so it cannot
+      // occupy one of the two slots until its deadline after a graph hides or changes topology.
+      if (responded && reply !== timeout) this.keepWarm(worker, job.owner)
       else worker.terminate()
     }
     this.schedule()

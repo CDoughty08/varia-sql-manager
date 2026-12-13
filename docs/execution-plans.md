@@ -458,8 +458,9 @@ Deferral and caching:
 Layout and live updates:
 
 - Plan graphs across all windows, including both sides of Compare, share two layout workers. They take
-  turns in request order. Hiding a graph or changing its structure cancels obsolete work. Idle workers
-  close after 15 seconds. The 20-second layout deadline includes time spent waiting. If layout fails,
+  turns in request order. Hiding a graph or changing its structure cancels obsolete work. Hiding a
+  graph also releases its idle worker. Otherwise workers stay available for reuse for 15 seconds, even
+  after rejecting an invalid graph. The 20-second deadline includes time spent waiting. If layout fails,
   use **Retry plan viewer** to try again.
 - Each layout worker uses iterative threaded tidy-tree contours in O(operators + edges), keeping SQL Server's input order
   and orthogonal parent/input ports and compacting irregular subtrees. It supports forests and rejects duplicate IDs,

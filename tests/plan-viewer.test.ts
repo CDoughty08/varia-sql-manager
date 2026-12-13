@@ -663,18 +663,18 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     expect(document.activeElement).toBe(localHost.querySelector('.plan-canvas'))
     expect(mocks.setFilter.mock.lastCall?.[0]).toBeUndefined()
 
-    // H25: collapsing a branch reuses the SAME worker and ignores stale out-of-order replies;
-    // returning to a cached layout detaches worker.onmessage so no stale effect closure remains pinned.
+    // Collapse reuses the idle worker from the initial layout.
     await act(async () => localController.current?.selectOperator('s1:0'))
     const collapseBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Collapse inputs')!
     await act(async () => collapseBtn.click())
     expect(createdWorkers).toBe(1)
     expect(terminatedWorkers).toBe(0)
     expect(posted).toHaveLength(2)
-    // Expand before the collapse reply arrives: cached initial topology detaches onmessage and ignores stale reply #2.
+    // Expand while collapse is still running. The cache hit cancels the busy worker immediately.
     const expandAllBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Expand all')!
     await act(async () => expandAllBtn.click())
     expect(lastWorker?.onmessage).toBeNull()
+    expect(terminatedWorkers).toBe(1)
     const setLayoutsBeforeStale = mocks.setLayout.mock.calls.length
     await act(async () => posted[1].complete())
     expect(mocks.setLayout).toHaveBeenCalledTimes(setLayoutsBeforeStale)
@@ -682,6 +682,46 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     await act(async () => localRoot.unmount())
     expect(terminatedWorkers).toBe(1)
     localCache.dispose()
+    localHost.remove()
+  }
+})
+
+it('retires only the hidden viewer’s warm worker before unmount and reuses its cached layout on return', async () => {
+  const preparation = new PlanPreparationCache(), localHost = document.body.appendChild(document.createElement('div'))
+  const localRoot = createRoot(localHost), wb = { ...workbench, planPreparation: preparation } as Workbench
+  const replies: (() => void)[] = [], stopped: number[] = []
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    index = replies.length
+    postMessage({ id, statements }: { id: number; statements: LayoutStatement[] }) {
+      replies.push(() => this.onmessage?.({ data: { id, ok: true, layout: layoutPlans(statements) } }))
+    }
+    terminate() { stopped.push(this.index) }
+  })
+  const prepared = { statements: [{ ...model.statements[0], sourceKey: 's' }], notices: [] }
+  const show = async (first: boolean, second: boolean) => {
+    const children = [createElement(PlanViewer, { key: 'a', identity: 'a', sources: [], prepared, visible: first })]
+    if (second) children.push(createElement(PlanViewer, { key: 'b', identity: 'b', sources: [], prepared }))
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children })))
+  }
+  try {
+    await show(true, false)
+    await act(async () => mocks.observe?.(true))
+    await show(true, true)
+    await act(async () => mocks.observe?.(true))
+    expect(replies).toHaveLength(2)
+    await act(async () => replies.forEach(reply => reply()))
+    expect(preparation.stats.layouts.entries).toBe(2)
+    expect(stopped).toEqual([])
+    await show(false, true)
+    expect(stopped).toEqual([0])
+    await show(true, true)
+    expect(replies).toHaveLength(2)
+    await act(async () => mocks.observe?.(true, false))
+    expect(stopped).toEqual([0, 1])
+  } finally {
+    await act(async () => localRoot.unmount())
+    preparation.dispose()
     localHost.remove()
   }
 })
