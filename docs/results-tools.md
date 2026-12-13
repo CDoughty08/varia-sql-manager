@@ -309,12 +309,27 @@ hidden when narrow) opens the Compare popover under the toolbar button or at the
 the picked result old (−); **Swap old and new** turns them. Names read old → new ("Differences: Result 1 → Result 3"),
 with " (exact text)" after them when Exact text is on.
 
-- Offered: the run's other results with all their rows and a shared column (never Pivots, comparisons or plan sets; the
-  backend refuses them too). One candidate shows no list; several show each one's rows and an amber "2 of 3 columns"
-  when a column does not pair.
-- First pick: your last choice on that result in this tab (partner and direction), else the nearest earlier result, which
-  **Compare with Previous Result** compares at once. Exact text keeps your last choice. Only choices are remembered;
-  closing the tab forgets them.
+- Offered: complete in-memory Tables sharing 1 to 4,092 columns (never Pivots, comparisons, or plan sets; the backend
+  refuses them too), grouped into **This tab** (the current run's other results), **Pinned Baselines (N)**, and
+  **Open Results from Other Tabs**. Windowed BigQuery results in other tabs appear disabled with **Load result into
+  memory first** (and **Expired in BigQuery** / **Not enough free memory** when unavailable). One same-tab candidate with
+  no baselines or other-tab targets shows no list; otherwise each candidate shows its rows and an amber "2 of 3 columns"
+  chip when a column does not pair.
+- **Pinned baselines:** **Pin as Baseline…** (grid menu, results toolbar, Compare popover header, or palette) saves an
+  immutable snapshot of a complete in-memory Table with an editable label (1–128 characters) so you can compare against it
+  after re-running or from any other query tab. Up to **8 baselines** may be pinned at once, sharing a dedicated
+  **25% share of result memory** (`TOO_LARGE` when either limit is exceeded; windowed BigQuery results must be loaded into
+  memory first). Baselines survive tab re-execution and tab close, and clear automatically if the SQL backend restarts.
+  Both the Compare popover (**Pinned Baselines**) and the status bar's **Memory** popover (**Pinned baselines**, listed
+  independently of the largest-results list) offer inline **Rename** and **Unpin / Release** (plus **Release all** in
+  Memory). Pinning shares immutable page payloads copy-on-write so pinning is fast, while conservatively reserving the
+  baseline's full stored size against both the 25% baseline limit and overall result memory independently of its source
+  tab until that tab re-runs or closes.
+- First pick: your last choice on that result in this tab (partner and direction), else the nearest earlier result in the
+  tab (which **Compare with Previous Result** compares at once), else the first matching pinned baseline or other-tab
+  result. Exact text keeps your last explicit choice in the tab; otherwise cross-engine pairs (SQL Server paired with
+  BigQuery in the same multi-server run, across tabs, or via a pinned baseline) default **Exact text** on so swapping
+  sides stays symmetric. Only choices are remembered; closing the tab forgets them.
 - Columns pair by name (case-insensitive), both text or both binary, repeats in order; no manual mapping. Left-out columns
   are listed (with both types when the kind differs) and named on the strip.
 - Text compares by its collation, so values differing only in case or trailing spaces are underlined rather than marked
@@ -357,7 +372,10 @@ The popover closes, returning focus to its opener, on Escape, **Close**, the too
 another window, a focus key (F6, F8), a re-run, its result or the results closing, the pane hiding or popping out or
 docking, or another document showing. A picked result that closes leaves nothing picked.
 
-A comparison's strip links its two inputs while open; a closed one reads "Result 1 (closed)".
+A comparison's strip links its two inputs while open; a closed input reads "Result 1 (closed)" (and an unpinned baseline
+or closed other-tab result names the gone side). The comparison itself stays readable when an input tab closes, re-runs,
+or a pinned baseline is unpinned, while in-place rebuild actions (Swap sides, Match, Rows, Layout, Exact text) become
+unavailable and say why; if an input closes or is unpinned while a change runs, that change is cancelled.
 
 ### Rows of a comparison
 

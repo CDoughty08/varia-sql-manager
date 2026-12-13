@@ -150,5 +150,101 @@ internal static class ResultWorkBench
             });
             store.Release([left.ResultId, right.ResultId]);
         }
+
+        // Cross-budget out-of-order compare: packed pinned baseline on the left, shuffled right in another query budget
+        // with 2% of rows changed. Also reports pin latency and store-charge vs managed-heap growth.
+        if (only is null || only.Any(name => "diff-baseline-shuffled".Contains(name, StringComparison.OrdinalIgnoreCase)))
+        {
+            var packedStore = new ResultStore(16L << 30, 16L << 30) { Packing = PagePacking.EveryComplete };
+            var srcBudget = packedStore.BeginQuery("bench-baseline-src" + sessions++);
+            Column[] columns = [Id(), Int("a", 1_000), Text("t", 100_000)];
+            var source = Fill(packedStore, srcBudget, 0, rows, row => row, columns);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var heapBefore = GC.GetTotalMemory(forceFullCollection: false);
+            var storeBefore = packedStore.UsedBytes;
+            var pinStarted = Stopwatch.GetTimestamp();
+            var baseline = packedStore.PinBaseline(source, out _, "Bench Baseline");
+            var pinTicks = Stopwatch.GetTimestamp() - pinStarted;
+            var storeDelta = packedStore.UsedBytes - storeBefore;
+            var heapDelta = Math.Max(0L, GC.GetTotalMemory(forceFullCollection: false) - heapBefore);
+            var leftPages = baseline.SealedSnapshot();
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                id = "pin-baseline",
+                detail = $"{count} packed rows ({leftPages.Length} pages) pinned as baseline",
+                rows,
+                pages = leftPages.Length,
+                pinMs = Ms(pinTicks),
+                sourceBytesStored = source.BytesStored,
+                storeChargeDeltaBytes = storeDelta,
+                baselineUsedBytes = packedStore.BaselineUsedBytes,
+                managedHeapDeltaBytes = heapDelta
+            }));
+
+            var perm = new int[rows];
+            for (var i = 0; i < perm.Length; i++) perm[i] = i;
+            var rng = new Random(12345);
+            for (var i = perm.Length - 1; i > 0; i--)
+            {
+                var j = rng.Next(i + 1);
+                (perm[i], perm[j]) = (perm[j], perm[i]);
+            }
+            var rightBudget = packedStore.BeginQuery("bench-baseline-right" + sessions++);
+            var right = Fill(packedStore, rightBudget, 0, rows, row =>
+            {
+                var id = perm[row];
+                return id % 50 == 7 ? id + rows * 10 : id;
+            }, [
+                new Column(new ResultColumn("id", "int", "text", Nullable: false), (builder, sourceRow) => Integer(builder, sourceRow >= rows * 10 ? sourceRow - rows * 10 : sourceRow)),
+                columns[1],
+                columns[2]
+            ]);
+            var rightPages = right.SealedSnapshot();
+            var baseUsedBefore = packedStore.BaselineUsedBytes;
+            long lastUnpacks = 0;
+            bool lastStillPacked = false;
+            long lastBaseDelta = 0;
+            Case("diff-baseline-shuffled", $"{count} packed baseline rows (left) against {count} shuffled rows (right, 2% changed, cross-budget)", () =>
+            {
+                var stages = new DiffStages();
+                var unpacksBefore = packedStore.PackingSnapshot().PagesUnpacked;
+                var started = Stopwatch.GetTimestamp();
+                using var leftTemp = new TempPages();
+                var model = ResultDiffer.Compare(baseline, leftPages, right, rightPages, false, default, _ => true, stages, workBudget: rightBudget, leftTemp: leftTemp);
+                var diffSet = packedStore.Open(rightBudget, right.Index, right.BatchNumber, right.Iteration, "diff", UnifiedDiff.Columns(baseline, right, model, true), UnifiedDiff.Wires(baseline, right, model, true),
+                    lengths: UnifiedDiff.Lengths(baseline, right, model, true), derived: true)!;
+                UnifiedDiff.Write(diffSet, baseline, leftPages, right, rightPages, model, 0, default, oneRow: true, leftBodies: leftTemp.Bodies);
+                leftTemp.Dispose();
+                var total = Stopwatch.GetTimestamp() - started;
+                lastUnpacks = packedStore.PackingSnapshot().PagesUnpacked - unpacksBefore;
+                lastStillPacked = baseline.HasPacked;
+                lastBaseDelta = packedStore.BaselineUsedBytes - baseUsedBefore;
+                packedStore.Release(diffSet.ResultId);
+                return new()
+                {
+                    ["total"] = total,
+                    ["identity"] = stages.Identity,
+                    ["matching"] = stages.Matching,
+                    ["aligning"] = stages.Aligning,
+                    ["unpacks"] = lastUnpacks * Stopwatch.Frequency / 1000,
+                    ["pages"] = (leftPages.Length + rightPages.Length) * Stopwatch.Frequency / 1000
+                };
+            });
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                id = "diff-baseline-shuffled-meta",
+                leftPages = leftPages.Length,
+                rightPages = rightPages.Length,
+                lastUnpacks,
+                unpacksPerPage = Math.Round((double)lastUnpacks / Math.Max(1, leftPages.Length + rightPages.Length), 2),
+                baselineStillPacked = lastStillPacked,
+                baselineBudgetDeltaBytes = lastBaseDelta
+            }));
+            packedStore.UnpinBaseline(baseline.ResultId);
+            packedStore.Release([source.ResultId, right.ResultId]);
+        }
     }
 }

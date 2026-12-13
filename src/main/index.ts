@@ -27,7 +27,7 @@ import { QueryHistoryStore } from './query-history-store'
 import { rendererUrlVerifier } from './trusted-renderer'
 import { appIndexUrl, appProtocolHandler, appScheme, appSchemePrivileges } from './app-protocol'
 import { installTestHooks, type BackendTestHooks, type RendererLossSource } from './backend/test-hooks'
-import { ResultsPortHost, supervisorResults } from './backend/results-port'
+import { baselineRequestFor, checkBaselineOwnership, ResultsPortHost, settleBaselineOwnership, supervisorResults } from './backend/results-port'
 import { ExplorerRequests } from './backend/explorer-requests'
 import { ResultsJobHost, saveHeaders, supervisorJobs } from './results-jobs'
 import { ScriptingRequests } from './backend/scripting-requests'
@@ -2180,10 +2180,8 @@ app.whenReady().then(async () => {
       const remoteEstimate = method === 'bigquery.dryRun' && 'remote' in (validated as object) ? (validated as { remote: RemoteDryRun }).remote : undefined
       const named = remote ?? remoteEstimate
       if (named && !remoteResultIds(named).every(id => results.owns(named.generation, id))) return failure(new BackendError('RESULT_UNAVAILABLE', sentences.resultUnavailable), 'Backend request failed.')
-      const baselineReq = method === 'results.pinBaseline' || method === 'results.unpinBaseline' || method === 'results.renameBaseline'
-        ? validated as { generation: number; resultId: number }
-        : undefined
-      if (baselineReq && !results.owns(baselineReq.generation, baselineReq.resultId)) return failure(new BackendError('RESULT_UNAVAILABLE', sentences.resultUnavailable), 'Backend request failed.')
+      const baselineReq = baselineRequestFor(method, validated)
+      if (baselineReq && !checkBaselineOwnership(results, baselineReq)) return failure(new BackendError('RESULT_UNAVAILABLE', sentences.resultUnavailable), 'Backend request failed.')
       // A re-attached BigQuery job (query.attach) is a query too: its events and summary go the same way.
       const queryId = method === 'query.execute' || method === 'query.attach' ? (validated as RpcMethods['query.execute' | 'query.attach']['params']).queryId : remote?.queryId
       const effectiveQueryId = queryId ?? (method === 'query.executeMulti' ? (validated as RpcMethods['query.executeMulti']['params']).queryId : undefined)
@@ -2239,15 +2237,7 @@ app.whenReady().then(async () => {
         if (method === 'query.executeMulti') (jobs as ReturnType<typeof multiJobRecorder> | undefined)?.summary(result as QueryMultiResult)
         else (jobs as ReturnType<typeof jobRecorder> | undefined)?.summary(result as QueryResult)
       }
-      if (method === 'results.pinBaseline' && baselineReq) {
-        const pinned = result as RpcMethods['results.pinBaseline']['result']
-        const descriptor = { ...pinned.descriptor, generation: baselineReq.generation }
-        results.own([descriptor])
-        result = { ...pinned, descriptor }
-      } else if (method === 'results.unpinBaseline' && baselineReq) {
-        const unpinned = result as RpcMethods['results.unpinBaseline']['result']
-        if (unpinned.unpinned) results.disownResult(baselineReq.generation, baselineReq.resultId)
-      }
+      if (baselineReq) result = settleBaselineOwnership(results, baselineReq, result)
       if (method === 'query.cancel' && (validated as RpcMethods['query.cancel']['params']).detach && (result as { cancelled: boolean }).cancelled) {
         const request = requestJobKeys.get((validated as RpcMethods['query.cancel']['params']).queryId)
         if (request !== undefined) jobRecords.markDetached(request.jobKey, request.seen)

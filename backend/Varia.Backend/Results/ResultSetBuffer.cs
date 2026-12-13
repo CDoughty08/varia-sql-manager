@@ -184,9 +184,10 @@ internal sealed class ResultSetBuffer
     /// <summary>Creates an immutable baseline copy of this complete in-memory result set under
     /// <paramref name="baselineQueryBudget"/> while holding a pin on the source. Every page gets a new
     /// <see cref="StoredPage"/> owned by the baseline referencing the underlying immutable <see cref="byte"/>[] or
-    /// <see cref="PackedPage"/> and <see cref="PageLengths"/>, and already-packed bytes are accounted in both the
-    /// baseline's counters and <see cref="ResultStore.Held"/> so packing, unpacking and freeing stay race-free and
-    /// budget-accurate.</summary>
+    /// <see cref="PackedPage"/> and <see cref="PageLengths"/> (copy-on-write sharing, O(pages) heap growth), while the
+    /// baseline's full stored charge is conservatively reserved upfront against both <see cref="BaselineBudget"/> and
+    /// the global budget (and accounted in <see cref="ResultStore.Held"/>) so independent packing, unpacking, and
+    /// releasing never cause unbudgeted overruns or race conditions.</summary>
     internal ResultSetBuffer CloneForBaseline(QueryBudget baselineQueryBudget, uint baselineResultId, string? label)
     {
         using var pin = Pin();
@@ -1487,10 +1488,11 @@ internal sealed class ResultSetBuffer
     /// (<see cref="ResultStore.Rooms"/>), added to it: a body is then longer than its page (read its first
     /// <see cref="StoredPage.Length"/> bytes), and the caller gives every room back (<see cref="ReturnRooms"/>) once it
     /// reads none of them. Without one, each is a new array of its page's length.</param>
-    public byte[][]? BodiesTogether(IReadOnlyList<StoredPage> wanted, out long reserved, CancellationToken token = default, List<byte[]>? rooms = null)
+    public byte[][]? BodiesTogether(IReadOnlyList<StoredPage> wanted, out long reserved, CancellationToken token = default, List<byte[]>? rooms = null, QueryBudget? chargeBudget = null)
     {
         // Reserved is set only once the reservation is made, so a throw before it leaves the caller holding nothing.
         reserved = 0;
+        var targetBudget = chargeBudget ?? Budget;
         var bodies = new byte[wanted.Count][];
         var unpack = new List<int>();
         long need = 0;
@@ -1513,7 +1515,7 @@ internal sealed class ResultSetBuffer
         }
         if (unpack.Count == 0) return bodies;
         if (RequirePins && Volatile.Read(ref pins) == 0 && Volatile.Read(ref leases) == 0) throw new InvalidOperationException("A result page was read without a pin.");
-        if (!store.TryReserveWork(Budget, need)) return null;
+        if (!store.TryReserveWork(targetBudget, need)) return null;
         reserved = need;
         var held = need;
         var rented = rooms?.Count ?? 0;
@@ -1534,7 +1536,7 @@ internal sealed class ResultSetBuffer
         catch
         {
             // Returned here, so the caller (which returns what it holds) holds nothing.
-            store.Return(Budget, held);
+            store.Return(targetBudget, held);
             reserved = 0;
             if (rooms is not null)
             {

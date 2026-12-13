@@ -1689,14 +1689,20 @@ shared with Pivot) and retries `TOO_MANY_REQUESTS` or `BUSY` after 1, 4 and 16 s
   `RESULT_OPEN` while still loading). Inputs may come from the same query, another open tab, or a pinned baseline: the backend
   pins both buffers in canonical ascending `resultId` order, verifies neither budget is `Executing`, and charges working memory
   and the derived diff set to the initiating live `owner` budget (never to `BaselineBudget`, `BUDGET_STOPPED` when that budget
-  stopped storing). Columns pair by name case-insensitively (`src/shared/ordinal-casing.ts`), in `left`'s order, when
+  stopped storing). When a packed baseline or foreign-budget `left` result is read out of page order (`!Local`), its packed
+  pages are unpacked into temporary bodies charged to `owner`'s budget and released when the diff finishes (`TOO_LARGE` if
+  refused), leaving the baseline or foreign set packed and its budget untouched. Same-budget diffs open under `right`'s
+  index, batch, and iteration; cross-budget diffs open under `owner`'s. Columns pair by name case-insensitively (`src/shared/ordinal-casing.ts`), in `left`'s order, when
   both are text or both binary, repeats pairing with the next unused one (`tests/fixtures/compare-pairing/cases.json`).
   1 to 4,092 must pair (`INVALID_PARAMS`); `leftOnly`/`rightOnly` name up to 64 unpaired columns, not compared.
 - **Pinned baselines (`results.pinBaseline`, `results.unpinBaseline`, `results.renameBaseline`).** `results.pinBaseline { generation,
   resultId, label? }` clones a complete in-memory `rows` result (`ResultSetBuffer.CloneForBaseline` under `Pin()`) into a
   dedicated bounded `BaselineBudget` (at most 8 pinned baselines, capped at 25% of global result memory; `TOO_LARGE` when
   exceeded, `REMOTE_RESULT` on windowed BigQuery results). Cloned baselines own distinct `StoredPage` wrappers over immutable
-  page payloads so packing/unpacking/freeing stays independent of the source result. Every pinned baseline is reported in
+  page payloads (copy-on-write sharing, so managed heap growth on pin is O(pages)), while conservatively reserving the
+  baseline's full stored charge upfront against both `BaselineBudget` and the global result budget (and accounting its pages
+  in `ResultMemoryDetail` and packing totals) until the source tab re-runs or closes; this guarantees independent packing,
+  unpacking, and releasing never cause an unbudgeted overrun. Every pinned baseline is reported in
   `ResultMemoryDetail.baselines` independently of `largest` and cleared automatically on backend restart.
 - **Match modes.** `match` is `{ mode: 'auto' }` (absent: auto), `{ mode: 'position' }`, `{ mode: 'rows' }` or
   `{ mode: 'columns', columns }` with 1 to 16 distinct pair indexes, each below the pair count (`limits.diff.maxKeyColumns`;

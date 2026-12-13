@@ -563,7 +563,17 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
                       className="icon-button" aria-label={`Rename baseline ${baseline.label}`} title="Rename baseline"
                       onClick={event => { event.stopPropagation(); renameCommittedRef.current = false; setStatusError(undefined); setRenamingId(baseline.resultId); setRenameDraft(baseline.label) }}><Icon name="edit" /></button>
                     <button type="button" className="icon-button" aria-label={`Unpin baseline ${baseline.label}`} title="Unpin baseline"
-                      onClick={event => { event.stopPropagation(); setStatusError(undefined); void compare.unpinBaseline(baseline.resultId) }}><Icon name="close" /></button>
+                      onClick={event => {
+                        event.stopPropagation()
+                        setStatusError(undefined)
+                        void (typeof compare.unpinBaselineResult === 'function'
+                          ? compare.unpinBaselineResult(baseline.resultId).then(outcome => {
+                              if ('error' in outcome) setStatusError(outcome.error)
+                            })
+                          : compare.unpinBaseline(baseline.resultId).then(ok => {
+                              if (!ok) setStatusError('Could not unpin baseline.')
+                            }))
+                      }}><Icon name="close" /></button>
                   </span>
                 </div>
               })}

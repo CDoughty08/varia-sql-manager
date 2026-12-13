@@ -2571,6 +2571,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .memory-baseline-action:focus-visible { outline-offset: -1px; }
 .memory-baseline-edit { display: flex; flex: 1 1 auto; align-items: center; gap: 4px; min-width: 0; }
 .memory-baseline-input { flex: 1 1 auto; min-width: 0; height: 22px; padding: 0 6px; border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font: inherit; font-size: var(--varia-size-xs); }
+.memory-baseline-note { margin: var(--varia-space-1) 0 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .memory-baseline-error { margin: var(--varia-space-1) 0 0; color: var(--varia-errorForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 /* The Search Indexer's part follows the results' under its own rule, in the same tiles, bars and counters. */
 .memory-index { display: grid; gap: var(--varia-space-3); padding-top: var(--varia-space-3); border-top: 1px solid var(--varia-menu-separatorBackground); }

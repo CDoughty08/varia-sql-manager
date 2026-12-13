@@ -4,6 +4,7 @@ import { pairColumns, type ColumnPairing } from './compare-pairing'
 import { DerivedJobs } from './derived-jobs'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import type { DiffKindName, DiffLayout, DiffMatch, DiffMatchUsed, ResultColumn, ResultDescriptor, ResultsDiffResult, VariaApi } from '../../../shared/contracts'
+import type { ProviderId } from '../../../shared/providers'
 import type { DiffGridControls, EntryKey, ExternalSourceRef, ResultSetEntry, ResultsService, SourceRef, TabResults } from './ResultsService'
 import { comparedNames, comparisonColumns, comparisonName, entryName, entryNumber, entryOf, hasMultiSummary, resultLimits, setKey, slotOf, summaryEntryKey, targetOfEntry } from './ResultsService'
 import { ResultError, type ResultClient, type ResultHandle } from './ResultClient'
@@ -104,6 +105,7 @@ export interface PinnedBaseline {
   readonly bytesStored: number
   readonly createdAt: number
   readonly sourceResultId: number
+  readonly provider?: ProviderId
   readonly descriptor: ResultDescriptor
   readonly handle: ResultHandle
 }
@@ -286,6 +288,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   private readonly api: Partial<BaselineApi> | undefined
   private readonly client: BaselineClient | undefined
   private readonly documentName: (tabId: string) => string | undefined
+  private readonly documentProvider: (tabId: string) => ProviderId | undefined
   private readonly jobs: DerivedJobs
   /** New results other services are building for a tab's current run (first Pivots), counted against its 1,000. */
   private readonly elsewhere: (tabId: string) => number
@@ -324,12 +327,13 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   /** Each comparison's moves between differences, run one after another so a quick repeat starts where the last landed. */
   private readonly moves = new Map<EntryKey, { readonly done: Promise<void>; readonly waiting: number }>()
 
-  constructor(results: Results, o: { jobs?: DerivedJobs; adding?: (tabId: string) => number; layout?: () => DiffLayout; rows?: () => CompareRows; carry?: CarryHighlights; api?: Partial<BaselineApi>; client?: BaselineClient; documentName?: (tabId: string) => string | undefined } = {}) {
+  constructor(results: Results, o: { jobs?: DerivedJobs; adding?: (tabId: string) => number; layout?: () => DiffLayout; rows?: () => CompareRows; carry?: CarryHighlights; api?: Partial<BaselineApi>; client?: BaselineClient; documentName?: (tabId: string) => string | undefined; documentProvider?: (tabId: string) => ProviderId | undefined } = {}) {
     super({ info: new Map(), pickers: {}, baselines: [], running: {}, notices: new Map(), announcements: new Map(), refused: new Set(), dismissed: new Map(), actionable: {}, positions: new Map() })
     this.results = results
     this.api = o.api
     this.client = o.client
     this.documentName = o.documentName ?? (() => undefined)
+    this.documentProvider = o.documentProvider ?? (() => undefined)
     this.jobs = o.jobs ?? new DerivedJobs()
     this.elsewhere = o.adding ?? (() => 0)
     this.layout = o.layout ?? (() => 'entry')
@@ -508,6 +512,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const check = this.canPinBaseline(tabId, key)
     if (!check.ok) return { error: check.reason, ...check.remote ? { code: 'REMOTE_RESULT' } : {} }
     const { entry } = check
+    const sourceProvider = this.providerOfEntry(tabId, this.results.getSnapshot()[tabId], entry)
     if (!this.api?.pinBaseline || !this.client) return { error: 'Baseline pinning is not available.' }
     const trimmed = label?.trim()
     const res = await this.api.pinBaseline({ generation: entry.descriptor.generation, resultId: entry.descriptor.resultId, ...trimmed ? { label: trimmed } : {} })
@@ -535,6 +540,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       bytesStored: descriptor.bytesStored,
       createdAt,
       sourceResultId,
+      ...sourceProvider ? { provider: sourceProvider } : {},
       descriptor,
       handle
     }
@@ -546,13 +552,13 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     return { baseline }
   }
 
-  /** Unpins and releases a baseline by backend resultId (works even if triggered from Memory popover after reload). */
-  async unpinBaseline(resultId: number, generation?: number): Promise<boolean> {
+  /** Unpins and releases a baseline by backend resultId, returning `{ unpinned }` or `{ error }` so callers can surface failures. */
+  async unpinBaselineResult(resultId: number, generation?: number): Promise<{ readonly unpinned: boolean } | { readonly error: string }> {
     const existing = this.baselineById(resultId)
     const gen = generation ?? existing?.generation
-    if (!this.api?.unpinBaseline || gen === undefined) return false
+    if (!this.api?.unpinBaseline || gen === undefined) return { error: 'Baseline unpin is not available.' }
     const res = await this.api.unpinBaseline({ generation: gen, resultId })
-    if (!res.ok) return false
+    if (!res.ok) return { error: res.error || 'Could not unpin baseline.' }
     if (existing) {
       existing.handle.dispose()
       const baselines = this.getSnapshot().baselines.filter(item => item.resultId !== resultId)
@@ -560,7 +566,13 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       this.results.refreshComparing?.()
       this.sync()
     }
-    return res.value.unpinned
+    return { unpinned: res.value.unpinned }
+  }
+
+  /** Unpins and releases a baseline by backend resultId (works even if triggered from Memory popover after reload). */
+  async unpinBaseline(resultId: number, generation?: number): Promise<boolean> {
+    const outcome = await this.unpinBaselineResult(resultId, generation)
+    return 'unpinned' in outcome ? outcome.unpinned : false
   }
 
   /** Unpins all currently held baselines and returns the result IDs that were successfully unpinned. */
@@ -794,6 +806,39 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       || this.remoteOtherTabTargetsOf(tabId, key).length > 0
   }
 
+  /** Resolves the engine provider of a tab's result entry (multi-server target first, then BigQuery residence/sample, then tab provider, defaulting to SQL Server). */
+  private providerOfEntry(tabId: string, tab: TabResults | undefined, entry: ResultSetEntry | undefined): ProviderId | undefined {
+    if (!entry) return undefined
+    if (tab?.multi) {
+      const fromMulti = targetOfEntry(tab, entry)?.provider
+      if (fromMulti) return fromMulti
+    }
+    if (entry.sample || entry.descriptor.residence !== undefined || entry.handle.getSnapshot().residence !== undefined) return 'bigquery'
+    return this.documentProvider(tabId) ?? 'sqlserver'
+  }
+
+  /** Resolves the engine provider of any CompareSide (same-tab, other-tab, or pinned baseline). */
+  private providerOfSide(tabId: string, side: CompareSide): ProviderId | undefined {
+    if (side.kind === 'baseline') return side.baseline?.provider ?? (side.baseline?.descriptor.residence !== undefined ? 'bigquery' : 'sqlserver')
+    if (side.kind === 'otherTab') {
+      const otherTabId = side.tabId ?? tabId
+      return this.providerOfEntry(otherTabId, this.results.getSnapshot()[otherTabId], side.entry)
+    }
+    return this.providerOfEntry(tabId, this.results.getSnapshot()[tabId], side.entry)
+  }
+
+  /** Whether pairing `active` with `targetId` (same-tab, pinned baseline, or other tab) crosses engines (SQL Server ↔ BigQuery),
+   *  where Exact text defaults on so Swap keeps equality symmetric (docs/multi-server-query.md). */
+  private isCrossEngineTarget(tabId: string, tab: TabResults, active: ResultSetEntry, targetId: EntryKey | undefined): boolean {
+    if (targetId === undefined) return false
+    const resolved = this.resolveTarget(tabId, active, targetId)
+    if (!resolved) return false
+    if (resolved.side.kind === 'sameTab' && isCrossEnginePair(tab, resolved.side.entry, active)) return true
+    const activeProvider = this.providerOfEntry(tabId, tab, active)
+    const targetProvider = this.providerOfSide(tabId, resolved.side)
+    return activeProvider !== undefined && targetProvider !== undefined && activeProvider !== targetProvider
+  }
+
   /** Opens the popover on a Table (or from Summary / Combined in a multi-server run, auto-selecting Server 1 → Server 2
    *  or SQL Server → BigQuery for the active statement slot), beside `anchor`. Cross-engine pairs default `exact: true`
    *  when no tab choice was saved yet so swapping SQL Server ↔ BigQuery sides is symmetric. */
@@ -825,7 +870,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const localTarget = again ?? this.previousOf(tabId, key) ?? targets[0]?.entry
     const targetId = localTarget?.key ?? baselines[0]?.id ?? otherTabs[0]?.id
     const targetOrdinal = localTarget ? slotOf(tab, localTarget.key)?.group : undefined
-    const exactDefault = localTarget ? isCrossEnginePair(tab, localTarget, entry) : false
+    const exactDefault = entry ? this.isCrossEngineTarget(tabId, tab, entry, targetId) : false
     this.setPicker(tabId, {
       queryId: tab.queryId, anchor, ordinal, active: key,
       ...targetId === undefined ? {} : { target: targetId }, ...targetOrdinal === undefined ? {} : { targetOrdinal },
@@ -848,7 +893,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (!resolved) return
     const memory = this.remembered.get(tabId)
     const localEntry = resolved.side.kind === 'sameTab' ? resolved.side.entry : undefined
-    const exactPatch = memory?.exact === undefined ? { exact: localEntry ? isCrossEnginePair(tab, localEntry, active) : false } : {}
+    const exactPatch = memory?.exact === undefined ? { exact: this.isCrossEngineTarget(tabId, tab, active, target) } : {}
     this.choose(tabId, { target, targetOrdinal: localEntry ? slotOf(tab, localEntry.key)?.group : undefined, ...exactPatch, error: undefined, cancelled: false, refusedRows: false }, false)
   }
   swap(tabId: string): void { const picker = this.getSnapshot().pickers[tabId]; if (picker) this.choose(tabId, { swapped: !picker.swapped, error: undefined, cancelled: false, refusedRows: false }, false) }

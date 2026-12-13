@@ -3272,7 +3272,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             throw new RequestException("INVALID_PARAMS", "At least one compared result must belong to a query tab.");
         var owner = args.Owner is { } ownerId
             ? (ownerId == args.Left ? left : right)
-            : (left.Budget.Baseline is not null ? right : left);
+            : (right.Budget.Baseline is not null ? left : right);
         if (owner.Budget.Baseline is not null)
             throw new RequestException("INVALID_PARAMS", "A pinned baseline cannot own a comparison.");
         var targetBudget = owner.Budget;
@@ -3337,8 +3337,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var (first, second) = left.ResultId < right.ResultId ? (left, right) : (right, left);
         using var firstPin = first.Pin();
         using var secondPin = second.Pin();
-        // Packed results are read fused (ResultDiffer.Compare, UnifiedDiff.Write); only a first result on the same non-baseline
-        // budget read far from its pages' order is unpacked, and that inside the comparison.
+        // Packed results are read fused (ResultDiffer.Compare, UnifiedDiff.Write); when the first result is read far from
+        // its pages' order it is unpacked in place for same-budget non-baseline sets, or into temporary bodies charged to
+        // targetBudget (released in finally) for pinned baselines and foreign-budget sets.
         var progress = ProgressOf(context);
         var leftPages = left.SealedSnapshot();
         var rightPages = right.SealedSnapshot();
@@ -3350,13 +3351,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             throw TooLarge(ResultDiffer.TooLarge);
         // The differing cells are charged a chunk at a time, asking the system's memory load once for every 64 MiB of them.
         var cells = new WorkSteps(store, targetBudget);
+        // Temporary unpacked left bodies when a packed baseline or foreign-budget left side is read far out of page order.
+        using var leftTemp = new TempPages();
         // The change index's reservation until the diff's set takes it over: before writing, then the builder's.
         DiffIndex.Builder? builder = null;
         long indexHeld = 0;
         try
         {
             DiffModel model;
-            try { model = await UntilReleased(work => ResultDiffer.Compare(left, leftPages, right, rightPages, args.Exact, work, cells.TryReserve, match: match, workBudget: targetBudget), token, progress, left, right); }
+            try { model = await UntilReleased(work => ResultDiffer.Compare(left, leftPages, right, rightPages, args.Exact, work, cells.TryReserve, match: match, workBudget: targetBudget, leftTemp: leftTemp), token, progress, left, right); }
             catch (RequestException error) when (error.Code == "TOO_LARGE")
             {
                 // A room or the first result's unpacking refused may be the machine's memory as much as the budget's.
@@ -3365,6 +3368,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             }
             if (left.IsReleased) throw Unavailable(args.Left);
             if (right.IsReleased) throw Unavailable(args.Right);
+            // UnifiedDiff.Write only reads left for Changed and Removed entries; free temporary left bodies early if none exist.
+            if (leftTemp.Bodies is not null && !Array.Exists(model.Entries, e => e.Kind is DiffKind.Changed or DiffKind.Removed)) leftTemp.Dispose();
             const string tooLarge = "There is not enough result memory to show the differences. Close other results and try again.";
             // A refusal of what grows with the rows stored: DIFF_ROWS_TOO_LARGE for All rows, whose Changes only may fit.
             RequestException RowsRefused(bool systemMemory = false) =>
@@ -3376,7 +3381,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             var indexBytes = DiffIndex.BytesFor(storedRows, model.Possible.Count);
             if (!store.TryReserveWork(targetBudget, indexBytes)) throw RowsRefused();
             indexHeld = indexBytes;
-            var set = store.Open(targetBudget, owner.Index, owner.BatchNumber, owner.Iteration, "diff", UnifiedDiff.Columns(left, right, model, entry), UnifiedDiff.Wires(left, right, model, entry),
+            // Same-budget diffs preserve main's convention of opening under right's index/batch/iteration; cross-budget diffs use owner's.
+            var meta = ReferenceEquals(left.Budget, right.Budget) ? right : owner;
+            var set = store.Open(targetBudget, meta.Index, meta.BatchNumber, meta.Iteration, "diff", UnifiedDiff.Columns(left, right, model, entry), UnifiedDiff.Wires(left, right, model, entry),
                 lengths: UnifiedDiff.Lengths(left, right, model, entry), derived: true)
                 ?? throw NotStored(targetBudget, tooLarge, (left, args.Left), (right, args.Right));
             set.DiffInputs = (args.Left, args.Right);
@@ -3391,7 +3398,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 // A cut row's list of changed pairs (the one-row layout) is charged as it is written, with the index.
                 builder = new DiffIndex.Builder((int)storedRows, model.Possible.Count, indexBytes, model.Pairs.Length, bytes => store.TryReserveWork(targetBudget, bytes));
                 indexHeld = 0;
-                try { trailing = await UntilReleased(work => UnifiedDiff.Write(set, left, leftPages, right, rightPages, model, args.Context, work, tooLarge, index: builder, oneRow: entry), token, progress, left, right); }
+                try { trailing = await UntilReleased(work => UnifiedDiff.Write(set, left, leftPages, right, rightPages, model, args.Context, work, tooLarge, index: builder, oneRow: entry, leftBodies: leftTemp.Bodies), token, progress, left, right); }
                 catch (RequestException error) when (error.Code == "TOO_LARGE") { throw NotStored(targetBudget, TooLarge(tooLarge), (left, args.Left), (right, args.Right)); }
                 // A diff is never kept in part: its counts would describe rows it does not show. The writer counts each row
                 // before trying to store it and stops at the first one refused: by the budget, by low system memory at a

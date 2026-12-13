@@ -2,13 +2,16 @@
 // QOL-12: Cross-Tab Result Comparison & Pinned Baselines — baseline lifecycle, bounded cap & errors, backend restart
 // cleanup, cross-tab/baseline diff owner routing, REMOTE_RESULT gating, ComparePopover & PinBaselinePopover UI,
 // Memory Popover Baselines visibility & management, and RPC schema/port ownership checks.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { ResultColumn, ResultMemoryDetail, ResultsJobProgress, VariaApi } from '../src/shared/contracts'
+import type { ProviderId } from '../src/shared/providers'
 import type { PortMessage } from '../src/shared/ipc/port-messages'
 import { validateRequest, validateResult } from '../src/main/validation'
-import { ResultsPortHost, type PortMainLike, type ResultsBackend } from '../src/main/backend/results-port'
+import { baselineRequestFor, checkBaselineOwnership, ResultsPortHost, settleBaselineOwnership, type PortMainLike, type ResultsBackend } from '../src/main/backend/results-port'
 import { EventBus } from '../src/renderer/src/core/events'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -81,11 +84,13 @@ function makeFixture() {
   }
   const results = new ResultsService({ client, api, events, frame: callback => callback(), timers: timers.timers, newId: () => crypto.randomUUID() })
   const tabNames = new Map<string, string>([['t1', 'Orders.sql'], ['t2', 'Staging.sql'], ['t3', 'BigQuery.sql']])
+  const tabProviders = new Map<string, ProviderId>([['t1', 'sqlserver'], ['t2', 'sqlserver'], ['t3', 'bigquery']])
   const compare = new CompareService(results, {
     jobs: new DerivedJobs({ timers: timers.timers }),
     api,
     client,
-    documentName: tabId => tabNames.get(tabId)
+    documentName: tabId => tabNames.get(tabId),
+    documentProvider: tabId => tabProviders.get(tabId)
   })
   const loadTab = (tabId: string, queryId: string, sets: ReturnType<typeof descriptor>[]) => {
     results.begin(tabId, queryId)
@@ -93,7 +98,7 @@ function makeFixture() {
     void results.finish(tabId, queryId, { summary: summaryOf(sets) })
     return results.getSnapshot()[tabId].sets.map(set => set.key)
   }
-  return { client, api, results, compare, tabNames, loadTab, pinBaseline, unpinBaseline, renameBaseline, remoteQuery }
+  return { client, api, results, compare, tabNames, tabProviders, loadTab, pinBaseline, unpinBaseline, renameBaseline, remoteQuery }
 }
 
 describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
@@ -577,5 +582,145 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     expect(onFocusFallback).toHaveBeenCalledTimes(2)
     unmount()
     f.compare.dispose()
+  })
+
+  it('defaults Exact text ON for cross-engine pairs across tabs and baselines (SQL Server vs BigQuery)', async () => {
+    const f = makeFixture()
+    // Tab 1: SQL Server, Tab 2: SQL Server, Tab 3: BigQuery (in-memory residence)
+    const [kSql1] = f.loadTab('t1', 'q1', [descriptor(1, { columns: [col('Id'), col('Name', 'nvarchar')], name: 'SqlA' })])
+    f.loadTab('t2', 'q2', [descriptor(2, { columns: [col('Id'), col('Name', 'nvarchar')], name: 'SqlB' })])
+    const [kBq] = f.loadTab('t3', 'q3', [descriptor(3, { columns: [col('Id'), col('Name', 'STRING')], name: 'BqOrders', residence: 'memory', rowsAvailable: 10, rowsStored: 10 })])
+
+    // Opening Compare on SQL Server tab 1 against BigQuery tab 3 when BigQuery is the picked target defaults exact = true
+    const otherTargets = f.compare.otherTabTargetsOf('t1', kSql1)
+    const sql2Target = otherTargets.find(t => t.tabId === 't2')!
+    const bqTarget = otherTargets.find(t => t.tabId === 't3')!
+    expect(sql2Target).toBeDefined()
+    expect(bqTarget).toBeDefined()
+
+    f.compare.open('t1', kSql1)
+    // Default target is t2 (same engine: SQL Server vs SQL Server) -> exact defaults false
+    expect(f.compare.getSnapshot().pickers.t1.exact).toBe(false)
+    // Picking BigQuery tab flips exact default ON
+    f.compare.pick('t1', bqTarget.id)
+    expect(f.compare.getSnapshot().pickers.t1.exact).toBe(true)
+    // Picking SQL Server tab again flips exact default back OFF (user did not explicitly toggle Exact)
+    f.compare.pick('t1', sql2Target.id)
+    expect(f.compare.getSnapshot().pickers.t1.exact).toBe(false)
+    f.compare.close('t1')
+
+    // Opening Compare on BigQuery tab 3 when only SQL Server tabs are available defaults exact = true right in open()
+    f.compare.open('t3', kBq)
+    expect(f.compare.getSnapshot().pickers.t3.exact).toBe(true)
+    f.compare.close('t3')
+
+    // Pinning BigQuery result as a baseline records provider='bigquery'; comparing it from SQL Server tab defaults exact = true
+    const bqPinned = await f.compare.pinBaseline('t3', kBq, 'BQ Snapshot')
+    expect('baseline' in bqPinned).toBe(true)
+    if (!('baseline' in bqPinned)) return
+    expect(bqPinned.baseline.provider).toBe('bigquery')
+
+    f.compare.open('t1', kSql1)
+    // First target in open() is now the pinned BigQuery baseline -> exact defaults true
+    expect(f.compare.getSnapshot().pickers.t1.exact).toBe(true)
+    // User explicitly overrides Exact to false -> respected across subsequent pick()
+    f.compare.setExact('t1', false)
+    f.compare.pick('t1', bqTarget.id)
+    expect(f.compare.getSnapshot().pickers.t1.exact).toBe(false)
+    f.compare.close('t1')
+
+    // Pinning SQL Server result as a baseline records provider='sqlserver'; comparing from BigQuery tab defaults exact = true
+    const sqlPinned = await f.compare.pinBaseline('t1', kSql1, 'SQL Snapshot')
+    expect('baseline' in sqlPinned).toBe(true)
+    if (!('baseline' in sqlPinned)) return
+    expect(sqlPinned.baseline.provider).toBe('sqlserver')
+    const bqBaselineTarget = f.compare.baselineTargetsOf('t3', kBq).find(b => b.baseline.resultId === bqPinned.baseline.resultId)!
+    const sqlBaselineTarget = f.compare.baselineTargetsOf('t3', kBq).find(b => b.baseline.resultId === sqlPinned.baseline.resultId)!
+    f.compare.open('t3', kBq)
+    f.compare.pick('t3', bqBaselineTarget.id)
+    expect(f.compare.getSnapshot().pickers.t3.exact).toBe(false)
+    f.compare.pick('t3', sqlBaselineTarget.id)
+    expect(f.compare.getSnapshot().pickers.t3.exact).toBe(true)
+    f.compare.dispose()
+  })
+
+  it('surfaces failed unpin errors in ComparePopover status region and shows the independent-budget note in Memory popover', async () => {
+    const f = makeFixture()
+    const [k1] = f.loadTab('t1', 'q1', [descriptor(1, { index: 0, columns: [col('Id'), col('Name', 'nvarchar')], name: 'Orders' })])
+    const pinRes = await f.compare.pinBaseline('t1', k1, 'Keep Me')
+    expect('baseline' in pinRes).toBe(true)
+    f.compare.open('t1', k1)
+
+    const workbench = { results: f.results, compare: f.compare } as unknown as Workbench
+    const container = document.createElement('div')
+    container.setAttribute('data-pane', 'results')
+    document.body.append(container)
+    const root = createRoot(container)
+    const unmount = () => { if (!drawnFixtures.delete(unmount)) return; act(() => { root.unmount(); container.remove() }) }
+    drawnFixtures.add(unmount)
+    act(() => {
+      root.render(createElement(StrictMode, null, createElement(WorkbenchProvider, { workbench, children: createElement(ComparePopover, { tabId: 't1', tab: f.results.getSnapshot().t1 }) })))
+    })
+
+    // Failed unpin keeps baseline listed AND shows the backend error in status region (not silently dropped)
+    f.unpinBaseline.mockResolvedValueOnce({ ok: false, error: 'Baseline could not be released.' })
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Compare"]')!
+    const unpinBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Unpin baseline Keep Me"]')!
+    await act(async () => { unpinBtn.click(); await Promise.resolve() })
+    expect(f.compare.getSnapshot().baselines).toHaveLength(1)
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain('Baseline could not be released.')
+
+    // Memory popover PinnedBaselinesSection explains conservative independent budget accounting
+    act(() => {
+      root.render(createElement(PinnedBaselinesSection, {
+        baselines: [{ resultId: 500, label: 'Keep Me', rows: '42 rows', logical: '4 KB', stored: '4 KB', state: 'raw', stateLabel: 'Raw', createdAt: 1797184200000, createdLabel: '12:00' }]
+      }))
+    })
+    expect(container.querySelector('.memory-baseline-note')?.textContent).toContain('independently of their source tab')
+    unmount()
+    f.compare.dispose()
+  })
+
+  it('enforces main-side ownership gate for baseline RPCs and owns/disowns baseline descriptors (src/main/index.ts)', () => {
+    const port1: PortMainLike = { postMessage: vi.fn(), on: vi.fn(), start: vi.fn(), close: vi.fn() }
+    const backend = {} as unknown as ResultsBackend
+    const host = new ResultsPortHost({ backend, createChannel: () => ({ port1, port2: {} }) })
+    host.backendState({ status: 'ready', generation: 3, pid: 1234, runtime: '11.0', platform: 'win32' })
+    host.own([{ generation: 3, resultId: 10, columns: [col('Id')] }])
+
+    // Unowned resultId or wrong generation fails the main ownership gate for all three baseline RPCs
+    for (const method of ['results.pinBaseline', 'results.unpinBaseline', 'results.renameBaseline'] as const) {
+      const unowned = baselineRequestFor(method, { generation: 3, resultId: 999 })!
+      expect(checkBaselineOwnership(host, unowned)).toBe(false)
+      const wrongGen = baselineRequestFor(method, { generation: 2, resultId: 10 })!
+      expect(checkBaselineOwnership(host, wrongGen)).toBe(false)
+      const owned = baselineRequestFor(method, { generation: 3, resultId: 10 })!
+      expect(checkBaselineOwnership(host, owned)).toBe(true)
+    }
+    expect(baselineRequestFor('results.diff', { generation: 3, resultId: 10 })).toBeUndefined()
+
+    // Settling results.pinBaseline stamps generation and registers the new baseline descriptor as owned
+    const pinReq = baselineRequestFor('results.pinBaseline', { generation: 3, resultId: 10 })!
+    expect(host.owns(3, 55)).toBe(false)
+    const settledPin = settleBaselineOwnership(host, pinReq, {
+      descriptor: { ...descriptor(55, { generation: 0 }), columns: [col('Id')] },
+      label: 'Base 55', createdAt: 1797184800000, sourceResultId: 10, baselineUsedBytes: 4096, baselineLimitBytes: 65536
+    }) as { descriptor: { generation: number; resultId: number } }
+    expect(settledPin.descriptor.generation).toBe(3)
+    expect(host.owns(3, 55)).toBe(true)
+
+    // Settling results.unpinBaseline disowns the released baseline id
+    const unpinReq = baselineRequestFor('results.unpinBaseline', { generation: 3, resultId: 55 })!
+    settleBaselineOwnership(host, unpinReq, { unpinned: true, usedBytes: 0, baselineUsedBytes: 0, baselineLimitBytes: 65536 })
+    expect(host.owns(3, 55)).toBe(false)
+
+    // Verify src/main/index.ts invokes the ownership gate BEFORE backend.request and settles ownership AFTER
+    const mainSource = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
+    const gateAt = mainSource.indexOf("if (baselineReq && !checkBaselineOwnership(results, baselineReq)) return failure(new BackendError('RESULT_UNAVAILABLE'")
+    const requestAt = mainSource.indexOf('result = await backend.request(method as RpcMethod')
+    const settleAt = mainSource.indexOf('if (baselineReq) result = settleBaselineOwnership(results, baselineReq, result)')
+    expect(gateAt).toBeGreaterThan(0)
+    expect(requestAt).toBeGreaterThan(gateAt)
+    expect(settleAt).toBeGreaterThan(requestAt)
   })
 })

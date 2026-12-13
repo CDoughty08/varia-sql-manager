@@ -16,6 +16,8 @@ internal static partial class DiffChecks
         BaselineLifecycleAndCaps(check);
         BaselinePackedCloning(check);
         CrossBudgetDiffAndMemoryDetail(check);
+        ShuffledPackedBaselineAndCrossTabDiff(check);
+        SameBudgetTwoBatchDescriptor(check);
     }
 
     private static void BaselineLifecycleAndCaps(Action<bool, string> check)
@@ -161,7 +163,8 @@ internal static partial class DiffChecks
         var baseSet = store.Find(baseId)!;
         var baseUsedBefore = store.BaselineUsedBytes;
 
-        // Tab B has rows in reverse order so non-local access path is exercised against the packed baseline.
+        // Tab B has rows in reverse order to exercise cross-budget baseline diffs and MemoryDetail.
+        // (ShuffledPackedBaselineAndCrossTabDiff below tests the true non-local > MinSlice path and unpack counts.)
         var budgetB = store.BeginQuery("tab-b");
         var rowsB = Enumerable.Range(0, 300).Reverse().Select(i => new string?[] { i.ToString(CultureInfo.InvariantCulture), $"Item-{i}", i % 50 == 0 ? "99.00" : "10.00" }).ToArray();
         var setB = Fill(store, budgetB, 0, rowsB);
@@ -269,5 +272,117 @@ internal static partial class DiffChecks
             check(dropStore.BaselineCount == 0 && dropStore.BaselineUsedBytes == 0 && dropStore.Find(res.Descriptor.ResultId) is null,
                 $"context.Dropped releases leaked baseline and zeroes BaselineBudget: count={dropStore.BaselineCount} used={dropStore.BaselineUsedBytes}");
         }
+    }
+
+    /// <summary>Packed baseline and cross-tab left sides with > RowIdentity.MinSlice shuffled rows so Local() is false:
+    /// temporary bodies charged to targetBudget keep unpacks near the page count, leave the baseline/foreign set packed
+    /// and its budget untouched, return all temporary bytes on finish, and return TOO_LARGE when targetBudget refuses.</summary>
+    private static void ShuffledPackedBaselineAndCrossTabDiff(Action<bool, string> check)
+    {
+        var store = new ResultStore(1L << 30, 1L << 29) { Packing = PagePacking.EveryComplete, SealBytes = 16 * 1024 };
+        using var service = new SqlService(store);
+        T Call<T>(string method, object args) => (T)service.DispatchAsync(method, JsonSerializer.SerializeToElement(args, HostChecks.Json), HostChecks.Json).GetAwaiter().GetResult()!;
+
+        // More than RowIdentity.MinSlice (32,768) rows across many 16 KiB pages so Runs >= 2 and Local() is false.
+        const int totalRows = RowIdentity.MinSlice + 8_192;
+        var budgetA = store.BeginQuery("shuffled-tab-a");
+        var rowsA = new string?[totalRows][];
+        for (var i = 0; i < totalRows; i++)
+            rowsA[i] = [i.ToString(CultureInfo.InvariantCulture), $"Item-{i:D6}-payload-text", "10.00"];
+        var setA = Fill(store, budgetA, 0, rowsA);
+        var pinned = Call<ResultsPinBaselineResult>("results.pinBaseline", new { resultId = setA.ResultId, generation = 1, label = "Shuffled Baseline" });
+        var baseId = pinned.Descriptor.ResultId;
+        var baseSet = store.Find(baseId)!;
+        var basePages = baseSet.SealedSnapshot();
+        var baseUsedBefore = store.BaselineUsedBytes;
+
+        // Deterministic Fisher-Yates shuffle of right rows with 2% changed (every 50th row).
+        var perm = Enumerable.Range(0, totalRows).ToArray();
+        var rng = new Random(424242);
+        for (var i = perm.Length - 1; i > 0; i--)
+        {
+            var j = rng.Next(i + 1);
+            (perm[i], perm[j]) = (perm[j], perm[i]);
+        }
+        var expectedChanged = 0;
+        var budgetB = store.BeginQuery("shuffled-tab-b");
+        var rowsB = new string?[totalRows][];
+        for (var i = 0; i < totalRows; i++)
+        {
+            var srcIdx = perm[i];
+            var changed = srcIdx % 50 == 0;
+            if (changed) expectedChanged++;
+            rowsB[i] = [srcIdx.ToString(CultureInfo.InvariantCulture), $"Item-{srcIdx:D6}-payload-text", changed ? "99.00" : "10.00"];
+        }
+        var setB = Fill(store, budgetB, 0, rowsB);
+        var rightPages = setB.SealedSnapshot();
+
+        // Confirm Local() is genuinely false for this shuffled mapping over the packed baseline.
+        bool nonLocal;
+        using (var pin = baseSet.Pin()) nonLocal = !ResultDiffer.Local(basePages, perm, default);
+        check(basePages.Length >= 40 && baseSet.HasPacked && nonLocal,
+            $"shuffled packed baseline fixture fails Local(): pages={basePages.Length} packed={baseSet.HasPacked} nonLocal={nonLocal}");
+
+        // 1. Packed baseline on left vs shuffled Tab B on right: unpacks stay near page count, baseline stays packed, BaselineBudget untouched.
+        var budgetBBefore = budgetB.UsedBytes;
+        var unpacksBefore = store.PackingSnapshot().PagesUnpacked;
+        var diffBase = Call<ResultsDiffResult>("results.diff", new { left = baseId, right = setB.ResultId, context = 0 });
+        var unpacksDelta = store.PackingSnapshot().PagesUnpacked - unpacksBefore;
+        // Identify (Probe + EachPage) unpacks left+right <= 2x, temp unpack unpacks left 1x, Align + Write unpack right 2x
+        // (and left 0x!) -> total unpacks stay <= 4 * (leftPages + rightPages) (vs ~totalRows = 40,960 without temp unpack).
+        var maxExpectedUnpacks = 4L * (basePages.Length + rightPages.Length) + 16;
+        check(diffBase.Changed == expectedChanged && diffBase.Same == totalRows - expectedChanged && diffBase.Added == 0 && diffBase.Removed == 0
+            && baseSet.HasPacked && store.BaselineUsedBytes == baseUsedBefore && unpacksDelta <= maxExpectedUnpacks,
+            $"shuffled packed-baseline diff keeps unpacks near page count and leaves baseline packed: changed={diffBase.Changed}/{expectedChanged} unpacks={unpacksDelta} (max={maxExpectedUnpacks}, pages={basePages.Length}+{rightPages.Length}) basePacked={baseSet.HasPacked} baseDelta={store.BaselineUsedBytes - baseUsedBefore}");
+        store.Release(diffBase.Descriptor.ResultId);
+        check(budgetB.UsedBytes == budgetBBefore,
+            $"releasing shuffled baseline diff returns all temporary working bytes to targetBudget: delta={budgetB.UsedBytes - budgetBBefore}");
+
+        // 2. Cross-tab packed foreign left (setA) vs shuffled right (setB), owner = setB: setA stays packed, budgetA untouched, unpacks near page count.
+        var budgetABefore = budgetA.UsedBytes;
+        var unpacksBeforeCross = store.PackingSnapshot().PagesUnpacked;
+        var diffCross = Call<ResultsDiffResult>("results.diff", new { left = setA.ResultId, right = setB.ResultId, owner = setB.ResultId, context = 0 });
+        var unpacksDeltaCross = store.PackingSnapshot().PagesUnpacked - unpacksBeforeCross;
+        check(diffCross.Changed == expectedChanged && setA.HasPacked && budgetA.UsedBytes == budgetABefore && unpacksDeltaCross <= maxExpectedUnpacks,
+            $"shuffled cross-tab diff keeps unpacks near page count and leaves foreign left packed: unpacks={unpacksDeltaCross} (max={maxExpectedUnpacks}) leftPacked={setA.HasPacked} deltaA={budgetA.UsedBytes - budgetABefore}");
+        store.Release(diffCross.Descriptor.ResultId);
+
+        // 3. When targetBudget refuses temporary left bodies, Compare fails with TOO_LARGE, never mutating baseline or leaking bytes.
+        var tightStore = new ResultStore(64L << 20, 4L << 20) { Packing = PagePacking.EveryComplete, SealBytes = 16 * 1024 };
+        var tightA = tightStore.BeginQuery("tight-a");
+        var tightSetA = Fill(tightStore, tightA, 0, rowsA);
+        var tightBase = tightStore.PinBaseline(tightSetA, out _, "Tight Base");
+        var tightB = tightStore.BeginQuery("tight-b");
+        var tightSetB = Fill(tightStore, tightB, 0, rowsB);
+        var tightBasePages = tightBase.SealedSnapshot();
+        var tightRightPages = tightSetB.SealedSnapshot();
+        // Reserve nearly all of tightB's remaining query budget so temporary unpacked bodies (~2 MiB) cannot fit.
+        var pad = Math.Max(0, tightStore.QueryLimit(tightB) - tightB.UsedBytes - 256 * 1024);
+        var padded = pad > 0 && tightStore.TryReserveWork(tightB, pad);
+        var tightBaseUsed = tightStore.BaselineUsedBytes;
+        var tightBUsed = tightB.UsedBytes;
+        string? refusalCode = null;
+        try { ResultDiffer.Compare(tightBase, tightBasePages, tightSetB, tightRightPages, false, default, workBudget: tightB); }
+        catch (RequestException error) { refusalCode = error.Code; }
+        check(padded && refusalCode == "TOO_LARGE" && tightBase.HasPacked && tightStore.BaselineUsedBytes == tightBaseUsed && tightB.UsedBytes == tightBUsed,
+            $"refused temporary left unpack returns TOO_LARGE without mutating baseline or leaking bytes: code={refusalCode} packed={tightBase.HasPacked} baseDelta={tightStore.BaselineUsedBytes - tightBaseUsed} deltaB={tightB.UsedBytes - tightBUsed}");
+        if (padded) tightStore.Return(tightB, pad);
+    }
+
+    /// <summary>Same-budget two-batch comparison opens its diff descriptor with right's index, batch number, and iteration
+    /// (matching main's convention so ResultsStack/ResultsTabs captions name the new batch rather than the old).</summary>
+    private static void SameBudgetTwoBatchDescriptor(Action<bool, string> check)
+    {
+        var store = new ResultStore(1L << 30, 1L << 29) { Packing = PagePacking.Off };
+        using var service = new SqlService(store);
+        T Call<T>(string method, object args) => (T)service.DispatchAsync(method, JsonSerializer.SerializeToElement(args, HostChecks.Json), HostChecks.Json).GetAwaiter().GetResult()!;
+
+        var budget = store.BeginQuery("two-batch-tab");
+        var left = Fill(store, budget, index: 0, [["1", "Alpha", "10.00"]], batchNumber: 1, iteration: 1);
+        var right = Fill(store, budget, index: 2, [["1", "Alpha", "20.00"]], batchNumber: 2, iteration: 3);
+
+        var diff = Call<ResultsDiffResult>("results.diff", new { left = left.ResultId, right = right.ResultId, context = 0 });
+        check(diff.Descriptor.Index == 2 && diff.Descriptor.BatchNumber == 2 && diff.Descriptor.Iteration == 3,
+            $"same-budget diff descriptor uses right's index/batch/iteration: got {diff.Descriptor.Index}/{diff.Descriptor.BatchNumber}/{diff.Descriptor.Iteration}");
     }
 }

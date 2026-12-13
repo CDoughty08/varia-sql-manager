@@ -44,11 +44,11 @@ internal static partial class DiffChecks
         BaselineChecks(check);
     }
 
-    private static ResultSetBuffer Fill(ResultStore store, QueryBudget budget, int index, string?[][] rows, ResultColumn[]? columns = null, string kind = "rows")
+    private static ResultSetBuffer Fill(ResultStore store, QueryBudget budget, int index, string?[][] rows, ResultColumn[]? columns = null, string kind = "rows", int batchNumber = 1, int iteration = 1)
     {
         columns ??= Columns;
         var wires = columns.Select(column => column.Wire == "binary" ? WireKind.Binary : WireKind.Text).ToArray();
-        var set = store.Open(budget, index, 1, 1, kind, columns, wires) ?? throw new InvalidOperationException("The result set was not kept.");
+        var set = store.Open(budget, index, batchNumber, iteration, kind, columns, wires) ?? throw new InvalidOperationException("The result set was not kept.");
         foreach (var row in rows)
         {
             set.CountRow();
