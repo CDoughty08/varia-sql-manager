@@ -609,6 +609,10 @@ internal static class BqLayoutHelpers
                     for (var i = c.Parts.Count - 1; i >= 0; i--)
                         stack.Push(c.Parts[i]);
                     break;
+                case FillDoc f:
+                    for (var i = f.Parts.Count - 1; i >= 0; i--)
+                        stack.Push(f.Parts[i]);
+                    break;
                 case IndentDoc ind:
                     stack.Push(ind.Content);
                     break;
@@ -794,6 +798,9 @@ internal static class BqLayoutHelpers
                 case ConcatDoc c:
                     for (var i = 0; i < c.Parts.Count; i++) probe.Push(c.Parts[i]);
                     break;
+                case FillDoc f:
+                    for (var i = 0; i < f.Parts.Count; i++) probe.Push(f.Parts[i]);
+                    break;
                 case IndentDoc ind:
                     probe.Push(ind.Content);
                     break;
@@ -963,6 +970,9 @@ internal static class BqLayoutHelpers
                     break;
                 case ConcatDoc c:
                     for (var i = 0; i < c.Parts.Count; i++) stack.Push(c.Parts[i]);
+                    break;
+                case FillDoc f:
+                    for (var i = 0; i < f.Parts.Count; i++) stack.Push(f.Parts[i]);
                     break;
                 case IndentDoc ind:
                     stack.Push(ind.Content);

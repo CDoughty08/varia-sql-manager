@@ -1315,6 +1315,27 @@ internal static class BigQueryFormatterChecks
                 $"R4-L2: Mixed standalone + inline leading comments split at last break and align row 0 accurately (got:\n{r4l2.FormattedSql})");
         }
 
+        // 20. Adversarial Review Round 5 Regressions (H1-H2: FillDoc traversal + open-ended multi-row INSERT VALUES)
+        {
+            // R5-H1: Default `inListLayout=fill` inside WHERE boolean chain with trailing `/* note */` under `commentStyle=line`
+            var r5h1In = Fmt("SELECT a FROM t WHERE x = 1 AND id IN (1, 2, 3) /* note */\nORDER BY a;",
+                options: new { commentStyle = "line", andBreakPolicy = "inlineIfFits", inListLayout = "fill", colLayout = "inline", nlAfterSelect = false, shortStatementInline = "never" });
+            var r5h1FillDoc = Doc.Fill([Doc.Text("1,"), Doc.Line, Doc.Text("2")]);
+            check(!r5h1In.Aborted && r5h1In.Report.Verified && r5h1In.Report.Idempotent
+                && !BqLayoutHelpers.HasInternalForcedBreak(Doc.Concat(r5h1FillDoc, Doc.LineSuffix("-- note", 2, true)))
+                && BqLayoutHelpers.EndsWithTrailingBlockComment(Doc.Fill([Doc.Text("1,"), Doc.Line, new TrailingBlockCommentDoc("/* c */", "/* c */", "-- c", 2)])),
+                $"R5-H1: FillDoc handled in HasInternalForcedBreak / HasRemainingNonEmpty / EndsWithTrailingBlockComment (abort={r5h1In.AbortReason}, got:\n{r5h1In.FormattedSql})");
+
+            // R5-H2: Multi-row INSERT ... VALUES with trailing `/* note */` under `commentStyle=line` (both inlineIfFits & fill!)
+            var r5h2a = Fmt("INSERT INTO t (a) VALUES (1), (2) /* note */",
+                options: new { commentStyle = "line", insertValuesLayout = "inlineIfFits", semicolons = "preserve" });
+            var r5h2b = Fmt("INSERT INTO t (a) VALUES (1), (2) /* note */",
+                options: new { commentStyle = "line", insertValuesLayout = "fill", semicolons = "preserve" });
+            check(!r5h2a.Aborted && r5h2a.Report.Verified && r5h2a.Report.Idempotent
+                && !r5h2b.Aborted && r5h2b.Report.Verified && r5h2b.Report.Idempotent,
+                $"R5-H2: Multi-row INSERT VALUES passes isOpenEnded=true cleanly under commentStyle=line (a={r5h2a.AbortReason}, b={r5h2b.AbortReason})");
+        }
+
         await Task.CompletedTask;
     }
 }

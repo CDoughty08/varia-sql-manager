@@ -488,7 +488,8 @@ internal static class BqDmlDdlScriptFormatter
             {
                 var rowsDoc = BqLayoutHelpers.FormatDelimitedList(
                     ctx, rowDocs, ctx.Options.InsertValuesLayout, breakOverN: 1, commaContext: "values",
-                    openContainerToken: ins.ValuesKeyword, allowAddTrailingComma: false, estimatedPrefixWidth: 8);
+                    openContainerToken: ins.ValuesKeyword, allowAddTrailingComma: false, estimatedPrefixWidth: 8,
+                    isOpenEnded: true);
                 parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, rowsDoc)));
             }
         }
