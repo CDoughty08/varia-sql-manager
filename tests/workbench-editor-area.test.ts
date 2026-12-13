@@ -380,6 +380,9 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     })
     await act(async () => { f.editorGroups.popOut('q1', { wholeGroup: true }) })
     const record = controller.popoutCoordinator.records[0]
+    // Detached from the main CSS, the new root must have a definite height before Dockview measures it.
+    expect(record.root.querySelector<HTMLElement>('.editor-groups-root')?.style.height).toBe('0px')
+    expect(host.querySelector<HTMLElement>('.editor-groups-root')?.style.height).toBe('')
     expect(f.editorGroups.groupOf('q2')).toMatchObject({ windowId: record.id, active: 'q1' })
     vi.spyOn(windows, 'active').mockReturnValue(window)
     vi.mocked(child.focus).mockClear()
