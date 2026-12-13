@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (659)
+## Commands (663)
 
 ### File
 
@@ -519,6 +519,10 @@ keys it uses are listed below.
 | Refresh Properties | `ssis.refreshProperties` | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsSsis` | — |
 | Add Reference | `ssis.addReference` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Add Reference… |
 | Remove Reference | `ssis.removeReference` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Remove Reference… |
+| New Folder… | `ssis.newFolder` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Folder… |
+| New Environment… | `ssis.newEnvironment` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Environment… |
+| Clone Environment… | `ssis.cloneEnvironment` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Clone Environment… |
+| Edit Parameter Binding… | `ssis.editParameterBinding` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Edit Parameter Binding… |
 | Catalog Properties | `ssis.catalogProperties` | — | — | — | `backendReady && explorerSelectionKind == 'ssisCatalog'` | Object Explorer context menu › Properties |
 | Apply Catalog Properties | `ssisCatalogProperties.apply` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
 | Discard Catalog Property Changes | `ssisCatalogProperties.discard` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
@@ -1046,6 +1050,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `0_new` | **N**ew Alert… | `agent.newAlert` | `((explorerNode == 'folder' && explorerFolder == 'agentAlerts') \|\| explorerNode == 'agentAlert') && !explorerServerLost` |
 | `0_new` | **N**ew Credential… | `agent.newCredential` | `((explorerNode == 'folder' && explorerFolder == 'credentials') \|\| explorerNode == 'credential') && !explorerServerLost && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
 | `0_new` | **N**ew Database… | `explorer.newDatabase` | `explorerNode == 'folder' && explorerFolder == 'databases' && !explorerServerLost && explorerServerEngine == 'box'` |
+| `0_new` | **N**ew Folder… | `ssis.newFolder` | `(explorerNode == 'ssisCatalog' \|\| explorerNode == 'ssisFolder') && !explorerServerLost` |
 | `0_new` | **N**ew Job… | `agent.newJob` | `((explorerNode == 'folder' && explorerFolder == 'agentJobs') \|\| explorerNode == 'agentJob') && !explorerServerLost` |
 | `0_new` | **N**ew Login… | `explorer.newLogin` | `((explorerNode == 'folder' && explorerFolder == 'logins') \|\| explorerNode == 'login') && !explorerServerLost && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
 | `0_new` | **N**ew Operator… | `agent.newOperator` | `((explorerNode == 'folder' && explorerFolder == 'agentOperators') \|\| explorerNode == 'agentOperator') && !explorerServerLost` |
@@ -1054,9 +1059,11 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `0_new` | **A**ttach… | `explorer.attachDatabase` | `explorerActionAttach != '' && explorerNode == 'folder'` |
 | `0_new` | Crea**t**e Catalog… | `explorer.createCatalog` | `explorerNode == 'folder' && explorerFolder == 'integrationServicesCatalogs' && !explorerServerLost` |
 | `0_new` | **C**reate Job Like This… | `agent.createJobLike` | `explorerNode == 'agentJob' && !explorerServerLost` |
+| `0_new` | New **E**nvironment… | `ssis.newEnvironment` | `(explorerNode == 'ssisFolder' \|\| (explorerNode == 'folder' && explorerFolder == 'ssisEnvironments')) && !explorerServerLost` |
 | `0_new` | **O**perators and Notifications… | `agent.operators` | `explorerNode == 'folder' && (explorerFolder == 'agentOperators' \|\| explorerFolder == 'agentAlerts') && !explorerServerLost` |
 | `0_new` | **R**estore Database… | `explorer.restoreDatabase` | `explorerActionRestore != '' && explorerNode == 'folder'` |
 | `0_new` | R**e**store Files and Filegroups… | `explorer.restoreFiles` | `explorerActionRestoreFiles != '' && explorerNode == 'folder'` |
+| `1_environment` | Cl**o**ne Environment… | `ssis.cloneEnvironment` | `explorerNode == 'ssisEnvironment' && !explorerServerLost` |
 | `1_monitor` | **J**ob Activity Monitor | `agent.jobActivity` | `(explorerNode == 'agent' \|\| explorerNode == 'agentJobActivity') && !explorerServerLost` |
 | `1_monitor` | **J**ob History | `bigquery.jobHistory` | `((explorerNode == 'server' && explorerProvider == 'bigquery' && !explorerMultiSelected) \|\| explorerNode == 'bqProject') && !explorerServerLost` |
 | `1_monitor` | Open **F**leet Job Activity… | `agent.fleetJobActivity` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected && explorerProvider == 'sqlserver'` |
@@ -1092,6 +1099,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `2_job` | S**t**art Job at Step… | `explorer.startJob` | `explorerActionStartJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Stop **J**ob | `explorer.stopJob` | `explorerActionStopJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
+| `2_parameters` | Edit Parameter **B**inding… | `ssis.editParameterBinding` | `(explorerNode == 'ssisProject' \|\| explorerNode == 'ssisPackage') && !explorerServerLost` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
 | `2_script` | **C**ompare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost` |

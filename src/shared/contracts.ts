@@ -37,6 +37,7 @@ import type { LongRunState } from './long-runs.ts'
 import type { ScriptRequest, ScriptResult } from './scripting/schema.ts'
 import type { ActionDescribeRequest, ActionDescribeResult, ActionExecuteRequest, ActionExecuteResult, ActionProgress, ActionScriptRequest, ActionScriptResult } from './actions/schema.ts'
 import type { SsisCatalogSetupRequest, SsisCatalogSetupResult, SsisDescribeRequest, SsisDescribeResult, SsisExecuteRequest, SsisExecuteResult, SsisExecutionRequest, SsisExecutionResult, SsisPackageRunsRequest, SsisPackageRunsResult } from './ssis/schema.ts'
+import type { SsisExecutePreset, SsisListPresetsFilter, SsisSavePresetInput } from './ssis/presets.ts'
 import type { AgentProfileRequest, AgentProfileResult } from './agent/profile.ts'
 import type { AgentHistoryMessageRequest, AgentHistoryMessageResult } from './agent/history.ts'
 import type { AgentCounterValuesRequest, AgentCounterValuesResult } from './actions/agent-alert.ts'
@@ -1695,6 +1696,12 @@ export interface VariaApi {
   /** Cancels SSIS requests by their `requestId`s (1–64); `cancelled` counts those still running. A request cancelled this way
    *  answers `CANCELLED`. */
   cancelSsis(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
+  /** Lists saved Execute Package parameter presets from `<userData>/ssis-execute-presets.json`. */
+  listSsisExecutePresets(filter?: SsisListPresetsFilter): Promise<ApiResult<readonly SsisExecutePreset[]>>
+  /** Saves a secret-free Execute Package parameter preset atomically to `<userData>/ssis-execute-presets.json`. */
+  saveSsisExecutePreset(input: SsisSavePresetInput): Promise<ApiResult<SsisExecutePreset>>
+  /** Deletes a saved Execute Package parameter preset by id. */
+  deleteSsisExecutePreset(id: string): Promise<ApiResult<{ deleted: boolean }>>
   /** Reads an Activity Monitor session's details (the flyout). Failures the user can act on come back as `result.error`. */
   activityDetails(params: ActivityDetailsRequest): Promise<ApiResult<ActivityDetailsResult>>
   /** Kills sessions (1–64) after checking each one's identity; every session gets an outcome or is reported untried. */
