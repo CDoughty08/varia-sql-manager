@@ -1,0 +1,359 @@
+using System.Text;
+using Varia.Backend.BigQuery;
+using Varia.Backend.Language.Formatting.BigQueryFormatterRules;
+
+namespace Varia.Backend.Language.Formatting;
+
+/// <summary>
+/// Full BigQuery / GoogleSQL CST + Doc-IR formatter plugging into <see cref="ISqlDialectFormatter"/>.
+/// Built directly over <see cref="GoogleSqlParser"/>, <see cref="GoogleSqlAst"/>, and the shared
+/// <see cref="SqlFormatCore"/> Wadler-style Doc-IR engine, with fail-closed parse-error fallback
+/// per <see cref="FormatBehaviorOptions.ParseFailurePolicy"/> and an AST-accurate in-place
+/// Layout-OFF mode that never modifies whitespace or newlines.
+/// </summary>
+internal sealed class BigQueryFormatter : ISqlDialectFormatter
+{
+    public SqlFormatDialect Dialect => SqlFormatDialect.BigQuery;
+
+    public bool SupportsLayoutOff => true;
+
+    public DialectFormatOutput Format(
+        string maskedSql,
+        string sentinelPrefix,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses enabledClasses,
+        FormatBehaviorOptions behavior,
+        IReadOnlySet<string> disabledRules,
+        DocPrintConfig printConfig,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var script = GoogleSqlParser.Parse(maskedSql);
+        var hadParseErrors = script.HasErrors || script.HasUnparsedStatements;
+        var firstErrorMessage = script.Diagnostics.Count > 0 ? script.Diagnostics[0].Message : null;
+
+        // Fail closed for `abort` and `casingOnly` before mutating anything (when Layout is ON)
+        if (enabledClasses.Layout && hadParseErrors && behavior.ParseFailurePolicy is "abort" or "casingOnly")
+        {
+            return new DialectFormatOutput(
+                maskedSql,
+                [],
+                [],
+                [],
+                [],
+                HadParseErrors: true,
+                ParseErrorMessage: firstErrorMessage ?? "GoogleSQL parse error.");
+        }
+
+        var ctx = new BqFormatContext(
+            script,
+            sentinelPrefix,
+            options,
+            enabledClasses,
+            behavior,
+            disabledRules,
+            printConfig,
+            cancellationToken);
+
+        // Layout-OFF mode: AST-accurate in-place Casing / Normalize / Rewrite preserving EVERY whitespace & newline verbatim!
+        if (!enabledClasses.Layout)
+        {
+            var inPlace = FormatLayoutOffInPlace(ctx, script);
+            ctx.FlushMetrics();
+            return new DialectFormatOutput(
+                inPlace,
+                ctx.DeclaredEdits,
+                ctx.Conflicts,
+                ctx.SkippedSpans,
+                ctx.AmbiguousColumns,
+                HadParseErrors: false,
+                ParseErrorMessage: null);
+        }
+
+        // Full Layout + CST/Doc-IR mode
+        var parts = new List<Doc>(4);
+        if (script.Statements.Count > 0)
+        {
+            parts.Add(BqDmlDdlScriptFormatter.FormatStatementSequence(ctx, script.Statements, isTopLevel: true));
+        }
+
+        // Emit any trailing comments attached to EndOfFile
+        if (BqLayoutHelpers.HasLeadingComment(script.EndOfFile))
+        {
+            if (script.Statements.Count > 0)
+            {
+                var eofBlank = BqLayoutHelpers.CountLeadingBlankLines(script.EndOfFile) >= 2 && options.MaxBlankLines > 0;
+                parts.Add(eofBlank ? Doc.BlankLines(1) : Doc.HardLine);
+            }
+            var eofComments = EmitEofComments(ctx, script.EndOfFile);
+            parts.Add(eofComments);
+        }
+
+        var rootDoc = Doc.Concat(parts);
+        var printed = SqlFormatCore.Print(rootDoc, printConfig, cancellationToken);
+        ctx.FlushMetrics();
+
+        return new DialectFormatOutput(
+            printed.Text,
+            ctx.DeclaredEdits,
+            ctx.Conflicts,
+            ctx.SkippedSpans,
+            ctx.AmbiguousColumns,
+            HadParseErrors: hadParseErrors,
+            ParseErrorMessage: firstErrorMessage);
+    }
+
+    private static Doc EmitEofComments(BqFormatContext ctx, GoogleSqlToken eof)
+    {
+        var parts = new List<Doc>();
+        var pendingNewlines = 0;
+        var emittedAny = false;
+
+        for (var i = 0; i < eof.LeadingTrivia.Count; i++)
+        {
+            var tr = eof.LeadingTrivia[i];
+            if (tr.Kind == GoogleSqlTriviaKind.NewLine)
+            {
+                pendingNewlines++;
+                continue;
+            }
+            if (!BqLayoutHelpers.IsCommentTrivia(tr)) continue;
+
+            if (emittedAny)
+            {
+                parts.Add(pendingNewlines >= 2 && ctx.Options.MaxBlankLines > 0
+                    ? Doc.BlankLines(Math.Min(pendingNewlines - 1, ctx.Options.MaxBlankLines))
+                    : Doc.HardLine);
+            }
+
+            var isSentinel = ctx.IsSentinelText(tr.Text);
+            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: true);
+            var isLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
+            if (isSentinel || formatted.Contains('\n'))
+                parts.Add(Doc.Verbatim(formatted));
+            else
+                parts.Add(Doc.Text(formatted, isLineComment: isLine));
+
+            pendingNewlines = 0;
+            emittedAny = true;
+        }
+        return Doc.Concat(parts);
+    }
+
+    /// <summary>
+    /// Honest Layout-OFF in-place pass over the lossless GoogleSQL CST:
+    /// preserves EVERY whitespace and newline byte-for-byte while applying AST-role casing ([C]),
+    /// safe in-place token normalizations ([N]: <c>inequalityOp</c>, <c>bqTypeAliases</c>,
+    /// <c>bqStringQuotes</c>, <c>bqBackticks</c>, <c>bqHashComments</c>, <c>normCommentSpace</c>, <c>commentStyle</c>),
+    /// and safe column-only <c>identCase</c> ([R]).
+    /// </summary>
+    private static string FormatLayoutOffInPlace(BqFormatContext ctx, GoogleSqlScript script)
+    {
+        // Collect sets of tokens that MUST be protected from identCase (unaliased SELECT outputs, DDL definitions, aliases, table paths, CTE names)
+        var protectedIdentTokens = new HashSet<int>(); // keyed by token Start offset
+        var tableNameNodes = new Dictionary<int, (GoogleSqlNameNode Node, bool IsCteRef)>();
+        CollectLayoutOffMetadata(ctx, script, protectedIdentTokens, tableNameNodes);
+
+        var sb = new StringBuilder(script.Span.Length + 32);
+        var skipUntilOffset = -1;
+
+        foreach (var tok in script.DescendantTokens())
+        {
+            ctx.Tick();
+
+            if (tok.Start < skipUntilOffset)
+                continue;
+
+            // Emit leading trivia verbatim (whitespace & newlines untouched; comments normalized if Normalize ON)
+            EmitTriviaLayoutOff(ctx, tok.LeadingTrivia, sb, isTrailing: false);
+
+            if (tok.Kind == GoogleSqlTokenKind.EndOfFile)
+                break;
+
+            // Whole table path for `bqBackticks` (when Normalize ON and not preserve)
+            if (tableNameNodes.TryGetValue(tok.Start, out var tblInfo)
+                && ctx.CanNormalize("bqBackticks")
+                && ctx.Options.BqBackticks != "preserve")
+            {
+                var hasInternalTrivia = false;
+                var lastTok = tok;
+                var first = true;
+                foreach (var t in tblInfo.Node.DescendantTokens())
+                {
+                    if (!first && (t.LeadingTrivia.Count > 0 || lastTok.TrailingTrivia.Count > 0))
+                    {
+                        hasInternalTrivia = true;
+                        break;
+                    }
+                    first = false;
+                    lastTok = t;
+                }
+                if (!hasInternalTrivia)
+                {
+                    var formattedPath = BqTokenRules.FormatTableName(ctx, tblInfo.Node, tblInfo.IsCteRef);
+                    sb.Append(formattedPath);
+                    EmitTriviaLayoutOff(ctx, lastTok.TrailingTrivia, sb, isTrailing: true);
+                    skipUntilOffset = lastTok.End;
+                    continue;
+                }
+            }
+
+            // Format single token by its AST role (never touching unparsed tokens or opaque JS UDF bodies!)
+            var formatted = FormatSingleTokenLayoutOff(ctx, tok, protectedIdentTokens);
+            sb.Append(formatted);
+
+            // Emit trailing trivia verbatim (whitespace & newlines untouched; comments normalized if Normalize ON)
+            EmitTriviaLayoutOff(ctx, tok.TrailingTrivia, sb, isTrailing: true);
+        }
+
+        return sb.ToString();
+    }
+
+    private static string FormatSingleTokenLayoutOff(
+        BqFormatContext ctx,
+        GoogleSqlToken tok,
+        HashSet<int> protectedIdentTokens)
+    {
+        if (tok.Role is GoogleSqlTokenRole.Unparsed or GoogleSqlTokenRole.OpaqueBody || ctx.IsSentinelToken(tok))
+            return tok.Text;
+
+        return tok.Role switch
+        {
+            GoogleSqlTokenRole.Keyword => BqTokenRules.FormatKeyword(ctx, tok),
+            GoogleSqlTokenRole.FunctionLikeKeyword => BqTokenRules.FormatFunctionLikeKeyword(ctx, tok),
+            GoogleSqlTokenRole.FunctionName => BqTokenRules.FormatFunctionName(ctx, tok),
+            GoogleSqlTokenRole.FunctionPrefix => BqTokenRules.FormatFunctionPrefix(ctx, tok),
+            GoogleSqlTokenRole.TypeName => BqTokenRules.FormatTypeName(ctx, tok),
+            GoogleSqlTokenRole.LiteralKeyword => BqTokenRules.FormatLiteralKeyword(ctx, tok),
+            GoogleSqlTokenRole.Literal when tok.Kind == GoogleSqlTokenKind.StringLiteral => BqTokenRules.FormatStringLiteral(ctx, tok),
+            GoogleSqlTokenRole.Literal when tok.Kind == GoogleSqlTokenKind.NumberLiteral => BqTokenRules.FormatNumberLiteral(ctx, tok),
+            GoogleSqlTokenRole.Operator when tok.Kind == GoogleSqlTokenKind.NotEqual => BqTokenRules.FormatOperator(ctx, tok),
+            GoogleSqlTokenRole.ColumnIdentifier => BqTokenRules.FormatIdentifierToken(
+                ctx,
+                tok,
+                allowIdentCase: !protectedIdentTokens.Contains(tok.Start),
+                isVariableRef: tok.Kind == GoogleSqlTokenKind.Word && !protectedIdentTokens.Contains(tok.Start) && ctx.DeclaredVariables.ContainsKey(tok.Text)),
+            GoogleSqlTokenRole.VariableName => BqTokenRules.FormatIdentifierToken(ctx, tok, allowIdentCase: false, isVariableRef: true),
+            GoogleSqlTokenRole.AliasIdentifier or GoogleSqlTokenRole.CteName or GoogleSqlTokenRole.DdlDefinitionName
+                => BqTokenRules.FormatIdentifierToken(ctx, tok, allowIdentCase: false),
+            GoogleSqlTokenRole.SystemVariable => tok.Text,
+            GoogleSqlTokenRole.ParameterName => tok.Text,
+            _ => tok.Kind switch
+            {
+                GoogleSqlTokenKind.StringLiteral => BqTokenRules.FormatStringLiteral(ctx, tok),
+                GoogleSqlTokenKind.NumberLiteral => BqTokenRules.FormatNumberLiteral(ctx, tok),
+                GoogleSqlTokenKind.NotEqual => BqTokenRules.FormatOperator(ctx, tok),
+                _ => tok.Text
+            }
+        };
+    }
+
+    private static void EmitTriviaLayoutOff(BqFormatContext ctx, IReadOnlyList<GoogleSqlTrivia> trivia, StringBuilder sb, bool isTrailing)
+    {
+        for (var i = 0; i < trivia.Count; i++)
+        {
+            var tr = trivia[i];
+            if (!BqLayoutHelpers.IsCommentTrivia(tr))
+            {
+                sb.Append(tr.Text);
+                continue;
+            }
+            var canConvertToLine = isTrailing
+                ? (i + 1 >= trivia.Count || trivia[i + 1].Kind == GoogleSqlTriviaKind.NewLine)
+                : (i + 1 < trivia.Count && trivia[i + 1].Kind == GoogleSqlTriviaKind.NewLine);
+            sb.Append(BqTokenRules.FormatComment(ctx, tr, canConvertToLine));
+        }
+    }
+
+    private static void CollectLayoutOffMetadata(
+        BqFormatContext ctx,
+        GoogleSqlScript script,
+        HashSet<int> protectedIdentTokens,
+        Dictionary<int, (GoogleSqlNameNode Node, bool IsCteRef)> tableNameNodes)
+    {
+        var cteNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var stack = new Stack<(GoogleSqlNode Node, bool InDdl)>();
+        var buf = new List<object>(16);
+        stack.Push((script, false));
+
+        while (stack.Count > 0)
+        {
+            ctx.Tick();
+            var (node, inDdl) = stack.Pop();
+            var nextDdl = inDdl || node is GoogleSqlCreateStatement;
+
+            switch (node)
+            {
+                case GoogleSqlCteDefinition cte:
+                    cteNames.Add(BqTokenRules.UnquoteBacktickSingle(cte.Name.Text));
+                    break;
+
+                case GoogleSqlExpressionSelectItem { IsUnaliasedOutput: true } unaliased:
+                    // Unaliased BigQuery SELECT output item defines result column name — protect its leaf identifier!
+                    if (unaliased.Expression is GoogleSqlIdentifierExpression bareId)
+                        protectedIdentTokens.Add(bareId.Identifier.Start);
+                    else if (unaliased.Expression is GoogleSqlMemberAccessExpression memOut)
+                        protectedIdentTokens.Add(memOut.Member.Start);
+                    break;
+
+                case GoogleSqlMemberAccessExpression mem:
+                    // Protect table alias on LHS of alias.col
+                    if (mem.Target is GoogleSqlIdentifierExpression lhsId)
+                        protectedIdentTokens.Add(lhsId.Identifier.Start);
+                    break;
+
+                case GoogleSqlExceptClause ex:
+                    foreach (var c in ex.Columns) protectedIdentTokens.Add(c.Identifier.Start);
+                    break;
+
+                case GoogleSqlUsingJoinCondition us:
+                    foreach (var c in us.Columns) protectedIdentTokens.Add(c.Identifier.Start);
+                    break;
+
+                case GoogleSqlTableReference tr:
+                {
+                    var leaf = BqRewriteRules.ExtractTableLeafName(tr.Name);
+                    var isCte = tr.Name.Segments.Count == 1 && leaf is not null && cteNames.Contains(leaf);
+                    if (BqLayoutHelpers.FirstToken(tr.Name) is { } first)
+                        tableNameNodes[first.Start] = (tr.Name, isCte);
+                    break;
+                }
+                case GoogleSqlInsertStatement ins:
+                    if (BqLayoutHelpers.FirstToken(ins.Target) is { } insFirst)
+                        tableNameNodes[insFirst.Start] = (ins.Target, false);
+                    break;
+                case GoogleSqlUpdateStatement upd:
+                    if (BqLayoutHelpers.FirstToken(upd.Target) is { } updFirst)
+                        tableNameNodes[updFirst.Start] = (upd.Target, false);
+                    break;
+                case GoogleSqlDeleteStatement del:
+                    if (BqLayoutHelpers.FirstToken(del.Target) is { } delFirst)
+                        tableNameNodes[delFirst.Start] = (del.Target, false);
+                    break;
+                case GoogleSqlMergeStatement merge:
+                    if (BqLayoutHelpers.FirstToken(merge.Target) is { } mFirst)
+                        tableNameNodes[mFirst.Start] = (merge.Target, false);
+                    break;
+                case GoogleSqlCreateStatement create:
+                    if (BqLayoutHelpers.FirstToken(create.Name) is { } cFirst)
+                        tableNameNodes[cFirst.Start] = (create.Name, false);
+                    break;
+            }
+
+            if (nextDdl)
+            {
+                foreach (var t in node.DescendantTokens())
+                    if (t.Role == GoogleSqlTokenRole.ColumnIdentifier)
+                        protectedIdentTokens.Add(t.Start);
+                continue;
+            }
+
+            buf.Clear();
+            node.CollectChildren(buf);
+            for (var i = buf.Count - 1; i >= 0; i--)
+                if (buf[i] is GoogleSqlNode child)
+                    stack.Push((child, nextDdl));
+        }
+    }
+}

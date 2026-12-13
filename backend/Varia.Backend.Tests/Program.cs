@@ -226,6 +226,12 @@ if (args is [SqlFormatCoreChecks.Argument])
     Console.WriteLine("Passed " + passed + " SQL format core checks.");
     return;
 }
+if (args is [BigQueryFormatterChecks.Argument])
+{
+    await BigQueryFormatterChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " BigQuery formatter checks.");
+    return;
+}
 if (args is ["--bigquery-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -240,6 +246,7 @@ if (args is ["--bigquery-checks"])
     await MultiQueryBigQueryChecks.RunAsync(Collect);
     await BigQueryResultNameChecks.RunAsync(Collect);
     GoogleSqlParserChecks.Run(Collect);
+    await BigQueryFormatterChecks.RunAsync(Collect);
     foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
     Console.WriteLine("Passed " + passed + " BigQuery checks, failed " + failed.Count + ".");
     Environment.ExitCode = failed.IsEmpty ? 0 : 1;
@@ -1104,7 +1111,8 @@ if (liveGroup is null)
         ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check)),
         ("StatementScope", () => StatementScopeChecks.RunAsync(Check)),
         ("XlsxWriter", () => XlsxWriterChecks.RunAsync(Check)),
-        ("SqlFormatCore", () => SqlFormatCoreChecks.RunAsync(Check))
+        ("SqlFormatCore", () => SqlFormatCoreChecks.RunAsync(Check)),
+        ("BigQueryFormatter", () => BigQueryFormatterChecks.RunAsync(Check))
     ];
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)

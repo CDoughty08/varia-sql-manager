@@ -433,7 +433,7 @@ internal static class SqlFormatCoreChecks
 
     private static void VerifierAndServiceChecks(Action<bool, string> check)
     {
-        var service = new SqlFormatService();
+        var service = new SqlFormatService([]);
 
         // 1. All 4 classes OFF -> exact byte-for-byte identity
         const string messy = "select   a,  b  from   dbo.t   where a != 1  ";

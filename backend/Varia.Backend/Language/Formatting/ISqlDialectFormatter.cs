@@ -17,6 +17,9 @@ internal interface ISqlDialectFormatter
 {
     SqlFormatDialect Dialect { get; }
 
+    /// <summary>When true, <see cref="SqlFormatService"/> also delegates Layout-OFF calls to this formatter for AST-accurate in-place Casing/Normalize without modifying whitespace.</summary>
+    bool SupportsLayoutOff => false;
+
     DialectFormatOutput Format(
         string maskedSql,
         string sentinelPrefix,

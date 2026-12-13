@@ -1,0 +1,247 @@
+using Varia.Backend.BigQuery;
+
+namespace Varia.Backend.Language.Formatting.BigQueryFormatterRules;
+
+/// <summary>
+/// Per-format-pass context shared across BigQuery CST/Doc-IR rule modules.
+/// Tracks resolved options, enabled classes, prevailing source keyword casing,
+/// declared variables, CTE/table scopes, and exact <see cref="DeclaredTokenEdit"/>s
+/// for <see cref="SqlFormatVerifier"/>.
+/// </summary>
+internal sealed class BqFormatContext
+{
+    public SqlFormatResolvedOptions Options { get; }
+    public FormatEnabledClasses Classes { get; }
+    public FormatBehaviorOptions Behavior { get; }
+    public IReadOnlySet<string> DisabledRules { get; }
+    public DocPrintConfig PrintConfig { get; }
+    public string SentinelPrefix { get; }
+    public CancellationToken CancellationToken { get; }
+    public string PrevailingKeywordCase { get; }
+
+    public List<DeclaredTokenEdit> DeclaredEdits { get; } = [];
+    public List<FormatSqlConflict> Conflicts { get; } = [];
+    public List<FormatSqlSkippedSpan> SkippedSpans { get; } = [];
+    public List<string> AmbiguousColumns { get; } = [];
+    private readonly HashSet<string> _ambiguousSet = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Declared script variables mapped case-insensitively to their declared casing (colliding declarations excluded).</summary>
+    public Dictionary<string, string> DeclaredVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Known in-scope CTE names and their projected column sets (null columns = unknown / contains *).</summary>
+    public Dictionary<string, HashSet<string>?> ActiveCteColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly HashSet<string> _reportedConflicts = new(StringComparer.Ordinal);
+    private int _workCounter;
+
+    public BqFormatContext(
+        GoogleSqlScript script,
+        string sentinelPrefix,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses classes,
+        FormatBehaviorOptions behavior,
+        IReadOnlySet<string> disabledRules,
+        DocPrintConfig printConfig,
+        CancellationToken cancellationToken)
+    {
+        Options = options;
+        Classes = classes;
+        Behavior = behavior;
+        DisabledRules = disabledRules;
+        PrintConfig = printConfig;
+        SentinelPrefix = sentinelPrefix;
+        CancellationToken = cancellationToken;
+        PrevailingKeywordCase = DetectPrevailingKeywordCase(script, sentinelPrefix, cancellationToken);
+        CollectDeclaredVariables(script, cancellationToken);
+    }
+
+    public void Tick()
+    {
+        if ((++_workCounter & 255) == 0)
+            CancellationToken.ThrowIfCancellationRequested();
+    }
+
+    public void FlushMetrics() => SqlFormatMetrics.AddWork(_workCounter);
+
+    public bool IsRuleEnabled(string ruleKey) => !DisabledRules.Contains(ruleKey);
+    public bool CanCase(string ruleKey) => Classes.Casing && IsRuleEnabled(ruleKey);
+    public bool CanNormalize(string ruleKey) => Classes.Normalize && IsRuleEnabled(ruleKey);
+    public bool CanRewrite(string ruleKey) => Classes.Rewrite && IsRuleEnabled(ruleKey);
+
+    public bool IsSentinelText(string text) =>
+        !string.IsNullOrEmpty(SentinelPrefix) && text.Contains(SentinelPrefix, StringComparison.Ordinal);
+
+    public bool IsSentinelToken(GoogleSqlToken tok) =>
+        tok.Kind == GoogleSqlTokenKind.Word
+        && !string.IsNullOrEmpty(SentinelPrefix)
+        && tok.Text.StartsWith(SentinelPrefix, StringComparison.Ordinal);
+
+    public void RecordEdit(string changeClass, string rule, string? originalText, string? newText)
+    {
+        if (string.Equals(originalText, newText, StringComparison.Ordinal)) return;
+        DeclaredEdits.Add(new DeclaredTokenEdit(changeClass, rule, originalText, newText));
+    }
+
+    public void RecordConflict(string rule, string message)
+    {
+        var key = rule + "|" + message;
+        if (_reportedConflicts.Add(key))
+            Conflicts.Add(new FormatSqlConflict(rule, message));
+    }
+
+    public void RecordAmbiguousColumn(string columnName)
+    {
+        var clean = BqTokenRules.UnquoteBacktickSingle(columnName);
+        if (_ambiguousSet.Add(clean))
+            AmbiguousColumns.Add(clean);
+    }
+
+    public string ResolveCommaPos(string contextName)
+    {
+        var overrideVal = contextName switch
+        {
+            "select" => Options.CommaPosContexts.Select,
+            "inList" => Options.CommaPosContexts.InList,
+            "ddl" => Options.CommaPosContexts.Ddl,
+            "fnArgs" => Options.CommaPosContexts.FnArgs,
+            "values" => Options.CommaPosContexts.Values,
+            "set" => Options.CommaPosContexts.Set,
+            "procParams" => Options.CommaPosContexts.ProcParams,
+            "struct" => Options.CommaPosContexts.Struct,
+            "options" => Options.CommaPosContexts.Options,
+            "except" => Options.CommaPosContexts.Except,
+            _ => "inherit"
+        };
+        return overrideVal == "inherit" ? Options.CommaPos : overrideVal;
+    }
+
+    public string ResolveOpSpacing(string category)
+    {
+        var overrideVal = category switch
+        {
+            "comparison" => Options.OpSpacingComparison,
+            "arithmetic" => Options.OpSpacingArithmetic,
+            "assignment" => Options.OpSpacingAssignment,
+            "concat" => Options.OpSpacingConcat,
+            _ => "inherit"
+        };
+        return overrideVal == "inherit" ? Options.OpSpacing : overrideVal;
+    }
+
+    public int EffectiveMaxLineWidth => PrintConfig.MaxLineWidth;
+    public bool IsRiver => Options.ClauseAlign is "river" or "riverIndent";
+
+    private static string DetectPrevailingKeywordCase(GoogleSqlScript script, string sentinelPrefix, CancellationToken ct)
+    {
+        int upper = 0, lower = 0, cap = 0, count = 0;
+        foreach (var tok in script.DescendantTokens())
+        {
+            if ((++count & 255) == 0) ct.ThrowIfCancellationRequested();
+            if (tok.Kind != GoogleSqlTokenKind.Word || tok.Role != GoogleSqlTokenRole.Keyword) continue;
+            if (!string.IsNullOrEmpty(sentinelPrefix) && tok.Text.StartsWith(sentinelPrefix, StringComparison.Ordinal)) continue;
+            var t = tok.Text;
+            if (t.Length < 2) continue;
+
+            var allUpper = true;
+            var allLower = true;
+            var isCap = char.IsUpper(t[0]);
+            for (var i = 0; i < t.Length; i++)
+            {
+                var c = t[i];
+                if (!char.IsLetter(c)) continue;
+                if (!char.IsUpper(c)) allUpper = false;
+                if (!char.IsLower(c)) allLower = false;
+                if (i > 0 && !char.IsLower(c)) isCap = false;
+            }
+            if (allUpper) upper++;
+            else if (allLower) lower++;
+            else if (isCap) cap++;
+        }
+
+        if (lower > upper && lower >= cap) return "lower";
+        if (cap > upper && cap > lower) return "capitalize";
+        return "upper";
+    }
+
+    private void CollectDeclaredVariables(GoogleSqlScript script, CancellationToken ct)
+    {
+        HashSet<string>? colliding = null;
+        var stack = new Stack<GoogleSqlStatementNode>();
+        for (var i = script.Statements.Count - 1; i >= 0; i--)
+            stack.Push(script.Statements[i]);
+
+        var iter = 0;
+        while (stack.Count > 0)
+        {
+            if ((++iter & 255) == 0) ct.ThrowIfCancellationRequested();
+            var stmt = stack.Pop();
+            switch (stmt)
+            {
+                case GoogleSqlDeclareStatement decl:
+                    foreach (var v in decl.Variables)
+                    {
+                        if (v.Identifier.Kind != GoogleSqlTokenKind.Word) continue;
+                        var name = v.Identifier.Text;
+                        if (DeclaredVariables.TryGetValue(name, out var existing))
+                        {
+                            if (!string.Equals(existing, name, StringComparison.Ordinal))
+                            {
+                                colliding ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                colliding.Add(name);
+                            }
+                        }
+                        else
+                        {
+                            DeclaredVariables[name] = name;
+                        }
+                    }
+                    break;
+                case GoogleSqlBeginEndStatement begin:
+                    if (begin.ExceptionClause is not null)
+                        for (var i = begin.ExceptionClause.Statements.Count - 1; i >= 0; i--)
+                            stack.Push(begin.ExceptionClause.Statements[i]);
+                    for (var i = begin.Statements.Count - 1; i >= 0; i--)
+                        stack.Push(begin.Statements[i]);
+                    break;
+                case GoogleSqlIfStatement ifStmt:
+                    if (ifStmt.ElseClause is not null)
+                        for (var i = ifStmt.ElseClause.Statements.Count - 1; i >= 0; i--)
+                            stack.Push(ifStmt.ElseClause.Statements[i]);
+                    for (var i = ifStmt.ElseIfClauses.Count - 1; i >= 0; i--)
+                        for (var j = ifStmt.ElseIfClauses[i].Statements.Count - 1; j >= 0; j--)
+                            stack.Push(ifStmt.ElseIfClauses[i].Statements[j]);
+                    for (var i = ifStmt.ThenStatements.Count - 1; i >= 0; i--)
+                        stack.Push(ifStmt.ThenStatements[i]);
+                    break;
+                case GoogleSqlLoopStatement loop:
+                    for (var i = loop.Statements.Count - 1; i >= 0; i--) stack.Push(loop.Statements[i]);
+                    break;
+                case GoogleSqlWhileStatement wh:
+                    for (var i = wh.Statements.Count - 1; i >= 0; i--) stack.Push(wh.Statements[i]);
+                    break;
+                case GoogleSqlForStatement forStmt:
+                    for (var i = forStmt.Statements.Count - 1; i >= 0; i--) stack.Push(forStmt.Statements[i]);
+                    break;
+                case GoogleSqlRepeatStatement rep:
+                    for (var i = rep.Statements.Count - 1; i >= 0; i--) stack.Push(rep.Statements[i]);
+                    break;
+                case GoogleSqlCaseStatement cs:
+                    if (cs.ElseClause is not null)
+                        for (var i = cs.ElseClause.Statements.Count - 1; i >= 0; i--) stack.Push(cs.ElseClause.Statements[i]);
+                    for (var i = cs.WhenClauses.Count - 1; i >= 0; i--)
+                        for (var j = cs.WhenClauses[i].Statements.Count - 1; j >= 0; j--)
+                            stack.Push(cs.WhenClauses[i].Statements[j]);
+                    break;
+                case GoogleSqlCreateStatement create when create.ProcedureBody is not null:
+                    stack.Push(create.ProcedureBody);
+                    break;
+            }
+        }
+
+        if (colliding is not null)
+        {
+            foreach (var name in colliding)
+                DeclaredVariables.Remove(name);
+        }
+    }
+}

@@ -24,10 +24,15 @@ internal sealed class SqlFormatService
 
     public SqlFormatService(IEnumerable<ISqlDialectFormatter>? formatters = null)
     {
-        if (formatters is null) return;
-        foreach (var formatter in formatters)
+        var resolved = formatters ?? CreateDefaultFormatters();
+        foreach (var formatter in resolved)
             dialectFormatters[formatter.Dialect] = formatter;
     }
+
+    private static IEnumerable<ISqlDialectFormatter> CreateDefaultFormatters() =>
+    [
+        new BigQueryFormatter()
+    ];
 
     public FormatSqlResult Format(FormatSqlArgs args, CancellationToken cancellationToken = default)
     {
@@ -297,7 +302,7 @@ internal sealed class SqlFormatService
         };
         var defaultLineEnding = forcedLineEnding ?? ResolveLineEnding(slice, behavior.LineEndings);
 
-        if (classes.Layout && astFormatter is not null)
+        if (astFormatter is not null && (classes.Layout || astFormatter.SupportsLayoutOff))
         {
             var printConfig = new DocPrintConfig(
                 MaxLineWidth: options.EffectiveMaxLineWidth(editorRulerColumn),

@@ -1,0 +1,490 @@
+using Varia.Backend.BigQuery;
+
+namespace Varia.Backend.Language.Formatting.BigQueryFormatterRules;
+
+/// <summary>
+/// Per-SELECT-block scope resolved for Rewrite ([R, meta]) rules:
+/// <c>autoGenAliases</c>, <c>qualifyColumns</c>, and <c>identCase</c>.
+/// </summary>
+internal sealed class BqQueryScope
+{
+    public sealed record TableSourceInfo(
+        GoogleSqlTableExpression Node,
+        string? OriginalTableLeaf,
+        string? ExistingAlias,
+        string? GeneratedAlias,
+        bool IsCte,
+        HashSet<string>? KnownColumns)
+    {
+        public string? EffectiveQualifier => ExistingAlias ?? GeneratedAlias ?? OriginalTableLeaf;
+    }
+
+    public List<TableSourceInfo> Sources { get; } = [];
+
+    /// <summary>Map from <see cref="GoogleSqlTableReference"/> node reference to generated alias (when <c>autoGenAliases</c> adds one).</summary>
+    public Dictionary<GoogleSqlTableReference, string> GeneratedAliases { get; } = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Map from unaliased table leaf name -> generated alias for rewriting existing <c>TableName.col</c> references.</summary>
+    public Dictionary<string, string> TableNameToGeneratedAlias { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Set of table aliases / qualifiers in scope (so <c>identCase</c> never re-cases table aliases).</summary>
+    public HashSet<string> TableQualifiersInScope { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Set of column aliases defined in SELECT (so ORDER BY / GROUP BY references to aliases are recognized).</summary>
+    public HashSet<string> SelectAliases { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool HasSingleTable => Sources.Count == 1;
+    public TableSourceInfo? SingleSource => Sources.Count == 1 ? Sources[0] : null;
+
+    /// <summary>
+    /// Attempts to resolve an unqualified column name against the current SELECT scope.
+    /// Returns the qualifier to prepend (or null if exempt, already unambiguous/skipped, or ambiguous).
+    /// Multi-table ambiguous columns are recorded via <see cref="BqFormatContext.RecordAmbiguousColumn"/>.
+    /// </summary>
+    public string? ResolveColumnQualifier(BqFormatContext ctx, string rawColName)
+    {
+        if (!ctx.CanRewrite("qualifyColumns") || ctx.Options.QualifyColumns != "qualify")
+            return null;
+        if (Sources.Count == 0) return null;
+
+        var clean = BqTokenRules.UnquoteBacktickSingle(rawColName);
+        if (ctx.DeclaredVariables.ContainsKey(clean)) return null;
+        if (SelectAliases.Contains(clean)) return null;
+
+        if (Sources.Count == 1)
+        {
+            if (ctx.Options.QualifySingleTableExempt) return null;
+            return Sources[0].EffectiveQualifier;
+        }
+
+        // Multi-table: check if ALL sources have known CTE/subquery column lists and exactly one matches.
+        string? matchedQualifier = null;
+        var allKnown = true;
+        foreach (var src in Sources)
+        {
+            if (src.KnownColumns is null)
+            {
+                allKnown = false;
+                break;
+            }
+            if (src.KnownColumns.Contains(clean))
+            {
+                if (matchedQualifier is not null)
+                {
+                    // Present in >1 source -> ambiguous!
+                    ctx.RecordAmbiguousColumn(clean);
+                    return null;
+                }
+                matchedQualifier = src.EffectiveQualifier;
+            }
+        }
+
+        if (allKnown && matchedQualifier is not null)
+            return matchedQualifier;
+
+        // Multi-table with unknown external schema or unmatched -> strict leaveAndReport
+        ctx.RecordAmbiguousColumn(clean);
+        return null;
+    }
+}
+
+/// <summary>
+/// Implements BigQuery Rewrite ([R]) rules cleanly:
+/// <c>whereAnchor</c> / <c>havingAnchor</c> / <c>qualifyAnchor</c> (with top-level OR safety,
+/// <c>whereAnchorScope</c>, conflict detection with <c>boolPos: after</c>, and <c>removeExisting</c> guardrails),
+/// <c>autoGenAliases</c> (with reserved-word guard and collision numbering), and <c>qualifyColumns</c>.
+/// </summary>
+internal static class BqRewriteRules
+{
+    public sealed record AnchorPlan(
+        string? PrependAnchorText,     // e.g. "TRUE" or "1 = 1" or "1=1"
+        bool WrapPredicateInParens,    // true when top-level OR + whereAnchorOrPolicy == "parenthesize"
+        GoogleSqlExpressionNode EffectivePredicate,
+        bool ForceLeadingBool,         // true when anchored (overrides boolPos: after)
+        List<GoogleSqlToken> RemovedTokens);
+
+    public static AnchorPlan PlanClauseAnchor(
+        BqFormatContext ctx,
+        string ruleName,
+        string anchorMode,
+        GoogleSqlExpressionNode predicate,
+        bool isDmlWhere)
+    {
+        var empty = new AnchorPlan(null, false, predicate, false, []);
+        if (!ctx.CanRewrite(ruleName) || anchorMode == "preserve")
+            return empty;
+
+        if (isDmlWhere && ruleName == "whereAnchor" && ctx.Options.WhereAnchorScope == "selectOnly")
+            return empty;
+
+        if (anchorMode == "removeExisting")
+        {
+            return TryPlanRemoveExistingAnchor(ctx, ruleName, predicate);
+        }
+
+        if (anchorMode is not ("TRUE" or "1=1"))
+            return empty;
+
+        // Conflict warning if boolPos is 'after' (SqlFormatService already emits whereAnchor conflict;
+        // emit for havingAnchor / qualifyAnchor here too so report is complete).
+        if (ctx.Classes.Layout && ctx.Options.BoolPos == "after" && ruleName != "whereAnchor")
+        {
+            ctx.RecordConflict(ruleName, $"{ruleName} keeps leading AND on anchored clauses even when boolPos is 'after'.");
+        }
+
+        // Do not double-anchor if predicate is already bare TRUE / 1=1 OR already anchored with leading AND
+        if (IsAnchorExpression(predicate, out _))
+            return empty with { ForceLeadingBool = true };
+
+        if (StartsWithAndAnchor(predicate, out var existingKind))
+        {
+            // Already anchored with matching anchor (or any anchor — keep idempotent without stripping/re-adding).
+            _ = existingKind;
+            return empty with { ForceLeadingBool = true };
+        }
+
+        // Top-level OR safety check:
+        var isTopLevelOr = predicate is GoogleSqlBinaryExpression { Operators: [var op] } && op.IsKeyword("OR");
+        if (isTopLevelOr && ctx.Options.WhereAnchorOrPolicy == "skip")
+            return empty;
+
+        var anchorText = anchorMode == "TRUE"
+            ? BqTokenRules.FormatInsertedLiteral(ctx, "TRUE")
+            : (ctx.Options.AnchorSpacing == "compact" ? "1=1" : "1 = 1");
+
+        var andKw = BqTokenRules.FormatInsertedKeyword(ctx, "AND");
+        ctx.RecordEdit("rewrite", ruleName, null, $"{anchorText} {andKw}");
+        if (isTopLevelOr)
+        {
+            ctx.RecordEdit("rewrite", ruleName, null, "(");
+            ctx.RecordEdit("rewrite", ruleName, null, ")");
+        }
+
+        return new AnchorPlan(
+            PrependAnchorText: anchorText,
+            WrapPredicateInParens: isTopLevelOr,
+            EffectivePredicate: predicate,
+            ForceLeadingBool: true,
+            RemovedTokens: []);
+    }
+
+    private static AnchorPlan TryPlanRemoveExistingAnchor(BqFormatContext ctx, string ruleName, GoogleSqlExpressionNode predicate)
+    {
+        // NEVER remove bare `WHERE TRUE` / `WHERE 1 = 1`, NEVER remove `OR`, NEVER remove `FALSE` / `1 = 0`.
+        // Because `AND` is left-associative in GoogleSqlParser:
+        //   `TRUE AND a = 1 AND b = 2` parses as `Bin(Bin(TRUE, AND, a = 1), AND, b = 2)`.
+        //   `TRUE AND a = 1` parses as `Bin(TRUE, AND, a = 1)`.
+        //   `TRUE OR a = 1` parses as `Bin(TRUE, OR, a = 1)` -> NOT an AND, so untouched!
+        if (predicate is not GoogleSqlBinaryExpression { Operators: [var topOp] } || !topOp.IsKeyword("AND"))
+            return new AnchorPlan(null, false, predicate, false, []);
+
+        if (TryStripLeftmostAndAnchor(predicate, out var stripped, out var removedTokens))
+        {
+            var removedText = string.Join(' ', removedTokens.Select(t => t.Text));
+            ctx.RecordEdit("rewrite", ruleName, removedText, null);
+            return new AnchorPlan(null, false, stripped, false, removedTokens);
+        }
+
+        return new AnchorPlan(null, false, predicate, false, []);
+    }
+
+    private static bool TryStripLeftmostAndAnchor(
+        GoogleSqlExpressionNode expr,
+        out GoogleSqlExpressionNode result,
+        out List<GoogleSqlToken> removedTokens)
+    {
+        if (expr is GoogleSqlBinaryExpression { Operators: [var op] } bin && op.IsKeyword("AND"))
+        {
+            if (IsAnchorExpression(bin.Left, out var anchorTokens))
+            {
+                removedTokens = [.. anchorTokens, op];
+                result = bin.Right;
+                return true;
+            }
+            if (TryStripLeftmostAndAnchor(bin.Left, out var newLeft, out removedTokens))
+            {
+                result = bin with { Left = newLeft };
+                return true;
+            }
+        }
+        result = expr;
+        removedTokens = [];
+        return false;
+    }
+
+    private static bool StartsWithAndAnchor(GoogleSqlExpressionNode expr, out string kind)
+    {
+        var cur = expr;
+        while (cur is GoogleSqlBinaryExpression { Operators: [var op] } bin && op.IsKeyword("AND"))
+        {
+            if (IsAnchorExpression(bin.Left, out _, out kind))
+                return true;
+            cur = bin.Left;
+        }
+        kind = "";
+        return false;
+    }
+
+    public static bool IsAnchorExpression(GoogleSqlExpressionNode expr, out List<GoogleSqlToken> tokens) =>
+        IsAnchorExpression(expr, out tokens, out _);
+
+    private static bool IsAnchorExpression(GoogleSqlExpressionNode expr, out List<GoogleSqlToken> tokens, out string kind)
+    {
+        // Unwrap simple single-level parens around anchor? No — only unparenthesized TRUE or 1 = 1
+        if (expr is GoogleSqlLiteralExpression lit && lit.AdditionalTokens is null
+            && lit.Token.Kind == GoogleSqlTokenKind.Word
+            && lit.Token.Text.Equals("TRUE", StringComparison.OrdinalIgnoreCase))
+        {
+            tokens = [lit.Token];
+            kind = "TRUE";
+            return true;
+        }
+
+        if (expr is GoogleSqlBinaryExpression { Operators: [var eqOp] } eq
+            && eqOp.Kind == GoogleSqlTokenKind.Equal
+            && eq.Left is GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral, Token.Text: "1" } l1
+            && eq.Right is GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral, Token.Text: "1" } r1)
+        {
+            tokens = [l1.Token, eqOp, r1.Token];
+            kind = "1=1";
+            return true;
+        }
+
+        tokens = [];
+        kind = "";
+        return false;
+    }
+
+    /// <summary>Builds a <see cref="BqQueryScope"/> for a SELECT expression, computing generated aliases (if enabled) and resolving CTE column sets.</summary>
+    public static BqQueryScope BuildSelectScope(BqFormatContext ctx, GoogleSqlSelectExpression select)
+    {
+        var scope = new BqQueryScope();
+
+        // Collect SELECT aliases so ORDER BY / GROUP BY references to aliases are not misqualified.
+        foreach (var item in select.Items)
+        {
+            if (item is GoogleSqlExpressionSelectItem { Alias: { } al })
+                scope.SelectAliases.Add(BqTokenRules.UnquoteBacktickSingle(al.Alias.Text));
+        }
+
+        if (select.FromClause is null) return scope;
+
+        var tableNodes = new List<GoogleSqlTableExpression>();
+        CollectTableSources(select.FromClause.Source, tableNodes);
+
+        var usedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // First pass: collect existing aliases so generated aliases never collide
+        foreach (var node in tableNodes)
+        {
+            var existing = GetExistingAlias(node);
+            if (existing is not null)
+            {
+                var clean = BqTokenRules.UnquoteBacktickSingle(existing);
+                usedAliases.Add(clean);
+                scope.TableQualifiersInScope.Add(clean);
+            }
+            if (node is GoogleSqlTableReference tr)
+            {
+                var leaf = ExtractTableLeafName(tr.Name);
+                if (leaf is not null) scope.TableQualifiersInScope.Add(leaf);
+            }
+        }
+
+        var autoGenMode = ctx.CanRewrite("autoGenAliases") ? ctx.Options.AutoGenAliases : "preserve";
+        var leafCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in tableNodes)
+        {
+            if (node is GoogleSqlTableReference tr)
+            {
+                var leaf = ExtractTableLeafName(tr.Name);
+                if (leaf is not null)
+                    leafCounts[leaf] = leafCounts.TryGetValue(leaf, out var c) ? c + 1 : 1;
+            }
+        }
+
+        foreach (var node in tableNodes)
+        {
+            if (node is GoogleSqlTableReference tr)
+            {
+                var leaf = ExtractTableLeafName(tr.Name);
+                var existing = tr.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(tr.Alias.Alias.Text) : null;
+                var isCte = tr.Name.Segments.Count == 1 && leaf is not null && ctx.ActiveCteColumns.ContainsKey(leaf);
+                HashSet<string>? knownCols = isCte && leaf is not null ? ctx.ActiveCteColumns[leaf] : null;
+
+                string? generated = null;
+                if (existing is null && autoGenMode is "initials" or "firstLetter" && leaf is not null && !ContainsSentinel(ctx, tr.Name))
+                {
+                    generated = GenerateSafeAlias(leaf, autoGenMode, usedAliases);
+                    usedAliases.Add(generated);
+                    scope.GeneratedAliases[tr] = generated;
+                    scope.TableQualifiersInScope.Add(generated);
+                    // Only remap `TableName.col` -> `alias.col` when the table leaf appears once in FROM
+                    if (leafCounts.TryGetValue(leaf, out var cnt) && cnt == 1)
+                        scope.TableNameToGeneratedAlias[leaf] = generated;
+                }
+
+                scope.Sources.Add(new BqQueryScope.TableSourceInfo(tr, leaf, existing, generated, isCte, knownCols));
+            }
+            else if (node is GoogleSqlSubqueryTableExpression sub)
+            {
+                var existing = sub.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(sub.Alias.Alias.Text) : null;
+                var knownCols = ExtractQueryOutputColumns(sub.Query);
+                scope.Sources.Add(new BqQueryScope.TableSourceInfo(sub, null, existing, null, false, knownCols));
+            }
+            else if (node is GoogleSqlUnnestTableExpression unnest)
+            {
+                var existing = unnest.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(unnest.Alias.Alias.Text) : null;
+                scope.Sources.Add(new BqQueryScope.TableSourceInfo(unnest, null, existing, null, false, null));
+            }
+            else if (node is GoogleSqlTableFunctionExpression tvf)
+            {
+                var existing = tvf.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(tvf.Alias.Alias.Text) : null;
+                scope.Sources.Add(new BqQueryScope.TableSourceInfo(tvf, null, existing, null, false, null));
+            }
+        }
+
+        return scope;
+    }
+
+    public static HashSet<string>? ExtractQueryOutputColumns(GoogleSqlQueryExpression query)
+    {
+        if (query is GoogleSqlWithQueryExpression withQ)
+            return ExtractQueryOutputColumns(withQ.Body);
+        if (query is GoogleSqlParenthesizedQueryExpression parenQ)
+            return ExtractQueryOutputColumns(parenQ.Inner);
+        if (query is GoogleSqlSetOperationExpression setQ)
+            return ExtractQueryOutputColumns(setQ.Left);
+        if (query is not GoogleSqlSelectExpression sel)
+            return null;
+
+        var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in sel.Items)
+        {
+            if (item is GoogleSqlStarSelectItem)
+                return null; // Unknown columns due to *
+            if (item is GoogleSqlExpressionSelectItem exprItem)
+            {
+                if (exprItem.Alias is not null)
+                {
+                    cols.Add(BqTokenRules.UnquoteBacktickSingle(exprItem.Alias.Alias.Text));
+                }
+                else if (exprItem.Expression is GoogleSqlIdentifierExpression id)
+                {
+                    cols.Add(BqTokenRules.UnquoteBacktickSingle(id.Identifier.Text));
+                }
+                else if (exprItem.Expression is GoogleSqlMemberAccessExpression mem)
+                {
+                    cols.Add(BqTokenRules.UnquoteBacktickSingle(mem.Member.Text));
+                }
+                else
+                {
+                    // Anonymous expression without alias -> cannot reliably enumerate all columns
+                    return null;
+                }
+            }
+        }
+        return cols;
+    }
+
+    private static void CollectTableSources(GoogleSqlTableExpression expr, List<GoogleSqlTableExpression> output)
+    {
+        switch (expr)
+        {
+            case GoogleSqlJoinTableExpression join:
+                CollectTableSources(join.Left, output);
+                CollectTableSources(join.Right, output);
+                break;
+            case GoogleSqlParenthesizedTableExpression paren:
+                CollectTableSources(paren.Inner, output);
+                break;
+            default:
+                output.Add(expr);
+                break;
+        }
+    }
+
+    private static string? GetExistingAlias(GoogleSqlTableExpression node) => node switch
+    {
+        GoogleSqlTableReference tr => tr.Alias?.Alias.Text,
+        GoogleSqlSubqueryTableExpression sub => sub.Alias?.Alias.Text,
+        GoogleSqlUnnestTableExpression un => un.Alias?.Alias.Text,
+        GoogleSqlTableFunctionExpression tvf => tvf.Alias?.Alias.Text,
+        GoogleSqlParenthesizedTableExpression par => par.Alias?.Alias.Text,
+        _ => null
+    };
+
+    public static string? ExtractTableLeafName(GoogleSqlNameNode name)
+    {
+        if (name.Segments.Count == 0) return null;
+        var last = name.Segments[^1].Text;
+        var unquoted = BqTokenRules.UnquoteBacktickSingle(last);
+        var dot = unquoted.LastIndexOf('.');
+        var leaf = dot >= 0 ? unquoted[(dot + 1)..] : unquoted;
+        return leaf.Length > 0 ? leaf : null;
+    }
+
+    private static bool ContainsSentinel(BqFormatContext ctx, GoogleSqlNameNode name)
+    {
+        foreach (var seg in name.Segments)
+            foreach (var tok in seg.Tokens)
+                if (ctx.IsSentinelToken(tok)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Generates a safe, non-reserved, collision-free table alias:
+    /// - <c>initials</c>: splits on <c>_</c> and camelCase/PascalCase boundaries (<c>order_items</c> -> <c>oi</c>, <c>OrderNotes</c> -> <c>on1</c> since <c>on</c> is reserved!).
+    /// - <c>firstLetter</c>: true first ASCII letter + numeric suffix on collision or reserved word (<c>Orders</c> -> <c>o</c>, <c>OrderNotes</c> -> <c>o1</c>).
+    /// </summary>
+    public static string GenerateSafeAlias(string tableName, string mode, HashSet<string> usedAliases)
+    {
+        string baseAlias;
+        if (mode == "firstLetter")
+        {
+            var first = '\0';
+            foreach (var c in tableName)
+            {
+                if (char.IsAsciiLetter(c)) { first = char.ToLowerInvariant(c); break; }
+            }
+            baseAlias = first != '\0' ? first.ToString() : "t";
+        }
+        else
+        {
+            // initials
+            var chars = new List<char>(6);
+            var startWord = true;
+            for (var i = 0; i < tableName.Length; i++)
+            {
+                var c = tableName[i];
+                if (c is '_' or '-' or ' ' or '.')
+                {
+                    startWord = true;
+                    continue;
+                }
+                if (!char.IsAsciiLetter(c))
+                {
+                    startWord = false;
+                    continue;
+                }
+                var isCamelBoundary = !startWord && i > 0 && char.IsUpper(c) && char.IsLower(tableName[i - 1]);
+                if (startWord || isCamelBoundary)
+                {
+                    chars.Add(char.ToLowerInvariant(c));
+                    if (chars.Count >= 6) break;
+                }
+                startWord = false;
+            }
+            baseAlias = chars.Count > 0 ? new string(chars.ToArray()) : "t";
+        }
+
+        if (!GoogleSqlParser.ReservedKeywords.Contains(baseAlias) && !usedAliases.Contains(baseAlias))
+            return baseAlias;
+
+        for (var n = 1; ; n++)
+        {
+            var candidate = baseAlias + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (!GoogleSqlParser.ReservedKeywords.Contains(candidate) && !usedAliases.Contains(candidate))
+                return candidate;
+        }
+    }
+}
