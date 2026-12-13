@@ -23,6 +23,10 @@ rules.
 - Benchmarks, not part of `check`: `npm run bench` (node harness, Release backend), `npm run bench:e2e [-- --live]`,
   `npm run bench:grid [-- --live]` and `npm run bench:startup` (Electron, need `out/`). `node scripts/check-bench.mjs
   [--enforce]` compares them with `tests/bench/floors.json`; CI enforces floors on Linux only.
+- After `npm run build:smoke`, run `node scripts/cell-preview-bench.mjs [--screenshot]` to measure
+  renderer heap in one Cell Preview drawer using synthetic XML. Compare several fresh launches of each
+  build. The three readings cover a hidden small preview, a visible large preview and the same preview
+  hidden behind Messages after garbage collection. This manual check has no CI threshold.
 - By-hand benchmarks that enforce nothing, each a flag after `--` on the tests project above:
   - `--pivot-bench` (backend, stage by stage) and `node scripts/pivot-bench.mjs` (the built app against
     `VARIA_TEST_SQL_SERVER`); docs/pivot-performance-findings.md.

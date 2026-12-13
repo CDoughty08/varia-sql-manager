@@ -332,6 +332,27 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(dragOver.defaultPrevented).toBe(false)
   })
 
+  it('reports the covered group as hidden only while its sibling is maximized', async () => {
+    const f = createAdapterFixture('sql', [makeDoc('q1', 'First.sql'), makeDoc('q2', 'Second.sql')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller })
+      }))
+    })
+    await act(async () => { f.editorGroups.split('q2', 'right') })
+    const { api } = controller.paneFor(undefined)!
+    expect(api.groups).toHaveLength(2)
+    const visible = () => f.editorGroups.getSnapshot().groups.filter(group => !group.hidden).map(group => group.active)
+    expect(visible()).toEqual(['q1', 'q2'])
+    await act(async () => { api.getPanel('q1')!.group.api.maximize() })
+    expect(visible()).toEqual(['q1'])
+    await act(async () => { api.exitMaximizedGroup() })
+    expect(visible()).toEqual(['q1', 'q2'])
+  })
+
   it('tags popped-out editor windows with workspace + "editor" kind and enforces the global 16-window cap', async () => {
     const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Pkg1.dtsx'), makeDoc('pkg-2', 'Pkg2.dtsx')])
     cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
@@ -347,7 +368,11 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
 
     // Pop out 1 SSIS document -> attachWindow receives ('ssis', 'editor') and WindowRegistry counts it globally.
-    await act(async () => { f.editorGroups.popOut('pkg-1') })
+    await act(async () => {
+      f.editorGroups.popOut('pkg-1')
+      expect(f.editorGroups.groupOf('pkg-1')).toMatchObject({ windowId: expect.any(String), hidden: true })
+    })
+    expect(f.editorGroups.groupOf('pkg-1')?.hidden).toBeFalsy()
     expect(openSpy).toHaveBeenCalledTimes(1)
     expect(f.attachWindow).toHaveBeenCalledWith(expect.anything(), 'ssis', 'editor')
     expect(windows.popoutCount('editor')).toBe(1)
@@ -356,6 +381,17 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(openedRecord.root.dataset.paneWorkspace).toBe('ssis')
     expect(openedRecord.root.getAttribute('data-workspace')).toBe('ssis-popout')
     expect(openedRecord.root.getAttribute('data-editor-popout')).toBe(openedRecord.id)
+
+    const page = openedRecord.root.ownerDocument
+    const visibility = (value: DocumentVisibilityState) => act(() => {
+      Object.defineProperty(page, 'visibilityState', { configurable: true, value })
+      page.dispatchEvent(new Event('visibilitychange'))
+    })
+    visibility('hidden')
+    expect(f.editorGroups.groupOf('pkg-1')?.hidden).toBe(true)
+    expect(f.editorGroups.groupOf('pkg-2')?.hidden).toBeFalsy()
+    visibility('visible')
+    expect(f.editorGroups.groupOf('pkg-1')?.hidden).toBeFalsy()
 
     // Register 15 more editor popouts from the SQL workspace to hit the global 16-window cap.
     const extraDisposables: { dispose(): void }[] = []

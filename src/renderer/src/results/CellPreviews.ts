@@ -1,6 +1,7 @@
 import type { ResultColumn } from '../../../shared/contracts'
 import { onUnexpectedError } from '../core/errors'
 import { gridLimits as g } from '../grid/constants'
+import { PreviewPool } from './PreviewPool'
 import type { PreviewLanguage } from './cell-preview'
 import type { CellValue, ResultHandle } from './ResultClient'
 import type { EntryKey } from './ResultsService'
@@ -47,6 +48,7 @@ const held = (base: ResultHandle, revision: number) => {
 
 /** Shared across the workbench and its popouts. Only pins can keep cell text while a drawer is absent. */
 export class CellPreviews {
+  readonly pool = new PreviewPool()
   private readonly sessions = new Map<string, Session>()
   private readonly listeners = new Map<string, Set<() => void>>()
   private readonly visible = new Map<string, Map<symbol, string>>()
@@ -147,6 +149,15 @@ export class CellPreviews {
     })
     for (const [id] of victims) this.notify(id)
     this.notify(tabId)
+  }
+
+  // Check the pin in the store so a hidden React tree never subscribes to the snapshot's strings.
+  // During a window transfer the outgoing drawer can still have the previous result's entry.
+  validatePin(tabId: string, queryId: string, lookup: (entry: EntryKey) => ResultHandle | undefined): void {
+    const pin = this.get(tabId, queryId).pinned
+    if (!pin) return
+    const base = this.current ? this.current(tabId, queryId, pin.cell.entry) : lookup(pin.cell.entry)
+    if (base !== pin.base || !held(pin.base, pin.revision)) this.unpin(tabId, pin)
   }
 
   unpin(tabId: string, pin: PinnedSnapshot): void {

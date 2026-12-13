@@ -1,0 +1,1998 @@
+using System.Text;
+
+namespace Varia.Backend.Language.Formatting;
+
+/// <summary>
+/// Core SQL formatting orchestrator serving <c>language.formatSql</c> for both SQL Server (T-SQL)
+/// and BigQuery (GoogleSQL). Coordinates option resolution, validated range slicing with base-indent
+/// preservation, pre-parse sentinel masking, dialect AST or protected-tokenizer formatting, sentinel
+/// restoration, output/report caps, and multi-class verification with 2nd-pass idempotence and hard-abort safety.
+/// </summary>
+internal sealed class SqlFormatService
+{
+    public const int MaxScriptCharacters = 1_000_000;
+    public const int MaxOutputCharacters = 2_000_000;
+    public const int MaxProfileNameLength = 64;
+    private const int MaxInactiveRules = 256;
+    private const int MaxConflicts = 128;
+    private const int MaxSkippedSpans = 1024;
+    private const int MaxAmbiguousColumns = 512;
+    private const int MaxDirectivesSeen = 256;
+    private const int CancelCheckMask = 255;
+
+    private readonly Dictionary<SqlFormatDialect, ISqlDialectFormatter> dialectFormatters = new();
+
+    public SqlFormatService(IEnumerable<ISqlDialectFormatter>? formatters = null)
+    {
+        if (formatters is null) return;
+        foreach (var formatter in formatters)
+            dialectFormatters[formatter.Dialect] = formatter;
+    }
+
+    public FormatSqlResult Format(FormatSqlArgs args, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (args.Sql is null || args.Sql.Length > MaxScriptCharacters)
+            throw new RequestException("INVALID_PARAMS", "SQL script is null or exceeds the 1,000,000 character limit.");
+        if (args.ProfileName is { Length: > MaxProfileNameLength })
+            throw new RequestException("INVALID_PARAMS", "profileName exceeds the 64 character limit.");
+
+        var dialectString = string.IsNullOrEmpty(args.Dialect) ? Providers.SqlServer : args.Dialect;
+        var dialect = dialectString switch
+        {
+            Providers.SqlServer => SqlFormatDialect.Tsql,
+            Providers.BigQuery => SqlFormatDialect.BigQuery,
+            _ => throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.")
+        };
+
+        var classes = SqlFormatOptionsParser.ParseEnabledClasses(args.EnabledClasses);
+        var behavior = SqlFormatOptionsParser.ParseBehavior(args.Behavior);
+        var options = SqlFormatOptionsParser.ParseOptions(dialect, args.Options, args.BaseVersion);
+
+        var hasDialectAst = dialectFormatters.TryGetValue(dialect, out var astFormatter);
+        var inactiveRules = CapList(SqlFormatOptionsParser.ComputeInactiveRules(options, classes, hasDialectAst, hasMetadata: false), MaxInactiveRules);
+
+        // Validate range even when input is empty or all classes are OFF so bad ranges always fail deterministically.
+        var rangeSlice = SliceRange(args.Sql, args.Range, dialect, cancellationToken);
+
+        // Short-circuit: empty input, all 4 style classes disabled, empty range, or range strictly inside a protected literal/comment/sentinel.
+        if (args.Sql.Length == 0 || classes.AllOff
+            || (rangeSlice.IsRange && (rangeSlice.EntirelyInsideProtectedToken || rangeSlice.Slice.Length == 0)))
+        {
+            var identityCheck = SqlFormatVerifier.Verify(args.Sql, args.Sql, dialect, classes, cancellationToken: cancellationToken);
+            var report = new FormatSqlReport(
+                Verified: identityCheck.Verified,
+                Idempotent: true,
+                Changed: false,
+                WouldChange: false,
+                LintOnly: behavior.LintOnlyMode,
+                Aborted: false,
+                AbortReason: null,
+                LinesOverWidth: SqlFormatCore.CountLinesOverWidth(args.Sql, options.EffectiveMaxLineWidth(args.EditorRulerColumn), options.TabWidth),
+                ChangedTokensByClass: identityCheck.ChangedTokensByClass,
+                InactiveRules: inactiveRules,
+                Conflicts: [],
+                SkippedSpans: classes.AllOff ? [] : CapList(rangeSlice.EnclosingSkippedSpans, MaxSkippedSpans),
+                AmbiguousColumns: [],
+                DirectivesSeen: [],
+                ProfileOverrideDirective: null,
+                SentinelsMasked: 0);
+            return new FormatSqlResult(dialectString, args.Sql, Changed: false, WouldChange: false, Aborted: false, AbortReason: null, report);
+        }
+
+        var isRange = rangeSlice.IsRange;
+        var prefix = rangeSlice.Prefix;
+        var targetSlice = rangeSlice.Slice;
+        var suffix = rangeSlice.Suffix;
+        var baseIndent = rangeSlice.BaseIndent;
+        var existingLine1IndentLen = rangeSlice.ExistingLine1IndentLen;
+        var allowTrimEndOfSlice = !isRange || suffix.Length == 0 || suffix[0] is '\r' or '\n';
+
+        var run = RunSinglePass(
+            targetSlice,
+            dialect,
+            options,
+            classes,
+            behavior,
+            astFormatter,
+            baseIndent,
+            isRange,
+            existingLine1IndentLen,
+            allowTrimEndOfSlice,
+            rangeSlice.Boundary,
+            args.EditorIndentSize,
+            args.EditorInsertSpaces,
+            args.EditorRulerColumn,
+            cancellationToken);
+
+        if (run.Aborted)
+        {
+            return BuildAbortedResult(dialectString, args.Sql, options, behavior, inactiveRules, run, args.EditorRulerColumn);
+        }
+
+        var candidateFull = isRange ? string.Concat(prefix, run.FormattedSlice, suffix) : run.FormattedSlice;
+
+        // Enforce 2,000,000-character formatted output cap (matching formatSqlResultSchema).
+        if (candidateFull.Length > MaxOutputCharacters)
+        {
+            var oversizedRun = run with { Aborted = true, AbortReason = $"Formatted SQL exceeds maximum output length of {MaxOutputCharacters:N0} characters." };
+            return BuildAbortedResult(dialectString, args.Sql, options, behavior, inactiveRules, oversizedRun, args.EditorRulerColumn);
+        }
+
+        // Verification & 2nd-pass idempotence check — ALWAYS verify the reassembled full document against the original document!
+        SqlVerificationResult verification;
+        if (behavior.VerifyFormattingOutput)
+        {
+            var verifySentinels = isRange || run.ProtectedSpans.Count > 0 || astFormatter is not null
+                || (dialect == SqlFormatDialect.BigQuery && run.DeclaredEdits.Count > 0);
+            verification = SqlFormatVerifier.Verify(
+                args.Sql,
+                candidateFull,
+                dialect,
+                classes,
+                protectedSpans: isRange ? null : run.ProtectedSpans,
+                declaredEdits: run.DeclaredEdits,
+                formatAgain: firstFull =>
+                {
+                    if (!isRange)
+                    {
+                        var second = RunSinglePass(
+                            firstFull,
+                            dialect,
+                            options,
+                            classes,
+                            behavior,
+                            astFormatter,
+                            baseIndent: "",
+                            isRange: false,
+                            existingLine1IndentLen: 0,
+                            allowTrimEndOfSlice: true,
+                            RangeBoundaryContext.FullDocument,
+                            args.EditorIndentSize,
+                            args.EditorInsertSpaces,
+                            args.EditorRulerColumn,
+                            cancellationToken);
+                        return new SecondPassOutcome(second.FormattedSlice, second.Aborted);
+                    }
+
+                    var secondSliceInput = firstFull.Substring(prefix.Length, run.FormattedSlice.Length);
+                    var secondRange = RunSinglePass(
+                        secondSliceInput,
+                        dialect,
+                        options,
+                        classes,
+                        behavior,
+                        astFormatter,
+                        baseIndent,
+                        isRange: true,
+                        existingLine1IndentLen,
+                        allowTrimEndOfSlice,
+                        rangeSlice.Boundary,
+                        args.EditorIndentSize,
+                        args.EditorInsertSpaces,
+                        args.EditorRulerColumn,
+                        cancellationToken);
+                    var secondFull = string.Concat(prefix, secondRange.FormattedSlice, suffix);
+                    return new SecondPassOutcome(secondFull, secondRange.Aborted);
+                },
+                cancellationToken,
+                verifySentinelProtectedSpans: verifySentinels);
+        }
+        else
+        {
+            verification = new SqlVerificationResult(
+                Verified: true,
+                Idempotent: true,
+                AbortReason: null,
+                ChangedTokensByClass: new FormatSqlClassCounts(0, run.CasingEditsCount, run.DeclaredEdits.Count(e => e.ChangeClass == "normalize"), run.DeclaredEdits.Count(e => e.ChangeClass == "rewrite")));
+        }
+
+        if (!verification.Verified)
+        {
+            var abortReport = BuildReport(
+                verified: false,
+                idempotent: verification.Idempotent,
+                changed: false,
+                wouldChange: false,
+                lintOnly: behavior.LintOnlyMode,
+                aborted: true,
+                abortReason: verification.AbortReason ?? "Formatting verification failed.",
+                linesOverWidth: SqlFormatCore.CountLinesOverWidth(args.Sql, options.EffectiveMaxLineWidth(args.EditorRulerColumn), options.TabWidth),
+                counts: verification.ChangedTokensByClass,
+                inactiveRules,
+                run);
+
+            return new FormatSqlResult(
+                dialectString,
+                FormattedSql: args.Sql,
+                Changed: false,
+                WouldChange: false,
+                Aborted: true,
+                AbortReason: abortReport.AbortReason,
+                Report: abortReport);
+        }
+
+        var wouldChange = !string.Equals(args.Sql, candidateFull, StringComparison.Ordinal);
+        var emittedSql = behavior.LintOnlyMode ? args.Sql : candidateFull;
+        var changed = !string.Equals(args.Sql, emittedSql, StringComparison.Ordinal);
+        var overWidth = SqlFormatCore.CountLinesOverWidth(candidateFull, options.EffectiveMaxLineWidth(args.EditorRulerColumn), options.TabWidth);
+
+        var finalReport = BuildReport(
+            verified: true,
+            idempotent: verification.Idempotent,
+            changed: changed,
+            wouldChange: wouldChange,
+            lintOnly: behavior.LintOnlyMode,
+            aborted: false,
+            abortReason: null,
+            linesOverWidth: overWidth,
+            counts: verification.ChangedTokensByClass,
+            inactiveRules,
+            run);
+
+        return new FormatSqlResult(
+            dialectString,
+            FormattedSql: emittedSql,
+            Changed: changed,
+            WouldChange: wouldChange,
+            Aborted: false,
+            AbortReason: null,
+            Report: finalReport);
+    }
+
+    private sealed record SinglePassOutput(
+        string FormattedSlice,
+        bool Aborted,
+        string? AbortReason,
+        IReadOnlyList<DeclaredTokenEdit> DeclaredEdits,
+        int CasingEditsCount,
+        IReadOnlyList<FormatSqlConflict> Conflicts,
+        IReadOnlyList<FormatSqlSkippedSpan> SkippedSpans,
+        IReadOnlyList<string> AmbiguousColumns,
+        IReadOnlyList<string> DirectivesSeen,
+        string? ProfileOverrideDirective,
+        IReadOnlyList<string> ProtectedSpans,
+        int SentinelsMasked);
+
+    private static SinglePassOutput RunSinglePass(
+        string slice,
+        SqlFormatDialect dialect,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses classes,
+        FormatBehaviorOptions behavior,
+        ISqlDialectFormatter? astFormatter,
+        string baseIndent,
+        bool isRange,
+        int existingLine1IndentLen,
+        bool allowTrimEndOfSlice,
+        RangeBoundaryContext boundary,
+        int? editorIndentSize,
+        bool? editorInsertSpaces,
+        int? editorRulerColumn,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var mask = SqlFormatSentinels.Mask(slice, dialect, cancellationToken, boundary.StartsAfterCode, boundary.SliceStartsAtLineStart);
+        var effectiveDisabledRules = MergeDisabledRules(mask.DisabledRules, boundary.InheritedDisabledRules);
+        var conflicts = new List<FormatSqlConflict>();
+        var skippedSpans = OffsetSkippedSpans(mask.SkippedSpans, boundary.LineOffset);
+        var ambiguous = new List<string>();
+        var declaredEdits = new List<DeclaredTokenEdit>();
+        var casingCount = 0;
+
+        if (classes.Rewrite && options.WhereAnchor is "1=1" or "TRUE" && classes.Layout && options.BoolPos == "after")
+        {
+            conflicts.Add(new FormatSqlConflict(
+                "whereAnchor",
+                "whereAnchor keeps leading AND on anchored clauses even when boolPos is 'after'."));
+        }
+
+        string formattedMasked;
+        var forcedLineEnding = behavior.LineEndings switch
+        {
+            "lf" => "\n",
+            "crlf" => "\r\n",
+            _ => (string?)null
+        };
+        var defaultLineEnding = forcedLineEnding ?? ResolveLineEnding(slice, behavior.LineEndings);
+
+        if (classes.Layout && astFormatter is not null)
+        {
+            var printConfig = new DocPrintConfig(
+                MaxLineWidth: options.EffectiveMaxLineWidth(editorRulerColumn),
+                UseTabs: options.EffectiveUseTabs(editorInsertSpaces),
+                IndentSize: options.EffectiveIndentSize(editorIndentSize),
+                TabWidth: options.TabWidth,
+                ContinuationIndentSize: options.EffectiveContinuationIndent(editorIndentSize),
+                MaxAlignmentPadding: options.MaxAlignmentPadding,
+                AlignOutlierPolicy: options.AlignOutlierPolicy,
+                MaxBlankLines: options.MaxBlankLines,
+                LineEnding: defaultLineEnding,
+                TrimTrailingWhitespace: behavior.TrimTrailingWhitespace,
+                InsertFinalNewline: !isRange && behavior.InsertFinalNewline,
+                BaseIndent: isRange ? baseIndent : "");
+
+            var astResult = astFormatter.Format(
+                mask.MaskedSql,
+                mask.Prefix,
+                options,
+                classes,
+                behavior,
+                effectiveDisabledRules,
+                printConfig,
+                cancellationToken);
+
+            conflicts.AddRange(astResult.Conflicts);
+            if (boundary.LineOffset > 0)
+            {
+                foreach (var span in astResult.SkippedSpans)
+                    skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
+            }
+            else
+            {
+                skippedSpans.AddRange(astResult.SkippedSpans);
+            }
+            ambiguous.AddRange(astResult.AmbiguousColumns);
+
+            if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "abort")
+            {
+                return new SinglePassOutput(
+                    slice,
+                    Aborted: true,
+                    AbortReason: astResult.ParseErrorMessage ?? "Formatting aborted due to SQL parse error.",
+                    declaredEdits,
+                    0,
+                    conflicts,
+                    skippedSpans,
+                    ambiguous,
+                    mask.DirectivesSeen,
+                    mask.ProfileOverrideDirective,
+                    mask.ProtectedSpans,
+                    mask.Entries.Count);
+            }
+
+            if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "casingOnly")
+            {
+                var fallback = ApplyProtectedTokenPass(
+                    mask.MaskedSql,
+                    mask.Prefix,
+                    dialect,
+                    options,
+                    classes with { Layout = false, Rewrite = false },
+                    effectiveDisabledRules,
+                    applyLineHygiene: false,
+                    forcedLineEnding: null,
+                    defaultLineEnding: defaultLineEnding,
+                    trimTrailing: false,
+                    allowTrimEndOfSlice: allowTrimEndOfSlice,
+                    insertFinalNewline: false,
+                    boundary,
+                    cancellationToken);
+                formattedMasked = fallback.Text;
+                declaredEdits.AddRange(fallback.DeclaredEdits);
+                casingCount = fallback.CasingChanges;
+            }
+            else
+            {
+                formattedMasked = astResult.FormattedSql;
+                // When range starts partially or completely past line 1's leading indent, strip only the
+                // portion already present in `prefix` so line 1 gets exact `baseIndent` total.
+                if (isRange && existingLine1IndentLen > 0 && baseIndent.Length >= existingLine1IndentLen)
+                {
+                    var alreadyEmitted = baseIndent[..existingLine1IndentLen];
+                    if (formattedMasked.StartsWith(alreadyEmitted, StringComparison.Ordinal))
+                    {
+                        formattedMasked = formattedMasked[existingLine1IndentLen..];
+                    }
+                }
+                declaredEdits.AddRange(astResult.DeclaredEdits);
+            }
+        }
+        else
+        {
+            var tokenPass = ApplyProtectedTokenPass(
+                mask.MaskedSql,
+                mask.Prefix,
+                dialect,
+                options,
+                classes,
+                effectiveDisabledRules,
+                applyLineHygiene: classes.Layout,
+                forcedLineEnding: forcedLineEnding,
+                defaultLineEnding: defaultLineEnding,
+                trimTrailing: behavior.TrimTrailingWhitespace,
+                allowTrimEndOfSlice: allowTrimEndOfSlice,
+                insertFinalNewline: !isRange && behavior.InsertFinalNewline,
+                boundary,
+                cancellationToken);
+            formattedMasked = tokenPass.Text;
+            declaredEdits.AddRange(tokenPass.DeclaredEdits);
+            casingCount = tokenPass.CasingChanges;
+        }
+
+        var restored = SqlFormatSentinels.Restore(formattedMasked, mask, cancellationToken);
+        if (!restored.AllRestored)
+        {
+            return new SinglePassOutput(
+                slice,
+                Aborted: true,
+                AbortReason: $"Sentinel restoration failed ({restored.MissingCount} missing or corrupted sentinel(s)).",
+                declaredEdits,
+                casingCount,
+                conflicts,
+                skippedSpans,
+                ambiguous,
+                mask.DirectivesSeen,
+                mask.ProfileOverrideDirective,
+                mask.ProtectedSpans,
+                mask.Entries.Count);
+        }
+
+        return new SinglePassOutput(
+            restored.RestoredSql,
+            Aborted: false,
+            AbortReason: null,
+            declaredEdits,
+            casingCount,
+            conflicts,
+            skippedSpans,
+            ambiguous,
+            mask.DirectivesSeen,
+            mask.ProfileOverrideDirective,
+            mask.ProtectedSpans,
+            mask.Entries.Count);
+    }
+
+    private static IReadOnlySet<string> MergeDisabledRules(IReadOnlySet<string> sliceRules, IReadOnlySet<string>? inheritedRules)
+    {
+        if (inheritedRules is null || inheritedRules.Count == 0) return sliceRules;
+        if (sliceRules.Count == 0) return inheritedRules;
+        var merged = new HashSet<string>(sliceRules, StringComparer.OrdinalIgnoreCase);
+        merged.UnionWith(inheritedRules);
+        return merged;
+    }
+
+    private static List<FormatSqlSkippedSpan> OffsetSkippedSpans(IReadOnlyList<FormatSqlSkippedSpan> spans, int lineOffset)
+    {
+        var result = new List<FormatSqlSkippedSpan>(spans.Count);
+        if (lineOffset == 0)
+        {
+            result.AddRange(spans);
+            return result;
+        }
+        for (var i = 0; i < spans.Count; i++)
+        {
+            var span = spans[i];
+            result.Add(span with { StartLine = span.StartLine + lineOffset, EndLine = span.EndLine + lineOffset });
+        }
+        return result;
+    }
+
+    private static FormatSqlReport BuildReport(
+        bool verified,
+        bool idempotent,
+        bool changed,
+        bool wouldChange,
+        bool lintOnly,
+        bool aborted,
+        string? abortReason,
+        int linesOverWidth,
+        FormatSqlClassCounts counts,
+        IReadOnlyList<FormatSqlInactiveRule> inactiveRules,
+        SinglePassOutput run) =>
+        new(
+            Verified: verified,
+            Idempotent: idempotent,
+            Changed: changed,
+            WouldChange: wouldChange,
+            LintOnly: lintOnly,
+            Aborted: aborted,
+            AbortReason: abortReason,
+            LinesOverWidth: linesOverWidth,
+            ChangedTokensByClass: counts,
+            InactiveRules: CapList(inactiveRules, MaxInactiveRules),
+            Conflicts: CapList(run.Conflicts, MaxConflicts),
+            SkippedSpans: CapList(run.SkippedSpans, MaxSkippedSpans),
+            AmbiguousColumns: CapList(run.AmbiguousColumns, MaxAmbiguousColumns),
+            DirectivesSeen: CapList(run.DirectivesSeen, MaxDirectivesSeen),
+            ProfileOverrideDirective: run.ProfileOverrideDirective,
+            SentinelsMasked: run.SentinelsMasked);
+
+    private static FormatSqlResult BuildAbortedResult(
+        string dialectString,
+        string originalSql,
+        SqlFormatResolvedOptions options,
+        FormatBehaviorOptions behavior,
+        IReadOnlyList<FormatSqlInactiveRule> inactiveRules,
+        SinglePassOutput run,
+        int? editorRulerColumn)
+    {
+        var report = BuildReport(
+            verified: false,
+            idempotent: true,
+            changed: false,
+            wouldChange: false,
+            lintOnly: behavior.LintOnlyMode,
+            aborted: true,
+            abortReason: run.AbortReason ?? "Formatting aborted.",
+            linesOverWidth: SqlFormatCore.CountLinesOverWidth(originalSql, options.EffectiveMaxLineWidth(editorRulerColumn), options.TabWidth),
+            counts: new FormatSqlClassCounts(0, 0, 0, 0),
+            inactiveRules,
+            run);
+
+        return new FormatSqlResult(dialectString, originalSql, Changed: false, WouldChange: false, Aborted: true, AbortReason: report.AbortReason, report);
+    }
+
+    private static IReadOnlyList<T> CapList<T>(IReadOnlyList<T> items, int max) =>
+        items.Count <= max ? items : items.Take(max).ToArray();
+
+    // ── Protected-Tokenizer In-Place Casing & Token-Level Normalize Pass ──
+
+    /// <summary>
+    /// Strictly reserved T-SQL keywords safe for layout-off token-level casing.
+    /// Excludes non-reserved/contextual T-SQL words (<c>LIMIT</c>, <c>QUALIFY</c>, <c>UNNEST</c>,
+    /// <c>MATCHED</c>, <c>TRY</c>, <c>CATCH</c>, <c>THROW</c>, <c>TOP</c>, <c>USING</c>,
+    /// <c>row</c>, <c>key</c>, <c>offset</c>, <c>date</c>, <c>string</c>, <c>window</c>, <c>partition</c>).
+    /// </summary>
+    private static readonly HashSet<string> TsqlReservedKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "FROM", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS", "ON",
+        "GROUP", "BY", "HAVING", "ORDER", "ASC", "DESC", "FETCH",
+        "UNION", "ALL", "INTERSECT", "EXCEPT", "DISTINCT", "INTO", "VALUES", "INSERT", "UPDATE", "SET",
+        "DELETE", "MERGE", "WHEN", "THEN", "ELSE", "END", "CASE", "AND", "OR", "NOT",
+        "IN", "EXISTS", "BETWEEN", "LIKE", "IS", "WITH", "OVER",
+        "CREATE", "ALTER", "DROP", "TABLE", "VIEW", "INDEX", "PROCEDURE", "PROC", "FUNCTION",
+        "DECLARE", "BEGIN", "COMMIT", "ROLLBACK", "TRANSACTION", "TRAN",
+        "IF", "WHILE", "RETURN", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY", "TRUNCATE"
+    };
+
+    /// <summary>
+    /// Strictly reserved GoogleSQL (BigQuery) keywords safe for layout-off token-level casing.
+    /// Excludes non-reserved BigQuery words (<c>INDEX</c>, <c>VIEW</c>, <c>TABLE</c>, <c>FUNCTION</c>,
+    /// <c>PROCEDURE</c>, <c>TOP</c>, <c>MATCHED</c>, <c>TRY</c>, <c>CATCH</c>, <c>THROW</c>,
+    /// <c>VALUES</c>, <c>INSERT</c>, <c>UPDATE</c>, <c>DELETE</c>, <c>ALTER</c>, <c>DROP</c>, etc.).
+    /// </summary>
+    private static readonly HashSet<string> BigQueryReservedKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "FROM", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS", "ON",
+        "GROUP", "BY", "HAVING", "ORDER", "ASC", "DESC", "LIMIT", "FETCH",
+        "UNION", "ALL", "INTERSECT", "EXCEPT", "DISTINCT", "INTO", "SET",
+        "MERGE", "USING", "WHEN", "THEN", "ELSE", "END", "CASE", "AND", "OR", "NOT",
+        "IN", "EXISTS", "BETWEEN", "LIKE", "IS", "WITH", "OVER",
+        "CREATE", "IF", "QUALIFY", "UNNEST"
+    };
+
+    private static readonly HashSet<string> StatementStartKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "WITH", "CREATE", "ALTER", "DROP", "DECLARE",
+        "SET", "IF", "WHILE", "BEGIN", "END", "EXEC", "EXECUTE", "RETURN", "THROW", "COMMIT", "ROLLBACK", "GO"
+    };
+
+    private static readonly HashSet<string> ExecExitKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "WITH", "CREATE", "ALTER", "DROP", "DECLARE",
+        "SET", "IF", "ELSE", "WHILE", "BEGIN", "END", "EXEC", "EXECUTE", "RETURN", "THROW", "COMMIT",
+        "ROLLBACK", "GO", "PRINT", "RAISERROR", "WAITFOR", "USE", "BREAK", "CONTINUE", "GOTO",
+        "GRANT", "REVOKE", "DENY", "TRUNCATE", "OPEN", "FETCH", "CLOSE", "DEALLOCATE",
+        "DBCC", "BACKUP", "RESTORE", "CHECKPOINT", "SAVE", "KILL", "SHUTDOWN", "RECONFIGURE", "BULK",
+        "RECEIVE", "REVERT", "SEND", "ENABLE", "DISABLE", "SETUSER", "READTEXT", "WRITETEXT", "UPDATETEXT",
+        "FROM", "WHERE", "HAVING", "GROUP", "ORDER", "UNION", "INTERSECT", "EXCEPT", "WHEN", "THEN"
+    };
+
+    private static readonly HashSet<string> ExecNonProcStartKeywords = new(ExecExitKeywords, StringComparer.OrdinalIgnoreCase)
+    {
+        "AS", "ON", "TO"
+    };
+
+    private static readonly HashSet<string> ExecDisallowedPrevKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "GRANT", "REVOKE", "DENY", "WITH"
+    };
+
+    private static readonly HashSet<string> DdlBodyStartKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "WITH", "BEGIN", "RETURN", "DECLARE", "SET", "IF", "WHILE",
+        "EXEC", "EXECUTE", "INSERT", "UPDATE", "DELETE", "MERGE"
+    };
+
+    private static readonly HashSet<string> FunctionLikeKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CAST", "CONVERT", "TRY_CAST", "TRY_CONVERT", "EXTRACT", "COALESCE", "NULLIF", "IIF", "SAFE_CAST"
+    };
+
+    private static readonly HashSet<string> CastFunctionNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CAST", "TRY_CAST", "SAFE_CAST"
+    };
+
+    private static readonly HashSet<string> ConvertFunctionNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CONVERT", "TRY_CONVERT"
+    };
+
+    private static readonly HashSet<string> SharedTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "BIT", "DECIMAL", "NUMERIC", "FLOAT", "REAL",
+        "MONEY", "SMALLMONEY", "CHAR", "NCHAR", "VARCHAR", "NVARCHAR", "TEXT", "NTEXT", "BINARY", "VARBINARY",
+        "DATE", "TIME", "DATETIME", "DATETIME2", "SMALLDATETIME", "DATETIMEOFFSET", "UNIQUEIDENTIFIER", "XML",
+        "JSON", "INT64", "FLOAT64", "BOOL", "BOOLEAN", "STRING", "BYTES", "TIMESTAMP", "BIGNUMERIC", "GEOGRAPHY"
+    };
+
+    private static readonly HashSet<string> BuiltInFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "COUNT", "SUM", "AVG", "MIN", "MAX", "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "LAG", "LEAD",
+        "FIRST_VALUE", "LAST_VALUE", "LEN", "LENGTH", "SUBSTRING", "SUBSTR", "LEFT", "RIGHT", "TRIM", "LTRIM",
+        "RTRIM", "UPPER", "LOWER", "REPLACE", "CHARINDEX", "PATINDEX", "CONCAT", "CONCAT_WS", "STRING_AGG",
+        "ARRAY_AGG", "GETDATE", "GETUTCDATE", "SYSDATETIME", "CURRENT_TIMESTAMP", "CURRENT_DATE", "DATEADD",
+        "DATEDIFF", "DATEPART", "DATETRUNC", "DATE_TRUNC", "DATE_DIFF", "DATE_ADD", "TIMESTAMP_TRUNC",
+        "ISNULL", "IFNULL", "ABS", "ROUND", "CEILING", "CEIL", "FLOOR", "POWER", "SQRT", "NEWID", "SCOPE_IDENTITY",
+        "OBJECT_ID", "DB_NAME", "SUSER_SNAME", "FORMAT", "PARSE", "SAFE_DIVIDE", "COUNTIF", "APPROX_COUNT_DISTINCT",
+        "DATE", "TIME", "DATETIME", "TIMESTAMP", "JSON_VALUE", "JSON_QUERY"
+    };
+
+    private static readonly HashSet<string> TsqlStandaloneLiterals = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NULL"
+    };
+
+    private static readonly HashSet<string> BigQueryStandaloneLiterals = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NULL", "TRUE", "FALSE"
+    };
+
+    private sealed record ProtectedPassOutput(string Text, List<DeclaredTokenEdit> DeclaredEdits, int CasingChanges);
+
+    private readonly record struct ParenFrame(bool IsCastCall, bool IsConvertCall, bool IsCreateTable);
+
+    private static ProtectedPassOutput ApplyProtectedTokenPass(
+        string maskedSql,
+        string sentinelPrefix,
+        SqlFormatDialect dialect,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses classes,
+        IReadOnlySet<string> disabledRules,
+        bool applyLineHygiene,
+        string? forcedLineEnding,
+        string defaultLineEnding,
+        bool trimTrailing,
+        bool allowTrimEndOfSlice,
+        bool insertFinalNewline,
+        RangeBoundaryContext boundary,
+        CancellationToken cancellationToken)
+    {
+        var tokens = SqlFormatLexer.Tokenize(maskedSql, dialect, cancellationToken);
+        var declaredEdits = new List<DeclaredTokenEdit>();
+        var casingChanges = 0;
+
+        // Collect ALL declared variables across multi-variable `DECLARE @a INT, @b VARCHAR(10) = 'x'` for `varCase: matchDeclaration`,
+        // skipping any variable name whose declarations collide case-insensitively (e.g. `@x` and `@X`).
+        var declaredVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (classes.Casing && options.VarCase == "matchDeclaration" && !disabledRules.Contains("varCase"))
+        {
+            CollectDeclaredVariables(tokens, declaredVars, cancellationToken);
+        }
+
+        var reservedKeywords = dialect == SqlFormatDialect.BigQuery ? BigQueryReservedKeywords : TsqlReservedKeywords;
+        var standaloneLiterals = dialect == SqlFormatDialect.BigQuery ? BigQueryStandaloneLiterals : TsqlStandaloneLiterals;
+        var sb = new StringBuilder(maskedSql.Length + 32);
+        var atLineStart = boundary.SliceStartsAtLineStart;
+        var parenStack = new Stack<ParenFrame>(16);
+        var inDeclareStatement = false;
+        var execState = dialect == SqlFormatDialect.Tsql ? boundary.InitialExecState : ExecArgState.None;
+        var atBatchStart = dialect == SqlFormatDialect.Tsql && boundary.StartsAtBatchStart;
+        var afterGoCountPending = dialect == SqlFormatDialect.Tsql && boundary.AfterGoCountPending;
+        var lastSigIdx = -1;
+        var prevSigIdx = -1;
+        var prevPrevSigIdx = -1;
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+
+            var tok = tokens[i];
+            var text = tok.Text;
+
+            if (tok.Kind == SqlTokenKind.Newline)
+            {
+                sb.Append(applyLineHygiene && forcedLineEnding is not null ? forcedLineEnding : text);
+                atLineStart = true;
+                continue;
+            }
+            if (tok.Kind == SqlTokenKind.Whitespace)
+            {
+                if (applyLineHygiene && trimTrailing)
+                {
+                    var atLineEnd = (i + 1 < tokens.Count && tokens[i + 1].Kind == SqlTokenKind.Newline)
+                        || (i + 1 == tokens.Count && allowTrimEndOfSlice);
+                    if (atLineEnd) continue;
+                }
+                sb.Append(text);
+                continue;
+            }
+
+            // Comments: emit at most ONE net DeclaredTokenEdit per mutated comment token.
+            if (tok.IsComment)
+            {
+                var updated = text;
+                var appliedRules = new List<string>(2);
+                if (classes.Normalize && !IsSentinelComment(text, sentinelPrefix))
+                {
+                    if (tok.Kind == SqlTokenKind.LineComment)
+                    {
+                        if (dialect == SqlFormatDialect.BigQuery && !disabledRules.Contains("bqHashComments"))
+                        {
+                            if (options.BqHashComments == "toDash" && updated.StartsWith('#') && !IsBannerComment(updated))
+                            {
+                                updated = "--" + updated[1..];
+                                appliedRules.Add("bqHashComments");
+                            }
+                            else if (options.BqHashComments == "toHash" && updated.StartsWith("--", StringComparison.Ordinal) && !IsBannerComment(updated))
+                            {
+                                var candidate = "#" + updated[2..];
+                                // Never convert `--legacySQL` / `-- legacySQL` / `--standardSQL` into an active BigQuery dialect directive (and stay idempotent with normCommentSpace).
+                                if (!SqlFormatSentinels.IsBigQueryDialectPrefix("#" + updated[2..].TrimStart()))
+                                {
+                                    updated = candidate;
+                                    appliedRules.Add("bqHashComments");
+                                }
+                            }
+                        }
+
+                        if (options.NormCommentSpace && !disabledRules.Contains("normCommentSpace") && !IsBannerComment(updated))
+                        {
+                            var prefixLen = updated.StartsWith("--", StringComparison.Ordinal) ? 2 : updated.StartsWith('#') ? 1 : 0;
+                            if (prefixLen > 0 && updated.Length > prefixLen && !char.IsWhiteSpace(updated[prefixLen]))
+                            {
+                                updated = updated[..prefixLen] + " " + updated[prefixLen..];
+                                appliedRules.Add("normCommentSpace");
+                            }
+                        }
+                    }
+                }
+                if (!string.Equals(text, updated, StringComparison.Ordinal))
+                {
+                    declaredEdits.Add(new DeclaredTokenEdit("normalize", string.Join("+", appliedRules), text, updated));
+                }
+                sb.Append(updated);
+                atLineStart = false;
+                continue;
+            }
+
+            // Track GO / EXEC statement transitions across every code token (including quoted/temp proc names and string args).
+            var isGoSeparator = false;
+            var nextSig = -1;
+            if (tok.Kind == SqlTokenKind.Word)
+            {
+                nextSig = NextNonTrivia(tokens, i + 1);
+                isGoSeparator = dialect == SqlFormatDialect.Tsql && atLineStart
+                    && text.Equals("GO", StringComparison.OrdinalIgnoreCase)
+                    && (nextSig >= 0
+                        ? (tokens[nextSig].Line > tok.Line || tokens[nextSig].Kind == SqlTokenKind.Number)
+                        : (HasNewlineAfter(tokens, i)
+                            || boundary.TrailingNextSig is null
+                            || boundary.TrailingNextSig.Value.Line > boundary.SliceEndLine
+                            || boundary.TrailingNextSig.Value.Kind == SqlTokenKind.Number));
+            }
+
+            var prevSigTok = lastSigIdx >= 0 ? (SqlFormatToken?)tokens[lastSigIdx] : boundary.LeadingPrevSig;
+            var isNamedExecParam = false;
+            if (dialect == SqlFormatDialect.Tsql)
+            {
+                SqlFormatToken? execNextSigTok = null;
+                if (NeedsExecNextSig(execState, tok))
+                {
+                    var execNextIdx = nextSig >= 0 ? nextSig : NextNonTrivia(tokens, i + 1);
+                    execNextSigTok = execNextIdx >= 0 ? tokens[execNextIdx] : boundary.TrailingNextSig;
+                }
+                isNamedExecParam = AdvanceExecState(
+                    execState,
+                    tok,
+                    prevSigTok,
+                    execNextSigTok,
+                    parenStack.Count,
+                    isGoSeparator,
+                    ref atBatchStart,
+                    ref afterGoCountPending,
+                    out execState);
+            }
+
+            if (tok.Kind is SqlTokenKind.StringLiteral or SqlTokenKind.QuotedIdentifier or SqlTokenKind.TempIdentifier)
+            {
+                sb.Append(text);
+                atLineStart = false;
+                prevPrevSigIdx = prevSigIdx;
+                prevSigIdx = lastSigIdx;
+                lastSigIdx = i;
+                continue;
+            }
+
+            // Maintain O(1) forward paren/statement stack for unambiguous type position checks (no backward scan!).
+            if (tok.Kind == SqlTokenKind.Punctuation)
+            {
+                if (text == "(")
+                {
+                    var isCast = lastSigIdx >= 0 && tokens[lastSigIdx].Kind == SqlTokenKind.Word && CastFunctionNames.Contains(tokens[lastSigIdx].Text);
+                    var isConvert = !isCast && lastSigIdx >= 0 && tokens[lastSigIdx].Kind == SqlTokenKind.Word && ConvertFunctionNames.Contains(tokens[lastSigIdx].Text);
+                    var isCreateTable = !isCast && !isConvert && IsCreateTableOpenParen(tokens, i);
+                    parenStack.Push(new ParenFrame(isCast, isConvert, isCreateTable));
+                }
+                else if (text == ")")
+                {
+                    if (parenStack.Count > 0) parenStack.Pop();
+                }
+                else if (text == ";" && parenStack.Count == 0)
+                {
+                    inDeclareStatement = false;
+                }
+            }
+
+            // Operator Normalize (`inequalityOp`)
+            if (tok.Kind == SqlTokenKind.Operator && classes.Normalize && !disabledRules.Contains("inequalityOp"))
+            {
+                if (options.InequalityOp == "<>" && text == "!=")
+                {
+                    declaredEdits.Add(new DeclaredTokenEdit("normalize", "inequalityOp", "!=", "<>"));
+                    sb.Append("<>");
+                    atLineStart = false;
+                    prevPrevSigIdx = prevSigIdx;
+                    prevSigIdx = lastSigIdx;
+                    lastSigIdx = i;
+                    continue;
+                }
+                if (options.InequalityOp == "!=" && text == "<>")
+                {
+                    declaredEdits.Add(new DeclaredTokenEdit("normalize", "inequalityOp", "<>", "!="));
+                    sb.Append("!=");
+                    atLineStart = false;
+                    prevPrevSigIdx = prevSigIdx;
+                    prevSigIdx = lastSigIdx;
+                    lastSigIdx = i;
+                    continue;
+                }
+            }
+
+            // Track GO / DECLARE statement transitions before emitting (works even when Casing is OFF).
+            if (isGoSeparator)
+            {
+                parenStack.Clear();
+                inDeclareStatement = false;
+            }
+            else if (tok.Kind == SqlTokenKind.Word && parenStack.Count == 0)
+            {
+                if (text.Equals("DECLARE", StringComparison.OrdinalIgnoreCase))
+                    inDeclareStatement = true;
+                else if (StatementStartKeywords.Contains(text))
+                    inDeclareStatement = false;
+            }
+
+            // Casing pass (`enabledClasses.Casing`)
+            if (classes.Casing)
+            {
+                var nextSigTok = nextSig >= 0 ? (SqlFormatToken?)tokens[nextSig] : (tok.Kind == SqlTokenKind.Word ? boundary.TrailingNextSig : null);
+                var nextIsParen = nextSigTok is { Kind: SqlTokenKind.Punctuation, Text: "(" };
+                var prevIsDot = prevSigTok is { Kind: SqlTokenKind.Punctuation, Text: "." };
+                var nextIsDot = nextSigTok is { Kind: SqlTokenKind.Punctuation, Text: "." };
+                var prevWord = prevSigTok is { Kind: SqlTokenKind.Word } ? prevSigTok.Value.Text : null;
+
+                var cased = text;
+
+                if (tok.Kind == SqlTokenKind.SystemFunction && dialect == SqlFormatDialect.Tsql && !disabledRules.Contains("sysFnCase"))
+                {
+                    cased = ApplyCase3(text, options.SysFnCase);
+                }
+                else if (tok.Kind == SqlTokenKind.Variable && !isNamedExecParam && !disabledRules.Contains("varCase"))
+                {
+                    cased = options.VarCase switch
+                    {
+                        "lower" => text.ToLowerInvariant(),
+                        "upper" => text.ToUpperInvariant(),
+                        "matchDeclaration" => declaredVars.TryGetValue(text, out var decl) ? decl : text,
+                        _ => text
+                    };
+                }
+                else if (tok.Kind == SqlTokenKind.Number)
+                {
+                    if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase) && !disabledRules.Contains("hexLiteralCase"))
+                    {
+                        cased = options.HexLiteralCase switch
+                        {
+                            "lower" => "0x" + text[2..].ToLowerInvariant(),
+                            "upper" => "0x" + text[2..].ToUpperInvariant(),
+                            _ => text
+                        };
+                    }
+                    else if ((text.Contains('e') || text.Contains('E')) && !disabledRules.Contains("exponentCase"))
+                    {
+                        cased = options.ExponentCase switch
+                        {
+                            "lower" => text.Replace('E', 'e'),
+                            "upper" => text.Replace('e', 'E'),
+                            _ => text
+                        };
+                    }
+                }
+                else if (tok.Kind == SqlTokenKind.Word
+                    && !prevIsDot
+                    && !nextIsDot
+                    && !IsInDashedIdentifier(tokens, i, boundary)
+                    && !text.StartsWith(sentinelPrefix, StringComparison.Ordinal))
+                {
+                    var isInsideCast = parenStack.Count > 0 && parenStack.Peek().IsCastCall;
+                    var isExplicitAlias = prevWord is not null
+                        && prevWord.Equals("AS", StringComparison.OrdinalIgnoreCase)
+                        && !isInsideCast
+                        && !DdlBodyStartKeywords.Contains(text);
+
+                    if (isExplicitAlias)
+                    {
+                        // Never alter casing of column/table aliases immediately after `AS` (e.g. `AS Matched`, `AS limit`, `AS date`).
+                    }
+                    else if (isGoSeparator)
+                    {
+                        if (!disabledRules.Contains("goCase"))
+                            cased = ApplyCase3(text, options.GoCase);
+                    }
+                    else if (options.KwCaseOverrides.TryGetValue(text, out var overrideCase) && !disabledRules.Contains("kwCase"))
+                    {
+                        cased = ApplyCase4(text, overrideCase);
+                    }
+                    else if (text.Equals("AS", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!disabledRules.Contains("asCase"))
+                        {
+                            var mode = options.AsCase == "followKw" ? options.KwCase : options.AsCase;
+                            cased = ApplyCase4(text, mode);
+                        }
+                    }
+                    else if (FunctionLikeKeywords.Contains(text) && nextIsParen)
+                    {
+                        if (!disabledRules.Contains("fnLikeKwCase"))
+                        {
+                            var mode = options.FnLikeKwCase switch
+                            {
+                                "followKw" => options.KwCase,
+                                "followFn" => options.FnCase,
+                                _ => options.FnLikeKwCase
+                            };
+                            cased = ApplyCase4(text, mode);
+                        }
+                    }
+                    else if (standaloneLiterals.Contains(text))
+                    {
+                        var isNullAfterIsNot = text.Equals("NULL", StringComparison.OrdinalIgnoreCase)
+                            && prevWord is not null
+                            && (prevWord.Equals("IS", StringComparison.OrdinalIgnoreCase) || prevWord.Equals("NOT", StringComparison.OrdinalIgnoreCase));
+                        if (isNullAfterIsNot)
+                        {
+                            if (!disabledRules.Contains("kwCase")) cased = ApplyCase4(text, options.KwCase);
+                        }
+                        else if (!disabledRules.Contains("literalCase"))
+                        {
+                            cased = ApplyCase3(text, options.LiteralCase);
+                        }
+                    }
+                    else if (SharedTypes.Contains(text)
+                        && IsUnambiguousTypePosition(tokens, lastSigIdx, prevSigIdx, prevPrevSigIdx, parenStack, inDeclareStatement, dialect))
+                    {
+                        // Strictly unambiguous type contexts only (CAST/TRY_CAST/SAFE_CAST AS <type>, CONVERT(<type>, ...), DECLARE @v <type>, DDL columns).
+                        // Never mutates `SELECT x AS date` or `SELECT date, integer, string FROM t`!
+                        if (!disabledRules.Contains("typeCase"))
+                            cased = ApplyCase3(text, options.TypeCase);
+                    }
+                    else if (nextIsParen && BuiltInFunctions.Contains(text))
+                    {
+                        if (!disabledRules.Contains("fnCase"))
+                            cased = ApplyCase4(text, options.FnCase);
+                    }
+                    else if (reservedKeywords.Contains(text))
+                    {
+                        if (!disabledRules.Contains("kwCase"))
+                            cased = ApplyCase4(text, options.KwCase);
+                    }
+                }
+
+                if (!string.Equals(text, cased, StringComparison.Ordinal))
+                    casingChanges++;
+                sb.Append(cased);
+                atLineStart = false;
+                prevPrevSigIdx = prevSigIdx;
+                prevSigIdx = lastSigIdx;
+                lastSigIdx = i;
+                continue;
+            }
+
+            sb.Append(text);
+            atLineStart = false;
+            prevPrevSigIdx = prevSigIdx;
+            prevSigIdx = lastSigIdx;
+            lastSigIdx = i;
+        }
+
+        if (applyLineHygiene && insertFinalNewline && sb.Length > 0 && sb[^1] is not ('\n' or '\r'))
+        {
+            sb.Append(defaultLineEnding);
+        }
+
+        SqlFormatMetrics.AddWork(tokens.Count);
+        return new ProtectedPassOutput(sb.ToString(), declaredEdits, casingChanges);
+    }
+
+    private static bool IsInDashedIdentifier(
+        List<SqlFormatToken> tokens,
+        int i,
+        RangeBoundaryContext boundary)
+    {
+        // Immediately preceded by `<word|number>-` (no trivia): e.g. `data-view.ds.t`
+        if (i >= 2
+            && tokens[i - 1].Kind == SqlTokenKind.Operator && tokens[i - 1].Text == "-"
+            && tokens[i - 2].Kind is SqlTokenKind.Word or SqlTokenKind.Number)
+            return true;
+        if (i == 1
+            && tokens[0].Kind == SqlTokenKind.Operator && tokens[0].Text == "-"
+            && boundary.LeadingPrevIsWordOrNumber)
+            return true;
+        if (i == 0 && boundary.LeadingDashAfterIdent)
+            return true;
+
+        // Immediately followed by `-<word|number>` (no trivia): e.g. `view-data.ds.t`
+        if (i + 2 < tokens.Count
+            && tokens[i + 1].Kind == SqlTokenKind.Operator && tokens[i + 1].Text == "-"
+            && tokens[i + 2].Kind is SqlTokenKind.Word or SqlTokenKind.Number)
+            return true;
+        if (i == tokens.Count - 2
+            && tokens[i + 1].Kind == SqlTokenKind.Operator && tokens[i + 1].Text == "-"
+            && boundary.TrailingNextIsWordOrNumber)
+            return true;
+        if (i == tokens.Count - 1 && boundary.TrailingDashBeforeIdent)
+            return true;
+
+        return false;
+    }
+
+    private const int MaxDeclareScanTokens = 512;
+
+    private static void CollectDeclaredVariables(
+        List<SqlFormatToken> tokens,
+        Dictionary<string, string> declaredVars,
+        CancellationToken cancellationToken)
+    {
+        HashSet<string>? collidingVars = null;
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (tokens[i].Kind != SqlTokenKind.Word || !tokens[i].Text.Equals("DECLARE", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var parenDepth = 0;
+            var expectVar = true;
+            var scanned = 0;
+            var j = NextNonTrivia(tokens, i + 1);
+            while (j >= 0 && scanned++ < MaxDeclareScanTokens)
+            {
+                if ((j & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+                var t = tokens[j];
+                if (t.Kind == SqlTokenKind.Punctuation && t.Text == ";") break;
+                if (t.Kind == SqlTokenKind.Word && t.Text.Equals("GO", StringComparison.OrdinalIgnoreCase) && IsTokenAtLineStart(tokens, j))
+                    break;
+                if (parenDepth == 0 && t.Kind == SqlTokenKind.Word && StatementStartKeywords.Contains(t.Text))
+                    break;
+
+                if (t.Kind == SqlTokenKind.Punctuation)
+                {
+                    if (t.Text == "(") parenDepth++;
+                    else if (t.Text == ")" && parenDepth > 0) parenDepth--;
+                    else if (t.Text == "," && parenDepth == 0) expectVar = true;
+                }
+                else if (expectVar && parenDepth == 0 && t.Kind == SqlTokenKind.Variable)
+                {
+                    if (declaredVars.TryGetValue(t.Text, out var existing))
+                    {
+                        if (!string.Equals(existing, t.Text, StringComparison.Ordinal))
+                        {
+                            collidingVars ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            collidingVars.Add(t.Text);
+                        }
+                    }
+                    else
+                    {
+                        declaredVars[t.Text] = t.Text;
+                    }
+                    expectVar = false;
+                }
+
+                j = NextNonTrivia(tokens, j + 1);
+            }
+        }
+
+        if (collidingVars is not null)
+        {
+            foreach (var name in collidingVars)
+                declaredVars.Remove(name);
+        }
+    }
+
+    private static bool HasNewlineAfter(List<SqlFormatToken> tokens, int idx)
+    {
+        for (var k = idx + 1; k < tokens.Count; k++)
+        {
+            if (tokens[k].Kind == SqlTokenKind.Newline) return true;
+            if (tokens[k].Kind == SqlTokenKind.BlockComment && tokens[k].Text.AsSpan().IndexOfAny('\r', '\n') >= 0) return true;
+        }
+        return false;
+    }
+
+    private static bool IsTokenAtLineStart(List<SqlFormatToken> tokens, int idx)
+    {
+        if (idx <= 0) return true;
+        if (tokens[idx - 1].Kind == SqlTokenKind.Newline) return true;
+        return tokens[idx - 1].Kind == SqlTokenKind.Whitespace && (idx == 1 || tokens[idx - 2].Kind == SqlTokenKind.Newline);
+    }
+
+    /// <summary>
+    /// O(1) check returning true ONLY when the current token stands in an unambiguous data-type context:
+    /// <c>CAST/TRY_CAST/SAFE_CAST(... AS type)</c>, <c>CONVERT/TRY_CONVERT(type, ...)</c>,
+    /// <c>DECLARE @v type</c>, or <c>CREATE/ALTER TABLE</c> column definitions.
+    /// Uses the forward <paramref name="parenStack"/> and <paramref name="inDeclareStatement"/> flag with zero backward scanning.
+    /// </summary>
+    private static bool IsUnambiguousTypePosition(
+        List<SqlFormatToken> tokens,
+        int prev,
+        int beforePrev,
+        int beforeBeforePrev,
+        Stack<ParenFrame> parenStack,
+        bool inDeclareStatement,
+        SqlFormatDialect dialect)
+    {
+        if (prev < 0) return false;
+        var prevTok = tokens[prev];
+
+        // 1. Inside CAST / TRY_CAST / SAFE_CAST (... AS <type>)
+        if (prevTok.Kind == SqlTokenKind.Word && prevTok.Text.Equals("AS", StringComparison.OrdinalIgnoreCase))
+        {
+            return parenStack.Count > 0 && parenStack.Peek().IsCastCall;
+        }
+
+        // 2. Inside CONVERT / TRY_CONVERT (<type>, ...)
+        if (prevTok.Kind == SqlTokenKind.Punctuation && prevTok.Text == "(")
+        {
+            return parenStack.Count > 0 && parenStack.Peek().IsConvertCall;
+        }
+
+        // 3. DECLARE @var <type> (T-SQL) or DECLARE var <type> (BigQuery)
+        if (prevTok.Kind == SqlTokenKind.Variable)
+        {
+            if (beforePrev >= 0 && tokens[beforePrev].Kind == SqlTokenKind.Word
+                && tokens[beforePrev].Text.Equals("DECLARE", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (beforePrev >= 0 && tokens[beforePrev].Kind == SqlTokenKind.Punctuation && tokens[beforePrev].Text == ",")
+            {
+                if (inDeclareStatement && parenStack.Count == 0) return true;
+            }
+        }
+        else if (dialect == SqlFormatDialect.BigQuery && prevTok.Kind == SqlTokenKind.Word)
+        {
+            if (beforePrev >= 0 && tokens[beforePrev].Kind == SqlTokenKind.Word
+                && tokens[beforePrev].Text.Equals("DECLARE", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        // 4. CREATE TABLE / ALTER TABLE column definitions: identifier followed by <type> inside CREATE TABLE (...) or ALTER TABLE ... ADD/ALTER COLUMN
+        if (prevTok.Kind is SqlTokenKind.Word or SqlTokenKind.QuotedIdentifier)
+        {
+            if (beforePrev >= 0 && tokens[beforePrev].Kind == SqlTokenKind.Punctuation && tokens[beforePrev].Text is "(" or ",")
+            {
+                if (parenStack.Count > 0 && parenStack.Peek().IsCreateTable)
+                    return true;
+            }
+            if (beforePrev >= 0 && tokens[beforePrev].Kind == SqlTokenKind.Word
+                && tokens[beforePrev].Text.Equals("COLUMN", StringComparison.OrdinalIgnoreCase))
+            {
+                if (beforeBeforePrev >= 0 && tokens[beforeBeforePrev].Kind == SqlTokenKind.Word
+                    && tokens[beforeBeforePrev].Text.Equals("ALTER", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsCreateTableOpenParen(List<SqlFormatToken> tokens, int openParenIdx)
+    {
+        var cursor = PrevNonTrivia(tokens, openParenIdx - 1);
+        // Walk past optional multipart table name (`dbo.Orders` / `#temp`)
+        var steps = 0;
+        while (cursor >= 0 && steps < 8)
+        {
+            var t = tokens[cursor];
+            if (t.Kind is SqlTokenKind.Word or SqlTokenKind.QuotedIdentifier or SqlTokenKind.TempIdentifier)
+            {
+                if (t.Kind == SqlTokenKind.Word && t.Text.Equals("TABLE", StringComparison.OrdinalIgnoreCase))
+                {
+                    var prev = PrevNonTrivia(tokens, cursor - 1);
+                    return prev >= 0 && tokens[prev].Kind == SqlTokenKind.Word
+                        && (tokens[prev].Text.Equals("CREATE", StringComparison.OrdinalIgnoreCase)
+                            || tokens[prev].Text.Equals("TEMP", StringComparison.OrdinalIgnoreCase)
+                            || tokens[prev].Text.Equals("TEMPORARY", StringComparison.OrdinalIgnoreCase));
+                }
+                cursor = PrevNonTrivia(tokens, cursor - 1);
+                steps++;
+                continue;
+            }
+            if (t.Kind == SqlTokenKind.Punctuation && t.Text == ".")
+            {
+                cursor = PrevNonTrivia(tokens, cursor - 1);
+                steps++;
+                continue;
+            }
+            break;
+        }
+        return false;
+    }
+
+    private static bool IsSentinelComment(string commentText, string sentinelPrefix) =>
+        !string.IsNullOrEmpty(sentinelPrefix) && commentText.Contains(sentinelPrefix, StringComparison.Ordinal);
+
+    private static bool IsBannerComment(string commentText)
+    {
+        if (commentText.StartsWith("--", StringComparison.Ordinal))
+        {
+            var rest = commentText[2..];
+            return rest.Length >= 2 && rest.All(c => c == '-' || c == '=' || c == '*');
+        }
+        if (commentText.StartsWith('#'))
+        {
+            var rest = commentText[1..];
+            return rest.Length >= 2 && rest.All(c => c == '#' || c == '=' || c == '-');
+        }
+        return false;
+    }
+
+    private static string ApplyCase3(string text, string mode) => mode switch
+    {
+        "upper" => text.ToUpperInvariant(),
+        "lower" => text.ToLowerInvariant(),
+        _ => text
+    };
+
+    private static string ApplyCase4(string text, string mode) => mode switch
+    {
+        "upper" => text.ToUpperInvariant(),
+        "lower" => text.ToLowerInvariant(),
+        "capitalize" => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..].ToLowerInvariant(),
+        _ => text
+    };
+
+    private static int PrevNonTrivia(List<SqlFormatToken> tokens, int idx)
+    {
+        while (idx >= 0 && (tokens[idx].IsTrivia || tokens[idx].IsComment)) idx--;
+        return idx;
+    }
+
+    private static int NextNonTrivia(List<SqlFormatToken> tokens, int idx)
+    {
+        while (idx < tokens.Count && (tokens[idx].IsTrivia || tokens[idx].IsComment)) idx++;
+        return idx < tokens.Count ? idx : -1;
+    }
+
+    private static string ResolveLineEnding(string sql, string mode) => mode switch
+    {
+        "lf" => "\n",
+        "crlf" => "\r\n",
+        _ => sql.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n"
+    };
+
+    internal enum ExecArgState
+    {
+        None,
+        AfterExec,
+        AfterReturnVar,
+        ExpectProcName,
+        InProcNameAfterPart,
+        InProcNameAfterDot,
+        InProcNameAfterSemi,
+        ExpectArg,
+        AfterParamName,
+        InArgValue
+    }
+
+    private static bool NeedsExecNextSig(ExecArgState state, SqlFormatToken tok) =>
+        (state == ExecArgState.AfterExec && tok.Kind == SqlTokenKind.Variable)
+        || (state == ExecArgState.InProcNameAfterPart && tok.Kind == SqlTokenKind.Punctuation && tok.Text == ";")
+        || (state is ExecArgState.InProcNameAfterPart or ExecArgState.ExpectArg && tok.Kind == SqlTokenKind.Variable);
+
+    /// <summary>
+    /// O(1) T-SQL <c>EXEC</c>/<c>EXECUTE</c> (and batch-first bare procedure call) state transition.
+    /// Returns <see langword="true"/> only when <paramref name="tok"/> is a named stored procedure parameter label
+    /// (the <c>@Param</c> on the left of <c>@Param = expr</c> after the procedure name), which belongs to the
+    /// callee's signature rather than local variable scope and must not be re-cased on case-sensitive servers.
+    /// </summary>
+    private static bool AdvanceExecState(
+        ExecArgState currentState,
+        SqlFormatToken tok,
+        SqlFormatToken? prevSigTok,
+        SqlFormatToken? nextSigTok,
+        int parenDepth,
+        bool isGoSeparator,
+        ref bool atBatchStart,
+        ref bool afterGoCountPending,
+        out ExecArgState nextState)
+    {
+        if (isGoSeparator)
+        {
+            atBatchStart = true;
+            afterGoCountPending = true;
+            nextState = ExecArgState.None;
+            return false;
+        }
+
+        if (afterGoCountPending)
+        {
+            afterGoCountPending = false;
+            if (tok.Kind == SqlTokenKind.Number)
+            {
+                nextState = ExecArgState.None;
+                return false;
+            }
+        }
+
+        var isBatchFirstToken = atBatchStart && parenDepth == 0;
+        atBatchStart = false;
+
+        if (parenDepth > 0)
+        {
+            nextState = currentState;
+            return false;
+        }
+
+        if (tok.Kind == SqlTokenKind.Punctuation && tok.Text == ";")
+        {
+            nextState = currentState == ExecArgState.InProcNameAfterPart && nextSigTok is { Kind: SqlTokenKind.Number }
+                ? ExecArgState.InProcNameAfterSemi
+                : ExecArgState.None;
+            return false;
+        }
+
+        if (tok.Kind == SqlTokenKind.Word
+            && (tok.Text.Equals("EXEC", StringComparison.OrdinalIgnoreCase) || tok.Text.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase))
+            && currentState != ExecArgState.InProcNameAfterDot
+            && prevSigTok is not { Kind: SqlTokenKind.Punctuation, Text: "." }
+            && !(prevSigTok is { Kind: SqlTokenKind.Word } prevW && ExecDisallowedPrevKeywords.Contains(prevW.Text)))
+        {
+            nextState = ExecArgState.AfterExec;
+            return false;
+        }
+
+        switch (currentState)
+        {
+            case ExecArgState.None:
+                if (isBatchFirstToken
+                    && (tok.Kind is SqlTokenKind.QuotedIdentifier or SqlTokenKind.TempIdentifier
+                        || (tok.Kind == SqlTokenKind.Word && !ExecNonProcStartKeywords.Contains(tok.Text))))
+                {
+                    nextState = ExecArgState.InProcNameAfterPart;
+                    return false;
+                }
+                nextState = ExecArgState.None;
+                return false;
+
+            case ExecArgState.AfterExec:
+                if (tok.Kind == SqlTokenKind.Variable)
+                {
+                    nextState = nextSigTok is { Kind: SqlTokenKind.Operator, Text: "=" }
+                        ? ExecArgState.AfterReturnVar
+                        : ExecArgState.ExpectArg;
+                    return false;
+                }
+                if (tok.Kind is SqlTokenKind.QuotedIdentifier or SqlTokenKind.TempIdentifier)
+                {
+                    nextState = ExecArgState.InProcNameAfterPart;
+                    return false;
+                }
+                if (tok.Kind == SqlTokenKind.Word && !ExecNonProcStartKeywords.Contains(tok.Text))
+                {
+                    nextState = ExecArgState.InProcNameAfterPart;
+                    return false;
+                }
+                nextState = ExecArgState.None;
+                return false;
+
+            case ExecArgState.AfterReturnVar:
+                nextState = tok.Kind == SqlTokenKind.Operator && tok.Text == "="
+                    ? ExecArgState.ExpectProcName
+                    : ExecArgState.None;
+                return false;
+
+            case ExecArgState.ExpectProcName:
+                if (tok.Kind == SqlTokenKind.Variable)
+                {
+                    nextState = ExecArgState.ExpectArg;
+                    return false;
+                }
+                if (tok.Kind is SqlTokenKind.QuotedIdentifier or SqlTokenKind.TempIdentifier
+                    || (tok.Kind == SqlTokenKind.Word && !ExecNonProcStartKeywords.Contains(tok.Text)))
+                {
+                    nextState = ExecArgState.InProcNameAfterPart;
+                    return false;
+                }
+                nextState = ExecArgState.None;
+                return false;
+
+            case ExecArgState.InProcNameAfterDot:
+                if (tok.Kind == SqlTokenKind.Punctuation && tok.Text == ".")
+                {
+                    nextState = ExecArgState.InProcNameAfterDot;
+                    return false;
+                }
+                if (tok.Kind is SqlTokenKind.Word or SqlTokenKind.QuotedIdentifier or SqlTokenKind.TempIdentifier)
+                {
+                    nextState = ExecArgState.InProcNameAfterPart;
+                    return false;
+                }
+                nextState = ExecArgState.None;
+                return false;
+
+            case ExecArgState.InProcNameAfterSemi:
+                nextState = tok.Kind == SqlTokenKind.Number ? ExecArgState.ExpectArg : ExecArgState.None;
+                return false;
+
+            case ExecArgState.InProcNameAfterPart:
+                if (tok.Kind == SqlTokenKind.Punctuation && tok.Text == ".")
+                {
+                    nextState = ExecArgState.InProcNameAfterDot;
+                    return false;
+                }
+                if (tok.Kind == SqlTokenKind.Punctuation && tok.Text is "," or ":")
+                {
+                    nextState = ExecArgState.None;
+                    return false;
+                }
+                goto case ExecArgState.ExpectArg;
+
+            case ExecArgState.ExpectArg:
+                if (tok.Kind == SqlTokenKind.Word && ExecExitKeywords.Contains(tok.Text))
+                {
+                    nextState = ExecArgState.None;
+                    return false;
+                }
+                if (tok.Kind == SqlTokenKind.Variable && nextSigTok is { Kind: SqlTokenKind.Operator, Text: "=" })
+                {
+                    nextState = ExecArgState.AfterParamName;
+                    return true;
+                }
+                if (tok.Kind == SqlTokenKind.Punctuation && tok.Text == ",")
+                {
+                    nextState = ExecArgState.ExpectArg;
+                    return false;
+                }
+                nextState = ExecArgState.InArgValue;
+                return false;
+
+            case ExecArgState.AfterParamName:
+                nextState = tok.Kind == SqlTokenKind.Operator && tok.Text == "="
+                    ? ExecArgState.InArgValue
+                    : ExecArgState.None;
+                return false;
+
+            case ExecArgState.InArgValue:
+                if (tok.Kind == SqlTokenKind.Punctuation && tok.Text == ",")
+                {
+                    nextState = ExecArgState.ExpectArg;
+                    return false;
+                }
+                if (tok.Kind == SqlTokenKind.Word && ExecExitKeywords.Contains(tok.Text))
+                {
+                    nextState = ExecArgState.None;
+                    return false;
+                }
+                nextState = ExecArgState.InArgValue;
+                return false;
+
+            default:
+                nextState = ExecArgState.None;
+                return false;
+        }
+    }
+
+    private static bool IsInlineIdentifierSentinel(string kind) =>
+        kind is "VAR" or "DFE" or "JE";
+
+    private static SqlFormatToken? NextSignificantTokenWithSentinels(
+        List<SqlFormatToken> tokens,
+        int startIdx,
+        IReadOnlyList<SentinelEntry> entries,
+        int entryIdx)
+    {
+        var k = startIdx;
+        while (k < tokens.Count)
+        {
+            var t = tokens[k];
+            while (entryIdx < entries.Count && entries[entryIdx].OriginalEnd <= t.Start)
+                entryIdx++;
+            if (entryIdx < entries.Count && entries[entryIdx].OriginalStart <= t.Start && t.Start < entries[entryIdx].OriginalEnd)
+            {
+                var entry = entries[entryIdx++];
+                while (k + 1 < tokens.Count && tokens[k + 1].Start < entry.OriginalEnd)
+                    k++;
+                if (IsInlineIdentifierSentinel(entry.Kind) && t.Start == entry.OriginalStart)
+                {
+                    return new SqlFormatToken(
+                        SqlTokenKind.Word,
+                        entry.Token,
+                        entry.OriginalStart,
+                        entry.OriginalEnd - entry.OriginalStart,
+                        entry.StartLine,
+                        1);
+                }
+                k++;
+                continue;
+            }
+            if (!t.IsTrivia && !t.IsComment)
+                return t;
+            k++;
+        }
+        return null;
+    }
+
+    private static bool IsGoBatchSeparatorInFullTokens(
+        List<SqlFormatToken> tokens,
+        int idx,
+        IReadOnlyList<SentinelEntry> entries,
+        int entryIdx)
+    {
+        var nextSig = NextSignificantTokenWithSentinels(tokens, idx + 1, entries, entryIdx);
+        return nextSig is null
+            || nextSig.Value.Line > tokens[idx].Line
+            || nextSig.Value.Kind == SqlTokenKind.Number;
+    }
+
+    internal readonly record struct RangeBoundaryContext(
+        int LineOffset,
+        int SliceEndLine,
+        bool StartsAfterCode,
+        bool SliceStartsAtLineStart,
+        SqlFormatToken? LeadingPrevSig,
+        SqlFormatToken? TrailingNextSig,
+        bool LeadingPrevIsWordOrNumber,
+        bool LeadingDashAfterIdent,
+        bool TrailingNextIsWordOrNumber,
+        bool TrailingDashBeforeIdent,
+        IReadOnlySet<string>? InheritedDisabledRules,
+        ExecArgState InitialExecState = ExecArgState.None,
+        bool StartsAtBatchStart = true,
+        bool AfterGoCountPending = false)
+    {
+        public static RangeBoundaryContext FullDocument => new(
+            LineOffset: 0,
+            SliceEndLine: 0,
+            StartsAfterCode: false,
+            SliceStartsAtLineStart: true,
+            LeadingPrevSig: null,
+            TrailingNextSig: null,
+            LeadingPrevIsWordOrNumber: false,
+            LeadingDashAfterIdent: false,
+            TrailingNextIsWordOrNumber: false,
+            TrailingDashBeforeIdent: false,
+            InheritedDisabledRules: null,
+            InitialExecState: ExecArgState.None,
+            StartsAtBatchStart: true,
+            AfterGoCountPending: false);
+    }
+
+    internal sealed record RangeSlice(
+        string Prefix,
+        string Slice,
+        string Suffix,
+        string BaseIndent,
+        bool IsRange,
+        int ExistingLine1IndentLen,
+        bool EntirelyInsideProtectedToken,
+        IReadOnlyList<FormatSqlSkippedSpan> EnclosingSkippedSpans,
+        RangeBoundaryContext Boundary);
+
+    internal static RangeSlice SliceRange(string sql, FormatSqlRange? range, SqlFormatDialect dialect = SqlFormatDialect.Tsql, CancellationToken cancellationToken = default)
+    {
+        if (range is null)
+            return new RangeSlice("", sql, "", "", IsRange: false, ExistingLine1IndentLen: 0, EntirelyInsideProtectedToken: false, [], RangeBoundaryContext.FullDocument);
+
+        if (range.StartLine is < 1 or > 1_000_000
+            || range.StartColumn is < 1 or > 1_000_000
+            || range.EndLine is < 1 or > 1_000_000
+            || range.EndColumn is < 1 or > 1_000_000
+            || range.EndLine < range.StartLine
+            || (range.EndLine == range.StartLine && range.EndColumn < range.StartColumn))
+        {
+            throw new RequestException("INVALID_PARAMS", "Format range coordinates are invalid.");
+        }
+
+        var startOffset = LineColumnToOffset(sql, range.StartLine, range.StartColumn);
+        var endOffset = LineColumnToOffset(sql, range.EndLine, range.EndColumn);
+        if (endOffset < startOffset)
+            throw new RequestException("INVALID_PARAMS", "Format range end must not precede range start.");
+
+        if (SplitsSurrogatePair(sql, startOffset) || SplitsSurrogatePair(sql, endOffset))
+            throw new RequestException("INVALID_PARAMS", "Format range cannot split a UTF-16 surrogate pair.");
+
+        if (startOffset == endOffset || sql.Length == 0)
+        {
+            return new RangeSlice(sql[..startOffset], "", sql[endOffset..], "", IsRange: true, ExistingLine1IndentLen: 0, EntirelyInsideProtectedToken: true, [], RangeBoundaryContext.FullDocument);
+        }
+
+        // Lex and scan full-document sentinels ONCE before slicing so boundaries never split words, strings, comments, quoted identifiers, or sentinels.
+        var fullTokens = SqlFormatLexer.Tokenize(sql, dialect, cancellationToken);
+        var fullMask = SqlFormatSentinels.Mask(sql, dialect, cancellationToken);
+
+        // If the entire requested range lies inside a single protected token (string literal, quoted identifier, block comment,
+        // or strictly inside a line comment) or a single protected sentinel span, do not mutate it.
+        foreach (var entry in fullMask.Entries)
+        {
+            if (entry.OriginalStart <= startOffset && endOffset <= entry.OriginalEnd)
+            {
+                IReadOnlyList<FormatSqlSkippedSpan> enclosingSkipped = [];
+                if (entry.Kind is "OFF" or "SKIP")
+                {
+                    var expectedKind = entry.Kind == "OFF" ? "fmtOff" : "fmtSkip";
+                    var matched = fullMask.SkippedSpans.FirstOrDefault(s => s.Kind == expectedKind && s.StartLine == entry.StartLine && s.EndLine == entry.EndLine);
+                    if (matched is not null) enclosingSkipped = [matched];
+                }
+                return new RangeSlice(sql[..startOffset], sql[startOffset..endOffset], sql[endOffset..], "", IsRange: true, ExistingLine1IndentLen: 0, EntirelyInsideProtectedToken: true, enclosingSkipped, RangeBoundaryContext.FullDocument);
+            }
+        }
+        foreach (var tok in fullTokens)
+        {
+            var tokEnd = tok.Start + tok.Length;
+            if (tok.Start > startOffset) break;
+            if (tokEnd >= endOffset)
+            {
+                if (tok.Kind is SqlTokenKind.StringLiteral or SqlTokenKind.QuotedIdentifier or SqlTokenKind.BlockComment
+                    || (tok.Kind == SqlTokenKind.LineComment && (tok.Start < startOffset || endOffset < tokEnd)))
+                {
+                    return new RangeSlice(sql[..startOffset], sql[startOffset..endOffset], sql[endOffset..], "", IsRange: true, ExistingLine1IndentLen: 0, EntirelyInsideProtectedToken: true, [], RangeBoundaryContext.FullDocument);
+                }
+                break;
+            }
+        }
+
+        // Iteratively snap startOffset left / endOffset right to enclosing token or sentinel boundaries (whitespace splits remain allowed).
+        var changed = true;
+        var passes = 0;
+        while (changed && passes++ < 4)
+        {
+            changed = false;
+            foreach (var entry in fullMask.Entries)
+            {
+                if (entry.OriginalStart < startOffset && startOffset < entry.OriginalEnd)
+                {
+                    startOffset = entry.OriginalStart;
+                    changed = true;
+                }
+                if (entry.OriginalStart < endOffset && endOffset < entry.OriginalEnd)
+                {
+                    endOffset = entry.OriginalEnd;
+                    changed = true;
+                }
+            }
+            foreach (var tok in fullTokens)
+            {
+                if (tok.Kind == SqlTokenKind.Whitespace) continue;
+                var tokEnd = tok.Start + tok.Length;
+                if (tok.Start < startOffset && startOffset < tokEnd)
+                {
+                    startOffset = tok.Start;
+                    changed = true;
+                }
+                if (tok.Start < endOffset && endOffset < tokEnd)
+                {
+                    endOffset = tokEnd;
+                    changed = true;
+                }
+                if (tok.Start >= endOffset) break;
+            }
+        }
+
+        SqlFormatToken? leadingPrevSig = null;
+        SqlFormatToken? trailingNextSig = null;
+        SqlFormatToken? leadingPrevRaw = null;
+        SqlFormatToken? leadingPrevPrevRaw = null;
+        SqlFormatToken? trailingNextRaw = null;
+        SqlFormatToken? trailingNextNextRaw = null;
+        var startsAfterCode = false;
+        var leadingExecState = ExecArgState.None;
+        var leadingParenDepth = 0;
+        var leadingAtLineStart = true;
+        var leadingAtBatchStart = true;
+        var leadingAfterGoCountPending = false;
+        var lastIdentEnd = -1;
+        var lastIdentWasInlineSentinel = false;
+        var entries = fullMask.Entries;
+        var entryIdx = 0;
+        for (var i = 0; i < fullTokens.Count; i++)
+        {
+            var tok = fullTokens[i];
+            var tokEnd = tok.Start + tok.Length;
+            if (tokEnd <= startOffset)
+            {
+                while (entryIdx < entries.Count && entries[entryIdx].OriginalEnd <= tok.Start)
+                    entryIdx++;
+
+                if (entryIdx < entries.Count && entries[entryIdx].OriginalStart <= tok.Start && tok.Start < entries[entryIdx].OriginalEnd)
+                {
+                    var entry = entries[entryIdx++];
+                    var startsAtSentinelBoundary = tok.Start == entry.OriginalStart;
+                    while (i + 1 < fullTokens.Count && fullTokens[i + 1].Start < entry.OriginalEnd)
+                        i++;
+                    var spanLastTok = fullTokens[i];
+                    if (spanLastTok.Start + spanLastTok.Length == startOffset)
+                    {
+                        leadingPrevRaw = spanLastTok;
+                        if (i > 0) leadingPrevPrevRaw = fullTokens[i - 1];
+                    }
+
+                    if (IsInlineIdentifierSentinel(entry.Kind))
+                    {
+                        var continuesGluedIdent = !startsAtSentinelBoundary || entry.OriginalStart == lastIdentEnd;
+                        if (!continuesGluedIdent)
+                        {
+                            var synthTok = new SqlFormatToken(
+                                SqlTokenKind.Word,
+                                entry.Token,
+                                entry.OriginalStart,
+                                entry.OriginalEnd - entry.OriginalStart,
+                                entry.StartLine,
+                                1);
+                            if (dialect == SqlFormatDialect.Tsql)
+                            {
+                                AdvanceExecState(
+                                    leadingExecState,
+                                    synthTok,
+                                    leadingPrevSig,
+                                    nextSigTok: null,
+                                    leadingParenDepth,
+                                    isGoSeparator: false,
+                                    ref leadingAtBatchStart,
+                                    ref leadingAfterGoCountPending,
+                                    out leadingExecState);
+                            }
+                            leadingPrevSig = synthTok;
+                        }
+                        lastIdentEnd = entry.OriginalEnd;
+                        lastIdentWasInlineSentinel = true;
+                        leadingAtLineStart = false;
+                        startsAfterCode = true;
+                    }
+                    else
+                    {
+                        // Comment-wrapped sentinels (CMD, OFF, SKIP, JC, JB, DFB, VM, BQD) do not affect EXEC state or paren depth.
+                        lastIdentEnd = -1;
+                        lastIdentWasInlineSentinel = false;
+                        leadingAtLineStart = false;
+                        if (entry.Kind is "CMD" or "DFB" or "JC" or "JB")
+                            startsAfterCode = true;
+                    }
+                    continue;
+                }
+
+                if (tokEnd == startOffset)
+                {
+                    leadingPrevRaw = tok;
+                    if (i > 0) leadingPrevPrevRaw = fullTokens[i - 1];
+                }
+                if (tok.Kind == SqlTokenKind.Newline)
+                {
+                    lastIdentEnd = -1;
+                    lastIdentWasInlineSentinel = false;
+                    leadingAtLineStart = true;
+                }
+                else if (tok.Kind == SqlTokenKind.Whitespace)
+                {
+                    lastIdentEnd = -1;
+                    lastIdentWasInlineSentinel = false;
+                    // Leading horizontal whitespace does not clear at-line-start.
+                }
+                else if (tok.IsComment)
+                {
+                    lastIdentEnd = -1;
+                    lastIdentWasInlineSentinel = false;
+                    leadingAtLineStart = false;
+                }
+                else
+                {
+                    var isGluedSentinelSuffix = lastIdentWasInlineSentinel
+                        && tok.Start == lastIdentEnd
+                        && tok.Kind is SqlTokenKind.Word or SqlTokenKind.Number or SqlTokenKind.TempIdentifier;
+
+                    if (isGluedSentinelSuffix)
+                    {
+                        lastIdentEnd = tokEnd;
+                    }
+                    else
+                    {
+                        if (dialect == SqlFormatDialect.Tsql)
+                        {
+                            var isLeadingGo = leadingAtLineStart
+                                && tok.Kind == SqlTokenKind.Word
+                                && tok.Text.Equals("GO", StringComparison.OrdinalIgnoreCase)
+                                && IsGoBatchSeparatorInFullTokens(fullTokens, i, entries, entryIdx);
+                            SqlFormatToken? leadingExecNext = null;
+                            if (NeedsExecNextSig(leadingExecState, tok))
+                            {
+                                leadingExecNext = NextSignificantTokenWithSentinels(fullTokens, i + 1, entries, entryIdx);
+                            }
+                            AdvanceExecState(
+                                leadingExecState,
+                                tok,
+                                leadingPrevSig,
+                                leadingExecNext,
+                                leadingParenDepth,
+                                isLeadingGo,
+                                ref leadingAtBatchStart,
+                                ref leadingAfterGoCountPending,
+                                out leadingExecState);
+                            if (isLeadingGo)
+                            {
+                                leadingParenDepth = 0;
+                            }
+                            else if (tok.Kind == SqlTokenKind.Punctuation)
+                            {
+                                if (tok.Text == "(") leadingParenDepth++;
+                                else if (tok.Text == ")" && leadingParenDepth > 0) leadingParenDepth--;
+                            }
+                        }
+
+                        if (tok.Kind is SqlTokenKind.Word or SqlTokenKind.TempIdentifier)
+                        {
+                            lastIdentEnd = tokEnd;
+                            lastIdentWasInlineSentinel = false;
+                        }
+                        else
+                        {
+                            lastIdentEnd = -1;
+                            lastIdentWasInlineSentinel = false;
+                        }
+                        leadingPrevSig = tok;
+                    }
+                    leadingAtLineStart = false;
+                    startsAfterCode = true;
+                }
+            }
+            else if (tok.Start >= endOffset)
+            {
+                if (tok.Start == endOffset && trailingNextRaw is null)
+                {
+                    trailingNextRaw = tok;
+                    if (i + 1 < fullTokens.Count) trailingNextNextRaw = fullTokens[i + 1];
+                }
+                while (entryIdx < entries.Count && entries[entryIdx].OriginalEnd <= tok.Start)
+                    entryIdx++;
+                if (entryIdx < entries.Count && entries[entryIdx].OriginalStart <= tok.Start && tok.Start < entries[entryIdx].OriginalEnd)
+                {
+                    var entry = entries[entryIdx++];
+                    while (i + 1 < fullTokens.Count && fullTokens[i + 1].Start < entry.OriginalEnd)
+                        i++;
+                    if (IsInlineIdentifierSentinel(entry.Kind))
+                    {
+                        trailingNextSig = new SqlFormatToken(
+                            SqlTokenKind.Word,
+                            entry.Token,
+                            entry.OriginalStart,
+                            entry.OriginalEnd - entry.OriginalStart,
+                            entry.StartLine,
+                            1);
+                        break;
+                    }
+                    continue;
+                }
+                if (!tok.IsTrivia && !tok.IsComment)
+                {
+                    trailingNextSig = tok;
+                    break;
+                }
+            }
+        }
+
+        HashSet<string>? inheritedDisabledRules = null;
+        for (var i = 0; i < fullMask.DisabledRuleDirectives.Count; i++)
+        {
+            var (rule, offset) = fullMask.DisabledRuleDirectives[i];
+            if (offset < endOffset)
+            {
+                inheritedDisabledRules ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                inheritedDisabledRules.Add(rule);
+            }
+        }
+
+        var sliceStartLine = OffsetToLine(sql, startOffset);
+        var sliceEndLine = OffsetToLine(sql, endOffset);
+        var lineStart = startOffset;
+        while (lineStart > 0 && sql[lineStart - 1] is not ('\r' or '\n')) lineStart--;
+        var indentEnd = lineStart;
+        while (indentEnd < sql.Length && sql[indentEnd] is ' ' or '\t') indentEnd++;
+        var baseIndent = sql[lineStart..indentEnd];
+        // How many characters of line 1's leading indent are already in `prefix` (0 if startColumn == 1,
+        // partial if startOffset falls inside `[lineStart, indentEnd]`, or full `baseIndent.Length` if past indentEnd).
+        var existingLine1IndentLen = Math.Clamp(startOffset - lineStart, 0, baseIndent.Length);
+        var sliceStartsAtLineStart = (startOffset - lineStart) == existingLine1IndentLen;
+
+        var boundary = new RangeBoundaryContext(
+            LineOffset: sliceStartLine - 1,
+            SliceEndLine: sliceEndLine,
+            StartsAfterCode: startsAfterCode,
+            SliceStartsAtLineStart: sliceStartsAtLineStart,
+            LeadingPrevSig: leadingPrevSig,
+            TrailingNextSig: trailingNextSig,
+            LeadingPrevIsWordOrNumber: leadingPrevRaw is { Kind: SqlTokenKind.Word or SqlTokenKind.Number },
+            LeadingDashAfterIdent: leadingPrevRaw is { Kind: SqlTokenKind.Operator, Text: "-" }
+                && leadingPrevPrevRaw is { Kind: SqlTokenKind.Word or SqlTokenKind.Number },
+            TrailingNextIsWordOrNumber: trailingNextRaw is { Kind: SqlTokenKind.Word or SqlTokenKind.Number },
+            TrailingDashBeforeIdent: trailingNextRaw is { Kind: SqlTokenKind.Operator, Text: "-" }
+                && trailingNextNextRaw is { Kind: SqlTokenKind.Word or SqlTokenKind.Number },
+            InheritedDisabledRules: inheritedDisabledRules,
+            InitialExecState: leadingParenDepth == 0 ? leadingExecState : ExecArgState.None,
+            StartsAtBatchStart: leadingParenDepth == 0 && leadingAtBatchStart,
+            AfterGoCountPending: leadingParenDepth == 0 && leadingAfterGoCountPending);
+
+        return new RangeSlice(
+            sql[..startOffset],
+            sql[startOffset..endOffset],
+            sql[endOffset..],
+            baseIndent,
+            IsRange: true,
+            ExistingLine1IndentLen: existingLine1IndentLen,
+            EntirelyInsideProtectedToken: false,
+            EnclosingSkippedSpans: [],
+            Boundary: boundary);
+    }
+
+    private static int OffsetToLine(string sql, int offset)
+    {
+        var line = 1;
+        for (var i = 0; i < offset && i < sql.Length; i++)
+        {
+            if (sql[i] == '\r')
+            {
+                line++;
+                if (i + 1 < offset && i + 1 < sql.Length && sql[i + 1] == '\n') i++;
+            }
+            else if (sql[i] == '\n')
+            {
+                line++;
+            }
+        }
+        return line;
+    }
+
+    private static bool SplitsSurrogatePair(string text, int offset) =>
+        offset > 0 && offset < text.Length && char.IsHighSurrogate(text[offset - 1]) && char.IsLowSurrogate(text[offset]);
+
+    private static int LineColumnToOffset(string sql, int targetLine, int targetColumn)
+    {
+        var line = 1;
+        var col = 1;
+        var i = 0;
+        while (i < sql.Length)
+        {
+            if (line == targetLine && col == targetColumn) return i;
+            if (line > targetLine) return i;
+            if (sql[i] == '\r')
+            {
+                if (line == targetLine) return i;
+                i += (i + 1 < sql.Length && sql[i + 1] == '\n') ? 2 : 1;
+                line++;
+                col = 1;
+            }
+            else if (sql[i] == '\n')
+            {
+                if (line == targetLine) return i;
+                i++;
+                line++;
+                col = 1;
+            }
+            else
+            {
+                i++;
+                col++;
+            }
+        }
+        return sql.Length;
+    }
+}

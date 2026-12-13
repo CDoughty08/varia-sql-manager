@@ -99,10 +99,10 @@ function DockShellInner<
     return apiRef.current?.getPanel(id) ? 'grid' : 'closed'
   }
 
-  function showing(api: DockviewApi, id: TPaneId): boolean {
+  function showing(api: DockviewApi, id: TPaneId, behindWorkspace = false): boolean {
     const record = popoutManager.recordOf(id)
     if (record) return record.active === id
-    if (hiddenRef.current) return false
+    if (hiddenRef.current && !behindWorkspace) return false
     const panel = api.getPanel(id)
     return !!panel && panel.group.activePanel?.id === id && panel.group.api.isVisible && (!api.hasMaximizedGroup() || panel.group.api.isMaximized())
   }
@@ -110,6 +110,7 @@ function DockShellInner<
   function publishVisibility(api: DockviewApi) {
     propsRef.current.onPublishVisibility(api, {
       showing: id => showing(api, id),
+      selected: id => showing(api, id, true),
       location,
       recordOf: id => popoutManager.recordOf(id)
     })
@@ -442,7 +443,10 @@ function DockShellInner<
       if (loaded.warning) reportLayoutError(loaded.warning)
       ready.current = true
       const layout = api.onDidLayoutChange(() => {
-        if (hiddenRef.current) return
+        if (hiddenRef.current) {
+          if (!restoring.current) publishVisibility(api)
+          return
+        }
         propsRef.current.onLayoutChange?.(api)
         syncHeaders(api); changed(); publishVisibility(api)
       })

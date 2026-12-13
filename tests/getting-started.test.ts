@@ -284,9 +284,10 @@ describe('contextual references', () => {
     const scopedSpace = resolveKeybinding('explorer.toggleMultiSelect', { key: 'space', when: 'explorerFocus && explorerServerFocus' }, platform)!
     expect(lessonShortcut('file.new', 'workbench', platform, [globalSpace, scopedSpace])).toBe('Space')
     expect(lessonShortcut('file.new', 'explorerServer', platform, [globalSpace, scopedSpace])).toBeUndefined()
+    expect(lessonShortcut('query.executeStatementAtCaret', 'queryEditor', platform, rules)).toBe(platform === 'darwin' ? '⇧⌘↩' : 'Ctrl+Shift+Enter')
     expect(lessonShortcut('query.execute', 'queryEditor', platform, rules.filter(rule => rule.command !== 'query.execute'))).toBeUndefined()
-    const remapped = [...rules.filter(rule => rule.command !== 'query.execute'), resolveKeybinding('query.execute', { key: 'mod+shift+enter', when: 'editorFocus || queryBarFocus' }, platform)!]
-    expect(lessonShortcut('query.execute', 'queryEditor', platform, remapped)).toBe(platform === 'darwin' ? '⇧⌘↩' : 'Ctrl+Shift+Enter')
+    const remapped = [...rules.filter(rule => rule.command !== 'query.execute'), resolveKeybinding('query.execute', { key: 'mod+alt+enter', when: 'editorFocus || queryBarFocus' }, platform)!]
+    expect(lessonShortcut('query.execute', 'queryEditor', platform, remapped)).toBe(platform === 'darwin' ? '⌥⌘↩' : 'Ctrl+Alt+Enter')
     // SSIS Studio lesson contexts isolate SSIS-only shortcuts from SQL Workbench counterparts (Ctrl+Shift+F / Ctrl+F).
     expect(lessonShortcut('workspace.toggle', 'ssisStudio', platform, rules)).toBe(platform === 'darwin' ? '⇧⌘W' : 'Ctrl+Shift+W')
     expect(lessonShortcut('ssis.findInSolution', 'ssisStudio', platform, rules)).toBe(platform === 'darwin' ? '⇧⌘F' : 'Ctrl+Shift+F')

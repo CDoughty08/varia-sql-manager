@@ -341,7 +341,7 @@ try {
    * wide results feels like.
    */
   const wheelLongTasks = []
-  async function wheelSegment(name, cap) {
+  async function wheelSegment(name, cap, trackLongTasks = true) {
     await segment(name)
     await page.evaluate(value => window.__variaGrid.setScrollCap(value), cap)
     const result = await page.evaluate(async ({ label, scrollerPart }) => {
@@ -367,7 +367,7 @@ try {
     }, { label: name, scrollerPart: `${resultGridSelector()} ${gridPart.scroller}` })
     await page.evaluate(() => window.__variaGrid.setScrollCap())
     if (!(result.rows > 1000)) throw new Error(`${name}: the grid scrolled to row ${result.rows} only.`)
-    wheelLongTasks.push(...result.long)
+    if (trackLongTasks) wheelLongTasks.push(...result.long)
     return [percentile(result.intervals, 95), 'ms', `${result.intervals.length} animation frames in 3 s at 400 px a frame, to row ${result.rows.toLocaleString('en-US')}; median ${percentile(result.intervals, 50).toFixed(1)} ms, longest ${Math.max(...result.intervals).toFixed(1)} ms; long tasks ${JSON.stringify(result.long)}`]
   }
   const jumpLongTasks = []
@@ -401,6 +401,38 @@ try {
   record('grid.x1.horizontalFrameP95Ms', percentile(across.frames, 95), 'ms', `${across.frames.length} frames over ${steps} steps of 120 px, max ${Math.max(...across.frames).toFixed(1)} ms`)
   record('grid.x1.wheelIntervalP95Ms', ...await wheelSegment('300 columns: wheel', undefined))
   record('grid.x1.virtualWheelIntervalP95Ms', ...await wheelSegment('300 columns: wheel past the cap', 50_000))
+
+  // 300 columns with 4 pinned columns, 1 hidden column and 1 reordered column: measures the sticky pinned-cell pool,
+  // MappedColumnAxis, visibleTileColumns and widened selection paint window under horizontal and wheel scrolling.
+  await segment('300 columns: pinned')
+  const pinnedOrder = Array.from({ length: 300 }, (_, i) => i)
+  ;[pinnedOrder[6], pinnedOrder[7]] = [pinnedOrder[7], pinnedOrder[6]]
+  await page.evaluate(order => window.__variaGrid.setColumnLayout({ pinned: [0, 1, 2, 3], hidden: [5], order }), pinnedOrder)
+  await page.evaluate(async scrollerPart => {
+    const scroller = document.querySelector(scrollerPart)
+    scroller.scrollTop = 0
+    scroller.scrollLeft = 0
+    await new Promise(done => requestAnimationFrame(done))
+    await new Promise(done => requestAnimationFrame(done))
+  }, `${resultGridSelector()} ${gridPart.scroller}`)
+  await expect.poll(() => page.evaluate(sel => document.querySelectorAll(sel).length, `${resultGridSelector()} ${gridPart.headPin}`)).toBe(1)
+  await resetStats()
+  const pinnedSteps = await page.evaluate(async scrollerPart => {
+    const scroller = document.querySelector(scrollerPart)
+    let count = 0
+    while (scroller.scrollLeft < scroller.scrollWidth - scroller.clientWidth - 1) {
+      scroller.scrollLeft += 120
+      count++
+      await new Promise(done => requestAnimationFrame(done))
+    }
+    await new Promise(done => requestAnimationFrame(done))
+    return count
+  }, gridPart.scroller)
+  const pinnedAcross = await stats()
+  record('grid.x1.pinned.elements', pinnedAcross.nodes, 'elements', `1 grid of 300 columns (4 pinned, 1 hidden, 1 reordered), ${view.width} × ${view.height} window`)
+  record('grid.x1.pinned.horizontalFrameP95Ms', percentile(pinnedAcross.frames, 95), 'ms', `${pinnedAcross.frames.length} frames over ${pinnedSteps} steps of 120 px, max ${Math.max(...pinnedAcross.frames).toFixed(1)} ms`)
+  record('grid.x1.pinned.wheelIntervalP95Ms', ...await wheelSegment('300 columns: pinned wheel', undefined, false))
+  await page.evaluate(() => window.__variaGrid.setColumnLayout({ pinned: [], hidden: [] }))
 
   // 300 bit columns: the narrowest columns put the most cells in view.
   await segment('narrow columns')

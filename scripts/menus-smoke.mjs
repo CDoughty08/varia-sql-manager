@@ -564,7 +564,7 @@ try {
   await selectToken.click({ button: 'right', force: true })
   const editorMenu = menu('Query editor')
   await expect(editorMenu).toBeVisible()
-  expect(await menuItemNames(editorMenu)).toEqual(['Insert Snippet…', 'Surround With…', 'Connection', 'Go To Definition', 'Peek Definition', 'Open Definition in Peek Tab', 'Execute', 'Cancel Executing Query', 'Parse', 'Display Estimated Execution Plan', 'Display Estimated Plan in Query Session', 'Cut', 'Copy', 'Paste', 'Toggle Brackets', 'Move Commas to Front', 'Move Commas to End', 'Command Palette…'])
+  expect(await menuItemNames(editorMenu)).toEqual(['Insert Snippet…', 'Surround With…', 'Connection', 'Go To Definition', 'Peek Definition', 'Open Definition in Peek Tab', 'Execute', 'Execute Current Statement', 'Cancel Executing Query', 'Parse', 'Display Estimated Execution Plan', 'Display Estimated Plan in Query Session', 'Cut', 'Copy', 'Paste', 'Toggle Brackets', 'Move Commas to Front', 'Move Commas to End', 'Command Palette…'])
   // The query is not connected: Execute connects it first; nothing is running to cancel.
   await expect(editorMenu.getByRole('menuitem', { name: 'Execute', exact: true })).not.toHaveAttribute('aria-disabled', 'true')
   await expect(editorMenu.getByRole('menuitem', { name: 'Cancel Executing Query', exact: true })).toHaveAttribute('aria-disabled', 'true')
@@ -1058,7 +1058,7 @@ try {
   await expect(grid.getByRole('columnheader').nth(2)).toContainText('(No column name)')
   // A right-click selects the cell under it first; Copy copies its value.
   await cell(1, 2).click({ button: 'right', force: true })
-  expect(await outputLabels()).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Save Results As…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
+  expect(await outputLabels()).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
   await expect(selected()).toHaveCount(1)
   await expect(cell(1, 2)).toHaveAttribute('aria-selected', 'true')
   await outputMenu.getByRole('menuitem', { name: 'Copy', exact: true }).click()

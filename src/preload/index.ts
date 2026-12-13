@@ -145,6 +145,14 @@ const api: VariaApi = {
   agentErrorLogs: params => request('agent.errorLogs', params),
   languageParse: params => request('language.parse', params),
   classifySafety: params => request('language.classifySafety', params),
+  resolveStatement: params => request('language.resolveStatement', params),
+  formatSql: params => request('language.formatSql', params),
+  formattingProfiles: {
+    listState: () => ipcRenderer.invoke('formatting:listState'),
+    saveProfile: profile => ipcRenderer.invoke('formatting:saveProfile', profile),
+    deleteProfile: req => ipcRenderer.invoke('formatting:deleteProfile', req),
+    setScopedDefault: req => ipcRenderer.invoke('formatting:setScopedDefault', req)
+  },
   languageLookup: params => request('language.lookup', params),
   languageHydrate: params => request('language.hydrate', params),
   cancelSsis: requestIds => ipcRenderer.invoke('varia:ssis-cancel', { requestIds }),
@@ -311,6 +319,15 @@ const api: VariaApi = {
     const listener = (_event: Electron.IpcRendererEvent, hidden: unknown) => callback(hidden === true)
     ipcRenderer.on('varia:window-hidden', listener)
     return () => { ipcRenderer.removeListener('varia:window-hidden', listener) }
+  },
+  queryHistory: {
+    list: params => ipcRenderer.invoke('varia:query-history-list', params),
+    get: entryId => ipcRenderer.invoke('varia:query-history-get', { entryId }),
+    record: input => ipcRenderer.invoke('varia:query-history-record', input),
+    togglePin: (entryId, pinned) => ipcRenderer.invoke('varia:query-history-toggle-pin', { entryId, ...pinned !== undefined ? { pinned } : {} }),
+    delete: entryId => ipcRenderer.invoke('varia:query-history-delete', { entryId }),
+    clear: options => ipcRenderer.invoke('varia:query-history-clear', options),
+    status: () => ipcRenderer.invoke('varia:query-history-status')
   },
   ssisStudio: {
     getWorkspace: () => ipcRenderer.invoke('varia:ssis-studio-get-workspace'),

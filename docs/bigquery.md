@@ -239,7 +239,8 @@ not re-attached yet only attaches, so that job's session and results come back f
   ("1.24 GiB processed · < $0.01"). Each job's start and end also go to the renderer as a `query.job` event
   (docs/ipc.md, Query events).
 - **Error positions.** BigQuery's `[line:column]` positions are the submitted text's; the backend maps them to the
-  editor's, adding a selection's first line and, on that line, its first column (`startColumn`).
+  editor's, using optional bounded `lineMap` segments (for Execute Current Statement / dry-run preview) or adding a
+  selection's first line and, on that line, its first column (`startColumn`).
 - **Stop and the timeout.** Stop ends the request with status `cancelled` and sends `jobs.cancel` (best-effort: BigQuery
   may still bill work done before the job stopped); the execution timeout does the same. A tab runs one query at a time
   (`SESSION_BUSY`).
