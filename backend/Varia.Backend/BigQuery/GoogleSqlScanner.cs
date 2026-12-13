@@ -3679,6 +3679,17 @@ internal static class GoogleSqlScanner
             else if (impureAssignLines.TryGetValue(varName, out var assignLine))
                 refusalReasons.Add($"Cannot isolate statement: {varName} is assigned dynamically at line {assignLine} (not replayed). Run the full script or select the statements to execute.");
         }
+        // Fail closed when earlier statements in this script were omitted and the primary statement itself reads
+        // statement-outcome system variables (e.g. @@row_count, @@error.*, @@last_job_id, @@script.*).
+        if (included.Count < primaryIndex && !primary.IsProcedure)
+        {
+            var primarySlice = sql.Substring(primary.Statement.StartOffset, primary.Statement.EndOffset - primary.Statement.StartOffset);
+            foreach (var sysVar in CollectStatefulSystemVariables(primarySlice).OrderBy(v => v, StringComparer.OrdinalIgnoreCase))
+            {
+                if (refusalReasons.Count >= 32) break;
+                refusalReasons.Add($"Cannot isolate statement: depends on {sysVar} from earlier statements in this script (not replayed). Run the full script or select the statements to execute.");
+            }
+        }
         if (refusalReasons.Count > 0)
             return StatementScopeResolver.Refused(Providers.BigQuery, "Cannot isolate statement", refusalReasons);
 
@@ -4156,5 +4167,185 @@ internal static class GoogleSqlScanner
         CollectRefs(0, count);
         CollectNestedAssignments(0, count);
         return new BqStatementInfo(stmt, sliceStartOffset, sliceStartLine, sliceStartCol, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+    }
+
+    private enum BqExceptionBlockKind : byte { BeginBody, BeginException, If, Loop, While, Repeat, For, CaseStmt, CaseExpr }
+
+    private static BqExceptionBlockKind? EndExceptionBlock(string sql, StrictToken token)
+    {
+        if (IsStrict(sql, token, "IF")) return BqExceptionBlockKind.If;
+        if (IsStrict(sql, token, "CASE")) return BqExceptionBlockKind.CaseStmt;
+        if (IsStrict(sql, token, "LOOP")) return BqExceptionBlockKind.Loop;
+        if (IsStrict(sql, token, "WHILE")) return BqExceptionBlockKind.While;
+        if (IsStrict(sql, token, "REPEAT")) return BqExceptionBlockKind.Repeat;
+        if (IsStrict(sql, token, "FOR")) return BqExceptionBlockKind.For;
+        return null;
+    }
+
+    private static HashSet<string> CollectStatefulSystemVariables(string slice)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (slice.IndexOf("@@", StringComparison.Ordinal) < 0)
+            return result;
+
+        if (!TryTokenizeStrict(slice, out var tokens, out _, out _))
+        {
+            var loose = Tokens(slice);
+            for (var i = 0; i < loose.Count; i++)
+            {
+                var tok = loose[i];
+                if (tok.Kind == Kind.Word && tok.Start >= 2 && slice[tok.Start - 1] == '@' && slice[tok.Start - 2] == '@')
+                {
+                    var end = tok.Start + tok.Length;
+                    while (end + 1 < slice.Length && slice[end] == '.' && (char.IsAsciiLetter(slice[end + 1]) || slice[end + 1] == '_'))
+                    {
+                        end++;
+                        while (end < slice.Length && (char.IsAsciiLetterOrDigit(slice[end]) || slice[end] == '_')) end++;
+                    }
+                    var sysVar = slice[(tok.Start - 2)..end];
+                    if (IsStatefulBigQuerySystemVariable(sysVar, inExceptionHandler: false))
+                        result.Add(sysVar.ToLowerInvariant());
+                }
+            }
+            return result;
+        }
+
+        // Mirror ScanScript's statement-start + Depth==0 + CaseStmt/CaseExpr discipline so non-reserved column/alias
+        // identifiers (`begin`, `exception`, `END loop`) cannot spoof or leak EXCEPTION handler scope.
+        var blocks = new Stack<BqExceptionBlockKind>();
+        var exceptionDepth = 0;
+        var atStatementStart = true;
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var tok = tokens[i];
+            if (tok.Kind == StrictKind.SystemVariable)
+            {
+                var sysVar = slice.Substring(tok.Start, tok.Length);
+                if (IsStatefulBigQuerySystemVariable(sysVar, inExceptionHandler: exceptionDepth > 0))
+                    result.Add(sysVar.ToLowerInvariant());
+                atStatementStart = false;
+                continue;
+            }
+
+            if (tok.Kind == StrictKind.Semicolon)
+            {
+                atStatementStart = true;
+                continue;
+            }
+
+            if (tok.Kind != StrictKind.Word)
+            {
+                atStatementStart = false;
+                continue;
+            }
+
+            // Label on a procedural statement (`my_label: BEGIN ...` or `my_label: LOOP ...`): keep atStatementStart true.
+            if (tok.Depth == 0 && atStatementStart && i + 1 < tokens.Count && IsStrictChar(slice, tokens[i + 1], ':'))
+            {
+                i++;
+                continue;
+            }
+
+            if (tok.Depth > 0 || IsStrictQualifiedWord(slice, tokens, i))
+            {
+                atStatementStart = false;
+                continue;
+            }
+
+            if (IsStrict(slice, tok, "BEGIN"))
+            {
+                var nextIsTx = i + 1 < tokens.Count
+                    && tokens[i + 1].Kind == StrictKind.Word
+                    && (IsStrict(slice, tokens[i + 1], "TRANSACTION") || IsStrict(slice, tokens[i + 1], "TRAN"))
+                    && !(i + 2 < tokens.Count && IsStrictChar(slice, tokens[i + 2], ':'));
+                if (atStatementStart && !nextIsTx)
+                {
+                    blocks.Push(BqExceptionBlockKind.BeginBody);
+                    atStatementStart = true;
+                }
+                else
+                {
+                    atStatementStart = false;
+                }
+            }
+            else if (atStatementStart
+                && IsStrict(slice, tok, "EXCEPTION")
+                && blocks.TryPeek(out var exTop) && exTop == BqExceptionBlockKind.BeginBody
+                && i + 3 < tokens.Count
+                && tokens[i + 1].Kind == StrictKind.Word && IsStrict(slice, tokens[i + 1], "WHEN")
+                && tokens[i + 2].Kind == StrictKind.Word && IsStrict(slice, tokens[i + 2], "ERROR")
+                && tokens[i + 3].Kind == StrictKind.Word && IsStrict(slice, tokens[i + 3], "THEN"))
+            {
+                blocks.Pop();
+                blocks.Push(BqExceptionBlockKind.BeginException);
+                exceptionDepth++;
+                i += 3;
+                atStatementStart = true;
+            }
+            else if (atStatementStart && IsStrict(slice, tok, "IF")) { blocks.Push(BqExceptionBlockKind.If); atStatementStart = false; }
+            else if (atStatementStart && IsStrict(slice, tok, "LOOP")) { blocks.Push(BqExceptionBlockKind.Loop); atStatementStart = true; }
+            else if (atStatementStart && IsStrict(slice, tok, "WHILE")) { blocks.Push(BqExceptionBlockKind.While); atStatementStart = false; }
+            else if (atStatementStart && IsStrict(slice, tok, "REPEAT")) { blocks.Push(BqExceptionBlockKind.Repeat); atStatementStart = true; }
+            else if (atStatementStart && IsStrict(slice, tok, "FOR")) { blocks.Push(BqExceptionBlockKind.For); atStatementStart = false; }
+            else if (IsStrict(slice, tok, "CASE"))
+            {
+                blocks.Push(atStatementStart ? BqExceptionBlockKind.CaseStmt : BqExceptionBlockKind.CaseExpr);
+                atStatementStart = false;
+            }
+            else if (IsStrict(slice, tok, "THEN"))
+            {
+                atStatementStart = blocks.TryPeek(out var thenTop) && thenTop is BqExceptionBlockKind.If or BqExceptionBlockKind.CaseStmt;
+            }
+            else if (IsStrict(slice, tok, "ELSE"))
+            {
+                atStatementStart = blocks.TryPeek(out var elseTop) && elseTop is BqExceptionBlockKind.If or BqExceptionBlockKind.CaseStmt;
+            }
+            else if (IsStrict(slice, tok, "DO"))
+            {
+                atStatementStart = blocks.TryPeek(out var doTop) && doTop is BqExceptionBlockKind.While or BqExceptionBlockKind.For;
+            }
+            else if (IsStrict(slice, tok, "END"))
+            {
+                // A CASE expression always closes with bare END, even when followed by a non-reserved alias (e.g. "END loop").
+                if (blocks.TryPeek(out var top) && top == BqExceptionBlockKind.CaseExpr)
+                {
+                    blocks.Pop();
+                }
+                else if (i + 1 < tokens.Count && tokens[i + 1].Kind == StrictKind.Word && EndExceptionBlock(slice, tokens[i + 1]) is { } expected)
+                {
+                    if (blocks.TryPeek(out top) && top == expected) blocks.Pop();
+                    i++;
+                }
+                else if (blocks.TryPeek(out top) && top is BqExceptionBlockKind.BeginBody or BqExceptionBlockKind.BeginException)
+                {
+                    if (blocks.Pop() == BqExceptionBlockKind.BeginException)
+                        exceptionDepth--;
+                }
+                atStatementStart = false;
+            }
+            else
+            {
+                atStatementStart = false;
+            }
+        }
+
+        return result;
+    }
+
+    private static bool IsStatefulBigQuerySystemVariable(string sysVar, bool inExceptionHandler)
+    {
+        if (string.Equals(sysVar, "@@row_count", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(sysVar, "@@last_job_id", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(sysVar, "@@script", StringComparison.OrdinalIgnoreCase)
+            || sysVar.StartsWith("@@script.", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!inExceptionHandler
+            && (string.Equals(sysVar, "@@error", StringComparison.OrdinalIgnoreCase)
+                || sysVar.StartsWith("@@error.", StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        return false;
     }
 }

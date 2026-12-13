@@ -22,6 +22,7 @@ static class StatementScopeChecks
         LineMapAndErrorTranslation(check);
         await ResultNameMarkersAndLineMapAsync(check);
         await AdversarialRegressionChecksAsync(check);
+        await StatefulPrimaryStatementChecksAsync(check);
         await ScalingAndCancellationChecksAsync(check);
         await RpcDispatchAndValidationAsync(check);
     }
@@ -674,6 +675,234 @@ static class StatementScopeChecks
         var l1GoAt = "DECLARE @x INT = 1;\nSELECT 1 AS GO@x;\nGO@x\nSELECT @x;";
         var l1b = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(l1GoAt, Line: 3, Column: 1, Dialect: Providers.SqlServer), CancellationToken.None);
         check(l1b.Found, "L1: GO@x is not mistaken for a GO batch separator line");
+    }
+
+    private static async Task StatefulPrimaryStatementChecksAsync(Action<bool, string> check)
+    {
+        // Exact review repro: replaying SET NOCOUNT ON while dropping UPDATE would reset @@ROWCOUNT to 0 and flip IF to INSERT!
+        const string upsertSql = "SET NOCOUNT ON; UPDATE dbo.T SET v = 2 WHERE id = 1; IF @@ROWCOUNT = 0 INSERT dbo.T(id,v) VALUES (1,2);";
+        var ifCol = upsertSql.IndexOf("IF ", StringComparison.Ordinal) + 1;
+        var upsertRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(upsertSql, Line: 1, Column: ifCol, Dialect: Providers.SqlServer, IncludeBatchSetPreamble: true), CancellationToken.None);
+        check(!upsertRes.Found && !upsertRes.FallbackToBatch && string.IsNullOrEmpty(upsertRes.EffectiveSql),
+            "tsql stateful primary: SET NOCOUNT + omitted UPDATE + IF @@ROWCOUNT = 0 refuses isolation (Found=false, no EffectiveSql)");
+        check(upsertRes.Notes.Any(n => n.Contains("@@ROWCOUNT", StringComparison.Ordinal)),
+            "tsql stateful primary: @@ROWCOUNT refusal cites @@ROWCOUNT");
+
+        var upsertNoSet = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(upsertSql, Line: 1, Column: ifCol, Dialect: Providers.SqlServer, IncludeBatchSetPreamble: false), CancellationToken.None);
+        check(!upsertNoSet.Found && !upsertNoSet.FallbackToBatch && string.IsNullOrEmpty(upsertNoSet.EffectiveSql),
+            "tsql stateful primary: IF @@ROWCOUNT = 0 also refuses isolation when IncludeBatchSetPreamble=false");
+
+        // T-SQL @@ERROR, SCOPE_IDENTITY(), @@IDENTITY, ROWCOUNT_BIG(), @@TRANCOUNT, SESSION_CONTEXT() after omitted statements fail closed.
+        var errSql = "UPDATE dbo.T SET v = 2 WHERE id = 1;\nIF @@ERROR <> 0 RAISERROR('Update failed', 16, 1);";
+        var errRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(errSql, Line: 2, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!errRes.Found && string.IsNullOrEmpty(errRes.EffectiveSql) && errRes.Notes.Any(n => n.Contains("@@ERROR", StringComparison.Ordinal)),
+            "tsql stateful primary: IF @@ERROR <> 0 after omitted UPDATE fails closed citing @@ERROR");
+
+        var scopeIdSql = "INSERT INTO dbo.T(v) VALUES (1);\nSELECT SCOPE_IDENTITY();";
+        var scopeIdRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(scopeIdSql, Line: 2, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!scopeIdRes.Found && string.IsNullOrEmpty(scopeIdRes.EffectiveSql) && scopeIdRes.Notes.Any(n => n.Contains("SCOPE_IDENTITY()", StringComparison.Ordinal)),
+            "tsql stateful primary: SELECT SCOPE_IDENTITY() after omitted INSERT fails closed");
+
+        var identitySql = "INSERT INTO dbo.T(v) VALUES (1);\nSELECT @@IDENTITY;";
+        var identityRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(identitySql, Line: 2, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!identityRes.Found && string.IsNullOrEmpty(identityRes.EffectiveSql) && identityRes.Notes.Any(n => n.Contains("@@IDENTITY", StringComparison.Ordinal)),
+            "tsql stateful primary: SELECT @@IDENTITY after omitted INSERT fails closed");
+
+        var rowcountBigSql = "UPDATE dbo.T SET v = 2 WHERE id = 1;\nIF ROWCOUNT_BIG() = 0 INSERT dbo.T(id,v) VALUES (1,2);";
+        var rowcountBigRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(rowcountBigSql, Line: 2, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!rowcountBigRes.Found && string.IsNullOrEmpty(rowcountBigRes.EffectiveSql) && rowcountBigRes.Notes.Any(n => n.Contains("ROWCOUNT_BIG()", StringComparison.Ordinal)),
+            "tsql stateful primary: IF ROWCOUNT_BIG() after omitted UPDATE fails closed");
+
+        var trancountSql = "BEGIN TRAN;\nUPDATE dbo.T SET v = 2 WHERE id = 1;\nIF @@TRANCOUNT > 0 COMMIT;";
+        var trancountRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(trancountSql, Line: 3, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!trancountRes.Found && string.IsNullOrEmpty(trancountRes.EffectiveSql) && trancountRes.Notes.Any(n => n.Contains("@@TRANCOUNT", StringComparison.Ordinal)),
+            "tsql stateful primary: IF @@TRANCOUNT > 0 after omitted BEGIN TRAN fails closed");
+
+        var sessionCtxSql = "EXEC sys.sp_set_session_context N'tenant', 42;\nSELECT SESSION_CONTEXT(N'tenant');";
+        var sessionCtxRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(sessionCtxSql, Line: 2, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!sessionCtxRes.Found && string.IsNullOrEmpty(sessionCtxRes.EffectiveSql) && sessionCtxRes.Notes.Any(n => n.Contains("SESSION_CONTEXT()", StringComparison.Ordinal)),
+            "tsql stateful primary: SELECT SESSION_CONTEXT() after omitted EXEC fails closed");
+
+        var contextInfoSql = "SET CONTEXT_INFO 0x01;\nSELECT CONTEXT_INFO();";
+        var contextInfoRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(contextInfoSql, Line: 2, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!contextInfoRes.Found && string.IsNullOrEmpty(contextInfoRes.EffectiveSql) && contextInfoRes.Notes.Any(n => n.Contains("CONTEXT_INFO()", StringComparison.Ordinal)),
+            "tsql stateful primary: SELECT CONTEXT_INFO() after omitted SET CONTEXT_INFO fails closed");
+
+        var cursorStatusSql = "DECLARE c CURSOR FOR SELECT 1;\nOPEN c;\nSELECT CURSOR_STATUS('global', 'c');";
+        var cursorStatusRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(cursorStatusSql, Line: 3, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!cursorStatusRes.Found && string.IsNullOrEmpty(cursorStatusRes.EffectiveSql) && cursorStatusRes.Notes.Any(n => n.Contains("CURSOR_STATUS()", StringComparison.Ordinal)),
+            "tsql stateful primary: SELECT CURSOR_STATUS() after omitted cursor statements fails closed");
+
+        var currentTranIdSql = "BEGIN TRAN;\nSELECT CURRENT_TRANSACTION_ID();";
+        var currentTranIdRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(currentTranIdSql, Line: 2, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!currentTranIdRes.Found && string.IsNullOrEmpty(currentTranIdRes.EffectiveSql) && currentTranIdRes.Notes.Any(n => n.Contains("CURRENT_TRANSACTION_ID()", StringComparison.Ordinal)),
+            "tsql stateful primary: SELECT CURRENT_TRANSACTION_ID() after omitted BEGIN TRAN fails closed");
+
+        var dateFirstSql = "IF 1 = 1 SET DATEFIRST 1;\nSELECT @@DATEFIRST;";
+        var dateFirstRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(dateFirstSql, Line: 2, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!dateFirstRes.Found && string.IsNullOrEmpty(dateFirstRes.EffectiveSql) && dateFirstRes.Notes.Any(n => n.Contains("@@DATEFIRST", StringComparison.Ordinal)),
+            "tsql stateful primary: SELECT @@DATEFIRST after omitted conditional SET DATEFIRST fails closed");
+
+        var hoistedSetRowCountSql = "UPDATE dbo.T SET v = 2 WHERE id = 1;\nSET ROWCOUNT @@ROWCOUNT;\nSELECT * FROM dbo.Orders;";
+        var hoistedSetRowCountRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(hoistedSetRowCountSql, Line: 3, Column: 8, Dialect: Providers.SqlServer, IncludeBatchSetPreamble: true), CancellationToken.None);
+        check(!hoistedSetRowCountRes.Found && string.IsNullOrEmpty(hoistedSetRowCountRes.EffectiveSql) && hoistedSetRowCountRes.Notes.Any(n => n.Contains("@@ROWCOUNT", StringComparison.Ordinal)),
+            "tsql stateful primary: hoisted SET ROWCOUNT @@ROWCOUNT after omitted UPDATE fails closed");
+
+        var hoistedSetDateFirstSql = "UPDATE dbo.T SET v = 2 WHERE id = 1;\nSET DATEFIRST @@ROWCOUNT;\nSELECT 1;";
+        var hoistedSetDateFirstRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(hoistedSetDateFirstSql, Line: 3, Column: 5, Dialect: Providers.SqlServer, IncludeBatchSetPreamble: true), CancellationToken.None);
+        check(!hoistedSetDateFirstRes.Found && string.IsNullOrEmpty(hoistedSetDateFirstRes.EffectiveSql) && hoistedSetDateFirstRes.Notes.Any(n => n.Contains("@@ROWCOUNT", StringComparison.Ordinal)),
+            "tsql stateful primary: hoisted SET DATEFIRST @@ROWCOUNT after omitted UPDATE fails closed");
+
+        var hoistedSetLockTimeoutSql = "UPDATE dbo.T SET v = 2 WHERE id = 1;\nSET LOCK_TIMEOUT @@ROWCOUNT;\nSELECT 1;";
+        var hoistedSetLockTimeoutRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(hoistedSetLockTimeoutSql, Line: 3, Column: 5, Dialect: Providers.SqlServer, IncludeBatchSetPreamble: true), CancellationToken.None);
+        check(!hoistedSetLockTimeoutRes.Found && string.IsNullOrEmpty(hoistedSetLockTimeoutRes.EffectiveSql) && hoistedSetLockTimeoutRes.Notes.Any(n => n.Contains("@@ROWCOUNT", StringComparison.Ordinal)),
+            "tsql stateful primary: hoisted SET LOCK_TIMEOUT @@ROWCOUNT after omitted UPDATE fails closed");
+
+        var errInTrySql = string.Join("\n",
+        [
+            "SELECT 1;",
+            "BEGIN TRY",
+            "    SELECT ERROR_MESSAGE();",
+            "END TRY",
+            "BEGIN CATCH",
+            "    SELECT 1;",
+            "END CATCH"
+        ]);
+        var errInTryRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(errInTrySql, Line: 3, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!errInTryRes.Found && string.IsNullOrEmpty(errInTryRes.EffectiveSql) && errInTryRes.Notes.Any(n => n.Contains("ERROR_MESSAGE()", StringComparison.Ordinal)),
+            "tsql stateful primary: ERROR_MESSAGE() inside BEGIN TRY (before BEGIN CATCH) fails closed");
+
+        // No prior statements (single-statement batch) and non-stateful server globals do NOT falsely refuse.
+        var soloRowCount = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs("SELECT @@ROWCOUNT;", Line: 1, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(soloRowCount.Found && soloRowCount.EffectiveSql == "SELECT @@ROWCOUNT;",
+            "tsql stateful primary: single-statement SELECT @@ROWCOUNT; succeeds");
+
+        var soloServerName = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs("SELECT @@SERVERNAME;", Line: 1, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(soloServerName.Found && soloServerName.EffectiveSql == "SELECT @@SERVERNAME;",
+            "tsql stateful primary: single-statement SELECT @@SERVERNAME; succeeds");
+
+        var nonStatefulAfterOmitted = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs("SELECT 1;\nSELECT @@SERVERNAME, @@VERSION, @@SPID;", Line: 2, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(nonStatefulAfterOmitted.Found && nonStatefulAfterOmitted.EffectiveSql == "SELECT @@SERVERNAME, @@VERSION, @@SPID;",
+            "tsql stateful primary: non-stateful @@SERVERNAME/@@VERSION/@@SPID after omitted statement succeeds");
+
+        // Self-contained TRY...CATCH ERROR_MESSAGE() and routine definitions after omitted statements do NOT falsely refuse.
+        var tryCatchAfterOmitted = string.Join("\n",
+        [
+            "SELECT 1;",
+            "BEGIN TRY",
+            "    SELECT 1 / 0;",
+            "END TRY",
+            "BEGIN CATCH",
+            "    SELECT ERROR_MESSAGE();",
+            "END CATCH"
+        ]);
+        var tryCatchRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(tryCatchAfterOmitted, Line: 3, Column: 8, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(tryCatchRes.Found && tryCatchRes.EffectiveSql.StartsWith("BEGIN TRY", StringComparison.Ordinal),
+            "tsql stateful primary: self-contained TRY...CATCH ERROR_MESSAGE() after omitted statement succeeds");
+
+        var procAfterGo = "SELECT 1;\nGO\nCREATE OR ALTER PROCEDURE dbo.UpsertT AS BEGIN UPDATE dbo.T SET v = 2; IF @@ROWCOUNT = 0 INSERT dbo.T(v) VALUES (2); END;";
+        var procRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(procAfterGo, Line: 3, Column: 20, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(procRes.Found && procRes.EffectiveSql.StartsWith("CREATE OR ALTER PROCEDURE", StringComparison.Ordinal),
+            "tsql stateful primary: CREATE PROCEDURE referencing @@ROWCOUNT in its own GO batch succeeds");
+
+        // BigQuery equivalents: @@row_count, @@error.message, @@last_job_id, @@script.* after omitted statements fail closed.
+        var bqUpsertSql = string.Join("\n",
+        [
+            "SET @@time_zone = 'UTC';",
+            "UPDATE ds.t SET v = 2 WHERE id = 1;",
+            "IF @@row_count = 0 THEN",
+            "  INSERT INTO ds.t (id, v) VALUES (1, 2);",
+            "END IF;"
+        ]);
+        var bqUpsertRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqUpsertSql, Line: 3, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!bqUpsertRes.Found && !bqUpsertRes.FallbackToBatch && string.IsNullOrEmpty(bqUpsertRes.EffectiveSql)
+            && bqUpsertRes.Notes.Any(n => n.Contains("@@row_count", StringComparison.Ordinal)),
+            "bq stateful primary: IF @@row_count = 0 after omitted UPDATE fails closed citing @@row_count");
+
+        var bqErrSql = "UPDATE ds.t SET v = 2 WHERE id = 1;\nSELECT @@error.message;";
+        var bqErrRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqErrSql, Line: 2, Column: 8, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!bqErrRes.Found && string.IsNullOrEmpty(bqErrRes.EffectiveSql)
+            && bqErrRes.Notes.Any(n => n.Contains("@@error.message", StringComparison.Ordinal)),
+            "bq stateful primary: SELECT @@error.message after omitted UPDATE fails closed citing @@error.message");
+
+        var bqLastJobSql = "UPDATE ds.t SET v = 2 WHERE id = 1;\nSELECT @@last_job_id;";
+        var bqLastJobRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqLastJobSql, Line: 2, Column: 8, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!bqLastJobRes.Found && string.IsNullOrEmpty(bqLastJobRes.EffectiveSql)
+            && bqLastJobRes.Notes.Any(n => n.Contains("@@last_job_id", StringComparison.Ordinal)),
+            "bq stateful primary: SELECT @@last_job_id after omitted UPDATE fails closed");
+
+        var bqSoloRowCount = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs("SELECT @@row_count;", Line: 1, Column: 8, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(bqSoloRowCount.Found && bqSoloRowCount.EffectiveSql == "SELECT @@row_count;",
+            "bq stateful primary: single-statement SELECT @@row_count; succeeds");
+
+        var bqNonStateful = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs("SELECT 1;\nSELECT @@time_zone;", Line: 2, Column: 8, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(bqNonStateful.Found && bqNonStateful.EffectiveSql == "SELECT @@time_zone;",
+            "bq stateful primary: non-stateful @@time_zone after omitted statement succeeds");
+
+        var bqSelfContainedException = string.Join("\n",
+        [
+            "SELECT 1;",
+            "BEGIN",
+            "  SELECT 1 / 0;",
+            "EXCEPTION WHEN ERROR THEN",
+            "  SELECT @@error.message;",
+            "END;"
+        ]);
+        var bqExcRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqSelfContainedException, Line: 3, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(bqExcRes.Found && bqExcRes.EffectiveSql.StartsWith("BEGIN", StringComparison.Ordinal),
+            "bq stateful primary: self-contained BEGIN...EXCEPTION @@error.message after omitted statement succeeds");
+
+        var bqProcAfterOmitted = string.Join("\n",
+        [
+            "SELECT 1;",
+            "CREATE OR REPLACE PROCEDURE ds.upsert_t()",
+            "BEGIN",
+            "  UPDATE ds.t SET v = 2 WHERE id = 1;",
+            "  IF @@row_count = 0 THEN INSERT INTO ds.t (id, v) VALUES (1, 2); END IF;",
+            "END;"
+        ]);
+        var bqProcRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqProcAfterOmitted, Line: 5, Column: 8, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(bqProcRes.Found && bqProcRes.EffectiveSql.StartsWith("CREATE OR REPLACE PROCEDURE", StringComparison.Ordinal),
+            "bq stateful primary: CREATE PROCEDURE referencing @@row_count after omitted statement succeeds");
+
+        // BigQuery H1 negative regressions: @@error.message in BEGIN body before EXCEPTION, non-reserved begin/exception columns,
+        // and CASE ... END loop alias inside EXCEPTION must not spoof or leak exception handler depth.
+        var bqErrBeforeException = string.Join("\n",
+        [
+            "UPDATE ds.t SET v = 2 WHERE id = 1;",
+            "BEGIN",
+            "  SELECT @@error.message;",
+            "EXCEPTION WHEN ERROR THEN",
+            "  SELECT 1;",
+            "END;"
+        ]);
+        var bqErrBeforeExcRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqErrBeforeException, Line: 3, Column: 8, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!bqErrBeforeExcRes.Found && string.IsNullOrEmpty(bqErrBeforeExcRes.EffectiveSql)
+            && bqErrBeforeExcRes.Notes.Any(n => n.Contains("@@error.message", StringComparison.Ordinal)),
+            "bq stateful primary: @@error.message in BEGIN body before EXCEPTION WHEN ERROR THEN fails closed");
+
+        var bqNonReservedCols = "UPDATE ds.t SET v = 2 WHERE id = 1;\nSELECT begin, exception, @@error.message FROM ds.events;";
+        var bqNonReservedRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqNonReservedCols, Line: 2, Column: 8, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!bqNonReservedRes.Found && string.IsNullOrEmpty(bqNonReservedRes.EffectiveSql)
+            && bqNonReservedRes.Notes.Any(n => n.Contains("@@error.message", StringComparison.Ordinal)),
+            "bq stateful primary: non-reserved begin/exception column names cannot spoof EXCEPTION handler");
+
+        var bqCaseEndLoopLeak = string.Join("\n",
+        [
+            "UPDATE ds.t SET v = 2 WHERE id = 1;",
+            "IF TRUE THEN",
+            "  BEGIN",
+            "    SELECT 1 / 0;",
+            "  EXCEPTION WHEN ERROR THEN",
+            "    SELECT CASE WHEN 1 = 1 THEN 1 END loop;",
+            "  END;",
+            "  SELECT @@error.message;",
+            "END IF;"
+        ]);
+        var bqCaseEndLoopRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqCaseEndLoopLeak, Line: 8, Column: 8, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!bqCaseEndLoopRes.Found && string.IsNullOrEmpty(bqCaseEndLoopRes.EffectiveSql)
+            && bqCaseEndLoopRes.Notes.Any(n => n.Contains("@@error.message", StringComparison.Ordinal)),
+            "bq stateful primary: CASE ... END loop alias inside EXCEPTION does not leak exceptionDepth to trailing @@error.message");
     }
 
     private static async Task ScalingAndCancellationChecksAsync(Action<bool, string> check)

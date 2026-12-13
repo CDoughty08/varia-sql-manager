@@ -333,6 +333,35 @@ internal static class StatementScopeResolver
             else if (unreplayableVarAssignLines.TryGetValue(varName, out var assignLine))
                 AddNote(refusalReasons, $"Cannot isolate statement: {varName} is assigned dynamically at line {assignLine} (not replayed). Run the full batch or select the statements to execute.");
         }
+        // Fail closed when a batch-level runtime session SET (e.g. SET ROWCOUNT @@ROWCOUNT, SET DATEFIRST @@ROWCOUNT)
+        // depends on a query or stateful session value and cannot be safely replayed or omitted.
+        if (includeBatchSetPreamble)
+        {
+            for (var i = 0; i < primaryIndex; i++)
+            {
+                if (preambleInfos[i].Kind != TsqlPreambleKind.ImpureSessionSet) continue;
+                var deps = CollectStatefulSessionDependencies(statements[i]).OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+                var detail = deps.Count > 0 ? $"depends on {string.Join(", ", deps)}" : "uses a query or side-effecting expression";
+                AddNote(refusalReasons, $"Cannot isolate statement: session SET at line {spans[i].StartLine} {detail} (not replayed). Run the full batch or select the statements to execute.");
+            }
+        }
+        // Fail closed when earlier statements in this batch were omitted and the primary statement (or any hoisted preamble)
+        // reads statement-outcome or session-mutable state (e.g. @@ROWCOUNT, @@ERROR, SCOPE_IDENTITY(), @@TRANCOUNT).
+        // Replaying session SETs (like SET NOCOUNT ON) while omitting preceding DML can reset @@ROWCOUNT/@@ERROR
+        // and flip IF/WHILE branches. Routine/view definitions only compile objects and do not evaluate their body.
+        if (included.Count < primaryIndex)
+        {
+            foreach (var idx in included.OrderBy(i => i))
+            {
+                foreach (var dep in CollectStatefulSessionDependencies(statements[idx]).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+                    AddNote(refusalReasons, $"Cannot isolate statement: preamble at line {spans[idx].StartLine} depends on {dep} from earlier statements in this batch (not replayed). Run the full batch or select the statements to execute.");
+            }
+            if (!IsRoutineOrViewDefinition(primaryStmt))
+            {
+                foreach (var dep in CollectStatefulSessionDependencies(primaryStmt).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+                    AddNote(refusalReasons, $"Cannot isolate statement: depends on {dep} from earlier statements in this batch (not replayed). Run the full batch or select the statements to execute.");
+            }
+        }
         if (refusalReasons.Count > 0)
             return Refused(Providers.SqlServer, "Cannot isolate statement", refusalReasons);
 
@@ -649,7 +678,7 @@ internal static class StatementScopeResolver
         return idx <= stmt.LastTokenIndex && string.Equals(tokens[idx].Text, keyword, StringComparison.OrdinalIgnoreCase);
     }
 
-    private enum TsqlPreambleKind : byte { None, DeclareVar, DeclareTableVar, PureSetVar, SessionSet, Use }
+    private enum TsqlPreambleKind : byte { None, DeclareVar, DeclareTableVar, PureSetVar, SessionSet, ImpureSessionSet, Use }
 
     private sealed record TsqlPreambleInfo(
         TsqlPreambleKind Kind,
@@ -709,8 +738,11 @@ internal static class StatementScopeResolver
             return new TsqlPreambleInfo(TsqlPreambleKind.PureSetVar, assigned, referenced);
         }
 
-        if (IsSafeRuntimeSessionSet(stmt, batchStartLine))
+        var sessionSetKind = ClassifyRuntimeSessionSet(stmt, batchStartLine);
+        if (sessionSetKind == TsqlPreambleKind.SessionSet)
             return new TsqlPreambleInfo(TsqlPreambleKind.SessionSet, new(StringComparer.OrdinalIgnoreCase), CollectReferencedVariables(stmt));
+        if (sessionSetKind == TsqlPreambleKind.ImpureSessionSet)
+            return new TsqlPreambleInfo(TsqlPreambleKind.ImpureSessionSet, new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase));
 
         return NonePreamble();
     }
@@ -718,18 +750,23 @@ internal static class StatementScopeResolver
     private static TsqlPreambleInfo NonePreamble() =>
         new(TsqlPreambleKind.None, new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase));
 
-    private static bool IsSafeRuntimeSessionSet(TSqlStatement stmt, int batchStartLine)
+    private static TsqlPreambleKind ClassifyRuntimeSessionSet(TSqlStatement stmt, int batchStartLine)
     {
         if (stmt is SetTransactionIsolationLevelStatement or SetStatisticsStatement)
-            return true;
+            return TsqlPreambleKind.SessionSet;
         if (stmt is PredicateSetStatement pred)
-            return pred.Options != SetOptions.None && (pred.Options & ~SafeRuntimePredicateSetMask) == 0;
+            return pred.Options != SetOptions.None && (pred.Options & ~SafeRuntimePredicateSetMask) == 0
+                ? TsqlPreambleKind.SessionSet
+                : TsqlPreambleKind.None;
         if (stmt is SetRowCountStatement or SetOffsetsStatement or SetTextSizeStatement)
-            return ReadOnlySqlValidator.InspectSubtree(stmt, batchStartLine).Count == 0;
+        {
+            return ReadOnlySqlValidator.InspectSubtree(stmt, batchStartLine).Count == 0 && IsPureFragment(stmt)
+                ? TsqlPreambleKind.SessionSet
+                : TsqlPreambleKind.ImpureSessionSet;
+        }
         if (stmt is SetCommandStatement setCmd)
         {
-            if (ReadOnlySqlValidator.InspectSubtree(setCmd, batchStartLine).Count > 0) return false;
-            if (setCmd.Commands.Count == 0) return false;
+            if (setCmd.Commands.Count == 0) return TsqlPreambleKind.None;
             foreach (var cmd in setCmd.Commands)
             {
                 if (cmd is not GeneralSetCommand gen || gen.CommandType is not (
@@ -739,34 +776,44 @@ internal static class StatementScopeResolver
                     GeneralSetCommandType.Language or
                     GeneralSetCommandType.LockTimeout or
                     GeneralSetCommandType.QueryGovernorCostLimit))
-                    return false;
+                    return TsqlPreambleKind.None;
             }
-            return true;
+            return ReadOnlySqlValidator.InspectSubtree(setCmd, batchStartLine).Count == 0 && IsPureFragment(setCmd)
+                ? TsqlPreambleKind.SessionSet
+                : TsqlPreambleKind.ImpureSessionSet;
         }
-        return false;
+        return TsqlPreambleKind.None;
     }
 
-    private static bool IsPureScalarExpression(ScalarExpression expr)
+    private static readonly HashSet<string> StatefulSessionGlobals = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "@@ROWCOUNT", "@@ERROR", "@@IDENTITY", "@@FETCH_STATUS", "@@TRANCOUNT", "@@PROCID", "@@CURSOR_ROWS",
+        "@@DATEFIRST", "@@LOCK_TIMEOUT", "@@TEXTSIZE", "@@OPTIONS", "@@LANGUAGE"
+    };
+
+    private static readonly HashSet<string> CatchErrorFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ERROR_NUMBER", "ERROR_MESSAGE", "ERROR_STATE", "ERROR_SEVERITY", "ERROR_LINE", "ERROR_PROCEDURE"
+    };
+
+    private static readonly HashSet<string> StatefulSessionFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SCOPE_IDENTITY", "IDENT_CURRENT", "ROWCOUNT_BIG",
+        "ERROR_NUMBER", "ERROR_MESSAGE", "ERROR_STATE", "ERROR_SEVERITY", "ERROR_LINE", "ERROR_PROCEDURE",
+        "XACT_STATE", "SESSION_CONTEXT", "CONTEXT_INFO", "CURSOR_STATUS", "CURRENT_TRANSACTION_ID"
+    };
+
+    private static bool IsPureScalarExpression(ScalarExpression expr) => IsPureFragment(expr);
+
+    private static bool IsPureFragment(TSqlFragment fragment)
     {
         var checker = new PureExpressionVisitor();
-        expr.Accept(checker);
+        fragment.Accept(checker);
         return checker.IsPure;
     }
 
     private sealed class PureExpressionVisitor : TSqlFragmentVisitor
     {
-        private static readonly HashSet<string> StatefulSessionGlobals = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "@@ROWCOUNT", "@@ERROR", "@@IDENTITY", "@@FETCH_STATUS", "@@TRANCOUNT", "@@PROCID", "@@CURSOR_ROWS"
-        };
-
-        private static readonly HashSet<string> StatefulSessionFunctions = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "SCOPE_IDENTITY", "IDENT_CURRENT", "ROWCOUNT_BIG",
-            "ERROR_NUMBER", "ERROR_MESSAGE", "ERROR_STATE", "ERROR_SEVERITY", "ERROR_LINE", "ERROR_PROCEDURE",
-            "XACT_STATE", "SESSION_CONTEXT"
-        };
-
         public bool IsPure { get; private set; } = true;
 
         public override void Visit(ScalarSubquery node) => IsPure = false;
@@ -775,6 +822,11 @@ internal static class StatementScopeResolver
         public override void Visit(OpenRowsetTableReference node) => IsPure = false;
         public override void Visit(OpenQueryTableReference node) => IsPure = false;
         public override void Visit(GlobalVariableExpression node)
+        {
+            if (!string.IsNullOrEmpty(node.Name) && StatefulSessionGlobals.Contains(node.Name))
+                IsPure = false;
+        }
+        public override void Visit(VariableReference node)
         {
             if (!string.IsNullOrEmpty(node.Name) && StatefulSessionGlobals.Contains(node.Name))
                 IsPure = false;
@@ -789,6 +841,55 @@ internal static class StatementScopeResolver
             }
             if (!string.IsNullOrEmpty(node.FunctionName?.Value) && StatefulSessionFunctions.Contains(node.FunctionName.Value))
                 IsPure = false;
+        }
+    }
+
+    private static HashSet<string> CollectStatefulSessionDependencies(TSqlFragment fragment)
+    {
+        var deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visitor = new StatefulSessionReferenceVisitor(deps);
+        fragment.Accept(visitor);
+        return deps;
+    }
+
+    private sealed class StatefulSessionReferenceVisitor(HashSet<string> deps) : TSqlFragmentVisitor
+    {
+        private int _catchDepth;
+
+        public override void ExplicitVisit(TryCatchStatement node)
+        {
+            node.TryStatements?.Accept(this);
+            _catchDepth++;
+            try
+            {
+                node.CatchStatements?.Accept(this);
+            }
+            finally
+            {
+                _catchDepth--;
+            }
+        }
+
+        public override void Visit(GlobalVariableExpression node)
+        {
+            if (!string.IsNullOrEmpty(node.Name) && StatefulSessionGlobals.Contains(node.Name))
+                deps.Add(node.Name.ToUpperInvariant());
+        }
+
+        public override void Visit(VariableReference node)
+        {
+            if (!string.IsNullOrEmpty(node.Name) && StatefulSessionGlobals.Contains(node.Name))
+                deps.Add(node.Name.ToUpperInvariant());
+        }
+
+        public override void Visit(FunctionCall node)
+        {
+            if (node.CallTarget is not null) return;
+            var name = node.FunctionName?.Value;
+            if (string.IsNullOrEmpty(name)) return;
+            if (_catchDepth > 0 && CatchErrorFunctions.Contains(name)) return;
+            if (StatefulSessionFunctions.Contains(name))
+                deps.Add($"{name.ToUpperInvariant()}()");
         }
     }
 
