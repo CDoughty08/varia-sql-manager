@@ -139,13 +139,20 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     compare.closePinPicker()
   }
 
+  const restoreAnchorFocus = (owner: Document | undefined, trigger: HTMLElement | undefined) => {
+    if (trigger?.isConnected && !(trigger as HTMLButtonElement).disabled && compare.canPinBaseline(tabId, picker.entryKey).ok) {
+      trigger.focus()
+      if (owner?.activeElement === trigger) return
+    }
+    focusResultGrid(owner, tabId, picker.entryKey)
+  }
+
   const dismiss = () => {
     dismissedRef.current = true
     const element = home.current
     const trigger = element ? anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline').button : undefined
     compare.closePinPicker()
-    if (trigger?.isConnected) trigger.focus()
-    else focusResultGrid(element?.ownerDocument, tabId, picker.entryKey)
+    restoreAnchorFocus(element?.ownerDocument, trigger)
   }
 
   const submit = async () => {
@@ -173,10 +180,7 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     if (!dismissedRef.current && pane?.isConnected) {
       const at = owner?.activeElement
       const lost = !at || at === owner.body || !at.isConnected || !!form?.contains(at)
-      if (lost) {
-        if (trigger?.isConnected) trigger.focus()
-        else focusResultGrid(owner, tabId, picker.entryKey)
-      }
+      if (lost) restoreAnchorFocus(owner, trigger)
     }
   }
 
