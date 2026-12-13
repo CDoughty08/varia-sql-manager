@@ -239,6 +239,10 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     } else {
       parts = copyPlan(selection, visibleCols)
     }
+    if (parts.length === 0 || parts.length > wire.selectionStats.maxParts || parts.some(p => p.rows.length > wire.selectionStats.maxParts || p.columns.length > wire.selectionStats.maxParts)) {
+      setSummaryState({ kind: 'idle' })
+      return
+    }
     const plan = buildSelectionPlan(parts, currentSnap.rowsAvailable, entry.descriptor.columns, turnedView)
     if (plan.totalCells <= 1) {
       setSummaryState({ kind: 'idle' })
@@ -295,7 +299,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
           const colLayout = gridState.columnLayout
           if (!now.turnedView && colLayout && !isDefaultColumnLayout(colLayout, totalCols)) {
             const colView = columnViewOf(totalCols, colLayout)
-            const announced = gridState.drawnSelection?.entry === key ? gridState.drawnSelection : selection
+            const announced = gridState.drawnSelection?.entry === key ? gridState.drawnSelection : mapSelectionToDisplay(selection, colView)
             results.announceSelection(tabId, describeSelection(announced, current.rowsAvailable, colView.visibleCount))
           } else {
             results.announceSelection(tabId, describeSelection(selection, current.rowsAvailable, totalCols))

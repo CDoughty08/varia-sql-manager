@@ -535,8 +535,13 @@ export function jumpToColumn(
 
 /** Converts a sorted/unsorted list of descriptor column indices into minimal ascending disjoint `[first, last]` ranges. */
 export function descriptorColumnsToRanges(columns: readonly number[]): ColumnRange[] {
-  if (columns.length === 0) return []
-  const sorted = [...new Set(columns)].sort((a, b) => a - b)
+  const len = columns.length
+  if (len === 0) return []
+  let ascending = true
+  for (let i = 1; i < len; i++) {
+    if (columns[i] <= columns[i - 1]) { ascending = false; break }
+  }
+  const sorted = ascending ? columns : [...new Set(columns)].sort((a, b) => a - b)
   const ranges: ColumnRange[] = []
   let first = sorted[0], last = sorted[0]
   for (let i = 1; i < sorted.length; i++) {
@@ -548,51 +553,105 @@ export function descriptorColumnsToRanges(columns: readonly number[]): ColumnRan
 }
 
 /**
+ * Caches expanded descriptor blocks per immutable `(ColumnViewLayout, SelectionBlock)` for `'cells'` / `'columns'`
+ * blocks so dragging the last block of a multi-block selection reuses already-expanded prefix blocks in O(1).
+ */
+const expandedBlockCache = new WeakMap<ColumnViewLayout, WeakMap<SelectionBlock, readonly SelectionBlock[]>>()
+
+function expandDrawnBlock(block: SelectionBlock, view: ColumnViewLayout): readonly SelectionBlock[] {
+  let byBlock = expandedBlockCache.get(view)
+  if (!byBlock) {
+    byBlock = new WeakMap()
+    expandedBlockCache.set(view, byBlock)
+  }
+  const cached = byBlock.get(block)
+  if (cached) return cached
+  const maxCol = view.visibleCount - 1
+  const left = Math.min(clamp(block.anchor.column, 0, maxCol), clamp(block.focus.column, 0, maxCol))
+  const right = Math.max(clamp(block.anchor.column, 0, maxCol), clamp(block.focus.column, 0, maxCol))
+  const descCols: number[] = []
+  for (let d = left; d <= right; d++) {
+    const desc = view.descriptorOf(d)
+    if (desc >= 0) descCols.push(desc)
+  }
+  const ranges = descriptorColumnsToRanges(descCols)
+  const out: SelectionBlock[] = new Array(ranges.length)
+  for (let i = 0; i < ranges.length; i++) {
+    const [first, last] = ranges[i]
+    out[i] = {
+      kind: block.kind,
+      anchor: { row: block.anchor.row, column: first },
+      focus: { row: block.focus.row, column: last }
+    }
+  }
+  byBlock.set(block, out)
+  return out
+}
+
+/**
  * Translates a display-space selection into descriptor-space `GridSelection` so external consumers
- * (CellPreviewPanel, ColumnProfilePanel, Selection Filters, Sort/Fit commands) read accurate descriptor columns
- * and never include user-hidden columns. Fast-paths unmodified layouts with zero allocations.
+ * (CellPreviewPanel, ColumnProfilePanel, Selection Filters, Highlights, Sort/Fit commands) read accurate descriptor
+ * columns and never include user-hidden columns. Fast-paths unmodified layouts with zero allocations.
+ *
+ * Does not cap expanded blocks at `g.selectionBlocks`: `g.selectionBlocks` bounds user-drawn blocks, while a single
+ * drawn rectangle spanning non-adjacent visible columns expands into multiple contiguous descriptor column runs.
+ * Wire-bounded consumers (Copy, Selection Stats) enforce their part/range limits explicitly on `CopyPart[]`.
  */
 export function mapSelectionToDescriptor(drawn: GridSelection, view: ColumnViewLayout): GridSelection {
   if (view.isDefault || view.visibleCount <= 0) return drawn
-  const clampCol = (c: number) => clamp(c, 0, view.visibleCount - 1)
-  const activeCol = view.descriptorOf(clampCol(drawn.active.column))
+  const activeCol = view.descriptorOf(clamp(drawn.active.column, 0, view.visibleCount - 1))
   const active = { row: drawn.active.row, column: activeCol >= 0 ? activeCol : 0 }
   const blocks: SelectionBlock[] = []
-  const maxBlocks = g.selectionBlocks
   for (const block of drawn.blocks) {
-    if (blocks.length >= maxBlocks) break
     // Keep whole-row/whole-grid selections intact in descriptor space so wide grids with >64 non-adjacent visible runs
-    // (and cut diff rows) are never truncated or degraded; descriptor-space consumers filter user-hidden columns directly.
+    // (and cut diff rows) are never degraded; descriptor-space consumers filter user-hidden columns directly.
     if (block.kind === 'rows' || block.kind === 'all') {
       blocks.push({ kind: block.kind, anchor: { row: block.anchor.row, column: active.column }, focus: { row: block.focus.row, column: active.column } })
       continue
     }
-    const left = Math.min(clampCol(block.anchor.column), clampCol(block.focus.column))
-    const right = Math.max(clampCol(block.anchor.column), clampCol(block.focus.column))
-    const descCols: number[] = []
-    for (let d = left; d <= right; d++) {
-      const desc = view.descriptorOf(d)
-      if (desc >= 0) descCols.push(desc)
-    }
-    const ranges = descriptorColumnsToRanges(descCols)
-    for (const [first, last] of ranges) {
-      if (blocks.length >= maxBlocks) break
-      blocks.push({
-        kind: block.kind,
-        anchor: { row: block.anchor.row, column: first },
-        focus: { row: block.focus.row, column: last }
-      })
-    }
+    const expanded = expandDrawnBlock(block, view)
+    for (let i = 0; i < expanded.length; i++) blocks.push(expanded[i])
   }
   if (blocks.length === 0) blocks.push({ kind: 'cells', anchor: active, focus: active })
   return { entry: drawn.entry, blocks, active }
 }
 
 /**
+ * Merges touching/overlapping `[first, last]` display intervals within one consecutive same-row-span run while
+ * keeping non-adjacent distinct blocks separate and preserving their original relative order.
+ */
+function coalesceDisplayIntervals(intervals: readonly { readonly first: number; readonly last: number; readonly order: number }[]): { readonly first: number; readonly last: number }[] {
+  if (intervals.length <= 1) return intervals.length === 1 ? [{ first: intervals[0].first, last: intervals[0].last }] : []
+  let monotonic = true
+  for (let i = 1; i < intervals.length; i++) {
+    if (intervals[i].first < intervals[i - 1].first) { monotonic = false; break }
+  }
+  const byStart = monotonic ? intervals : [...intervals].sort((a, b) => a.first - b.first || a.order - b.order)
+  const merged: { first: number; last: number; order: number }[] = []
+  for (const item of byStart) {
+    const tail = merged.at(-1)
+    if (tail && item.first <= tail.last + 1) {
+      if (item.last > tail.last) tail.last = item.last
+      if (item.order > tail.order) tail.order = item.order
+    } else {
+      merged.push({ first: item.first, last: item.last, order: item.order })
+    }
+  }
+  if (!monotonic && merged.length > 1) merged.sort((a, b) => a.order - b.order)
+  return merged
+}
+
+/**
  * Translates a descriptor-space `GridSelection` (e.g. from `selectAll()`, `setSelection()`, or returning from Transpose)
  * into display space without collapsing multi-cell, row, column, or all-grid selections into a single cell.
+ * Coalesces consecutive descriptor fragments sharing the same kind and row span only where their mapped display columns
+ * are contiguous, preserving distinct non-adjacent blocks and selection order.
  */
-export function mapSelectionToDisplay(source: GridSelection, view: ColumnViewLayout): GridSelection {
+export function mapSelectionToDisplay(
+  source: GridSelection,
+  view: ColumnViewLayout,
+  options?: { readonly allowEmpty?: boolean }
+): GridSelection {
   if (view.isDefault || view.visibleCount <= 0) return source
   const maxCol = view.visibleCount - 1
   const mapCol = (descCol: number): number => {
@@ -601,23 +660,39 @@ export function mapSelectionToDisplay(source: GridSelection, view: ColumnViewLay
   }
   const active = { row: source.active.row, column: mapCol(source.active.column) }
   const blocks: SelectionBlock[] = []
-  const maxBlocks = g.selectionBlocks
-  for (const block of source.blocks) {
-    if (blocks.length >= maxBlocks) break
+  let i = 0
+  while (i < source.blocks.length) {
+    const block = source.blocks[i]
     if (block.kind === 'all' || block.kind === 'rows') {
       blocks.push({ kind: block.kind, anchor: { row: block.anchor.row, column: active.column }, focus: { row: block.focus.row, column: active.column } })
+      i++
       continue
     }
-    const left = Math.min(block.anchor.column, block.focus.column)
-    const right = Math.max(block.anchor.column, block.focus.column)
-    const displayCols: number[] = []
-    for (let c = left; c <= right; c++) {
-      const d = view.displayOf(c)
-      if (d >= 0) displayCols.push(d)
+    const intervals: { readonly first: number; readonly last: number; readonly order: number }[] = []
+    let order = 0
+    let j = i
+    while (
+      j < source.blocks.length
+      && source.blocks[j].kind === block.kind
+      && source.blocks[j].anchor.row === block.anchor.row
+      && source.blocks[j].focus.row === block.focus.row
+    ) {
+      const fragment = source.blocks[j]
+      const left = Math.min(fragment.anchor.column, fragment.focus.column)
+      const right = Math.max(fragment.anchor.column, fragment.focus.column)
+      const displayCols: number[] = []
+      for (let c = left; c <= right; c++) {
+        const d = view.displayOf(c)
+        if (d >= 0) displayCols.push(d)
+      }
+      for (const [first, last] of descriptorColumnsToRanges(displayCols)) {
+        intervals.push({ first, last, order: order++ })
+      }
+      j++
     }
-    if (displayCols.length === 0) continue
-    for (const [first, last] of descriptorColumnsToRanges(displayCols)) {
-      if (blocks.length >= maxBlocks) break
+    i = j
+    if (intervals.length === 0) continue
+    for (const { first, last } of coalesceDisplayIntervals(intervals)) {
       blocks.push({
         kind: block.kind,
         anchor: { row: block.anchor.row, column: first },
@@ -625,7 +700,7 @@ export function mapSelectionToDisplay(source: GridSelection, view: ColumnViewLay
       })
     }
   }
-  if (blocks.length === 0) blocks.push({ kind: 'cells', anchor: active, focus: active })
+  if (blocks.length === 0 && !options?.allowEmpty) blocks.push({ kind: 'cells', anchor: active, focus: active })
   return { entry: source.entry, blocks, active }
 }
 
@@ -667,12 +742,19 @@ export function remapDrawnSelectionForLayout(
  * excludes all user-hidden columns and reports `tooManyRanges` if a selection spans > 64 disjoint descriptor runs.
  */
 export function copyPlanForLayout(drawn: GridSelection, view: ColumnViewLayout): { readonly parts: CopyPart[]; readonly tooManyRanges: boolean } {
-  if (view.isDefault) return { parts: copyPlan(drawn, view.totalColumns), tooManyRanges: false }
+  if (view.isDefault) {
+    const parts = copyPlan(drawn, view.totalColumns)
+    if (parts.length > g.selectionBlocks || parts.some(p => p.rows.length > g.selectionBlocks || p.columns.length > g.selectionBlocks)) {
+      return { parts: [], tooManyRanges: true }
+    }
+    return { parts, tooManyRanges: false }
+  }
   if (view.visibleCount <= 0) return { parts: [], tooManyRanges: false }
   const displayParts = copyPlan(drawn, view.visibleCount)
+  if (displayParts.length > g.selectionBlocks) return { parts: [], tooManyRanges: true }
   const parts: CopyPart[] = []
-  let tooManyRanges = false
   for (const part of displayParts) {
+    if (part.rows.length > g.selectionBlocks) return { parts: [], tooManyRanges: true }
     const descCols: number[] = []
     for (const [first, last] of part.columns) {
       for (let d = first; d <= last; d++) {
@@ -682,13 +764,10 @@ export function copyPlanForLayout(drawn: GridSelection, view: ColumnViewLayout):
     }
     const ranges = descriptorColumnsToRanges(descCols)
     if (ranges.length === 0) continue
-    if (ranges.length > g.selectionBlocks) {
-      tooManyRanges = true
-      continue
-    }
+    if (ranges.length > g.selectionBlocks) return { parts: [], tooManyRanges: true }
     parts.push({ rows: part.rows, columns: ranges })
   }
-  return { parts, tooManyRanges }
+  return { parts, tooManyRanges: false }
 }
 
 /**

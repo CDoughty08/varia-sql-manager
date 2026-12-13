@@ -8,7 +8,7 @@ import type { Disposable, ExternalStore, SavedResultSource } from '../core/types
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
 import { beginCopy, latestCopy, type CopyGeneration } from '../grid/copy-generation'
-import { columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, isTransposedSingleCellSelection, isTransposedSingleColumnSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
+import { blockRange, columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isEmptyRange, isSingleCellSelection, isSingleColumnSelection, isTransposedSingleCellSelection, isTransposedSingleColumnSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
 import { MessagesViewState } from './messages-view-state'
 import { cellPreviewRequests } from './cell-preview'
 import { CellPreviews } from './CellPreviews'
@@ -2026,10 +2026,10 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (!set) return emptyColumnLayoutState
     return this.views.get(tabId)?.grids.get(set.key)?.columnLayout ?? emptyColumnLayoutState
   }
-  /** Replaces `key`'s user column layout (normalized against its visible data columns) and notifies the mounted grid. */
+  /** Replaces `key`'s user column layout (normalized against its visible data columns) and notifies the mounted grid. No-op when transposed. */
   setColumnLayout(tabId: string, key: EntryKey, next: ColumnLayoutState): boolean {
     const set = this.entry(this.runs.get(tabId), key)
-    if (!set) return false
+    if (!set || this.orientation(tabId, set.key).transposed) return false
     const totalColumns = visibleColumnCount(set.descriptor)
     const normalized = normalizeColumnLayout(totalColumns, next)
     const state = this.gridState(tabId, set.key)
@@ -2039,16 +2039,15 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const controller = this.controllers.get(set.key)
     if (controller?.setColumnLayout) {
       controller.setColumnLayout(normalized)
-    } else if (state.selection && !this.orientation(tabId, set.key).transposed) {
+    } else if (state.selection) {
       const prevView = buildColumnViewLayout(totalColumns, prevLayout)
       const nextView = buildColumnViewLayout(totalColumns, normalized)
+      const prevDrawn = state.drawnSelection?.entry === set.key ? state.drawnSelection : mapSelectionToDisplay(state.selection, prevView)
+      const nextDrawn = remapDrawnSelectionForLayout(prevDrawn, prevView, nextView)
       if (nextView.isDefault) {
-        const remapped = state.drawnSelection ? remapDrawnSelectionForLayout(state.drawnSelection, prevView, nextView) : undefined
         state.drawnSelection = undefined
-        if (remapped) state.selection = remapped
+        if (nextDrawn) state.selection = nextDrawn
       } else {
-        const prevDrawn = state.drawnSelection ?? mapSelectionToDisplay(state.selection, prevView)
-        const nextDrawn = remapDrawnSelectionForLayout(prevDrawn, prevView, nextView)
         state.drawnSelection = nextDrawn
         if (nextDrawn) state.selection = mapSelectionToDescriptor(nextDrawn, nextView)
       }
@@ -2181,41 +2180,26 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const available = view ? view.rows : snapshot.rowsAvailable
     const columns = visibleColumnCount(set.descriptor)
     let parts
+    const tooManyCopyRanges = 'Too many disjoint visible columns selected to copy (at most 64 contiguous column groups). Show more columns or select a smaller range.'
     if (turned) {
       if (hasTransposedOverlappingCopyBlocks(selection, columns, available)) return overlappingSelectionMessage
       parts = transposedCopyPlan(selection, columns)
     } else if (!isDefaultColumnLayout(gridState?.columnLayout, columns)) {
       const colView = buildColumnViewLayout(columns, gridState?.columnLayout)
-      const drawn = gridState?.drawnSelection?.entry === set.key ? gridState.drawnSelection : undefined
-      if (drawn) {
-        if (hasOverlappingCopyBlocks(drawn, colView.visibleCount, available)) return overlappingSelectionMessage
-        const planned = copyPlanForLayout(drawn, colView)
-        if (planned.tooManyRanges) return 'Too many disjoint visible columns selected to copy (at most 64 contiguous column groups). Show more columns or select a smaller range.'
-        parts = planned.parts
-      } else {
-        if (hasOverlappingCopyBlocks(selection, columns, available)) return overlappingSelectionMessage
-        const raw = copyPlan(selection, columns)
-        const visibleSet = new Set(colView.visibleDescriptorColumns())
-        let tooManyRanges = false
-        parts = raw.flatMap(part => {
-          const kept: number[] = []
-          for (const [first, last] of part.columns) for (let c = first; c <= last; c++) if (visibleSet.has(c)) kept.push(c)
-          if (kept.length === 0) return []
-          const ranges: [number, number][] = []
-          let s = kept[0], e = kept[0]
-          for (let i = 1; i < kept.length; i++) {
-            if (kept[i] === e + 1) e = kept[i]
-            else { ranges.push([s, e]); s = e = kept[i] }
-          }
-          ranges.push([s, e])
-          if (ranges.length > g.selectionBlocks) { tooManyRanges = true; return [] }
-          return [{ rows: part.rows, columns: ranges }]
-        })
-        if (tooManyRanges) return 'Too many disjoint visible columns selected to copy (at most 64 contiguous column groups). Show more columns or select a smaller range.'
-      }
+      const drawn = gridState?.drawnSelection?.entry === set.key
+        ? gridState.drawnSelection
+        : mapSelectionToDisplay(selection, colView, { allowEmpty: true })
+      if (drawn.blocks.length === 0) return undefined
+      if (hasOverlappingCopyBlocks(drawn, colView.visibleCount, available)) return overlappingSelectionMessage
+      const planned = copyPlanForLayout(drawn, colView)
+      if (planned.tooManyRanges) return tooManyCopyRanges
+      parts = planned.parts
     } else {
       if (hasOverlappingCopyBlocks(selection, columns, available)) return overlappingSelectionMessage
       parts = copyPlan(selection, columns)
+    }
+    if (parts.length > g.selectionBlocks || parts.some(p => p.rows.length > g.selectionBlocks || p.columns.length > g.selectionBlocks)) {
+      return tooManyCopyRanges
     }
     if (parts.length === 0) return undefined
     this.cancelRunning(this.copying)
@@ -3266,15 +3250,22 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       ? new Set(gridState.columnLayout.hidden)
       : undefined
     const byColumn = new Map<number, [number, number][]>()
-    for (const block of resolveBlocks(selection, rows, count))
+    for (const raw of selection.blocks) {
+      const block = blockRange(raw, rows, count)
+      if (isEmptyRange(block)) continue
       for (let column = block.left; column <= block.right; column++) {
         // A protocol-hidden or user-hidden column is excluded from whole-row/whole-grid selection filters.
         if (isHiddenColumn(names[column]) || userHidden?.has(column)) continue
-        const runs = byColumn.get(column) ?? []
+        let runs = byColumn.get(column)
+        if (!runs) {
+          if (byColumn.size >= wire.views.maxFilters) return undefined
+          runs = []
+          byColumn.set(column, runs)
+        }
         runs.push([block.top, block.bottom - block.top + 1])
-        byColumn.set(column, runs)
       }
-    if (byColumn.size === 0 || byColumn.size > wire.views.maxFilters) return undefined
+    }
+    if (byColumn.size === 0) return undefined
     const columns = [...byColumn].sort(([a], [b]) => a - b).map(([column, runs]) => ({ column, ranges: mergeRanges(runs) }))
     // More separate runs of rows than a filter takes cannot filter by them all.
     if (columns.some(({ ranges }) => ranges.length > wire.views.maxFilterRanges || (kind === 'between' && ranges.reduce((sum, [, cells]) => sum + cells, 0) < 2))) return undefined
@@ -3286,7 +3277,18 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const run = this.runs.get(tabId), set = this.entry(run, key), selection = set && this.selection(tabId, set.key)
     if (!run || !set || !selection || !this.filterable(set) || isRemoteHandle(set.handle)) return undefined
     const shown = run.held.get(set.key)?.shown as ResultView | undefined
-    const blocks = resolveBlocks(selection, (shown ?? set.handle).getSnapshot().rowsAvailable, set.descriptor.columns.length)
+    const rowsAvailable = (shown ?? set.handle).getSnapshot().rowsAvailable
+    const gridState = this.views.get(tabId)?.grids.get(set.key)
+    const visibleCols = visibleColumnCount(set.descriptor)
+    // Derive row spans directly from drawnSelection when a non-default column layout is active so column-range
+    // fragmentation never affects or duplicates row blocks.
+    const useDrawn = !transposedView(gridState, set.descriptor)
+      && gridState?.drawnSelection?.entry === set.key
+      && gridState.drawnSelection.blocks.length > 0
+      && !isDefaultColumnLayout(gridState.columnLayout, visibleCols)
+    const source = useDrawn ? gridState.drawnSelection! : selection
+    const columns = useDrawn ? (visibleCols > 0 ? Math.max(1, visibleCols - (gridState.columnLayout?.hidden.length ?? 0)) : 0) : set.descriptor.columns.length
+    const blocks = resolveBlocks(source, rowsAvailable, columns)
     const ranges = mergeRanges(blocks.map((block): [number, number] => [block.top, block.bottom - block.top + 1]))
     const rows = ranges.reduce((sum, [, count]) => sum + count, 0)
     return rows > 0 ? { ranges, rows, ...shown ? { viewId: shown.viewId } : {} } : undefined

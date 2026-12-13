@@ -219,7 +219,13 @@ export function navigate(selection: GridSelection, action: GridAction, o: { read
 
 /** Sorted, with overlapping and adjacent ranges merged. */
 function union<T extends readonly [number, number]>(ranges: readonly T[]): [number, number][] {
-  const sorted = [...ranges].sort((a, b) => a[0] - b[0])
+  if (ranges.length === 0) return []
+  if (ranges.length === 1) return [[ranges[0][0], ranges[0][1]]]
+  let ascending = true
+  for (let i = 1; i < ranges.length; i++) {
+    if (ranges[i][0] < ranges[i - 1][0]) { ascending = false; break }
+  }
+  const sorted = ascending ? ranges : [...ranges].sort((a, b) => a[0] - b[0])
   const merged: [number, number][] = []
   for (const [first, last] of sorted) {
     const tail = merged.at(-1)
@@ -231,6 +237,7 @@ function union<T extends readonly [number, number]>(ranges: readonly T[]): [numb
 export const overlappingSelectionMessage = 'Cannot copy overlapping selections. Select a single range or non-overlapping ranges and try again.'
 
 interface SelectionSpan { readonly rows: RowRange; readonly columns: ColumnRange }
+interface RowGroupedSpan { readonly rows: RowRange; readonly columns: [number, number][] }
 
 function selectionSpans(selection: GridSelection, columns: number): SelectionSpan[] {
   if (columns <= 0) return []
@@ -245,10 +252,100 @@ function selectionSpans(selection: GridSelection, columns: number): SelectionSpa
 const sameSpan = (spans: readonly SelectionSpan[], pick: (span: SelectionSpan) => readonly [number, number]): boolean =>
   spans.every(span => pick(span)[0] === pick(spans[0])[0] && pick(span)[1] === pick(spans[0])[1])
 
+const sameRangeList = (a: readonly (readonly [number, number])[], b: readonly (readonly [number, number])[]): boolean =>
+  a.length === b.length && a.every((range, i) => range[0] === b[i][0] && range[1] === b[i][1])
+
+/** Groups spans with identical row bounds into one entry with merged column ranges, in first-seen order. */
+function groupSpansByRows(spans: readonly SelectionSpan[]): RowGroupedSpan[] {
+  const byRows = new Map<string, { readonly rows: RowRange; readonly cols: ColumnRange[] }>()
+  for (const span of spans) {
+    const key = `${span.rows[0]}:${span.rows[1]}`
+    let group = byRows.get(key)
+    if (!group) {
+      group = { rows: span.rows, cols: [] }
+      byRows.set(key, group)
+    }
+    group.cols.push(span.columns)
+  }
+  const groups: RowGroupedSpan[] = []
+  for (const group of byRows.values()) groups.push({ rows: group.rows, columns: union(group.cols) })
+  return groups
+}
+
+interface SweepRect { readonly top: number; readonly bottom: number; readonly left: number; readonly right: number }
+
+/** Column sweep-line within a row-overlapping component: returns true as soon as any two active rectangles overlap in rows. */
+function hasComponentOverlap(
+  clamped: readonly { readonly top: number; readonly bottom: number; readonly columns: readonly (readonly [number, number])[] }[],
+  start: number,
+  end: number
+): boolean {
+  const rects: SweepRect[] = []
+  for (let i = start; i < end; i++) {
+    const g = clamped[i]
+    for (const [left, right] of g.columns) rects.push({ top: g.top, bottom: g.bottom, left, right })
+  }
+  rects.sort((a, b) => a.left - b.left || a.top - b.top)
+  // Min-heap by `right` for O(log A) expiration; `active` stays sorted by `top` with strictly disjoint [top, bottom] intervals.
+  const heap: SweepRect[] = []
+  const pushHeap = (rect: SweepRect): void => {
+    let idx = heap.length
+    heap.push(rect)
+    while (idx > 0) {
+      const parent = (idx - 1) >>> 1
+      if (heap[parent].right <= rect.right) break
+      heap[idx] = heap[parent]
+      idx = parent
+    }
+    heap[idx] = rect
+  }
+  const popHeap = (): SweepRect => {
+    const min = heap[0]
+    const last = heap.pop()!
+    if (heap.length > 0) {
+      let idx = 0
+      const half = heap.length >>> 1
+      while (idx < half) {
+        let child = idx * 2 + 1
+        const right = child + 1
+        if (right < heap.length && heap[right].right < heap[child].right) child = right
+        if (last.right <= heap[child].right) break
+        heap[idx] = heap[child]
+        idx = child
+      }
+      heap[idx] = last
+    }
+    return min
+  }
+  const active: SweepRect[] = []
+  const findTop = (top: number): number => {
+    let lo = 0, hi = active.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (active[mid].top < top) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+  for (const rect of rects) {
+    while (heap.length > 0 && heap[0].right < rect.left) {
+      const expired = popHeap()
+      const removeAt = findTop(expired.top)
+      if (removeAt < active.length && active[removeAt] === expired) active.splice(removeAt, 1)
+    }
+    const at = findTop(rect.top)
+    if (at > 0 && active[at - 1].bottom >= rect.top) return true
+    if (at < active.length && rect.bottom >= active[at].top) return true
+    active.splice(at, 0, rect)
+    pushHeap(rect)
+  }
+  return false
+}
+
 /**
  * Whether `selection` has overlapping blocks that `copyPlan` cannot merge into one aligned grid (blocks sharing
  * neither exact columns nor exact rows, with at least one cell in common). Matches Excel's refusal to copy overlapping
- * multi-selections so cells are never silently duplicated.
+ * multi-selections so cells are never silently duplicated. Runs in O(k log k) via row-component + column sweep-line.
  */
 export function hasOverlappingCopyBlocks(selection: GridSelection, columns: number, rows?: number): boolean {
   const spans = selectionSpans(selection, columns)
@@ -256,13 +353,29 @@ export function hasOverlappingCopyBlocks(selection: GridSelection, columns: numb
   if (sameSpan(spans, span => span.columns) || sameSpan(spans, span => span.rows)) return false
   const limit = rows === undefined ? openEnd : rows - 1
   if (limit < 0) return false
-  for (let i = 0; i < spans.length; i++) {
-    const a = spans[i], aBottom = Math.min(a.rows[1], limit)
-    if (a.rows[0] > aBottom) continue
-    for (let j = i + 1; j < spans.length; j++) {
-      const b = spans[j], bBottom = Math.min(b.rows[1], limit)
-      if (b.rows[0] > bBottom) continue
-      if (a.rows[0] <= bBottom && b.rows[0] <= aBottom && a.columns[0] <= b.columns[1] && b.columns[0] <= a.columns[1]) return true
+  const groups = groupSpansByRows(spans)
+  if (groups.length < 2) return false
+  if (groups.every(group => sameRangeList(group.columns, groups[0].columns))) return false
+
+  const clamped: { readonly top: number; readonly bottom: number; readonly columns: readonly [number, number][] }[] = []
+  for (const group of groups) {
+    const bottom = Math.min(group.rows[1], limit)
+    if (group.rows[0] <= bottom) clamped.push({ top: group.rows[0], bottom, columns: group.columns })
+  }
+  if (clamped.length < 2) return false
+
+  clamped.sort((a, b) => a.top - b.top || a.bottom - b.bottom)
+  let compStart = 0
+  let compMaxBottom = clamped[0].bottom
+  for (let i = 1; i <= clamped.length; i++) {
+    if (i < clamped.length && clamped[i].top <= compMaxBottom) {
+      if (clamped[i].bottom > compMaxBottom) compMaxBottom = clamped[i].bottom
+      continue
+    }
+    if (i - compStart >= 2 && hasComponentOverlap(clamped, compStart, i)) return true
+    if (i < clamped.length) {
+      compStart = i
+      compMaxBottom = clamped[i].bottom
     }
   }
   return false
@@ -270,16 +383,21 @@ export function hasOverlappingCopyBlocks(selection: GridSelection, columns: numb
 
 /**
  * What a copy of the selection asks the backend for. Blocks that share their columns become one part with the union
- * of their rows; blocks that share their rows, one part with the union of their columns (Ctrl+click on columns A and
- * C copies them side by side); otherwise each block is a part, in selection order. Whole columns and everything run to
- * the end of the result (`openEnd`), which the backend clamps to the rows available when the copy starts.
+ * of their rows; blocks that share their rows become one part with the union of their columns (Ctrl+click on columns A
+ * and C copies them side by side, and expanded descriptor fragments on the same row span stay one part); otherwise each
+ * distinct row-span group is a part, in first-seen selection order. Whole columns and everything run to the end of the
+ * result (`openEnd`), which the backend clamps to the rows available when the copy starts.
  */
 export function copyPlan(selection: GridSelection, columns: number): CopyPart[] {
   const spans = selectionSpans(selection, columns)
   if (spans.length === 0) return []
   if (sameSpan(spans, span => span.columns)) return [{ rows: union(spans.map(span => span.rows)), columns: [spans[0].columns] }]
   if (sameSpan(spans, span => span.rows)) return [{ rows: [spans[0].rows], columns: union(spans.map(span => span.columns)) }]
-  return spans.map(span => ({ rows: [span.rows], columns: [span.columns] }))
+  const groups = groupSpansByRows(spans)
+  if (groups.length > 1 && groups.every(group => sameRangeList(group.columns, groups[0].columns))) {
+    return [{ rows: union(groups.map(group => group.rows)), columns: groups[0].columns }]
+  }
+  return groups.map(group => ({ rows: [group.rows], columns: group.columns }))
 }
 
 /** Whether the selection resolves to a single cell in a result of `rows` × `columns` (duplicate identical blocks count as one cell). */
@@ -316,14 +434,59 @@ export function describeRange(range: CellRange): string {
   const rows = range.bottom - range.top + 1, columns = range.right - range.left + 1
   return `${formatCount(rows)} ${plural(rows, 'row')}, ${formatCount(columns)} ${plural(columns, 'column')} selected`
 }
-/** The cells the rectangles cover together, each counted once: a sweep over column slabs, O(k² log k) for k ≤ 64. */
+/** The cells the rectangles cover together, each counted once: coordinate-compressed segment-tree sweep in O(k log k). */
 function unionCells(ranges: readonly CellRange[]): number {
-  const edges = [...new Set(ranges.flatMap(range => [range.left, range.right + 1]))].sort((a, b) => a - b)
+  if (ranges.length === 0) return 0
+  if (ranges.length === 1) {
+    const r = ranges[0]
+    return (r.bottom - r.top + 1) * (r.right - r.left + 1)
+  }
+  const rawY: number[] = new Array(ranges.length * 2)
+  for (let i = 0; i < ranges.length; i++) {
+    rawY[i * 2] = ranges[i].top
+    rawY[i * 2 + 1] = ranges[i].bottom + 1
+  }
+  rawY.sort((a, b) => a - b)
+  const ys: number[] = [rawY[0]]
+  for (let i = 1; i < rawY.length; i++) if (rawY[i] !== rawY[i - 1]) ys.push(rawY[i])
+  const segs = ys.length - 1
+  if (segs <= 0) return 0
+
+  const yIndex = new Map<number, number>()
+  for (let i = 0; i < ys.length; i++) yIndex.set(ys[i], i)
+
+  const events: { readonly x: number; readonly delta: 1 | -1; readonly y0: number; readonly y1: number }[] = new Array(ranges.length * 2)
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i]
+    const y0 = yIndex.get(r.top)!, y1 = yIndex.get(r.bottom + 1)!
+    events[i * 2] = { x: r.left, delta: 1, y0, y1 }
+    events[i * 2 + 1] = { x: r.right + 1, delta: -1, y0, y1 }
+  }
+  events.sort((a, b) => a.x - b.x)
+
+  const count = new Int32Array(segs * 4)
+  const covered = new Float64Array(segs * 4)
+  const update = (node: number, left: number, right: number, qLeft: number, qRight: number, delta: number): void => {
+    if (qLeft <= left && right <= qRight) {
+      count[node] += delta
+    } else {
+      const mid = (left + right) >>> 1
+      if (qLeft < mid) update(node * 2, left, mid, qLeft, qRight, delta)
+      if (qRight > mid) update(node * 2 + 1, mid, right, qLeft, qRight, delta)
+    }
+    if (count[node] > 0) covered[node] = ys[right] - ys[left]
+    else covered[node] = right - left === 1 ? 0 : covered[node * 2] + covered[node * 2 + 1]
+  }
+
   let total = 0
-  for (let index = 0; index < edges.length - 1; index++) {
-    const from = edges[index], to = edges[index + 1]
-    const covered = union(ranges.filter(range => range.left <= from && range.right + 1 >= to).map(range => [range.top, range.bottom] as const))
-    for (const [top, bottom] of covered) total += (bottom - top + 1) * (to - from)
+  let prevX = events[0].x
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i]
+    if (ev.x > prevX) {
+      total += covered[1] * (ev.x - prevX)
+      prevX = ev.x
+    }
+    update(1, 0, segs, ev.y0, ev.y1, ev.delta)
   }
   return total
 }

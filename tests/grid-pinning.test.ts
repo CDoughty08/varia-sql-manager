@@ -15,7 +15,9 @@ import ColumnPickerPopover, { columnPickerSummary, filterPickerColumns } from '.
 import { GridView } from '../src/renderer/src/grid/GridView'
 import { ColumnLayout } from '../src/renderer/src/grid/layout'
 import { ensureVisible } from '../src/renderer/src/grid/scroll'
-import { selectedColumns, type GridSelection } from '../src/renderer/src/grid/selection'
+import { describeSelection, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, resolveBlocks, selectedColumns, transposedCopyPlan, type GridSelection } from '../src/renderer/src/grid/selection'
+import { remapSelection } from '../src/renderer/src/grid/swap'
+import { buildSelectionPlan } from '../src/renderer/src/results/selection-stats-math'
 import type { ResultHandle, RowWindow, WindowOptions, WindowShape } from '../src/renderer/src/results/ResultClient'
 import { carriedState, hiddenMatchText, type GridViewState } from '../src/renderer/src/results/ResultsService'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -1178,5 +1180,300 @@ describe('PR #962 review regression coverage', () => {
     const row0 = g.root.querySelector<HTMLElement>('[role="row"][aria-rowindex="2"]')!
     const pinnedRow0Cells = [...row0.querySelectorAll<HTMLElement>('.rg-pin-row [role="gridcell"]')].filter(c => c.style.display !== 'none')
     expect(pinnedRow0Cells.map(c => c.textContent)).toEqual(['0:2', '0:0'])
+  })
+
+  it('preserves a second Ctrl-clicked row when block 1 spans 64 non-adjacent visible columns (Keep Selected Rows, descriptor mapping, round-trip, and Copy)', async () => {
+    // 127-column grid with every 1-based even-numbered column (0-based indices 1, 3, ..., 125) hidden => 64 non-adjacent visible columns.
+    const total = 127
+    const cols = Array.from({ length: total }, (_, i) => makeColumn(`c${i + 1}`, 'int'))
+    const hiddenEven = Array.from({ length: 63 }, (_, i) => i * 2 + 1)
+    const view = buildColumnViewLayout(total, { pinned: [], hidden: hiddenEven })
+    expect(view.visibleCount).toBe(64)
+
+    // Block 1: drag across all 64 visible cells in row 0 (1-based row 1).
+    // Block 2: Ctrl-click a visible cell in row 2 (1-based row 3).
+    const drawn: GridSelection = {
+      entry: 'e1',
+      active: { row: 2, column: 0 },
+      blocks: [
+        { kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 0, column: 63 } },
+        { kind: 'cells', anchor: { row: 2, column: 0 }, focus: { row: 2, column: 0 } }
+      ]
+    }
+
+    // mapSelectionToDescriptor must not cap expanded cell runs at 64 and drop block 2.
+    const mapped = mapSelectionToDescriptor(drawn, view)
+    expect(mapped.blocks).toHaveLength(65)
+    expect(mapped.active).toEqual({ row: 2, column: 0 })
+    const resolvedRows = new Set(resolveBlocks(mapped, 5, total).map(b => b.top))
+    expect([...resolvedRows].sort((a, b) => a - b)).toEqual([0, 2])
+    const selectedCols = selectedColumns(mapped, total)
+    expect(selectedCols.size).toBe(64)
+    for (let i = 0; i < total; i++) expect(selectedCols.has(i)).toBe(i % 2 === 0)
+
+    // mapSelectionToDisplay coalesces the 64 expanded descriptor fragments on row 0 back into a single contiguous block and keeps block 2.
+    const roundTripped = mapSelectionToDisplay(mapped, view)
+    expect(roundTripped).toEqual(drawn)
+
+    // Also verify a second block selecting a 65th distinct visible column in a 129-column grid survives in descriptor space.
+    const view129 = buildColumnViewLayout(129, { pinned: [], hidden: Array.from({ length: 64 }, (_, i) => i * 2 + 1) })
+    const drawn129: GridSelection = {
+      entry: 'e1',
+      active: { row: 2, column: 64 },
+      blocks: [
+        { kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 0, column: 63 } },
+        { kind: 'cells', anchor: { row: 2, column: 64 }, focus: { row: 2, column: 64 } }
+      ]
+    }
+    const mapped129 = mapSelectionToDescriptor(drawn129, view129)
+    expect(mapped129.blocks).toHaveLength(65)
+    expect(selectedColumns(mapped129, 129).has(128)).toBe(true)
+
+    // Verify ResultsService.keepSelectedRows() keeps BOTH row 0 and row 2 (via drawnSelection and via fallback descriptor selection),
+    // and Copy copies both parts cleanly.
+    const f = workbenchFixture()
+    cleanup.add(f.dispose)
+    const tab = f.documents.create('keep-two-blocks.sql', 'SELECT 1', 'master')
+    const set = resultDescriptor(1, { index: 0, columns: cols, rowsRead: 5, rowsStored: 5, rowsAvailable: 5 })
+    f.results.begin(tab.id, 'q1')
+    f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: set })
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf([set]) })
+    const entry = f.results.getSnapshot()[tab.id].sets[0]
+    const key = entry.key
+    f.results.setColumnLayout(tab.id, key, { pinned: [], hidden: hiddenEven })
+
+    const drawnForEntry: GridSelection = { ...drawn, entry: key }
+    const state = f.results.gridState(tab.id, key)
+    state.drawnSelection = drawnForEntry
+    state.selection = mapSelectionToDescriptor(drawnForEntry, view)
+
+    const sortSpy = vi.spyOn(entry.handle, 'sort').mockImplementation(async () => ({
+      ...entry.handle,
+      viewId: 1,
+      base: entry.handle,
+      keys: [],
+      filters: [{ op: 'keepRows', rows: [0, 2] }],
+      rows: 2,
+      baseRows: 5,
+      complete: true,
+      approximate: false,
+      close: async () => {}
+    }))
+    expect(f.results.canKeepSelectedRows(tab.id, key)).toBe(true)
+    expect(f.results.keepSelectedRows(tab.id, key)).toBe(true)
+    expect(sortSpy).toHaveBeenCalledTimes(1)
+    expect(sortSpy).toHaveBeenLastCalledWith([], {
+      filters: [{ op: 'keepRows', cells: { ranges: [[0, 1], [2, 1]] } }],
+      signal: expect.any(AbortSignal),
+      onProgress: expect.any(Function)
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Copy with drawnSelection copies both row 0 (64 visible columns) and row 2 (1 visible column).
+    const copySpy = vi.spyOn(f.api, 'copyResults')
+    const copyErr = await f.results.copy(tab.id, key, false)
+    expect(copyErr).toBeUndefined()
+    expect(copySpy).toHaveBeenCalledTimes(1)
+    expect(copySpy.mock.calls[0][0].parts).toHaveLength(2)
+    expect(copySpy.mock.calls[0][0].parts[0].rows).toEqual([[0, 0]])
+    expect(copySpy.mock.calls[0][0].parts[0].columns).toHaveLength(64)
+    expect(copySpy.mock.calls[0][0].parts[1]).toEqual({ rows: [[2, 2]], columns: [[0, 0]] })
+
+    // Even if drawnSelection is cleared, keepSelectedRows AND copy still preserve both rows cleanly.
+    sortSpy.mockClear()
+    state.drawnSelection = undefined
+    expect(f.results.keepSelectedRows(tab.id, key)).toBe(true)
+    expect(sortSpy).toHaveBeenCalledTimes(1)
+    expect(sortSpy).toHaveBeenLastCalledWith([], {
+      filters: [{ op: 'keepRows', cells: { ranges: [[0, 1], [2, 1]] } }],
+      signal: expect.any(AbortSignal),
+      onProgress: expect.any(Function)
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // H2: copy() without drawnSelection routes through mapSelectionToDisplay + copyPlanForLayout and copies identically.
+    copySpy.mockClear()
+    const fallbackCopyErr = await f.results.copy(tab.id, key, false)
+    expect(fallbackCopyErr).toBeUndefined()
+    expect(copySpy).toHaveBeenCalledTimes(1)
+    expect(copySpy.mock.calls[0][0].parts).toHaveLength(2)
+    expect(copySpy.mock.calls[0][0].parts[0].rows).toEqual([[0, 0]])
+    expect(copySpy.mock.calls[0][0].parts[0].columns).toHaveLength(64)
+    expect(copySpy.mock.calls[0][0].parts[1]).toEqual({ rows: [[2, 2]], columns: [[0, 0]] })
+
+    // M1: describeSelection without drawnSelection announces the 2 logical display ranges (65 cells), not 65 fragments.
+    const announced = mapSelectionToDisplay(state.selection!, view)
+    expect(describeSelection(announced, 5, view.visibleCount)).toBe('2 ranges selected, 65 cells')
+
+    // H3: Transposed mode Copy and SelectionSummary both coalesce row-0 fragments into 2 CopyParts cleanly.
+    expect(f.results.setOrientation(tab.id, key, { transposed: true })).toBe(true)
+    expect(hasTransposedOverlappingCopyBlocks(state.selection!, total, 5)).toBe(false)
+    const transposedParts = transposedCopyPlan(state.selection!, total)
+    expect(transposedParts).toHaveLength(2)
+    expect(transposedParts[0].rows).toEqual([[0, 0]])
+    expect(transposedParts[0].columns).toHaveLength(64)
+    expect(transposedParts[1]).toEqual({ rows: [[2, 2]], columns: [[0, 0]] })
+    const summaryPlan = buildSelectionPlan(transposedParts, 5, cols, true)
+    expect(summaryPlan.totalCells).toBe(65)
+
+    copySpy.mockClear()
+    const transposedCopyErr = await f.results.copy(tab.id, key, false)
+    expect(transposedCopyErr).toBeUndefined()
+    expect(copySpy).toHaveBeenCalledTimes(1)
+    expect(copySpy.mock.calls[0][0].transposed).toBe(true)
+    expect(copySpy.mock.calls[0][0].parts).toHaveLength(2)
+
+    // H1: resetColumnLayout and setColumnLayout are no-ops while transposed so the layout and selection stay intact.
+    expect(f.results.resetColumnLayout(tab.id, key)).toBe(false)
+    expect(f.results.setColumnLayout(tab.id, key, { pinned: [0], hidden: [] })).toBe(false)
+    expect(f.results.columnLayout(tab.id, key).hidden).toEqual(hiddenEven)
+
+    // Switch back to table mode (drawnSelection is cleared on orientation flip); unmounted setColumnLayout to default
+    // must still fall back to mapSelectionToDisplay and collapse the 65-block expanded selection to 1 active-cell block.
+    expect(f.results.setOrientation(tab.id, key, { transposed: false })).toBe(true)
+    expect(state.drawnSelection).toBeUndefined()
+    expect(f.results.resetColumnLayout(tab.id, key)).toBe(true)
+    expect(state.drawnSelection).toBeUndefined()
+    expect(state.selection?.blocks).toEqual([{ kind: 'cells', anchor: { row: 2, column: 0 }, focus: { row: 2, column: 0 } }])
+  })
+
+  it('preserves non-adjacent same-row blocks and selection order in mapSelectionToDisplay while coalescing reordered contiguous fragments', () => {
+    const view = buildColumnViewLayout(8, { pinned: [2, 6], hidden: [1, 3, 5, 7] })
+    // Display order: [2, 6, 0, 4] (4 visible columns).
+    // Two distinct non-adjacent blocks on row 0 in reverse display order: display col 3 (desc 4), then display col 0 (desc 2).
+    const nonAdjacent: GridSelection = {
+      entry: 'e1',
+      active: { row: 0, column: 0 },
+      blocks: [
+        { kind: 'cells', anchor: { row: 0, column: 3 }, focus: { row: 0, column: 3 } },
+        { kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 0, column: 0 } }
+      ]
+    }
+    const mappedNonAdjacent = mapSelectionToDescriptor(nonAdjacent, view)
+    expect(mapSelectionToDisplay(mappedNonAdjacent, view)).toEqual(nonAdjacent)
+
+    // Contiguous drag across all 4 display columns [0..3] expands to 4 descriptor fragments [0, 2, 4, 6]
+    // whose display positions are [2, 0, 3, 1], and coalesces back into a single [0..3] display block.
+    const fullDrag: GridSelection = {
+      entry: 'e1',
+      active: { row: 0, column: 3 },
+      blocks: [{ kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 0, column: 3 } }]
+    }
+    const mappedFull = mapSelectionToDescriptor(fullDrag, view)
+    expect(mappedFull.blocks).toHaveLength(4)
+    expect(mapSelectionToDisplay(mappedFull, view)).toEqual(fullDrag)
+  })
+
+  it('handles worst-case 4,096-column × 64-block expanded selections without O(K²) hangs (remapSelection, unionCells, overlap detection, filterTarget, GridView.swap)', async () => {
+    const total = 4096
+    const cols = Array.from({ length: total }, (_, i) => makeColumn(`c${i}`, 'int'))
+    // Hide every odd column => 2,048 non-adjacent visible columns.
+    const hiddenOdd = Array.from({ length: 2048 }, (_, i) => i * 2 + 1)
+    const view = buildColumnViewLayout(total, { pinned: [], hidden: hiddenOdd })
+    expect(view.visibleCount).toBe(2048)
+
+    // 64 drawn blocks on 64 distinct rows, each spanning all 2,048 visible columns => 131,072 expanded descriptor blocks.
+    const drawn: GridSelection = {
+      entry: 'wide',
+      active: { row: 63, column: 2047 },
+      blocks: Array.from({ length: 64 }, (_, r) => ({
+        kind: 'cells' as const,
+        anchor: { row: r * 2, column: 0 },
+        focus: { row: r * 2, column: 2047 }
+      }))
+    }
+    const expanded = mapSelectionToDescriptor(drawn, view)
+    expect(expanded.blocks).toHaveLength(64 * 2048)
+
+    // C1: remapSelection deduplicates in O(K) instead of O(K²).
+    const tRemap = performance.now()
+    const remapped = remapSelection(expanded, row => row, 200, total)
+    const remapMs = performance.now() - tRemap
+    expect(remapped?.blocks).toHaveLength(64 * 2048)
+    expect(remapMs).toBeLessThan(2000)
+
+    // C3: describeSelection / unionCells runs O(K log K) segment-tree sweep and returns exact cell count (64 × 2,048 = 131,072).
+    const tUnion = performance.now()
+    const sentence = describeSelection(expanded, 200, total)
+    const unionMs = performance.now() - tUnion
+    expect(sentence).toBe('131072 ranges selected, 131,072 cells')
+    expect(unionMs).toBeLessThan(2000)
+
+    // C2: hasOverlappingCopyBlocks handles 131,072 blocks (both disjoint and row-overlapping components) in O(K log K).
+    const tOverlap = performance.now()
+    expect(hasOverlappingCopyBlocks(expanded, total, 200)).toBe(false)
+    // Two row-overlapping groups that are strictly disjoint in columns (even cols on rows 0..4 vs odd cols on rows 2..6) => no overlap.
+    const rowOverlapColDisjoint: GridSelection = {
+      entry: 'wide',
+      active: { row: 2, column: 1 },
+      blocks: [
+        ...Array.from({ length: 2048 }, (_, i) => ({ kind: 'cells' as const, anchor: { row: 0, column: i * 2 }, focus: { row: 4, column: i * 2 } })),
+        ...Array.from({ length: 2048 }, (_, i) => ({ kind: 'cells' as const, anchor: { row: 2, column: i * 2 + 1 }, focus: { row: 6, column: i * 2 + 1 } }))
+      ]
+    }
+    expect(hasOverlappingCopyBlocks(rowOverlapColDisjoint, total, 200)).toBe(false)
+    // Add an overlapping block on rows 0..2, col 0..2 so the row-overlapping component sweep detects overlap too.
+    const withOverlap: GridSelection = {
+      ...expanded,
+      blocks: [...expanded.blocks, { kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 2, column: 2 } }]
+    }
+    expect(hasOverlappingCopyBlocks(withOverlap, total, 200)).toBe(true)
+    const overlapMs = performance.now() - tOverlap
+    expect(overlapMs).toBeLessThan(2000)
+
+    // C1: GridView.swap() remaps drawnSelection (<= 64 blocks) and re-derives state.selection cleanly.
+    const cols127 = Array.from({ length: 127 }, (_, i) => makeColumn(`c${i + 1}`, 'int'))
+    const hiddenEven127 = Array.from({ length: 63 }, (_, i) => i * 2 + 1)
+    const view127 = buildColumnViewLayout(127, { pinned: [], hidden: hiddenEven127 })
+    const swapDrawn: GridSelection = {
+      entry: 'e1',
+      active: { row: 2, column: 0 },
+      blocks: [
+        { kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 0, column: 63 } },
+        { kind: 'cells', anchor: { row: 2, column: 0 }, focus: { row: 2, column: 0 } }
+      ]
+    }
+    const swapState: GridViewState = {
+      topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true,
+      widths: Float64Array.from(cols127.map(() => 80)),
+      columnLayout: { pinned: [], hidden: hiddenEven127 },
+      drawnSelection: swapDrawn,
+      selection: mapSelectionToDescriptor(swapDrawn, view127)
+    }
+    const mountedSwap = mountGrid({ rows: 5, columns: cols127, state: swapState })
+    await mountedSwap.frame()
+    mountedSwap.view.swap(makeSource(5, cols127), mountedSwap.desc, r => 4 - r)
+    expect(swapState.drawnSelection?.blocks).toEqual([
+      { kind: 'cells', anchor: { row: 4, column: 0 }, focus: { row: 4, column: 63 } },
+      { kind: 'cells', anchor: { row: 2, column: 0 }, focus: { row: 2, column: 0 } }
+    ])
+    expect(swapState.selection?.blocks).toHaveLength(65)
+    expect([...new Set(resolveBlocks(swapState.selection!, 5, 127).map(b => b.top))].sort((a, b) => a - b)).toEqual([2, 4])
+
+    // M2: filterTarget short-circuits immediately once > maxFilters (16) columns are seen.
+    const f = workbenchFixture()
+    cleanup.add(f.dispose)
+    const tab = f.documents.create('wide-perf.sql', 'SELECT 1', 'master')
+    const set = resultDescriptor(1, { index: 0, columns: cols, rowsRead: 200, rowsStored: 200, rowsAvailable: 200 })
+    f.results.begin(tab.id, 'q1')
+    f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: set })
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf([set]) })
+    const key = f.results.getSnapshot()[tab.id].sets[0].key
+    f.results.setColumnLayout(tab.id, key, { pinned: [], hidden: hiddenOdd })
+    const state = f.results.gridState(tab.id, key)
+    state.drawnSelection = { ...drawn, entry: key }
+    state.selection = { ...expanded, entry: key }
+
+    const tFilter = performance.now()
+    expect(f.results.canFilterSelection(tab.id, key, 'in')).toBe(false)
+    expect(performance.now() - tFilter).toBeLessThan(500)
+
+    // H1: uniform IPC guard refuses copying > 64 disjoint ranges even on default-layout copyPlanForLayout.
+    expect(copyPlanForLayout(expanded, buildColumnViewLayout(total)).tooManyRanges).toBe(true)
+    const copySpy = vi.spyOn(f.api, 'copyResults')
+    expect(await f.results.copy(tab.id, key, false)).toMatch(/Too many disjoint visible columns/)
+    expect(copySpy).not.toHaveBeenCalled()
   })
 })

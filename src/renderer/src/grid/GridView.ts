@@ -984,11 +984,14 @@ export class GridView {
     this.highlights = this.highlightSets.find(set => set.handle === handle)
     const selection = this.sourceSelection()
     if (selection) {
-      state.selection = remapSelection(selection, mapRow, handle.getSnapshot().rowsAvailable, this.columns)
-      if (this.rotated || this.columnView.isDefault) {
+      const nextRows = handle.getSnapshot().rowsAvailable
+      if (!this.rotated && !this.columnView.isDefault && state.drawnSelection?.entry === this.o.entry) {
+        const remappedDrawn = remapSelection(state.drawnSelection, mapRow, nextRows, this.columnView.visibleCount)
+        state.drawnSelection = remappedDrawn
+        state.selection = remappedDrawn ? mapSelectionToDescriptor(remappedDrawn, this.columnView) : undefined
+      } else {
+        state.selection = remapSelection(selection, mapRow, nextRows, this.columns)
         state.drawnSelection = undefined
-      } else if (state.drawnSelection) {
-        state.drawnSelection = remapSelection(state.drawnSelection, mapRow, handle.getSnapshot().rowsAvailable, this.columnView.visibleCount)
       }
       // The owner hears of a moved or cleared selection as of any other (CellPreviewPanel, details pane, Kill, the active row's key).
       if (!state.selection || !sameSelection(selection, state.selection)) this.o.onSelection(state.selection)
