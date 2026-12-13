@@ -2193,7 +2193,7 @@ app.whenReady().then(async () => {
       // channel can always find it.
       const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' ? (validated as { requestId?: string }).requestId : undefined
       const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests }, prepared.context?.requestId, languageRequestId)
-      const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details' | 'activity.sessionPlan' | 'activity.bufferPoolSnapshot']['params']).requestId)
+      const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details' | 'activity.sessionPlan' | 'activity.bufferPoolSnapshot' | 'deadlocks.list' | 'deadlocks.get']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).
       const progress = method === 'actions.execute' ? actionProgressRelay((validated as RpcMethods['actions.execute']['params']).requestId, event.sender) : undefined
       // An object index build's progress goes back only to the window that started it (varia:explorer-index-progress).
@@ -2300,7 +2300,7 @@ app.whenReady().then(async () => {
   handle('varia:query-history-clear', value => queryHistoryStore.clear(queryHistoryClearSchema.parse(value)))
   handle('varia:query-history-status', () => queryHistoryStore.status())
   handle('varia:files-open', async () => {
-    const selected = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Open SQL query', filters: [{ name: 'SQL files', extensions: ['sql'] }, ...fileKinds.sqlplan.filters, { name: 'Text files', extensions: ['txt'] }], properties: ['openFile', 'multiSelections'] }), { canceled: true, filePaths: [] })
+    const selected = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Open SQL query', filters: [{ name: 'SQL files', extensions: ['sql'] }, ...fileKinds.sqlplan.filters, { name: 'Deadlock graphs', extensions: ['xdl'] }, { name: 'Text files', extensions: ['txt'] }], properties: ['openFile', 'multiSelections'] }), { canceled: true, filePaths: [] })
     if (selected.canceled) return { files: [], errors: [] }
     if (selected.filePaths.length > maxLaunchFiles) throw new Error(`Select at most ${maxLaunchFiles} files at a time.`)
     // One file that cannot be read is reported by name; the others still open.

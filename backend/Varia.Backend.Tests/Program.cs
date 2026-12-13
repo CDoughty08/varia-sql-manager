@@ -202,6 +202,12 @@ if (args is [ServerLogChecks.Argument])
     Console.WriteLine("Passed " + passed + " server error log checks.");
     return;
 }
+if (args is [DeadlockChecks.Argument])
+{
+    await DeadlockChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " deadlock checks.");
+    return;
+}
 if (args is [StatementScopeChecks.Argument])
 {
     await StatementScopeChecks.RunAsync(Check);
@@ -1051,6 +1057,7 @@ if (liveGroup is null)
         ("ActivityQuery", Sync(() => ActivityQueryChecks.Run(Check))),
         ("ActivityAction", () => ActivityActionChecks.RunAsync(Check, json)),
         ("ActivityMemory", () => ActivityMemoryChecks.RunAsync(Check, json)),
+    ("Deadlock", () => DeadlockChecks.RunAsync(Check, json)),
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
         ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
         ("SsisCoreAudit", () => SsisCoreAuditChecks.RunAsync(Check)),

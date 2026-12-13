@@ -110,7 +110,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         // Main gives a file one id, however its path was spelled or linked.
         const existing = this.documents.getSnapshot().documents.find(document => document.file?.id === file.id)
         if (existing) { this.documents.activate(existing.id); continue }
-        if (file.kind === 'sqlplan') this.documents.openText({ name: file.name, text: file.content, kind: file.kind, file: registeredFile(file), eol: file.eol })
+        if (file.kind === 'sqlplan' || file.kind === 'xdl') this.documents.openText({ name: file.name, text: file.content, kind: file.kind, file: registeredFile(file), eol: file.eol })
         else if (parseCrossEngineSql(file.content).ok) {
           // Canonical -- #Dialect file: auto-activate Cross-Engine Split without inheriting the active single-server tab's target/connection.
           this.documents.openMultiQuery({

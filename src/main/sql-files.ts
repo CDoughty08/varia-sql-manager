@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { documentKinds, type DocumentKind, type FileChange, type FileEncoding, type OpenSqlFile, type SaveSqlFile, type SqlFile } from '../shared/contracts'
 import { documentMaxChars } from '../shared/files/session'
+import { isDeadlockXml } from '../shared/deadlocks/parser'
 import { readRegularFile, replaceFile } from './json-file'
 import { detectAndDecode, detectEol, encodeText, type DecoderFactory } from './text-encoding'
 
@@ -16,7 +17,8 @@ export const fileKinds: Readonly<Record<DocumentKind, FileKind>> = {
   sql: { title: 'Save SQL query', filters: [{ name: 'SQL files', extensions: ['sql'] }], maxChars: documentMaxChars.sql, maxBytes: maxSqlFileBytes, tooLarge: 'SQL files must be smaller than 5 MB.' },
   xml: valueFile('Save XML document', [{ name: 'XML files', extensions: ['xml'] }], documentMaxChars.xml),
   json: valueFile('Save JSON document', [{ name: 'JSON files', extensions: ['json'] }], documentMaxChars.json),
-  sqlplan: valueFile('Save execution plan', [{ name: 'Execution plans', extensions: ['sqlplan'] }, { name: 'XML files', extensions: ['xml'] }], documentMaxChars.sqlplan)
+  sqlplan: valueFile('Save execution plan', [{ name: 'Execution plans', extensions: ['sqlplan'] }, { name: 'XML files', extensions: ['xml'] }], documentMaxChars.sqlplan),
+  xdl: valueFile('Save deadlock graph', [{ name: 'Deadlock graphs', extensions: ['xdl'] }, { name: 'XML files', extensions: ['xml'] }], documentMaxChars.xdl)
 }
 export const maxDocumentCharacters = Math.max(...Object.values(fileKinds).map(kind => kind.maxChars))
 
@@ -175,14 +177,14 @@ export class SqlFileStore {
     const absolutePath = resolve(path)
     const extension = extname(absolutePath).toLowerCase()
     const inferXml = requestedKind === undefined && extension === '.xml'
-    const candidateKind = requestedKind ?? (extension === '.sqlplan' || inferXml ? 'sqlplan' : 'sql')
+    const candidateKind = requestedKind ?? (extension === '.sqlplan' || inferXml ? 'sqlplan' : extension === '.xdl' ? 'xdl' : 'sql')
     const candidateLimits = fileKinds[candidateKind]
     // A FIFO or device is refused without blocking; only a regular file is read, and at most one byte past the limit.
     const bytes = await readRegularFile(absolutePath, candidateLimits.maxBytes)
     if (!bytes) throw new Error(`${basename(absolutePath)} is not a file.`)
     if (bytes.length > candidateLimits.maxBytes) throw new Error(candidateLimits.tooLarge)
     const decoded = detectAndDecode(bytes, this.options.legacyLabel?.() ?? 'windows-1252', this.options.decoder)
-    const kind = inferXml && !isShowplanXml(decoded.text) ? 'sql' : candidateKind
+    const kind = inferXml ? (isShowplanXml(decoded.text) ? 'sqlplan' : isDeadlockXml(decoded.text) ? 'xdl' : 'sql') : candidateKind
     const limits = fileKinds[kind]
     if (bytes.length > limits.maxBytes) throw new Error(limits.tooLarge)
     if (decoded.text.length > limits.maxChars) throw new Error('The document is too large to open.')
@@ -207,7 +209,7 @@ export class SqlFileStore {
         this.stamps.set(file.id, { size: info.size, mtimeMs: info.mtimeMs, sha256: hash })
       }
       if (reload) this.conflicts.delete(file.id)
-      return { ...file, content: decoded.text, eol, mixedEol: mixed, ...kind === 'sqlplan' ? { kind } : {} }
+      return { ...file, content: decoded.text, eol, mixedEol: mixed, ...(kind === 'sqlplan' || kind === 'xdl') ? { kind } : {} }
     }
     // A file registered under this very path (every Reload, and an Open of a tab's own path) needs no resolution and
     // registers nothing new, so it does not wait in the queue behind another file's realpath, which a share that has

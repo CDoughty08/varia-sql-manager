@@ -1,0 +1,70 @@
+import type { CommandArgs, Disposable } from '../core/types'
+import type { Workbench } from '../core/workbench'
+import { explorerNodeOf } from '../menus/targets'
+import { serverItems } from './query'
+
+/**
+ * Registers the Deadlock Graph Viewer commands (`deadlocks.recent` and `deadlocks.openFile`):
+ * - `View Recent Deadlocks…`: opens the Recent Deadlocks tab for the targeted SQL Server connection
+ *   (from Activity Monitor's Memory Grants Pending tile, Object Explorer server menu, active document,
+ *   selected Explorer node, or server picker).
+ * - `Open Deadlock Graph…`: opens the file dialog to open one or more `.xdl` (or SQL/plan/XML) files.
+ */
+export function deadlocksContribution({
+  commands,
+  deadlocks,
+  documents,
+  connections,
+  explorer,
+  files,
+  quickInput
+}: Pick<Workbench, 'commands' | 'deadlocks' | 'documents' | 'connections' | 'explorer' | 'files' | 'quickInput'>): Disposable {
+  const live = (id: string | undefined) => id !== undefined && connections.isLiveSqlServer(id) ? id : undefined
+
+  const targetOf = (args?: CommandArgs): string | undefined => {
+    if (args?.connectionId) return live(args.connectionId)
+    const node = explorerNodeOf(args)
+    if (node) return node.kind === 'server' && !node.lost ? live(node.connectionId) : undefined
+    return live(documents.active?.connectionId) ?? live(explorer.menuNode(explorer.getSnapshot().selected)?.connectionId)
+  }
+
+  const openFor = (connectionId: string) => {
+    try {
+      deadlocks.open(connectionId)
+    } catch (error) {
+      commands.reportError(error instanceof Error ? error.message : 'The Deadlock Graph Viewer could not open.')
+    }
+  }
+
+  const registrations = [
+    commands.register('deadlocks.recent', {
+      when: args => {
+        const node = explorerNodeOf(args)
+        return !node || (node.kind === 'server' && !node.lost && connections.isLiveSqlServer(node.connectionId))
+      },
+      run: args => {
+        const connectionId = targetOf(args)
+        if (connectionId) return openFor(connectionId)
+        const choices = connections.liveSqlServer()
+        if (choices.length === 1) return openFor(choices[0].id)
+        if (!choices.length) {
+          commands.reportError('Connect to a SQL Server first to view recent deadlocks from system_health.')
+          return
+        }
+        quickInput.show({
+          ariaLabel: 'View Recent Deadlocks',
+          placeholder: 'Select a SQL Server to inspect recent deadlocks',
+          noun: 'servers',
+          items: serverItems(choices),
+          onDidAccept: item => openFor(item.id)
+        })
+      }
+    }),
+    commands.register('deadlocks.openFile', {
+      when: () => files.canRun(),
+      run: async () => { await files.open() }
+    })
+  ]
+
+  return { dispose: () => registrations.forEach(registration => registration.dispose()) }
+}

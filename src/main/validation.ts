@@ -27,6 +27,7 @@ import { scriptRequestSchema } from '../shared/scripting/schema.ts'
 import { actionDescribeSchema, actionExecuteRequestSchema, actionExecuteResultSchema, actionScriptRequestSchema } from '../shared/actions/schema.ts'
 import { ssisCatalogSetupSchema, ssisDescribeSchema, ssisExecuteSchema, ssisExecutionSchema, ssisPackageRunsSchema } from '../shared/ssis/schema.ts'
 import { activityBufferPoolSnapshotRequestSchema, activityDetailsRequestSchema, activityKillRequestSchema, activitySessionPlanRequestSchema } from '../shared/activity/schema.ts'
+import { deadlocksGetRequestSchema, deadlocksGetResultSchema, deadlocksListRequestSchema, deadlocksListResultSchema } from '../shared/deadlocks/schema.ts'
 import { agentProfileResultSchema, agentProfileSchema } from '../shared/agent/profile.ts'
 import { agentHistoryMessageResultSchema, agentHistoryMessageSchema } from '../shared/agent/history.ts'
 import { agentCounterValuesResultSchema, agentCounterValuesSchema } from '../shared/actions/agent-alert.ts'
@@ -191,6 +192,8 @@ export const requestSchemas = {
   'activity.kill': activityKillRequestSchema,
   'activity.sessionPlan': activitySessionPlanRequestSchema,
   'activity.bufferPoolSnapshot': activityBufferPoolSnapshotRequestSchema,
+  'deadlocks.list': deadlocksListRequestSchema,
+  'deadlocks.get': deadlocksGetRequestSchema,
   'agent.profile': agentProfileSchema,
   'agent.historyMessage': agentHistoryMessageSchema,
   'agent.counterValues': agentCounterValuesSchema,
@@ -296,7 +299,9 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
     readOnlySafe: z.boolean()
   }).strict(),
   'language.resolveStatement': resolveStatementResultSchema,
-  'language.formatSql': formatSqlResultSchema
+  'language.formatSql': formatSqlResultSchema,
+  'deadlocks.list': deadlocksListResultSchema,
+  'deadlocks.get': deadlocksGetResultSchema
 }
 
 export function validateResult(method: RpcMethod, value: unknown): unknown {

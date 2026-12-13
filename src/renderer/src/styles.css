@@ -13911,3 +13911,95 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 @media (forced-colors: active) {
   .qh-item.is-selected { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
 }
+/* Deadlock Graph Viewer (QOL-17): Pixi canvas, docked inspector, lock matrix, Recent Deadlocks split, and Activity tile link. */
+.activity-tile-deadlocks { position: absolute; top: var(--varia-space-1); right: calc(var(--varia-space-1) + var(--varia-control) + var(--varia-space-1)); display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); cursor: pointer; }
+.activity-tile-deadlocks:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.deadlock-viewer { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
+.deadlock-toolbar { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); height: var(--varia-bar); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; white-space: nowrap; }
+.deadlock-toolbar > * { flex-shrink: 0; }
+.deadlock-toolbar-group, .deadlock-toolbar-summary, .deadlock-toolbar-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.deadlock-toolbar-summary { gap: var(--varia-space-2); margin-left: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.deadlock-toolbar-stat { font-variant-numeric: tabular-nums; }
+.deadlock-toolbar-actions { margin-left: auto; }
+.deadlock-tool-btn, .deadlock-zoom-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); cursor: pointer; }
+.deadlock-zoom-btn { min-width: 48px; justify-content: center; font-variant-numeric: tabular-nums; }
+.deadlock-tool-btn:hover:not(:disabled), .deadlock-zoom-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.deadlock-workspace { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
+.deadlock-canvas-pane { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-panel-background); }
+.deadlock-node-strip { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); overflow-x: auto; scrollbar-width: none; }
+.deadlock-node-strip:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.deadlock-node-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; padding: var(--varia-space-0) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-pill); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); cursor: pointer; max-width: 240px; }
+.deadlock-node-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deadlock-node-chip:hover { background: var(--varia-list-hoverBackground); }
+.deadlock-node-chip[aria-selected="true"] { border-color: var(--varia-focusBorder); background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+.deadlock-node-chip[data-victim] { border-color: var(--varia-errorForeground); }
+.deadlock-victim-tag { display: inline-flex; align-items: center; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); font-size: var(--varia-size-xs); font-weight: 700; letter-spacing: 0.03em; }
+.deadlock-canvas-host { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; cursor: grab; }
+.deadlock-canvas-host:active { cursor: grabbing; }
+.deadlock-canvas-host > canvas { display: block; width: 100%; height: 100%; }
+.deadlock-legend { position: absolute; left: var(--varia-space-3); bottom: var(--varia-space-2); display: inline-flex; align-items: center; gap: var(--varia-space-3); padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editorWidget-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); pointer-events: none; }
+.deadlock-legend-item { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.deadlock-legend-line { display: inline-block; width: 18px; height: 2px; border-radius: var(--varia-radius-pill); }
+.deadlock-legend-line[data-kind="owner"] { background: var(--varia-focusBorder); }
+.deadlock-legend-line[data-kind="waiter"] { background: repeating-linear-gradient(90deg, var(--varia-errorForeground) 0 4px, transparent 4px 7px); }
+.deadlock-fallback { flex: 1 1 auto; overflow: auto; padding: var(--varia-space-4); }
+.deadlock-fallback-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--varia-space-3); }
+.deadlock-fallback-card { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-editor-background); color: var(--varia-foreground); text-align: left; cursor: pointer; }
+.deadlock-fallback-card[data-selected] { border-color: var(--varia-focusBorder); }
+.deadlock-fallback-card[data-victim] { border-color: var(--varia-errorForeground); }
+.deadlock-fallback-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.deadlock-fallback-meta { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.deadlock-inspector { display: flex; flex-direction: column; flex: 0 0 380px; width: 380px; min-width: 300px; max-width: 48%; min-height: 0; border-left: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
+.deadlock-inspector-tabs { display: flex; flex: 0 0 auto; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
+.deadlock-inspector-tabs > [role="tab"] { flex: 1 1 auto; height: var(--varia-bar); padding: 0 var(--varia-space-3); border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); font-weight: 500; cursor: pointer; }
+.deadlock-inspector-tabs > [role="tab"][aria-selected="true"] { border-bottom-color: var(--varia-panelTitle-activeBorder); color: var(--varia-foreground); font-weight: 600; }
+.deadlock-inspector-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--varia-space-3); }
+.deadlock-inspector-section { display: flex; flex-direction: column; gap: var(--varia-space-3); }
+.deadlock-inspector-header { display: flex; flex-direction: column; gap: var(--varia-space-0); padding-bottom: var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
+.deadlock-inspector-title { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-md); }
+.deadlock-inspector-id { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
+.deadlock-facts { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0; }
+.deadlock-fact-row { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--varia-space-2); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.deadlock-fact-row dt { color: var(--varia-descriptionForeground); }
+.deadlock-fact-row dd { margin: 0; color: var(--varia-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.deadlock-block { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.deadlock-block-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.deadlock-block-head h4 { margin: 0; font-size: var(--varia-size-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--varia-descriptionForeground); }
+.deadlock-mini-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; }
+.deadlock-mini-btn:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.deadlock-sql { margin: 0; padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); white-space: pre-wrap; word-break: break-word; max-height: 200px; overflow: auto; user-select: text; }
+.deadlock-stack { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.deadlock-frame { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
+.deadlock-frame-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
+.deadlock-frame-proc { font-family: var(--varia-font-mono); font-weight: 600; color: var(--varia-foreground); overflow-wrap: anywhere; }
+.deadlock-frame-line { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.deadlock-edge-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.deadlock-edge-link { display: flex; align-items: center; gap: var(--varia-space-2); width: 100%; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); text-align: left; cursor: pointer; }
+.deadlock-edge-link:hover { background: var(--varia-list-hoverBackground); }
+.deadlock-edge-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deadlock-matrix-wrap { overflow: auto; }
+.deadlock-matrix { width: 100%; border-collapse: collapse; font-size: var(--varia-size-xs); }
+.deadlock-matrix th, .deadlock-matrix td { padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); text-align: left; vertical-align: middle; }
+.deadlock-matrix th { color: var(--varia-descriptionForeground); font-weight: 600; background: var(--varia-panel-background); }
+.deadlock-matrix tbody tr { cursor: pointer; }
+.deadlock-matrix tbody tr:hover { background: var(--varia-list-hoverBackground); }
+.deadlock-matrix tbody tr[data-selected] { background: var(--varia-list-inactiveSelectionBackground); }
+.deadlock-matrix-link { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 0; border: 0; background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-xs); text-align: left; cursor: pointer; }
+.deadlock-matrix-link:hover { text-decoration: underline; }
+.deadlock-mode-cell { font-family: var(--varia-font-mono); font-weight: 600; }
+.deadlock-parse-error { margin: var(--varia-space-4); }
+.deadlock-notice-list { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
+.deadlock-popover-text { margin: 0; max-width: 360px; font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); color: var(--varia-foreground); }
+.deadlock-recent-body { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
+.deadlock-recent-layout { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
+.deadlock-recent-list { display: flex; flex-direction: column; flex: 0 0 300px; width: 300px; min-height: 0; border-right: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
+.deadlock-recent-list-head { display: flex; align-items: center; height: var(--varia-bar); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--varia-descriptionForeground); }
+.deadlock-recent-items { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--varia-space-2); display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.deadlock-recent-items:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.deadlock-recent-item { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); text-align: left; cursor: pointer; }
+.deadlock-recent-item:hover { background: var(--varia-list-hoverBackground); }
+.deadlock-recent-item[aria-selected="true"] { border-color: var(--varia-focusBorder); background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+.deadlock-recent-item-top { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.deadlock-recent-summary { font-size: var(--varia-size-xs); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deadlock-recent-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.deadlock-recent-detail { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }

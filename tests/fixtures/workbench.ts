@@ -103,6 +103,8 @@ import { RestoreService } from '../../src/renderer/src/restore/RestoreService'
 import { ActionProgressService } from '../../src/renderer/src/actions/ActionProgressService'
 import { ActivityMonitorService } from '../../src/renderer/src/activity/ActivityMonitorService'
 import { activityContribution } from '../../src/renderer/src/contributions/activity'
+import { DeadlockService } from '../../src/renderer/src/deadlocks/DeadlockService'
+import { deadlocksContribution } from '../../src/renderer/src/contributions/deadlocks'
 import { searchContribution } from '../../src/renderer/src/contributions/search'
 import { documentOwner } from '../../src/renderer/src/live/LiveService'
 import { fakeLiveViews } from './live-views'
@@ -381,6 +383,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     activityKill: vi.fn<VariaApi['activityKill']>(async () => ({ ok: true, value: { results: [], elapsedMs: 1 } })),
     activitySessionPlan: vi.fn<VariaApi['activitySessionPlan']>(async params => ({ ok: true, value: { sessionId: params.sessionId, mode: params.mode, state: 'noRequest', elapsedMs: 1 } })),
     activityBufferPoolSnapshot: vi.fn<VariaApi['activityBufferPoolSnapshot']>(async () => ({ ok: true, value: { databases: [], totalCachedMb: 0, totalDirtyMb: 0, totalFreeSpaceMb: 0, totalPages: 0, truncated: false, elapsedMs: 1 } })),
+    deadlocksList: vi.fn<VariaApi['deadlocksList']>(async () => ({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } })),
+    deadlocksGet: vi.fn<VariaApi['deadlocksGet']>(async params => ({ ok: true, value: { state: 'notFound', deadlockId: params.deadlockId, elapsedMs: 1 } })),
     cancelActivity: vi.fn<VariaApi['cancelActivity']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
     revealSqlFile: vi.fn<VariaApi['revealSqlFile']>(async () => ({ ok: true, value: undefined })),
     tableColumns: vi.fn<VariaApi['tableColumns']>(async () => ({ ok: true, value: { columns: [{ name: 'Id', dataType: 'int' }, { name: 'CustomerName', dataType: 'nvarchar' }], truncated: false } })),
@@ -547,6 +551,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
   const suspendSnapshots = new SuspendSnapshotService(api)
+  const deadlocks = new DeadlockService(documents, connections, api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt) })
   const jobDocuments = new JobDocumentService({ api, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }, ...(options.timers ? { timers: options.timers } : {}) })
@@ -751,6 +756,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     help,
     gestures,
     activity,
+    deadlocks,
     operations,
     jobHistory,
     jobActivity,
@@ -805,6 +811,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     designerContribution(workbench),
     ssisContribution(workbench),
     activityContribution(workbench),
+    deadlocksContribution(workbench),
     agentContribution(workbench),
     jobCategoryContribution({ commands, explorer, jobActivity: workbench.jobActivity, quickInput: workbench.quickInput, categories: jobCategories }),
     bigQueryJobsContribution(workbench),
@@ -870,6 +877,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisProperties.dispose()
     ssisCatalogProperties.dispose()
     activity.dispose()
+    deadlocks.dispose()
     properties.dispose()
     tableProperties.dispose()
     newDatabase.dispose()
@@ -968,6 +976,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     restore,
     actionProgress,
     activity,
+    deadlocks,
     liveViews,
     operations,
     jobHistory,

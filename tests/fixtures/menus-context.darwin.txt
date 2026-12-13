@@ -170,6 +170,7 @@ explorer.context, for a server
   Ac&tivity Monitor  ⌥⌘A  -++-
   Searc&h Objects…  -+++
   &New Cross-Engine SELECT…  -++-
+  View Recent Dead&locks…  -++-
   ---
   Copy N&ame  -+++
   ---

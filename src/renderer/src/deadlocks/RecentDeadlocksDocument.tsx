@@ -1,0 +1,220 @@
+import { useCallback, useMemo, useState, type KeyboardEvent } from 'react'
+import { grantStatement, serverStatePermission } from '../../../shared/activity/catalog'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import Icon from '../Icon'
+import DocumentFrame from '../kit/DocumentFrame'
+import EmptyState from '../kit/EmptyState'
+import InlineError, { type ErrorAction } from '../kit/InlineError'
+import StateChipPopover from '../kit/StateChipPopover'
+import StatusPill from '../kit/StatusPill'
+import DeadlockViewer from './DeadlockViewer'
+
+function formatTimestamp(iso: string): string {
+  if (!iso) return 'Unknown time'
+  return iso.replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace('Z', ' UTC')
+}
+
+export default function RecentDeadlocksDocument({ documentId }: { readonly documentId: string }) {
+  const { deadlocks, connections, documents, files, notifications } = useWorkbench()
+  const state = useServiceSelector(deadlocks, snapshot => snapshot.tabs[documentId])
+  const connection = useServiceSelector(connections, list => state ? list.find(c => c.id === state.connectionId) : undefined)
+  const [noteOpen, setNoteOpen] = useState(false)
+
+  const handleOpenXml = useCallback((xml: string, deadlockId: string) => {
+    const safeId = deadlockId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32)
+    documents.openText({
+      name: `Deadlock-${safeId}.xml`,
+      text: xml,
+      kind: 'xml'
+    })
+    documents.focusActive()
+  }, [documents])
+
+  const handleSaveXdl = useCallback((xml: string, deadlockId: string) => {
+    const safeId = deadlockId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32)
+    void files.saveCopy(`Deadlock-${safeId}.xdl`, xml, 'xdl')
+  }, [files])
+
+  const entries = state?.listResult?.entries ?? []
+  const handleListKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (!state || !entries.length) return
+    const index = entries.findIndex(e => e.id === state.selectedId)
+    let next: number | undefined
+    if (event.key === 'ArrowDown') next = Math.min(entries.length - 1, (index < 0 ? -1 : index) + 1)
+    else if (event.key === 'ArrowUp') next = Math.max(0, (index < 0 ? 1 : index) - 1)
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = entries.length - 1
+    if (next === undefined) return
+    event.preventDefault()
+    const target = entries[next]
+    if (target) void deadlocks.select(documentId, target.id, target)
+  }, [deadlocks, documentId, entries, state])
+
+  const facts = useMemo(() => {
+    if (!state) return []
+    const items = [{ label: 'Server', value: connection?.server ?? state.server }]
+    if (state.listResult?.sourceUsed) {
+      const label = state.listResult.sourceUsed === 'both' ? 'ring_buffer + .xel' : state.listResult.sourceUsed === 'xel' ? 'Latest .xel' : 'ring_buffer'
+      items.push({ label: 'Source', value: label })
+    }
+    return items
+  }, [connection?.server, state])
+
+  if (!state) return null
+
+  const listState = state.listResult?.state
+  const major = connection?.productVersion ? Number.parseInt(connection.productVersion, 10) : undefined
+  const permission = serverStatePermission(Number.isFinite(major) ? major : undefined, connection?.engineEdition)
+
+  const headerTools = <>
+    {state.listResult?.note && listState === 'ok' && (
+      <StateChipPopover
+        open={noteOpen}
+        onOpenChange={setNoteOpen}
+        tone={state.listResult.ringBufferTruncated ? 'warning' : 'info'}
+        placement="below"
+        triggerAriaLabel="Deadlock collection note"
+        triggerContent={<><Icon name={state.listResult.ringBufferTruncated ? 'warning' : 'info'} /><span>{state.listResult.ringBufferTruncated ? 'Ring Buffer Truncated' : 'Note'}</span></>}
+        popoverAriaLabel="Deadlock collection details">
+        <p className="deadlock-popover-text">{state.listResult.note}</p>
+      </StateChipPopover>
+    )}
+    <button type="button" className="deadlock-tool-btn" disabled={state.loading} onClick={() => void deadlocks.refresh(documentId)}>
+      <Icon name="refresh" /><span>Refresh</span>
+    </button>
+    <button type="button" className="deadlock-tool-btn" onClick={() => void files.open()}>
+      <Icon name="folder-opened" /><span>Open .xdl…</span>
+    </button>
+  </>
+
+  const renderBody = () => {
+    if (state.loading && !state.listResult) {
+      return <EmptyState icon="loading" title="Reading recent deadlocks…" detail="Querying system_health Extended Events with OPTION (MAXDOP 1)." />
+    }
+    if (state.error) {
+      return <InlineError className="deadlock-parse-error" message={state.error} actions={[{ label: 'Retry', run: () => void deadlocks.refresh(documentId) }]} />
+    }
+    if (listState === 'unsupported') {
+      return <EmptyState
+        icon="info"
+        title="Server-level system_health is unavailable here"
+        detail={state.listResult?.note ?? 'This SQL Server edition does not expose server-level system_health Extended Events.'}
+        actions={[{ label: 'Open .xdl file…', primary: true, run: () => void files.open() }]}
+      />
+    }
+    if (listState === 'permissionDenied') {
+      const actions: ErrorAction[] = []
+      if (connection?.login) {
+        actions.push({
+          label: 'Copy GRANT statement',
+          run: () => {
+            void window.varia.writeClipboardText(grantStatement(connection.login!, major, connection.engineEdition)).then(res => {
+              notifications.notify({ severity: res.ok ? 'info' : 'warning', message: res.ok ? 'GRANT statement copied. Varia never runs it.' : res.error })
+            })
+          }
+        })
+      }
+      actions.push({ label: 'Retry', run: () => void deadlocks.refresh(documentId) })
+      return <InlineError
+        className="deadlock-parse-error"
+        code="PERMISSION_DENIED"
+        message={state.listResult?.note ?? `Viewing system_health deadlocks requires ${permission}.`}
+        actions={actions}
+      />
+    }
+    if (listState === 'unavailable') {
+      return <EmptyState
+        icon="warning"
+        title="system_health session unavailable"
+        detail={state.listResult?.note ?? 'No active system_health Extended Events target was found on this server.'}
+        actions={[{ label: 'Retry', run: () => void deadlocks.refresh(documentId) }, { label: 'Open .xdl file…', run: () => void files.open() }]}
+      />
+    }
+    if (listState === 'error') {
+      return <InlineError
+        className="deadlock-parse-error"
+        code={state.listResult?.error?.code}
+        message={state.listResult?.error?.message ?? 'Could not read system_health deadlocks.'}
+        actions={[{ label: 'Retry', run: () => void deadlocks.refresh(documentId) }]}
+      />
+    }
+    if (entries.length === 0) {
+      return <EmptyState
+        icon="pass"
+        title="No recent deadlocks found"
+        detail="No xml_deadlock_report events were found in system_health."
+        actions={[{ label: 'Refresh', run: () => void deadlocks.refresh(documentId) }, { label: 'Open .xdl file…', run: () => void files.open() }]}
+      />
+    }
+
+    const detail = state.detail
+    const detailResult = detail?.result
+
+    return <div className="deadlock-recent-layout">
+      <aside className="deadlock-recent-list" aria-label="Recent deadlocks">
+        <div className="deadlock-recent-list-head">
+          <span>Recent Deadlocks ({entries.length}{state.listResult?.truncated ? '+' : ''})</span>
+        </div>
+        <div className="deadlock-recent-items" role="listbox" aria-label="Deadlock events" tabIndex={0} onKeyDown={handleListKeyDown}>
+          {entries.map(entry => {
+            const active = entry.id === state.selectedId
+            return <button
+              key={entry.id}
+              type="button"
+              role="option"
+              aria-selected={active}
+              className="deadlock-recent-item"
+              onClick={() => void deadlocks.select(documentId, entry.id, entry)}>
+              <div className="deadlock-recent-item-top">
+                <span className="deadlock-recent-time">{formatTimestamp(entry.timestampUtc)}</span>
+                <StatusPill tone="neutral" size="small" icon={null} label={entry.source === 'xel' ? '.xel' : 'ring_buffer'} />
+              </div>
+              <div className="deadlock-recent-summary" title={entry.summary}>{entry.summary}</div>
+              <div className="deadlock-recent-meta">
+                {entry.victimSpid !== undefined && <span className="deadlock-victim-tag">Victim SPID {entry.victimSpid}</span>}
+                {entry.database && <span>{entry.database}</span>}
+                {entry.victimLogin && <span>{entry.victimLogin}</span>}
+              </div>
+            </button>
+          })}
+        </div>
+      </aside>
+
+      <div className="deadlock-recent-detail">
+        {detail?.loading ? (
+          <EmptyState icon="loading" title="Loading deadlock graph…" detail="Fetching and parsing xml_deadlock_report payload." />
+        ) : detail?.error ? (
+          <InlineError className="deadlock-parse-error" message={detail.error} />
+        ) : detailResult?.state === 'present' && detailResult.graph ? (
+          <DeadlockViewer
+            graph={detailResult.graph}
+            xml={detailResult.xml}
+            timestampUtc={detailResult.timestampUtc}
+            sourceLabel={detailResult.source === 'xel' ? 'system_health (.xel)' : 'system_health (ring_buffer)'}
+            onOpenXml={detailResult.xml ? () => handleOpenXml(detailResult.xml!, detailResult.deadlockId) : undefined}
+            onSaveXdl={detailResult.xml ? () => handleSaveXdl(detailResult.xml!, detailResult.deadlockId) : undefined}
+          />
+        ) : detailResult ? (
+          <InlineError
+            className="deadlock-parse-error"
+            code={detailResult.error?.code}
+            message={detailResult.note ?? detailResult.error?.message ?? 'Could not load the selected deadlock graph.'}
+            actions={[{ label: 'Refresh list', run: () => void deadlocks.refresh(documentId) }]}
+          />
+        ) : (
+          <EmptyState icon="graph" title="Select a deadlock" detail="Choose an event from the list to inspect its deadlock graph." />
+        )}
+      </div>
+    </div>
+  }
+
+  return <DocumentFrame
+    id={`deadlocks-${documentId}`}
+    title="Deadlock Graph Viewer"
+    crumbs={[{ label: connection?.displayName || connection?.server || state.server }]}
+    tools={headerTools}
+    facts={facts}
+    attributes={{ 'data-deadlocks-document': documentId }}
+    body={<div className="document-body deadlock-recent-body">{renderBody()}</div>}
+  />
+}

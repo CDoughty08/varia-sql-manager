@@ -100,6 +100,7 @@ View
   ---
   Activity &Monitor  +++-
   I&ntegration Services Operations  -+++
+  View Recent Deadloc&ks…  +++-
   Jo&b Activity Monitor  -+++
   Flee&t Job Activity Monitor  ----
   ---

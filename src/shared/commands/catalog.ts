@@ -1317,6 +1317,25 @@ export const commandCatalog = {
     title: 'Close Activity Monitor', category: 'Activity Monitor', icon: 'close', precondition: 'activeDocumentIsActivityMonitor && !documentBusy', unavailableHint: openMonitor,
     keybindings: [{ key: 'shift+escape', when: 'activityMonitorFocus' }]
   },
+  // Deadlock Graph Viewer (QOL-17): live system_health deadlocks and .xdl file viewing on the Pixi canvas.
+  'deadlocks.recent': {
+    title: 'View Recent Deadlocks…', category: 'Tools', icon: 'graph',
+    keywords: ['deadlock', 'graph', 'systemhealth', 'xdl', 'xml', 'locks', 'victim', 'activity', 'events'],
+    methods: ['deadlocks.list', 'deadlocks.get'],
+    precondition: 'backendReady && !documentBusy',
+    unavailableHint: 'Wait for the backend to start and for the open document task to finish.',
+    menus: [
+      { menu: 'view', group: '2_monitor', order: 2, mnemonic: 'k' },
+      { menu: 'explorer.context', group: '1_query', order: 13, mnemonic: 'l', when: "explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected" }
+    ]
+  },
+  'deadlocks.openFile': {
+    title: 'Open Deadlock Graph…', category: 'File', icon: 'graph',
+    keywords: ['deadlock', 'xdl', 'graph', 'open', 'xml', 'victim'],
+    precondition: '!documentBusy',
+    unavailableHint: 'Wait for the open document task to finish.',
+    providers: both
+  },
   // Not theme.*: PR1's theme menu items (theme.mode.*, theme.create, …) come from themeMenuModel and keep those ids.
   'preferences.colorTheme': {
     title: 'Color Theme…', category: 'Preferences', icon: 'symbol-color', keywords: ['dark', 'light', 'appearance'], providers: both, workspaces: bothWorkspaces,
