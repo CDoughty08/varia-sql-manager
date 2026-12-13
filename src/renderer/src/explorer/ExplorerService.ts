@@ -4,7 +4,7 @@ import { cloudEngineEditions, explorerLimits, filterProperties, folderFilterFor,
 import { displayText, insertTextFor, refKey, type DateFilter, type ExplorerFilter, type ExplorerNodeRef, type ExplorerTarget, type ObjectRef, type ParentRef } from '../../../shared/explorer/refs.ts'
 import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { bigQueryProjectSchema } from '../../../shared/connections'
-import { groupConnectionsByFolder, type ConnectionFoldersState } from '../../../shared/connection-folders.ts'
+import { connectionFolderMemberKey, groupConnectionsByFolder, type ConnectionFoldersState } from '../../../shared/connection-folders.ts'
 import { isPinnableObjectRef, pinObjectPathKey, serverTargetKey, type PinnedExplorerObject, type PinObjectInput } from '../../../shared/explorer/pins.ts'
 import { isPeekKind } from '../../../shared/explorer/peek.ts'
 import { explorerNodeProvider, type ProviderContext, type ProviderId } from '../../../shared/providers.ts'
@@ -163,12 +163,15 @@ export interface ExplorerServiceOptions {
   readonly groupConnectionsByFolder?: GroupBySchemaSource
   /** Optional callback invoked when multi-select rejects an incompatible-engine server. */
   readonly onMultiSelectNotice?: (message: string) => void
+  /** Optional callback invoked when expanding a pinned object returns NOT_FOUND (kept non-destructively in the tree). */
+  readonly onMissingPin?: (info: { readonly label: string; readonly serverKey: string; readonly pinKey: string }) => void
 }
 export interface ExplorerPinsSource {
   pinsFor(serverKey: string | undefined): readonly PinnedExplorerObject[]
   isPinned(serverKey: string | undefined, refOrKey: ObjectRef | string): boolean
   isCollapsed(serverKey: string | undefined): boolean
   setCollapsed?(serverKey: string, collapsed: boolean): void
+  setCollapsedMany?(serverKeys: readonly string[], collapsed: boolean): void
   unpin?(serverKey: string, pinKey: string): boolean
   pruneDeletedObject?(serverKey: string, target: ObjectRef): number
   renameObject?(serverKey: string, oldRef: ObjectRef, newName: string): number
@@ -358,8 +361,13 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private topRoots: number[] = []
   private readonly rootByConnection = new Map<string, number>()
   private readonly pinnedFolderByServer = new Map<number, number>()
-  /** Attached pinned item nodes indexed by `${connectionId}\0${pinKey}` for O(1) live metadata sync. */
+  /** Attached pinned item nodes indexed by `${connectionId}\0${pinKey}` for O(1) canonical-to-pinned live metadata sync. */
   private readonly pinnedItemsByKey = new Map<string, TreeNode>()
+  /** Attached canonical object nodes indexed by `${connectionId}\0${pinObjectPathKey}` for O(1) pinned-to-canonical lookup. */
+  private readonly canonicalNodesByKey = new Map<string, TreeNode>()
+  /** Last synced pin list and server key per server root so collapsed-only or other-server pin updates skip rebuilding. */
+  private readonly lastSyncedPinsByServer = new Map<number, readonly PinnedExplorerObject[]>()
+  private readonly lastSyncedServerKey = new Map<number, string | undefined>()
   private readonly connectionFolderNodes = new Map<string, number>()
   private readonly running = new Map<number, Running>()
   /**
@@ -382,6 +390,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private multiSelected: readonly number[] = []
   private multiSelectNotice?: string
   private readonly onMultiSelectNotice?: (message: string) => void
+  private readonly onMissingPin?: ExplorerServiceOptions['onMissingPin']
   private announcement?: Announcement
   private announcements = 0
   private reveals = 0
@@ -448,6 +457,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.limits = { ...explorerLimits, ...options.limits }
     this.now = options.now ?? Date.now
     this.onMultiSelectNotice = options.onMultiSelectNotice
+    this.onMissingPin = options.onMissingPin
     this.loader = new ExplorerLoader({ api: options.api, timers: this.timers, newId: options.newId, limits: this.limits, onPendingChange: () => this.updateContext() })
     this.unsubscribe = this.connections.subscribe(() => this.guard(() => this.syncConnections()))
     this.grouping = options.groupBySchema
@@ -583,13 +593,18 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.opened = undefined
     // A root page still loading would otherwise restore below the servers again (see collapse).
     for (const id of roots) this.endRestore(id)
-    for (const node of this.nodes.values()) if (node.expanded && !keepExpanded.has(node.id)) {
+    const collapsedPinnedServers: string[] = []
+    for (const node of this.nodes.values()) if (!node.detached && node.expanded && !keepExpanded.has(node.id)) {
       node.expanded = false
       node.rev++
       if (node.syntheticKind === 'pinnedFolder') {
         const key = this.serverKeyFor(node.connectionId)
-        if (key) this.pins?.setCollapsed?.(key, true)
+        if (key) collapsedPinnedServers.push(key)
       }
+    }
+    if (collapsedPinnedServers.length) {
+      if (this.pins?.setCollapsedMany) this.pins.setCollapsedMany(collapsedPinnedServers, true)
+      else for (const key of collapsedPinnedServers) this.pins?.setCollapsed?.(key, true)
     }
     this.stalled.clear()
     this.evictable = true
@@ -670,9 +685,17 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       node.rev++
       if (node.expanded) this.loadMore(node, 'user')
     } else if (node.load === 'error' && (kind === RowKind.Error || kind === RowKind.Node)) {
+      if (node.error?.action === 'removePin' && kind === RowKind.Error) {
+        const pinnedOwner = this.missingPinnedOwner(node)
+        const serverKey = pinnedOwner ? this.serverKeyFor(pinnedOwner.connectionId) : undefined
+        if (pinnedOwner?.pinKey && serverKey) this.pins?.unpin?.(serverKey, pinnedOwner.pinKey)
+        return
+      }
       if (node.error?.action === 'refreshParent') { this.refresh(this.missingParent(node).id); return }
       const state = this.state(node), mode = state.retryMode ?? 'keep'
       node.error = undefined
+      const pinnedOwner = this.missingPinnedOwner(node)
+      if (pinnedOwner && pinnedOwner.note?.label === '(missing)') { pinnedOwner.note = undefined; pinnedOwner.rev++ }
       node.load = 'none'
       if (mode === 'reconcile') this.holdPaging(node)
       node.rev++
@@ -1095,6 +1118,25 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (!node || !this.attached(node) || node.syntheticKind === 'connectionFolder') return undefined
     return this.serverKeyFor(node.connectionId)
   }
+  /** Durable per-profile Connection Folder member key for `connectionId`. */
+  folderMemberKeyFor(connectionId: string): string | undefined {
+    if (!connectionId) return undefined
+    const connection = this.connectionOf(connectionId)
+    if (connection) {
+      const key = connectionFolderMemberKey({ options: connection.options, targetId: connection.targetId })
+      if (key) return key
+    }
+    const rootId = this.rootByConnection.get(connectionId)
+    const root = rootId === undefined ? undefined : this.nodes.get(rootId)
+    if (root?.targetId) return connectionFolderMemberKey({ targetId: root.targetId })
+    return undefined
+  }
+  /** Durable per-profile Connection Folder member key for a tree row. */
+  folderMemberKeyOf(rowId: number | undefined): string | undefined {
+    const node = rowId === undefined ? undefined : this.nodes.get(rowOwner(rowId))
+    if (!node || !this.attached(node) || node.syntheticKind === 'connectionFolder') return undefined
+    return this.folderMemberKeyFor(node.connectionId)
+  }
   /** All Explorer server nodes currently grouped under `folderId`. */
   folderServerNodes(folderId: string): readonly TreeNode[] {
     const state = this.connectionFolders?.getSnapshot()
@@ -1103,7 +1145,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     for (const rootId of this.roots) {
       const root = this.nodes.get(rootId)
       if (!root) continue
-      const key = this.serverKeyFor(root.connectionId)
+      const key = this.folderMemberKeyFor(root.connectionId)
       if (key && Object.hasOwn(state.assignments, key) && state.assignments[key] === folderId) result.push(root)
     }
     return result
@@ -1391,6 +1433,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       case RowKind.MoreError: return `Could not load more: ${message} Press Enter to retry.`
       case RowKind.Error: {
         const prefix = this.states.get(node.id)?.retryMode === 'reconcile' ? 'Refresh failed: ' : ''
+        if (node.error?.action === 'removePin') return `${prefix}${message} Press Enter to remove missing pin.`
         if (node.error?.action === 'refreshParent') return `${prefix}${message} Press Enter to refresh ${this.missingParent(node).label}.`
         return `${prefix}${message}${node.error?.retryable ? ' Press Enter to retry.' : ''}`
       }
@@ -1418,6 +1461,9 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.rootByConnection.clear()
     this.pinnedFolderByServer.clear()
     this.pinnedItemsByKey.clear()
+    this.canonicalNodesByKey.clear()
+    this.lastSyncedPinsByServer.clear()
+    this.lastSyncedServerKey.clear()
     this.connectionFolderNodes.clear()
     this.agentNodes.clear()
     this.selected = undefined
@@ -1443,6 +1489,9 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.unsubscribeFolderGrouping?.()
     this.pinnedFolderByServer.clear()
     this.pinnedItemsByKey.clear()
+    this.canonicalNodesByKey.clear()
+    this.lastSyncedPinsByServer.clear()
+    this.lastSyncedServerKey.clear()
     this.connectionFolderNodes.clear()
     this.sessionProjects.clear()
     this.agentNodes.clear()
@@ -1555,7 +1604,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       return
     }
     const serverNodes = this.roots.map(id => this.nodes.get(id)).filter((node): node is TreeNode => !!node)
-    const grouped = groupConnectionsByFolder(state, serverNodes, node => this.serverKeyFor(node.connectionId) ?? '')
+    const grouped = groupConnectionsByFolder(state, serverNodes, node => this.folderMemberKeyFor(node.connectionId) ?? '')
     const keptFolderIds = new Set<string>()
     const nextTopRoots: number[] = []
     for (const { folder, items } of grouped.groups) {
@@ -1614,10 +1663,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     return folders.length > 0 || !!spec.list || !!(spec.singletons && spec.singletons.length > 0)
   }
   private isUnderPinnedFolder(node: TreeNode): boolean {
-    for (let current: TreeNode | undefined = node; current; current = current.parent ? this.nodes.get(current.parent) : undefined) {
-      if (current.syntheticKind === 'pinnedFolder' || current.pinnedItem) return true
-    }
-    return false
+    return node.syntheticKind === 'pinnedFolder' || !!node.pinnedItem || !!node.underPinned
+  }
+  private canonicalKeyOf(node: TreeNode): string | undefined {
+    if (node.syntheticKind !== undefined || node.pinnedItem || node.underPinned) return undefined
+    if (node.ref.type !== 'object' || node.ref.object.kind === 'server') return undefined
+    return `${node.connectionId}\0${pinObjectPathKey(node.ref.object)}`
   }
   private clearPinnedItemsForConnection(connectionId: string): void {
     const prefix = `${connectionId}\0`
@@ -1626,14 +1677,14 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     }
   }
   private findCanonicalNode(connectionId: string, object: ObjectRef): TreeNode | undefined {
-    const targetKey = pinObjectPathKey(object)
-    for (const node of this.nodes.values()) {
-      if (node.connectionId !== connectionId || node.detached || node.syntheticKind !== undefined || node.pinnedItem) continue
-      if (node.ref.type !== 'object' || node.ref.object.kind !== object.kind || node.ref.object.name !== object.name) continue
-      if (pinObjectPathKey(node.ref.object) !== targetKey) continue
-      if (this.attached(node) && !this.isUnderPinnedFolder(node)) return node
+    const key = `${connectionId}\0${pinObjectPathKey(object)}`
+    const node = this.canonicalNodesByKey.get(key)
+    if (!node) return undefined
+    if (node.detached || !this.attached(node)) {
+      this.canonicalNodesByKey.delete(key)
+      return undefined
     }
-    return undefined
+    return node
   }
   private canonicalFolderFor(connectionId: string, object: ObjectRef): number | undefined {
     const dbOwner: ObjectRef | undefined = object.database ? { kind: 'database', name: object.database } : undefined
@@ -1686,6 +1737,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       }
       this.clearPinnedItemsForConnection(root.connectionId)
       this.pinnedFolderByServer.delete(root.id)
+      this.lastSyncedPinsByServer.delete(root.id)
+      this.lastSyncedServerKey.delete(root.id)
       return
     }
     const serverKey = this.serverKeyFor(root.connectionId)
@@ -1697,6 +1750,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       }
       this.clearPinnedItemsForConnection(root.connectionId)
       this.pinnedFolderByServer.delete(root.id)
+      this.lastSyncedPinsByServer.set(root.id, pins)
+      this.lastSyncedServerKey.set(root.id, serverKey)
       return
     }
     let folder = existing && !existing.detached ? existing : undefined
@@ -1741,7 +1796,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
         reused.rev++
         child = reused
       } else {
-        child = this.createNode(folder.id, root.connectionId, { type: 'object', object: pin.ref }, pin.ref.kind, undefined, folder.level, pin.label, pin.icon)
+        child = this.createNode(folder.id, root.connectionId, { type: 'object', object: pin.ref }, pin.ref.kind, undefined, folder.level, pin.label, pin.icon, true)
         child.subtype = pin.subtype
         child.sublabel = pin.sublabel
         child.pinnedItem = true
@@ -1768,13 +1823,45 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     root.children = [folder, ...rest]
     if (folderCreated) this.addDescendants(root, 1)
     root.rev++
+    this.lastSyncedPinsByServer.set(root.id, pins)
+    this.lastSyncedServerKey.set(root.id, serverKey)
+  }
+  private samePinList(a: readonly PinnedExplorerObject[] | undefined, b: readonly PinnedExplorerObject[]): boolean {
+    if (a === b) return true
+    if (!a || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      const left = a[i], right = b[i]
+      if (left === right) continue
+      if (left.key !== right.key || left.label !== right.label || left.icon !== right.icon || left.subtype !== right.subtype || left.sublabel !== right.sublabel) return false
+    }
+    return true
   }
   private pinsChanged(): void {
+    let visualChanged = false
     for (const rootId of this.roots) {
       const root = this.nodes.get(rootId)
-      if (root && !root.lost && root.children !== undefined) this.syncPinnedFolder(root)
+      if (!root || root.lost || root.children === undefined) continue
+      const serverKey = this.serverKeyFor(root.connectionId)
+      const pins = this.pins?.pinsFor(serverKey) ?? []
+      const existingId = this.pinnedFolderByServer.get(root.id)
+      const folder = existingId === undefined ? undefined : this.nodes.get(existingId)
+      const sameServer = this.lastSyncedServerKey.has(root.id) && this.lastSyncedServerKey.get(root.id) === serverKey
+      if (sameServer && this.samePinList(this.lastSyncedPinsByServer.get(root.id), pins)) {
+        if (!pins.length && (!folder || folder.detached)) continue
+        if (folder && !folder.detached && root.children[0] === folder) {
+          const wantExpanded = !(this.pins?.isCollapsed(serverKey) ?? false)
+          if (folder.expanded !== wantExpanded) {
+            folder.expanded = wantExpanded
+            folder.rev++
+            visualChanged = true
+          }
+          continue
+        }
+      }
+      this.syncPinnedFolder(root)
+      visualChanged = true
     }
-    this.invalidate()
+    if (visualChanged) this.invalidate()
     this.updateContext()
   }
   private connectionFoldersChanged(): void {
@@ -1932,9 +2019,9 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (this.isFolderGroupingActive()) {
       const parent = node.parent ? this.nodes.get(node.parent) : undefined
       if (parent?.syntheticKind === 'connectionFolder' && parent.connectionFolderId) {
-        const serverKey = this.serverKeyFor(node.connectionId)
+        const serverKey = this.folderMemberKeyFor(node.connectionId)
         if (!serverKey || !this.connectionFolders?.reorderConnection) return false
-        const siblingKeys = (parent.children ?? []).map(child => this.serverKeyFor(child.connectionId)).filter((key): key is string => !!key)
+        const siblingKeys = (parent.children ?? []).map(child => this.folderMemberKeyFor(child.connectionId)).filter((key): key is string => !!key)
         if (!this.connectionFolders.reorderConnection(parent.connectionFolderId, serverKey, at, siblingKeys)) return false
         this.announce(`Moved ${node.label} to position ${at + 1} of ${place.count}`)
         if (this.selected === rowId) this.reveals++
@@ -2002,6 +2089,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.agentNodes.delete(connectionId)
     this.clearPinnedItemsForConnection(connectionId)
     this.pinnedFolderByServer.delete(rootId)
+    this.lastSyncedPinsByServer.delete(rootId)
+    this.lastSyncedServerKey.delete(rootId)
     this.rootByConnection.delete(connectionId)
     this.roots = this.roots.filter(id => id !== rootId)
     this.bury(rootId)
@@ -2017,6 +2106,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.agentNodes.delete(root.connectionId)
     this.clearPinnedItemsForConnection(root.connectionId)
     this.pinnedFolderByServer.delete(root.id)
+    this.lastSyncedPinsByServer.delete(root.id)
+    this.lastSyncedServerKey.delete(root.id)
     this.detach(root, root.children ?? [])
     Object.assign(root, { lost: true, hasChildren: false, expanded: false, children: undefined, load: 'none', more: 'none', cursor: undefined, total: undefined, error: undefined, connectionError: undefined, staticCount: 0, updatedAt: undefined, staleSince: undefined, note: undefined })
     root.generation++
@@ -2258,6 +2349,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const state = this.state(node)
     state.pendingMode = state.retryMode = state.deep = state.held = state.reconciling = undefined
     Object.assign(node, { total: effectiveTotal, cursor: truncated ? undefined : effectiveCursor, load: 'loaded', error: undefined, more: truncated ? 'capped' : 'none', updatedAt: this.now(), staleSince: undefined })
+    const pinnedOwner = this.missingPinnedOwner(node)
+    if (pinnedOwner && pinnedOwner.note?.label === '(missing)') { pinnedOwner.note = undefined; pinnedOwner.rev++ }
     node.rev++
     if (!node.children!.length && !node.cursor) {
       node.hasChildren = false
@@ -2300,6 +2393,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const truncated = this.reconcileRows(node, reconciling, effectiveWires, effectiveCursor)
     if (node.kind === 'server') this.syncPinnedFolder(node)
     Object.assign(node, { total: effectiveTotal, cursor: truncated ? undefined : effectiveCursor, load: 'loaded', error: undefined, more: truncated ? 'capped' : 'none', updatedAt: this.now(), staleSince: undefined })
+    const pinnedOwner = this.missingPinnedOwner(node)
+    if (pinnedOwner && pinnedOwner.note?.label === '(missing)') { pinnedOwner.note = undefined; pinnedOwner.rev++ }
     node.rev++
     if (!node.children!.length && !node.cursor) {
       node.hasChildren = false
@@ -2561,9 +2656,17 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       if (mode === 'reconcile') this.restorePaging(node)
       // The rows a refresh kept are as old as their listing; the footer says so until a load succeeds.
       if (mode === 'reconcile' && node.children?.length && node.updatedAt !== undefined) node.staleSince ??= this.now()
-      if (error.code === 'NOT_FOUND' && node.pinnedItem && node.pinKey) {
-        const serverKey = this.serverKeyFor(node.connectionId)
-        if (serverKey) this.pins?.unpin?.(serverKey, node.pinKey)
+      const pinnedOwner = error.code === 'NOT_FOUND' ? this.missingPinnedOwner(node) : undefined
+      if (pinnedOwner && pinnedOwner.pinKey) {
+        const serverKey = this.serverKeyFor(pinnedOwner.connectionId)
+        pinnedOwner.note = { label: '(missing)', sentence: 'This pinned object could not be found or is currently inaccessible. Refresh to try again, or remove the missing pin.' }
+        if (pinnedOwner !== node) pinnedOwner.rev++
+        node.error = { ...error, action: 'removePin' }
+        node.rev++
+        this.announce(`Could not load ${node.label}: ${error.message}`)
+        if (this.pendingSelect?.folder === node.id) { this.pendingSelect = undefined; this.selected = node.id }
+        if (serverKey) this.onMissingPin?.({ label: pinnedOwner.label, serverKey, pinKey: pinnedOwner.pinKey })
+        return
       }
     }
     node.error = error
@@ -2607,15 +2710,17 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     return false
   }
 
-  private createNode(parent: number, connectionId: string, ref: ExplorerNodeRef, kind: TreeNode['kind'], folder: FolderId | undefined, level: number, label: string, icon: TreeNode['icon']): TreeNode {
+  private createNode(parent: number, connectionId: string, ref: ExplorerNodeRef, kind: TreeNode['kind'], folder: FolderId | undefined, level: number, label: string, icon: TreeNode['icon'], underPinned = false): TreeNode {
     const node: TreeNode = {
       id: this.nextId++, parent, connectionId, ref, kind, folder, level: level + 1, label, lower: label.toLocaleLowerCase(), sublabel: undefined, detail: undefined, icon,
       subtype: undefined, status: undefined, created: undefined, hasChildren: false, expanded: false, children: undefined, staticCount: 0, total: undefined, cursor: undefined,
       load: 'none', more: 'none', error: undefined, connectionError: undefined, filtered: false, lost: false, showLoading: false, detached: false, generation: 0, rev: 0, lastUsed: 0,
-      descendants: 0
+      descendants: 0, ...(underPinned ? { underPinned: true as const } : {})
     }
     this.nodes.set(node.id, node)
-    if (kind === 'agent' && !this.isUnderPinnedFolder(node)) this.agentNodes.set(connectionId, node.id)
+    if (kind === 'agent' && !underPinned) this.agentNodes.set(connectionId, node.id)
+    const canonicalKey = this.canonicalKeyOf(node)
+    if (canonicalKey) this.canonicalNodesByKey.set(canonicalKey, node)
     return node
   }
   /** A database row's runtime state, stamped with when it was listed, so a newer live status sample can replace it. */
@@ -2628,7 +2733,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   }
   private createChild(parent: TreeNode, wire: WireNode): TreeNode {
     const ref = this.intern(parent, wire.ref)
-    const node = this.createNode(parent.id, parent.connectionId, ref, ref.type === 'folder' ? 'folder' : ref.object.kind, ref.type === 'folder' ? ref.folder : undefined, parent.level, wire.label, wire.icon)
+    const underPinned = this.isUnderPinnedFolder(parent)
+    const node = this.createNode(parent.id, parent.connectionId, ref, ref.type === 'folder' ? 'folder' : ref.object.kind, ref.type === 'folder' ? ref.folder : undefined, parent.level, wire.label, wire.icon, underPinned)
     node.sublabel = wire.sublabel
     node.detail = wire.detail
     node.subtype = wire.subtype
@@ -2725,6 +2831,14 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     while (object.kind === 'folder' && object.parent) object = this.nodes.get(object.parent) ?? object
     return (object.parent ? this.nodes.get(object.parent) : undefined) ?? object
   }
+  /** The owning pinned object when `node` is a `pinnedItem` or a static child folder directly under one (so `missingParent` would otherwise land on `★ Pinned`). */
+  private missingPinnedOwner(node: TreeNode): TreeNode | undefined {
+    if (node.pinnedItem && node.pinKey) return node
+    if (node.kind !== 'folder') return undefined
+    let object: TreeNode | undefined = node
+    while (object && object.kind === 'folder' && object.parent) object = this.nodes.get(object.parent)
+    return object?.pinnedItem && object.pinKey ? object : undefined
+  }
   private selectedNode(): TreeNode | undefined {
     const node = this.selected !== undefined && this.selected > 0 ? this.nodes.get(this.selected) : undefined
     return node && this.attached(node) ? node : undefined
@@ -2759,6 +2873,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     // comes back if this one stops before its first page).
     this.holdPaging(node)
     node.error = undefined
+    const pinnedOwner = this.missingPinnedOwner(node)
+    if (pinnedOwner && pinnedOwner.note?.label === '(missing)') { pinnedOwner.note = undefined; pinnedOwner.rev++ }
     if (node.load === 'error') node.load = node.children?.length ? 'loaded' : 'none'
     // A node that listed nothing has no expander. Varia's own change opens the folder on what it made; a background
     // reconcile (a probe saw a change) never opens anything: the node only gets its expander back, and lists when opened.
@@ -2890,6 +3006,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
         if (this.nodes.get(id) !== node) continue
         this.nodes.delete(id)
         if (node.kind === 'agent' && this.agentNodes.get(node.connectionId) === id) this.agentNodes.delete(node.connectionId)
+        const canonicalKey = this.canonicalKeyOf(node)
+        if (canonicalKey && this.canonicalNodesByKey.get(canonicalKey) === node) this.canonicalNodesByKey.delete(canonicalKey)
         const state = this.states.get(id)
         if (state) { this.timers.clearTimeout(state.loadingTimer); this.states.delete(id) }
         this.stalled.delete(id)

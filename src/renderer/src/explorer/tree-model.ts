@@ -13,7 +13,7 @@ export interface NodeError {
   readonly code: ExplorerErrorCode | 'REQUEST_FAILED'
   readonly message: string
   readonly retryable: boolean
-  readonly action?: 'retry' | 'refreshParent'
+  readonly action?: 'retry' | 'refreshParent' | 'removePin'
 }
 
 /**
@@ -92,6 +92,8 @@ export interface TreeNode {
   syntheticKind?: 'pinnedFolder' | 'connectionFolder'
   /** True when this node is a pinned object entry rendered inside `★ Pinned (N)`. */
   pinnedItem?: true
+  /** True when this node lives inside `★ Pinned (N)` (either a pinned entry or a descendant expanded beneath one). */
+  underPinned?: true
   /** Durable connection-free object path key (`pinObjectPathKey`) for a `pinnedItem` row. */
   pinKey?: string
   /** Durable Connection Folder id for a `connectionFolder` header node. */
@@ -100,6 +102,8 @@ export interface TreeNode {
   connectionFolderLiveCount?: number
   note?: NodeNote
 }
+/** Whether a tree node is a server root (whether top-level or grouped inside a Connection Folder). */
+export const isServerRoot = (node: Pick<TreeNode, 'kind'>): boolean => node.kind === 'server'
 export interface NodeTable { get(id: number): TreeNode | undefined }
 /** What another service says about a node (the SSIS live tree: why it stopped updating), kept across reconciles. */
 export interface NodeNote {

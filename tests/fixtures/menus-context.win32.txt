@@ -360,7 +360,7 @@ explorer.context, for a pinnable table
   Rena&me  F2  -+++
   D&elete  Delete  -+++
   ---
-  P&in to Server Favorites  ----
+  P&in to Server Favorites  -+++
   ---
   Re&fresh  F5  -+++
   ---
@@ -419,16 +419,16 @@ explorer.context, for a pinned table
   Rena&me  F2  -+++
   D&elete  Delete  -+++
   ---
-  Unp&in from Server Favorites  ----
+  Unp&in from Server Favorites  -+++
   ---
   Re&fresh  F5  -+++
   ---
   &Properties  -+++
 explorer.context, for a Pinned Objects folder
-  &Clear Pinned Objects  ----
+  &Clear Pinned Objects  -+++
 explorer.context, for a Connection Folder
   &Connect Folder  ++++
-  &Disconnect Folder  ----
+  &Disconnect Folder  -+++
   ---
   Re&fresh  F5  -+++
 explorer.context, for a Columns folder still loading

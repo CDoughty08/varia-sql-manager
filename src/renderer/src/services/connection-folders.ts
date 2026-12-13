@@ -1,8 +1,8 @@
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import {
   assignConnectionToFolder, connectionFolderLimits, createConnectionFolder, deleteConnectionFolder, emptyConnectionFoldersState,
-  folderIdOfConnection, folderOfConnection, renameConnectionFolder, reorderConnectionFolder, reorderConnectionInFolder,
-  setConnectionFolderCollapsed, type ConnectionFolder, type ConnectionFoldersState, type FolderMutationResult
+  folderIdOfConnection, folderOfConnection, pruneConnectionFolderAssignments, renameConnectionFolder, reorderConnectionFolder,
+  reorderConnectionInFolder, setConnectionFolderCollapsed, type ConnectionFolder, type ConnectionFoldersState, type FolderMutationResult
 } from '../../../shared/connection-folders'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -106,11 +106,11 @@ export class ConnectionFoldersService extends SnapshotStore<ConnectionFoldersSta
     memberKey: string,
     folderId: string | undefined,
     atIndex?: number,
-    options?: { readonly silent?: boolean }
+    options?: { readonly silent?: boolean; readonly visibleKeys?: readonly string[] }
   ): { readonly changed: boolean; readonly warning?: string } {
-    const result = assignConnectionToFolder(this.getSnapshot(), memberKey, folderId, atIndex)
+    const result = assignConnectionToFolder(this.getSnapshot(), memberKey, folderId, atIndex, options?.visibleKeys)
     if (result.changed) {
-      this.commit(result.state, base => assignConnectionToFolder(base, memberKey, folderId, atIndex).state)
+      this.commit(result.state, base => assignConnectionToFolder(base, memberKey, folderId, atIndex, options?.visibleKeys).state)
       return { changed: true }
     }
     const warning = result.limitReached === 'maxItemsPerFolder'
@@ -122,14 +122,20 @@ export class ConnectionFoldersService extends SnapshotStore<ConnectionFoldersSta
     return warning ? { changed: false, warning } : { changed: false }
   }
 
-  assignConnection(memberKey: string, folderId: string | undefined, atIndex?: number): boolean {
-    return this.assignConnectionOutcome(memberKey, folderId, atIndex).changed
+  assignConnection(memberKey: string, folderId: string | undefined, atIndex?: number, visibleKeys?: readonly string[]): boolean {
+    return this.assignConnectionOutcome(memberKey, folderId, atIndex, visibleKeys ? { visibleKeys } : undefined).changed
   }
 
   reorderConnection(folderId: string, memberKey: string, toIndex: number, currentKeys?: readonly string[]): boolean {
     const result = reorderConnectionInFolder(this.getSnapshot(), folderId, memberKey, toIndex, currentKeys)
     if (result.moved) this.commit(result.state, base => reorderConnectionInFolder(base, folderId, memberKey, toIndex, currentKeys).state)
     return result.moved
+  }
+
+  pruneAssignments(validKeys: ReadonlySet<string>): number {
+    const result = pruneConnectionFolderAssignments(this.getSnapshot(), validKeys)
+    if (result.removed > 0) this.commit(result.state, base => pruneConnectionFolderAssignments(base, validKeys).state)
+    return result.removed
   }
 
   private commit(next: ConnectionFoldersState, replay: (state: ConnectionFoldersState) => ConnectionFoldersState): void {

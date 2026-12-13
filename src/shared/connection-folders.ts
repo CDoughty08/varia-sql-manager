@@ -1,7 +1,9 @@
 // User-named Connection Folders for Connect Dialog and Object Explorer: pure types, strict Zod schemas,
 // prototype-pollution guards, CRUD, reorder, and deterministic grouping helpers.
 import { z } from 'zod'
-import { hasForbiddenOwnRecordKey, isSafeRecordKey, serverTargetKey, type ServerTargetKeyInput } from './explorer/pins.ts'
+import { advancedDefaults } from './connections.ts'
+import type { AdvancedConnectionOptions } from './contracts'
+import { hasForbiddenOwnRecordKey, isSafeRecordKey, serverTargetKey, type ServerTargetKeyInput, type ServerTargetKeyOptions } from './explorer/pins.ts'
 import { boundedRecord } from './zod-bounds.ts'
 
 export const connectionFolderLimits = {
@@ -11,7 +13,7 @@ export const connectionFolderLimits = {
   maxAssignments: 500,
   maxItemsPerFolder: 200,
   maxMemberKeyChars: 512,
-  fileBytes: 512 * 1024
+  fileBytes: 1024 * 1024
 } as const
 
 const hiddenChars = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
@@ -93,9 +95,93 @@ export interface ConnectionFoldersLoad {
   readonly warning?: string
 }
 
-/** Durable member key shared across Connect Dialog profiles and Object Explorer live connections. */
-export function connectionFolderMemberKey(input: ServerTargetKeyInput): string {
-  return serverTargetKey(input)
+const hiddenCharsGlobal = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu
+
+function sanitizeMemberSegment(value: string | undefined, preserveCase = false): string {
+  if (!value) return ''
+  const cleaned = value.trim().replace(hiddenCharsGlobal, '')
+  const normalized = preserveCase ? cleaned : cleaned.toLowerCase()
+  return normalized.replace(/%/g, '%25').replace(/\|/g, '%7c').replace(/;/g, '%3b').replace(/=/g, '%3d')
+}
+
+function hashMemberKey(value: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b) >>> 0
+  }
+  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0')
+}
+
+function canonicalAdvancedSegment(advanced: Partial<AdvancedConnectionOptions> | undefined): string {
+  if (!advanced) return ''
+  const entries: string[] = []
+  const keys = Object.keys(advanced).sort() as (keyof AdvancedConnectionOptions)[]
+  for (const key of keys) {
+    const value = advanced[key]
+    if (value === undefined) continue
+    if (key !== 'commandTimeout' && value === advancedDefaults[key]) continue
+    entries.push(`${key}=${sanitizeMemberSegment(String(value))}`)
+  }
+  return entries.join(',')
+}
+
+export interface ConnectionFolderMemberKeyOptions extends ServerTargetKeyOptions {
+  readonly database?: string
+  readonly encrypt?: string
+  readonly trustServerCertificate?: boolean
+  readonly hostNameInCertificate?: string
+  readonly advanced?: Partial<AdvancedConnectionOptions>
+  readonly displayName?: string
+  readonly dataset?: string
+  readonly location?: string
+  readonly maximumBytesBilled?: number
+}
+
+export interface ConnectionFolderMemberKeyInput extends Omit<ServerTargetKeyInput, 'options'> {
+  readonly options?: ConnectionFolderMemberKeyOptions
+}
+
+/**
+ * Durable per-profile member key shared across Connect Dialog profiles and Object Explorer live connections.
+ * Extends `serverTargetKey` with profile-distinguishing fields (database, TLS/encrypt, non-default advanced options,
+ * alias/displayName, and BigQuery dataset/location/maximumBytesBilled) so distinct profiles on the same server have
+ * independent folder membership and ordering while still matching their live Object Explorer root.
+ */
+export function connectionFolderMemberKey(input: ConnectionFolderMemberKeyInput): string {
+  const base = serverTargetKey(input)
+  if (!base) return ''
+  const qualifiers: string[] = []
+  const options = input.options
+  if (options) {
+    if (options.provider === 'bigquery') {
+      const dataset = sanitizeMemberSegment(options.dataset)
+      const location = sanitizeMemberSegment(options.location)
+      const alias = sanitizeMemberSegment(options.displayName)
+      if (dataset) qualifiers.push(`ds=${dataset}`)
+      if (location) qualifiers.push(`loc=${location}`)
+      if (options.maximumBytesBilled !== undefined) qualifiers.push(`mbb=${options.maximumBytesBilled}`)
+      if (alias) qualifiers.push(`alias=${alias}`)
+    } else {
+      const database = sanitizeMemberSegment(options.database)
+      const encrypt = sanitizeMemberSegment(options.encrypt)
+      const hostName = sanitizeMemberSegment(options.hostNameInCertificate)
+      const advanced = canonicalAdvancedSegment(options.advanced)
+      const alias = sanitizeMemberSegment(options.displayName)
+      if (database) qualifiers.push(`db=${database}`)
+      if (encrypt && encrypt !== 'mandatory') qualifiers.push(`enc=${encrypt}`)
+      if (options.trustServerCertificate) qualifiers.push('tsc=1')
+      if (hostName) qualifiers.push(`hnc=${hostName}`)
+      if (advanced) qualifiers.push(`adv=${advanced}`)
+      if (alias) qualifiers.push(`alias=${alias}`)
+    }
+  }
+  const raw = qualifiers.length ? `${base};${qualifiers.join(';')}` : base
+  if (raw.length <= connectionFolderLimits.maxMemberKeyChars) return raw
+  const hash = hashMemberKey(raw)
+  return `${raw.slice(0, connectionFolderLimits.maxMemberKeyChars - hash.length - 1)}#${hash}`
 }
 
 function cloneAssignments(source: Readonly<Record<string, string>>, validFolderIds: ReadonlySet<string>): Record<string, string> {
@@ -133,6 +219,16 @@ function cloneItemOrder(
 function buildState(folders: ConnectionFolder[], assignments: Record<string, string>, itemOrder: Record<string, string[]>): ConnectionFoldersState {
   const hasOrder = Object.keys(itemOrder).length > 0
   return hasOrder ? { version: 1, folders, assignments, itemOrder } : { version: 1, folders, assignments }
+}
+
+const folderUtf8Encoder = new TextEncoder()
+/** Exact UTF-8 byte length of compact JSON serialization written to `<userData>/connection-folders.json`. */
+export function serializedConnectionFoldersBytes(state: ConnectionFoldersState): number {
+  return folderUtf8Encoder.encode(JSON.stringify(state) + '\n').length
+}
+
+function fitsConnectionFoldersFileBytes(state: ConnectionFoldersState): boolean {
+  return serializedConnectionFoldersBytes(state) <= connectionFolderLimits.fileBytes
 }
 
 export function emptyConnectionFoldersState(): ConnectionFoldersState {
@@ -182,7 +278,9 @@ export function createConnectionFolder(
   const validIds = new Set(folders.map(item => item.id))
   const assignments = cloneAssignments(state.assignments, validIds)
   const itemOrder = cloneItemOrder(state.itemOrder, validIds, assignments)
-  return { ok: true, state: buildState(folders, assignments, itemOrder), folder }
+  const nextState = buildState(folders, assignments, itemOrder)
+  if (!fitsConnectionFoldersFileBytes(nextState)) return { ok: false, error: 'Connection folders reached their storage size limit.' }
+  return { ok: true, state: nextState, folder }
 }
 
 export function renameConnectionFolder(
@@ -204,7 +302,9 @@ export function renameConnectionFolder(
   const validIds = new Set(folders.map(item => item.id))
   const assignments = cloneAssignments(state.assignments, validIds)
   const itemOrder = cloneItemOrder(state.itemOrder, validIds, assignments)
-  return { ok: true, state: buildState(folders, assignments, itemOrder), folder: updated }
+  const nextState = buildState(folders, assignments, itemOrder)
+  if (!fitsConnectionFoldersFileBytes(nextState)) return { ok: false, error: 'Connection folders reached their storage size limit.' }
+  return { ok: true, state: nextState, folder: updated }
 }
 
 export function deleteConnectionFolder(state: ConnectionFoldersState, folderId: string): { readonly state: ConnectionFoldersState; readonly removed: boolean } {
@@ -251,7 +351,8 @@ export function assignConnectionToFolder(
   state: ConnectionFoldersState,
   memberKey: string,
   folderId: string | undefined,
-  atIndex?: number
+  atIndex?: number,
+  visibleKeys?: readonly string[]
 ): { readonly state: ConnectionFoldersState; readonly changed: boolean; readonly limitReached?: AssignFolderLimitReason } {
   if (!memberKey || !isSafeRecordKey(memberKey) || memberKey.length > connectionFolderLimits.maxMemberKeyChars || hiddenChars.test(memberKey)) {
     return { state, changed: false }
@@ -295,7 +396,29 @@ export function assignConnectionToFolder(
 
   assignments[memberKey] = folderId
   const list = (itemOrder[folderId] ?? []).filter(key => key !== memberKey)
-  if (list.length < connectionFolderLimits.maxItemsPerFolder) {
+  if (visibleKeys !== undefined && atIndex !== undefined && Number.isFinite(atIndex)) {
+    // Seed any visible siblings assigned to this folder that are not yet recorded in persisted itemOrder,
+    // then map the visible drop slot into the full persisted itemOrder without displacing hidden saved-only members.
+    const seen = new Set(list)
+    for (const key of visibleKeys) {
+      if (key === memberKey || seen.has(key) || assignments[key] !== folderId) continue
+      if (list.length >= connectionFolderLimits.maxItemsPerFolder - 1) break
+      seen.add(key)
+      list.push(key)
+    }
+    if (list.length < connectionFolderLimits.maxItemsPerFolder) {
+      const visibleSet = new Set(visibleKeys.filter(key => key !== memberKey))
+      const visibleSlots: number[] = []
+      for (let i = 0; i < list.length; i++) if (visibleSet.has(list[i])) visibleSlots.push(i)
+      const slot = Math.max(0, Math.min(visibleSlots.length, Math.trunc(atIndex)))
+      const insertAt = visibleSlots.length === 0
+        ? list.length
+        : slot < visibleSlots.length
+          ? visibleSlots[slot]
+          : visibleSlots[visibleSlots.length - 1] + 1
+      list.splice(insertAt, 0, memberKey)
+    }
+  } else if (list.length < connectionFolderLimits.maxItemsPerFolder) {
     const target = atIndex !== undefined && Number.isFinite(atIndex) ? Math.max(0, Math.min(list.length, Math.trunc(atIndex))) : list.length
     list.splice(target, 0, memberKey)
   }
@@ -304,7 +427,30 @@ export function assignConnectionToFolder(
   const previousOrder = state.itemOrder?.[folderId] ?? []
   const orderChanged = previousOrder.length !== list.length || previousOrder.some((value, idx) => value !== list[idx])
   if (currentFolder === folderId && !orderChanged) return { state, changed: false }
-  return { state: buildState(folders, assignments, itemOrder), changed: true }
+  const nextState = buildState(folders, assignments, itemOrder)
+  if (!fitsConnectionFoldersFileBytes(nextState)) return { state, changed: false, limitReached: 'maxAssignments' }
+  return { state: nextState, changed: true }
+}
+
+/** Removes persisted folder assignments (and order entries) whose member key is no longer in `validKeys`. */
+export function pruneConnectionFolderAssignments(
+  state: ConnectionFoldersState,
+  validKeys: ReadonlySet<string>
+): { readonly state: ConnectionFoldersState; readonly removed: number } {
+  let removed = 0
+  for (const key of Object.keys(state.assignments)) {
+    if (!validKeys.has(key)) removed++
+  }
+  if (removed === 0) return { state, removed: 0 }
+  const folders = state.folders.map(folder => ({ ...folder }))
+  const validIds = new Set(folders.map(item => item.id))
+  const assignments: Record<string, string> = Object.create(null)
+  for (const [memberKey, folderId] of Object.entries(state.assignments)) {
+    if (!validKeys.has(memberKey) || !isSafeRecordKey(memberKey) || !validIds.has(folderId)) continue
+    assignments[memberKey] = folderId
+  }
+  const itemOrder = cloneItemOrder(state.itemOrder, validIds, assignments)
+  return { state: buildState(folders, assignments, itemOrder), removed }
 }
 
 export function reorderConnectionInFolder(

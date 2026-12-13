@@ -4,15 +4,19 @@ import {
 } from '../shared/explorer/pins'
 import { quarantine, readJsonFile, writeBytesAtomic, type JsonInvalidReason, type JsonRead } from './json-file'
 
+const sizeLimitLabel = explorerPinsLimits.fileBytes >= 1024 * 1024 && explorerPinsLimits.fileBytes % (1024 * 1024) === 0
+  ? `${explorerPinsLimits.fileBytes / (1024 * 1024)} MiB`
+  : `${explorerPinsLimits.fileBytes / 1024} KiB`
+
 /** Fixed sentences: never server names, object names, file content, paths or raw file-system errors. */
 export const explorerPinsSentences = {
   unreadable: 'Object Explorer pinned objects could not be read, so changes are not saved.',
-  tooLarge: `Object Explorer pinned objects exceed their size limit of ${explorerPinsLimits.fileBytes / 1024} KiB.`,
+  tooLarge: `Object Explorer pinned objects exceed their size limit of ${sizeLimitLabel}.`,
   saveFailed: 'Object Explorer pinned objects could not be saved: the file could not be written.'
 } as const
 
 const reasons: Record<JsonInvalidReason | 'values', string> = {
-  size: `larger than ${explorerPinsLimits.fileBytes / 1024} KiB`,
+  size: `larger than ${sizeLimitLabel}`,
   encoding: 'not UTF-8',
   json: 'not valid JSON',
   values: 'unsupported values'
@@ -110,7 +114,7 @@ export class ExplorerPinsStore {
       }
       if (!this.loaded && !this.readFailed) await this.loadUnlocked()
       if (this.readFailed) throw new Error(explorerPinsSentences.unreadable)
-      const bytes = Buffer.from(JSON.stringify(normalized, null, 2) + '\n')
+      const bytes = Buffer.from(JSON.stringify(normalized) + '\n')
       if (bytes.length > explorerPinsLimits.fileBytes) throw new Error(explorerPinsSentences.tooLarge)
       try { await this.io.writeBytesAtomic(this.path, bytes) } catch { throw new Error(explorerPinsSentences.saveFailed) }
       this.memoryState = normalized

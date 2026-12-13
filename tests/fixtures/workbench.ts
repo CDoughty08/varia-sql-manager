@@ -323,6 +323,10 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     disconnect: vi.fn<VariaApi['disconnect']>(async () => ({ ok: true, value: { disconnected: true } })),
     cancelConnectionRequests: vi.fn<VariaApi['cancelConnectionRequests']>(async ids => ({ ok: true, value: { cancelled: ids.length } })),
     acceptConnectionRequest: vi.fn<VariaApi['acceptConnectionRequest']>(async () => ({ ok: true, value: { accepted: true, retained: true } })),
+    loadConnectionLibrary: vi.fn<VariaApi['loadConnectionLibrary']>(async () => ({
+      ok: true,
+      value: { library: { version: 1, profiles: [] }, savedPasswords: [], windowsIdentity: 'CONTOSO\\reader', passwordStorage: { available: true }, bigQuery: { profiles: [] } }
+    })),
     pruneConnectionTargets: vi.fn<VariaApi['pruneConnectionTargets']>(async ids => ({ ok: true, value: { pruned: ids.length } })),
     execute: vi.fn<QueryApi['execute']>(async () => ({ ok: true, value: queryOutput })),
     parseQuery: vi.fn<VariaApi['parseQuery']>(async () => ({ ok: true, value: { status: 'completed', messages: [{ text: 'Commands completed successfully.', kind: 'info' }], messagesTruncated: false, completedBatches: 1, totalBatches: 1, elapsedMs: 1, completedAt: '2026-01-01T00:00:00.0000000+00:00', database: 'master' } })),

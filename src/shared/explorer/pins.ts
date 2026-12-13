@@ -16,7 +16,7 @@ export const explorerPinsLimits = {
   maxPinKeyChars: 1024,
   maxLabelChars: 256,
   maxSublabelChars: 256,
-  fileBytes: 1024 * 1024
+  fileBytes: 8 * 1024 * 1024
 } as const
 
 const forbiddenRecordKeys: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
@@ -182,6 +182,15 @@ function cloneByServer(source: Readonly<Record<string, readonly PinnedExplorerOb
   return copy
 }
 
+function shallowCopyByServer(source: Readonly<Record<string, readonly PinnedExplorerObject[]>>): Record<string, readonly PinnedExplorerObject[]> {
+  const copy: Record<string, readonly PinnedExplorerObject[]> = Object.create(null)
+  for (const [serverKey, pins] of Object.entries(source)) {
+    if (!isSafeRecordKey(serverKey) || !pins.length) continue
+    copy[serverKey] = pins
+  }
+  return copy
+}
+
 function cloneCollapsed(source: Readonly<Record<string, boolean>> | undefined): Record<string, boolean> {
   const copy: Record<string, boolean> = Object.create(null)
   if (!source) return copy
@@ -192,9 +201,38 @@ function cloneCollapsed(source: Readonly<Record<string, boolean>> | undefined): 
   return copy
 }
 
-function buildState(byServer: Record<string, PinnedExplorerObject[]>, collapsed: Record<string, boolean>): ExplorerPinsState {
+function buildState(byServer: Readonly<Record<string, readonly PinnedExplorerObject[]>>, collapsed: Record<string, boolean>): ExplorerPinsState {
   const hasCollapsed = Object.keys(collapsed).length > 0
   return hasCollapsed ? { version: 1, byServer, collapsed } : { version: 1, byServer }
+}
+
+const utf8Encoder = new TextEncoder()
+const utf8Bytes = (text: string): number => utf8Encoder.encode(text).length
+const pinListBytesCache = new WeakMap<readonly PinnedExplorerObject[], number>()
+function pinListBytes(pins: readonly PinnedExplorerObject[]): number {
+  let cached = pinListBytesCache.get(pins)
+  if (cached === undefined) {
+    cached = utf8Bytes(JSON.stringify(pins))
+    pinListBytesCache.set(pins, cached)
+  }
+  return cached
+}
+
+/** Exact UTF-8 byte length of compact JSON serialization written to `<userData>/explorer-pins.json`. */
+export function serializedExplorerPinsBytes(state: ExplorerPinsState): number {
+  return utf8Bytes(JSON.stringify(state) + '\n')
+}
+
+function fitsExplorerPinsFileBytes(state: ExplorerPinsState): boolean {
+  // Upper-bound estimate assuming every pinned server could also be collapsed (`"collapsed":{<key>:true,...}`).
+  let estimated = 64
+  for (const [serverKey, pins] of Object.entries(state.byServer)) {
+    estimated += utf8Bytes(JSON.stringify(serverKey)) * 2 + pinListBytes(pins) + 10
+  }
+  if (estimated <= explorerPinsLimits.fileBytes - 1024) return true
+  const allCollapsed: Record<string, boolean> = Object.create(null)
+  for (const key of Object.keys(state.byServer)) allCollapsed[key] = true
+  return serializedExplorerPinsBytes({ version: 1, byServer: state.byServer, collapsed: allCollapsed }) <= explorerPinsLimits.fileBytes
 }
 
 export function emptyExplorerPinsState(): ExplorerPinsState {
@@ -236,7 +274,7 @@ export function isObjectPinned(state: ExplorerPinsState, serverKey: string | und
   return pinsForServer(state, serverKey).some(pin => pin.key === targetKey)
 }
 
-export type PinLimitReason = 'maxPinsPerServer' | 'maxServers'
+export type PinLimitReason = 'maxPinsPerServer' | 'maxServers' | 'fileBytes'
 
 export function pinObject(
   state: ExplorerPinsState,
@@ -253,7 +291,7 @@ export function pinObject(
   const existing = pinsForServer(state, serverKey)
   if (existing.some(pin => pin.key === key)) return { state, added: false }
   if (existing.length >= explorerPinsLimits.maxPinsPerServer) return { state, added: false, limitReached: true, limitReason: 'maxPinsPerServer' }
-  const byServer = cloneByServer(state.byServer)
+  const byServer = shallowCopyByServer(state.byServer)
   if (!Object.hasOwn(byServer, serverKey) && Object.keys(byServer).length >= explorerPinsLimits.maxServers) {
     return { state, added: false, limitReached: true, limitReason: 'maxServers' }
   }
@@ -270,14 +308,18 @@ export function pinObject(
   })
   if (!parsed.success) return { state, added: false }
   byServer[serverKey] = [...(byServer[serverKey] ?? []), parsed.data]
-  return { state: buildState(byServer, cloneCollapsed(state.collapsed)), added: true }
+  const nextState = buildState(byServer, cloneCollapsed(state.collapsed))
+  if (!fitsExplorerPinsFileBytes(nextState)) {
+    return { state, added: false, limitReached: true, limitReason: 'fileBytes' }
+  }
+  return { state: nextState, added: true }
 }
 
 export function unpinObject(state: ExplorerPinsState, serverKey: string, pinKey: string): { readonly state: ExplorerPinsState; readonly removed: boolean } {
   if (!serverKey || !isSafeRecordKey(serverKey)) return { state, removed: false }
   const existing = pinsForServer(state, serverKey)
   if (!existing.some(pin => pin.key === pinKey)) return { state, removed: false }
-  const byServer = cloneByServer(state.byServer)
+  const byServer = shallowCopyByServer(state.byServer)
   const collapsed = cloneCollapsed(state.collapsed)
   const next = existing.filter(pin => pin.key !== pinKey)
   if (next.length) byServer[serverKey] = next
@@ -295,7 +337,7 @@ export function reorderPinnedObject(state: ExplorerPinsState, serverKey: string,
   if (from < 0) return { state, moved: false }
   const clamped = Math.max(0, Math.min(existing.length - 1, Math.trunc(toIndex)))
   if (clamped === from) return { state, moved: false }
-  const byServer = cloneByServer(state.byServer)
+  const byServer = shallowCopyByServer(state.byServer)
   const list = [...byServer[serverKey]!]
   const [item] = list.splice(from, 1)
   list.splice(clamped, 0, item)
@@ -307,7 +349,7 @@ export function clearServerPins(state: ExplorerPinsState, serverKey: string): { 
   if (!serverKey || !isSafeRecordKey(serverKey)) return { state, cleared: 0 }
   const existing = pinsForServer(state, serverKey)
   if (!existing.length) return { state, cleared: 0 }
-  const byServer = cloneByServer(state.byServer)
+  const byServer = shallowCopyByServer(state.byServer)
   const collapsed = cloneCollapsed(state.collapsed)
   delete byServer[serverKey]
   delete collapsed[serverKey]
@@ -318,11 +360,25 @@ export function setPinnedFolderCollapsed(state: ExplorerPinsState, serverKey: st
   if (!serverKey || !isSafeRecordKey(serverKey) || !pinsForServer(state, serverKey).length) return state
   const current = isPinnedFolderCollapsed(state, serverKey)
   if (current === collapsedValue) return state
-  const byServer = cloneByServer(state.byServer)
   const collapsed = cloneCollapsed(state.collapsed)
   if (collapsedValue) collapsed[serverKey] = true
   else delete collapsed[serverKey]
-  return buildState(byServer, collapsed)
+  return buildState(state.byServer, collapsed)
+}
+
+/** Updates the collapsed flag for multiple servers in a single immutable transition (used by Collapse All). */
+export function setPinnedFoldersCollapsed(state: ExplorerPinsState, serverKeys: readonly string[], collapsedValue: boolean): ExplorerPinsState {
+  if (!serverKeys.length) return state
+  let collapsed: Record<string, boolean> | undefined
+  for (const serverKey of serverKeys) {
+    if (!serverKey || !isSafeRecordKey(serverKey) || !pinsForServer(state, serverKey).length) continue
+    const current = collapsed ? Object.hasOwn(collapsed, serverKey) && collapsed[serverKey] === true : isPinnedFolderCollapsed(state, serverKey)
+    if (current === collapsedValue) continue
+    collapsed ??= cloneCollapsed(state.collapsed)
+    if (collapsedValue) collapsed[serverKey] = true
+    else delete collapsed[serverKey]
+  }
+  return collapsed ? buildState(state.byServer, collapsed) : state
 }
 
 /** Removes pins on `serverKey` that fail `keep`, returning how many were pruned. */
@@ -337,7 +393,7 @@ export function pruneServerPins(
   const kept = existing.filter(keep)
   const removed = existing.length - kept.length
   if (removed === 0) return { state, removed: 0 }
-  const byServer = cloneByServer(state.byServer)
+  const byServer = shallowCopyByServer(state.byServer)
   const collapsed = cloneCollapsed(state.collapsed)
   if (kept.length) byServer[serverKey] = kept
   else {
@@ -426,12 +482,14 @@ export function renamePinnedObjects(
     updated++
   }
   if (!updated) return { state, updated: 0 }
-  const byServer = cloneByServer(state.byServer)
+  const byServer = shallowCopyByServer(state.byServer)
   const collapsed = cloneCollapsed(state.collapsed)
   if (nextList.length) byServer[serverKey] = nextList
   else {
     delete byServer[serverKey]
     delete collapsed[serverKey]
   }
-  return { state: buildState(byServer, collapsed), updated }
+  const nextState = buildState(byServer, collapsed)
+  if (!fitsExplorerPinsFileBytes(nextState)) return { state, updated: 0 }
+  return { state: nextState, updated }
 }

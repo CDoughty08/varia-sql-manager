@@ -1,5 +1,7 @@
 import type { ApiResult, BigQueryProject, VariaApi } from '../../../shared/contracts'
+import { usesPassword } from '../../../shared/auth'
 import { bigQueryProjectSchema } from '../../../shared/connections'
+import { connectionFolderMemberKey } from '../../../shared/connection-folders'
 import { explorerPinsLimits } from '../../../shared/explorer/pins.ts'
 import { insertTextFor } from '../../../shared/explorer/refs.ts'
 import { bigQueryPath } from '../../../shared/bigquery/names.ts'
@@ -10,6 +12,7 @@ import type { Workbench } from '../core/workbench'
 import type { MultiDocumentTarget } from '../documents'
 import { explorerNodeOf, filterable, objectNodeOf, peekPropertiesOf, type ExplorerMenuNode } from '../menus/targets'
 import type { QuickPickItem } from '../quickinput/QuickInputService'
+import { connectSavedProfile, type SavedProfileConnectTarget } from '../services/connect-profile'
 import type { LiveConnection } from '../services/connections'
 import { windows } from '../core/windows'
 import { serverItems } from './query'
@@ -29,15 +32,15 @@ const bigQueryPrincipalOf = (connection: LiveConnection | undefined): string | u
  * on a server that is still connected (not lost with a backend restart, even when the backend restarted while the menu
  * was open or the command was waiting).
  */
-export function explorerContribution({ commands, documents, connections, explorer, explorerPins, connectionFolders, explorerStatus, settings, peek, peekTabs, dependencies, queries, bigQueryProperties, objectSearch, quickInput, bigQueryStarred, disconnectCoordinator, startupReconnect, backend, notifications }: Pick<Workbench, 'commands' | 'documents' | 'connections' | 'explorer'>
+export function explorerContribution({ commands, documents, connections, explorer, explorerPins, connectionFolders, explorerStatus, settings, peek, peekTabs, dependencies, queries, bigQueryProperties, objectSearch, quickInput, bigQueryStarred, disconnectCoordinator, startupReconnect, backend, notifications, targets }: Pick<Workbench, 'commands' | 'documents' | 'connections' | 'explorer'>
   & { explorerPins?: Pick<Workbench['explorerPins'], 'pin' | 'unpin' | 'clearServer' | 'isPinned' | 'pinsFor'>; connectionFolders?: Pick<Workbench['connectionFolders'], 'getSnapshot'> }
   & { queries?: Pick<Workbench['queries'], 'execute'>; bigQueryProperties?: Pick<Workbench['bigQueryProperties'], 'canOpen' | 'open'> }
   & { objectSearch?: Pick<Workbench['objectSearch'], 'refreshNode'> & Partial<Pick<Workbench['objectSearch'], 'refreshBigQuery'>> }
   & { quickInput?: Pick<Workbench['quickInput'], 'show' | 'setAnswer' | 'hide' | 'setMessage'>; bigQueryStarred?: Pick<Workbench['bigQueryStarred'], 'starredFor' | 'isStarred' | 'setStarred'> }
-  & { disconnectCoordinator?: Pick<Workbench['disconnectCoordinator'], 'disconnectMany'>; startupReconnect?: Pick<Workbench['startupReconnect'], 'reconnectTargets'>; backend?: Pick<Workbench['backend'], 'getSnapshot'>; notifications?: Pick<Workbench['notifications'], 'notify'> }
+  & { disconnectCoordinator?: Pick<Workbench['disconnectCoordinator'], 'disconnectMany'>; startupReconnect?: Pick<Workbench['startupReconnect'], 'reconnectTargets' | 'cancel'>; backend?: Pick<Workbench['backend'], 'getSnapshot'>; notifications?: Pick<Workbench['notifications'], 'notify'>; targets?: Pick<Workbench['targets'], 'rememberConnection' | 'attachTarget' | 'coalesceTarget'> }
   & { explorerStatus?: Pick<Workbench['explorerStatus'], 'refresh'>; settings?: Pick<Workbench['settings'], 'toggle'>; peek?: Pick<Workbench['peek'], 'canPeek' | 'peek' | 'getSnapshot' | 'close' | 'refresh'>
     peekTabs?: Pick<Workbench['peekTabs'], 'canOpen' | 'open' | 'view'>; dependencies?: Pick<Workbench['dependencies'], 'canOpen' | 'open'> },
-  api: Pick<VariaApi, 'writeClipboardText'> & Partial<Pick<VariaApi, 'bigQueryConnectionProjects' | 'explorerChildren' | 'explorerCancel'>>): Disposable {
+  api: Pick<VariaApi, 'writeClipboardText'> & Partial<Pick<VariaApi, 'bigQueryConnectionProjects' | 'explorerChildren' | 'explorerCancel' | 'loadConnectionLibrary' | 'connect' | 'acceptConnectionRequest' | 'cancelConnectionRequests'>>): Disposable {
   const nodeOf = (args?: CommandArgs): ExplorerMenuNode | undefined => args?.target && args.target.kind !== 'explorerTools' ? explorerNodeOf(args) : explorer.menuNode(explorer.getSnapshot().selected)
   const live = (node: ExplorerMenuNode | undefined): node is ExplorerMenuNode => !!node && !node.lost && connections.isLive(node.connectionId)
   const queryNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && (node.kind === 'server' || node.kind === 'database') ? node : undefined }
@@ -60,6 +63,14 @@ export function explorerContribution({ commands, documents, connections, explore
     return node && !node.lost && connections.isLive(node.connectionId) && node.ref.type === 'object' && node.ref.object.kind === 'bqTable' && !!queries ? node : undefined
   }
   const filterNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && filterable(node) ? node : undefined }
+  let disposed = false
+  const folderConnectRuns = new Map<string, { readonly controller: AbortController; readonly inFlight: Set<string> }>()
+  const cancelFolderConnect = (folderId: string) => {
+    const run = folderConnectRuns.get(folderId)
+    if (!run) return
+    folderConnectRuns.delete(folderId)
+    run.controller.abort()
+  }
   const registrations = [
     // Refresh also samples the server's live status at once, so its chips match the reloaded rows.
     // A BigQuery node's Refresh also re-reads its project or dataset in the Search Objects index.
@@ -95,7 +106,9 @@ export function explorerContribution({ commands, documents, connections, explore
         if (outcome.limitReached) {
           const message = outcome.limitReason === 'maxServers'
             ? `At most ${explorerPinsLimits.maxServers} servers can store pinned objects.`
-            : `At most ${explorerPinsLimits.maxPinsPerServer} pinned objects are supported per server.`
+            : outcome.limitReason === 'fileBytes'
+              ? `Pinned objects reached their storage limit of ${explorerPinsLimits.fileBytes / (1024 * 1024)} MiB.`
+              : `At most ${explorerPinsLimits.maxPinsPerServer} pinned objects are supported per server.`
           notifications?.notify({ severity: 'warning', key: 'explorer.pins.limit', message })
         }
       }
@@ -135,18 +148,71 @@ export function explorerContribution({ commands, documents, connections, explore
         const node = nodeOf(args)
         return !!node?.connectionFolder && !!node.connectionFolderId
       },
-      run: args => {
+      run: async args => {
         const node = nodeOf(args)
         if (!node?.connectionFolderId) return
-        const folderName = connectionFolders?.getSnapshot().folders.find(folder => folder.id === node.connectionFolderId)?.name ?? node.label
-        const servers = explorer.folderServerNodes(node.connectionFolderId)
+        const folderId = node.connectionFolderId
+        const folderState = connectionFolders?.getSnapshot()
+        const folderName = folderState?.folders.find(folder => folder.id === folderId)?.name ?? node.label
+        const servers = explorer.folderServerNodes(folderId)
+        const existingKeys = new Set(servers.map(server => explorer.folderMemberKeyFor(server.connectionId)).filter((key): key is string => !!key))
         const offlineTargets = servers
           .filter(server => server.lost && !!server.targetId
             && (!server.connectionLifecycle || server.connectionLifecycle.state === 'disconnected' || server.connectionLifecycle.state === 'lost'))
           .map(server => server.targetId!)
-        if (!offlineTargets.length) {
+
+        // Also resolve saved profiles assigned to this folder that are not yet open as Explorer roots
+        // and not already connecting/connected.
+        const inFlightKeys = new Set<string>(folderConnectRuns.get(folderId)?.inFlight ?? [])
+        for (const target of connections.connectionTargets.getSnapshot()) {
+          if (target.lifecycle.state !== 'connecting' && target.lifecycle.state !== 'connected' && target.lifecycle.state !== 'disconnecting') continue
+          const { autoReconnect: _autoReconnect, ...presentation } = target.details
+          const key = connectionFolderMemberKey({ options: { ...target.options, ...presentation }, targetId: target.id })
+          if (key) inFlightKeys.add(key)
+        }
+        const assignedUnopenedKeys = new Set<string>()
+        if (folderState) {
+          for (const [memberKey, assignedFolder] of Object.entries(folderState.assignments)) {
+            if (assignedFolder === folderId && !existingKeys.has(memberKey) && !inFlightKeys.has(memberKey)) assignedUnopenedKeys.add(memberKey)
+          }
+        }
+        const connectableProfiles: { readonly key: string; readonly entry: SavedProfileConnectTarget }[] = []
+        let interactiveProfiles = 0
+        if (assignedUnopenedKeys.size > 0 && api.loadConnectionLibrary) {
+          const loaded = await api.loadConnectionLibrary().catch(() => undefined)
+          if (disposed) return
+          if (loaded?.ok) {
+            const savedPasswords = new Set(loaded.value.savedPasswords)
+            const matchedByKey = new Map<string, SavedProfileConnectTarget>()
+            for (const profile of loaded.value.library.profiles) {
+              const key = connectionFolderMemberKey({ options: profile.options })
+              if (!assignedUnopenedKeys.has(key) || matchedByKey.has(key)) continue
+              matchedByKey.set(key, { kind: 'sql', profile, hasSavedPassword: savedPasswords.has(profile.id) })
+            }
+            for (const profile of loaded.value.bigQuery.profiles) {
+              const key = connectionFolderMemberKey({ options: profile.options })
+              if (!assignedUnopenedKeys.has(key) || matchedByKey.has(key)) continue
+              matchedByKey.set(key, { kind: 'bigquery', profile })
+            }
+            const order = folderState?.itemOrder?.[folderId] ?? []
+            const orderedKeys = [...order.filter(key => matchedByKey.has(key)), ...[...matchedByKey.keys()].filter(key => !order.includes(key))]
+            for (const key of orderedKeys) {
+              // Re-check live in-flight set after the async library load to avoid duplicate starts from rapid clicks.
+              if (folderConnectRuns.get(folderId)?.inFlight.has(key)) continue
+              const entry = matchedByKey.get(key)!
+              if (entry.kind === 'sql' && (entry.profile.options.authentication === 'entraMfa' || (usesPassword(entry.profile.options.authentication) && !entry.hasSavedPassword))) {
+                interactiveProfiles++
+              } else {
+                connectableProfiles.push({ key, entry })
+              }
+            }
+          }
+        }
+
+        if (!offlineTargets.length && !connectableProfiles.length && interactiveProfiles === 0) {
           const inFlight = servers.some(server => server.connectionLifecycle?.state === 'connecting' || server.connectionLifecycle?.state === 'disconnecting')
-          const message = !servers.length
+            || (folderConnectRuns.get(folderId)?.inFlight.size ?? 0) > 0
+          const message = !servers.length && !inFlight
             ? `No connections are in ${folderName}.`
             : inFlight
               ? `Connections in ${folderName} are already connected or connecting.`
@@ -155,17 +221,72 @@ export function explorerContribution({ commands, documents, connections, explore
           return
         }
         const state = backend?.getSnapshot().state
-        if (state?.status !== 'ready' || !startupReconnect) {
+        if (state?.status !== 'ready') {
           notifications?.notify({ severity: 'warning', key: 'explorer.folder.connect', message: 'Wait for the SQL backend to be ready before connecting.' })
           return
         }
-        const started = startupReconnect.reconnectTargets(state.generation, offlineTargets)
-        if (started > 0) {
-          const skipped = offlineTargets.length - started
-          const suffix = skipped > 0 ? ` (${skipped} require interactive sign-in)` : ''
-          notifications?.notify({ severity: 'info', key: 'explorer.folder.connect', message: `Connecting ${started} connection${started === 1 ? '' : 's'} in ${folderName}…${suffix}` })
+        const startedOffline = offlineTargets.length && startupReconnect ? startupReconnect.reconnectTargets(state.generation, offlineTargets) : 0
+        const canOpenSaved = connectableProfiles.length > 0 && !!api.connect && !!api.acceptConnectionRequest && !!api.cancelConnectionRequests
+        const startedProfiles = canOpenSaved ? connectableProfiles.length : 0
+        if (canOpenSaved) {
+          let run = folderConnectRuns.get(folderId)
+          if (!run || run.controller.signal.aborted) {
+            run = { controller: new AbortController(), inFlight: new Set<string>() }
+            folderConnectRuns.set(folderId, run)
+          }
+          const activeRun = run
+          const queue = connectableProfiles.filter(item => !activeRun.inFlight.has(item.key))
+          for (const item of queue) activeRun.inFlight.add(item.key)
+          const connectApi = {
+            connect: api.connect!,
+            acceptConnectionRequest: api.acceptConnectionRequest!,
+            cancelConnectionRequests: api.cancelConnectionRequests!
+          }
+          const runWorker = async () => {
+            while (queue.length) {
+              const item = queue.shift()!
+              if (disposed || activeRun.controller.signal.aborted) {
+                activeRun.inFlight.delete(item.key)
+                continue
+              }
+              try {
+                const outcome = await connectSavedProfile({
+                  api: connectApi,
+                  connections,
+                  targets,
+                  backend: backend!,
+                  documents,
+                  startupReconnect,
+                  signal: activeRun.controller.signal,
+                  pauseStartup: false
+                }, item.entry)
+                if (!disposed && !activeRun.controller.signal.aborted && !outcome.ok && !outcome.cancelled) {
+                  const name = item.entry.kind === 'bigquery'
+                    ? item.entry.profile.options.displayName || item.entry.profile.options.project
+                    : item.entry.profile.options.displayName || item.entry.profile.options.server
+                  notifications?.notify({ severity: 'warning', key: `explorer.folder.connect.error.${item.entry.profile.id}`, message: `Could not connect ${name}: ${outcome.error}` })
+                }
+              } finally {
+                activeRun.inFlight.delete(item.key)
+                if (activeRun.inFlight.size === 0 && folderConnectRuns.get(folderId) === activeRun) {
+                  folderConnectRuns.delete(folderId)
+                }
+              }
+            }
+          }
+          const workers = Math.min(2, queue.length)
+          for (let i = 0; i < workers; i++) void runWorker()
+        }
+        const totalStarted = startedOffline + startedProfiles
+        const totalSkipped = (offlineTargets.length - startedOffline) + interactiveProfiles
+        if (totalStarted > 0) {
+          const suffix = totalSkipped > 0 ? ` (${totalSkipped} require interactive sign-in)` : ''
+          notifications?.notify({ severity: 'info', key: 'explorer.folder.connect', message: `Connecting ${totalStarted} connection${totalStarted === 1 ? '' : 's'} in ${folderName}…${suffix}` })
         } else {
-          notifications?.notify({ severity: 'info', key: 'explorer.folder.connect', message: `Connections in ${folderName} require interactive sign-in. Select a server and choose Reconnect….` })
+          const message = servers.length
+            ? `Connections in ${folderName} require interactive sign-in. Select a server and choose Reconnect….`
+            : `Connections in ${folderName} require interactive sign-in. Open Connect to sign in.`
+          notifications?.notify({ severity: 'info', key: 'explorer.folder.connect', message })
         }
       }
     }),
@@ -180,6 +301,7 @@ export function explorerContribution({ commands, documents, connections, explore
         if (!disconnectCoordinator) return
         const node = nodeOf(args)
         if (!node?.connectionFolderId) return
+        cancelFolderConnect(node.connectionFolderId)
         const targetIds = explorer.folderServerNodes(node.connectionFolderId)
           .filter(server => !server.lost && !!server.targetId)
           .map(server => server.targetId!)
@@ -643,5 +765,12 @@ export function explorerContribution({ commands, documents, connections, explore
       }
     })
   ]
-  return { dispose: () => registrations.forEach(registration => registration.dispose()) }
+  return {
+    dispose: () => {
+      disposed = true
+      for (const run of folderConnectRuns.values()) run.controller.abort()
+      folderConnectRuns.clear()
+      registrations.forEach(registration => registration.dispose())
+    }
+  }
 }

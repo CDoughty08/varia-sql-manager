@@ -13,7 +13,7 @@ import { focusLost } from './ExplorerErrorBoundary'
 import ExplorerPinnedBand from './ExplorerPinnedBand'
 import ExplorerRow, { PinnedServerRow, recoveryLabel, type RowActions, type RowMouseEvent } from './ExplorerRow'
 import { rowStatus } from './ExplorerStatusService'
-import { childrenShown, lastDescendant, layoutWindow, pinnedServerBands, renderedIndices, revealChildrenScroll, revealPinnedScroll, rowIndex, RowKind, rowLayout, swallowedKey, treeKey, treeKeyOf, TypeAheadBuffer, typeAhead, type TreeAction, type VisibleRows } from './tree-model'
+import { childrenShown, lastDescendant, layoutWindow, pinnedServerBands, renderedIndices, revealChildrenScroll, revealPinnedScroll, rowIndex, RowKind, rowLayout, rowOwner, swallowedKey, treeKey, treeKeyOf, TypeAheadBuffer, typeAhead, type TreeAction, type VisibleRows } from './tree-model'
 
 const { rowHeight } = explorerLimits
 /** The live region speaks the latest announcement once things settle, as a screen reader cannot keep up with every page. */
@@ -511,14 +511,14 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
     event.preventDefault()
     if (explorer.groupConnectionsByFolder && connectionFolders && connectionFolders.getSnapshot().folders.length > 0) {
       const targetNode = explorer.node(mark.rowId)
-      const serverKey = explorer.serverKeyOf(from)
-      if (serverKey) {
+      const memberKey = explorer.folderMemberKeyOf(from)
+      if (memberKey) {
         if (!mark.end && targetNode?.syntheticKind === 'connectionFolder' && targetNode.connectionFolderId) {
-          connectionFolders.assignConnection(serverKey, targetNode.connectionFolderId)
+          connectionFolders.assignConnection(memberKey, targetNode.connectionFolderId)
           return
         }
         if (mark.end) {
-          connectionFolders.assignConnection(serverKey, undefined)
+          connectionFolders.assignConnection(memberKey, undefined)
           const ungrouped = explorer.displayRootIds.filter(id => id !== from && explorer.node(id)?.kind === 'server')
           explorer.moveServer(from, ungrouped.length)
           return
@@ -527,19 +527,19 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
           const parentFolder = targetNode.parent ? explorer.node(targetNode.parent) : undefined
           if (parentFolder?.syntheticKind === 'connectionFolder' && parentFolder.connectionFolderId) {
             const folderId = parentFolder.connectionFolderId
-            const siblings = (parentFolder.children ?? []).map(child => explorer.serverKeyOf(child.id)).filter((key): key is string => !!key)
-            const others = siblings.filter(key => key !== serverKey)
-            const targetKey = explorer.serverKeyOf(targetNode.id)
+            const siblings = (parentFolder.children ?? []).map(child => explorer.folderMemberKeyOf(child.id)).filter((key): key is string => !!key)
+            const others = siblings.filter(key => key !== memberKey)
+            const targetKey = explorer.folderMemberKeyOf(targetNode.id)
             const at = targetKey ? others.indexOf(targetKey) : -1
             const dest = at >= 0 ? at + (mark.edge === 'after' ? 1 : 0) : others.length
-            if (connectionFolders.folderIdOf(serverKey) === folderId) {
-              connectionFolders.reorderConnection(folderId, serverKey, dest, siblings)
+            if (connectionFolders.folderIdOf(memberKey) === folderId) {
+              connectionFolders.reorderConnection(folderId, memberKey, dest, siblings)
             } else {
-              connectionFolders.assignConnection(serverKey, folderId, dest)
+              connectionFolders.assignConnection(memberKey, folderId, dest, others)
             }
             return
           }
-          connectionFolders.assignConnection(serverKey, undefined)
+          connectionFolders.assignConnection(memberKey, undefined)
           const ungroupedOthers = explorer.displayRootIds.filter(id => id !== from && explorer.node(id)?.kind === 'server')
           const at = ungroupedOthers.indexOf(mark.rowId)
           if (at >= 0) explorer.moveServer(from, at + (mark.edge === 'after' ? 1 : 0))
@@ -664,7 +664,10 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
         {indices.map(index => {
           const rowId = rows.ids[index], kind = rows.kinds[index] as RowKind, node = rows.nodes[index]
           const recovery = kind === RowKind.Node ? undefined : treeKey(rows, index, 'enter', 1)
-          const label = recovery && recoveryLabel(recovery)
+          const errorOwner = kind === RowKind.Error ? explorer.node(rowOwner(rowId)) : undefined
+          const label = recovery
+            ? (kind === RowKind.Error && errorOwner?.error?.action === 'removePin' ? 'Remove missing pin' : recoveryLabel(recovery))
+            : undefined
           const rowMultiSelected = !node?.lost && multiSelectedSet.has(rowId)
           const rowSelected = multiSelected.length > 0 ? rowMultiSelected : rowId === selected
           const provider = node && node.kind === 'server' && !node.lost ? explorer.serverProvider(node.id) : undefined

@@ -1,7 +1,8 @@
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import {
   clearServerPins, emptyExplorerPinsState, isObjectPinned, isPinnedFolderCollapsed, pinObject, pinsForServer,
-  pruneDeletedObjectPins, pruneServerPins, renamePinnedObjects, reorderPinnedObject, setPinnedFolderCollapsed, unpinObject,
+  pruneDeletedObjectPins, pruneServerPins, renamePinnedObjects, reorderPinnedObject, setPinnedFolderCollapsed,
+  setPinnedFoldersCollapsed, unpinObject,
   type ExplorerPinsState, type PinLimitReason, type PinnedExplorerObject, type PinObjectInput
 } from '../../../shared/explorer/pins'
 import type { ObjectRef } from '../../../shared/explorer/refs'
@@ -103,6 +104,12 @@ export class ExplorerPinsService extends SnapshotStore<ExplorerPinsState> implem
   setCollapsed(serverKey: string, collapsed: boolean): void {
     const next = setPinnedFolderCollapsed(this.getSnapshot(), serverKey, collapsed)
     if (next !== this.getSnapshot()) this.commit(next, base => setPinnedFolderCollapsed(base, serverKey, collapsed))
+  }
+
+  setCollapsedMany(serverKeys: readonly string[], collapsed: boolean): void {
+    if (!serverKeys.length) return
+    const next = setPinnedFoldersCollapsed(this.getSnapshot(), serverKeys, collapsed)
+    if (next !== this.getSnapshot()) this.commit(next, base => setPinnedFoldersCollapsed(base, serverKeys, collapsed))
   }
 
   prune(serverKey: string, keep: (pin: PinnedExplorerObject) => boolean): number {

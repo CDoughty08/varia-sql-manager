@@ -494,7 +494,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   }
   const explorer = new ExplorerService({
     api, connections, events, schedule: nextFrame, groupBySchema, groupConnectionsByFolder, pins: explorerPins, connectionFolders, targets: connectionTargets, windowsClient: platform === 'win32', bigQueryStarred,
-    onMultiSelectNotice: message => { notifications.notify({ severity: 'info', key: 'explorer.multiSelect.engineLock', message }) }
+    onMultiSelectNotice: message => { notifications.notify({ severity: 'info', key: 'explorer.multiSelect.engineLock', message }) },
+    onMissingPin: ({ label, serverKey, pinKey }) => {
+      notifications.notify({
+        severity: 'warning',
+        key: `explorer.pins.missing.${serverKey}:${pinKey}`,
+        message: `Pinned object “${label}” was not found or is currently inaccessible.`,
+        actions: [{ label: 'Remove Pin', run: () => { explorerPins.unpin(serverKey, pinKey) } }]
+      })
+    }
   }), databaseList = new DatabaseListService(api, connections, events)
   const backend = new BackendStateService(api, connections)
   const updates = new UpdateService(api)

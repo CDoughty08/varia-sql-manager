@@ -110,7 +110,7 @@ export class ConnectionFoldersStore {
       }
       if (!this.loaded && !this.readFailed) await this.loadUnlocked()
       if (this.readFailed) throw new Error(connectionFoldersSentences.unreadable)
-      const bytes = Buffer.from(JSON.stringify(normalized, null, 2) + '\n')
+      const bytes = Buffer.from(JSON.stringify(normalized) + '\n')
       if (bytes.length > connectionFolderLimits.fileBytes) throw new Error(connectionFoldersSentences.tooLarge)
       try { await this.io.writeBytesAtomic(this.path, bytes) } catch { throw new Error(connectionFoldersSentences.saveFailed) }
       this.memoryState = normalized

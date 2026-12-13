@@ -43,20 +43,25 @@ password in both versions, remove it in each one. Treat both copies as private w
   persist across disconnects, reconnects, and app restarts (up to **64** pinned objects per server).
 - Pinned rows support native object actions (click, double-click, expand, context menu, and drag-to-editor), inline
   **Unpin**, **Unpin from Server Favorites**, drag-to-reorder within `★ Pinned`, and **Clear Pinned Objects** on the
-  `★ Pinned` folder menu. Expanding or collapsing `★ Pinned` keeps sticky server headers in sync as you scroll.
+  `★ Pinned` folder menu. If expanding a pinned object returns not-found (for example an offline database or restricted
+  metadata visibility), the pin is kept and marked `(missing)` with an explicit **Remove missing pin** action rather than
+  being deleted automatically. Expanding or collapsing `★ Pinned` keeps sticky server headers in sync as you scroll.
 
 ## Connection folders
 
 - In **Connect**, choose **+ Folder** in the Saved & Recent rail to organize saved connections into user-named folders.
   Folders support inline **Rename**, **Delete** (moving members back to ungrouped), collapse/expand, drag-to-reorder,
   dragging connections into or out of folders (or reordering within a folder), and assigning a folder from **Labels &
-  Custom Properties**.
+  Custom Properties** (applied on **Save** or **Connect**). Folder membership is keyed per connection profile
+  (including database/dataset, TLS/advanced settings, and alias) so multiple profiles on the same server can belong to
+  different folders.
 - Turn on **Tools › Options › Environment › Object Explorer › Group connections by folder**
   (`objectExplorer.groupConnectionsByFolder`, or **Object Explorer: Group Connections by Folder** in the Command
   Palette) to group connected and offline server roots under their folder headers in Object Explorer.
 - Folder headers show connected/total counts, support drag-to-reorder (for folders and servers between folders), and
-  expose **Connect Folder** and **Disconnect Folder** in their context menu. Sticky server headers continue to pin the
-  active server root while scrolling inside grouped folders.
+  expose **Connect Folder** (reconnecting offline roots and opening saved connections assigned to the folder) and
+  **Disconnect Folder** in their context menu. Sticky server headers continue to pin the active server root while
+  scrolling inside grouped folders.
 
 ## Server order and expansion
 

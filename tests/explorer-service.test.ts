@@ -9,6 +9,9 @@ import type { Timers } from '../src/renderer/src/core/timers'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
 import { ConnectionService, type LiveConnection } from '../src/renderer/src/services/connections'
 import { ExplorerService, expansionKey, serverBrief, serverSublabel, type ExplorerServiceLimits, type ExplorerServiceOptions, type SeekOutcome } from '../src/renderer/src/explorer/ExplorerService'
+import { rowStatus } from '../src/renderer/src/explorer/ExplorerStatusService'
+import { ExplorerPinsService } from '../src/renderer/src/services/explorer-pins'
+import { ConnectionFoldersService } from '../src/renderer/src/services/connection-folders'
 import { LongRunService } from '../src/renderer/src/services/long-runs'
 import { scriptContextValues, scriptMenuState } from '../src/shared/scripting/catalog'
 import { actionContextValues, actionMenuReasons, actionMenuState } from '../src/shared/actions/catalog'
@@ -2682,5 +2685,64 @@ describe('ExplorerService: saved server order and expansion', () => {
     expect(f.explorer.filterDialog.getSnapshot()).toBe(dbFolderC)
     f.connections.remove(cid('server-c'))
     expect(f.explorer.filterDialog.getSnapshot()).toBeUndefined()
+  })
+
+  it('batches collapseAll pinned-folder updates into one publish, keeps O(1) canonical index accurate across detach/sweep, and preserves rowStatus for grouped servers', async () => {
+    const pins = new ExplorerPinsService({})
+    const folders = new ConnectionFoldersService({})
+    const folderId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    folders.createFolder('Prod', folderId)
+    const f = fixture({}, {
+      pins,
+      connectionFolders: folders,
+      groupConnectionsByFolder: { get: () => true, subscribe: () => () => {} }
+    })
+    f.connect('server-a')
+    f.connect('server-b')
+    await settle()
+
+    const keyA = f.explorer.serverKeyFor(cid('server-a'))!
+    const keyB = f.explorer.serverKeyFor(cid('server-b'))!
+    pins.pin(keyA, { ref: { kind: 'database', name: 'AppData' }, label: 'AppData', icon: 'database' })
+    pins.pin(keyB, { ref: { kind: 'database', name: 'AppData' }, label: 'AppData', icon: 'database' })
+    folders.assignConnection(f.explorer.folderMemberKeyFor(cid('server-a'))!, folderId)
+    await settle()
+
+    // 1. Grouped server (parent !== 0) still resolves live server rowStatus
+    const rootA = f.explorer.node(f.find('server-a.example'))!
+    expect(rootA.parent).not.toBe(0)
+    const serverStatus = { server: { live: true, words: 'Paused', chips: [] }, databases: new Map(), complete: true }
+    expect(rowStatus(serverStatus, rootA)).toEqual({ live: true, words: 'Paused', chips: [] })
+
+    // 2. Canonical node index syncs live metadata when canonical database is loaded, and ignores detached canonical nodes after refresh drops it
+    f.state.appData = { status: 'unavailable' }
+    const dbsA = f.find('Databases', rootA.id)
+    f.explorer.expand(dbsA)
+    await settle()
+    const pinnedDbA = f.explorer.settle().rows.nodes.find(n => n?.pinnedItem && n.connectionId === cid('server-a') && n.label === 'AppData')!
+    expect(pinnedDbA.status).toBe('unavailable')
+    // Refresh Databases with AppData omitted so the canonical node is detached; re-pinning AppData must NOT inherit stale metadata from the detached node
+    f.api.explorerChildren.mockResolvedValueOnce({ ok: true, value: { nodes: [], elapsedMs: 1, total: 0 } })
+    f.explorer.refresh(dbsA)
+    await settle()
+    expect(f.explorer.settle().rows.nodes.find(n => n && !n.pinnedItem && n.connectionId === cid('server-a') && n.label === 'AppData')).toBeUndefined()
+    pins.unpin(keyA, pinnedDbA.pinKey!)
+    pins.pin(keyA, { ref: { kind: 'database', name: 'AppData' }, label: 'AppData', icon: 'database' })
+    const repinnedDbA = f.explorer.settle().rows.nodes.find(n => n?.pinnedItem && n.connectionId === cid('server-a') && n.label === 'AppData')!
+    expect(repinnedDbA.status).toBeUndefined()
+
+    // 3. collapseAll batches all servers' pinned folders into a single pins publish
+    const spyMany = vi.spyOn(pins, 'setCollapsedMany')
+    let publishes = 0
+    const stop = pins.subscribe(() => { publishes++ })
+    f.explorer.collapseAll()
+    stop()
+    expect(spyMany).toHaveBeenCalledTimes(1)
+    expect(publishes).toBe(1)
+    expect(pins.isCollapsed(keyA)).toBe(true)
+    expect(pins.isCollapsed(keyB)).toBe(true)
+
+    pins.dispose()
+    folders.dispose()
   })
 })

@@ -250,6 +250,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const [renameFolderName, setRenameFolderName] = useState('')
   const [draggingFolderId, setDraggingFolderId] = useState<string>()
   const [draggingMemberKey, setDraggingMemberKey] = useState<string>()
+  const [sqlFolderDraft, setSqlFolderDraft] = useState<string | undefined>(undefined)
+  const [bigQueryFolderDraft, setBigQueryFolderDraft] = useState<string | undefined>(undefined)
   const newFolderButtonRef = useRef<HTMLButtonElement | null>(null)
   const pendingFolderFocus = useRef<{ readonly kind: 'newButton' } | { readonly kind: 'folder'; readonly id: string } | undefined>(undefined)
   const [folderDropTarget, setFolderDropTarget] = useState<string>()
@@ -347,7 +349,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const changePasswordBox = useRef<HTMLElement>(null)
   const changePasswordStopButton = useRef<HTMLButtonElement>(null)
   const [busyNotice, setBusyNotice] = useState('')
-  const [lastRemoved, setLastRemoved] = useState<{ kind: 'sql'; profile: ConnectionProfile; hadPassword: boolean } | { kind: 'bigquery'; profile: BigQueryConnectionProfile }>()
+  const [lastRemoved, setLastRemoved] = useState<{ kind: 'sql'; profile: ConnectionProfile; hadPassword: boolean; folderId?: string } | { kind: 'bigquery'; profile: BigQueryConnectionProfile; folderId?: string }>()
   const [databases, setDatabases] = useState<DatabaseInfo[]>([])
   const [dbBusy, setDbBusy] = useState(false)
   const [dbNote, setDbNote] = useState('')
@@ -585,6 +587,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       setBigQuery(nextBq)
       setBigQueryReconnect(request.autoReconnect ?? 'inherit')
       setBigQuerySelectedId(undefined)
+      setBigQueryFolderDraft(undefined)
       setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(nextBq))
       bigQuerySettled()
     } else {
@@ -595,6 +598,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       setAutoReconnect(nextReconnect)
       reconnectOwned.current = !!request.targetId || request.autoReconnect !== undefined
       setSelectedId(undefined)
+      setSqlFolderDraft(undefined)
       rememberEdited.current = false
       setShowPassword(false)
       setSqlAdvancedDraft({})
@@ -732,7 +736,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     closeChangePassword()
     const chosen = { ...profile.options, password: '' }
     setServerType(current => switchServerType(current, 'sqlserver')); setBigQuerySelectedId(undefined)
-    environmentOwner.current = null; setSelectedId(profile.id); setOptions(chosen); reconnectOwned.current = true; setAutoReconnect(profile.autoReconnect ?? 'inherit')
+    environmentOwner.current = null; setSelectedId(profile.id); setOptions(chosen); reconnectOwned.current = true; setAutoReconnect(profile.autoReconnect ?? 'inherit'); setSqlFolderDraft(undefined)
     // Enter selects and submits in one event; remembered credentials must follow the row before the form submits.
     rememberEdited.current = false; setShowPassword(false); setSqlAdvancedDraft({}); sqlAdvancedEdited.current.clear(); startAfresh(); settle(chosen, profile.autoReconnect ?? 'inherit')
     setRemember(!!rememberedProfile(library.profiles, savedIds, chosen, profile.id))
@@ -811,10 +815,18 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     if (!labelled) return undefined
     setSaving(true); setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined)
     try {
-      const { value, savedId } = await persist({ id: profile?.id ?? editedEntry(labelled)?.id, options: labelled, favorite, registered, autoReconnect: profile ? profile.autoReconnect ?? 'inherit' : autoReconnect, ...how ? { saved: true, ...how.rememberPassword ? { rememberPassword: true } : how.forgetPassword ? { forgetPassword: true } : {} } : {} }, labelled, profile?.id)
+      const previous = !profile ? editedEntry(labelled) : undefined
+      const previousKey = previous ? connectionFolderMemberKey({ options: previous.options }) : undefined
+      const { value, savedId } = await persist({ id: profile?.id ?? previous?.id, options: labelled, favorite, registered, autoReconnect: profile ? profile.autoReconnect ?? 'inherit' : autoReconnect, ...how ? { saved: true, ...how.rememberPassword ? { rememberPassword: true } : how.forgetPassword ? { forgetPassword: true } : {} } : {} }, labelled, profile?.id)
       if (!alive.current) return value
       showLibrary(value)
-      if (!profile) { setSelectedId(savedId); startAfresh(); settle(labelled, autoReconnect) }
+      if (!profile) {
+        const savedProfile = savedId ? value.library.profiles.find(item => item.id === savedId) : undefined
+        const nextKey = connectionFolderMemberKey({ options: savedProfile?.options ?? labelled })
+        applyDraftFolder(nextKey, sqlFolderDraft, previousKey, value.library.profiles, value.bigQuery?.profiles ?? bigQueryLibrary.profiles)
+        setSqlFolderDraft(undefined)
+        setSelectedId(savedId); startAfresh(); settle(labelled, autoReconnect)
+      }
       return value
     } catch (reason) { if (alive.current) setError(message(reason)); return undefined }
     finally { if (alive.current) setSaving(false) }
@@ -932,6 +944,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
    *  has not saved since, or a new connection the user filled in (no target). A password alone is not a change to the saved settings. */
   function unsaved(type: ProviderId = serverType.type): { target?: ConnectionProfile; bigQueryTarget?: BigQueryConnectionProfile } | undefined {
     if (type === 'bigquery') {
+      const bqPersistedKey = bigQuerySelected ? connectionFolderMemberKey({ options: bigQuerySelected.options }) : connectionFolderMemberKey({ options: bigQuery })
+      const bqPersistedFolder = bqPersistedKey ? connectionFolders.folderIdOf(bqPersistedKey) ?? '' : ''
+      const bqFolderChanged = bigQueryFolderDraft !== undefined && bigQueryFolderDraft !== bqPersistedFolder
+      if (bqFolderChanged) {
+        if (bigQuerySelected) return { bigQueryTarget: bigQuerySelected }
+        if (loaded && bigQueryReady(bigQuery)) return {}
+      }
       // BigQuery's form: an edited saved entry, or a new connection whose settings no entry has yet.
       if (!bigQueryEdited.current) return undefined
       const form = bigQueryShape(bigQuery, bigQueryReconnect, bigQuery.costPrompt ?? savedCostPrompt(bigQueryLibrary.profiles, bigQuery), bigQuery.costThreshold ?? savedCostThreshold(bigQueryLibrary.profiles, bigQuery))
@@ -945,6 +964,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     // An alias found by its labels is no longer found once they change: the entry the edits began on still owns them.
     // Edits that began on a saved entry concern only it (the chosen one, or the starting one while its settings stand).
     const target = editedEntry()
+    const sqlPersistedKey = target ? connectionFolderMemberKey({ options: target.options }) : connectionFolderMemberKey({ options })
+    const sqlPersistedFolder = sqlPersistedKey ? connectionFolders.folderIdOf(sqlPersistedKey) ?? '' : ''
+    const sqlFolderChanged = sqlFolderDraft !== undefined && sqlFolderDraft !== sqlPersistedFolder
+    if (sqlFolderChanged) {
+      if (target) return { target }
+      if (loaded && options.server.trim() && authReady) return {}
+    }
     const form = shape(options, autoReconnect)
     if (target) {
       if (!edited.current || !baseline.current) return undefined
@@ -1024,7 +1050,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     setServerType(current => switchServerType(current, 'bigquery'))
     if (properties === 'string') setProperties('properties')
     const chosen = withoutCostPreferences(profile.options)
-    setBigQuery(chosen); setBigQuerySelectedId(profile.id); setSelectedId(undefined)
+    setBigQuery(chosen); setBigQuerySelectedId(profile.id); setSelectedId(undefined); setBigQueryFolderDraft(undefined)
     setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(chosen))
     setBigQueryReconnect(profile.autoReconnect ?? 'inherit'); bigQuerySettled()
     setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined); setFailure(undefined)
@@ -1079,7 +1105,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       const profiles = value.bigQuery?.profiles ?? [], key = connectionKey(labelled)
       const saved = previous ? profiles.find(item => item.id === previous.id) : profiles.find(item => connectionKey(item.options) === key)
       if (saved) applySavedDetails(connections, profiles, saved, previous && detailsOf(previous.options, previous.autoReconnect ?? 'inherit'))
-      if (!profile) { setBigQuerySelectedId(saved?.id); bigQuerySettled() }
+      if (!profile) {
+        const previousKey = previous ? connectionFolderMemberKey({ options: previous.options }) : undefined
+        const nextKey = connectionFolderMemberKey({ options: saved?.options ?? labelled })
+        applyDraftFolder(nextKey, bigQueryFolderDraft, previousKey, value.library.profiles, profiles)
+        setBigQueryFolderDraft(undefined)
+        setBigQuerySelectedId(saved?.id); bigQuerySettled()
+      }
       if (how) setNotice('Saved to History.')
       return 'saved'
     } catch (reason) { if (alive.current) setError(message(reason)); return false }
@@ -1087,12 +1119,14 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   async function removeBigQuery(profile: BigQueryConnectionProfile) {
     setSaving(true); setError('')
+    const removedFolderId = connectionFolders.folderIdOf(connectionFolderMemberKey({ options: profile.options }))
     try {
       const value = unwrap(await window.varia.removeConnectionProfile(profile.id))
       if (!alive.current) return
       showLibrary(value)
-      if (bigQuerySelectedId === profile.id) { setBigQuerySelectedId(undefined); bigQuerySettled() }
-      setLastRemoved({ kind: 'bigquery', profile })
+      connectionFolders.pruneAssignments(validFolderMemberKeys(value.library.profiles, value.bigQuery?.profiles ?? []))
+      if (bigQuerySelectedId === profile.id) { setBigQuerySelectedId(undefined); setBigQueryFolderDraft(undefined); bigQuerySettled() }
+      setLastRemoved({ kind: 'bigquery', profile, ...removedFolderId ? { folderId: removedFolderId } : {} })
       setNotice(`Removed ${profile.options.displayName || profile.options.project}.`)
     } catch (reason) { if (alive.current) setError(message(reason)) }
     finally { if (alive.current) setSaving(false) }
@@ -1151,7 +1185,17 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (!alive.current) return
       if (result.ok) {
         const readOnly = labelled.readOnly ?? result.value.readOnly
-        await onConnected(result.value, readOnly !== undefined ? { ...labelled, readOnly } : labelled, bigQueryReconnect, attempt, requestId, controller.signal, [])
+        const connectedOptions = readOnly !== undefined ? { ...labelled, readOnly } : labelled
+        if (!controller.signal.aborted) {
+          const previousKey = bigQuerySelected ? connectionFolderMemberKey({ options: bigQuerySelected.options }) : undefined
+          const nextKey = connectionFolderMemberKey({ options: connectedOptions })
+          const nextBqProfiles = bigQuerySelected
+            ? bigQueryLibrary.profiles.map(p => p.id === bigQuerySelected.id ? { ...p, options: connectedOptions } : p)
+            : bigQueryLibrary.profiles
+          applyDraftFolder(nextKey, bigQueryFolderDraft, previousKey, library.profiles, nextBqProfiles, nextKey)
+          setBigQueryFolderDraft(undefined)
+        }
+        await onConnected(result.value, connectedOptions, bigQueryReconnect, attempt, requestId, controller.signal, [])
         targetAttempt.current = undefined
         if (alive.current && controller.signal.aborted) setNotice(cancelledNotice)
         else bigQuerySettled()
@@ -1182,13 +1226,15 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     // Removing the entry the form edits is a choice about it: closing then does not offer to save it back.
     const editing = selectedId === profile.id || editedEntry()?.id === profile.id
     const hadPassword = savedIds.has(profile.id)
+    const removedFolderId = connectionFolders.folderIdOf(connectionFolderMemberKey({ options: profile.options }))
     try {
       const value = unwrap(await window.varia.removeConnectionProfile(profile.id))
       if (alive.current) {
         showLibrary(value)
-        if (selectedId === profile.id) setSelectedId(undefined)
+        connectionFolders.pruneAssignments(validFolderMemberKeys(value.library.profiles, value.bigQuery?.profiles ?? bigQueryLibrary.profiles))
+        if (selectedId === profile.id) { setSelectedId(undefined); setSqlFolderDraft(undefined) }
         if (editing) { startAfresh(); settle(currentOptions.current, autoReconnect) }
-        setLastRemoved({ kind: 'sql', profile, hadPassword })
+        setLastRemoved({ kind: 'sql', profile, hadPassword, ...removedFolderId ? { folderId: removedFolderId } : {} })
         setNotice(`Removed ${profile.options.displayName || profile.options.server}.`)
       }
     } catch (reason) { if (alive.current) setError(message(reason)) }
@@ -1209,6 +1255,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         if (!alive.current) return
         showLibrary(value)
         const restored = savedEntry(value.library.profiles, new Map(value.library.profiles.map(p => [p.id, entryKey(p.options)])), removed.options)
+        if (lastRemoved.folderId) {
+          const restoredKey = connectionFolderMemberKey({ options: restored?.options ?? removed.options })
+          if (restoredKey) assignToFolder(restoredKey, lastRemoved.folderId)
+        }
         if (restored) choose(restored)
         const stillRemembered = !!rememberedProfile(value.library.profiles, new Set(value.savedPasswords), removed.options, restored?.id)
         const name = removed.options.displayName || removed.options.server
@@ -1226,6 +1276,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         const list = value.bigQuery?.profiles ?? []
         const key = connectionKey(removed.options)
         const restored = list.find(p => connectionKey(p.options) === key)
+        if (lastRemoved.folderId) {
+          const restoredKey = connectionFolderMemberKey({ options: restored?.options ?? removed.options })
+          if (restoredKey) assignToFolder(restoredKey, lastRemoved.folderId)
+        }
         if (restored) chooseBigQuery(restored)
         setNotice(`Restored ${removed.options.displayName || removed.options.project}.`)
       }
@@ -1405,7 +1459,18 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         setShowPassword(false)
         const { environment: kept, ...connected } = result.value, info = recorded ? connected : { ...connected, historyWarning: connected.historyWarning ?? historyNotSaved }
         const effectiveReadOnly = labelled.readOnly ?? connected.readOnly
-        await onConnected(info, record ? { ...record, password: '' } : { ...labelled, password: '', environment: labelled.environment ?? kept, ...(effectiveReadOnly !== undefined ? { readOnly: effectiveReadOnly } : {}) }, record ? recordReconnect : autoReconnect, attempt, requestId, controller.signal, changedDetails)
+        const connectedOptions = record ? { ...record, password: '' } : { ...labelled, password: '', environment: labelled.environment ?? kept, ...(effectiveReadOnly !== undefined ? { readOnly: effectiveReadOnly } : {}) }
+        if (!controller.signal.aborted) {
+          const priorProfile = selected ?? editedEntry(labelled) ?? owner
+          const previousKey = priorProfile ? connectionFolderMemberKey({ options: priorProfile.options }) : undefined
+          const nextKey = connectionFolderMemberKey({ options: connectedOptions })
+          const nextSqlProfiles = priorProfile
+            ? library.profiles.map(p => p.id === priorProfile.id ? { ...p, options: { ...connectedOptions, password: undefined } } : p)
+            : library.profiles
+          applyDraftFolder(nextKey, sqlFolderDraft, previousKey, nextSqlProfiles, bigQueryLibrary.profiles, nextKey)
+          setSqlFolderDraft(undefined)
+        }
+        await onConnected(info, connectedOptions, record ? recordReconnect : autoReconnect, attempt, requestId, controller.signal, changedDetails)
         targetAttempt.current = undefined
         if (alive.current && controller.signal.aborted) { setNotice(cancelledNotice); return false }
         return true
@@ -1528,7 +1593,18 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // Saved with Save and not yet connected (a favorite is listed under Favorites); connecting moves it to Recent.
   const savedOnly = ungroupedRows.filter(row => entryOf(row).saved && !entryOf(row).lastConnected && !entryOf(row).favorite)
   const activeMemberKey = useMemo(() => connectionFolderMemberKey({ options: isBigQuery ? bigQuery : options }), [isBigQuery, bigQuery, options])
-  const activeFolderId = activeMemberKey ? connectionFolders.folderIdOf(activeMemberKey) ?? '' : ''
+  const activeFolderDraft = isBigQuery ? bigQueryFolderDraft : sqlFolderDraft
+  const editedProfileKey = useMemo(() => {
+    if (isBigQuery) return bigQuerySelected ? connectionFolderMemberKey({ options: bigQuerySelected.options }) : undefined
+    const target = selected ?? editedEntry()
+    return target ? connectionFolderMemberKey({ options: target.options }) : undefined
+  }, [isBigQuery, bigQuerySelected, selected, library.profiles, options])
+  const persistedActiveFolderId = (activeMemberKey ? connectionFolders.folderIdOf(activeMemberKey) : undefined)
+    ?? (editedProfileKey ? connectionFolders.folderIdOf(editedProfileKey) : undefined)
+    ?? ''
+  const activeFolderId = activeFolderDraft !== undefined
+    ? (activeFolderDraft === '' || foldersState.folders.some(folder => folder.id === activeFolderDraft) ? activeFolderDraft : '')
+    : persistedActiveFolderId
   useEffect(() => {
     const target = pendingFolderFocus.current
     if (!target) return
@@ -1585,9 +1661,43 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       setRenamingFolderId(undefined)
       setRenameFolderName('')
     }
+    setSqlFolderDraft(current => current === folderId ? undefined : current)
+    setBigQueryFolderDraft(current => current === folderId ? undefined : current)
   }
-  function assignToFolder(memberKey: string, folderId: string | undefined, atIndex?: number) {
-    const outcome = connectionFolders.assignConnectionOutcome(memberKey, folderId, atIndex, { silent: true })
+  function validFolderMemberKeys(sqlProfiles: readonly ConnectionProfile[], bqProfiles: readonly BigQueryConnectionProfile[], extraKey?: string): Set<string> {
+    const valid = new Set<string>()
+    if (extraKey) valid.add(extraKey)
+    for (const item of sqlProfiles) { const key = connectionFolderMemberKey({ options: item.options }); if (key) valid.add(key) }
+    for (const item of bqProfiles) { const key = connectionFolderMemberKey({ options: item.options }); if (key) valid.add(key) }
+    for (const connection of connections.getSnapshot()) { const key = connectionFolderMemberKey({ options: connection.options, targetId: connection.targetId }); if (key) valid.add(key) }
+    for (const target of connections.connectionTargets.getSnapshot()) {
+      const { autoReconnect: _autoReconnect, ...presentation } = target.details
+      const key = connectionFolderMemberKey({ options: { ...target.options, ...presentation }, targetId: target.id })
+      if (key) valid.add(key)
+    }
+    return valid
+  }
+  function applyDraftFolder(
+    nextKey: string,
+    draft: string | undefined,
+    previousKey: string | undefined,
+    sqlProfiles: readonly ConnectionProfile[],
+    bqProfiles: readonly BigQueryConnectionProfile[],
+    extraValidKey?: string
+  ) {
+    if (nextKey) {
+      if (draft !== undefined) assignToFolder(nextKey, draft || undefined)
+      else if (previousKey && previousKey !== nextKey) {
+        const inherited = connectionFolders.folderIdOf(previousKey)
+        if (inherited) assignToFolder(nextKey, inherited)
+      }
+    }
+    if (previousKey && previousKey !== nextKey) {
+      connectionFolders.pruneAssignments(validFolderMemberKeys(sqlProfiles, bqProfiles, extraValidKey))
+    }
+  }
+  function assignToFolder(memberKey: string, folderId: string | undefined, atIndex?: number, visibleKeys?: readonly string[]) {
+    const outcome = connectionFolders.assignConnectionOutcome(memberKey, folderId, atIndex, { silent: true, ...(visibleKeys ? { visibleKeys } : {}) })
     setFolderError(outcome.warning ?? '')
   }
   function clearFolderDrag() {
@@ -1621,10 +1731,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     // Reset clears the shown type's form only, its Reconnect on startup included.
     if (isBigQuery) {
       const defaults = bigQueryDefaults()
-      setBigQuerySelectedId(undefined); setBigQuery(defaults); setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(defaults)); setBigQueryReconnect('inherit'); bigQuerySettled()
+      setBigQuerySelectedId(undefined); setBigQueryFolderDraft(undefined); setBigQuery(defaults); setBigQueryAdvancedDraft(bigQueryAdvancedDraftFrom(defaults)); setBigQueryReconnect('inherit'); bigQuerySettled()
       return
     }
-    reconnectOwned.current = true; setAutoReconnect('inherit'); setSelectedId(undefined); rememberEdited.current = false; setShowPassword(false)
+    reconnectOwned.current = true; setAutoReconnect('inherit'); setSelectedId(undefined); setSqlFolderDraft(undefined); rememberEdited.current = false; setShowPassword(false)
     setSqlAdvancedDraft({}); sqlAdvancedEdited.current.clear()
     startAfresh(); settle(connectionDefaults(platform), 'inherit'); labelServer.current = null; environmentOwner.current = null; setOptions(connectionDefaults(platform))
   }
@@ -1672,7 +1782,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
           if (dest >= 0) connectionFolders.reorderConnection(folderContext.folderId, draggingMemberKey, dest, folderContext.keys)
         } else {
           const dest = folderContext.keys.indexOf(memberKey)
-          assignToFolder(draggingMemberKey, folderContext.folderId, dest >= 0 ? dest : undefined)
+          assignToFolder(draggingMemberKey, folderContext.folderId, dest >= 0 ? dest : undefined, folderContext.keys)
         }
         clearFolderDrag()
       },
@@ -2065,7 +2175,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       </div>
                     </div>
                     <div className="property-row"><label htmlFor="connect-environment">Environment</label><EnvironmentField id="connect-environment" controlClassName="ui-field" value={labelled.environment} disabled={locked} onChange={environment => { if (!isBigQuery) environmentOwner.current = options.server.trim().toLowerCase(); labelEdit({ environment }) }} /></div>
-                    {foldersState.folders.length > 0 && <div className="property-row"><label htmlFor="connect-folder">Folder</label><select className="ui-field" id="connect-folder" disabled={locked || !activeMemberKey} value={activeFolderId} onChange={event => { if (activeMemberKey) assignToFolder(activeMemberKey, event.target.value || undefined) }}><option value="">None (Ungrouped)</option>{foldersState.folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></div>}
+                    {foldersState.folders.length > 0 && <div className="property-row"><label htmlFor="connect-folder">Folder</label><select className="ui-field" id="connect-folder" disabled={locked || !activeMemberKey} value={activeFolderId} onChange={event => { const nextFolder = event.target.value; if (isBigQuery) setBigQueryFolderDraft(nextFolder); else setSqlFolderDraft(nextFolder) }}><option value="">None (Ungrouped)</option>{foldersState.folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></div>}
                     <div className="property-row"><label htmlFor="connect-auto-reconnect">Reconnect on startup</label><select className="ui-field" id="connect-auto-reconnect" disabled={locked} value={isBigQuery ? bigQueryReconnect : autoReconnect} onChange={event => { const value = event.target.value as ConnectionDetails['autoReconnect']; if (isBigQuery) { bigQueryUpdate({}); setBigQueryReconnect(value) } else { reconnectOwned.current = true; markEdited(); detailFields.current.add('autoReconnect'); setAutoReconnect(value) } }}><option value="inherit">Use global default</option><option value="on">On</option><option value="off">Off</option></select></div>
                     <div className="property-row"><span /><label className="checkbox-label" htmlFor="connect-read-only"><input id="connect-read-only" type="checkbox" disabled={locked} checked={!!labelled.readOnly} onChange={event => labelEdit({ readOnly: event.target.checked })} />Open tabs read-only by default</label></div>
                   </div>

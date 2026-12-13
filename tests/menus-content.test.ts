@@ -85,13 +85,17 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
   }
   const object = (value: ObjectRef, label: string) => at({ type: 'object', object: value }, label)
   const folder = (owner: ObjectRef, id: FolderId, label: string, filtered = false, insertable = false) => at({ type: 'folder', owner, folder: id }, label, 'server-a', false, filtered, insertable)
-  const server: ObjectRef = { kind: 'server' }, appData: ObjectRef = { kind: 'database', name: 'AppData' }, orders: ObjectRef = { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' }
-  // Once server-a connects, this is its real Columns folder, loaded, so Copy Name can copy the list.
+  const server: ObjectRef = { kind: 'server' }, appData: ObjectRef = { kind: 'database', name: 'AppData' }, orders: ObjectRef = { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' }, customers: ObjectRef = { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Customers' }
+  const folderId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  // Once server-a connects, these point at real ExplorerService nodes so Pin, Unpin, Clear Pinned Objects and Disconnect Folder resolve as enabled.
   const loadedColumns = folder(orders, 'columns', 'Columns', false, true), loadedNode = (loadedColumns as { node: { id: number } }).node
   const pinnableTable: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: 'server-a', ref: { type: 'object', object: orders }, label: 'dbo.Orders', kind: 'table', pinnable: true } }
-  const pinnedTable: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: 'server-a', ref: { type: 'object', object: orders }, label: 'dbo.Orders', kind: 'table', pinnable: true, pinned: true, pinnedItem: true } }
+  const pinnableNode = (pinnableTable as { node: { id: number } }).node
+  const pinnedTable: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: 'server-a', ref: { type: 'object', object: customers }, label: 'dbo.Customers', kind: 'table', pinnable: true, pinned: true, pinnedItem: true } }
+  const pinnedNode = (pinnedTable as { node: { id: number } }).node
   const pinnedFolderTarget: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: 'server-a', ref: { type: 'object', object: server }, label: '★ Pinned (1)', kind: 'folder', pinnedFolder: true } }
-  const connectionFolderTarget: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: '', ref: { type: 'object', object: server }, label: 'Production', kind: 'folder', connectionFolder: true, connectionFolderId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } }
+  const pinnedFolderNode = (pinnedFolderTarget as { node: { id: number } }).node
+  const connectionFolderTarget: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: '', ref: { type: 'object', object: server }, label: 'Production', kind: 'folder', connectionFolder: true, connectionFolderId: folderId } }
   const field = (facts: Partial<InputTarget>): MenuTarget => ({ kind: 'input', element: {} as HTMLElement, readOnly: false, secret: false, hasSelection: true, empty: false, canUndo: true, canRedo: false, ...facts })
   const targets: [string, MenuTarget][] = [
     ['the query editor', { kind: 'editor', tabId: saved.id }], ['a saved query\'s tab', { kind: 'documentTab', tabId: saved.id }], ['an unsaved query\'s tab', { kind: 'documentTab', tabId: unsaved.id }],
@@ -138,6 +142,20 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
     fixture.explorer.expand(loadedNode.id)
   }
   await vi.waitFor(() => expect(fixture.explorer.canInsert(loadedNode.id)).toBe(true))
+  pinnableNode.id = fixture.explorer.getSnapshot().rows.nodes.find(node => node?.label === 'dbo.Orders' && !node.pinnedItem)?.id ?? 0
+  expect(pinnableNode.id).toBeGreaterThan(0)
+  const serverKey = fixture.explorer.serverKeyFor('server-a')!
+  expect(serverKey).toBeTruthy()
+  fixture.explorerPins.pin(serverKey, { ref: customers, label: 'dbo.Customers', icon: 'table', sublabel: '(AppData)' })
+  await vi.waitFor(() => {
+    pinnedFolderNode.id = fixture.explorer.getSnapshot().rows.nodes.find(node => node?.syntheticKind === 'pinnedFolder')?.id ?? 0
+    pinnedNode.id = fixture.explorer.getSnapshot().rows.nodes.find(node => node?.pinnedItem && node.label === 'dbo.Customers')?.id ?? 0
+    expect(pinnedFolderNode.id).toBeGreaterThan(0)
+    expect(pinnedNode.id).toBeGreaterThan(0)
+  })
+  const memberKey = fixture.explorer.folderMemberKeyFor('server-a')!
+  fixture.connectionFolders.createFolder('Production', folderId)
+  fixture.connectionFolders.assignConnection(memberKey, folderId)
   capture()
   const running = fixture.startQuery()
   capture()

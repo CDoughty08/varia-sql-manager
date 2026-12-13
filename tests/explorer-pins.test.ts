@@ -5,17 +5,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   clearServerPins, emptyExplorerPinsState, explorerPinsLimits, explorerPinsStateSchema, isObjectPinned,
   isPinnableObjectRef, isPinnedFolderCollapsed, parseExplorerPinsState, pinObject, pinObjectPathKey,
-  pinsForServer, pruneServerPins, reorderPinnedObject, serverTargetKey, setPinnedFolderCollapsed, unpinObject
+  pinsForServer, pruneServerPins, reorderPinnedObject, serializedExplorerPinsBytes, serverTargetKey,
+  setPinnedFolderCollapsed, setPinnedFoldersCollapsed, unpinObject
 } from '../src/shared/explorer/pins'
 import type { ObjectRef } from '../src/shared/explorer/refs'
 import { explorerLimits } from '../src/shared/explorer/catalog'
 import { ExplorerPinsStore, explorerPinsSentences } from '../src/main/explorer-pins-store'
 import { ExplorerPinsService } from '../src/renderer/src/services/explorer-pins'
 import { ExplorerService } from '../src/renderer/src/explorer/ExplorerService'
-import { pinnedServerBands, rowLayout } from '../src/renderer/src/explorer/tree-model'
+import { pinnedServerBands, rowLayout, RowKind, syntheticId } from '../src/renderer/src/explorer/tree-model'
 import { ConnectionService } from '../src/renderer/src/services/connections'
 import { EventBus } from '../src/renderer/src/core/events'
 import { workbenchFixture } from './fixtures/workbench'
+import { heavyTimeout, meterWork } from './fixtures/work-meter'
 
 const tableRef = (name: string, database = 'Sales', schema = 'dbo'): ObjectRef => ({
   kind: 'table', database, schema, name
@@ -545,11 +547,20 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
     expect(pins.pinsFor(serverKey).find(p => p.ref.kind === 'table')?.ref.database).toBe('Commerce')
     expect(pins.pinsFor(serverKey).find(p => p.ref.kind === 'table')?.sublabel).toBe('(Commerce)')
 
-    // 6. NOT_FOUND on expanding pinned table prunes it
+    // 6. NOT_FOUND on expanding pinned table keeps the pin non-destructively, marks it missing, and removes only on explicit action
     failPinnedTableNotFound = true
     const renamedPinnedOrders = explorer.settle().rows.nodes.find(n => n?.pinnedItem && n.kind === 'table')!
     explorer.expand(renamedPinnedOrders.id)
     await Promise.resolve(); await Promise.resolve()
+    expect(pins.pinsFor(serverKey).some(p => p.ref.kind === 'table')).toBe(true)
+    const missingNode = explorer.node(renamedPinnedOrders.id)!
+    expect(missingNode.load).toBe('error')
+    expect(missingNode.error?.action).toBe('removePin')
+    expect(missingNode.note?.label).toBe('(missing)')
+    const errorRowId = syntheticId(missingNode.id, RowKind.Error)
+    expect(explorer.rowText(errorRowId)).toContain('remove missing pin')
+    // Explicit recovery action removes the missing pin
+    explorer.retry(errorRowId)
     expect(pins.pinsFor(serverKey).some(p => p.ref.kind === 'table')).toBe(false)
 
     // 7. Delete prunes matching pin
@@ -566,4 +577,364 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
     explorer.dispose()
     pins.dispose()
   })
+
+  it('keeps pins intact on transient NOT_FOUND (offline DB / 911), notifies with Remove Pin action, and clears (missing) once accessible again', async () => {
+    const connections = new ConnectionService()
+    const connId = '99999999-9999-4999-8999-999999999999'
+    connections.add(
+      { id: connId, server: 'offline-db-sql', database: 'master', serverVersion: '16.0', generation: 1 },
+      { server: 'offline-db-sql', database: 'master', authentication: 'sql', username: 'sa', trustServerCertificate: true }
+    )
+    const pins = new ExplorerPinsService({})
+    const serverKey = serverTargetKey({ options: { server: 'offline-db-sql', authentication: 'sql', username: 'sa' } })
+    pins.pin(serverKey, { ref: dbRef('OfflineDb'), label: 'OfflineDb', icon: 'database' })
+
+    let offline = true
+    const missingCallbacks: { label: string; serverKey: string; pinKey: string }[] = []
+    const explorer = new ExplorerService({
+      api: {
+        explorerChildren: vi.fn(async params => {
+          if (params.node.type === 'object' && params.node.object.kind === 'server') {
+            return { ok: true as const, value: { nodes: [{ ref: { type: 'folder' as const, owner: { kind: 'server' as const }, folder: 'databases' as const }, label: 'Databases', icon: 'folder' as const, hasChildren: true }], elapsedMs: 1 } }
+          }
+          if (params.node.type === 'object' && params.node.object.kind === 'database' && params.node.object.name === 'OfflineDb') {
+            if (offline) return { ok: true as const, value: { nodes: [], elapsedMs: 1, error: { code: 'NOT_FOUND' as const, message: 'Database OfflineDb is not accessible.', retryable: false } } }
+            return { ok: true as const, value: { nodes: [{ ref: { type: 'folder' as const, owner: dbRef('OfflineDb'), folder: 'tables' as const }, label: 'Tables', icon: 'folder' as const, hasChildren: true }], elapsedMs: 1 } }
+          }
+          return { ok: true as const, value: { nodes: [], elapsedMs: 1 } }
+        }),
+        explorerCancel: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } }))
+      },
+      connections,
+      events: new EventBus(),
+      pins,
+      onMissingPin: info => { missingCallbacks.push(info) },
+      schedule: cb => cb()
+    })
+    await Promise.resolve(); await Promise.resolve()
+
+    const pinnedDb = explorer.settle().rows.nodes.find(n => n?.pinnedItem && n.label === 'OfflineDb')!
+    explorer.expand(pinnedDb.id)
+    await Promise.resolve(); await Promise.resolve()
+
+    // Pin is preserved, marked missing, and notifies caller so a Remove Pin toast can be raised
+    expect(pins.pinsFor(serverKey)).toHaveLength(1)
+    expect(explorer.node(pinnedDb.id)?.note?.label).toBe('(missing)')
+    expect(explorer.node(pinnedDb.id)?.error?.action).toBe('removePin')
+    expect(missingCallbacks).toHaveLength(1)
+    expect(missingCallbacks[0]).toMatchObject({ label: 'OfflineDb', serverKey })
+
+    // Once the database comes back online, Refresh reloads it and clears the (missing) marker
+    offline = false
+    explorer.refresh(pinnedDb.id)
+    await Promise.resolve(); await Promise.resolve()
+    expect(explorer.node(pinnedDb.id)?.load).toBe('loaded')
+    expect(explorer.node(pinnedDb.id)?.note).toBeUndefined()
+    expect(pins.pinsFor(serverKey)).toHaveLength(1)
+
+    explorer.dispose()
+    pins.dispose()
+    connections.dispose()
+  })
+
+  it('propagates child-folder NOT_FOUND on a pinned table (e.g. Columns) to the owning pinned item with Remove missing pin recovery and ignores detached pinned folders in collapseAll', async () => {
+    const connections = new ConnectionService()
+    const connId = '99999999-9999-4999-8999-999999999998'
+    const conn2Id = '99999999-9999-4999-8999-999999999997'
+    connections.add(
+      { id: connId, server: 'child-notfound-sql', database: 'master', serverVersion: '16.0', generation: 1 },
+      { server: 'child-notfound-sql', database: 'master', authentication: 'sql', username: 'sa', trustServerCertificate: true }
+    )
+    connections.add(
+      { id: conn2Id, server: 'disconnect-sql', database: 'master', serverVersion: '16.0', generation: 1 },
+      { server: 'disconnect-sql', database: 'master', authentication: 'sql', username: 'sa', trustServerCertificate: true }
+    )
+    const pins = new ExplorerPinsService({})
+    const serverKey = serverTargetKey({ options: { server: 'child-notfound-sql', authentication: 'sql', username: 'sa' } })
+    const server2Key = serverTargetKey({ options: { server: 'disconnect-sql', authentication: 'sql', username: 'sa' } })
+    const orders = tableRef('Orders', 'Sales', 'dbo')
+    pins.pin(serverKey, { ref: orders, label: 'dbo.Orders', icon: 'table', sublabel: '(Sales)' })
+    pins.pin(server2Key, { ref: dbRef('AppData'), label: 'AppData', icon: 'database' })
+
+    let columnsMissing = true
+    const missingEvents: { label: string; serverKey: string; pinKey: string }[] = []
+    const explorer = new ExplorerService({
+      api: {
+        explorerChildren: vi.fn(async params => {
+          if (params.node.type === 'object' && params.node.object.kind === 'server') {
+            return { ok: true as const, value: { nodes: [{ ref: { type: 'folder' as const, owner: { kind: 'server' as const }, folder: 'databases' as const }, label: 'Databases', icon: 'folder' as const, hasChildren: true }], elapsedMs: 1 } }
+          }
+          if (params.node.type === 'object' && params.node.object.kind === 'table') {
+            return { ok: true as const, value: { nodes: [{ ref: { type: 'folder' as const, owner: orders, folder: 'columns' as const }, label: 'Columns', icon: 'folder' as const, hasChildren: true }], elapsedMs: 1 } }
+          }
+          if (params.node.type === 'folder' && params.node.folder === 'columns') {
+            if (columnsMissing) {
+              return { ok: true as const, value: { nodes: [], elapsedMs: 1, error: { code: 'NOT_FOUND' as const, message: 'Table dbo.Orders no longer exists.', retryable: false, action: 'refreshParent' as const } } }
+            }
+            return { ok: true as const, value: { nodes: [{ ref: { type: 'object' as const, object: { kind: 'column' as const, database: 'Sales', parent: { kind: 'table' as const, schema: 'dbo', name: 'Orders' }, name: 'Id' } }, label: 'Id', icon: 'symbol-field' as const, hasChildren: false }], elapsedMs: 1 } }
+          }
+          return { ok: true as const, value: { nodes: [], elapsedMs: 1 } }
+        }),
+        explorerCancel: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } }))
+      },
+      connections,
+      events: new EventBus(),
+      pins,
+      onMissingPin: info => { missingEvents.push(info) },
+      schedule: cb => cb()
+    })
+    await Promise.resolve(); await Promise.resolve()
+
+    // L1: Disconnecting server 2 detaches its pinnedFolder; collapseAll must NOT mark server 2's pinned folder collapsed
+    connections.disconnected(conn2Id)
+    explorer.collapseAll()
+    expect(pins.isCollapsed(server2Key)).toBe(false)
+    expect(pins.isCollapsed(serverKey)).toBe(true)
+
+    // Re-expand server 1's ★ Pinned -> pinned dbo.Orders -> Columns (which gets NOT_FOUND)
+    const pinnedFolder = explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'pinnedFolder' && n.connectionId === connId)!
+    explorer.expand(pinnedFolder.id)
+    const pinnedTable = explorer.settle().rows.nodes.find(n => n?.pinnedItem && n.label === 'dbo.Orders')!
+    explorer.expand(pinnedTable.id)
+    await Promise.resolve(); await Promise.resolve()
+    const columnsFolder = explorer.settle().rows.nodes.find(n => n?.kind === 'folder' && n.folder === 'columns' && n.parent === pinnedTable.id)!
+    explorer.expand(columnsFolder.id)
+    await Promise.resolve(); await Promise.resolve()
+
+    // M1: Pin stays intact, owning pinned table is marked (missing), Columns error row offers removePin, and onMissingPin fired
+    expect(pins.pinsFor(serverKey)).toHaveLength(1)
+    expect(explorer.node(pinnedTable.id)?.note?.label).toBe('(missing)')
+    expect(explorer.node(columnsFolder.id)?.error?.action).toBe('removePin')
+    const colsErrorRowId = syntheticId(columnsFolder.id, RowKind.Error)
+    expect(explorer.rowText(colsErrorRowId)).toContain('remove missing pin')
+    expect(missingEvents).toHaveLength(1)
+    expect(missingEvents[0]).toMatchObject({ label: 'dbo.Orders', serverKey, pinKey: pinnedTable.pinKey })
+
+    // Refreshing Columns once table is accessible clears (missing) on the owning pinned table
+    columnsMissing = false
+    explorer.refresh(columnsFolder.id)
+    await Promise.resolve(); await Promise.resolve()
+    expect(explorer.node(pinnedTable.id)?.note).toBeUndefined()
+    expect(explorer.node(columnsFolder.id)?.load).toBe('loaded')
+
+    // Triggering NOT_FOUND again and executing the error row's recovery action removes the missing pin
+    columnsMissing = true
+    explorer.refresh(columnsFolder.id)
+    await Promise.resolve(); await Promise.resolve()
+    expect(explorer.node(columnsFolder.id)?.error?.action).toBe('removePin')
+    explorer.retry(colsErrorRowId)
+    expect(pins.pinsFor(serverKey)).toHaveLength(0)
+
+    explorer.dispose()
+    pins.dispose()
+    connections.dispose()
+  })
+
+  it('fits the full documented limit (256 servers × 64 pins) in compact JSON, survives collapsing all servers, and refuses oversized states in pinObject', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'varia-pins-full-limit-'))
+    try {
+      const file = join(dir, 'explorer-pins.json')
+      const store = new ExplorerPinsStore(file)
+      let state = emptyExplorerPinsState()
+      const fixedNow = () => new Date('2026-12-13T00:00:00.000Z')
+      for (let s = 0; s < explorerPinsLimits.maxServers; s++) {
+        const key = `sqlserver:prod-sql-${String(s).padStart(3, '0')}.corp.local|sql|app_reader`
+        for (let p = 0; p < explorerPinsLimits.maxPinsPerServer; p++) {
+          const added = pinObject(state, key, {
+            ref: tableRef(`Orders_${p}`, `AppDb_${s % 8}`, 'dbo'),
+            label: `dbo.Orders_${p}`,
+            icon: 'table',
+            sublabel: `(AppDb_${s % 8})`
+          }, fixedNow)
+          expect(added.added, `server ${s} pin ${p}`).toBe(true)
+          state = added.state
+        }
+      }
+      expect(Object.keys(state.byServer)).toHaveLength(explorerPinsLimits.maxServers)
+      expect(serializedExplorerPinsBytes(state)).toBeLessThanOrEqual(explorerPinsLimits.fileBytes)
+
+      // Persist full documented limit and collapse every server's ★ Pinned folder: must still save cleanly
+      await store.save(state)
+      const collapsedAll = setPinnedFoldersCollapsed(state, Object.keys(state.byServer), true)
+      await store.save(collapsedAll)
+      const reloaded = await store.load()
+      expect(reloaded.warning).toBeUndefined()
+      expect(Object.keys(reloaded.state.byServer)).toHaveLength(explorerPinsLimits.maxServers)
+      expect(Object.keys(reloaded.state.collapsed ?? {})).toHaveLength(explorerPinsLimits.maxServers)
+
+      // Oversized pins approaching fileBytes must be refused by pinObject with limitReason: 'fileBytes'
+      let bigState = emptyExplorerPinsState()
+      const bigName = 'T'.repeat(120)
+      const bigDb = 'D'.repeat(120)
+      const bigLabel = 'L'.repeat(explorerPinsLimits.maxLabelChars)
+      const bigSublabel = 'S'.repeat(explorerPinsLimits.maxSublabelChars)
+      let hitFileBytes = false
+      outer: for (let s = 0; s < explorerPinsLimits.maxServers; s++) {
+        const key = `sqlserver:${'h'.repeat(480)}-${String(s).padStart(3, '0')}|sql|u`
+        for (let p = 0; p < explorerPinsLimits.maxPinsPerServer; p++) {
+          const res = pinObject(bigState, key, {
+            ref: tableRef(`${bigName}_${p}`, bigDb, 'dbo'),
+            label: bigLabel,
+            icon: 'table',
+            sublabel: bigSublabel
+          }, fixedNow)
+          if (!res.added) {
+            expect(res.limitReached).toBe(true)
+            expect(res.limitReason).toBe('fileBytes')
+            hitFileBytes = true
+            break outer
+          }
+          bigState = res.state
+        }
+      }
+      expect(hitFileBytes).toBe(true)
+      // And the accepted state right up to the refusal still saves cleanly even with all servers collapsed
+      const storeBig = new ExplorerPinsStore(join(dir, 'explorer-pins-big.json'))
+      await storeBig.save(setPinnedFoldersCollapsed(bigState, Object.keys(bigState.byServer), true))
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, heavyTimeout)
+
+  it('keeps ★ Pinned toggle, unpin, and Collapse All O(pins) with 100k loaded rows and 64 unloaded pins across 4 servers', async () => {
+    const serverCount = 4
+    const tablesPerServer = 25_000
+    const pageSize = 5_000
+    const connections = new ConnectionService()
+    const pins = new ExplorerPinsService({})
+    const serverIds: string[] = []
+    const serverKeys: string[] = []
+
+    for (let s = 0; s < serverCount; s++) {
+      const id = `00000000-0000-4000-8000-${String(s + 1).padStart(12, '0')}`
+      const name = `scale-sql-${s + 1}`
+      serverIds.push(id)
+      connections.add(
+        { id, server: name, database: 'master', serverVersion: '16.0', generation: 1 },
+        { server: name, database: 'master', authentication: 'sql', username: 'sa', trustServerCertificate: true }
+      )
+      const key = serverTargetKey({ options: { server: name, authentication: 'sql', username: 'sa' } })
+      serverKeys.push(key)
+      for (let p = 0; p < explorerPinsLimits.maxPinsPerServer; p++) {
+        pins.pin(key, {
+          ref: tableRef(`UnloadedPin_${s}_${p}`, 'UnloadedDb', 'dbo'),
+          label: `dbo.UnloadedPin_${s}_${p}`,
+          icon: 'table',
+          sublabel: '(UnloadedDb)'
+        })
+      }
+    }
+
+    const explorer = new ExplorerService({
+      api: {
+        explorerChildren: vi.fn(async params => {
+          if (params.node.type === 'object' && params.node.object.kind === 'server') {
+            return { ok: true as const, value: { nodes: [{ ref: { type: 'folder' as const, owner: { kind: 'server' as const }, folder: 'databases' as const }, label: 'Databases', icon: 'folder' as const, hasChildren: true }], elapsedMs: 1 } }
+          }
+          if (params.node.type === 'folder' && params.node.folder === 'databases') {
+            return { ok: true as const, value: { nodes: [{ ref: { type: 'object' as const, object: dbRef('BigDb') }, label: 'BigDb', icon: 'database' as const, hasChildren: true }], elapsedMs: 1 } }
+          }
+          if (params.node.type === 'object' && params.node.object.kind === 'database') {
+            return { ok: true as const, value: { nodes: [{ ref: { type: 'folder' as const, owner: dbRef('BigDb'), folder: 'tables' as const }, label: 'Tables', icon: 'folder' as const, hasChildren: true }], elapsedMs: 1 } }
+          }
+          if (params.node.type === 'folder' && params.node.folder === 'tables') {
+            const offset = params.cursor ? Number(params.cursor) : 0
+            const end = Math.min(tablesPerServer, offset + pageSize)
+            const nodes = []
+            for (let i = offset; i < end; i++) {
+              nodes.push({
+                ref: { type: 'object' as const, object: tableRef(`Table_${i}`, 'BigDb', 'dbo') },
+                label: `dbo.Table_${i}`,
+                icon: 'table' as const,
+                hasChildren: false
+              })
+            }
+            return { ok: true as const, value: { nodes, total: tablesPerServer, ...(end < tablesPerServer ? { cursor: String(end) } : {}), elapsedMs: 1 } }
+          }
+          return { ok: true as const, value: { nodes: [], elapsedMs: 1 } }
+        }),
+        explorerCancel: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } }))
+      },
+      connections,
+      events: new EventBus(),
+      pins,
+      limits: { pageSize, folderCap: tablesPerServer + 100, nodeBudget: serverCount * tablesPerServer + 50_000 },
+      schedule: cb => cb()
+    })
+
+    const flushAll = async () => {
+      for (let i = 0; i < 40; i++) await Promise.resolve()
+    }
+    await flushAll()
+
+    // Expand Databases -> BigDb -> Tables on all 4 servers so 100,000 table nodes are loaded in this.nodes
+    for (const connId of serverIds) {
+      const dbs = explorer.folderNode(connId, { kind: 'server' }, 'databases')!
+      explorer.expand(dbs)
+      await flushAll()
+      const dbNode = explorer.node(dbs)!.children![0]!
+      explorer.expand(dbNode.id)
+      await flushAll()
+      const tablesFolder = explorer.folderNode(connId, dbRef('BigDb'), 'tables')!
+      explorer.expand(tablesFolder)
+      await flushAll()
+      expect(explorer.node(tablesFolder)!.children!.length).toBe(tablesPerServer)
+    }
+    // Collapse Tables folders so flatten() stays small while all 100,000 nodes remain in ExplorerService's node table
+    for (const connId of serverIds) {
+      explorer.collapse(explorer.folderNode(connId, dbRef('BigDb'), 'tables')!)
+    }
+    explorer.settle()
+    expect(explorer.size).toBeGreaterThanOrEqual(serverCount * tablesPerServer)
+
+    const pinnedFolder0 = explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'pinnedFolder' && n.connectionId === serverIds[0])!
+    expect(pinnedFolder0.expanded).toBe(true)
+
+    // 1. Meter ★ Pinned toggle (collapse + expand): must NOT scan the 100k nodes
+    let tableLookups = 0
+    const origGet = explorer.table.get
+    explorer.table.get = function (id: number) { tableLookups++; return origGet.call(this, id) }
+    try {
+      tableLookups = 0
+      const toggleMeter = meterWork(() => {
+        explorer.collapse(pinnedFolder0.id)
+        explorer.expand(pinnedFolder0.id)
+        explorer.settle()
+      })
+      expect(tableLookups).toBeLessThan(1_000)
+      expect(toggleMeter.work.elements).toBeLessThan(5_000)
+
+      // 2. Meter single unpin on server 0: must only sync server 0 in O(pins), never scanning 100k nodes
+      tableLookups = 0
+      const firstPinKey = pins.pinsFor(serverKeys[0])[0]!.key
+      const unpinMeter = meterWork(() => {
+        pins.unpin(serverKeys[0], firstPinKey)
+        explorer.settle()
+      })
+      expect(tableLookups).toBeLessThan(1_000)
+      expect(unpinMeter.work.elements).toBeLessThan(5_000)
+
+      // 3. Meter Collapse All across all 4 servers: must batch pinned-folder collapse into ONE pins publish
+      let pinPublishes = 0
+      const unsub = pins.subscribe(() => { pinPublishes++ })
+      tableLookups = 0
+      const collapseStart = performance.now()
+      const collapseMeter = meterWork(() => {
+        explorer.collapseAll()
+        explorer.settle()
+      })
+      const collapseMs = performance.now() - collapseStart
+      unsub()
+      expect(pinPublishes).toBe(1)
+      expect(tableLookups).toBeLessThan(1_000)
+      expect(collapseMeter.work.elements).toBeLessThan(5_000)
+      expect(collapseMs).toBeLessThan(250)
+      for (const key of serverKeys) expect(pins.isCollapsed(key)).toBe(true)
+    } finally {
+      explorer.table.get = origGet
+      explorer.dispose()
+      pins.dispose()
+      connections.dispose()
+    }
+  }, heavyTimeout)
 })
