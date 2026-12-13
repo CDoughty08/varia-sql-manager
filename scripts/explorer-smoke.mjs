@@ -1488,7 +1488,7 @@ try {
     const hitMenu = menu('Search result')
     await expect(hitMenu).toBeVisible()
     await expect(objectSearchSelected(page)).toHaveAttribute('title', 'Reveal in Object Explorer: dbo.table2')
-    expect(await menuItemNames(hitMenu)).toEqual(['Reveal in Object Explorer', 'Select Top 1000 Rows', 'Script Table as', 'Copy'])
+    expect(await menuItemNames(hitMenu)).toEqual(['Reveal in Object Explorer', 'Select Top 1000 Rows', 'Script Table as', 'Compare With…', 'Copy'])
     await page.keyboard.press('Escape')
     await expect(hitMenu).toHaveCount(0)
     await expect(tabHits.nth(1)).toBeFocused()

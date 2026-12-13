@@ -445,7 +445,7 @@ describe('menu state', () => {
       'output.compareNextDifference', 'output.comparePreviousDifference', 'output.compareGoToPossibleMatch',
       // Stepping through the results' tabs: keys, the tabs' own arrow keys and the palette; Window › Go to Result… lists them.
       'output.nextResult', 'output.previousResult', 'output.nextResultView', 'output.previousResultView',
-      'explorer.newMultiServerQuery', 'explorer.newCrossEngineQuery', 'explorer.refreshSelected', 'explorer.clearMultiSelect', 'explorer.disconnectSelected', 'explorer.selectAllSqlServers', 'explorer.selectAllBigQueryProjects', 'explorer.toggleMultiSelect',
+      'explorer.newMultiServerQuery', 'explorer.newCrossEngineQuery', 'explorer.refreshSelected', 'explorer.clearMultiSelect', 'explorer.disconnectSelected', 'explorer.selectAllSqlServers', 'explorer.selectAllBigQueryProjects', 'explorer.toggleMultiSelect', 'explorer.compareWith',
       // Line and multi-cursor commands available from the F1 command palette (and Shortcuts) without crowding Edit › Advanced.
       'edit.deleteLines', 'edit.duplicateSelection', 'edit.insertLineAbove', 'edit.insertLineBelow', 'edit.joinLines', 'edit.sortLinesAscending', 'edit.sortLinesDescending', 'edit.removeDuplicateLines', 'edit.trimTrailingWhitespace', 'edit.moveSelectionToNextMatch', 'edit.addCursorAbove', 'edit.addCursorBelow', 'edit.addCursorsToLineEnds',
       // Browser tab keys and the palette: Go to Result 1 to 8 and the last, the same for query tabs and object inspector sections.

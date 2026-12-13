@@ -61,7 +61,7 @@ export const guideCatalog = {
   'multi-server-query': {
     title: 'Run queries across multiple servers',
     summary: 'Select several SQL Servers or BigQuery projects, pick a run mode, or compare both engines side by side.',
-    keywords: ['multi-server', 'multiple servers', 'cross-engine', 'transaction', 'fire and forget', 'combined', 'summary', 'read-only', 'dialect', 'BigQuery', 'SQL Server'],
+    keywords: ['multi-server', 'multiple servers', 'cross-engine', 'transaction', 'fire and forget', 'combined', 'summary', 'read-only', 'dialect', 'BigQuery', 'SQL Server', 'compare', 'schema diff', 'object diff'],
     sections: [
       { id: 'select', title: 'Select servers in Object Explorer' },
       { id: 'modes', title: 'Choose a run mode' },
@@ -73,6 +73,7 @@ export const guideCatalog = {
       { id: 'explorer.toggleMultiSelect', context: 'explorerServer' },
       { id: 'explorer.newMultiServerQuery', context: 'workbench' },
       { id: 'explorer.newCrossEngineQuery', context: 'workbench' },
+      { id: 'explorer.compareWith', context: 'workbench' },
       { id: 'query.execute', context: 'queryEditor' },
       { id: 'query.cancel', context: 'queryEditor' },
       { id: 'output.compare', context: 'resultsGrid' }
@@ -86,6 +87,7 @@ export const guideCatalog = {
       'src/renderer/src/dialogs/MultiExecuteDialog.tsx',
       'src/renderer/src/results/MultiRunSummary.tsx',
       'src/renderer/src/editor-groups/server-drop.ts',
+      'src/renderer/src/diff/',
       'backend/Varia.Backend/MultiQuery/',
       'docs/multi-server-query.md'
     ]

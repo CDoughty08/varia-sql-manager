@@ -807,6 +807,11 @@ Script As serves BigQuery's tables, snapshots, views, materialized views, extern
   in the dataset's location under the connection's maximum bytes billed, else the one the prompts set. The object's name is a
   query parameter. No DDL ever runs.
 - A new query window opens on the object's dataset when it is in the billing project.
+- **Compare With…** (`explorer.compareWith`, from Object Explorer, Search Objects, or the Command Palette) reads BigQuery
+  views, materialized views, and routines through free `bigquery.properties` metadata (`tables.get` / `routines.get`,
+  0 bytes billed) and marks them with a **Free metadata** pill. For BigQuery tables and external tables, Compare With…
+  runs a free `estimateOnly` dry run first and always shows an explicit cost confirmation prompt (on both initial open
+  and Refresh) before executing any billed `INFORMATION_SCHEMA` DDL query.
 
 ### Properties
 

@@ -13635,3 +13635,41 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   .tab-style-card.is-active .tab-style-card-top, .tab-style-card.is-active .tab-style-card-sub { color: HighlightText; }
   .tab-studio-live-dot { forced-color-adjust: none; background: CanvasText; }
 }
+/* Object / Schema Diff document (QOL-14): fixed-height toolbar & metadata headers above Monaco Diff Editor. */
+.object-diff-document { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); color: var(--varia-foreground); overflow: clip; }
+.object-diff-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-2); background: var(--varia-toolbar-background); border-bottom: 1px solid var(--varia-editorGroup-border); font-size: var(--varia-size-xs); overflow-x: auto; overflow-y: hidden; }
+.object-diff-toolbar-status { display: flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.object-diff-toolbar-actions { display: flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
+.object-diff-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-xs); white-space: nowrap; cursor: pointer; }
+.object-diff-btn:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); }
+.object-diff-btn:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.object-diff-btn:disabled { opacity: 0.45; cursor: default; }
+.object-diff-btn-active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-focusBorder); }
+.object-diff-sep { width: 1px; height: 14px; background: var(--varia-editorGroup-border); margin: 0 2px; flex-shrink: 0; }
+.object-diff-headers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex-shrink: 0; background: var(--varia-editorWidget-background); border-bottom: 1px solid var(--varia-editorGroup-border); }
+.object-diff-side-header { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px var(--varia-space-3); }
+.object-diff-side-header + .object-diff-side-header { border-left: 1px solid var(--varia-editorGroup-border); }
+.object-diff-side-top { display: flex; align-items: center; gap: var(--varia-space-1); min-height: 18px; min-width: 0; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); flex-wrap: nowrap; overflow: hidden; }
+.object-diff-side-role { flex-shrink: 0; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--varia-foreground); }
+.object-diff-side-server { font-weight: 500; color: var(--varia-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.object-diff-side-db { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.object-diff-side-object { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.object-diff-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; overflow: clip; }
+.object-diff-editor-slot { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: clip; }
+.object-diff-monaco-host { position: absolute; inset: 0; }
+.object-diff-empty { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: var(--varia-space-4); overflow: auto; }
+.object-diff-cost-card { max-width: 560px; width: 100%; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-4); background: var(--varia-editorWidget-background); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
+.object-diff-cost-heading { display: flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-warningForeground); }
+.object-diff-cost-heading h3 { margin: 0; font-size: var(--varia-size-md); color: var(--varia-foreground); }
+.object-diff-cost-details { display: flex; flex-direction: column; gap: var(--varia-space-2); font-size: var(--varia-size-sm); color: var(--varia-foreground); }
+.object-diff-cost-lead, .object-diff-cost-note { margin: 0; line-height: 1.45; }
+.object-diff-cost-note { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.object-diff-cost-list { margin: 0; padding: var(--varia-space-2) var(--varia-space-3); list-style: none; display: flex; flex-direction: column; gap: var(--varia-space-1); background: var(--varia-editor-background); border: 1px solid var(--varia-editorGroup-border); border-radius: var(--varia-radius-sm); }
+.object-diff-cost-item { display: flex; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; font-size: var(--varia-size-xs); }
+.object-diff-cost-target { min-width: 0; overflow-wrap: anywhere; }
+.object-diff-cost-bytes { font-family: var(--varia-font-mono); color: var(--varia-warningForeground); white-space: nowrap; }
+.object-diff-cost-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
+.object-diff-cost-actions button:not(.primary) { border-color: var(--varia-button-border); }
+@media (forced-colors: active) {
+  .object-diff-btn-active { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+}

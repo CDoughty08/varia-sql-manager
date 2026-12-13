@@ -51,6 +51,7 @@ import { compareContribution } from '../../src/renderer/src/contributions/compar
 import { ResultsSearchService } from '../../src/renderer/src/results/search'
 import { browserTimers } from '../../src/renderer/src/core/timers'
 import { explorerContribution } from '../../src/renderer/src/contributions/explorer'
+import { ObjectDiffService } from '../../src/renderer/src/diff/ObjectDiffService'
 import { outputContribution } from '../../src/renderer/src/contributions/output'
 import { messagesContribution } from '../../src/renderer/src/contributions/messages'
 import { editorContribution } from '../../src/renderer/src/contributions/editor'
@@ -623,6 +624,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const sqlDiagnostics = { getSnapshot: () => ({ documents: new Map() }), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined }
   // BigQuery's estimate chip: no estimates (the cost service's own tests cover it).
   const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {} }
+  const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, notifications, timers: options.timers })
   const workbench = {
     sqlLanguage,
     indexCompletion,
@@ -710,6 +712,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     proxyDocuments,
     credentialDocuments,
     objectSearch,
+    objectDiff,
     inspector,
     workspace
   }
@@ -821,6 +824,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     agentOverview.dispose()
     agentJobs.dispose()
     objectSearch.dispose()
+    objectDiff.dispose()
     inspector.dispose()
     bookmarks.dispose()
     editorDialogs.dispose()
@@ -919,6 +923,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     agentOverview,
     agentJobs,
     objectSearch,
+    objectDiff,
     inspector,
     live,
     focusEditor,

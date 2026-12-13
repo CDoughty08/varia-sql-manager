@@ -642,15 +642,16 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** Where a new tab on `connectionId` starts when nothing names a database: SQL Server's in master, BigQuery's with no
    *  default dataset. */
   defaultDatabase(connectionId: string | undefined): string { return connectionId && this.options.provider?.(connectionId) === 'bigquery' ? '' : 'master' }
-  newQuery(sql = '', name?: string, connectionId: string | null = this.active?.connectionId ?? null, database?: string, unsaved = false): QueryDocument {
+  newQuery(sql = '', name?: string, connectionId: string | null = this.active?.connectionId ?? null, database?: string, unsaved = false, provider?: ProviderId): QueryDocument {
     const conn = connectionId ?? undefined
     const inheritActiveDb = connectionId === undefined || (conn !== undefined && conn === this.active?.connectionId)
-    const db = database ?? (inheritActiveDb ? (this.active?.database || this.defaultDatabase(conn)) : this.defaultDatabase(conn))
-    return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, db, conn, unsaved)
+    const fallbackDb = conn ? this.defaultDatabase(conn) : (provider === 'bigquery' ? '' : 'master')
+    const db = database ?? (inheritActiveDb ? (this.active?.database || fallbackDb) : fallbackDb)
+    return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, db, conn, unsaved, undefined, undefined, provider)
   }
   /** `eol` is an opened file's line ending: the model takes it, normalizing a file whose line endings were mixed. */
-  create(name: string, sql: string, database: string, connectionId?: string, unsaved = false, file?: QueryDocument['file'], eol?: LineEnding): QueryDocument {
-    return this.add(name, sql, database, connectionId, unsaved, file, undefined, false, eol ?? this.options.newLineEnding)
+  create(name: string, sql: string, database: string, connectionId?: string, unsaved = false, file?: QueryDocument['file'], eol?: LineEnding, provider?: ProviderId): QueryDocument {
+    return this.add(name, sql, database, connectionId, unsaved, file, undefined, false, eol ?? this.options.newLineEnding, provider ? { provider } : {})
   }
   /** Opens a Same-Engine Multi-Server or Cross-Engine SELECT query tab. */
   openMultiQuery(o: OpenMultiQueryOptions, viewState?: editor.ICodeEditorViewState, secondaryViewState?: editor.ICodeEditorViewState): QueryDocument {
