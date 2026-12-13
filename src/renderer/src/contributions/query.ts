@@ -113,12 +113,15 @@ export function queryContribution(
           if (connectsFirst(tab.id)) events.emit({ type: 'query.connectRequested', tabId: tab.id, mode: 'statement' })
           return
         }
-        statementPreview?.clear()
         if (!statementPreview) {
-          return queries.execute(tab.id)
+          notifications?.notify({ severity: 'error', message: 'Statement resolution is unavailable.' })
+          return
         }
+        statementPreview.clear()
+        const version = queries.executionVersion(tab.id)
         const choice = await statementPreview.resolveForExecution(tab.id)
-        if (!executesAttached(tab.id)) return
+        if (!executesAttached(tab.id) || queries.executionVersion(tab.id) !== version) return
+        if ((choice.kind === 'statement' || choice.kind === 'selection') && !choice.current()) return
         if (choice.kind === 'selection') {
           return queries.execute(tab.id)
         }
