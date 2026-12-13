@@ -1455,6 +1455,14 @@ internal static class BigQueryFormatterChecks
                 && !r8h2DeclFinalOpt.Aborted && r8h2DeclFinalOpt.Report.Verified && r8h2DeclFinalOpt.Report.Idempotent
                 && r8h2DeclFinalOpt.FormattedSql == "DECLARE a INT64        DEFAULT 1;\nDECLARE longer_b INT64 DEFAULT 2  -- note",
                 $"R8-H2: Aligned SET/DECLARE runs with trailing '-- note' are 100% idempotent across ';' migration (setA={r8h2SetAlways.AbortReason}, setF={r8h2SetFinalOpt.AbortReason}, decA={r8h2DeclAlways.AbortReason}, decF={r8h2DeclFinalOpt.AbortReason})");
+
+            // R9-M1: Comment on `st.Value` followed by comment on `st.Semicolon` preserves comment order without reordering or abort
+            var r9m1 = Fmt("SET a = 1;\nSET b = 2 -- note\n; -- semi_note",
+                options: new { alignEquals = true });
+            check(!r9m1.Aborted && r9m1.Report.Verified && r9m1.Report.Idempotent
+                && r9m1.FormattedSql.IndexOf("-- note", StringComparison.Ordinal) >= 0
+                && r9m1.FormattedSql.IndexOf("-- note", StringComparison.Ordinal) < r9m1.FormattedSql.IndexOf("-- semi_note", StringComparison.Ordinal),
+                $"R9-M1: SET value comment followed by semicolon comment preserves order without abort (abort={r9m1.AbortReason}, got:\n{r9m1.FormattedSql})");
         }
 
         await Task.CompletedTask;

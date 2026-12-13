@@ -303,9 +303,9 @@ internal static class BqDmlDdlScriptFormatter
 
     private static Doc BuildStatementRhsWithSemicolon(Doc valueDoc, Doc semiDoc)
     {
-        // R8-H2: Hoist a trailing LineSuffixDoc off valueDoc to AFTER semiDoc (e.g. `SET b = 2 -- note` + `;` -> `2;  -- note`)
-        // so TryRenderDocFlatWithSuffix sees identical structure on Pass 1 and Pass 2 across `;` insertion/omission!
-        if (semiDoc is not EmptyDoc && valueDoc.HasForcedBreak)
+        // R8-H2 & R9-M1: Hoist a trailing LineSuffixDoc off valueDoc to AFTER semiDoc ONLY when semiDoc is a bare
+        // comment-free `;` (`Doc.Text(";")`) so comments on `st.Semicolon` are never reordered past `valTrail`!
+        if (semiDoc is TextDoc { Value: ";" } && valueDoc.HasForcedBreak)
         {
             var (valCore, valTrail) = BqLayoutHelpers.SplitTrailingCommentDoc(valueDoc);
             if (valTrail is LineSuffixDoc)
