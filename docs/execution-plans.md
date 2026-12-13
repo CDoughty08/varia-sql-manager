@@ -8,7 +8,8 @@ works, what it needs from SQL Server, and its limits. The [Limits](#limits) sect
 
 The Execution Plan output and `.sqlplan` documents share one Pixi viewer. Open a captured Actual, Live or Estimated
 plan in the query’s output, or open a saved `.sqlplan` file. The original XML is never changed and stays available from
-the plan document.
+the plan document. In a short output area, scroll the estimate details, toolbar or outline to reach the remaining
+controls. Drag the separator toward the editor to give the graph more space.
 
 ### Canvas
 

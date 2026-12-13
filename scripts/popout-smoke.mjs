@@ -79,6 +79,26 @@ const center = box => [box.x + box.width / 2, box.y + box.height / 2]
 
 try {
   await ready()
+  // When Windows times out moving a query, Playwright can still be waiting for the click to return.
+  // Separate a slow native open from a blocked renderer or a hidden child waiting for its first frame.
+  page.on('console', message => { if (message.text().startsWith('Query window timing:')) console.log(message.text()) })
+  await page.evaluate(() => {
+    const log = (...values) => console.log('Query window timing:', ...values)
+    const open = window.open
+    let sequence = 0
+    window.open = function (...args) {
+      if (!args[1]?.startsWith('varia-editor-')) return Reflect.apply(open, this, args)
+      const index = ++sequence, start = performance.now()
+      log(index, 'opening', document.visibilityState)
+      const child = Reflect.apply(open, this, args)
+      log(index, 'opened after', Math.round(performance.now() - start), 'ms', child?.document.visibilityState)
+      child?.requestAnimationFrame(() => log(index, 'first frame after', Math.round(performance.now() - start), 'ms', child.document.visibilityState))
+      return child
+    }
+    new PerformanceObserver(list => {
+      for (const task of list.getEntries()) if (task.duration >= 1000) log('renderer task', Math.round(task.duration), 'ms')
+    }).observe({ type: 'longtask' })
+  })
   await toolbarButton(page, 'Connect').click()
   const { window: connectWin, dialog: connectDialog } = await connectDialogWindow(application)
   await connectDialog.getByLabel('Server Name', { exact: true }).fill('server-a')

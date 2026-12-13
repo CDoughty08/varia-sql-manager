@@ -7,9 +7,9 @@ import { parseCalls } from './fixtures/call-log.mjs'
 import { explorerLines, explorerRow, explorerTree } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, anyResultGrid, resultIdOf, backendReady, closeDocumentButton, connectDialogWindow, documentTab, documentTabs, editorStatus, editorText as editorTextOf, emptyState, emptyStateIcon, emptyStateTitle, errorMessages,
-  editorGroups, environmentPill, executingMark, explorerFooter, explorerToolbar, kindIcon, messageLines, messages, openMenus, outputStatus, outputView, paneMenuButton, part, primaryAction, queryBar, queryBarButton, queryConnection, queryDatabase, queryPlanButton, queryPlanMenu, queryPlanOption, queryServer,
+  editorGroups, environmentPill, executingMark, explorerFooter, explorerToolbar, kindIcon, messageLines, messages, messagesStrip, openMenus, outputSash, outputStatus, outputView, paneMenuButton, part, primaryAction, queryBar, queryBarButton, queryConnection, queryDatabase, queryPlanButton, queryPlanMenu, queryPlanOption, queryServer,
   queryStatus, readOnlyMark, resultGrid, selectOpenDocument, statusChips, submitConnect, tabNameBox, toolbar, toolbarButton, unsavedMark, workspaceEmpty, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
-import { pinStackedResults } from './fixtures/results-pane.mjs'
+import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'electron-profile-'))
@@ -699,6 +699,10 @@ try {
   await queryDatabase(page).selectOption('AppData')
   await typeSql('BATCH_STATS_FIXTURE')
   await queryBarButton(page, /Execute/).click()
+  // At the default split on a small display, the strip stays closed to keep room for the grid.
+  await expect(messagesStrip(page)).toBeVisible()
+  await enlargeOutput(page)
+  await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
   await expect(messages(page)).toContainText('logical reads 2')
   await expect(messages(page)).toContainText('CPU time = 1 ms')
   // A run with errors stays on Results, with the Messages strip open under them: its error inline in red in SSMS's
@@ -747,6 +751,7 @@ try {
   await queryBarButton(page, /Execute/).click()
   await expect(resultGrid(page, 'Result 2')).toContainText('<ShowPlanXML xmlns=')
   await expect(page.locator('ShowPlanXML')).toHaveCount(0)
+  await outputSash(page).dblclick()
   await typeSql('SELECT 1;')
   await queryBarButton(page, /Execute/).click()
 

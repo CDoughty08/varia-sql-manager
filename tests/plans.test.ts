@@ -80,6 +80,16 @@ describe('execution plans', () => {
     const value = validateResult('plans.parse', { version: '', build: '', notices: [], statements: [{ id: 's', text: '', type: '', warnings: [], nodes: [minimal] }] }) as { statements: PlanStatement[] }
     expect(value.statements[0].nodes[0]).toMatchObject({ parentId: null, actualRows: null, elapsedMs: null })
   })
+  it('keeps the fitted plan visible when a short or narrow split has less space than the usual margins', () => {
+    const plan = { x: 10, y: 20, width: 400, height: 200 }
+    for (const [width, height] of [[240, 60], [44, 120]]) {
+      const camera = fit(plan, width, height)
+      expect(camera.scale).toBeCloseTo(0.75 * Math.min(width / plan.width, height / plan.height))
+      expect(camera.x + (plan.x + plan.width / 2) * camera.scale).toBeCloseTo(width / 2)
+      expect(camera.y + (plan.y + plan.height / 2) * camera.scale).toBeCloseTo(height / 2)
+    }
+    expect(fit(plan, 400, 300).scale).toBeCloseTo((400 - 48) / 400)
+  })
   it('zooms about the pointer, clamps extremes and fits bounds on both axes', () => {
     const before = { x: -10, y: 35, scale: 0.8 }, after = zoomAt(before, 130, 200, 2)
     expect((130 - before.x) / before.scale).toBeCloseTo((130 - after.x) / after.scale)
