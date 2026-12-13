@@ -3,6 +3,7 @@ import { clampSplitWidth } from '../kit/resizable-split'
 import { gridLimits as g } from '../grid/constants'
 import { formatJson, formatXml } from './doc-format'
 import { formatCount } from './status'
+import type { ResultHandle } from './ResultClient'
 import type { EntryKey } from './ResultsService'
 
 export type PreviewLanguage = 'auto' | 'json' | 'xml' | 'sql' | 'plaintext'
@@ -131,12 +132,19 @@ export function previewChunkEnd(text: string, at: number, size: number = g.docum
   return end
 }
 
+/** A row number can name a different value after a view or BigQuery residence changes. */
+export function previewSource(handle: ResultHandle): string {
+  const key = handle.key
+  return [key?.generation, key?.resultId, key?.view, handle.getSnapshot().revision ?? 0].join(':')
+}
+
 /** Request sent when a user clicks a structured cell, double-clicks a cell, or picks Preview Cell from the grid menu. */
 export interface CellPreviewRequest {
   readonly tabId: string
   readonly entry: EntryKey
   readonly row: number
   readonly column: number
+  readonly source?: string
 }
 
 interface ListenerEntry {
@@ -159,6 +167,9 @@ class CellPreviewBus {
     if (delivered) this.latest.delete(request.tabId)
     else this.latest.set(request.tabId, request)
   }
+  peek(tabId: string): CellPreviewRequest | undefined { return this.latest.get(tabId) }
+  pending(tabId: string): boolean { return this.latest.has(tabId) }
+  clearAll(): void { this.latest.clear() }
   /** Reads and clears a pending request for `tabId` (used when CellPreviewPanel mounts right after opening). */
   take(tabId: string): CellPreviewRequest | undefined {
     const found = this.latest.get(tabId)
@@ -166,8 +177,8 @@ class CellPreviewBus {
     return found
   }
   /** Drops any buffered request for `tabId` (when a query re-runs or its tab closes). */
-  clear(tabId: string): void {
-    this.latest.delete(tabId)
+  clear(tabId: string, entry?: EntryKey): void {
+    if (entry === undefined || this.latest.get(tabId)?.entry === entry) this.latest.delete(tabId)
   }
   subscribe(listener: (request: CellPreviewRequest) => void, tabId?: string): () => void {
     const entry: ListenerEntry = { tabId, fn: listener }

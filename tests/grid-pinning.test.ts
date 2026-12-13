@@ -94,7 +94,7 @@ function mountGrid(o: {
   } as unknown as ResultDescriptor
   const onSelection = vi.fn(), onCopy = vi.fn()
   const view = new GridView({
-    root, scroller, handle, client: { windowsInFlight: 0 }, descriptor: desc, state, entry: 'e1',
+    root, scroller, handle, descriptor: desc, state, entry: 'e1',
     resultNumber: 1, resultCount: 1, platform: 'win32',
     ...(o.transposed ? { transposed: true } : {}),
     ...(o.onHiddenMatch ? { onHiddenMatch: o.onHiddenMatch } : {}),
@@ -753,7 +753,7 @@ describe('ColumnPickerPopover and toolbar command routing', () => {
     const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, widths: Float64Array.from([100, 100, 100]) }
     const desc = { generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'diff', columns: [...cols], rowsRead: 5, rowsStored: 5, rowsAvailable: 5, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor
     const view = new GridView({
-      root, scroller, handle, client: { windowsInFlight: 0 }, descriptor: desc, state, entry: 'd1',
+      root, scroller, handle, descriptor: desc, state, entry: 'd1',
       resultNumber: 1, resultCount: 1, platform: 'win32',
       onSelection: () => {}, onFirstCell: () => {}, onCopy: () => {}, onEscape: () => false,
       onStatus: () => {}, onError: e => { throw e }, onOpenValue: () => {}, onSort: () => {}, onFilter: () => {}
@@ -863,7 +863,7 @@ describe('PR #962 review regression coverage', () => {
     const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, widths: Float64Array.from([100, 100, 100, 100, 100]), columnLayout: { pinned: [], hidden: [3] } }
     const desc = { generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'diff', columns: [...cols], rowsRead: 4, rowsStored: 4, rowsAvailable: 4, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor
     const view = new GridView({
-      root, scroller, handle, client: { windowsInFlight: 0 }, descriptor: desc, state, entry: 'd-hidden',
+      root, scroller, handle, descriptor: desc, state, entry: 'd-hidden',
       resultNumber: 1, resultCount: 1, platform: 'win32',
       onSelection: () => {}, onFirstCell: () => {}, onCopy: () => {}, onEscape: () => false,
       onStatus: () => {}, onError: e => { throw e }, onOpenValue: () => {}, onSort: () => {}, onFilter: () => {}

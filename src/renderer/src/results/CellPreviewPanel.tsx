@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { editor as MonacoEditor } from 'monaco-editor'
-import type { ResultColumn } from '../../../shared/contracts'
+import type { PrettyCache, PreviewOptions, TargetCell } from './CellPreviews'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isElement } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
@@ -17,25 +17,15 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import {
   cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText,
   countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent,
-  inspectPreviewText, previewChunkEnd, previewWorkerThreshold, type PreviewLanguage, type ResolvedPreviewLanguage
+  inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold, type CellPreviewRequest, type PreviewLanguage, type ResolvedPreviewLanguage
 } from './cell-preview'
 import type { CellValue } from './ResultClient'
 import { entryOf, type EntryKey, type TabResults } from './ResultsService'
-import { formatCount, plural, truncationLimitFor, type CellCapLimits } from './status'
+import { formatCount, plural, truncationLimitFor } from './status'
 
 const widthSaveDelay = 300
 const languageLabels: Readonly<Record<ResolvedPreviewLanguage, string>> = { json: 'JSON', xml: 'XML', sql: 'SQL', plaintext: 'Plain Text' }
 
-interface TargetCell { readonly entry: EntryKey; readonly row: number; readonly column: number }
-interface ExplicitTarget { readonly cell: TargetCell; readonly baseSig: string }
-interface PrettyCache { readonly lang: 'json' | 'xml'; readonly text: string; readonly formatted: boolean }
-interface PinnedSnapshot {
-  readonly cell: TargetCell
-  readonly column: ResultColumn
-  readonly raw: CellValue
-  readonly pretty?: PrettyCache
-  readonly cellCaps?: CellCapLimits
-}
 interface LoadedCell {
   readonly key: string
   readonly raw: CellValue
@@ -91,7 +81,7 @@ export default function CellPreviewPanel({
   const [room, setRoom] = useState<{ results: number; beside: number } | undefined>(undefined)
   useLayoutEffect(() => {
     const host = panel.current?.parentElement
-    if (!host) return
+    if (!paneVisible || !host) return
     const measure = () => {
       const siblings = host.querySelectorAll<HTMLElement>(':scope > .column-profile, :scope > .pivot-panel')
       let beside = 0
@@ -103,7 +93,7 @@ export default function CellPreviewPanel({
     const targets: Element[] = [host, ...host.querySelectorAll(':scope > .column-profile, :scope > .pivot-panel')]
     const watch = observeResize(targets, measure)
     return () => watch.dispose()
-  }, [profileOpen, pivotOpen, docksLeft])
+  }, [profileOpen, pivotOpen, docksLeft, paneVisible])
   const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
   const width = cellPreviewWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside)
 
@@ -120,7 +110,7 @@ export default function CellPreviewPanel({
   if (side.current !== docksLeft) {
     side.current = docksLeft
     const host = panel.current?.parentElement
-    if (host) {
+    if (host && paneVisible) {
       const active = host.ownerDocument.activeElement
       const scrolls: [Element, number, number][] = []
       for (const element of host.querySelectorAll('.rg-scroll, .rs-stack, .rt-strip, .profile-cards')) if (element.scrollTop || element.scrollLeft) scrolls.push([element, element.scrollTop, element.scrollLeft])
@@ -148,12 +138,25 @@ export default function CellPreviewPanel({
 
   // Follow the grid's active cell, or stay on a frozen pinned snapshot; explicit preview requests (link click / double-click / menu) unpin.
   useSyncExternalStore(results.selections.subscribe, results.selections.getSnapshot)
-  const [pinned, setPinned] = useState<PinnedSnapshot | undefined>(undefined)
-  const [explicit, setExplicit] = useState<ExplicitTarget | undefined>(undefined)
-  const [languageChoice, setLanguageChoice] = useState<PreviewLanguage>('auto')
-  const [formatMode, setFormatMode] = useState<'pretty' | 'raw'>('pretty')
-  const [wordWrap, setWordWrap] = useState(true)
-  const [showWhitespace, setShowWhitespace] = useState(false)
+  const { previews } = results
+  const { queryId } = tab
+  const listen = useCallback((notify: () => void) => previews.subscribe(tabId, notify), [previews, tabId])
+  const state = useSyncExternalStore(listen, () => previews.get(tabId, queryId))
+  const { pinned } = state
+  useLayoutEffect(() => paneVisible ? previews.show(tabId, queryId) : undefined, [previews, paneVisible, tabId, queryId])
+  useEffect(() => {
+    if (!paneVisible || !state.notice) return
+    const notice = previews.takeNotice(tabId, queryId)
+    if (!notice) return
+    const name = documents.get(tabId)?.name || 'this query'
+    workbench.notifications.notify({
+      key: 'cell-preview:' + tabId,
+      severity: notice === 'released' ? 'info' : 'warning',
+      message: notice === 'released'
+        ? `Varia released the Cell Preview pin in ${name} to free space. Preview now follows your selection.`
+        : `There is not enough space to pin this value in ${name}. Unpin another cell and try again.`
+    })
+  }, [paneVisible, state.notice, previews, queryId, tabId, documents, workbench.notifications])
   const [copiedNote, setCopiedNote] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const mountedRef = useRef(true)
@@ -169,57 +172,75 @@ export default function CellPreviewPanel({
   const activeEntry = entryOf(tab.sets, shownEntry) ?? entryOf(tab.sets, results.focusedEntry(tabId)?.key) ?? tab.sets[0]
   const activeSelection = activeEntry ? results.selection(tabId, activeEntry.key) : undefined
   const tabSelectionSig = selectionSignature(activeEntry?.key, activeSelection)
-  const tabSelectionSigRef = useRef(tabSelectionSig)
-  tabSelectionSigRef.current = tabSelectionSig
-
-  // Consume any buffered request on mount (StrictMode-safe inside useEffect) and subscribe per-tab for live requests.
-  useEffect(() => {
+  const resolveRequest = useCallback((request?: CellPreviewRequest) => {
+    if (!request) return
+    const entry = entryOf(tab.sets, request.entry)
+    if (!entry || !entry.descriptor.columns[request.column]) return
+    const drawn = results.drawnViewOf(tabId, entry.key) ?? entry.handle
+    const snapshot = drawn.getSnapshot()
+    if (snapshot.state === 'lost' || snapshot.state === 'released' || request.row < 0 || request.row >= snapshot.rowsAvailable) return
+    const source = previewSource(drawn)
+    if (request.source !== undefined && request.source !== source) return
+    return { entry, source }
+  }, [tab.sets, results, tabId])
+  const pendingRequest = !!resolveRequest(cellPreviewRequests.peek(tabId))
+  useLayoutEffect(() => {
+    const preview = (request: CellPreviewRequest) => {
+      const resolved = resolveRequest(request)
+      if (!resolved) return
+      const { entry, source } = resolved
+      const { row, column } = request
+      const baseSig = selectionSignature(entry.key, results.selection(tabId, entry.key))
+      previews.change(tabId, queryId, entry.key, entry.handle, entry.handle.getSnapshot().revision ?? 0, {
+        explicit: { cell: { entry: entry.key, row, column }, baseSig, source }
+      })
+    }
     const initial = cellPreviewRequests.take(tabId)
-    if (initial) {
-      setPinned(undefined)
-      setExplicit({ cell: { entry: initial.entry, row: initial.row, column: initial.column }, baseSig: tabSelectionSigRef.current })
-    }
-    return cellPreviewRequests.subscribe(request => {
-      setPinned(undefined)
-      setExplicit({ cell: { entry: request.entry, row: request.row, column: request.column }, baseSig: tabSelectionSigRef.current })
-    }, tabId)
-  }, [tabId])
+    if (initial) preview(initial)
+    return cellPreviewRequests.subscribe(preview, tabId)
+  }, [previews, tabId, queryId, results, resolveRequest])
 
-  // Clear explicit override only when THIS tab's selection actually moves or the shown result tab switches away.
-  useEffect(() => {
-    if (!explicit) return
-    if (tabSelectionSig !== explicit.baseSig || (shownEntry !== undefined && shownEntry !== explicit.cell.entry)) {
-      setExplicit(undefined)
-    }
-  }, [explicit, tabSelectionSig, shownEntry])
-
-  // Drop an unpinned explicit target if its result set was closed while other results remain open.
-  const validExplicit = explicit && entryOf(tab.sets, explicit.cell.entry) ? explicit.cell : undefined
-
-  const target: TargetCell | undefined = pinned?.cell
-    ?? validExplicit
+  const entry = pinned ? entryOf(tab.sets, pinned.cell.entry) : activeEntry
+  const base = entry?.handle
+  const revision = base?.getSnapshot().revision ?? 0
+  const saved = entry && state.options.get(entry.key)
+  const options = saved && saved.base === base && saved.revision === revision ? saved : undefined
+  const change = (patch: PreviewOptions) => {
+    if (entry && base) previews.change(tabId, queryId, entry.key, base, revision, patch)
+  }
+  const explicit = options?.explicit
+  const validExplicit = explicit && explicit.baseSig === tabSelectionSig &&
+    resolveRequest({ tabId, ...explicit.cell, source: explicit.source }) ? explicit.cell : undefined
+  const target: TargetCell | undefined = pinned?.cell ?? validExplicit
     ?? (activeEntry && activeSelection ? { entry: activeEntry.key, row: activeSelection.active.row, column: activeSelection.active.column } : undefined)
-  const targetKey = target ? `${target.entry}:${target.row}:${target.column}` : ''
-  const prevTargetKey = useRef(targetKey)
-  useEffect(() => {
-    if (prevTargetKey.current !== targetKey) {
-      prevTargetKey.current = targetKey
-      setLanguageChoice('auto')
-    }
-  }, [targetKey])
+  const { formatMode = 'pretty', wordWrap = true, showWhitespace = false, language } = options ?? {}
+  // A prepared sort can be ahead of the grid. Read the same row order that received the click.
+  const view = useSyncExternalStore(listen, () => entry && !pinned ? results.drawnViewOf(tabId, entry.key) : undefined)
+  const handle = view ?? base
+  const drawnSource = handle ? previewSource(handle) : ''
+  const sameCell = language && target && language.row === target.row && language.column === target.column && (!!pinned || language.source === drawnSource)
+  const languageChoice = sameCell ? language.choice : 'auto'
+  useLayoutEffect(() => {
+    if (!options || !entry || pinned || pendingRequest || previews.get(tabId, queryId) !== state) return
+    const clearTarget = explicit && !validExplicit
+    const clearLanguage = language && !sameCell
+    if (clearTarget || clearLanguage) previews.change(tabId, queryId, entry.key, options.base, revision,
+      { ...clearTarget ? { explicit: undefined } : {}, ...clearLanguage ? { language: undefined } : {} })
+  }, [previews, tabId, queryId, entry, revision, state, options, pinned, pendingRequest, explicit, validExplicit, language, sameCell])
 
-  const pinnedMissing = !!pinned && !entryOf(tab.sets, pinned.cell.entry)
-  const entry = target ? entryOf(tab.sets, target.entry) : activeEntry
-  const view = entry ? results.sortOf(tabId, entry.key)?.view : undefined
-  const handle = view ?? entry?.handle
+  // A pin belongs to the original result and survives sorting and filtering. A new Pivot, comparison or BigQuery
+  // residence can keep the same entry key while replacing those rows, even while the panel is hidden.
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noSnapshot)
   const held = !!snapshot && snapshot.state !== 'released' && snapshot.state !== 'lost'
-  const columnInfo = pinned && !pinnedMissing ? pinned.column : entry && target ? entry.descriptor.columns[target.column] : undefined
+  const pinnedMissing = !!pinned && (!held || pinned.base !== entry?.handle || pinned.revision !== (snapshot?.revision ?? 0))
+  useEffect(() => {
+    if (pinned && pinnedMissing) previews.unpin(tabId, pinned)
+  }, [pinnedMissing, pinned, previews, tabId])
+  const columnInfo = pinned ? (pinnedMissing ? undefined : pinned.column) : entry && target ? entry.descriptor.columns[target.column] : undefined
   const rowValid = pinned ? !pinnedMissing : (!!target && !!snapshot && target.row >= 0 && target.row < snapshot.rowsAvailable)
 
   // Load the cell's raw text from the results worker when unpinned, holding the view and cancelling stale requests on fast navigation.
-  const handleIdentity = handle?.key ? `${handle.key.generation}:${handle.key.resultId}:${handle.key.view ?? ''}` : (handle === view ? 'v' : 'b')
-  const liveCellKey = !pinned && entry && target && handle && held && rowValid ? `${entry.key}|${handleIdentity}|${snapshot.revision ?? 0}|${target.row}|${target.column}` : ''
+  const liveCellKey = paneVisible && !pendingRequest && !pinned && entry && target && handle && held && rowValid ? `${queryId}|${entry.key}|${drawnSource}|${target.row}|${target.column}` : ''
   const cellKey = pinned && !pinnedMissing && held ? `pinned|${pinned.cell.entry}|${pinned.cell.row}|${pinned.cell.column}` : liveCellKey
   const [loaded, setLoaded] = useState<LoadedCell | undefined>(undefined)
 
@@ -242,9 +263,9 @@ export default function CellPreviewPanel({
       setLoaded({ key: liveCellKey, raw: { text: '', isNull: false, truncated: false, error: true, formatted: false }, loading: false, error: error instanceof Error ? error.message : String(error) })
     }).finally(() => release?.())
     return () => { abort.abort(); release?.() }
-  }, [liveCellKey, handle, view, entry, results, tabId, target?.row, target?.column])
+  }, [liveCellKey, handle, view, entry?.key, results, tabId, target?.row, target?.column])
 
-  const currentLoaded: LoadedCell | undefined = pinned && !pinnedMissing && held
+  const currentLoaded: LoadedCell | undefined = !paneVisible ? undefined : pinned && !pinnedMissing && held
     ? { key: cellKey, raw: pinned.raw, pretty: pinned.pretty, loading: false }
     : (loaded?.key === liveCellKey ? loaded : undefined)
   const rawText = currentLoaded && !currentLoaded.loading && !currentLoaded.raw.isNull && !currentLoaded.raw.error ? currentLoaded.raw.text : ''
@@ -268,7 +289,7 @@ export default function CellPreviewPanel({
       setLoaded(prev => prev && prev.key === liveCellKey ? { ...prev, pretty: { lang: format, text: '', formatted: false } } : prev)
     }).finally(() => release?.())
     return () => { abort.abort(); release?.() }
-  }, [needsWorkerFormat, handle, view, entry, results, tabId, target?.row, target?.column, liveCellKey, resolvedLang, currentLoaded?.pretty?.lang])
+  }, [needsWorkerFormat, handle, view, entry?.key, results, tabId, target?.row, target?.column, liveCellKey, resolvedLang, currentLoaded?.pretty?.lang])
 
   const formatted = useMemo(() => {
     if (!currentLoaded || currentLoaded.loading || currentLoaded.raw.isNull || currentLoaded.raw.error) return { text: '', formatted: false }
@@ -283,7 +304,8 @@ export default function CellPreviewPanel({
     return formatPreviewContent(rawText, resolvedLang, currentLoaded.raw.truncated)
   }, [currentLoaded, rawText, resolvedLang])
 
-  const isFormattingCell = needsWorkerFormat && formatMode === 'pretty' && currentLoaded?.pretty?.lang !== resolvedLang
+  const formatPending = needsWorkerFormat && currentLoaded?.pretty?.lang !== resolvedLang
+  const isFormattingCell = formatPending && formatMode === 'pretty'
   const canFormat = formatted.formatted
   const showingPretty = canFormat && formatMode === 'pretty'
   const displayText = isFormattingCell ? '' : (showingPretty ? formatted.text : rawText)
@@ -364,10 +386,10 @@ export default function CellPreviewPanel({
     schedule(step)
   }, [cancelFill])
 
-  // Single read-only Monaco instance owned by this panel, recreated only if the owning window changes (popout/dock-back).
+  // Detach the Monaco model and cancel pending fills on hide or transfer. Only a pin may keep a value off screen.
   useEffect(() => {
     const container = editorHostRef.current
-    if (!container || !ownerDoc || container.ownerDocument !== ownerDoc || !workbench.monaco) return
+    if (!paneVisible || !container || !ownerDoc || container.ownerDocument !== ownerDoc || !workbench.monaco) return
     const created = createQueryEditor(workbench, container, {
       readOnly: { message: 'Cell preview is read-only.' },
       compact: true,
@@ -417,7 +439,7 @@ export default function CellPreviewPanel({
       lastTextRef.current = undefined
       fillDoneRef.current = true
     }
-  }, [workbench, ownerDoc, loadModelText, cancelFill])
+  }, [workbench, ownerDoc, loadModelText, cancelFill, paneVisible])
 
   // Sync text chunk-by-chunk while visible; pause background fills if the panel or Results pane hides so active tabs stay responsive.
   useEffect(() => {
@@ -462,13 +484,18 @@ export default function CellPreviewPanel({
   }, [editorVisible, width, docksLeft])
 
   const pinCurrent = () => {
-    if (!target || !columnInfo || !currentLoaded || currentLoaded.loading) return
-    setPinned({ cell: target, column: columnInfo, raw: currentLoaded.raw, pretty: currentLoaded.pretty, ...tab.cellCaps ? { cellCaps: tab.cellCaps } : {} })
+    if (!entry || !target || !columnInfo || !currentLoaded || currentLoaded.loading) return
+    if (view !== results.drawnViewOf(tabId, entry.key) || handle && previewSource(handle) !== drawnSource) return
+    // A sorted remote view has its own revision. The pin must survive when that view is closed.
+    previews.pin(tabId, queryId, { base: entry.handle, revision, cell: target, column: columnInfo,
+      raw: currentLoaded.raw, pretty: currentLoaded.pretty, ...tab.cellCaps ? { cellCaps: tab.cellCaps } : {} })
   }
 
   const unpin = () => {
-    setPinned(undefined)
-    setLanguageChoice('auto')
+    if (pinned) {
+      change({ language: undefined })
+      previews.unpin(tabId, pinned)
+    }
   }
 
   const copyRaw = () => {
@@ -539,7 +566,7 @@ export default function CellPreviewPanel({
   const moveTo = docksLeft ? 'Right' : 'Left'
   const findKey = workbench.platform === 'darwin' ? '⌘F' : 'Ctrl+F'
   const columnName = columnInfo ? (columnInfo.name || '(No column name)') : ''
-  const canPin = !!pinned || (!!target && !!columnInfo && !!currentLoaded && !currentLoaded.loading)
+  const canPin = !!pinned || (!!target && !!columnInfo && !!currentLoaded && !currentLoaded.loading && !currentLoaded.raw.error && !formatPending)
   const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize cell preview" value={width} bounds={cellPreviewWidthBounds}
     containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
     onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }}
@@ -576,11 +603,11 @@ export default function CellPreviewPanel({
       <div className="cell-preview-actions">
         <div className="cell-preview-seg" role="group" aria-label="Display format">
           <button type="button" aria-pressed={showingPretty} disabled={!canFormat} title={canFormat ? 'Pretty-print JSON or XML' : 'Value cannot be pretty-printed'}
-            onClick={() => setFormatMode('pretty')}>Pretty</button>
+            onClick={() => change({ formatMode: 'pretty' })}>Pretty</button>
           <button type="button" aria-pressed={!showingPretty} title="Show exact stored characters"
-            onClick={() => setFormatMode('raw')}>Raw</button>
+            onClick={() => change({ formatMode: 'raw' })}>Raw</button>
         </div>
-        <select className="cell-preview-lang" aria-label="Syntax language" value={languageChoice} onChange={event => setLanguageChoice(event.target.value as PreviewLanguage)}>
+        <select className="cell-preview-lang" aria-label="Syntax language" value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
           <option value="auto">Auto ({languageLabels[autoLang]})</option>
           <option value="json">JSON</option>
           <option value="xml">XML</option>
@@ -588,9 +615,9 @@ export default function CellPreviewPanel({
           <option value="plaintext">Plain Text</option>
         </select>
         <button type="button" className="icon-button" aria-label="Word Wrap" title="Toggle Word Wrap" aria-pressed={wordWrap}
-          onClick={() => setWordWrap(value => !value)}><Icon name="word-wrap" /></button>
+          onClick={() => change({ wordWrap: !wordWrap })}><Icon name="word-wrap" /></button>
         <button type="button" className="icon-button" aria-label="Show White Space" title="Show White Space" aria-pressed={showWhitespace}
-          onClick={() => setShowWhitespace(value => !value)}><Icon name="whitespace" /></button>
+          onClick={() => change({ showWhitespace: !showWhitespace })}><Icon name="whitespace" /></button>
         <button type="button" className="cell-preview-copy" disabled={!currentLoaded || currentLoaded.loading || currentLoaded.raw.error}
           title="Copy exact raw cell value (preserves line breaks and tabs)" onClick={copyRaw}>
           <Icon name={copiedNote ? 'check' : 'copy'} /><span>{copiedNote ? 'Copied' : 'Copy Raw'}</span>

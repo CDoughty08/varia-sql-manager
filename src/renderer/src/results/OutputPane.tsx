@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { outputPaneIds, type OutputPaneId } from '../../../shared/layouts'
 import { useQueryCommands } from '../QueryBar'
 import PaneMenuButton from '../PaneMenuButton'
@@ -16,7 +16,7 @@ import type { EstimatedPlanState } from '../services/queries'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
 import CellPreviewPanel from './CellPreviewPanel'
-import ColumnProfilePanel, { profiledEntry, profileTarget, type ProfileTarget } from './ColumnProfilePanel'
+import ColumnProfilePanel, { profiledEntry, profileTarget } from './ColumnProfilePanel'
 import PivotPanel from './PivotPanel'
 import ComparePopover from './ComparePopover'
 import CompareNotice from './CompareNotice'
@@ -290,7 +290,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const pivotOpen = useServiceSelector(pivot, snapshot => !!snapshot.tabs[tabId]?.open)
   const compareOpen = useServiceSelector(compare, snapshot => !!snapshot.pickers[tabId])
   // The set the profile describes: the grid that last had focus in this tab.
-  const [profiled, setProfiled] = useState<{ tabId: string; target: ProfileTarget } | undefined>(undefined)
+  const [, profileChanged] = useReducer((n: number) => n + 1, 0)
   const historyCount = useServiceSelector(retainedPlans, snapshot => pane === 'plan' ? snapshot.entries.length : 0)
   const [historyOpen, setHistoryOpen] = useState(false)
   const livePlan = useServiceSelector(queryPlans, snapshot => snapshot[tabId])
@@ -298,6 +298,9 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const estimated = useServiceSelector(queries, snapshot => snapshot[tabId]?.estimated)
   const statisticsCount = useServiceSelector(queries.statistics, snapshot => snapshot[tabId]?.length ?? 0)
   const paneVisible = useServiceSelector(panes, snapshot => !!snapshot[pane])
+  // A selected Results panel can live in a minimized window, independently of the main window.
+  const onScreen = () => pane === 'results' && panes.onScreen('results')
+  const resultsVisible = useSyncExternalStore(panes.subscribeResultsVisibility, onScreen, onScreen)
   const leader = useServiceSelector(panes, snapshot => outputPaneIds.find(id => snapshot[id]) === pane)
   const peers = useServiceSelector(panes.peers, snapshot => snapshot[pane])
   const hasSets = hasResultsView(tab)
@@ -369,13 +372,14 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   }
   // Column Profile and Cell Preview each dock left or right (queryResults.grid.columnProfilePosition, cellPreviewPosition).
   // When both share a side, Column Profile stays closest to the grid; Pivot stays on the right.
-  const shownKey = tab ? (tabs ? selectedEntry(tab)?.key : profiled?.tabId === tabId ? profiledEntry(tab.sets, profiled.target)?.key : undefined) : undefined
+  const view = tab && pane === 'results' ? results.viewState(tabId) : undefined
+  const shownKey = tab && (tabs ? selectedEntry(tab)?.key : profiledEntry(tab.sets, view?.profiled)?.key)
   const drawersAllowed = !!tab && shown && tab.sets.length > 0 && (!tabs || !summaryActive)
   const profilePanel = drawersAllowed && profileOpen ? <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
-    shown={shownKey} pivotOpen={pivotOpen} /> : null
+    shown={shownKey} pivotOpen={pivotOpen} paneVisible={resultsVisible} /> : null
   const previewPanel = drawersAllowed && previewOpen ? <CellPreviewPanel key={'preview:' + tab.queryId} tabId={tabId} tab={tab}
-    shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={paneVisible} /> : null
-  const grids = !tab ? null : shown ? tabs ? <ResultsTabs key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
+    shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={resultsVisible} /> : null
+  const grids = !tab ? null : shown ? tabs ? <ResultsTabs visible={resultsVisible} key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack visible={resultsVisible} key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
     : discardNotice(tab, true) ? <DiscardNotice key={tab.queryId} tabId={tabId} tab={tab} />
     : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
   return <section className="output-panel" aria-label={regionNames[pane]} data-output-panel={pane} data-tab-id={tabId} data-query-id={tab?.queryId}>
@@ -408,14 +412,17 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
           <div className="results-main" ref={layoutFocus.mainRef} onFocus={(event: FocusEvent<HTMLDivElement>) => {
             const grid = (event.target as Element).closest('[data-result-grid]')
             const entry = grid?.getAttribute('data-result-entry')
-            if (entry) setProfiled({ tabId, target: profileTarget(tab.sets, entry) })
+            if (entry && view && view.profiled?.entry !== entry) {
+              view.profiled = profileTarget(tab.sets, entry)
+              profileChanged()
+            }
           }}>
             {/* One keyed list so flipping either drawer's side moves its DOM node in place; Column Profile stays closest to the grid. */}
             {[previewLeft ? previewPanel : null, profileLeft ? profilePanel : null, <Fragment key="grids">{grids}</Fragment>, !profileLeft ? profilePanel : null, !previewLeft ? previewPanel : null]}
             {pivotOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <PivotPanel key={'pivot:' + tab.queryId} tabId={tabId} tab={tab} />}
             {compareOpen && shown && tab.sets.length > 0 && paneVisible && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
           </div>
-          {showStrip && <MessagesStrip tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} visible={paneVisible} />}
+          {showStrip && <MessagesStrip tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} visible={resultsVisible} />}
         </> : pane === 'plan' ? plans.length > 0 || livePlan ? paneVisible && <ResultPlans tabId={tabId} queryId={tab.queryId} plans={plans} visible={paneVisible} order={tab.summary?.planOrder} live={livePlan} />
           : <EmptyState className="output-empty" icon="execution-plan" detail="A plan appears here when the query returns one, as SET SHOWPLAN_XML ON and SET STATISTICS XML ON do." />
           : <MessagesView tabId={tabId} tab={tab} visible={paneVisible} />}

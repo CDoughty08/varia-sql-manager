@@ -359,6 +359,21 @@ describe('SelectionSummaryBar UI & LocalGrid integration', () => {
       selectionStatsSpy.mockRejectedValueOnce(new ResultError('REMOTE_RESULT', 'Windowed result'))
       await act(async () => { f.results.selectAll(tab.id, entry.key) })
       await vi.waitFor(() => { expect(bar().dataset.state).toBe('windowed') })
+
+      // ResultClient cancels old reads before the grid hears the next BigQuery revision.
+      selectionStatsSpy.mockRejectedValueOnce(new DOMException('Superseded', 'AbortError'))
+      await act(async () => { f.results.selectAll(tab.id, entry.key) })
+      expect(bar().dataset.state).toBe('idle')
+      const handle = f.resultClient.handle(descriptor.resultId)!
+      const requests = selectionStatsSpy.mock.calls.length
+      handle.snapshot = { ...handle.snapshot, revision: 2 }
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: f as unknown as Workbench,
+          children: createElement(ResultGrid, { tabId: tab.id, entry, count: 1, focused: true, onFocus: () => {} })
+        }))
+      })
+      expect(selectionStatsSpy).toHaveBeenCalledTimes(requests + 1)
     } finally {
       await act(async () => { root.unmount() })
       host.remove()

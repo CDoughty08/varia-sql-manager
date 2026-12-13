@@ -527,6 +527,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     messages: (tabId, messages) => results.remoteMessages(tabId, messages) })
   const results = new ResultsService({ client: resultClient, api, events, documents, retainedPlans, frame: callback => { frame(callback) }, sortText: () => settings.get('queryResults.grid.sortText'), memory: () => resultMemory.getSnapshot(),
     remote: remoteViews,
+    cellPreview: { get: () => settings.get('queryResults.grid.cellPreview'), subscribe: settings.subscribe },
     // Sorted grids follow Sort text by as it changes, from the toolbar, the palette or Options.
     onSortTextChange: listener => settings.subscribe(listener),
     layout: () => settings.get('queryResults.grid.layout'),

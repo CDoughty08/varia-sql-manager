@@ -6,7 +6,8 @@ import { isFastScroll, isFrontier, planTiles, prefetchTiles, tableTiles, tileCol
 
 /** Tile reads of one grid: counters for test mode's `__variaGrid.stats()`. */
 export interface TileCounters { hits: number; misses: number }
-interface Inflight { readonly controller: AbortController; missed: number }
+type TileSource = Pick<ResultHandle, 'getWindow' | 'peekWindow' | 'prefetch' | 'promoteWindow' | 'windowQueued'> & Partial<Pick<ResultHandle, 'getSnapshot'>>
+interface Inflight { readonly controller: AbortController; missed: number; speculative: boolean }
 const errorMessage = (error: unknown): string => error instanceof Error && error.message ? error.message : 'The rows could not be read.'
 const isAbort = (error: unknown): boolean => error instanceof Error && error.name === 'AbortError'
 const workerStopped = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'RESULT_DECODER_FAILED'
@@ -15,6 +16,7 @@ export const portBusy = (error: unknown): boolean => (error as { code?: unknown 
 
 /** A tile whose rows did not come after its reads were tried again (a windowed result's block rate limited or refused). */
 export const stalledText = 'These rows did not arrive. Retry to read them again.'
+const cachePressure = 'The visible grids need more cache space. Shrink this view or hide another grid, then retry.'
 
 /**
  * What a grid has read of its result: tiles of 128 rows × 32 columns in the client's shared window cache, read centre
@@ -41,7 +43,8 @@ export class GridData {
   readonly counters: TileCounters = { hits: 0, misses: 0 }
   /** This grid as a reader of a windowed BigQuery result (results.read `viewer`): its read-ahead follows this grid alone. */
   readonly viewer = nextViewer()
-  private readonly handle: Pick<ResultHandle, 'getWindow' | 'peekWindow' | 'prefetch'>
+  private readonly handle: TileSource
+  private revision: number | undefined
   private readonly columns: number
   /** The tiles' size (tiles.ts); 128 rows × 32 columns unless the grid asks for another. */
   private readonly shape: TileShape
@@ -54,12 +57,14 @@ export class GridData {
   /** A column whose tile is read with every row tile of the frame, wherever the view's columns are (as the tone column's
    *  is): a transposed grid's header column. */
   also: number | undefined
-  private readonly clientInflight: () => number
+  private readonly grid: object
   private readonly changed: () => void
   private readonly timers: Timers
   private readonly now: () => number
   private readonly inflight = new Map<number, Inflight>()
   private readonly errors = new Map<number, string>()
+  // Numeric positions only. A round of visible reads can evict the previous round before it is painted.
+  private readonly delivered = new Map<number, { end: number; refills: number }>()
   /** Tiles that failed because the results worker stopped: read once more after it is recreated. */
   private readonly retried = new Set<number>()
   /** Where each tile read in parts has a part (its first row, the tile's own first); a tile read whole has none. */
@@ -82,18 +87,20 @@ export class GridData {
   /** When the pending timer fires: an earlier wake replaces it (a stalled tile's long wait must not hold back others). */
   private timerDue = 0
   private idleFrames = 0
-  private prefetched = ''
+  private prefetched?: { first: number; end: number; controller: AbortController }
+  private suspended = false
   private disposed = false
 
-  constructor(o: { handle: Pick<ResultHandle, 'getWindow' | 'peekWindow' | 'prefetch'>; columns: number; tone?: number; suffix?: number; previous?: number; shape?: TileShape; also?: number; clientInflight: () => number; changed: () => void; timers?: Timers; now?: () => number }) {
+  constructor(o: { handle: TileSource; columns: number; tone?: number; suffix?: number; previous?: number; shape?: TileShape; also?: number; grid?: object; changed: () => void; timers?: Timers; now?: () => number }) {
     this.handle = o.handle
+    this.revision = o.handle.getSnapshot?.().revision
     this.columns = o.columns
     this.tone = o.tone ?? -1
     this.suffix = Math.min(o.suffix ?? this.tone, this.tone)
     this.previous = this.tone >= 0 && o.previous !== undefined && o.previous >= 0 ? o.previous : -1
     this.shape = o.shape ?? tableTiles
     this.also = o.also
-    this.clientInflight = o.clientInflight
+    this.grid = o.grid ?? {}
     this.changed = o.changed
     this.timers = o.timers ?? browserTimers
     this.now = o.now ?? (() => performance.now())
@@ -122,11 +129,15 @@ export class GridData {
       this.joined.delete(key)
       return undefined
     }
-    if (windows.length === 1) return windows[0]
+    if (windows.length === 1) {
+      // The other parts left the cache. The previous join must not keep their text alive.
+      this.joined.delete(key)
+      return windows[0]
+    }
     const last = this.joined.get(key)
     if (last && last.windows.length === windows.length && last.windows.every((window, index) => window === windows[index])) return last.window
     const window = join(first, windows)
-    this.joined.set(key, { windows, window })
+    if (!this.suspended) this.joined.set(key, { windows, window })
     return window
   }
   /** The tile holding a row's tone, or undefined when the result has no tone column. */
@@ -140,6 +151,7 @@ export class GridData {
   failed(key: number): boolean { return this.errors.has(key) }
   /** Retry: failed tiles are read again. */
   retry(): void {
+    this.delivered.clear()
     this.errors.clear()
     this.expiredRead = false
     this.retried.clear()
@@ -150,11 +162,29 @@ export class GridData {
   /**
    * Called once per frame with the rows and columns the frame renders, the rows available, how many rows the view
    * moved since the last frame, how many rows it shows, and the active cell. Returns whether the frame should be
-   * followed by another one (idle frames before prefetching).
+   * followed by another one (to retire obsolete reads or count idle frames before prefetching).
    */
   ensure(range: VisibleRange, rows: number, rowDelta: number, visibleRows: number, active?: { readonly row: number; readonly column: number }, tileColumns?: readonly number[]): boolean {
     if (this.disposed) return false
+    // A BigQuery residence change can happen entirely while hidden. Tile errors and part offsets belonged
+    // to the previous revision, just like the windows ResultClient dropped.
+    const revision = this.handle.getSnapshot?.().revision
+    if (revision !== this.revision) {
+      this.suspend()
+      this.revision = revision
+      this.parts.clear()
+      this.shortened.clear()
+      this.errors.clear()
+      this.expiredRead = false
+      this.retried.clear()
+      this.refetches = []
+    }
+    this.suspended = false
     this.rows = rows
+    if (this.prefetched && (range.lastRow < this.prefetched.first || range.firstRow >= this.prefetched.end)) {
+      this.prefetched.controller.abort()
+      this.prefetched = undefined
+    }
     const plan = this.plan(range, rows, tileColumns)
     if (active && active.row >= 0 && active.row < rows && active.column >= 0 && active.column < this.columns) {
       // The active row's suffix too: a pinned active row out of view draws its tone and names its gutter.
@@ -163,15 +193,29 @@ export class GridData {
       for (const key of [activeTile, ...this.suffixTiles(tileRow), ...this.previousTiles(activeTile)]) if (!plan.includes(key)) plan.push(key)
     }
     const ring = tileColumns ? this.prefetchForTileColumns(range, rows, tileColumns) : prefetchTiles(range, rows, this.columns, this.shape)
+    const visible = new Set(plan)
     const wanted = new Set([...plan, ...ring])
+    for (const [key, delivery] of this.delivered) {
+      if (visible.has(key)) continue
+      if (this.errors.get(key) === cachePressure) this.errors.delete(key)
+      if (!wanted.has(key)) this.delivered.delete(key)
+      else { delivery.end = 0; delivery.refills = 0 }
+    }
     // A join holds its parts' rows apart from the client's window cache, which evicts only its own copies: keep only the
     // joins of tiles this frame wants, so browsing on cannot hold more rows than the cache allows (a tile wanted again is
     // joined again from the parts the cache still has).
     for (const key of this.joined.keys()) if (!wanted.has(key)) this.joined.delete(key)
     for (const key of this.stalls.keys()) if (!wanted.has(key)) this.stalls.delete(key)
+    let retiring = false
     for (const [key, tile] of this.inflight) {
-      if (wanted.has(key)) tile.missed = 0
+      // A queued foreground read that scrolled off screen must not take a visible turn, even if it
+      // remains in the ring. Leave issued reads alone until their second miss.
+      if (!tile.speculative && !visible.has(key) && this.handle.windowQueued?.(this.grid, tile.controller.signal)) {
+        tile.controller.abort()
+        this.inflight.delete(key)
+      } else if (wanted.has(key)) tile.missed = 0
       else if (++tile.missed >= g.abortAfterFrames) { tile.controller.abort(); this.inflight.delete(key) }
+      else retiring = true
     }
     // One jump (a key, a click in the scroll bar's track) reads its tiles at once; a thumb dragged fast moves that far
     // frame after frame, and reads only once it settles.
@@ -185,14 +229,22 @@ export class GridData {
     }
     // A timer can fire before a settle that a later fast frame extended: wake again when it ends.
     if (now < this.settleUntil) { this.wake(this.settleUntil - now); return false }
-    let missing = 0, issued = 0
+    let blocked = false, frontier = false
     for (const key of plan) {
       if (this.errors.has(key)) continue
       const window = this.peek(key)
-      if (this.inflight.has(key)) { if (!window) missing++; continue }
+      const pending = this.inflight.get(key)
+      if (pending) {
+        if (pending.speculative) {
+          pending.speculative = false
+          this.handle.promoteWindow?.(this.grid, pending.controller.signal)
+        }
+        continue
+      }
       if (window) {
         this.counters.hits++
         if (isFrontier(window, rows, this.shape)) {
+          frontier = true
           // More rows than when it stalled: read it again at once.
           const stall = this.stalls.get(key)
           if (stall && rows > stall.rows) this.stalls.delete(key)
@@ -200,28 +252,26 @@ export class GridData {
           // Rows that arrived since are read at most 10 times a second; rows the worker could not hold with the rest at once.
           const shortened = this.shortened.has(key)
           if (!shortened && !this.refetchAllowed(now)) { this.wake(1000 / g.frontierPerSecond); continue }
-          // Other grids hold the client's reads, and their answers wake only them: look again shortly (a windowed result
-          // answers short often, and sends no more events once complete).
-          if (!this.capacity()) { if (this.inflight.size === 0) this.wake(g.settleMs); continue }
+          if (this.inflight.size >= g.fetchesPerGrid) { blocked = true; continue }
           if (!shortened) this.refetches.push(now)
           this.read(key, window.first + window.count)
-          issued++
         }
         continue
       }
       this.counters.misses++
-      missing++
-      if (!this.capacity()) continue
+      if (this.inflight.size >= g.fetchesPerGrid) { blocked = true; continue }
       this.read(key)
-      issued++
     }
-    if (missing > 0 || issued > 0 || this.inflight.size > 0) {
+    if (this.inflight.size > 0) {
       this.idleFrames = 0
-      // Other grids hold the client's reads, and their answers wake only them: look again shortly.
-      if (missing > 0 && this.inflight.size === 0) this.wake(g.settleMs)
-      return false
+      // A single jump may leave all local slots occupied by obsolete reads. Give them their second miss
+      // without waiting for an answer. Otherwise the client starts queued reads as slots become free.
+      return blocked && retiring
     }
+    if (this.errors.size && [...this.errors.values()].includes(cachePressure)) return false
     if (++this.idleFrames < g.prefetchIdleFrames) return true
+    // Two idle frames distinguish a settled view from grids evicting one another on alternating frames.
+    if (!frontier) for (const entry of this.delivered.values()) entry.refills = 0
     this.prefetch(range, rows, ring)
     return false
   }
@@ -280,26 +330,37 @@ export class GridData {
     for (let column = Math.floor((this.previous + first) / this.shape.columns); column <= Math.floor((this.previous + last) / this.shape.columns); column++) tiles.push(tileKey(tileRowOf(key), column))
     return tiles
   }
-  /** Reads a tile into the client's window cache as a frame would, outside this grid's own reads (a live swap's prepare). */
+  /** A swap warms a new view through the current grid's share of the window reads. */
   fetch(key: number, signal?: AbortSignal): Promise<RowWindow> {
     const colStart = tileColumnOf(key) * this.shape.columns
-    return this.handle.getWindow(tileRowOf(key) * this.shape.rows, this.shape.rows, { colStart, colEnd: this.colEnd(colStart), maxCellChars: g.maxCellChars, textBudget: g.textBudget, display: false, signal })
+    return this.handle.getWindow(tileRowOf(key) * this.shape.rows, this.shape.rows, { colStart, colEnd: this.colEnd(colStart), maxCellChars: g.maxCellChars, textBudget: g.textBudget, display: false, grid: this.grid, signal })
   }
 
-  dispose(): void {
-    this.disposed = true
+  /** A hidden grid needs no reads, joined rows or scheduled work. Keep the part offsets so the next visible
+   *  frame can assemble a tile from whatever remains in the shared cache. */
+  suspend(): void {
+    this.suspended = true
     for (const tile of this.inflight.values()) tile.controller.abort()
     this.inflight.clear()
-    this.parts.clear()
+    this.prefetched?.controller.abort()
+    this.prefetched = undefined
     this.joined.clear()
+    for (const key of this.delivered.keys()) if (this.errors.get(key) === cachePressure) this.errors.delete(key)
+    this.delivered.clear()
+    this.stalls.clear()
+    this.idleFrames = this.fastFrames = this.settleUntil = 0
     if (this.timer !== undefined) this.timers.clearTimeout(this.timer)
     this.timer = undefined
   }
 
+  dispose(): void {
+    this.disposed = true
+    this.suspend()
+    this.parts.clear()
+  }
+
   /** A tile's end: its columns, the shown ones, and the tone column when it is in the tile. */
   private colEnd(colStart: number): number { return Math.min(colStart + this.shape.columns, this.tone >= 0 ? this.tone + 1 : this.columns) }
-
-  private capacity(): boolean { return this.inflight.size < g.fetchesPerGrid && this.clientInflight() < g.fetchesPerClient }
 
   private refetchAllowed(now: number): boolean {
     this.refetches = this.refetches.filter(at => now - at < 1000)
@@ -314,12 +375,22 @@ export class GridData {
       this.timers.clearTimeout(this.timer)
     }
     this.timerDue = due
-    this.timer = this.timers.setTimeout(() => { this.timer = undefined; if (!this.disposed) this.changed() }, ms)
+    const timer = this.timers.setTimeout(() => {
+      if (this.timer !== timer) return
+      this.timer = undefined
+      this.changed()
+    }, ms)
+    this.timer = timer
   }
 
   /** Reads a tile from `from` (its first row, or where its rows end) to its end. */
-  private read(key: number, from = tileRowOf(key) * this.shape.rows): void {
-    const controller = new AbortController(), tile: Inflight = { controller, missed: 0 }
+  private read(key: number, from = tileRowOf(key) * this.shape.rows, speculative = false): void {
+    const delivered = this.delivered.get(key)
+    if (delivered && from < delivered.end && delivered.refills >= g.refillRetries) {
+      this.errors.set(key, cachePressure)
+      return
+    }
+    const controller = new AbortController(), tile: Inflight = { controller, missed: 0, speculative }
     const first = tileRowOf(key) * this.shape.rows, end = first + this.shape.rows, colStart = tileColumnOf(key) * this.shape.columns
     this.inflight.set(key, tile)
     this.shortened.delete(key)
@@ -329,24 +400,30 @@ export class GridData {
       this.parts.set(key, starts)
     }
     this.handle.getWindow(from, end - from, {
-      colStart, colEnd: this.colEnd(colStart), maxCellChars: g.maxCellChars, textBudget: g.textBudget, display: false, signal: controller.signal, viewer: this.viewer
+      colStart, colEnd: this.colEnd(colStart), maxCellChars: g.maxCellChars, textBudget: g.textBudget, display: false, signal: controller.signal, viewer: this.viewer, grid: this.grid, speculative
     }).then(window => {
-      if (this.inflight.get(key) === tile) this.inflight.delete(key)
+      if (this.inflight.get(key) !== tile) return
+      this.inflight.delete(key)
       this.retried.delete(key)
       // Fewer rows than were there: the worker could not hold them all (a still arriving tile ends at the rows available).
       if (window.count > 0 && window.first + window.count < Math.min(end, this.rows)) this.shortened.add(key)
       // No rows past where it read from: wait longer before reading it again, then stop.
-      if (window.first + window.count > from) this.stalls.delete(key)
-      else {
+      if (window.first + window.count > from) {
+        this.stalls.delete(key)
+        const previous = this.delivered.get(key)
+        const refills = previous ? previous.refills + (from < previous.end ? 1 : 0) : 0
+        this.delivered.set(key, { end: window.first + window.count, refills })
+      } else {
         const count = (this.stalls.get(key)?.count ?? 0) + 1
         // Past its retries the tile is marked failed, so the grid offers Retry rather than drawing it as loading for good.
         if (count > g.stallRetries) { this.stalls.delete(key); this.errors.set(key, stalledText) }
         else this.stalls.set(key, { count, due: this.now() + g.busyRetryMs * 2 ** (count - 1), rows: this.rows })
       }
-      if (!this.disposed) this.changed()
+      this.changed()
     }, error => {
-      if (this.inflight.get(key) === tile) this.inflight.delete(key)
-      if (this.disposed || isAbort(error)) return
+      if (this.inflight.get(key) !== tile) return
+      this.inflight.delete(key)
+      if (isAbort(error)) return
       if (portBusy(error)) { this.wake(g.busyRetryMs); return }
       if (workerStopped(error) && !this.retried.has(key)) this.retried.add(key)
       else {
@@ -360,16 +437,22 @@ export class GridData {
   /** The tiles a view above and below (read into the cache), then the worker's pages two views either way. */
   private prefetch(range: VisibleRange, rows: number, ring: readonly number[]): void {
     for (const key of ring) {
-      if (!this.capacity()) return
-      if (this.errors.has(key) || this.inflight.has(key) || this.peek(key)) continue
-      this.read(key)
+      // A speculative refill could evict the same visible tile again on every idle frame.
+      if (this.errors.has(key) || this.delivered.has(key) || this.inflight.has(key) || this.peek(key)) continue
+      // Leave half the slots free for a jump while read-ahead waits behind other grids.
+      if (this.inflight.size >= g.fetchesPerGrid / 2) return
+      this.read(key, undefined, true)
     }
     const height = range.lastRow - range.firstRow + 1
     const first = Math.max(0, range.firstRow - g.prefetchViewports * height), last = Math.min(rows, range.lastRow + 1 + g.prefetchViewports * height)
-    const at = `${first}:${last}`
-    if (at === this.prefetched || last <= first) return
-    this.prefetched = at
-    this.handle.prefetch(first, last - first)
+    if (last <= first) return
+    // Small scrolls should not keep cancelling a slow read for almost the same rows. Refill the two-view
+    // band when it no longer covers one full view on either side, allowing for the ends of the result.
+    if (this.prefetched && this.prefetched.first <= Math.max(0, range.firstRow - height)
+      && this.prefetched.end >= Math.min(rows, range.lastRow + 1 + height)) return
+    this.prefetched?.controller.abort()
+    this.prefetched = { first, end: last, controller: new AbortController() }
+    this.handle.prefetch(first, last - first, this.prefetched.controller.signal, this.grid)
   }
 }
 
