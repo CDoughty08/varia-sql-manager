@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { formatDeadlockSummary, resourceKindLabel } from '../../../shared/deadlocks/parser'
 import type { DeadlockGraph, DeadlockProcess, DeadlockResource } from '../../../shared/deadlocks/schema'
+import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
@@ -17,7 +18,7 @@ export interface DeadlockViewerProps {
   readonly onSaveXdl?: () => void
 }
 
-const fallbackColors: DeadlockCanvasColors = deadlockCanvasColors({})
+const fallbackColors: DeadlockCanvasColors = deadlockCanvasColors(resolveBuiltin('dark').colors)
 
 function formatZoom(scale: number): string {
   return `${Math.round(scale * 100)}%`
@@ -303,8 +304,8 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
         )}
 
         <div className="deadlock-legend" aria-hidden="true">
-          <span className="deadlock-legend-item"><span className="deadlock-legend-line" data-kind="owner" />Owner (Resource → Process)</span>
-          <span className="deadlock-legend-item"><span className="deadlock-legend-line" data-kind="waiter" />Waiter (Process → Resource)</span>
+          <span className="deadlock-legend-item"><span className="deadlock-legend-line" data-kind="owner" />Owner (Resource <Icon name="arrow-right" /> Process)</span>
+          <span className="deadlock-legend-item"><span className="deadlock-legend-line" data-kind="waiter" />Waiter (Process <Icon name="arrow-right" /> Resource)</span>
         </div>
       </div>
 

@@ -5,6 +5,8 @@ import { resourceKindLabel } from '../../../shared/deadlocks/parser'
 import type { DeadlockGraph } from '../../../shared/deadlocks/schema'
 import { composite, contrast, hexColor, opaqueHex } from '../../../shared/theme/color'
 import { radii, typeScale } from '../../../shared/theme/metrics'
+import type { ColorKey } from '../../../shared/theme/registry'
+import { resolveBuiltin } from '../../../shared/theme/resolve'
 import {
   PixiCanvasHost,
   createCrispLabelPool,
@@ -30,6 +32,8 @@ export interface DeadlockCanvasColors {
   readonly victimBg: string
   readonly victimFg: string
   readonly victimBorder: string
+  readonly victimPillBg: string
+  readonly victimPillFg: string
   readonly survivorBg: string
   readonly survivorFg: string
   readonly ownerEdge: string
@@ -43,8 +47,11 @@ export interface DeadlockCanvasColors {
 
 /** Derives opaque, contrast-safe canvas colours from the active Varia theme palette. */
 export function deadlockCanvasColors(colors: Readonly<Record<string, string>>): DeadlockCanvasColors {
-  const editorBg = hexColor(colors['editor.background'] ?? '#1e1e1e')
-  const background = colors['panel.background'] ?? colors['editor.background'] ?? '#1e1e1e'
+  const defaults = resolveBuiltin('dark').colors
+  const pick = (key: ColorKey): string => colors[key] ?? defaults[key]
+
+  const editorBg = hexColor(pick('editor.background'))
+  const background = colors['panel.background'] ?? colors['editor.background'] ?? defaults['panel.background']
   const surface = composite(hexColor(background), editorBg)
   const input = colors['input.background'] ?? background
   const hover = colors['list.hoverBackground'] ?? input
@@ -54,22 +61,25 @@ export function deadlockCanvasColors(colors: Readonly<Record<string, string>>): 
   const resourceFill = colors['tile.background'] ?? cardFill
   const resourceCard = opaqueHex(composite(hexColor(resourceFill), surface))
 
-  const text = colors.foreground ?? '#e5e7eb'
-  const muted = colors.descriptionForeground ?? '#9ca3af'
-  const border = colors['panel.border'] ?? '#3f3f46'
-  const accent = colors.focusBorder ?? '#6366f1'
-  const errorFg = colors.errorForeground ?? '#f87171'
-  const warningFg = colors.warningForeground ?? '#fbbf24'
+  const text = pick('foreground')
+  const muted = pick('descriptionForeground')
+  const border = pick('panel.border')
+  const accent = pick('focusBorder')
+  const errorFg = pick('errorForeground')
+  const warningFg = pick('warningForeground')
   const infoFg = colors.infoForeground ?? accent
 
-  const victimBg = opaqueHex(composite(hexColor(colors['statusPill.criticalBackground'] ?? colors['banner.errorBackground'] ?? '#451a1a'), surface))
+  const victimBg = opaqueHex(composite(hexColor(colors['statusPill.criticalBackground'] ?? pick('banner.errorBackground')), surface))
   const victimFg = colors['statusPill.criticalForeground'] ?? errorFg
+  const victimPillBg = opaqueHex(composite(hexColor(pick('banner.errorBackground')), surface))
+  const victimPillFg = pick('banner.errorForeground')
   const survivorBg = opaqueHex(composite(hexColor(colors['statusPill.infoBackground'] ?? colors['badge.background'] ?? headerBg), surface))
   const survivorFg = colors['statusPill.infoForeground'] ?? infoFg
   const ownerBadgeBg = opaqueHex(composite(hexColor(colors['statusPill.infoBackground'] ?? headerBg), surface))
   const ownerBadgeFg = colors['statusPill.infoForeground'] ?? infoFg
   const waiterBadgeBg = opaqueHex(composite(hexColor(colors['statusPill.warningBackground'] ?? colors['banner.warningBackground'] ?? victimBg), surface))
   const waiterBadgeFg = colors['statusPill.warningForeground'] ?? warningFg
+  const gridDot = pick('charts.canvasDots')
 
   return {
     background,
@@ -83,6 +93,8 @@ export function deadlockCanvasColors(colors: Readonly<Record<string, string>>): 
     victimBg,
     victimFg,
     victimBorder: errorFg,
+    victimPillBg,
+    victimPillFg,
     survivorBg,
     survivorFg,
     ownerEdge: infoFg,
@@ -91,7 +103,7 @@ export function deadlockCanvasColors(colors: Readonly<Record<string, string>>): 
     waiterEdge: errorFg,
     waiterBadgeBg,
     waiterBadgeFg,
-    gridDot: border
+    gridDot
   }
 }
 
@@ -118,6 +130,8 @@ function sameColors(a: DeadlockCanvasColors, b: DeadlockCanvasColors): boolean {
     && a.victimBg === b.victimBg
     && a.victimFg === b.victimFg
     && a.victimBorder === b.victimBorder
+    && a.victimPillBg === b.victimPillBg
+    && a.victimPillFg === b.victimPillFg
     && a.survivorBg === b.survivorBg
     && a.survivorFg === b.survivorFg
     && a.ownerEdge === b.ownerEdge
@@ -413,8 +427,9 @@ export class DeadlockCanvas {
           const pillY = placed.y + 6
 
           badgesGfx.roundRect(pillX, pillY, pillW, 18, 9)
-            .fill({ color: proc.isVictim ? colors.victimBorder : colors.survivorBg })
-          putLabel(`p:${proc.id}:pill`, pillLabel, pillX + 6, pillY + 2, this.pillStyle, proc.isVictim ? '#ffffff' : colors.survivorFg)
+            .fill({ color: proc.isVictim ? colors.victimPillBg : colors.survivorBg })
+            .stroke({ color: proc.isVictim ? colors.victimBorder : colors.ownerEdge, width: 1, alpha: 0.65 })
+          putLabel(`p:${proc.id}:pill`, pillLabel, pillX + 6, pillY + 2, this.pillStyle, proc.isVictim ? colors.victimPillFg : colors.survivorFg)
 
           putLabel(
             `p:${proc.id}:title`,
