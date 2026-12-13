@@ -14,6 +14,7 @@ import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridS
 import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
 import { buildSelectionPlan, SelectionStatsAccumulator } from '../results/selection-stats-math'
 import type { GridView, HeaderSortKey } from './GridView'
+import { isHiddenColumn } from './hidden-columns'
 import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters } from './local-filter'
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
@@ -22,6 +23,12 @@ import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, isSingleColu
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
+
+const visibleLocalColumnCount = (columns: LocalTableData['columns']): number => {
+  let count = columns.length
+  while (count > 0 && isHiddenColumn(columns[count - 1])) count--
+  return count
+}
 
 /**
  * `card`: a short list inside a card or panel (hover Peek, Session Details): as tall as its rows up to `maxRows`, then
@@ -141,7 +148,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   latest.current = { label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel }
   const rowKind = rowActions?.kind
   const rows = shown.rows.length, columns = shown.columns.length
-  const dataColumns = columns > 0 && shown.columns[columns - 1]?.role === 'tone' ? columns - 1 : columns
+  const dataColumns = visibleLocalColumnCount(shown.columns)
   /** The keys, filters and row keys the current source was built with. */
   const sourceKeys = useRef(keys)
   const sourceFilters = useRef(filters)
@@ -151,7 +158,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   const computeLocalSummary = useCallback((source: LocalSource | undefined, selection: GridSelection | undefined): SelectionSummaryState => {
     if (!showSummary || !source || !selection) return { kind: 'idle' }
     const rowCount = source.table.rows.length
-    const colCount = source.table.columns.length > 0 && source.table.columns.at(-1)?.role === 'tone' ? source.table.columns.length - 1 : source.table.columns.length
+    const colCount = visibleLocalColumnCount(source.table.columns)
     if (rowCount <= 0 || colCount <= 0) return { kind: 'idle' }
     const parts = copyPlan(selection, colCount)
     const plan = buildSelectionPlan(parts, rowCount, source.table.columns.slice(0, colCount).map(() => ({ role: undefined })), false)
@@ -249,7 +256,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   const report = useCallback((what: string, error: unknown) => setNotice({ text: `Could not ${what}: ${error instanceof Error ? error.message : String(error)}`, error: true }), [setNotice])
   const output = useMemo<LiveOutput>(() => {
     const view = () => apiRef.current?.view()
-    const visibleCols = (source: LocalSource) => source.table.columns.length > 0 && source.table.columns.at(-1)?.role === 'tone' ? source.table.columns.length - 1 : source.table.columns.length
+    const visibleCols = (source: LocalSource) => visibleLocalColumnCount(source.table.columns)
     const hasRows = () => rows > 0 && dataColumns > 0
     return {
       sortable, filterable,
