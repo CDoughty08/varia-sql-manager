@@ -211,8 +211,8 @@ internal static class ExplorerChecks
         var problems = new List<string>();
         foreach (var listing in Listings(catalog))
         {
-            // The Agent error logs list through AgentReader, whose statements AgentChecks lints.
-            if (AgentListings.ReaderLists.Contains(listing.Query)) continue;
+            // The Agent error logs list through AgentReader (AgentChecks lints them); Query Store views are static in QueryStoreListings.
+            if (AgentListings.ReaderLists.Contains(listing.Query) || QueryStoreListings.Lists.Contains(listing.Query)) continue;
             var query = queries[listing.Query];
             string?[] parents = query.ChildFolder ? [.. listing.Owners] : [null];
             var shapes = new List<FilterShape> { default };
