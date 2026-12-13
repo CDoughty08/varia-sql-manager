@@ -415,9 +415,10 @@ internal sealed class TsqlExpressionPrinter
     private Doc FormatFunctionCall(FunctionCall fn, TsqlQueryScope? scope, out bool usedPreservingFallback)
     {
         usedPreservingFallback = false;
-        // Preserve COLLATE, IGNORE/RESPECT NULLS, WITHIN GROUP, TRIM(... FROM ...), JSON_OBJECT / JSON_ARRAYAGG clauses
+        // Preserve COLLATE, WITHIN GROUP, TRIM(... FROM ...), JSON_OBJECT / JSON_ARRAYAGG clauses.
+        // Note: IGNORE/RESPECT NULLS is detected via tokens after `)` below because ScriptDom initializes
+        // `FunctionCall.IgnoreRespectNulls` to a non-null default even when no NULLS clause is present!
         if (fn.Collation is not null
-            || fn.IgnoreRespectNulls is not null
             || fn.WithinGroupClause is not null
             || fn.TrimOptions is not null
             || fn.JsonParameters is { Count: > 0 }
@@ -446,6 +447,7 @@ internal sealed class TsqlExpressionPrinter
             return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
         }
 
+        var overTokIdx = -1;
         if (fn.OverClause is null)
         {
             if (closeParenIdx != fn.LastTokenIndex
@@ -457,16 +459,20 @@ internal sealed class TsqlExpressionPrinter
         }
         else
         {
-            // Verify that the matching `)` for the function's own `(` is the exact code token before `OVER`,
-            // so `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x) OVER (...)` always falls back cleanly.
-            var prevBeforeOver = ctx.Stream.FindPrevCodeToken(fn.OverClause.FirstTokenIndex - 1, fn.FirstTokenIndex);
-            if (prevBeforeOver != closeParenIdx)
+            // Verify that `OVER` immediately follows the matching `)` of the function's argument list
+            // (ScriptDom may anchor OverClause.FirstTokenIndex at `OVER`, `(`, or the first inner clause).
+            var nextAfterArgs = ctx.Stream.FindNextCodeToken(closeParenIdx + 1, fn.LastTokenIndex + 1);
+            if (nextAfterArgs < 0 || ctx.Stream[nextAfterArgs].TokenType != TSqlTokenType.Over)
             {
                 usedPreservingFallback = true;
                 return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
             }
-            if (fn.LastTokenIndex > fn.OverClause.LastTokenIndex
-                && ctx.Stream.FindNextCodeToken(fn.OverClause.LastTokenIndex + 1, fn.LastTokenIndex + 1) >= 0)
+            overTokIdx = nextAfterArgs;
+            var overOpenParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, overTokIdx + 1, fn.LastTokenIndex);
+            var overCloseParenIdx = overOpenParenIdx >= 0 ? FindMatchingCloseParen(overOpenParenIdx, fn.LastTokenIndex) : fn.OverClause.LastTokenIndex;
+            var overEndIdx = Math.Max(fn.OverClause.LastTokenIndex, overCloseParenIdx);
+            if (fn.LastTokenIndex > overEndIdx
+                && ctx.Stream.FindNextCodeToken(overEndIdx + 1, fn.LastTokenIndex + 1) >= 0)
             {
                 usedPreservingFallback = true;
                 return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
@@ -516,7 +522,7 @@ internal sealed class TsqlExpressionPrinter
         if (fn.OverClause is not null)
         {
             parts.Add(Doc.Text(" "));
-            parts.Add(FormatOverClause(fn.OverClause, scope));
+            parts.Add(FormatOverClause(fn.OverClause, scope, overTokIdx));
         }
 
         return Doc.Concat(parts);
@@ -589,7 +595,16 @@ internal sealed class TsqlExpressionPrinter
             }
             if (udt.Name?.BaseIdentifier is { } baseId)
             {
-                parts.Add(Doc.Text(ctx.Identifiers.FormatIdentifier(baseId, TsqlIdentifierRole.DataType)));
+                // Apply typeCase only to built-in system types that ScriptDom surfaces as UserDataTypeReference
+                // (sysname, xml, geography, geometry, hierarchyid); preserve the exact case of user-defined types!
+                var isSystemUdt = (udt.Name.SchemaIdentifier is null
+                        || udt.Name.SchemaIdentifier.Value.Equals("sys", StringComparison.OrdinalIgnoreCase))
+                    && udt.Name.DatabaseIdentifier is null
+                    && udt.Name.ServerIdentifier is null
+                    && IsScriptDomSystemUdt(baseId.Value);
+                parts.Add(Doc.Text(ctx.Identifiers.FormatIdentifier(
+                    baseId,
+                    isSystemUdt ? TsqlIdentifierRole.DataType : TsqlIdentifierRole.Other)));
             }
             if (udt.Parameters is { Count: > 0 })
             {
@@ -605,14 +620,53 @@ internal sealed class TsqlExpressionPrinter
             return Doc.Concat(parts);
         }
 
+        if (dataType is XmlDataTypeReference xmlType)
+        {
+            var xmlTok = ctx.Stream[xmlType.FirstTokenIndex];
+            var isQuotedXml = xmlTok.TokenType is TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier;
+            var xmlText = isQuotedXml
+                ? (xmlTok.Text ?? "xml")
+                : ctx.Casing.DataType(xmlTok.Text ?? "xml", isQuoted: false);
+            if (xmlType.LastTokenIndex > xmlType.FirstTokenIndex)
+            {
+                var tail = ctx.EmitTokenRangePreserving(xmlType.FirstTokenIndex + 1, xmlType.LastTokenIndex, preserveOriginalLineBreaks: false);
+                return Doc.Concat(Doc.Text(xmlText), tail);
+            }
+            return Doc.Text(xmlText);
+        }
+
         return ctx.EmitFragmentTokensPreserving(dataType, preserveOriginalLineBreaks: false);
     }
 
-    public Doc FormatOverClause(OverClause over, TsqlQueryScope? scope)
+    private static bool IsScriptDomSystemUdt(string name) =>
+        name.Equals("sysname", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("xml", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("geography", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("geometry", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("hierarchyid", StringComparison.OrdinalIgnoreCase);
+
+    public Doc FormatOverClause(OverClause over, TsqlQueryScope? scope, int knownOverTokIdx = -1)
     {
-        var overKw = ctx.Casing.Keyword(ctx.Stream[over.FirstTokenIndex].Text ?? "OVER");
-        var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, over.FirstTokenIndex + 1, over.LastTokenIndex);
-        var gap = ctx.KwBeforeParenGap(over.FirstTokenIndex, openParenIdx);
+        var overTokIdx = knownOverTokIdx >= 0 ? knownOverTokIdx : over.FirstTokenIndex;
+        if (overTokIdx >= 0 && overTokIdx < ctx.Stream.Count && ctx.Stream[overTokIdx].TokenType != TSqlTokenType.Over)
+        {
+            var cur = overTokIdx;
+            for (var step = 0; step < 3 && cur > 0; step++)
+            {
+                cur = ctx.Stream.FindPrevCodeToken(cur - 1);
+                if (cur < 0) break;
+                if (ctx.Stream[cur].TokenType == TSqlTokenType.Over)
+                {
+                    overTokIdx = cur;
+                    break;
+                }
+            }
+        }
+        var overKw = ctx.KwAt(overTokIdx, "OVER");
+        var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, overTokIdx + 1, Math.Max(over.LastTokenIndex, overTokIdx + 16));
+        var closeParenIdx = openParenIdx >= 0 ? FindMatchingCloseParen(openParenIdx, ctx.Stream.Count - 1) : over.LastTokenIndex;
+        var overEndIdx = closeParenIdx >= 0 ? closeParenIdx : over.LastTokenIndex;
+        var gap = ctx.KwBeforeParenGap(overTokIdx, openParenIdx);
 
         if (over.WindowName is not null && (over.Partitions is null || over.Partitions.Count == 0) && over.OrderByClause is null && over.WindowFrameClause is null)
         {
@@ -631,7 +685,7 @@ internal sealed class TsqlExpressionPrinter
         }
         if (over.Partitions is { Count: > 0 })
         {
-            var partIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.Identifier, cursor, over.Partitions[0].FirstTokenIndex - 1);
+            var partIdx = ctx.Stream.FindWordTokenIndex("PARTITION", cursor, over.Partitions[0].FirstTokenIndex - 1);
             var clauseStart = partIdx >= 0 ? partIdx : over.Partitions[0].FirstTokenIndex;
             var lead = ctx.Stream.TakeLeadingComments(cursor, clauseStart);
             var comma = ctx.InlineCommaSeparator();
@@ -663,18 +717,18 @@ internal sealed class TsqlExpressionPrinter
             cursor = over.WindowFrameClause.LastTokenIndex + 1;
         }
 
-        var trailingBeforeClose = ctx.Stream.TakeLeadingComments(cursor, over.LastTokenIndex);
+        var trailingBeforeClose = ctx.Stream.TakeLeadingComments(cursor, overEndIdx);
         if (clauses.Count == 0 && trailingBeforeClose.Count == 0)
             return Doc.Text($"{overKw}{gap}()");
 
         var mode = ctx.Options.WindowLayout;
         var hasComments = trailingBeforeClose.Count > 0
             || clauses.Any(c => c.Leading.Count > 0 || c.Trail is not null)
-            || ctx.Stream.HasCommentsInRange(over.FirstTokenIndex, over.LastTokenIndex);
+            || ctx.Stream.HasCommentsInRange(over.FirstTokenIndex, overEndIdx);
         var forceBreak = mode == "alwaysBreak"
             || (mode == "breakOverN" && clauses.Count > 1)
-            || (mode == "respectFirstBreak" && openParenIdx >= 0 && ctx.Stream.HasNewlineBetween(openParenIdx, over.LastTokenIndex))
-            || (mode == "preserve" && ctx.Stream.HasNewlineBetween(over.FirstTokenIndex, over.LastTokenIndex))
+            || (mode == "respectFirstBreak" && openParenIdx >= 0 && ctx.Stream.HasNewlineBetween(openParenIdx, overEndIdx))
+            || (mode == "preserve" && ctx.Stream.HasNewlineBetween(over.FirstTokenIndex, overEndIdx))
             || hasComments;
 
         if (mode == "inline" && !hasComments)
@@ -694,17 +748,17 @@ internal sealed class TsqlExpressionPrinter
                 if (i > 0) innerLines.Add(Doc.HardLine);
                 foreach (var lc in c.Leading)
                 {
-                    innerLines.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
+                    innerLines.Add(TsqlDocContext.CommentDoc(lc));
                     innerLines.Add(Doc.HardLine);
                 }
                 innerLines.Add(c.Body);
                 if (c.Trail is { } tr)
-                    innerLines.Add(Doc.LineSuffix(tr.FormattedText, ctx.Options.TrailCommentGap, tr.IsLineComment));
+                    innerLines.Add(ctx.TrailingCommentDoc(tr));
             }
             foreach (var tc in trailingBeforeClose)
             {
                 if (innerLines.Count > 0) innerLines.Add(Doc.HardLine);
-                innerLines.Add(Doc.Text(tc.FormattedText, tc.IsLineComment));
+                innerLines.Add(TsqlDocContext.CommentDoc(tc));
             }
             return Doc.Concat(
                 Doc.Text($"{overKw}{gap}("),
@@ -721,7 +775,7 @@ internal sealed class TsqlExpressionPrinter
             Doc.Text(")")));
     }
 
-    private Doc FormatWindowFrame(WindowFrameClause frame, TsqlQueryScope? scope)
+    public Doc FormatWindowFrame(WindowFrameClause frame, TsqlQueryScope? scope)
     {
         var typeKw = ctx.KwWord(frame.WindowFrameType == WindowFrameType.Range ? "RANGE" : "ROWS", frame.FirstTokenIndex, frame.Top.FirstTokenIndex - 1);
         if (frame.Bottom is null)
@@ -771,9 +825,24 @@ internal sealed class TsqlExpressionPrinter
         return Doc.Concat(parts);
     }
 
-    public Doc FormatSortElement(ExpressionWithSortOrder elem, TsqlQueryScope? scope)
+    public Doc FormatSortElement(
+        ExpressionWithSortOrder elem,
+        TsqlQueryScope? scope,
+        IReadOnlySet<string>? orderBySelectAliases = null)
     {
-        var exprDoc = FormatScalar(elem.Expression, scope);
+        Doc exprDoc;
+        if (orderBySelectAliases is { Count: > 0 }
+            && elem.Expression is ColumnReferenceExpression { ColumnType: ColumnType.Regular, MultiPartIdentifier.Identifiers.Count: 1 } colRef
+            && orderBySelectAliases.Contains(colRef.MultiPartIdentifier.Identifiers[0].Value))
+        {
+            // SQL Server resolves a bare ORDER BY identifier against select-list aliases first;
+            // never qualify it with a FROM table prefix.
+            exprDoc = Doc.Text(ctx.Identifiers.FormatIdentifier(colRef.MultiPartIdentifier.Identifiers[0], TsqlIdentifierRole.Alias));
+        }
+        else
+        {
+            exprDoc = FormatScalar(elem.Expression, scope);
+        }
         if (elem.SortOrder == SortOrder.Descending)
             return Doc.Concat(exprDoc, Doc.Text(" " + ctx.Kw(TSqlTokenType.Desc, elem.Expression.LastTokenIndex + 1, elem.LastTokenIndex, "DESC")));
 
@@ -1039,7 +1108,7 @@ internal sealed class TsqlExpressionPrinter
         foreach (var lc in endLeading)
         {
             bodyLines.Add(Doc.HardLine);
-            bodyLines.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
+            bodyLines.Add(TsqlDocContext.CommentDoc(lc));
         }
 
         var header = inputDoc is not null ? Doc.Concat(Doc.Text(caseKw + " "), inputDoc) : Doc.Text(caseKw);
@@ -1051,19 +1120,18 @@ internal sealed class TsqlExpressionPrinter
         return Doc.Concat(header, body, Doc.HardLine, Doc.Text(endKw));
     }
 
-    private static bool ContainsCase(TSqlFragment? frag)
+    private bool ContainsCase(TSqlFragment? frag)
     {
         if (frag is null) return false;
         if (frag is CaseExpression) return true;
-        var found = false;
-        frag.Accept(new CaseFinder(() => found = true));
-        return found;
-    }
-
-    private sealed class CaseFinder(Action onFound) : TSqlFragmentVisitor
-    {
-        public override void ExplicitVisit(SearchedCaseExpression node) => onFound();
-        public override void ExplicitVisit(SimpleCaseExpression node) => onFound();
+        if (frag.FirstTokenIndex < 0 || frag.LastTokenIndex < frag.FirstTokenIndex) return false;
+        var hi = Math.Min(frag.LastTokenIndex, ctx.Stream.Count - 1);
+        for (var i = frag.FirstTokenIndex; i <= hi; i++)
+        {
+            if (ctx.Stream[i].TokenType == TSqlTokenType.Case)
+                return true;
+        }
+        return false;
     }
 
     // ── Boolean Expressions & Predicates ──
@@ -1179,7 +1247,7 @@ internal sealed class TsqlExpressionPrinter
                     foreach (var c in betweenComments)
                     {
                         parts.Add(Doc.HardLine);
-                        parts.Add(Doc.Text(c.FormattedText, c.IsLineComment));
+                        parts.Add(TsqlDocContext.CommentDoc(c));
                     }
                     parts.Add(Doc.HardLine);
                     parts.Add(formatted);
@@ -1189,7 +1257,7 @@ internal sealed class TsqlExpressionPrinter
                     foreach (var c in betweenComments)
                     {
                         parts.Add(Doc.HardLine);
-                        parts.Add(Doc.Text(c.FormattedText, c.IsLineComment));
+                        parts.Add(TsqlDocContext.CommentDoc(c));
                     }
                     parts.Add(Doc.HardLine);
                     parts.Add(Doc.Text($"{opKw} "));
@@ -1516,10 +1584,31 @@ internal sealed class TsqlExpressionPrinter
 
     private Doc FormatExistsPredicate(ExistsPredicate exists, TsqlQueryScope? scope)
     {
-        var kw = ctx.KwAt(exists.FirstTokenIndex, "EXISTS");
-        var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, exists.FirstTokenIndex + 1, exists.LastTokenIndex);
-        var gap = ctx.KwBeforeParenGap(exists.FirstTokenIndex, openParenIdx);
-        return Doc.Concat(Doc.Text(kw + gap), FormatSubquery(exists.Subquery.QueryExpression, openParenIdx, exists.LastTokenIndex, scope));
+        // In ScriptDom, ExistsPredicate.FirstTokenIndex can point to the `(` of Subquery rather than the
+        // `EXISTS` keyword itself; locate the actual `TSqlTokenType.Exists` token safely.
+        var existsTokIdx = -1;
+        if (exists.FirstTokenIndex >= 0
+            && exists.FirstTokenIndex < ctx.Stream.Count
+            && ctx.Stream[exists.FirstTokenIndex].TokenType == TSqlTokenType.Exists)
+        {
+            existsTokIdx = exists.FirstTokenIndex;
+        }
+        else if (exists.FirstTokenIndex > 0)
+        {
+            var prev = ctx.Stream.FindPrevCodeToken(exists.FirstTokenIndex - 1);
+            if (prev >= 0 && ctx.Stream[prev].TokenType == TSqlTokenType.Exists)
+                existsTokIdx = prev;
+        }
+
+        var kw = existsTokIdx >= 0 ? ctx.KwAt(existsTokIdx, "EXISTS") : ctx.Casing.Keyword("EXISTS");
+        var openParenIdx = exists.Subquery is not null && exists.Subquery.FirstTokenIndex >= 0
+            ? ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, exists.Subquery.FirstTokenIndex, exists.Subquery.LastTokenIndex)
+            : ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, existsTokIdx >= 0 ? existsTokIdx + 1 : exists.FirstTokenIndex, exists.LastTokenIndex);
+        var gap = ctx.KwBeforeParenGap(existsTokIdx, openParenIdx);
+        var closeParenIdx = exists.Subquery?.LastTokenIndex ?? exists.LastTokenIndex;
+        return Doc.Concat(
+            Doc.Text(kw + gap),
+            FormatSubquery(exists.Subquery!.QueryExpression, openParenIdx, closeParenIdx, scope));
     }
 
     private Doc FormatSubqueryComparison(SubqueryComparisonPredicate subCmp, TsqlQueryScope? scope)

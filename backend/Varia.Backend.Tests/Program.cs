@@ -20,6 +20,12 @@ if (args is [SearchBench.Argument])
     SearchBench.Run();
     return;
 }
+// tests/bench/format-sql.bench.ts: measures only, no checks.
+if (args is [TsqlFormatBench.Argument])
+{
+    TsqlFormatBench.Run();
+    return;
+}
 // The saved index's page size (docs/search-index.md, Storage: one SQLite database), run by hand: measures only, no checks.
 if (args is [IndexPageSizeBench.Argument, ..])
 {

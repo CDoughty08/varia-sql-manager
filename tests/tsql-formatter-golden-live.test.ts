@@ -28,9 +28,9 @@ type FormatResult = BackendMethods['language.formatSql']['result']
 
 async function formatTsql(params: Omit<FormatParams, 'dialect'>): Promise<FormatResult> {
   const full: FormatParams = {
+    ...params,
     dialect: 'sqlserver',
-    behavior: { insertFinalNewline: false, verifyFormattingOutput: true, ...params.behavior },
-    ...params
+    behavior: { insertFinalNewline: false, verifyFormattingOutput: true, ...params.behavior }
   }
   const raw = await sidecar().send('language.formatSql', full, deadlineFor('language.formatSql', full)).done
   return formatSqlResultSchema.parse(raw)
@@ -201,5 +201,153 @@ describe('T-SQL CST/Doc-IR formatter golden vectors over real backend (QOL-07b)'
     expect(res.changed).toBe(false)
     expect(res.formattedSql).toBe(raw)
     expect(res.report.verified).toBe(true)
+  })
+
+  it('produces exact full-text goldens for EXISTS/NOT EXISTS, unblocked IF/ELSE, comments, and UDT/READONLY', async () => {
+    const existsRes = await formatTsql({
+      sql: 'if not exists (select 1 from dbo.t) select 1 else select 2'
+    })
+    expect(existsRes.aborted, existsRes.abortReason ?? '').toBe(false)
+    expect(existsRes.report.verified).toBe(true)
+    expect(existsRes.report.idempotent).toBe(true)
+    expect(existsRes.formattedSql).toBe([
+      'IF NOT EXISTS (',
+      '    SELECT',
+      '        1',
+      '    FROM dbo.t',
+      ')',
+      '    SELECT 1;',
+      'ELSE',
+      '    SELECT 2;'
+    ].join('\n'))
+
+    const whereExists = await formatTsql({
+      sql: 'select 1 from dbo.a where exists (select 1 from dbo.b where b.id = a.id)'
+    })
+    expect(whereExists.aborted, whereExists.abortReason ?? '').toBe(false)
+    expect(whereExists.report.verified).toBe(true)
+    expect(whereExists.report.idempotent).toBe(true)
+    expect(whereExists.formattedSql).toBe([
+      'SELECT',
+      '    1',
+      'FROM dbo.a',
+      'WHERE EXISTS (',
+      '        SELECT',
+      '            1',
+      '        FROM dbo.b',
+      '        WHERE b.id = a.id',
+      '    );'
+    ].join('\n'))
+
+    const ifIndent = await formatTsql({
+      sql: 'if @x = 1 update dbo.t set a = 1 else update dbo.t set a = 2'
+    })
+    expect(ifIndent.aborted, ifIndent.abortReason ?? '').toBe(false)
+    expect(ifIndent.formattedSql).toBe([
+      'IF @x = 1',
+      '    UPDATE dbo.t',
+      '    SET',
+      '        a = 1;',
+      'ELSE',
+      '    UPDATE dbo.t',
+      '    SET',
+      '        a = 2;'
+    ].join('\n'))
+
+    const udtRes = await formatTsql({
+      sql: 'create procedure dbo.p @t dbo.MyTvp readonly, @s sysname, @x xml as select 1;',
+      options: { typeCase: 'lower' }
+    })
+    expect(udtRes.aborted, udtRes.abortReason ?? '').toBe(false)
+    expect(udtRes.report.verified).toBe(true)
+    expect(udtRes.report.idempotent).toBe(true)
+    expect(udtRes.formattedSql).toContain('@t dbo.MyTvp READONLY')
+    expect(udtRes.formattedSql).toContain('@s sysname')
+    expect(udtRes.formattedSql).toContain('@x xml')
+
+    const blockCommentWithTrailingSpaces = '/*\n  keep   \n  indent   \n*/\nSELECT 1;'
+    const commentRes = await formatTsql({
+      sql: blockCommentWithTrailingSpaces,
+      behavior: { trimTrailingWhitespace: true }
+    })
+    expect(commentRes.aborted, commentRes.abortReason ?? '').toBe(false)
+    expect(commentRes.report.verified).toBe(true)
+    expect(commentRes.report.idempotent).toBe(true)
+    expect(commentRes.formattedSql).toBe(blockCommentWithTrailingSpaces)
+  })
+
+  it('tracks SET QUOTED_IDENTIFIER OFF across GO and keeps comments attached in place', async () => {
+    const qiScript = [
+      'SET QUOTED_IDENTIFIER OFF',
+      'GO',
+      'SELECT "hello world" FROM dbo.t WHERE a = "b"',
+      'GO'
+    ].join('\n')
+
+    for (const sqlBrackets of ['always', 'strip'] as const) {
+      const res = await formatTsql({ sql: qiScript, options: { sqlBrackets } })
+      expect(res.aborted, `sqlBrackets=${sqlBrackets}: ${res.abortReason ?? ''}`).toBe(false)
+      expect(res.report.verified).toBe(true)
+      expect(res.report.idempotent).toBe(true)
+      expect(res.formattedSql).toContain('"hello world"')
+      expect(res.formattedSql).toContain('"b"')
+      expect(res.formattedSql).not.toContain('[hello world]')
+      expect(res.formattedSql).not.toContain('[b]')
+    }
+
+    const ifComments = await formatTsql({
+      sql: 'if @a = 1 -- cond\n select 1 -- body\nelse -- else\n select 2'
+    })
+    expect(ifComments.aborted, ifComments.abortReason ?? '').toBe(false)
+    expect(ifComments.report.verified).toBe(true)
+    expect(ifComments.report.idempotent).toBe(true)
+    expect(ifComments.formattedSql.indexOf('-- cond')).toBeLessThan(ifComments.formattedSql.indexOf('SELECT 1'))
+    expect(ifComments.formattedSql.indexOf('-- body')).toBeLessThan(ifComments.formattedSql.indexOf('ELSE'))
+    expect(ifComments.formattedSql.indexOf('-- else')).toBeLessThan(ifComments.formattedSql.indexOf('SELECT 2'))
+
+    const preSemi = await formatTsql({ sql: 'select 1 -- pre\n;' })
+    expect(preSemi.aborted, preSemi.abortReason ?? '').toBe(false)
+    expect(preSemi.formattedSql.indexOf('-- pre')).toBeLessThan(preSemi.formattedSql.indexOf(';'))
+  })
+
+  it('survives deeply nested T-SQL without crashing the backend sidecar, guards sub-statement ranges, and reports verified=false honestly', async () => {
+    const deepParens = `SELECT ${'('.repeat(2_000)}1${')'.repeat(2_000)};`
+    const deepBegin = `${'BEGIN '.repeat(2_000)}SELECT 1;${' END'.repeat(2_000)}`
+    const longAndChain = `SELECT 1 WHERE 1 = 1${' AND 1 = 1'.repeat(20_000)};`
+
+    for (const [label, sql] of [
+      ['2000 parens', deepParens],
+      ['2000 BEGIN', deepBegin],
+      ['20k AND chain', longAndChain]
+    ] as const) {
+      const res = await formatTsql({ sql })
+      expect(res.formattedSql.length, label).toBeGreaterThan(0)
+    }
+
+    // Prove sidecar is still alive and responsive after all deep-nesting inputs
+    const alive = await formatTsql({ sql: 'select 1' })
+    expect(alive.aborted).toBe(false)
+    expect(alive.formattedSql).toBe('SELECT 1;')
+
+    // Sub-statement range formatting must never inject a semicolon inside a SELECT list
+    const rangeInput = 'SELECT\n    a,\n    b\nFROM t\nWHERE x = 1;'
+    const rangeRes = await formatTsql({
+      sql: rangeInput,
+      range: { startLine: 3, startColumn: 1, endLine: 3, endColumn: 6 },
+      options: { semicolons: 'always' }
+    })
+    expect(rangeRes.aborted, rangeRes.abortReason ?? '').toBe(false)
+    expect(rangeRes.formattedSql).toBe(rangeInput)
+    expect(rangeRes.formattedSql).not.toContain('b;')
+
+    // verifyFormattingOutput: false must honestly report verified=false, idempotent=false
+    const unverified = await formatTsql({
+      sql: 'select 1',
+      behavior: { insertFinalNewline: false, verifyFormattingOutput: false }
+    })
+    expect(unverified.aborted).toBe(false)
+    expect(unverified.report.verified).toBe(false)
+    expect(unverified.report.idempotent).toBe(false)
+    expect(unverified.formattedSql).toBe('SELECT 1;')
   })
 })

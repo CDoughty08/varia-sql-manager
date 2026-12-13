@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Varia.Backend.Explorer;
 using Varia.Backend.Language;
@@ -10,7 +11,25 @@ internal sealed partial class SqlService
 {
     private readonly SqlFormatService sqlFormatter = new();
 
-    private FormatSqlResult FormatSql(FormatSqlArgs args, CancellationToken token)
+    private sealed record CachedFormatCatalog(
+        object TableRef,
+        bool HasChildren,
+        bool IsCaseSensitiveOrBinary,
+        string DefaultSchema,
+        SqlFormatCatalogMetadata Catalog);
+
+    private readonly ConcurrentDictionary<(string ConnectionId, string Database), CachedFormatCatalog> formatCatalogCache = new();
+
+    private void ForgetFormatCatalog(string connectionId)
+    {
+        foreach (var key in formatCatalogCache.Keys)
+        {
+            if (string.Equals(key.ConnectionId, connectionId, StringComparison.Ordinal))
+                formatCatalogCache.TryRemove(key, out _);
+        }
+    }
+
+    internal FormatSqlResult FormatSql(FormatSqlArgs args, CancellationToken token)
     {
         if (args.Sql is null || args.Sql.Length > SqlFormatService.MaxScriptCharacters)
             throw new RequestException("INVALID_PARAMS", "SQL script is null or exceeds the 1,000,000 character limit.");
@@ -63,8 +82,9 @@ internal sealed partial class SqlService
     }
 
     /// <summary>Builds a bounded, strictly in-memory <see cref="SqlFormatCatalogMetadata"/> snapshot from the active
-    /// database's hot Search Objects index tiers without issuing any SQL Server queries or blocking on cold disk loads.</summary>
-    private SqlFormatCatalogMetadata? TryBuildTsqlFormatCatalog(string connectionId, CancellationToken token)
+    /// database's hot Search Objects index tiers without issuing any SQL Server queries or blocking on cold disk loads.
+    /// Cached per <c>(connectionId, database)</c> against the immutable <see cref="ObjectTable"/> snapshot reference.</summary>
+    internal SqlFormatCatalogMetadata? TryBuildTsqlFormatCatalog(string connectionId, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!connections.TryGetValue(connectionId, out var connText)) return null;
@@ -83,6 +103,41 @@ internal sealed partial class SqlService
 
         var table = lease.Table;
         var hasChildren = !db.Held.ChildrenLeftOut && (!db.Held.Tiered || (lease.Hot & IndexLedgerTier.Children) != 0) && !table.ChildrenCold;
+        var isCs = db.CaseSensitive != false || db.DottedI;
+
+        // Read the session's real default schema probed via SCHEMA_NAME() at connect (never hard-code "dbo").
+        // Only trust the connect-time default schema when formatting in the connection's home database.
+        var defaultSchema = string.Empty;
+        if (profiles.TryGetValue(connectionId, out var profile)
+            && !string.IsNullOrEmpty(profile.DefaultSchema)
+            && (!homes.TryGetValue(connectionId, out var homeDb)
+                || string.Equals(homeDb, database, StringComparison.OrdinalIgnoreCase)))
+        {
+            defaultSchema = profile.DefaultSchema;
+        }
+
+        var cacheKey = (connectionId, database);
+        if (formatCatalogCache.TryGetValue(cacheKey, out var cached)
+            && ReferenceEquals(cached.TableRef, table)
+            && cached.HasChildren == hasChildren
+            && cached.IsCaseSensitiveOrBinary == isCs
+            && string.Equals(cached.DefaultSchema, defaultSchema, StringComparison.Ordinal))
+        {
+            return cached.Catalog;
+        }
+
+        var built = BuildTsqlFormatCatalog(table, hasChildren, defaultSchema, isCs, token);
+        formatCatalogCache[cacheKey] = new CachedFormatCatalog(table, hasChildren, isCs, defaultSchema, built);
+        return built;
+    }
+
+    internal static SqlFormatCatalogMetadata BuildTsqlFormatCatalog(
+        ObjectTable table,
+        bool hasChildren,
+        string defaultSchema,
+        bool isCaseSensitiveOrBinary,
+        CancellationToken token)
+    {
         var indexToTable = new Dictionary<int, (string Schema, string Name, string Kind, List<string> Columns)>();
 
         for (var at = 0; at < table.NamesCount && indexToTable.Count < MaxFormatCatalogTables; at++)
@@ -93,8 +148,8 @@ internal sealed partial class SqlService
             if (kind is not ("table" or "view" or "synonym")) continue;
             var schema = table.Schema(at);
             var name = table.Name(at);
-            if (string.IsNullOrEmpty(name)) continue;
-            indexToTable[at] = (string.IsNullOrEmpty(schema) ? "dbo" : schema, name, kind, []);
+            if (string.IsNullOrEmpty(schema) || string.IsNullOrEmpty(name)) continue;
+            indexToTable[at] = (schema, name, kind, []);
         }
 
         var truncatedColumns = false;
@@ -126,8 +181,8 @@ internal sealed partial class SqlService
         }
 
         return new SqlFormatCatalogMetadata(
-            DefaultSchema: "dbo",
-            IsCaseSensitiveOrBinary: db.CaseSensitive != false || db.DottedI,
+            DefaultSchema: defaultSchema,
+            IsCaseSensitiveOrBinary: isCaseSensitiveOrBinary,
             Tables: catalogTables);
     }
 

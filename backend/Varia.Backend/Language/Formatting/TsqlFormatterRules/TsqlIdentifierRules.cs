@@ -4,6 +4,7 @@ namespace Varia.Backend.Language.Formatting.TsqlFormatterRules;
 
 internal enum TsqlIdentifierRole
 {
+    ServerOrDatabase,
     Schema,
     Table,
     Column,
@@ -31,6 +32,8 @@ internal sealed class TsqlIdentifierRules
     private readonly SqlFormatCatalogMetadata? metadata;
     private readonly TsqlCasingRules casing;
     private readonly List<DeclaredTokenEdit> declaredEdits;
+    private readonly IList<TSqlParserToken>? tokens;
+    private readonly Func<int, QuotedIdentifierState>? getQuotedIdentifierState;
 
     public TsqlIdentifierRules(
         SqlFormatResolvedOptions options,
@@ -39,7 +42,9 @@ internal sealed class TsqlIdentifierRules
         string sentinelPrefix,
         SqlFormatCatalogMetadata? metadata,
         TsqlCasingRules casing,
-        List<DeclaredTokenEdit> declaredEdits)
+        List<DeclaredTokenEdit> declaredEdits,
+        IList<TSqlParserToken>? tokens = null,
+        Func<int, QuotedIdentifierState>? getQuotedIdentifierState = null)
     {
         this.options = options;
         this.classes = classes;
@@ -48,6 +53,21 @@ internal sealed class TsqlIdentifierRules
         this.metadata = metadata;
         this.casing = casing;
         this.declaredEdits = declaredEdits;
+        this.tokens = tokens;
+        this.getQuotedIdentifierState = getQuotedIdentifierState;
+    }
+
+    private bool IsProtectedDoubleQuotedToken(Identifier ident)
+    {
+        if (ident.QuoteType != QuoteType.DoubleQuote)
+        {
+            if (tokens is null || ident.FirstTokenIndex < 0 || ident.FirstTokenIndex >= tokens.Count)
+                return false;
+            if (tokens[ident.FirstTokenIndex].TokenType != TSqlTokenType.AsciiStringOrQuotedIdentifier)
+                return false;
+        }
+        if (getQuotedIdentifierState is null) return false;
+        return getQuotedIdentifierState(ident.FirstTokenIndex) != QuotedIdentifierState.On;
     }
 
     public bool IdentCaseActive =>
@@ -104,6 +124,12 @@ internal sealed class TsqlIdentifierRules
 
         // Temp tables (`#t`, `##t`) and variables (`@x`) are never bracket-stripped or identCase-mutated.
         if (role is TsqlIdentifierRole.TempTable or TsqlIdentifierRole.Variable || IsTempName(bare) || bare[0] == '@')
+        {
+            return origRaw;
+        }
+
+        // Never rewrite double-quoted / AsciiStringOrQuotedIdentifier tokens when QUOTED_IDENTIFIER state is OFF or unknown.
+        if (IsProtectedDoubleQuotedToken(ident))
         {
             return origRaw;
         }
@@ -269,7 +295,7 @@ internal sealed class TsqlIdentifierRules
 
     private bool ShouldBracketForRole(TsqlIdentifierRole role) => role switch
     {
-        TsqlIdentifierRole.Schema => options.BracketSchema,
+        TsqlIdentifierRole.ServerOrDatabase or TsqlIdentifierRole.Schema => options.BracketSchema,
         TsqlIdentifierRole.Table or TsqlIdentifierRole.Column or TsqlIdentifierRole.CteDefinition or TsqlIdentifierRole.DdlDefinition => options.BracketTableCol,
         TsqlIdentifierRole.Alias => options.BracketAlias,
         _ => false

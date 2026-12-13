@@ -637,7 +637,8 @@ internal static class SqlFormatOptionsParser
         FormatEnabledClasses classes,
         bool hasDialectAstFormatter,
         bool hasMetadata,
-        bool isCaseSensitiveOrBinary = false)
+        bool isCaseSensitiveOrBinary = false,
+        bool hasDefaultSchema = true)
     {
         var inactive = new List<FormatSqlInactiveRule>();
         var layoutInactive = !classes.Layout || !hasDialectAstFormatter;
@@ -752,9 +753,12 @@ internal static class SqlFormatOptionsParser
             if (options.QualifyDefaultSchema != "preserve") inactive.Add(new FormatSqlInactiveRule("qualifyDefaultSchema", "requiresMetadata"));
             if (options.IdentCase != "preserve") inactive.Add(new FormatSqlInactiveRule("identCase", "requiresMetadata"));
         }
-        else if (classes.Rewrite && hasMetadata && isCaseSensitiveOrBinary && options.IdentCase != "preserve")
+        else if (classes.Rewrite && hasMetadata)
         {
-            inactive.Add(new FormatSqlInactiveRule("identCase", "disabledByDependency"));
+            if (!hasDefaultSchema && options.QualifyDefaultSchema != "preserve")
+                inactive.Add(new FormatSqlInactiveRule("qualifyDefaultSchema", "requiresMetadata"));
+            if (isCaseSensitiveOrBinary && options.IdentCase != "preserve")
+                inactive.Add(new FormatSqlInactiveRule("identCase", "disabledByDependency"));
         }
 
         if (options.Dialect == SqlFormatDialect.Tsql && classes.Normalize && options.ColAliasStyle == "equalsLeft" && options.ColAliasAs != "preserve")

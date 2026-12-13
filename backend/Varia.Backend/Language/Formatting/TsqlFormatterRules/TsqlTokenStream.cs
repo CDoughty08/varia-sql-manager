@@ -24,6 +24,7 @@ internal sealed class TsqlTokenStream
     private readonly string sentinelPrefix;
     private readonly List<DeclaredTokenEdit> declaredEdits;
     private readonly bool[] consumedComments;
+    private readonly List<int> consumedUndoLog = [];
 
     public TsqlTokenStream(
         IList<TSqlParserToken> tokens,
@@ -44,9 +45,17 @@ internal sealed class TsqlTokenStream
 
     public int Count => tokens.Count;
 
-    public bool[] SnapshotConsumedComments() => (bool[])consumedComments.Clone();
+    public int SnapshotConsumedComments() => consumedUndoLog.Count;
 
-    public void RestoreConsumedComments(bool[] snapshot) => Array.Copy(snapshot, consumedComments, Math.Min(snapshot.Length, consumedComments.Length));
+    public void RestoreConsumedComments(int watermark)
+    {
+        while (consumedUndoLog.Count > watermark)
+        {
+            var last = consumedUndoLog.Count - 1;
+            consumedComments[consumedUndoLog[last]] = false;
+            consumedUndoLog.RemoveAt(last);
+        }
+    }
 
     public List<TsqlCommentInfo> TakeLeadingComments(int startIdx, int endExclusive) => TakeCommentsInRange(startIdx, endExclusive);
 
@@ -80,8 +89,11 @@ internal sealed class TsqlTokenStream
 
     public void MarkCommentConsumed(int index)
     {
-        if (index >= 0 && index < consumedComments.Length)
+        if (index >= 0 && index < consumedComments.Length && !consumedComments[index])
+        {
             consumedComments[index] = true;
+            consumedUndoLog.Add(index);
+        }
     }
 
     public bool HasNewlineBetween(int leftTokIdx, int rightTokIdx)
@@ -168,7 +180,7 @@ internal sealed class TsqlTokenStream
         for (var i = lo; i < hi; i++)
         {
             if (!IsComment(tokens[i].TokenType) || consumedComments[i]) continue;
-            consumedComments[i] = true;
+            MarkCommentConsumed(i);
             var blankBefore = CountBlankLinesImmediatelyBefore(i);
             var blankAfter = CountBlankLinesImmediatelyAfter(i);
             var isStandaloneOrEol = IsStandaloneOrLineEndComment(i);
@@ -202,7 +214,7 @@ internal sealed class TsqlTokenStream
                 // Only take a trailing comment if nothing else (no code token) follows on the same line!
                 if (!HasCodeOnSameLineAfter(i))
                 {
-                    consumedComments[i] = true;
+                    MarkCommentConsumed(i);
                     var formatted = FormatCommentToken(tok, allowStyleConversion: true);
                     var isLine = formatted.StartsWith("--", StringComparison.Ordinal);
                     return new TsqlCommentInfo(i, formatted, isLine, IsSentinelToken(tok), 0, CountBlankLinesImmediatelyAfter(i));
@@ -230,7 +242,7 @@ internal sealed class TsqlTokenStream
             if (tok.TokenType == TSqlTokenType.MultilineComment)
             {
                 if (consumedComments[i]) continue;
-                consumedComments[i] = true;
+                MarkCommentConsumed(i);
                 var formatted = FormatCommentToken(tok, allowStyleConversion: false);
                 return new TsqlCommentInfo(i, formatted, IsLineComment: false, IsSentinelToken(tok), 0, 0);
             }
@@ -249,8 +261,29 @@ internal sealed class TsqlTokenStream
         var direct = TryTakeTrailingLineComment(itemLastTok, stopBeforeIdx);
         if (direct is not null) return direct;
 
-        var commaAfter = FindTokenIndex(TSqlTokenType.Comma, itemLastTok + 1, stopBeforeIdx - 1);
-        if (commaAfter >= 0 && !HasNewlineBetween(itemLastTok, commaAfter))
+        // Only inspect tokens on the SAME line immediately after `itemLastTok` for an optional comma
+        // so we never scan across newlines or into later statements (O(1) bounded).
+        var limit = Math.Min(stopBeforeIdx, tokens.Count);
+        var commaAfter = -1;
+        for (var i = itemLastTok + 1; i < limit; i++)
+        {
+            var tok = tokens[i];
+            if (tok.TokenType == TSqlTokenType.EndOfFile) break;
+            if (tok.TokenType == TSqlTokenType.WhiteSpace)
+            {
+                if (tok.Text is not null && tok.Text.IndexOf('\n') >= 0) break;
+                continue;
+            }
+            if (IsComment(tok.TokenType))
+            {
+                if (tok.Text is not null && tok.Text.IndexOf('\n') >= 0) break;
+                continue;
+            }
+            if (tok.TokenType == TSqlTokenType.Comma)
+                commaAfter = i;
+            break;
+        }
+        if (commaAfter >= 0)
         {
             var afterComma = TryTakeTrailingLineComment(commaAfter, stopBeforeIdx);
             if (afterComma is not null) return afterComma;

@@ -93,6 +93,8 @@ internal sealed class TsqlScopeAndRewriteRules
 
     public IReadOnlyList<string> AmbiguousColumns => ambiguousOrdered;
 
+    public bool QualifyDefaultSchemaUnresolved { get; private set; }
+
     public void RollbackAmbiguousTo(int count)
     {
         if (count < 0 || count >= ambiguousOrdered.Count) return;
@@ -186,10 +188,21 @@ internal sealed class TsqlScopeAndRewriteRules
             foreach (var cte in cteColumns.Keys) scope.ActiveCtes.Add(cte);
         }
 
-        // First collect all existing aliases in this query so autoGenAliases never collides with them.
+        // First collect all existing aliases in this query AND every enclosing outer scope so
+        // autoGenAliases never shadows an outer alias or qualifier in a correlated subquery.
         var usedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (!string.IsNullOrEmpty(dmlTargetAlias))
             usedAliases.Add(dmlTargetAlias);
+        for (var outer = parent; outer is not null; outer = outer.Parent)
+        {
+            foreach (var src in outer.Sources)
+            {
+                if (!string.IsNullOrEmpty(src.EffectiveQualifier)) usedAliases.Add(src.EffectiveQualifier);
+                if (!string.IsNullOrEmpty(src.ExplicitAlias)) usedAliases.Add(src.ExplicitAlias);
+                if (!string.IsNullOrEmpty(src.GeneratedAlias)) usedAliases.Add(src.GeneratedAlias);
+                if (!string.IsNullOrEmpty(src.DisplayName)) usedAliases.Add(src.DisplayName);
+            }
+        }
         var flatRefs = new List<TableReference>();
         if (tableReferences is not null)
         {
@@ -459,6 +472,11 @@ internal sealed class TsqlScopeAndRewriteRules
         if (string.IsNullOrEmpty(bare)) return false;
         if (TsqlIdentifierRules.IsTempName(bare) || bare[0] == '@') return false;
         if (scope is not null && scope.ActiveCtes.Contains(bare)) return false;
+        if (metadata!.FindUniqueTableInDefaultSchema(bare) is null)
+        {
+            QualifyDefaultSchemaUnresolved = true;
+            return false;
+        }
         return true;
     }
 
@@ -517,23 +535,60 @@ internal sealed class TsqlScopeAndRewriteRules
             string? replaceQual = null;
             var stripSchema = false;
 
-            // If autoGenAliases assigned an alias to an unaliased table, update existing table- or schema.table-qualified references!
-            if (idents.Count == 2 && scope.TableNameToGeneratedAlias.TryGetValue(qualIdent.Value, out var newAlias))
+            // If autoGenAliases assigned an alias to an unaliased table in this scope (or an enclosing
+            // outer scope for a correlated reference), update existing table- or schema.table-qualified references!
+            if (idents.Count == 2)
             {
-                replaceQual = newAlias;
+                if (scope.TableNameToGeneratedAlias.TryGetValue(qualIdent.Value, out var newAlias))
+                {
+                    replaceQual = newAlias;
+                }
+                else if (!scope.ByQualifier.ContainsKey(qualIdent.Value))
+                {
+                    for (var outer = scope.Parent; outer is not null; outer = outer.Parent)
+                    {
+                        if (outer.TableNameToGeneratedAlias.TryGetValue(qualIdent.Value, out var outerAlias))
+                        {
+                            replaceQual = outerAlias;
+                            break;
+                        }
+                        if (outer.ByQualifier.ContainsKey(qualIdent.Value))
+                            break;
+                    }
+                }
             }
-            else if (idents.Count == 3
-                && scope.SchemaTableToGeneratedAlias.TryGetValue((idents[0].Value, idents[1].Value), out var schemaAlias))
+            else if (idents.Count == 3)
             {
-                replaceQual = schemaAlias;
-                stripSchema = true;
+                if (scope.SchemaTableToGeneratedAlias.TryGetValue((idents[0].Value, idents[1].Value), out var schemaAlias))
+                {
+                    replaceQual = schemaAlias;
+                    stripSchema = true;
+                }
+                else if (!scope.ByQualifier.ContainsKey(idents[1].Value))
+                {
+                    for (var outer = scope.Parent; outer is not null; outer = outer.Parent)
+                    {
+                        if (outer.SchemaTableToGeneratedAlias.TryGetValue((idents[0].Value, idents[1].Value), out var outerSchemaAlias))
+                        {
+                            replaceQual = outerSchemaAlias;
+                            stripSchema = true;
+                            break;
+                        }
+                        if (outer.ByQualifier.ContainsKey(idents[1].Value))
+                            break;
+                    }
+                }
             }
 
             string? catSpelling = null;
             var lookupKey = replaceQual ?? qualIdent.Value;
-            if (scope.ByQualifier.TryGetValue(lookupKey, out var src))
+            for (var s = scope; s is not null; s = s.Parent)
             {
-                catSpelling = FindMatchingColumn(src.Columns, colIdent.Value, cmp);
+                if (s.ByQualifier.TryGetValue(lookupKey, out var src))
+                {
+                    catSpelling = FindMatchingColumn(src.Columns, colIdent.Value, cmp);
+                    break;
+                }
             }
             return (null, replaceQual, stripSchema, catSpelling);
         }
@@ -888,38 +943,33 @@ internal sealed class TsqlScopeAndRewriteRules
 
     private void CollectBatchLocalTables(TSqlFragment root)
     {
-        var collector = new LocalTableCollector(batchLocalTables);
-        root.Accept(collector);
-    }
-
-    private sealed class LocalTableCollector(Dictionary<string, TsqlLocalTableDef> tables) : TSqlFragmentVisitor
-    {
-        public override void ExplicitVisit(CreateTableStatement node)
+        // Iterative statement-tree walk (zero C# stack recursion on deeply nested blocks).
+        foreach (var stmt in TsqlCasingRules.EnumerateStatementsIterative(root))
         {
-            var name = node.SchemaObjectName?.BaseIdentifier?.Value;
-            if (!string.IsNullOrEmpty(name) && TsqlIdentifierRules.IsTempName(name))
+            if (stmt is CreateTableStatement createTbl)
             {
-                var cols = node.Definition?.ColumnDefinitions?
-                    .Select(c => c.ColumnIdentifier?.Value ?? "")
-                    .Where(s => s.Length > 0)
-                    .ToList() ?? [];
-                tables[name] = new TsqlLocalTableDef(name, cols);
+                var name = createTbl.SchemaObjectName?.BaseIdentifier?.Value;
+                if (!string.IsNullOrEmpty(name) && TsqlIdentifierRules.IsTempName(name))
+                {
+                    var cols = createTbl.Definition?.ColumnDefinitions?
+                        .Select(c => c.ColumnIdentifier?.Value ?? "")
+                        .Where(s => s.Length > 0)
+                        .ToList() ?? [];
+                    batchLocalTables[name] = new TsqlLocalTableDef(name, cols);
+                }
             }
-            base.ExplicitVisit(node);
-        }
-
-        public override void ExplicitVisit(DeclareTableVariableBody node)
-        {
-            var name = node.VariableName?.Value;
-            if (!string.IsNullOrEmpty(name))
+            else if (stmt is DeclareTableVariableStatement declTbl && declTbl.Body is { } body)
             {
-                var cols = node.Definition?.ColumnDefinitions?
-                    .Select(c => c.ColumnIdentifier?.Value ?? "")
-                    .Where(s => s.Length > 0)
-                    .ToList() ?? [];
-                tables[name] = new TsqlLocalTableDef(name, cols);
+                var name = body.VariableName?.Value;
+                if (!string.IsNullOrEmpty(name))
+                {
+                    var cols = body.Definition?.ColumnDefinitions?
+                        .Select(c => c.ColumnIdentifier?.Value ?? "")
+                        .Where(s => s.Length > 0)
+                        .ToList() ?? [];
+                    batchLocalTables[name] = new TsqlLocalTableDef(name, cols);
+                }
             }
-            base.ExplicitVisit(node);
         }
     }
 }

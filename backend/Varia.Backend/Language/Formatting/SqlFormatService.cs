@@ -46,6 +46,25 @@ internal sealed class SqlFormatService
             _ => throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.")
         };
 
+        // Run the entire T-SQL format pipeline (including range statement check, pass 1, verifier, and pass 2)
+        // on the reusable 32 MB parse worker so ScriptDom never runs on a 512 KB / 1 MB ThreadPool stack.
+        if (dialect == SqlFormatDialect.Tsql && dialectFormatters.TryGetValue(dialect, out var fmt) && fmt is TsqlFormatter)
+        {
+            return TsqlScopeReader.RunOnParseThread(
+                () => FormatCore(args, dialectString, dialect, cancellationToken, catalog),
+                cancellationToken);
+        }
+
+        return FormatCore(args, dialectString, dialect, cancellationToken, catalog);
+    }
+
+    private FormatSqlResult FormatCore(
+        FormatSqlArgs args,
+        string dialectString,
+        SqlFormatDialect dialect,
+        CancellationToken cancellationToken,
+        SqlFormatCatalogMetadata? catalog)
+    {
         var classes = SqlFormatOptionsParser.ParseEnabledClasses(args.EnabledClasses);
         var behavior = SqlFormatOptionsParser.ParseBehavior(args.Behavior);
         var options = SqlFormatOptionsParser.ParseOptions(dialect, args.Options, args.BaseVersion);
@@ -57,7 +76,8 @@ internal sealed class SqlFormatService
                 classes,
                 hasDialectAst,
                 hasMetadata: catalog is not null,
-                isCaseSensitiveOrBinary: catalog?.IsCaseSensitiveOrBinary ?? false),
+                isCaseSensitiveOrBinary: catalog?.IsCaseSensitiveOrBinary ?? false,
+                hasDefaultSchema: catalog is not null && !string.IsNullOrEmpty(catalog.DefaultSchema)),
             MaxInactiveRules);
 
         // Validate range even when input is empty or all classes are OFF so bad ranges always fail deterministically.
@@ -98,13 +118,23 @@ internal sealed class SqlFormatService
         var preserveLeadingSliceNewlines = isRange && prefix.Length > 0 && !prefix.EndsWith('\n');
         var preserveTrailingSliceNewlines = isRange && suffix.Length > 0 && suffix[0] is not ('\r' or '\n');
 
+        // Sub-statement T-SQL range selections (e.g. a single column or predicate inside a SELECT) must
+        // never be formatted as standalone scripts (which would mis-parse bare identifiers as `EXEC` and
+        // insert mid-statement `;`). Route them through the in-place protected-token pass instead.
+        var effectiveAstFormatter = astFormatter;
+        if (isRange && classes.Layout && astFormatter is TsqlFormatter
+            && !TsqlFormatter.IsCompleteStatementRange(args.Sql, rangeSlice.StartOffset, rangeSlice.EndOffset, QuotedIdentifierState.On, cancellationToken))
+        {
+            effectiveAstFormatter = null;
+        }
+
         var run = RunSinglePass(
             targetSlice,
             dialect,
             options,
             classes,
             behavior,
-            astFormatter,
+            effectiveAstFormatter,
             baseIndent,
             isRange,
             existingLine1IndentLen,
@@ -118,9 +148,11 @@ internal sealed class SqlFormatService
             catalog,
             cancellationToken);
 
+        var mergedInactiveRules = MergeInactiveRules(inactiveRules, run.ExtraInactiveRules);
+
         if (run.Aborted)
         {
-            return BuildAbortedResult(dialectString, args.Sql, options, behavior, inactiveRules, run, args.EditorRulerColumn);
+            return BuildAbortedResult(dialectString, args.Sql, options, behavior, mergedInactiveRules, run, args.EditorRulerColumn);
         }
 
         var candidateFull = isRange ? string.Concat(prefix, run.FormattedSlice, suffix) : run.FormattedSlice;
@@ -129,14 +161,14 @@ internal sealed class SqlFormatService
         if (candidateFull.Length > MaxOutputCharacters)
         {
             var oversizedRun = run with { Aborted = true, AbortReason = $"Formatted SQL exceeds maximum output length of {MaxOutputCharacters:N0} characters." };
-            return BuildAbortedResult(dialectString, args.Sql, options, behavior, inactiveRules, oversizedRun, args.EditorRulerColumn);
+            return BuildAbortedResult(dialectString, args.Sql, options, behavior, mergedInactiveRules, oversizedRun, args.EditorRulerColumn);
         }
 
         // Verification & 2nd-pass idempotence check — ALWAYS verify the reassembled full document against the original document!
         SqlVerificationResult verification;
         if (behavior.VerifyFormattingOutput)
         {
-            var verifySentinels = isRange || run.ProtectedSpans.Count > 0 || astFormatter is not null
+            var verifySentinels = isRange || run.ProtectedSpans.Count > 0 || effectiveAstFormatter is not null
                 || (dialect == SqlFormatDialect.BigQuery && run.DeclaredEdits.Count > 0);
             verification = SqlFormatVerifier.Verify(
                 args.Sql,
@@ -155,7 +187,7 @@ internal sealed class SqlFormatService
                             options,
                             classes,
                             behavior,
-                            astFormatter,
+                            effectiveAstFormatter,
                             baseIndent: "",
                             isRange: false,
                             existingLine1IndentLen: 0,
@@ -178,7 +210,7 @@ internal sealed class SqlFormatService
                         options,
                         classes,
                         behavior,
-                        astFormatter,
+                        effectiveAstFormatter,
                         baseIndent,
                         isRange: true,
                         existingLine1IndentLen,
@@ -199,14 +231,15 @@ internal sealed class SqlFormatService
         }
         else
         {
+            // Verification was explicitly disabled; never claim verified/idempotent without running the verifier.
             verification = new SqlVerificationResult(
-                Verified: true,
-                Idempotent: true,
+                Verified: false,
+                Idempotent: false,
                 AbortReason: null,
                 ChangedTokensByClass: new FormatSqlClassCounts(0, run.CasingEditsCount, run.DeclaredEdits.Count(e => e.ChangeClass == "normalize"), run.DeclaredEdits.Count(e => e.ChangeClass == "rewrite")));
         }
 
-        if (!verification.Verified)
+        if (behavior.VerifyFormattingOutput && !verification.Verified)
         {
             var abortReport = BuildReport(
                 verified: false,
@@ -218,7 +251,7 @@ internal sealed class SqlFormatService
                 abortReason: verification.AbortReason ?? "Formatting verification failed.",
                 linesOverWidth: SqlFormatCore.CountLinesOverWidth(args.Sql, options.EffectiveMaxLineWidth(args.EditorRulerColumn), options.TabWidth),
                 counts: verification.ChangedTokensByClass,
-                inactiveRules,
+                mergedInactiveRules,
                 run);
 
             return new FormatSqlResult(
@@ -237,7 +270,7 @@ internal sealed class SqlFormatService
         var overWidth = SqlFormatCore.CountLinesOverWidth(candidateFull, options.EffectiveMaxLineWidth(args.EditorRulerColumn), options.TabWidth);
 
         var finalReport = BuildReport(
-            verified: true,
+            verified: verification.Verified,
             idempotent: verification.Idempotent,
             changed: changed,
             wouldChange: wouldChange,
@@ -246,7 +279,7 @@ internal sealed class SqlFormatService
             abortReason: null,
             linesOverWidth: overWidth,
             counts: verification.ChangedTokensByClass,
-            inactiveRules,
+            mergedInactiveRules,
             run);
 
         return new FormatSqlResult(
@@ -272,7 +305,8 @@ internal sealed class SqlFormatService
         string? ProfileOverrideDirective,
         IReadOnlyList<string> ProtectedSpans,
         int SentinelsMasked,
-        bool HadParseErrors = false);
+        bool HadParseErrors = false,
+        IReadOnlyList<FormatSqlInactiveRule>? ExtraInactiveRules = null);
 
     private static SinglePassOutput RunSinglePass(
         string slice,
@@ -301,6 +335,7 @@ internal sealed class SqlFormatService
         var skippedSpans = OffsetSkippedSpans(mask.SkippedSpans, boundary.LineOffset);
         var ambiguous = new List<string>();
         var declaredEdits = new List<DeclaredTokenEdit>();
+        var extraInactive = new List<FormatSqlInactiveRule>();
         var casingCount = 0;
 
         var whereAnchorActiveForDialect = !effectiveDisabledRules.Contains("whereAnchor")
@@ -342,18 +377,32 @@ internal sealed class SqlFormatService
                 InsertFinalNewline: !isRange && behavior.InsertFinalNewline,
                 BaseIndent: isRange ? baseIndent : "");
 
-            var astResult = astFormatter.Format(
-                mask.MaskedSql,
-                mask.Prefix,
-                options,
-                classes,
-                behavior,
-                effectiveDisabledRules,
-                printConfig,
-                cancellationToken,
-                catalog);
+            var astResult = astFormatter is TsqlFormatter tsqlFmt
+                ? tsqlFmt.Format(
+                    mask.MaskedSql,
+                    mask.Prefix,
+                    options,
+                    classes,
+                    behavior,
+                    effectiveDisabledRules,
+                    printConfig,
+                    cancellationToken,
+                    catalog,
+                    boundary.InitialQuotedIdentifiers)
+                : astFormatter.Format(
+                    mask.MaskedSql,
+                    mask.Prefix,
+                    options,
+                    classes,
+                    behavior,
+                    effectiveDisabledRules,
+                    printConfig,
+                    cancellationToken,
+                    catalog);
 
             conflicts.AddRange(astResult.Conflicts);
+            if (astResult.InactiveRules is { Count: > 0 })
+                extraInactive.AddRange(astResult.InactiveRules);
             if (boundary.LineOffset > 0)
             {
                 foreach (var span in astResult.SkippedSpans)
@@ -486,7 +535,26 @@ internal sealed class SqlFormatService
             mask.ProfileOverrideDirective,
             mask.ProtectedSpans,
             mask.Entries.Count,
-            HadParseErrors: hadParseErrors);
+            HadParseErrors: hadParseErrors,
+            ExtraInactiveRules: extraInactive);
+    }
+
+    private static IReadOnlyList<FormatSqlInactiveRule> MergeInactiveRules(
+        IReadOnlyList<FormatSqlInactiveRule> baseRules,
+        IReadOnlyList<FormatSqlInactiveRule>? extraRules)
+    {
+        if (extraRules is null || extraRules.Count == 0) return baseRules;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var merged = new List<FormatSqlInactiveRule>(baseRules.Count + extraRules.Count);
+        foreach (var r in baseRules)
+        {
+            if (seen.Add(r.Rule)) merged.Add(r);
+        }
+        foreach (var r in extraRules)
+        {
+            if (seen.Add(r.Rule)) merged.Add(r);
+        }
+        return CapList(merged, MaxInactiveRules);
     }
 
     private static IReadOnlySet<string> MergeDisabledRules(IReadOnlySet<string> sliceRules, IReadOnlySet<string>? inheritedRules)
@@ -1629,7 +1697,8 @@ internal sealed class SqlFormatService
         IReadOnlySet<string>? InheritedDisabledRules,
         ExecArgState InitialExecState = ExecArgState.None,
         bool StartsAtBatchStart = true,
-        bool AfterGoCountPending = false)
+        bool AfterGoCountPending = false,
+        QuotedIdentifierState InitialQuotedIdentifiers = QuotedIdentifierState.On)
     {
         public static RangeBoundaryContext FullDocument => new(
             LineOffset: 0,
@@ -1645,7 +1714,8 @@ internal sealed class SqlFormatService
             InheritedDisabledRules: null,
             InitialExecState: ExecArgState.None,
             StartsAtBatchStart: true,
-            AfterGoCountPending: false);
+            AfterGoCountPending: false,
+            InitialQuotedIdentifiers: QuotedIdentifierState.On);
     }
 
     internal sealed record RangeSlice(
@@ -1657,7 +1727,9 @@ internal sealed class SqlFormatService
         int ExistingLine1IndentLen,
         bool EntirelyInsideProtectedToken,
         IReadOnlyList<FormatSqlSkippedSpan> EnclosingSkippedSpans,
-        RangeBoundaryContext Boundary);
+        RangeBoundaryContext Boundary,
+        int StartOffset = 0,
+        int EndOffset = 0);
 
     internal static RangeSlice SliceRange(string sql, FormatSqlRange? range, SqlFormatDialect dialect = SqlFormatDialect.Tsql, CancellationToken cancellationToken = default)
     {
@@ -1982,6 +2054,21 @@ internal sealed class SqlFormatService
         var existingLine1IndentLen = Math.Clamp(startOffset - lineStart, 0, baseIndent.Length);
         var sliceStartsAtLineStart = (startOffset - lineStart) == existingLine1IndentLen;
 
+        var initialQi = QuotedIdentifierState.On;
+        if (dialect == SqlFormatDialect.Tsql && startOffset > 0)
+        {
+            initialQi = TsqlFormatter.ScanQuotedIdentifierStateFromTokens(fullTokens, 0, startOffset, QuotedIdentifierState.On);
+            foreach (var entry in fullMask.Entries)
+            {
+                if (entry.OriginalStart < startOffset && entry.Kind == "CMD"
+                    && entry.OriginalText.TrimStart().StartsWith(":r", StringComparison.OrdinalIgnoreCase))
+                {
+                    initialQi = QuotedIdentifierState.Unknown;
+                    break;
+                }
+            }
+        }
+
         var boundary = new RangeBoundaryContext(
             LineOffset: sliceStartLine - 1,
             SliceEndLine: sliceEndLine,
@@ -1998,7 +2085,8 @@ internal sealed class SqlFormatService
             InheritedDisabledRules: inheritedDisabledRules,
             InitialExecState: leadingParenDepth == 0 ? leadingExecState : ExecArgState.None,
             StartsAtBatchStart: leadingParenDepth == 0 && leadingAtBatchStart,
-            AfterGoCountPending: leadingParenDepth == 0 && leadingAfterGoCountPending);
+            AfterGoCountPending: leadingParenDepth == 0 && leadingAfterGoCountPending,
+            InitialQuotedIdentifiers: initialQi);
 
         return new RangeSlice(
             sql[..startOffset],
@@ -2009,7 +2097,9 @@ internal sealed class SqlFormatService
             ExistingLine1IndentLen: existingLine1IndentLen,
             EntirelyInsideProtectedToken: false,
             EnclosingSkippedSpans: [],
-            Boundary: boundary);
+            Boundary: boundary,
+            StartOffset: startOffset,
+            EndOffset: endOffset);
     }
 
     private static int OffsetToLine(string sql, int offset)

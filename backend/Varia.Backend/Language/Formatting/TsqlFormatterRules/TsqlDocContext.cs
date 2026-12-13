@@ -7,7 +7,7 @@ internal sealed record TsqlContextSnapshot(
     int DeclaredEditsCount,
     int ConflictsCount,
     int AmbiguousCount,
-    bool[] ConsumedComments);
+    int ConsumedCommentsWatermark);
 
 internal sealed record TsqlListItem(
     Doc Content,
@@ -93,7 +93,7 @@ internal sealed class TsqlDocContext
         if (Conflicts.Count > snap.ConflictsCount)
             Conflicts.RemoveRange(snap.ConflictsCount, Conflicts.Count - snap.ConflictsCount);
         Scope.RollbackAmbiguousTo(snap.AmbiguousCount);
-        Stream.RestoreConsumedComments(snap.ConsumedComments);
+        Stream.RestoreConsumedComments(snap.ConsumedCommentsWatermark);
     }
 
     public bool IsRiver => Options.ClauseAlign is "river" or "riverIndent";
@@ -254,7 +254,10 @@ internal sealed class TsqlDocContext
     /// Formats a binary operator with split category spacing and a strict unary-minus guard so
     /// <c>a - -1</c> under <c>compact</c> NEVER becomes <c>a--1</c> (which lexes as a line comment!).
     /// </summary>
-    public Doc FormatBinaryOp(string opText, string category, bool rightStartsWithUnaryMinus, int opTokIdx = -1)
+    public Doc FormatBinaryOp(string opText, string category, bool rightStartsWithUnaryMinus, int opTokIdx = -1) =>
+        Doc.Text(FormatBinaryOpText(opText, category, rightStartsWithUnaryMinus, opTokIdx));
+
+    public string FormatBinaryOpText(string opText, string category, bool rightStartsWithUnaryMinus, int opTokIdx = -1)
     {
         var spacing = ResolveOpSpacing(category);
         if (spacing == "preserve" && opTokIdx >= 0)
@@ -263,18 +266,18 @@ internal sealed class TsqlDocContext
             var rightSp = HasSpaceAdjacent(opTokIdx, after: true) ? " " : "";
             if (opText == "-" && rightStartsWithUnaryMinus && rightSp.Length == 0)
                 rightSp = " ";
-            return Doc.Text(leftSp + opText + rightSp);
+            return leftSp + opText + rightSp;
         }
 
         if (spacing == "compact")
         {
             // Critical correctness guard: `a - -1` MUST keep a space after `-` when RHS begins with `-`!
             if (opText == "-" && rightStartsWithUnaryMinus)
-                return Doc.Text("- ");
-            return Doc.Text(opText);
+                return "- ";
+            return opText;
         }
 
-        return Doc.Text(" " + opText + " ");
+        return " " + opText + " ";
     }
 
     /// <summary>
@@ -396,7 +399,7 @@ internal sealed class TsqlDocContext
             {
                 foreach (var lc in item.LeadingComments)
                 {
-                    brokenOrGroupParts.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
+                    brokenOrGroupParts.Add(CommentDoc(lc));
                     brokenOrGroupParts.Add(lc.BlankLinesAfter > 0 && Options.MaxBlankLines > 0 ? Doc.BlankLines(1) : Doc.HardLine);
                 }
             }
@@ -502,7 +505,7 @@ internal sealed class TsqlDocContext
             {
                 foreach (var lc in item.LeadingComments)
                 {
-                    parts.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
+                    parts.Add(CommentDoc(lc));
                     parts.Add(Doc.HardLine);
                 }
             }
@@ -547,6 +550,20 @@ internal sealed class TsqlDocContext
         return false;
     }
 
+    /// <summary>
+    /// Emits a comment token as <see cref="Doc.Verbatim"/> whenever it is a sentinel or spans multiple lines
+    /// so interior trailing spaces and indentation inside block comments are never modified by the printer.
+    /// </summary>
+    public static Doc CommentDoc(TsqlCommentInfo c) =>
+        c.IsSentinel || c.FormattedText.IndexOf('\n') >= 0
+            ? Doc.Verbatim(c.FormattedText)
+            : Doc.Text(c.FormattedText, c.IsLineComment);
+
+    public Doc TrailingCommentDoc(TsqlCommentInfo c) =>
+        c.IsSentinel || c.FormattedText.IndexOf('\n') >= 0
+            ? Doc.Concat(Doc.Text(new string(' ', Math.Max(1, Options.TrailCommentGap))), Doc.Verbatim(c.FormattedText))
+            : Doc.LineSuffix(c.FormattedText, Options.TrailCommentGap, c.IsLineComment);
+
     public Doc RenderLeadingComments(IReadOnlyList<TsqlCommentInfo> comments)
     {
         if (comments.Count == 0) return Doc.Empty;
@@ -560,7 +577,7 @@ internal sealed class TsqlDocContext
                     ? Doc.BlankLines(Math.Min(c.BlankLinesBefore, Options.MaxBlankLines))
                     : Doc.HardLine);
             }
-            parts.Add(c.IsSentinel ? Doc.Verbatim(c.FormattedText) : Doc.Text(c.FormattedText, c.IsLineComment));
+            parts.Add(CommentDoc(c));
             if (i == comments.Count - 1)
             {
                 parts.Add(c.BlankLinesAfter > 0 && Options.MaxBlankLines > 0
@@ -628,7 +645,7 @@ internal sealed class TsqlDocContext
                 var formatted = Stream.FormatCommentToken(tok, allowStyleConversion: false);
                 var isLineComment = formatted.StartsWith("--", StringComparison.Ordinal);
                 if (pendingSpace && parts.Count > 0) parts.Add(Doc.Text(" "));
-                parts.Add(Stream.IsSentinelToken(tok)
+                parts.Add(Stream.IsSentinelToken(tok) || formatted.IndexOf('\n') >= 0
                     ? Doc.Verbatim(formatted)
                     : Doc.Text(formatted, isLineComment));
                 if (isLineComment && HasMoreVisibleTokens(i + 1, hi))
@@ -839,7 +856,7 @@ internal sealed class TsqlDocContext
     private static bool IsScriptDomKeyword(TSqlTokenType tt) => tt is not (
         TSqlTokenType.None or TSqlTokenType.WhiteSpace or TSqlTokenType.EndOfFile
         or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment
-        or TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier
+        or TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.Label
         or TSqlTokenType.AsciiStringLiteral or TSqlTokenType.UnicodeStringLiteral
         or TSqlTokenType.AsciiStringOrQuotedIdentifier
         or TSqlTokenType.Integer or TSqlTokenType.Numeric or TSqlTokenType.Real

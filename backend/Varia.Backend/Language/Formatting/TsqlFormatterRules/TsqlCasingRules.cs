@@ -272,20 +272,8 @@ internal sealed class TsqlCasingRules
         if (root is null) return map;
 
         var collisions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var collector = new VariableDeclarationCollector(map, collisions);
-        root.Accept(collector);
 
-        foreach (var name in collisions)
-            map.Remove(name);
-
-        return map;
-    }
-
-    private sealed class VariableDeclarationCollector(
-        Dictionary<string, string> map,
-        HashSet<string> collisions) : TSqlFragmentVisitor
-    {
-        private void Record(string? name)
+        void Record(string? name)
         {
             if (string.IsNullOrEmpty(name)) return;
             if (map.TryGetValue(name, out var existing))
@@ -299,22 +287,99 @@ internal sealed class TsqlCasingRules
             }
         }
 
-        public override void ExplicitVisit(DeclareVariableElement node)
+        // Iterative statement-tree walk (zero C# stack recursion on deeply nested IF/WHILE/BEGIN blocks).
+        foreach (var stmt in EnumerateStatementsIterative(root))
         {
-            Record(node.VariableName?.Value);
-            base.ExplicitVisit(node);
+            switch (stmt)
+            {
+                case DeclareVariableStatement decl:
+                    foreach (var d in decl.Declarations)
+                        Record(d.VariableName?.Value);
+                    break;
+                case DeclareTableVariableStatement declTbl:
+                    Record(declTbl.Body?.VariableName?.Value);
+                    break;
+                case ProcedureStatementBody proc:
+                    if (proc.Parameters is not null)
+                    {
+                        foreach (var p in proc.Parameters)
+                            Record(p.VariableName?.Value);
+                    }
+                    break;
+                case FunctionStatementBody fn:
+                    if (fn.Parameters is not null)
+                    {
+                        foreach (var p in fn.Parameters)
+                            Record(p.VariableName?.Value);
+                    }
+                    if (fn.ReturnType is TableValuedFunctionReturnType tvf)
+                        Record(tvf.DeclareTableVariableBody?.VariableName?.Value);
+                    break;
+            }
         }
 
-        public override void ExplicitVisit(DeclareTableVariableBody node)
+        foreach (var name in collisions)
+            map.Remove(name);
+
+        return map;
+    }
+
+    internal static IEnumerable<TSqlStatement> EnumerateStatementsIterative(TSqlFragment root)
+    {
+        var stack = new Stack<TSqlStatement>();
+
+        void PushList(IList<TSqlStatement>? stmts)
         {
-            Record(node.VariableName?.Value);
-            base.ExplicitVisit(node);
+            if (stmts is null) return;
+            for (var i = stmts.Count - 1; i >= 0; i--)
+                if (stmts[i] is not null) stack.Push(stmts[i]);
         }
 
-        public override void ExplicitVisit(ProcedureParameter node)
+        if (root is TSqlScript script)
         {
-            Record(node.VariableName?.Value);
-            base.ExplicitVisit(node);
+            for (var b = script.Batches.Count - 1; b >= 0; b--)
+                PushList(script.Batches[b].Statements);
+        }
+        else if (root is TSqlBatch batch)
+        {
+            PushList(batch.Statements);
+        }
+        else if (root is TSqlStatement single)
+        {
+            stack.Push(single);
+        }
+
+        while (stack.Count > 0)
+        {
+            var cur = stack.Pop();
+            yield return cur;
+
+            switch (cur)
+            {
+                case BeginEndBlockStatement block:
+                    PushList(block.StatementList?.Statements);
+                    break;
+                case IfStatement ifs:
+                    if (ifs.ElseStatement is not null) stack.Push(ifs.ElseStatement);
+                    if (ifs.ThenStatement is not null) stack.Push(ifs.ThenStatement);
+                    break;
+                case WhileStatement ws:
+                    if (ws.Statement is not null) stack.Push(ws.Statement);
+                    break;
+                case TryCatchStatement tc:
+                    PushList(tc.CatchStatements?.Statements);
+                    PushList(tc.TryStatements?.Statements);
+                    break;
+                case ProcedureStatementBody proc:
+                    PushList(proc.StatementList?.Statements);
+                    break;
+                case FunctionStatementBody fn:
+                    PushList(fn.StatementList?.Statements);
+                    break;
+                case TriggerStatementBody trg:
+                    PushList(trg.StatementList?.Statements);
+                    break;
+            }
         }
     }
 

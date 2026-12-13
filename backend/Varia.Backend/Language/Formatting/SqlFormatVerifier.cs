@@ -838,25 +838,34 @@ internal static class SqlFormatVerifier
             }
 
             // Follow optimal LCS traceback until we hit the first matching anchor token (and consume it).
-            // Defer matching an interior token when skipping it preserves the exact same LCS length
-            // (e.g. `dbo.Orders.Id` -> `o.Id` matches the `.` before `Id` instead of splitting around the first `.`).
+            // Prefer the diagonal on ties so periodic token streams longer than `ResyncLookahead` never
+            // falsely skip real matches; only defer a 1-token match when immediately followed by another
+            // mismatch AND skipping keeps the optimal LCS while reaching a >=2-token contiguous sync
+            // (e.g. `dbo.Orders.Id` -> `o.Id` skips the first `.` to sync on `. Id`).
             var pa = 0;
             var pb = 0;
             while (pa < m && pb < n)
             {
                 if (SingleTokenMatches(orig[i + pa], fmt[j + pb], allowCaseDiff))
                 {
-                    if (dp[pa + 1, pb] == dp[pa, pb])
+                    var nextAlsoMatches = pa + 1 < m && pb + 1 < n
+                        && SingleTokenMatches(orig[i + pa + 1], fmt[j + pb + 1], allowCaseDiff);
+                    if (!nextAlsoMatches)
                     {
-                        AddRemoved(i + pa, j + pb);
-                        pa++;
-                        continue;
-                    }
-                    if (dp[pa, pb + 1] == dp[pa, pb])
-                    {
-                        AddInserted(i + pa, j + pb);
-                        pb++;
-                        continue;
+                        if (dp[pa + 1, pb] == dp[pa, pb]
+                            && DeferredPathReachesStrongSync(orig, fmt, i, j, pa + 1, pb, m, n, dp, allowCaseDiff))
+                        {
+                            AddRemoved(i + pa, j + pb);
+                            pa++;
+                            continue;
+                        }
+                        if (dp[pa, pb + 1] == dp[pa, pb]
+                            && DeferredPathReachesStrongSync(orig, fmt, i, j, pa, pb + 1, m, n, dp, allowCaseDiff))
+                        {
+                            AddInserted(i + pa, j + pb);
+                            pb++;
+                            continue;
+                        }
                     }
                     if (!string.Equals(orig[i + pa].Text, fmt[j + pb].Text, StringComparison.Ordinal)) casing++;
                     openHunk = null;
@@ -883,6 +892,37 @@ internal static class SqlFormatVerifier
         while (i < orig.Count) AddRemoved(i++, j);
         while (j < fmt.Count) AddInserted(i, j++);
         return (casing, hunks);
+    }
+
+    private static bool DeferredPathReachesStrongSync(
+        List<SqlFormatToken> orig,
+        List<SqlFormatToken> fmt,
+        int i,
+        int j,
+        int qa,
+        int qb,
+        int m,
+        int n,
+        int[,] dp,
+        bool allowCaseDiff)
+    {
+        const int maxProbeSteps = 8;
+        var steps = 0;
+        while (qa < m && qb < n && steps < maxProbeSteps)
+        {
+            if (SingleTokenMatches(orig[i + qa], fmt[j + qb], allowCaseDiff))
+            {
+                if (qa + 1 < m && qb + 1 < n && SingleTokenMatches(orig[i + qa + 1], fmt[j + qb + 1], allowCaseDiff))
+                    return true;
+                if (dp[qa + 1, qb] == dp[qa, qb]) { qa++; steps++; continue; }
+                if (dp[qa, qb + 1] == dp[qa, qb]) { qb++; steps++; continue; }
+                return false;
+            }
+            if (dp[qa, qb + 1] >= dp[qa + 1, qb]) qb++;
+            else qa++;
+            steps++;
+        }
+        return false;
     }
 
     private static (bool IsRemoved, SqlTokenKind Kind, string Key) SubHunkBucketKey(DeclaredSubHunk sub, bool allowCaseDiff)

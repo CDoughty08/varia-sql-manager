@@ -12,6 +12,9 @@ namespace Varia.Backend.Language.Formatting;
 /// </summary>
 internal sealed class TsqlFormatter : ISqlDialectFormatter
 {
+    public const int MaxParseParenDepth = ResultNames.MaxParenDepth; // 128
+    public const int MaxParseBlockDepth = 128;
+
     public SqlFormatDialect Dialect => SqlFormatDialect.Tsql;
 
     public DialectFormatOutput Format(
@@ -23,7 +26,30 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         IReadOnlySet<string> disabledRules,
         DocPrintConfig printConfig,
         CancellationToken cancellationToken,
-        SqlFormatCatalogMetadata? metadata = null)
+        SqlFormatCatalogMetadata? metadata = null) =>
+        Format(
+            maskedSql,
+            sentinelPrefix,
+            options,
+            enabledClasses,
+            behavior,
+            disabledRules,
+            printConfig,
+            cancellationToken,
+            metadata,
+            QuotedIdentifierState.On);
+
+    internal DialectFormatOutput Format(
+        string maskedSql,
+        string sentinelPrefix,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses enabledClasses,
+        FormatBehaviorOptions behavior,
+        IReadOnlySet<string> disabledRules,
+        DocPrintConfig printConfig,
+        CancellationToken cancellationToken,
+        SqlFormatCatalogMetadata? metadata,
+        QuotedIdentifierState initialQuotedIdentifiers)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -32,11 +58,44 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             return new DialectFormatOutput(maskedSql, [], [], [], [], HadParseErrors: false);
         }
 
+        // ScriptDom's recursive-descent parser can overflow 512 KB / 1 MB ThreadPool stacks on deeply
+        // nested expressions or long operator chains; always execute on the reusable 32 MB parse worker.
+        return TsqlScopeReader.RunOnParseThread(
+            () => FormatCore(
+                maskedSql,
+                sentinelPrefix,
+                options,
+                enabledClasses,
+                behavior,
+                disabledRules,
+                printConfig,
+                cancellationToken,
+                metadata,
+                initialQuotedIdentifiers),
+            cancellationToken);
+    }
+
+    private static DialectFormatOutput FormatCore(
+        string maskedSql,
+        string sentinelPrefix,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses enabledClasses,
+        FormatBehaviorOptions behavior,
+        IReadOnlySet<string> disabledRules,
+        DocPrintConfig printConfig,
+        CancellationToken cancellationToken,
+        SqlFormatCatalogMetadata? metadata,
+        QuotedIdentifierState initialQuotedIdentifiers)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var declaredEdits = new List<DeclaredTokenEdit>();
         var conflicts = new List<FormatSqlConflict>();
         var skippedSpans = new List<FormatSqlSkippedSpan>();
         var ambiguous = new List<string>();
         var ambiguousSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var extraInactive = new List<FormatSqlInactiveRule>();
+        var qualifyDefaultSchemaUnresolved = false;
 
         if (metadata is { IsCaseSensitiveOrBinary: true }
             && enabledClasses.Rewrite
@@ -52,6 +111,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var rootParts = new List<Doc>();
         var emittedAny = false;
         var prevWasGo = false;
+        var currentQiState = initialQuotedIdentifiers;
+        var parsers = new ParserPair();
 
         foreach (var seg in segments)
         {
@@ -83,12 +144,17 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 disabledRules,
                 printConfig,
                 metadata,
+                currentQiState,
+                parsers,
                 declaredEdits,
                 conflicts,
                 skippedSpans,
                 ambiguous,
                 ambiguousSeen,
+                ref qualifyDefaultSchemaUnresolved,
                 cancellationToken);
+
+            currentQiState = batchResult.NextQiState;
 
             if (batchResult.AbortError is not null)
             {
@@ -99,7 +165,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     skippedSpans,
                     ambiguous,
                     HadParseErrors: true,
-                    ParseErrorMessage: batchResult.AbortError);
+                    ParseErrorMessage: batchResult.AbortError,
+                    InactiveRules: extraInactive);
             }
 
             if (batchResult.Doc is EmptyDoc) continue;
@@ -117,6 +184,11 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             prevWasGo = false;
         }
 
+        if (qualifyDefaultSchemaUnresolved)
+        {
+            extraInactive.Add(new FormatSqlInactiveRule("qualifyDefaultSchema", "requiresMetadata"));
+        }
+
         if (rootParts.Count == 0)
         {
             return new DialectFormatOutput(
@@ -125,7 +197,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 conflicts,
                 skippedSpans,
                 ambiguous,
-                HadParseErrors: false);
+                HadParseErrors: false,
+                InactiveRules: extraInactive);
         }
 
         var printed = SqlFormatCore.Print(Doc.Concat(rootParts), printConfig, cancellationToken);
@@ -135,10 +208,11 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             conflicts,
             skippedSpans,
             ambiguous,
-            HadParseErrors: false);
+            HadParseErrors: false,
+            InactiveRules: extraInactive);
     }
 
-    private sealed record BatchFormatOutcome(Doc Doc, string? AbortError);
+    private sealed record BatchFormatOutcome(Doc Doc, string? AbortError, QuotedIdentifierState NextQiState);
 
     private static BatchFormatOutcome FormatBatch(
         string batchText,
@@ -150,14 +224,52 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         IReadOnlySet<string> disabledRules,
         DocPrintConfig printConfig,
         SqlFormatCatalogMetadata? metadata,
+        QuotedIdentifierState initialQiState,
+        ParserPair parsers,
         List<DeclaredTokenEdit> declaredEdits,
         List<FormatSqlConflict> conflicts,
         List<FormatSqlSkippedSpan> skippedSpans,
         List<string> ambiguous,
         HashSet<string> ambiguousSeen,
+        ref bool qualifyDefaultSchemaUnresolved,
         CancellationToken cancellationToken)
     {
-        var parser = new TSql180Parser(initialQuotedIdentifiers: true);
+        var depthError = CheckNestingDepth(batchText, batchStartLine, cancellationToken);
+        if (depthError is not null)
+        {
+            var nextQiFromTokens = ScanQuotedIdentifierStateFromText(batchText, initialQiState, cancellationToken);
+            if (behavior.ParseFailurePolicy is "abort" or "casingOnly")
+                return new BatchFormatOutcome(Doc.Empty, depthError, nextQiFromTokens);
+
+            var recoveredDeep = TryRecoverStatementsBySemicolon(
+                batchText,
+                batchStartLine,
+                sentinelPrefix,
+                options,
+                enabledClasses,
+                behavior,
+                disabledRules,
+                printConfig,
+                metadata,
+                initialQiState,
+                parsers,
+                declaredEdits,
+                conflicts,
+                skippedSpans,
+                ambiguous,
+                ambiguousSeen,
+                ref qualifyDefaultSchemaUnresolved,
+                out var recoveredQi,
+                cancellationToken);
+            if (recoveredDeep is not null)
+                return new BatchFormatOutcome(recoveredDeep, null, recoveredQi);
+
+            var deepEndLine = batchStartLine + CountNewlines(batchText);
+            skippedSpans.Add(new FormatSqlSkippedSpan("parseError", batchStartLine, deepEndLine, depthError));
+            return new BatchFormatOutcome(Doc.Verbatim(TrimOuterBlankLines(batchText)), null, nextQiFromTokens);
+        }
+
+        var parser = parsers.Get(initialQiState != QuotedIdentifierState.Off);
         TSqlFragment fragment;
         IList<ParseError> errors;
         using (var reader = new StringReader(batchText))
@@ -170,10 +282,11 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             var err = errors[0];
             var absLine = batchStartLine + Math.Max(0, err.Line - 1);
             var errMsg = $"Line {absLine}, column {err.Column}: {err.Message}";
+            var fallbackNextQi = ScanQuotedIdentifierStateFromText(batchText, initialQiState, cancellationToken);
 
             if (behavior.ParseFailurePolicy is "abort" or "casingOnly")
             {
-                return new BatchFormatOutcome(Doc.Empty, errMsg);
+                return new BatchFormatOutcome(Doc.Empty, errMsg, fallbackNextQi);
             }
 
             // `skipStatement`: try statement-level recovery on top-level semicolons so valid statements
@@ -188,26 +301,40 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 disabledRules,
                 printConfig,
                 metadata,
+                initialQiState,
+                parsers,
                 declaredEdits,
                 conflicts,
                 skippedSpans,
                 ambiguous,
                 ambiguousSeen,
+                ref qualifyDefaultSchemaUnresolved,
+                out var recoveredQi,
                 cancellationToken);
             if (recovered is not null)
             {
-                return new BatchFormatOutcome(recovered, null);
+                return new BatchFormatOutcome(recovered, null, recoveredQi);
             }
 
             var endLine = batchStartLine + CountNewlines(batchText);
             skippedSpans.Add(new FormatSqlSkippedSpan("parseError", batchStartLine, endLine, errMsg));
-            return new BatchFormatOutcome(Doc.Verbatim(TrimOuterBlankLines(batchText)), null);
+            return new BatchFormatOutcome(Doc.Verbatim(TrimOuterBlankLines(batchText)), null, fallbackNextQi);
         }
 
+        var qiTimeline = BuildQuotedIdentifierTimeline(fragment, initialQiState, out var nextQiState);
         var tokenStreamList = fragment.ScriptTokenStream ?? [];
         var stream = new TsqlTokenStream(tokenStreamList, options, enabledClasses, disabledRules, sentinelPrefix, declaredEdits);
         var casing = new TsqlCasingRules(options, enabledClasses, disabledRules, tokenStreamList, fragment);
-        var identifiers = new TsqlIdentifierRules(options, enabledClasses, disabledRules, sentinelPrefix, metadata, casing, declaredEdits);
+        var identifiers = new TsqlIdentifierRules(
+            options,
+            enabledClasses,
+            disabledRules,
+            sentinelPrefix,
+            metadata,
+            casing,
+            declaredEdits,
+            tokenStreamList,
+            tokIdx => ResolveQuotedIdentifierStateAt(qiTimeline, initialQiState, tokIdx));
         var scopeRules = new TsqlScopeAndRewriteRules(options, enabledClasses, disabledRules, metadata, fragment);
 
         var ctx = new TsqlDocContext(
@@ -242,12 +369,15 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             batchDoc = ctx.EmitFragmentTokensPreserving(fragment);
         }
 
+        if (scopeRules.QualifyDefaultSchemaUnresolved)
+            qualifyDefaultSchemaUnresolved = true;
+
         foreach (var col in scopeRules.AmbiguousColumns)
         {
             if (ambiguousSeen.Add(col)) ambiguous.Add(col);
         }
 
-        return new BatchFormatOutcome(batchDoc, null);
+        return new BatchFormatOutcome(batchDoc, null, nextQiState);
     }
 
     private static Doc? TryRecoverStatementsBySemicolon(
@@ -260,13 +390,18 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         IReadOnlySet<string> disabledRules,
         DocPrintConfig printConfig,
         SqlFormatCatalogMetadata? metadata,
+        QuotedIdentifierState initialQiState,
+        ParserPair parsers,
         List<DeclaredTokenEdit> declaredEdits,
         List<FormatSqlConflict> conflicts,
         List<FormatSqlSkippedSpan> skippedSpans,
         List<string> ambiguous,
         HashSet<string> ambiguousSeen,
+        ref bool qualifyDefaultSchemaUnresolved,
+        out QuotedIdentifierState finalQiState,
         CancellationToken cancellationToken)
     {
+        finalQiState = initialQiState;
         var tokens = SqlFormatLexer.Tokenize(batchText, SqlFormatDialect.Tsql, cancellationToken);
         var splitPoints = new List<int>();
         var parenDepth = 0;
@@ -336,38 +471,64 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
         var parts = new List<Doc>();
         var anyParsed = false;
-        var parser = new TSql180Parser(initialQuotedIdentifiers: true);
+        var sliceQi = initialQiState;
 
         foreach (var (sliceText, startLine) in slices)
         {
-            TSqlFragment frag;
-            IList<ParseError> errs;
-            using (var r = new StringReader(sliceText))
-                frag = parser.Parse(r, out errs);
-
+            cancellationToken.ThrowIfCancellationRequested();
             if (parts.Count > 0)
             {
                 var blanks = Math.Min(options.BlankBetweenStatements, options.MaxBlankLines);
                 parts.Add(blanks > 0 ? Doc.BlankLines(blanks) : Doc.HardLine);
             }
 
+            var sliceDepthErr = CheckNestingDepth(sliceText, startLine, cancellationToken);
+            if (sliceDepthErr is not null)
+            {
+                var endLine = startLine + CountNewlines(sliceText);
+                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", startLine, endLine, sliceDepthErr));
+                parts.Add(Doc.Verbatim(TrimOuterBlankLines(sliceText)));
+                sliceQi = ScanQuotedIdentifierStateFromText(sliceText, sliceQi, cancellationToken);
+                continue;
+            }
+
+            var parser = parsers.Get(sliceQi != QuotedIdentifierState.Off);
+            TSqlFragment frag;
+            IList<ParseError> errs;
+            using (var r = new StringReader(sliceText))
+                frag = parser.Parse(r, out errs);
+
             if (errs.Count == 0 && frag is TSqlScript script)
             {
                 anyParsed = true;
+                var qiTimeline = BuildQuotedIdentifierTimeline(frag, sliceQi, out var nextSliceQi);
                 var streamList = frag.ScriptTokenStream ?? [];
                 var stream = new TsqlTokenStream(streamList, options, enabledClasses, disabledRules, sentinelPrefix, declaredEdits);
                 var casing = new TsqlCasingRules(options, enabledClasses, disabledRules, streamList, frag);
-                var identifiers = new TsqlIdentifierRules(options, enabledClasses, disabledRules, sentinelPrefix, metadata, casing, declaredEdits);
+                var startSliceQi = sliceQi;
+                var identifiers = new TsqlIdentifierRules(
+                    options,
+                    enabledClasses,
+                    disabledRules,
+                    sentinelPrefix,
+                    metadata,
+                    casing,
+                    declaredEdits,
+                    streamList,
+                    tokIdx => ResolveQuotedIdentifierStateAt(qiTimeline, startSliceQi, tokIdx));
                 var scopeRules = new TsqlScopeAndRewriteRules(options, enabledClasses, disabledRules, metadata, frag);
                 var ctx = new TsqlDocContext(stream, options, enabledClasses, behavior, disabledRules, printConfig, sentinelPrefix, metadata, casing, identifiers, scopeRules, declaredEdits, conflicts, skippedSpans, cancellationToken);
                 var printer = new TsqlStatementPrinter(ctx);
                 var stmts = new List<TSqlStatement>();
                 foreach (var b in script.Batches) stmts.AddRange(b.Statements);
                 parts.Add(printer.FormatBatchStatements(stmts));
+                if (scopeRules.QualifyDefaultSchemaUnresolved)
+                    qualifyDefaultSchemaUnresolved = true;
                 foreach (var col in scopeRules.AmbiguousColumns)
                 {
                     if (ambiguousSeen.Add(col)) ambiguous.Add(col);
                 }
+                sliceQi = nextSliceQi;
             }
             else
             {
@@ -377,10 +538,477 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     : "SQL statement could not be parsed.";
                 skippedSpans.Add(new FormatSqlSkippedSpan("parseError", startLine, endLine, msg));
                 parts.Add(Doc.Verbatim(TrimOuterBlankLines(sliceText)));
+                sliceQi = ScanQuotedIdentifierStateFromText(sliceText, sliceQi, cancellationToken);
             }
         }
 
+        finalQiState = sliceQi;
         return anyParsed ? Doc.Concat(parts) : null;
+    }
+
+    // ── Pre-Parse Depth Guard & QUOTED_IDENTIFIER State Tracking ──
+
+    internal static string? CheckNestingDepth(string sql, int baseLine, CancellationToken cancellationToken)
+    {
+        var tokens = SqlFormatLexer.Tokenize(sql, SqlFormatDialect.Tsql, cancellationToken);
+        var parenDepth = 0;
+        var blockDepth = 0;
+        var consecutiveIfWhile = 0;
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            if (t.IsTrivia || t.IsComment) continue;
+
+            if (t.Kind == SqlTokenKind.Punctuation)
+            {
+                if (t.Text == "(")
+                {
+                    if (++parenDepth > MaxParseParenDepth)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL nests parentheses deeper than {MaxParseParenDepth}.";
+                    }
+                }
+                else if (t.Text == ")")
+                {
+                    if (parenDepth > 0) parenDepth--;
+                }
+                else if (t.Text == ";")
+                {
+                    consecutiveIfWhile = 0;
+                }
+                continue;
+            }
+
+            if (t.Kind != SqlTokenKind.Word) continue;
+
+            if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+            {
+                var nextWord = FindNextWord(tokens, i + 1);
+                if (nextWord is null
+                    || (!nextWord.Equals("TRAN", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("DISTRIBUTED", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("DIALOG", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (++blockDepth > MaxParseBlockDepth)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL nests blocks deeper than {MaxParseBlockDepth}.";
+                    }
+                }
+                consecutiveIfWhile = 0;
+            }
+            else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (++blockDepth > MaxParseBlockDepth)
+                {
+                    var line = baseLine + Math.Max(0, t.Line - 1);
+                    return $"Line {line}, column {t.Column}: SQL nests CASE/block expressions deeper than {MaxParseBlockDepth}.";
+                }
+            }
+            else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
+            {
+                var nextWord = FindNextWord(tokens, i + 1);
+                if (nextWord is null || !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (blockDepth > 0) blockDepth--;
+                }
+                consecutiveIfWhile = 0;
+            }
+            else if (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase))
+            {
+                // `ELSE IF` stays flat; chained unblocked `IF ... IF ...` / `WHILE ... WHILE ...` recurses in ScriptDom.
+                var prevWord = FindPrevWord(tokens, i - 1);
+                if (prevWord is null || !prevWord.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (++consecutiveIfWhile > MaxParseBlockDepth)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL nests IF/WHILE statements deeper than {MaxParseBlockDepth}.";
+                    }
+                }
+            }
+            else if (t.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("DELETE", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("SET", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("PRINT", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("RETURN", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("BREAK", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("EXEC", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("DECLARE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (parenDepth == 0) consecutiveIfWhile = 0;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FindPrevWord(IReadOnlyList<SqlFormatToken> tokens, int start)
+    {
+        for (var i = start; i >= 0; i--)
+        {
+            if (tokens[i].IsTrivia || tokens[i].IsComment) continue;
+            return tokens[i].Kind == SqlTokenKind.Word ? tokens[i].Text : null;
+        }
+        return null;
+    }
+
+    private static List<(int AfterTokIdx, QuotedIdentifierState State)> BuildQuotedIdentifierTimeline(
+        TSqlFragment root,
+        QuotedIdentifierState initial,
+        out QuotedIdentifierState finalState)
+    {
+        var transitions = new List<(int AfterTokIdx, QuotedIdentifierState State)>();
+        var cur = initial;
+        foreach (var stmt in TsqlCasingRules.EnumerateStatementsIterative(root))
+        {
+            if (stmt is PredicateSetStatement pred && (pred.Options & SetOptions.QuotedIdentifier) != 0)
+            {
+                cur = pred.IsOn ? QuotedIdentifierState.On : QuotedIdentifierState.Off;
+                transitions.Add((pred.LastTokenIndex, cur));
+            }
+        }
+        finalState = cur;
+        return transitions;
+    }
+
+    private static QuotedIdentifierState ResolveQuotedIdentifierStateAt(
+        List<(int AfterTokIdx, QuotedIdentifierState State)> transitions,
+        QuotedIdentifierState initial,
+        int tokIdx)
+    {
+        var state = initial;
+        for (var i = 0; i < transitions.Count; i++)
+        {
+            if (transitions[i].AfterTokIdx < tokIdx)
+                state = transitions[i].State;
+            else
+                break;
+        }
+        return state;
+    }
+
+    internal static QuotedIdentifierState ScanQuotedIdentifierStateFromText(
+        string sql,
+        QuotedIdentifierState initial,
+        CancellationToken cancellationToken)
+    {
+        var tokens = SqlFormatLexer.Tokenize(sql, SqlFormatDialect.Tsql, cancellationToken);
+        return ScanQuotedIdentifierStateFromTokens(tokens, 0, sql.Length, initial);
+    }
+
+    internal static QuotedIdentifierState ScanQuotedIdentifierStateFromTokens(
+        IReadOnlyList<SqlFormatToken> tokens,
+        int startOffset,
+        int endOffset,
+        QuotedIdentifierState initial)
+    {
+        var state = initial;
+        var parenDepth = 0;
+        var n = tokens.Count;
+        for (var i = 0; i < n; i++)
+        {
+            var t = tokens[i];
+            if (t.Start + t.Length <= startOffset) continue;
+            if (t.Start >= endOffset) break;
+            if (t.IsTrivia || t.IsComment) continue;
+            if (t.Kind == SqlTokenKind.Punctuation)
+            {
+                if (t.Text == "(") parenDepth++;
+                else if (t.Text == ")" && parenDepth > 0) parenDepth--;
+                continue;
+            }
+            if (parenDepth != 0 || t.Kind != SqlTokenKind.Word) continue;
+            if (!t.Text.Equals("SET", StringComparison.OrdinalIgnoreCase)) continue;
+
+            // Scan comma-separated SET option list: `SET [opt1,] QUOTED_IDENTIFIER [, opt2] ON|OFF`
+            var sawQi = false;
+            var j = i + 1;
+            while (j < n && tokens[j].Start < endOffset)
+            {
+                var next = tokens[j];
+                if (next.IsTrivia || next.IsComment) { j++; continue; }
+                if (next.Kind == SqlTokenKind.Punctuation && next.Text == ",") { j++; continue; }
+                if (next.Kind == SqlTokenKind.Word)
+                {
+                    if (next.Text.Equals("QUOTED_IDENTIFIER", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sawQi = true;
+                        j++;
+                        continue;
+                    }
+                    if (next.Text.Equals("ON", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (sawQi) state = QuotedIdentifierState.On;
+                        i = j;
+                        break;
+                    }
+                    if (next.Text.Equals("OFF", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (sawQi) state = QuotedIdentifierState.Off;
+                        i = j;
+                        break;
+                    }
+                    // Other SET options (`ANSI_NULLS`, `NOCOUNT`, etc.) may precede or follow QUOTED_IDENTIFIER
+                    if (IsSetOptionWord(next.Text))
+                    {
+                        j++;
+                        continue;
+                    }
+                }
+                if (sawQi) state = QuotedIdentifierState.Unknown;
+                break;
+            }
+        }
+        return state;
+    }
+
+    private static bool IsSetOptionWord(string word) =>
+        word.Equals("ANSI_DEFAULTS", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ANSI_NULL_DFLT_OFF", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ANSI_NULL_DFLT_ON", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ANSI_NULLS", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ANSI_PADDING", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ANSI_WARNINGS", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ARITHABORT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ARITHIGNORE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("CONCAT_NULL_YIELDS_NULL", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("CURSOR_CLOSE_ON_COMMIT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("FMTONLY", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("FORCEPLAN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("IMPLICIT_TRANSACTIONS", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("NOCOUNT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("NOEXEC", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("NUMERIC_ROUNDABORT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("PARSEONLY", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("REMOTE_PROC_TRANSACTIONS", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("SHOWPLAN_ALL", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("SHOWPLAN_TEXT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("SHOWPLAN_XML", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("STATISTICS", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("XACT_ABORT", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Determines whether a UTF-16 range <c>[startOffset, endOffset)</c> in a T-SQL document covers
+    /// one or more complete statements (aligned to top-level or nested <see cref="TSqlStatement"/>
+    /// boundaries, ignoring surrounding whitespace/comments and trailing semicolons). Sub-statement
+    /// selections (such as a single column in a SELECT list or a WHERE predicate) return <see langword="false"/>
+    /// so range formatting never parses them as standalone scripts or inserts mid-statement semicolons.
+    /// </summary>
+    internal static bool IsCompleteStatementRange(
+        string fullSql,
+        int startOffset,
+        int endOffset,
+        QuotedIdentifierState initialQi,
+        CancellationToken cancellationToken)
+    {
+        // Trim whitespace and comments inside [startOffset, endOffset) to find the exact code span.
+        var fullTokens = SqlFormatLexer.Tokenize(fullSql, SqlFormatDialect.Tsql, cancellationToken);
+        var codeStart = -1;
+        var codeEnd = -1;
+        for (var i = 0; i < fullTokens.Count; i++)
+        {
+            var t = fullTokens[i];
+            if (t.Start + t.Length <= startOffset) continue;
+            if (t.Start >= endOffset) break;
+            if (t.IsTrivia || t.IsComment) continue;
+            if (codeStart < 0) codeStart = t.Start;
+            codeEnd = t.Start + t.Length;
+        }
+        if (codeStart < 0 || codeEnd <= codeStart)
+            return true; // Comments/whitespace only
+
+        // Split on GO lines and locate all batches overlapping [codeStart, codeEnd).
+        var segments = SplitBatchesOnGo(fullSql, cancellationToken);
+        var cursor = 0;
+        var qi = initialQi;
+        var matchedAny = false;
+
+        foreach (var seg in segments)
+        {
+            var segStart = cursor;
+            var segEnd = cursor + seg.Text.Length;
+            cursor = segEnd;
+
+            if (seg.IsGoLine) continue;
+            if (segEnd <= codeStart)
+            {
+                qi = ScanQuotedIdentifierStateFromText(seg.Text, qi, cancellationToken);
+                continue;
+            }
+            if (segStart >= codeEnd) break;
+
+            if (string.IsNullOrWhiteSpace(seg.Text)) continue;
+            if (CheckNestingDepth(seg.Text, seg.StartLine, cancellationToken) is not null)
+                return false;
+
+            var overlapStart = Math.Max(codeStart, segStart) - segStart;
+            var overlapEnd = Math.Min(codeEnd, segEnd) - segStart;
+
+            // Trim whitespace/comments inside this batch's overlapping slice.
+            var relStart = -1;
+            var relEnd = -1;
+            for (var i = 0; i < fullTokens.Count; i++)
+            {
+                var t = fullTokens[i];
+                if (t.Start < segStart + overlapStart) continue;
+                if (t.Start >= segStart + overlapEnd) break;
+                if (t.IsTrivia || t.IsComment) continue;
+                if (relStart < 0) relStart = t.Start - segStart;
+                relEnd = t.Start + t.Length - segStart;
+            }
+            if (relStart < 0) continue;
+
+            var parser = new TSql180Parser(initialQuotedIdentifiers: qi != QuotedIdentifierState.Off);
+            TSqlFragment frag;
+            IList<ParseError> errs;
+            using (var reader = new StringReader(seg.Text))
+                frag = parser.Parse(reader, out errs);
+
+            qi = errs.Count == 0
+                ? (BuildQuotedIdentifierTimeline(frag, qi, out var nextQi) is not null ? nextQi : qi)
+                : ScanQuotedIdentifierStateFromText(seg.Text, qi, cancellationToken);
+
+            if (errs.Count > 0 || frag is not TSqlScript script)
+                return false;
+
+            var stream = frag.ScriptTokenStream ?? [];
+            if (!RangeMatchesStatementList(script, stream, relStart, relEnd))
+                return false;
+
+            matchedAny = true;
+        }
+
+        return matchedAny;
+    }
+
+    private static bool RangeMatchesStatementList(
+        TSqlScript script,
+        IList<TSqlParserToken> stream,
+        int relStart,
+        int relEnd)
+    {
+        // Check every statement list (batch-level and nested inside BEGIN..END, IF/ELSE, WHILE, TRY/CATCH, PROC/FN/TRIGGER)
+        // iteratively to see if [relStart, relEnd] spans a contiguous sequence of complete statements.
+        var listsToCheck = new Queue<IList<TSqlStatement>>();
+        foreach (var b in script.Batches)
+            listsToCheck.Enqueue(b.Statements);
+
+        while (listsToCheck.Count > 0)
+        {
+            var list = listsToCheck.Dequeue();
+            if (list.Count == 0) continue;
+
+            var firstMatch = -1;
+            var lastMatch = -1;
+            var misaligned = false;
+
+            for (var i = 0; i < list.Count; i++)
+            {
+                var s = list[i];
+                if (s.FirstTokenIndex < 0 || s.LastTokenIndex < s.FirstTokenIndex || s.LastTokenIndex >= stream.Count)
+                    continue;
+
+                var stmtStart = stream[s.FirstTokenIndex].Offset;
+                var lastTok = stream[s.LastTokenIndex];
+                var stmtEnd = lastTok.Offset + (lastTok.Text?.Length ?? 0);
+
+                // Include an immediately following statement-terminating semicolon outside LastTokenIndex if present
+                var stmtEndWithSemi = stmtEnd;
+                for (var k = s.LastTokenIndex + 1; k < stream.Count; k++)
+                {
+                    var tt = stream[k].TokenType;
+                    if (TsqlTokenStream.IsTrivia(tt) || TsqlTokenStream.IsComment(tt)) continue;
+                    if (tt == TSqlTokenType.Semicolon)
+                        stmtEndWithSemi = stream[k].Offset + (stream[k].Text?.Length ?? 0);
+                    break;
+                }
+
+                // Also allow a leading `;` before WITH CTE
+                var stmtStartWithLeadSemi = stmtStart;
+                if (s is StatementWithCtesAndXmlNamespaces { WithCtesAndXmlNamespaces: not null })
+                {
+                    for (var k = s.FirstTokenIndex - 1; k >= 0; k--)
+                    {
+                        var tt = stream[k].TokenType;
+                        if (TsqlTokenStream.IsTrivia(tt) || TsqlTokenStream.IsComment(tt)) continue;
+                        if (tt == TSqlTokenType.Semicolon)
+                            stmtStartWithLeadSemi = stream[k].Offset;
+                        break;
+                    }
+                }
+
+                if (stmtEndWithSemi <= relStart || stmtStartWithLeadSemi >= relEnd)
+                    continue;
+
+                var startOk = relStart == stmtStart || relStart == stmtStartWithLeadSemi;
+                var endOk = relEnd == stmtEnd || relEnd == stmtEndWithSemi;
+
+                // If the range is strictly inside this statement, enqueue its child statement lists!
+                if (relStart >= stmtStart && relEnd <= stmtEndWithSemi && !(startOk && endOk))
+                {
+                    EnqueueChildStatementLists(s, listsToCheck);
+                    misaligned = true;
+                    break;
+                }
+
+                if (firstMatch < 0)
+                {
+                    if (!startOk) { misaligned = true; break; }
+                    firstMatch = i;
+                }
+                if (relEnd <= stmtEndWithSemi)
+                {
+                    if (!endOk) { misaligned = true; break; }
+                    lastMatch = i;
+                    break;
+                }
+                lastMatch = i;
+            }
+
+            if (!misaligned && firstMatch >= 0 && lastMatch >= firstMatch)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static void EnqueueChildStatementLists(TSqlStatement s, Queue<IList<TSqlStatement>> queue)
+    {
+        switch (s)
+        {
+            case BeginEndBlockStatement b when b.StatementList?.Statements is { Count: > 0 }:
+                queue.Enqueue(b.StatementList.Statements);
+                break;
+            case IfStatement ifs:
+                if (ifs.ThenStatement is not null) queue.Enqueue([ifs.ThenStatement]);
+                if (ifs.ElseStatement is not null) queue.Enqueue([ifs.ElseStatement]);
+                break;
+            case WhileStatement ws when ws.Statement is not null:
+                queue.Enqueue([ws.Statement]);
+                break;
+            case TryCatchStatement tc:
+                if (tc.TryStatements?.Statements is { Count: > 0 }) queue.Enqueue(tc.TryStatements.Statements);
+                if (tc.CatchStatements?.Statements is { Count: > 0 }) queue.Enqueue(tc.CatchStatements.Statements);
+                break;
+            case ProcedureStatementBody proc when proc.StatementList?.Statements is { Count: > 0 }:
+                queue.Enqueue(proc.StatementList.Statements);
+                break;
+            case FunctionStatementBody fn when fn.StatementList?.Statements is { Count: > 0 }:
+                queue.Enqueue(fn.StatementList.Statements);
+                break;
+            case TriggerStatementBody trg when trg.StatementList?.Statements is { Count: > 0 }:
+                queue.Enqueue(trg.StatementList.Statements);
+                break;
+        }
     }
 
     // ── GO Batch Splitter ──
@@ -565,5 +1193,16 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             }
         }
         return firstNonBlankStart < 0 ? string.Empty : text[firstNonBlankStart..lastNonBlankEnd];
+    }
+
+    private sealed class ParserPair
+    {
+        private TSql180Parser? qiOn;
+        private TSql180Parser? qiOff;
+
+        public TSql180Parser Get(bool initialQuotedIdentifiers) =>
+            initialQuotedIdentifiers
+                ? (qiOn ??= new TSql180Parser(initialQuotedIdentifiers: true))
+                : (qiOff ??= new TSql180Parser(initialQuotedIdentifiers: false));
     }
 }
