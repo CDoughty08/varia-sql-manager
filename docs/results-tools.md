@@ -290,7 +290,8 @@ are not rebuilt.
   cancelled or does not fit leaves it and says why (the old is never freed to make room; the builder suggests closing it).
 - A rebuilt Pivot keeps its place, name, focus, drawing (transposed, same header column if present), and sort keys and
   widths on columns named once in both. Filters, selection and scroll reset; the toolbar says when filters went.
-- At most four builds per window (the builder says when one waits); a busy backend is retried after 1, 4 and 16 seconds.
+- Across the workbench and its query windows, up to four Pivot builds and comparisons run at once.
+  The builder shows when a build is waiting. If the backend is busy, Varia retries after 1, 4 and 16 seconds.
 - A failed build's message stays until the draft is edited or built again.
 - The builder closes with the results (Close Results, a run with none, closing the last result) and the next run does not
   reopen it; drafts stay for the next **Pivot…**.
@@ -372,7 +373,7 @@ and new rows only the changed values are coloured, struck through on the old row
 are not coloured. Highlights, search matches and the selection are drawn over these colours as translucent layers rather
 than replacing them, so a changed value stays visible when it is highlighted, matched or selected; in Windows high
 contrast, changed values are outlined and keep their strikethrough or bold. A comparison is never transposed. Rows match as the [match menu](#match-rows-by) says, Automatic by default (a key column unique in both, else whole rows), and the strip says which ("rows matched by Id", "whole rows matched"). A key or row that repeats pairs its copies in order; when that happens a row's gutter shows ≈ ("repeated key"). A removed and an added row that look alike (most of their other values equal) are a possible match: the gutter shows ? and names the other row, without changing the counts or colours. A row with more changed values than its gutter can list names "More changes in this row are not listed". **Compare with Previous
-Result (Exact Text)** in the palette compares every character. Comparisons share the four-per-window limit with Pivot builds, retrying a busy backend after 1, 4 and 16 seconds.
+Result (Exact Text)** in the palette compares every character. Comparisons share the workbench limit of four jobs with Pivot builds. If the backend is busy, Varia retries after 1, 4 and 16 seconds.
 A run keeps at most 1,000 results, comparisons and Pivots (including those building); past that it is refused.
 
 Escape or **Close** returns focus to the control that opened the popover. The toolbar's Compare button

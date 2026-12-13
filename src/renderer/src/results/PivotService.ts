@@ -47,7 +47,7 @@ export interface PivotTab {
   readonly draft: PivotDraft
   /** This group's Pivot is being built, or waits to be. */
   readonly running: boolean
-  /** It waits for one of the window's places: four pivot builds and comparisons run at once. */
+  /** It waits for one of the workbench's places: four pivot builds and comparisons run at once. */
   readonly queued?: 'place' | 'busy'
   /** Why this group's last build failed. */
   readonly error?: string
@@ -127,7 +127,7 @@ export function pivotGroup(tab: TabResults | undefined, key: EntryKey | undefine
  *
  * The builder belongs to one group: the one whose grid last had the focus, or the first that can be pivoted when that grid
  * is a comparison or a plan set. Each group keeps a draft of its own, which a new run's group of the same number takes
- * over, fitted to its columns by name. Builds of different groups run at once, at most four in a window (DerivedJobs,
+ * over, fitted to its columns by name. Builds of different groups run at once, at most four across all query windows (DerivedJobs,
  * shared with comparisons); a newer run (or none) gives up a build still running, as does closing its Table or the Pivot
  * it would replace.
  */
@@ -244,7 +244,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
    * Builds the builder's group's Pivot from its draft. The Pivot the group has stays readable meanwhile: the new result
    * takes its slot and key only once it is built (ResultsService.addSet), and then the old one is released. A failure, a
    * cancellation or a refusal keeps the old Pivot and says why in the builder. Builds of other groups go on beside it; a
-   * newer build of the same group gives this one up. It waits for one of the window's places (DerivedJobs), which asks
+   * newer build of the same group gives this one up. It waits for one of the workbench's places (DerivedJobs), which asks
    * again when the backend or the port is busy; it reads the Table's view as the grid showed it at the click (held open
    * from then until it ends, so a sort or filter begun while it waits changes nothing it reads), and once more from the
    * grid's current view when the backend had closed it.
@@ -260,7 +260,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
   /**
    * Update: builds a group's Pivot again from its own recipe (what it was last built with, not the builder's draft, which
    * stays as it is) over the Table as its grid shows it now, through Build Pivot's path: the old Pivot stays readable until
-   * the new one publishes in its slot, the build takes one of the window's places, and a failure, a cancellation or a
+   * the new one publishes in its slot, the build takes one of the workbench's places, and a failure, a cancellation or a
    * refusal keeps the old Pivot and says why in the toolbar (and in the builder while it is on that group). `key` is the
    * Pivot's grid or its Table's. It does nothing while the group has no Pivot, cannot be pivoted now, or its Pivot is being
    * built.

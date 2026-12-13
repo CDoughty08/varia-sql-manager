@@ -1,6 +1,6 @@
 // Real Electron entry points; optional part B uses SQL Server and an isolated profile. No renderer test hook starts an estimate.
 import { electron, expect } from './fixtures/smoke.mjs'
-import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
@@ -63,14 +63,18 @@ try {
     const retainedValue = await firstCell.innerText()
     await outputView(page, 'Client Statistics').click()
     const statistics = localGrid(outputPane(page), 'Client statistics comparison')
+    // The live sys.objects plan can have a wrapped budget notice above the graph.
+    if (!live) await writeFile(join(control, 'estimate-notice'), '')
     await expect(statistics.getByRole('columnheader', { name: 'Run 1', exact: true })).toBeVisible()
     await text('SELECT name FROM sys.objects;')
     await page.keyboard.press(`${mod}+l`)
     await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('Estimated')
+    if (!live) await expect(planViewer(page).getByText(/Some plan text, properties or diagnostic details/)).toBeInViewport()
     // A wrapped context and toolbar once consumed the entire output at this size, preventing the first draw.
     await expect(planCanvas(page).locator('canvas')).toBeInViewport({ ratio: 0.95, timeout: 15_000 })
     await expect.poll(async () => (await planCanvas(page).boundingBox())?.height).toBeGreaterThanOrEqual(48)
-    await page.screenshot({ path: resolve('artifacts', 'estimated-plan-compact.png') })
+    console.log('Compact estimated plan height:', (await planCanvas(page).boundingBox()).height)
+    await page.screenshot({ path: resolve('artifacts', live ? 'estimated-plan-compact-live.png' : 'estimated-plan-compact.png') })
     const compactOperator = planViewer(page).getByRole('treeitem').first()
     await compactOperator.scrollIntoViewIfNeeded()
     await expect(compactOperator).toBeInViewport()

@@ -1675,8 +1675,8 @@ the renderer never compares rows.
 ## Result diffs
 
 Compare with Previous Result and the Compare popover compare two results of one query in the backend
-(`Results/ResultDiff.cs`), producing a new result. The renderer runs at most four comparisons per window (`DerivedJobs`,
-shared with Pivot) and retries `TOO_MANY_REQUESTS` or `BUSY` after 1, 4 and 16 s.
+(`Results/ResultDiff.cs`), producing a new result. The main window and its query popouts share a limit of four
+comparisons and Pivot builds (`DerivedJobs`). The renderer retries `TOO_MANY_REQUESTS` or `BUSY` after 1, 4 and 16 s.
 
 - **`results.diff { left, right, exact?, context?, match?, layout?, replaces? }`** answers `{ descriptor, match, same,
   changed, added, removed, soft, approximate, leftOnly, rightOnly, repeated, possible, possibleSkipped, nothingPaired,
