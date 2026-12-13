@@ -1270,6 +1270,13 @@ export const ssisPage = frame => frame.locator(part.ssisPage)
 export const activityBanner = frame => frame.locator(part.activityBanner)
 export const bannerGlyph = banner => banner.locator(':scope > .codicon')
 export const tileCaptions = frame => frame.locator(part.tileCaption)
+/** TempDB & Memory pane toolbar, grids, and manual Buffer Pool state surface. */
+export const tempdbMemoryTools = frame => frame.getByRole('toolbar', { name: 'TempDB and Memory views', exact: true })
+export const tempdbFilesGrid = frame => frame.getByRole('grid', { name: /^TempDB Files/ })
+export const tempdbSessionsGrid = frame => frame.getByRole('grid', { name: /^TempDB Sessions/ })
+export const memoryClerksGrid = frame => frame.getByRole('grid', { name: /^Memory Clerks/ })
+export const bufferPoolGrid = frame => frame.getByRole('grid', { name: /^Buffer Pool by Database/ })
+export const bufferPoolSurface = frame => frame.locator('[data-activity-buffer-pool]')
 
 // Menus and the quick input
 

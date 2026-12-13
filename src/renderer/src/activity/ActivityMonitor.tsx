@@ -33,6 +33,7 @@ import SessionTablePane from './panes/SessionTablePanes'
 import SessionDetails from './SessionDetails'
 import { KillConfirm, KillReportBanner } from './KillConfirm'
 import RecentQueriesPane from './panes/RecentQueriesPane'
+import TempDbMemoryPane from './panes/TempDbMemoryPane'
 import { followPointerDrag } from '../kit/pointer-drag'
 import { chartScaleOf, gridRows, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewProbe, seriesIndex, tileReadings, type Announcement, type TileReading } from './tiles'
 
@@ -97,7 +98,7 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
           <Panes state={state} ring={ring} handle={handle} snapshot={snapshot} />
         </div>
       </div>
-      {state.details && <SessionDetails monitorId={documentId} details={state.details} />}
+      {state.details && <SessionDetails monitorId={documentId} details={state.details} planBusy={!!state.planBusy} />}
       {state.kill && <KillConfirm monitorId={documentId} kill={state.kill} />}
     </div>} />
 }
@@ -311,6 +312,7 @@ function Pane({ state, slot, blocked, handle, snapshot }: { readonly state: Moni
       {current === 'waits' && <WaitsPane state={state} handle={handle} snapshot={snapshot} />}
       {current === 'fileIo' && <FileIoPane state={state} handle={handle} snapshot={snapshot} />}
       {current === 'recentQueries' && <RecentQueriesPane state={state} handle={handle} snapshot={snapshot} />}
+      {current === 'tempdbMemory' && <TempDbMemoryPane state={state} handle={handle} snapshot={snapshot} />}
       {pendingPanes.includes(current) && <EmptyState icon="pulse" title={paneSpecs[current].title} detail={pendingPaneNote(current)} />}
     </div>
   </section>

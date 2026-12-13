@@ -51,7 +51,10 @@ import type { ProductDocument, ProductLink } from './product'
 import type { RecoveredDocument, RecoveryEntry, RecoveryWrite } from './files/recovery'
 import type { ReloadPins, RestoredSession, SessionWrite } from './files/session'
 import type { LiveEnd, LiveSubscribeParams, LiveUpdateParams, LiveUpdateResult } from './live/schema'
-import type { ActivityDetailsRequest, ActivityDetailsResult, ActivityKillRequest, ActivityKillResult } from './activity/schema.ts'
+import type {
+  ActivityBufferPoolSnapshotRequest, ActivityBufferPoolSnapshotResult, ActivityDetailsRequest, ActivityDetailsResult, ActivityKillRequest, ActivityKillResult,
+  ActivitySessionPlanRequest, ActivitySessionPlanResult
+} from './activity/schema.ts'
 import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
@@ -1319,6 +1322,10 @@ export interface RpcMethods {
   'activity.details': { params: ActivityDetailsRequest; result: ActivityDetailsResult }
   /** Kill Process: each session's identity is checked and KILL runs in one guarded batch on the object actions' own connection; never re-sent. */
   'activity.kill': { params: ActivityKillRequest; result: ActivityKillResult }
+  /** Direct plan peek (View Live Plan / View Cached Plan) on the Activity Monitor's pool, bound by (session_id, request_id, connection_id) and capped at 16 MiB. */
+  'activity.sessionPlan': { params: ActivitySessionPlanRequest; result: ActivitySessionPlanResult }
+  /** Manual one-shot buffer pool snapshot (sys.dm_os_buffer_descriptors, OPTION (MAXDOP 1)) — never sampled on a live timer. */
+  'activity.bufferPoolSnapshot': { params: ActivityBufferPoolSnapshotRequest; result: ActivityBufferPoolSnapshotResult }
   /** What this login may do with SQL Server Agent (roles, permissions, Agent XPs, platform), read in msdb on the Object Explorer pool. */
   'agent.profile': { params: AgentProfileRequest; result: AgentProfileResult }
   'agent.historyMessage': { params: AgentHistoryMessageRequest; result: AgentHistoryMessageResult }
@@ -1706,8 +1713,11 @@ export interface VariaApi {
   activityDetails(params: ActivityDetailsRequest): Promise<ApiResult<ActivityDetailsResult>>
   /** Kills sessions (1–64) after checking each one's identity; every session gets an outcome or is reported untried. */
   activityKill(params: ActivityKillRequest): Promise<ApiResult<ActivityKillResult>>
-  /** Cancels Details reads by their `requestId`s (1–16); `cancelled` counts those still running. A read cancelled this
-   *  way answers `CANCELLED`. */
+  /** Fetches a session's live or cached Showplan XML (up to 16 MiB), strictly bound against SPID reuse. */
+  activitySessionPlan(params: ActivitySessionPlanRequest): Promise<ApiResult<ActivitySessionPlanResult>>
+  /** Runs a manual one-shot buffer pool breakdown snapshot (sys.dm_os_buffer_descriptors, MAXDOP 1). */
+  activityBufferPoolSnapshot(params: ActivityBufferPoolSnapshotRequest): Promise<ApiResult<ActivityBufferPoolSnapshotResult>>
+  /** Cancels Activity Monitor reads (Details, Plan Peek, Buffer Pool Snapshot) by their `requestId`s (1–16). */
   cancelActivity(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   /** Tools › Options as main stored it, complete; `warning` reports a file that was reset or salvaged (once). */
   getSettings(): Promise<ApiResult<SettingsLoad>>

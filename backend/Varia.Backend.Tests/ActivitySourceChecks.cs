@@ -134,7 +134,7 @@ internal static class ActivitySourceChecks
         ["host_name"] = Host, ["program_name"] = program, ["client_interface_name"] = ".Net SqlClient Data Provider", ["status"] = status, ["database_id"] = 5, ["database_name"] = "Sales",
         ["cpu_time"] = cpu, ["reads"] = 64L, ["writes"] = 64L, ["logical_reads"] = reads, ["memory_usage"] = 3, ["open_transaction_count"] = openTransactions,
         ["last_request_start_time"] = Login.AddMinutes(1), ["last_request_end_time"] = Login.AddMinutes(1), ["transaction_isolation_level"] = (short)2, ["workload_group"] = "default",
-        ["client_net_address"] = "10.0.0.5", ["net_transport"] = "TCP", ["encrypt_option"] = "TRUE", ["auth_scheme"] = "NTLM"
+        ["client_net_address"] = "10.0.0.5", ["net_transport"] = "TCP", ["encrypt_option"] = "TRUE", ["auth_scheme"] = "NTLM", ["connection_id"] = Guid.Parse("11111111-1111-4111-8111-111111111111")
     };
 
     private static Dictionary<string, object?> WithRequest(Dictionary<string, object?> session, string status = "running", string? command = "SELECT", long cpu = 0, long reads = 0, int count = 1,
@@ -341,10 +341,10 @@ internal static class ActivitySourceChecks
             [Edge(69, 60, 5_000), Edge(70, 69, 4_000), Edge(70, 69, 3_000, context: 2), Edge(70, 70, 9_000, "CXPACKET", 1)],
             [new Dictionary<string, object?> { ["session_id"] = 60, ["event_type"] = "Language Event", ["event_info"] = "BEGIN TRAN;\n\tUPDATE dbo.t\n   SET x = 1 " + new string('y', 400) }],
             [new Dictionary<string, object?> { ["session_id"] = 69, ["request_id"] = 0, ["start_time"] = Login, ["status"] = "suspended", ["cpu_time"] = 5, ["statement_text"] = "SELECT *\nFROM   dbo.t", ["blocking_session_id"] = (short)60,
-                ["query_hash"] = new byte[] { 1, 2 }, ["login_time"] = Login, ["host_process_id"] = 4242, ["login_name"] = "app_user", ["host_name"] = Host, ["open_transaction_count"] = 0 },
+                ["query_hash"] = new byte[] { 1, 2 }, ["login_time"] = Login, ["host_process_id"] = 4242, ["login_name"] = "app_user", ["host_name"] = Host, ["open_transaction_count"] = 0, ["connection_id"] = Guid.Parse("11111111-1111-4111-8111-111111111111") },
                 // Session 70's id, reused by a new login between the sessions statement and this one: the row is that login's.
                 new Dictionary<string, object?> { ["session_id"] = 70, ["request_id"] = 0, ["start_time"] = Login, ["status"] = "running", ["cpu_time"] = 1, ["statement_text"] = "SELECT 1",
-                ["blocking_session_id"] = (short)0, ["login_time"] = Login.AddMinutes(5), ["host_process_id"] = 777, ["login_name"] = "other_user", ["host_name"] = "OTHER", ["open_transaction_count"] = 2 }]);
+                ["blocking_session_id"] = (short)0, ["login_time"] = Login.AddMinutes(5), ["host_process_id"] = 777, ["login_name"] = "other_user", ["host_name"] = "OTHER", ["open_transaction_count"] = 2, ["connection_id"] = Guid.Parse("22222222-2222-4222-8222-222222222222") }]);
         var sample = builder.Build(results, 0, varia, 99, 0);
         var sessions = builder.SessionsWriter;
         string? P(int id, string column) => Cell(sessions, sample.Sessions.Single(row => Cell(sessions, row, "sessionId") == id.ToString()), column);

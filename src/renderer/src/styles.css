@@ -4243,6 +4243,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .activity-filter-box { display: inline-flex; flex: 1 1 10em; min-width: 10em; max-width: 20em; margin-left: auto; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); }
 .activity-filter-box input { flex: 1 1 0; width: 0; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.activity-pane-grid[data-activity-buffer-pool] { overflow: auto; }
+.activity-pane-grid[data-activity-buffer-pool] > .empty-state { flex: none; margin: auto; padding: var(--varia-space-2) var(--varia-space-4); }
 .activity-pane-notice { flex: none; margin: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
 /* Session actions: the Details flyout beside the monitor (nonmodal), Kill Process's confirm and its report. */
 .activity-layout > .document-content { flex: 1; }
