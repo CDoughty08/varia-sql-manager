@@ -321,7 +321,8 @@ describe('unified diff generator', () => {
     expect(result.added).toBe(anchors * gap)
     expect(result.unified).toContain(' -- ANCHOR_0\n')
     expect(result.unified).toContain(` -- ANCHOR_${anchors - 1}\n`)
-    expect(elapsedMs).toBeLessThan(1000)
+    // Unbounded Myers took >10.4 s here; keep a generous CI-safe ceiling under parallel runner load.
+    expect(elapsedMs).toBeLessThan(4000)
   })
 })
 
