@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkLargeComparison } from './fixtures/plan-comparison.mjs'
-import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closePaneButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, documentTabs, gridCell, localGrid, movePane, openMenus, pane, planCanvas, planViewer, queryBarButton, quickInputActive, submitConnect, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closePaneButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, documentTabFullyShown, documentTabs, gridCell, localGrid, movePane, openMenus, pane, planCanvas, planViewer, queryBarButton, quickInputActive, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 let application, page, queryName
@@ -19,11 +19,16 @@ async function text(sql) { await editor().focus(); await page.keyboard.press(`${
 async function execute(sql) { await text(sql); await page.keyboard.press('F5'); await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled() }
 async function palette(text, expected) { await page.keyboard.press('F1'); await page.keyboard.type(text); await expect(quickInputActive(page)).toContainText(expected); await page.keyboard.press('Enter') }
 const historyTab = () => documentTab(page, 'Plan History')
-const query = () => documentTab(page, queryName).click()
+const query = () => selectOpenDocument(page, queryName)
+async function expectHistorySelected() {
+  await expect(historyTab()).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(() => documentTabFullyShown(historyTab())).toBe(true)
+}
 async function showHistory() {
   await palette('plan history', 'View: Plan History')
   await expect(history()).toBeVisible()
   await expect(historyTab()).toHaveCount(1)
+  await expectHistorySelected()
 }
 async function checkOpeners() {
   const ssis = page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: 'SSIS Studio' })
@@ -36,7 +41,7 @@ async function checkOpeners() {
   await ssis.click()
   await expect(ssis).toHaveAttribute('aria-selected', 'true')
   await menu('window.planHistory')
-  await expect(historyTab()).toHaveAttribute('aria-selected', 'true')
+  await expectHistorySelected()
   await expect(snapshots()).toBeFocused()
   await menu('window.togglePanelTabs')
   await query()
@@ -48,7 +53,7 @@ async function checkOpeners() {
   await ssis.click()
   await expect(ssis).toHaveAttribute('aria-selected', 'true')
   await opener.click()
-  await expect(historyTab()).toHaveAttribute('aria-selected', 'true')
+  await expectHistorySelected()
   await expect(snapshots()).toBeFocused()
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
   await expect(documentTab(page, queryName)).toBeVisible()
@@ -64,7 +69,7 @@ async function checkEditorPopout() {
   await ssis.click()
   await expect(ssis).toHaveAttribute('aria-selected', 'true')
   await child.getByRole('button', { name: /^Plan history \(/ }).click()
-  await expect(historyTab()).toHaveAttribute('aria-selected', 'true')
+  await expectHistorySelected()
   await expect(snapshots()).toBeFocused()
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
   await expect(documentTab(child, 'Actual Plan.sqlplan')).toBeVisible()
@@ -105,19 +110,19 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   await expect(zoom(r)).toHaveText(prior)
   if (savedFile) {
     // Editing and saving the source after Compare must not mutate either frozen comparison input.
-    await documentTab(page, 'original.sqlplan').click()
+    await selectOpenDocument(page, 'original.sqlplan')
     await page.getByRole('button', { name: 'XML source', exact: true }).click()
     await editor().focus(); await page.keyboard.press(`${mod}+End`); await page.keyboard.insertText('\ncomparison source edited after freeze')
     await page.keyboard.press(`${mod}+s`)
     await expect.poll(() => readFile(savedFile, 'utf8')).toContain('comparison source edited after freeze')
     await closeDocumentButton(page, 'original.sqlplan').click()
-    await historyTab().click()
+    await selectOpenDocument(page, 'Plan History')
     await expect(comparison.getByRole('button', { name: 'Compare selected plans', exact: true })).toBeDisabled()
     await comparison.locator('summary').nth(1).click()
     await comparison.getByRole('button', { name: 'Open right comparison XML', exact: true }).click()
     await expect(documentTab(page, 'Right comparison.sqlplan')).toHaveAttribute('aria-selected', 'true')
     await expect(planViewer(page).getByRole('treeitem').first()).toBeVisible()
-    await historyTab().click()
+    await selectOpenDocument(page, 'Plan History')
     await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
   }
   await comparison.getByRole('button', { name: 'Swap plans', exact: true }).click()
@@ -276,7 +281,7 @@ try {
     await showHistory()
     await expect(snapshots()).toHaveValue(pinned)
     await compareHistory(originalFile)
-    if (live) await checkLargeComparison({ application, page, folder: control, expect })
+    await checkLargeComparison({ application, page, folder: control, expect, live })
     await close()
     // A new window/profile launch has no retained history, even with hot-exit documents on disk.
     application = await electron.launch({ args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 })
