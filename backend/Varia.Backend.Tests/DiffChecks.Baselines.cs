@@ -283,8 +283,8 @@ internal static partial class DiffChecks
         using var service = new SqlService(store);
         T Call<T>(string method, object args) => (T)service.DispatchAsync(method, JsonSerializer.SerializeToElement(args, HostChecks.Json), HostChecks.Json).GetAwaiter().GetResult()!;
 
-        // More than RowIdentity.MinSlice (32,768) rows across many 16 KiB pages so Runs >= 2 and Local() is false.
-        const int totalRows = RowIdentity.MinSlice + 8_192;
+        // 2 * RowIdentity.MinSlice (65,536) rows across many 16 KiB pages so ResultDiffer.Runs >= 2 parallel Align threads and Local() is false.
+        const int totalRows = 2 * RowIdentity.MinSlice;
         var budgetA = store.BeginQuery("shuffled-tab-a");
         var rowsA = new string?[totalRows][];
         for (var i = 0; i < totalRows; i++)
@@ -356,16 +356,18 @@ internal static partial class DiffChecks
         var tightSetB = Fill(tightStore, tightB, 0, rowsB);
         var tightBasePages = tightBase.SealedSnapshot();
         var tightRightPages = tightSetB.SealedSnapshot();
-        // Reserve nearly all of tightB's remaining query budget so temporary unpacked bodies (~2 MiB) cannot fit.
-        var pad = Math.Max(0, tightStore.QueryLimit(tightB) - tightB.UsedBytes - 256 * 1024);
+        // Reserve nearly all of tightB's remaining query budget so temporary unpacked bodies (~3.5 MiB) cannot fit while
+        // Identify/Match rooms (512 KiB headroom) succeed, proving TOO_LARGE comes from BodiesTogether.
+        var pad = Math.Max(0, tightStore.QueryLimit(tightB) - tightB.UsedBytes - 512 * 1024);
         var padded = pad > 0 && tightStore.TryReserveWork(tightB, pad);
         var tightBaseUsed = tightStore.BaselineUsedBytes;
         var tightBUsed = tightB.UsedBytes;
+        var stages = new DiffStages();
         string? refusalCode = null;
-        try { ResultDiffer.Compare(tightBase, tightBasePages, tightSetB, tightRightPages, false, default, workBudget: tightB); }
+        try { ResultDiffer.Compare(tightBase, tightBasePages, tightSetB, tightRightPages, false, default, stages: stages, workBudget: tightB); }
         catch (RequestException error) { refusalCode = error.Code; }
-        check(padded && refusalCode == "TOO_LARGE" && tightBase.HasPacked && tightStore.BaselineUsedBytes == tightBaseUsed && tightB.UsedBytes == tightBUsed,
-            $"refused temporary left unpack returns TOO_LARGE without mutating baseline or leaking bytes: code={refusalCode} packed={tightBase.HasPacked} baseDelta={tightStore.BaselineUsedBytes - tightBaseUsed} deltaB={tightB.UsedBytes - tightBUsed}");
+        check(padded && refusalCode == "TOO_LARGE" && stages.Matching > 0 && !stages.Unpacked && tightBase.HasPacked && tightStore.BaselineUsedBytes == tightBaseUsed && tightB.UsedBytes == tightBUsed,
+            $"refused temporary left unpack returns TOO_LARGE from BodiesTogether without mutating baseline or leaking bytes: code={refusalCode} matching={stages.Matching} unpacked={stages.Unpacked} packed={tightBase.HasPacked} baseDelta={tightStore.BaselineUsedBytes - tightBaseUsed} deltaB={tightB.UsedBytes - tightBUsed}");
         if (padded) tightStore.Return(tightB, pad);
     }
 

@@ -160,6 +160,9 @@ internal static class ResultWorkBench
             Column[] columns = [Id(), Int("a", 1_000), Text("t", 100_000)];
             var source = Fill(packedStore, srcBudget, 0, rows, row => row, columns);
 
+            // Warm up PinBaseline/UnpinBaseline so the timed measurement excludes cold first-call JIT noise.
+            var warmup = packedStore.PinBaseline(source, out _, "Warmup Baseline");
+            packedStore.UnpinBaseline(warmup.ResultId);
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();

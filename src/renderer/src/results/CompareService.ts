@@ -899,8 +899,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   swap(tabId: string): void { const picker = this.getSnapshot().pickers[tabId]; if (picker) this.choose(tabId, { swapped: !picker.swapped, error: undefined, cancelled: false, refusedRows: false }, false) }
   setExact(tabId: string, exact: boolean): void { this.choose(tabId, { exact, error: undefined, cancelled: false, refusedRows: false }, true) }
 
-  /** The picker's two sides, old (−) then new (+), and how their columns pair; undefined while it has no target. */
-  sidesOf(tabId: string): { readonly old: ResultSetEntry; readonly neu: ResultSetEntry; readonly oldSide: CompareSide; readonly newSide: CompareSide; readonly pairing: ColumnPairing } | undefined {
+  /** The picker's two sides, old (−) then new (+), how their columns pair, and whether they cross engines; undefined while it has no target. */
+  sidesOf(tabId: string): { readonly old: ResultSetEntry; readonly neu: ResultSetEntry; readonly oldSide: CompareSide; readonly newSide: CompareSide; readonly pairing: ColumnPairing; readonly crossEngine: boolean } | undefined {
     const picker = this.getSnapshot().pickers[tabId]
     const tab = this.results.getSnapshot()[tabId], active = entryOf(tab?.sets, picker?.active)
     if (!picker || !tab || !active || picker.target === undefined) return undefined
@@ -908,7 +908,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (!target) return undefined
     const activeSide = localToSide(tabId, active, tab.sets)
     const [oldSide, newSide] = picker.swapped ? [activeSide, target.side] : [target.side, activeSide]
-    return { old: oldSide.entry, neu: newSide.entry, oldSide, newSide, pairing: pairColumns(oldSide.entry.descriptor.columns, newSide.entry.descriptor.columns) }
+    const crossEngine = this.isCrossEngineTarget(tabId, tab, active, picker.target)
+    return { old: oldSide.entry, neu: newSide.entry, oldSide, newSide, pairing: pairColumns(oldSide.entry.descriptor.columns, newSide.entry.descriptor.columns), crossEngine }
   }
 
   /** The run's comparison of these inputs, this way round, if one is open, whatever its options (D9): one whose change in

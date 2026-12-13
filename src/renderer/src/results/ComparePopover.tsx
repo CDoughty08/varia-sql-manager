@@ -286,7 +286,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
   const shown = sides && picker ? compare.existing(tabId, sides.oldSide.id, sides.newSide.id) : undefined
   // Show It on the run's comparison of the pair applies Exact text (D13): Update when that would change it.
   const update = !!shown && !!picker && compare.stateOf(tabId, shown)?.exact !== picker.exact
-  const crossEngine = !!sides && sides.oldSide.kind === 'sameTab' && sides.newSide.kind === 'sameTab' && isCrossEnginePair(tab, sides.old, sides.neu)
+  const crossEngine = !!sides && (sides.crossEngine ?? (sides.oldSide.kind === 'sameTab' && sides.newSide.kind === 'sameTab' && isCrossEnginePair(tab, sides.old, sides.neu)))
   const canPinActive = !!active && compare.canPinBaseline(tabId, active.key).ok
 
   // Placed under its anchor when it fits, else above it; clamped to the window, scrolling inside when short. Measured

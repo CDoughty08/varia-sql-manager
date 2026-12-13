@@ -641,6 +641,47 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     expect(f.compare.getSnapshot().pickers.t3.exact).toBe(false)
     f.compare.pick('t3', sqlBaselineTarget.id)
     expect(f.compare.getSnapshot().pickers.t3.exact).toBe(true)
+
+    // M1: ComparePopover renders .compare-cross-collation for cross-tab AND pinned-baseline SQL Server <-> BigQuery pairs
+    // (both with Exact ON and when user toggles Exact OFF), and hides it for same-engine pairs.
+    const workbench = { results: f.results, compare: f.compare } as unknown as Workbench
+    const container = document.createElement('div')
+    container.setAttribute('data-pane', 'results')
+    document.body.append(container)
+    const root = createRoot(container)
+    const unmount = () => { if (!drawnFixtures.delete(unmount)) return; act(() => { root.unmount(); container.remove() }) }
+    drawnFixtures.add(unmount)
+    const draw = (tabId: string) => act(() => {
+      root.render(createElement(StrictMode, null, createElement(WorkbenchProvider, { workbench, children: createElement(ComparePopover, { tabId, tab: f.results.getSnapshot()[tabId] }) })))
+    })
+
+    // Cross-tab SQL Server (t1) vs BigQuery (t3): banner renders with Exact ON and with Exact toggled OFF
+    f.compare.close('t3')
+    f.compare.open('t1', kSql1)
+    f.compare.pick('t1', bqTarget.id)
+    f.compare.setExact('t1', true)
+    draw('t1')
+    let dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Compare"]')!
+    expect(dialog.querySelector('.compare-cross-collation')?.textContent).toContain('defaults to Exact text')
+    act(() => { f.compare.setExact('t1', false) })
+    draw('t1')
+    expect(dialog.querySelector('.compare-cross-collation')?.textContent).toContain('Collation comparison follows the left')
+
+    // Same-engine SQL Server (t1) vs SQL Server (t2): no cross-engine banner
+    act(() => { f.compare.pick('t1', sql2Target.id) })
+    draw('t1')
+    expect(dialog.querySelector('.compare-cross-collation')).toBeNull()
+
+    // Pinned BigQuery baseline vs SQL Server (t1): banner renders for both Exact ON and Exact OFF
+    act(() => { f.compare.pick('t1', bqBaselineTarget.id); f.compare.setExact('t1', true) })
+    draw('t1')
+    dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Compare"]')!
+    expect(dialog.querySelector('.compare-cross-collation')?.textContent).toContain('defaults to Exact text')
+    act(() => { f.compare.setExact('t1', false) })
+    draw('t1')
+    expect(dialog.querySelector('.compare-cross-collation')?.textContent).toContain('Collation comparison follows the left')
+
+    unmount()
     f.compare.dispose()
   })
 
