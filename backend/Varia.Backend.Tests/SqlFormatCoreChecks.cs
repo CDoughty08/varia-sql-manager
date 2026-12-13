@@ -1626,6 +1626,77 @@ internal static class SqlFormatCoreChecks
         var printedDoubleSuffix = SqlFormatCore.Print(doubleLineSuffixDoc, new DocPrintConfig(InsertFinalNewline: false));
         check(printedDoubleSuffix.Text == "SELECT 1;  -- c1\n-- c2",
             $"Round 2 C4: Consecutive LineSuffix line comments emit on separate lines: {printedDoubleSuffix.Text}");
+
+        // Round 3 C1: Exact boundary-shift equivalence accepts greedy prefix shifts while keeping tampering rejected
+        var rewriteClasses = new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: true);
+        var shiftedAnchorIns = SqlFormatVerifier.Verify(
+            "SELECT 1 FROM dbo.T WHERE 1 = 2;",
+            "SELECT 1 FROM dbo.T WHERE 1 = 1 AND 1 = 2;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits: [new DeclaredTokenEdit("rewrite", "whereAnchor", null, "1 = 1 AND")]);
+        check(shiftedAnchorIns.Verified, $"Round 3 C1: Greedy-shifted `1 = 1 AND` before `1 = 2` verifies cleanly: {shiftedAnchorIns.AbortReason}");
+
+        var shiftedAnchorDel = SqlFormatVerifier.Verify(
+            "SELECT 1 FROM dbo.T WHERE 1 = 1 AND 1 = 2;",
+            "SELECT 1 FROM dbo.T WHERE 1 = 2;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits: [new DeclaredTokenEdit("rewrite", "whereAnchor", "1 = 1 AND", null)]);
+        check(shiftedAnchorDel.Verified, $"Round 3 C1: Greedy-shifted `1 = 1 AND` deletion before `1 = 2` verifies cleanly: {shiftedAnchorDel.AbortReason}");
+
+        var shiftedQualIns = SqlFormatVerifier.Verify(
+            "SELECT t FROM dbo.T AS t;",
+            "SELECT t.t FROM dbo.T AS t;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits: [new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t.")]);
+        check(shiftedQualIns.Verified, $"Round 3 C1: Greedy-shifted `t.` before column `t` verifies cleanly: {shiftedQualIns.AbortReason}");
+
+        var fakeShiftRejected = SqlFormatVerifier.Verify(
+            "SELECT x FROM dbo.T AS t;",
+            "SELECT x.t FROM dbo.T AS t;",
+            SqlFormatDialect.Tsql,
+            rewriteClasses,
+            declaredEdits: [new DeclaredTokenEdit("rewrite", "qualifyColumns", null, "t.")]);
+        check(!fakeShiftRejected.Verified, "Round 3 C1: Unjustified rotation `t.` -> `.t` after non-matching token `x` is REJECTED");
+
+        // Round 3 C2: Pass 2 introducing parse errors when Pass 1 parsed cleanly causes hard abort
+        var pass2ErrorService = new SqlFormatService([new SecondPassParseErrorFormatter(SqlFormatDialect.Tsql)]);
+        var pass2ErrorRes = pass2ErrorService.Format(new FormatSqlArgs(
+            "SELECT 1;",
+            Dialect: Providers.SqlServer,
+            Behavior: JsonSerializer.SerializeToElement(new { parseFailurePolicy = "skipStatement", insertFinalNewline = false }, WireJson)));
+        check(pass2ErrorRes.Aborted && !pass2ErrorRes.Report.Verified && pass2ErrorRes.FormattedSql == "SELECT 1;",
+            "Round 3 C2: Format hard-aborts when Pass 2 encounters parse errors after a clean Pass 1");
+    }
+
+    private sealed class SecondPassParseErrorFormatter(SqlFormatDialect dialect) : ISqlDialectFormatter
+    {
+        private int calls;
+        public SqlFormatDialect Dialect => dialect;
+        public DialectFormatOutput Format(
+            string maskedSql,
+            string sentinelPrefix,
+            SqlFormatResolvedOptions options,
+            FormatEnabledClasses enabledClasses,
+            FormatBehaviorOptions behavior,
+            IReadOnlySet<string> disabledRules,
+            DocPrintConfig printConfig,
+            CancellationToken cancellationToken,
+            SqlFormatCatalogMetadata? metadata = null)
+        {
+            calls++;
+            var hadErr = calls >= 2;
+            return new DialectFormatOutput(
+                maskedSql,
+                [],
+                [],
+                hadErr ? [new FormatSqlSkippedSpan("parseError", 1, 1, "Simulated Pass 2 parse error")] : [],
+                [],
+                HadParseErrors: hadErr,
+                ParseErrorMessage: hadErr ? "Simulated Pass 2 parse error" : null);
+        }
     }
 
     private sealed class RogueDialectFormatter(SqlFormatDialect dialect, Func<string, string> transform) : ISqlDialectFormatter

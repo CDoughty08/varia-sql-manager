@@ -168,7 +168,7 @@ internal sealed class SqlFormatService
                             args.EditorRulerColumn,
                             catalog,
                             cancellationToken);
-                        return new SecondPassOutcome(second.FormattedSlice, second.Aborted);
+                        return new SecondPassOutcome(second.FormattedSlice, second.Aborted || (!run.HadParseErrors && second.HadParseErrors));
                     }
 
                     var secondSliceInput = firstFull.Substring(prefix.Length, run.FormattedSlice.Length);
@@ -192,7 +192,7 @@ internal sealed class SqlFormatService
                         catalog,
                         cancellationToken);
                     var secondFull = string.Concat(prefix, secondRange.FormattedSlice, suffix);
-                    return new SecondPassOutcome(secondFull, secondRange.Aborted);
+                    return new SecondPassOutcome(secondFull, secondRange.Aborted || (!run.HadParseErrors && secondRange.HadParseErrors));
                 },
                 cancellationToken,
                 verifySentinelProtectedSpans: verifySentinels);
@@ -271,7 +271,8 @@ internal sealed class SqlFormatService
         IReadOnlyList<string> DirectivesSeen,
         string? ProfileOverrideDirective,
         IReadOnlyList<string> ProtectedSpans,
-        int SentinelsMasked);
+        int SentinelsMasked,
+        bool HadParseErrors = false);
 
     private static SinglePassOutput RunSinglePass(
         string slice,
@@ -316,6 +317,7 @@ internal sealed class SqlFormatService
         }
 
         string formattedMasked;
+        var hadParseErrors = false;
         var forcedLineEnding = behavior.LineEndings switch
         {
             "lf" => "\n",
@@ -362,6 +364,7 @@ internal sealed class SqlFormatService
                 skippedSpans.AddRange(astResult.SkippedSpans);
             }
             ambiguous.AddRange(astResult.AmbiguousColumns);
+            hadParseErrors = astResult.HadParseErrors || astResult.SkippedSpans.Any(s => s.Kind == "parseError");
 
             if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "abort")
             {
@@ -377,7 +380,8 @@ internal sealed class SqlFormatService
                     mask.DirectivesSeen,
                     mask.ProfileOverrideDirective,
                     mask.ProtectedSpans,
-                    mask.Entries.Count);
+                    mask.Entries.Count,
+                    HadParseErrors: true);
             }
 
             if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "casingOnly")
@@ -481,7 +485,8 @@ internal sealed class SqlFormatService
             mask.DirectivesSeen,
             mask.ProfileOverrideDirective,
             mask.ProtectedSpans,
-            mask.Entries.Count);
+            mask.Entries.Count,
+            HadParseErrors: hadParseErrors);
     }
 
     private static IReadOnlySet<string> MergeDisabledRules(IReadOnlySet<string> sliceRules, IReadOnlySet<string>? inheritedRules)

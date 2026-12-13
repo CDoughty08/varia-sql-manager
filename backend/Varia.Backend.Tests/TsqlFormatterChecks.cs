@@ -39,6 +39,7 @@ internal static class TsqlFormatterChecks
         BuiltInProfilesAndRpcChecks(service, check);
         Round1AdversarialRegressionChecks(service, check);
         Round2AdversarialRegressionChecks(service, check);
+        Round3AdversarialRegressionChecks(service, check);
         await RpcAndParseFailureChecksAsync(check);
     }
 
@@ -1373,5 +1374,193 @@ internal static class TsqlFormatterChecks
             && l2.FormattedSql.Contains("@x int NOT NULL = 1;", StringComparison.Ordinal)
             && l2.FormattedSql.Contains("WINDOW w AS (PARTITION BY CustomerId);", StringComparison.Ordinal),
             $"R2-L2: DECLARE NOT NULL and WINDOW with intervening comment preserve cleanly: {l2.AbortReason ?? l2.FormattedSql}");
+    }
+
+    private static void Round3AdversarialRegressionChecks(SqlFormatService service, Action<bool, string> check)
+    {
+        // C1: Greedy leading-equal-token prefix shifts verify cleanly end-to-end
+        var c1Anchor = Fmt(service, "SELECT Id FROM dbo.Orders WHERE 1 = 2;",
+            options: new { whereAnchor = "1=1" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true });
+        check(!c1Anchor.Aborted && c1Anchor.Report.Verified && c1Anchor.Report.Idempotent
+            && c1Anchor.FormattedSql.Contains("WHERE 1 = 1\n    AND 1 = 2;", StringComparison.Ordinal),
+            $"R3-C1a: whereAnchor: 1=1 before `1 = 2` verifies cleanly: {c1Anchor.AbortReason ?? c1Anchor.FormattedSql}");
+
+        var c1Remove = Fmt(service, "SELECT Id FROM dbo.Orders WHERE 1 = 1 AND 1 = 2;",
+            options: new { whereAnchor = "removeExisting" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true });
+        check(!c1Remove.Aborted && c1Remove.Report.Verified && c1Remove.Report.Idempotent
+            && c1Remove.FormattedSql.Contains("WHERE 1 = 2;", StringComparison.Ordinal),
+            $"R3-C1b: whereAnchor: removeExisting before `1 = 2` verifies cleanly: {c1Remove.AbortReason ?? c1Remove.FormattedSql}");
+
+        var selfColCatalog = new SqlFormatCatalogMetadata(
+            DefaultSchema: "dbo",
+            IsCaseSensitiveOrBinary: false,
+            Tables: [new SqlFormatCatalogTable("dbo", "T", ["t"])]);
+        var c1Qual = Fmt(service, "SELECT t FROM dbo.T AS t;",
+            options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true },
+            catalog: selfColCatalog);
+        check(!c1Qual.Aborted && c1Qual.Report.Verified && c1Qual.Report.Idempotent
+            && c1Qual.FormattedSql.Contains("t.t", StringComparison.Ordinal),
+            $"R3-C1c: qualifyColumns on column `t` with alias `t` verifies cleanly: {c1Qual.AbortReason ?? c1Qual.FormattedSql}");
+
+        // C2: Never strip INNER under joinInner: implicit when a join hint (HASH/LOOP/MERGE/REMOTE) is present
+        var c2 = Fmt(service, "SELECT a.Id FROM dbo.Orders a INNER HASH JOIN dbo.Customers b ON a.CustomerId = b.Id;",
+            options: new { joinInner = "implicit" });
+        check(!c2.Aborted && c2.Report.Verified && c2.Report.Idempotent
+            && c2.FormattedSql.Contains("INNER HASH JOIN", StringComparison.Ordinal),
+            $"R3-C2: joinInner: implicit preserves mandatory INNER before HASH JOIN: {c2.AbortReason ?? c2.FormattedSql}");
+
+        // C3: CASE ... END COLLATE ... and NULL COLLATE ... preserve END and COLLATE without duplication
+        var c3 = Fmt(service, "SELECT CASE WHEN 1 = 1 THEN 'a' ELSE 'b' END COLLATE Latin1_General_CS_AS, CASE Status WHEN 'A' THEN 'x' END COLLATE DATABASE_DEFAULT, NULL COLLATE Latin1_General_CS_AS FROM dbo.Orders;");
+        check(!c3.Aborted && c3.Report.Verified && c3.Report.Idempotent
+            && c3.FormattedSql.Contains("END COLLATE Latin1_General_CS_AS", StringComparison.Ordinal)
+            && c3.FormattedSql.Contains("END COLLATE DATABASE_DEFAULT", StringComparison.Ordinal)
+            && c3.FormattedSql.Contains("NULL COLLATE Latin1_General_CS_AS", StringComparison.Ordinal),
+            $"R3-C3: Searched CASE, simple CASE, and NULL with COLLATE preserve END and COLLATE cleanly: {c3.AbortReason ?? c3.FormattedSql}");
+
+        // C4: Trailing/multiple `AND 1 = 1` removal + mixed-case AND preservation under Casing OFF & River
+        var c4a = Fmt(service, "SELECT Id FROM dbo.Orders WHERE a = 1 AND 1 = 1;",
+            options: new { whereAnchor = "removeExisting" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true });
+        check(!c4a.Aborted && c4a.Report.Verified && c4a.Report.Idempotent
+            && c4a.FormattedSql.Contains("WHERE a = 1;", StringComparison.Ordinal),
+            $"R3-C4a: Trailing `AND 1 = 1` removed and verified cleanly: {c4a.AbortReason ?? c4a.FormattedSql}");
+
+        var c4b = Fmt(service, "select Id from dbo.Orders where a = 1 and 1 = 1 AND b = 2 AND 1 = 1;",
+            options: new { whereAnchor = "removeExisting" },
+            enabledClasses: new { layout = true, casing = false, normalize = false, rewrite = true });
+        check(!c4b.Aborted && c4b.Report.Verified && c4b.Report.Idempotent
+            && c4b.FormattedSql.Contains("where a = 1\n    AND b = 2;", StringComparison.Ordinal),
+            $"R3-C4b: Mixed-case middle/trailing `1 = 1` anchors removed preserving surviving `AND` under Casing OFF: {c4b.AbortReason ?? c4b.FormattedSql}");
+
+        var c4River = Fmt(service, "SELECT Id FROM dbo.Orders WHERE a = 1 AND 1 = 1 AND b = 2 AND 1 = 1;",
+            options: new { clauseAlign = "river", whereAnchor = "removeExisting" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true });
+        check(!c4River.Aborted && c4River.Report.Verified && c4River.Report.Idempotent
+            && !c4River.FormattedSql.Contains("1 = 1", StringComparison.Ordinal),
+            $"R3-C4c: River mode removes trailing/middle `AND 1 = 1` cleanly: {c4River.AbortReason ?? c4River.FormattedSql}");
+
+        // H1: Optional `AS` preserved in DECLARE @x AS INT, DECLARE @t AS TABLE, and CREATE PROC @p AS INT
+        var h1 = Fmt(service, """
+            DECLARE @x AS INT = 1, @y AS NVARCHAR(10) = 'a';
+            DECLARE @t AS TABLE (Id INT);
+            GO
+            CREATE PROC dbo.TestAsParam
+                @p1 AS INT = 0,
+                @p2 AS NVARCHAR(20)
+            AS
+            SELECT @p1, @p2;
+            """, options: new { alignEquals = true, tsqlProcParamAlign = true });
+        check(!h1.Aborted && h1.Report.Verified && h1.Report.Idempotent
+            && h1.FormattedSql.Contains("@x AS int", StringComparison.Ordinal)
+            && h1.FormattedSql.Contains("@t AS TABLE", StringComparison.Ordinal)
+            && h1.FormattedSql.Contains("@p1 AS int", StringComparison.Ordinal)
+            && h1.FormattedSql.Contains("@p2 AS nvarchar(20)", StringComparison.Ordinal),
+            $"R3-H1: Optional AS preserved in DECLARE scalar, DECLARE TABLE, and CREATE PROC params: {h1.AbortReason ?? h1.FormattedSql}");
+
+        // H2: Comment inside BEGIN...END prevents unwrap AND keeps required `END;` before `;WITH` under semicolonWith: never
+        var h2 = Fmt(service, """
+            IF @x = 1
+            BEGIN -- keep
+                SELECT 1;
+            END
+            ;WITH c AS (SELECT 1 AS a)
+            SELECT a FROM c;
+            """,
+            options: new { forceBeginEnd = "removeRedundant", semicolonWith = "never" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true });
+        check(!h2.Aborted && h2.Report.Verified && h2.Report.Idempotent
+            && h2.FormattedSql.Contains("END;\n", StringComparison.Ordinal)
+            && h2.FormattedSql.Contains("\nWITH c AS", StringComparison.Ordinal),
+            $"R3-H2: Comment-guarded BEGIN...END keeps required END; before WITH under removeRedundant + semicolonWith: never: {h2.AbortReason ?? h2.FormattedSql}");
+
+        // H3: Trailing line comment on JOIN table forces ON onto next line (Left + River), and comma-FROM breaks cleanly
+        var h3Left = Fmt(service, "SELECT o.Id FROM dbo.Orders o -- main\nJOIN dbo.Customers c -- cust\nON c.Id = o.CustomerId;",
+            options: new { nlBeforeOn = "off" });
+        check(!h3Left.Aborted && h3Left.Report.Verified && h3Left.Report.Idempotent
+            && h3Left.FormattedSql.Contains("JOIN dbo.Customers c  -- cust\n", StringComparison.Ordinal)
+            && h3Left.FormattedSql.Contains("ON c.Id = o.CustomerId;", StringComparison.Ordinal),
+            $"R3-H3a: Trailing line comment on JOIN table forces ON onto next line even when nlBeforeOn: off: {h3Left.AbortReason ?? h3Left.FormattedSql}");
+
+        var h3River = Fmt(service, "SELECT o.Id FROM dbo.Orders o\nJOIN dbo.Customers c -- cust\nON c.Id = o.CustomerId;",
+            options: new { clauseAlign = "river", nlBeforeOn = "off" });
+        check(!h3River.Aborted && h3River.Report.Verified && h3River.Report.Idempotent
+            && h3River.FormattedSql.Contains("-- cust\n", StringComparison.Ordinal)
+            && h3River.FormattedSql.Contains("ON c.Id = o.CustomerId;", StringComparison.Ordinal),
+            $"R3-H3b: River mode puts ON on separate entry after JOIN table line comment: {h3River.AbortReason ?? h3River.FormattedSql}");
+
+        var h3Comma = Fmt(service, "SELECT o.Id FROM dbo.Orders o -- first\n, dbo.Customers c;");
+        check(!h3Comma.Aborted && h3Comma.Report.Verified && h3Comma.Report.Idempotent
+            && h3Comma.FormattedSql.Contains("dbo.Orders o,  -- first\n", StringComparison.Ordinal)
+            && h3Comma.FormattedSql.Contains("\ndbo.Customers c;", StringComparison.Ordinal),
+            $"R3-H3c: Comma-separated FROM breaks cleanly after trailing line comment without commenting out next table: {h3Comma.AbortReason ?? h3Comma.FormattedSql}");
+
+        // H4: FormatOnPredicate restores consumed comments on multiline CASE fallback under alignOnEquals: true
+        var h4 = Fmt(service, """
+            SELECT a.Id
+            FROM dbo.Orders a
+            JOIN dbo.Customers b
+                ON a.Id = CASE WHEN 1 = 1 -- keep me
+                    THEN 1 ELSE 2 END
+                AND a.CustomerId = b.Id;
+            """, options: new { nlBeforeOn = "on", alignOnEquals = true });
+        check(!h4.Aborted && h4.Report.Verified && h4.Report.Idempotent
+            && h4.FormattedSql.Contains("-- keep me", StringComparison.Ordinal),
+            $"R3-H4: FormatOnPredicate multiline fallback preserves interior CASE comments via full snapshot/restore: {h4.AbortReason ?? h4.FormattedSql}");
+
+        // H5: Empty BEGIN CATCH END CATCH preserves lowercase under Casing OFF
+        var h5 = Fmt(service, "begin try\n    select 1;\nend try\nbegin catch\nend catch",
+            enabledClasses: new { layout = true, casing = false, normalize = false, rewrite = false });
+        check(!h5.Aborted && h5.Report.Verified && h5.Report.Idempotent
+            && h5.FormattedSql.Contains("begin catch\nend catch", StringComparison.Ordinal)
+            && !h5.FormattedSql.Contains("BEGIN", StringComparison.Ordinal)
+            && !h5.FormattedSql.Contains("CATCH", StringComparison.Ordinal),
+            $"R3-H5: Empty BEGIN CATCH END CATCH preserves lowercase under Casing OFF: {h5.AbortReason ?? h5.FormattedSql}");
+
+        // H6 & M2: Opaque TVF and `SELECT *` CTE mark scope incomplete so qualifyColumns never mis-qualifies
+        var h6Tvf = Fmt(service, "SELECT Id FROM dbo.Orders o CROSS APPLY dbo.GetItems(o.Id) x;",
+            options: new { qualifyColumns = "qualify" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true },
+            catalog: CiCatalog);
+        check(!h6Tvf.Aborted && h6Tvf.Report.Verified && h6Tvf.Report.Idempotent
+            && h6Tvf.FormattedSql.Contains("SELECT\n    Id\n", StringComparison.Ordinal),
+            $"R3-H6: Opaque TVF in CROSS APPLY prevents unsafe bare-column qualification: {h6Tvf.AbortReason ?? h6Tvf.FormattedSql}");
+
+        var m2StarCte = Fmt(service, "WITH c AS (SELECT * FROM dbo.Customers) SELECT Id FROM dbo.Orders o JOIN c ON c.Id = o.CustomerId;",
+            options: new { qualifyColumns = "qualify" },
+            enabledClasses: new { layout = true, casing = true, normalize = true, rewrite = true },
+            catalog: CiCatalog);
+        check(!m2StarCte.Aborted && m2StarCte.Report.Verified && m2StarCte.Report.Idempotent
+            && m2StarCte.FormattedSql.Contains("SELECT\n    Id\n", StringComparison.Ordinal),
+            $"R3-M2: CTE with SELECT * is marked incomplete and prevents unsafe qualification: {m2StarCte.AbortReason ?? m2StarCte.FormattedSql}");
+
+        // M3: Interleaved table constraints/indexes in CREATE TABLE stay in original source order under alignDdl: true
+        var m3 = Fmt(service, """
+            CREATE TABLE dbo.Interleaved (
+                Id INT NOT NULL,
+                CONSTRAINT PK_Interleaved PRIMARY KEY (Id),
+                Name NVARCHAR(50) NULL,
+                INDEX IX_Interleaved_Name (Name),
+                CreatedAt DATETIME2 NOT NULL
+            );
+            """, options: new { alignDdl = true });
+        var idxId = m3.FormattedSql.IndexOf("Id", StringComparison.Ordinal);
+        var idxPk = m3.FormattedSql.IndexOf("CONSTRAINT PK_Interleaved", StringComparison.Ordinal);
+        var idxName = m3.FormattedSql.IndexOf("Name", StringComparison.Ordinal);
+        var idxIx = m3.FormattedSql.IndexOf("INDEX IX_Interleaved_Name", StringComparison.Ordinal);
+        var idxCreated = m3.FormattedSql.IndexOf("CreatedAt", StringComparison.Ordinal);
+        check(!m3.Aborted && m3.Report.Verified && m3.Report.Idempotent
+            && idxId >= 0 && idxId < idxPk && idxPk < idxName && idxName < idxIx && idxIx < idxCreated,
+            $"R3-M3: CREATE TABLE preserves exact interleaved column/constraint/index source order: {m3.AbortReason ?? m3.FormattedSql}");
+
+        // L1 & L2: Parenthesized expression with COLLATE under parenSpace: preserve + OPTION with many comments before hint
+        var l1l2 = Fmt(service, "SELECT ( a ) COLLATE DATABASE_DEFAULT FROM dbo.Orders\nOPTION /* c1 */ /* c2 */ /* c3 */ ( /* c4 */ RECOMPILE );",
+            options: new { parenSpace = "preserve", tsqlOptionClauseLayout = "preserve" });
+        check(!l1l2.Aborted && l1l2.Report.Verified && l1l2.Report.Idempotent
+            && l1l2.FormattedSql.Contains("( a ) COLLATE DATABASE_DEFAULT", StringComparison.Ordinal)
+            && l1l2.FormattedSql.Contains("\nOPTION (RECOMPILE);", StringComparison.Ordinal),
+            $"R3-L1/L2: Parenthesized COLLATE preserves inner spaces and OPTION preserves newline past >8 comment tokens: {l1l2.AbortReason ?? l1l2.FormattedSql}");
     }
 }

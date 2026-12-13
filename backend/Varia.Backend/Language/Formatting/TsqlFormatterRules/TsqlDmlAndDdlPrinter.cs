@@ -27,7 +27,7 @@ internal sealed class TsqlDmlAndDdlPrinter
     {
         var spec = ins.InsertSpecification;
         var parts = new List<Doc>();
-        Dictionary<string, IReadOnlyList<string>>? cteCols = null;
+        Dictionary<string, TsqlCteColumnSet>? cteCols = null;
 
         if (ins.WithCtesAndXmlNamespaces is not null)
         {
@@ -146,7 +146,7 @@ internal sealed class TsqlDmlAndDdlPrinter
     {
         var spec = upd.UpdateSpecification;
         var parts = new List<Doc>();
-        Dictionary<string, IReadOnlyList<string>>? cteCols = null;
+        Dictionary<string, TsqlCteColumnSet>? cteCols = null;
 
         if (upd.WithCtesAndXmlNamespaces is not null)
         {
@@ -321,7 +321,7 @@ internal sealed class TsqlDmlAndDdlPrinter
     {
         var spec = del.DeleteSpecification;
         var parts = new List<Doc>();
-        Dictionary<string, IReadOnlyList<string>>? cteCols = null;
+        Dictionary<string, TsqlCteColumnSet>? cteCols = null;
 
         if (del.WithCtesAndXmlNamespaces is not null)
         {
@@ -405,7 +405,7 @@ internal sealed class TsqlDmlAndDdlPrinter
     {
         var spec = mrg.MergeSpecification;
         var parts = new List<Doc>();
-        Dictionary<string, IReadOnlyList<string>>? cteCols = null;
+        Dictionary<string, TsqlCteColumnSet>? cteCols = null;
 
         if (mrg.WithCtesAndXmlNamespaces is not null)
         {
@@ -628,7 +628,10 @@ internal sealed class TsqlDmlAndDdlPrinter
     {
         // Variable declaration keeps exact declared casing (unless varCase is lower/upper)
         varName = ctx.Casing.Variable(el.VariableName.Value);
+        var asIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.As, el.VariableName.LastTokenIndex + 1, el.DataType.FirstTokenIndex - 1);
         var typeDoc = expr.FormatDataType(el.DataType);
+        if (asIdx >= 0)
+            typeDoc = Doc.Concat(Doc.Text(ctx.AsAt(asIdx, asIdx) + " "), typeDoc);
         if (el.Nullable is not null)
         {
             var nullPhrase = ctx.KwPhrase(el.Nullable.FirstTokenIndex, el.Nullable.LastTokenIndex, el.Nullable.Nullable ? "NULL" : "NOT NULL");
@@ -658,9 +661,12 @@ internal sealed class TsqlDmlAndDdlPrinter
         var body = decl.Body;
         var kw = ctx.KwAt(decl.FirstTokenIndex, "DECLARE");
         var varName = ctx.Casing.Variable(body.VariableName.Value);
-        var tableKw = ctx.Kw(TSqlTokenType.Table, body.VariableName.LastTokenIndex + 1, body.Definition.FirstTokenIndex, "TABLE");
+        var tableIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.Table, body.VariableName.LastTokenIndex + 1, body.Definition.FirstTokenIndex);
+        var asIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.As, body.VariableName.LastTokenIndex + 1, tableIdx >= 0 ? tableIdx - 1 : body.Definition.FirstTokenIndex - 1);
+        var tableKw = tableIdx >= 0 ? ctx.KwAt(tableIdx, "TABLE") : ctx.Casing.Keyword("TABLE");
         var def = FormatTableDefinition(body.Definition, body.FirstTokenIndex);
-        return Doc.Concat(Doc.Text($"{kw} {varName} {tableKw}"), def);
+        var header = asIdx >= 0 ? $"{kw} {varName} {ctx.AsAt(asIdx, asIdx)} {tableKw}" : $"{kw} {varName} {tableKw}";
+        return Doc.Concat(Doc.Text(header), def);
     }
 
     public Doc FormatSetVariableStatement(SetVariableStatement setVar)
@@ -868,29 +874,32 @@ internal sealed class TsqlDmlAndDdlPrinter
             if (prevCode >= 0) endNoSemi = prevCode;
         }
 
-        var tryEndTok = tc.TryStatements is not null && tc.TryStatements.LastTokenIndex >= 0
-            ? tc.TryStatements.LastTokenIndex + 1
-            : tc.FirstTokenIndex + 2;
-        var catchStartTok = tc.CatchStatements is not null && tc.CatchStatements.FirstTokenIndex >= 0
-            ? tc.CatchStatements.FirstTokenIndex
-            : tryEndTok;
-
-        var beginTry = ctx.KwPhrase(tc.FirstTokenIndex, Math.Min(tc.FirstTokenIndex + 4, endNoSemi), "BEGIN TRY");
-        var endTryIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.End, tryEndTok, catchStartTok);
-        var beginCatchIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.Begin, Math.Max(tryEndTok, endTryIdx + 1), catchStartTok);
         var catchTokIdx = endNoSemi;
-        var endCatchIdx = ctx.Stream.FindPrevCodeToken(catchTokIdx - 1, catchStartTok);
+        var endCatchIdx = ctx.Stream.FindPrevCodeToken(catchTokIdx - 1, tc.FirstTokenIndex);
         if (endCatchIdx < 0) endCatchIdx = Math.Max(tc.FirstTokenIndex, catchTokIdx - 2);
 
-        var endTry = ctx.KwPhrase(endTryIdx >= 0 ? endTryIdx : tryEndTok, beginCatchIdx >= 0 ? beginCatchIdx - 1 : catchStartTok, "END TRY");
-        var beginCatch = ctx.KwPhrase(beginCatchIdx >= 0 ? beginCatchIdx : tryEndTok, catchStartTok, "BEGIN CATCH");
+        var tryKwIdx = ctx.Stream.FindNextCodeToken(tc.FirstTokenIndex + 1, endCatchIdx);
+        var tryBodyStart = tryKwIdx >= 0 ? tryKwIdx + 1 : tc.FirstTokenIndex + 2;
+        var tryEndTok = tryStmts.Count > 0 && tc.TryStatements is not null && tc.TryStatements.LastTokenIndex >= 0
+            ? tc.TryStatements.LastTokenIndex + 1
+            : tryBodyStart;
+        var catchSearchEnd = catchStmts.Count > 0 && tc.CatchStatements is not null && tc.CatchStatements.FirstTokenIndex >= 0
+            ? tc.CatchStatements.FirstTokenIndex
+            : endCatchIdx;
+
+        var beginTry = ctx.KwPhrase(tc.FirstTokenIndex, tryKwIdx >= 0 ? tryKwIdx : Math.Min(tc.FirstTokenIndex + 4, endCatchIdx), "BEGIN TRY");
+        var endTryIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.End, tryEndTok, catchSearchEnd - 1);
+        var beginCatchIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.Begin, Math.Max(tryEndTok, endTryIdx + 1), catchSearchEnd - 1);
+
+        var endTry = ctx.KwPhrase(endTryIdx >= 0 ? endTryIdx : tryEndTok, beginCatchIdx >= 0 ? beginCatchIdx - 1 : catchSearchEnd, "END TRY");
+        var beginCatch = ctx.KwPhrase(beginCatchIdx >= 0 ? beginCatchIdx : tryEndTok, catchSearchEnd, "BEGIN CATCH");
         var endCatch = ctx.KwPhrase(endCatchIdx, catchTokIdx, "END CATCH") + (appendSemicolon ? ";" : "");
 
         var tryBody = tryStmts.Count > 0
-            ? stmt.FormatStatementList(tryStmts, tc.FirstTokenIndex + 2, endTryIdx >= 0 ? endTryIdx : tryEndTok, isBatchLevel: false)
+            ? stmt.FormatStatementList(tryStmts, tryBodyStart, endTryIdx >= 0 ? endTryIdx : tryEndTok, isBatchLevel: false)
             : Doc.Empty;
         var catchBody = catchStmts.Count > 0
-            ? stmt.FormatStatementList(catchStmts, catchStartTok, endCatchIdx, isBatchLevel: false)
+            ? stmt.FormatStatementList(catchStmts, catchSearchEnd, endCatchIdx, isBatchLevel: false)
             : Doc.Empty;
 
         var parts = new List<Doc> { Doc.Text(beginTry) };
@@ -1144,86 +1153,81 @@ internal sealed class TsqlDmlAndDdlPrinter
         var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, beforeParenTokIdx + 1, def.LastTokenIndex);
         var cursor = openParenIdx >= 0 ? openParenIdx + 1 : beforeParenTokIdx + 1;
 
-        var extraNodes = new List<(TSqlFragment Node, bool IsFirstConstraint)>();
-        for (var j = 0; j < constraints.Count; j++) extraNodes.Add((constraints[j], j == 0));
-        for (var j = 0; j < indexes.Count; j++) extraNodes.Add((indexes[j], false));
-        if (def.SystemTimePeriod is not null) extraNodes.Add((def.SystemTimePeriod, false));
-        extraNodes.Sort((a, b) => a.Node.FirstTokenIndex.CompareTo(b.Node.FirstTokenIndex));
+        var allNodes = new List<(TSqlFragment Node, bool IsFirstConstraint)>(totalItems);
+        for (var i = 0; i < colDefs.Count; i++) allNodes.Add((colDefs[i], false));
+        for (var j = 0; j < constraints.Count; j++) allNodes.Add((constraints[j], j == 0));
+        for (var j = 0; j < indexes.Count; j++) allNodes.Add((indexes[j], false));
+        if (def.SystemTimePeriod is not null) allNodes.Add((def.SystemTimePeriod, false));
+        allNodes.Sort((a, b) => a.Node.FirstTokenIndex.CompareTo(b.Node.FirstTokenIndex));
 
-        for (var i = 0; i < colDefs.Count; i++)
+        for (var idx = 0; idx < allNodes.Count; idx++)
         {
-            var cd = colDefs[i];
-            var isLast = i == totalItems - 1;
-            var leading = ctx.Stream.TakeLeadingComments(cursor, cd.FirstTokenIndex);
-            var hasBlankBefore = i > 0 && ctx.Stream.CountBlankLinesBetween(colDefs[i - 1].LastTokenIndex, cd.FirstTokenIndex) > 0;
-            // DDL column definition: NEVER mutated by identCase!
-            var colName = ctx.Identifiers.FormatIdentifier(cd.ColumnIdentifier, TsqlIdentifierRole.DdlDefinition);
-            var typeStr = cd.DataType is not null ? ctx.PrintInline(expr.FormatDataType(cd.DataType)) : "";
-            var restDoc = FormatColumnDefinitionTailDoc(cd);
-            var hasMultilineTail = restDoc is not null && restDoc.HasForcedBreak;
-            var restStr = restDoc is not null && !hasMultilineTail ? ctx.PrintInline(restDoc) : "";
-            var rhs = string.IsNullOrEmpty(restStr) ? typeStr : (string.IsNullOrEmpty(typeStr) ? restStr : $"{typeStr} {restStr}");
-            var nextBound = i + 1 < colDefs.Count
-                ? colDefs[i + 1].FirstTokenIndex
-                : (extraNodes.Count > 0 ? extraNodes[0].Node.FirstTokenIndex : def.LastTokenIndex + 1);
-            var trail = ctx.Stream.TryTakeTrailingCommentAfterOptionalComma(cd.LastTokenIndex, nextBound);
-
-            if (hasMultilineTail || rhs.Contains('\n'))
-            {
-                canAlignDdl = false;
-            }
-            else
-            {
-                if (hasBlankBefore && ctx.Options.MaxBlankLines > 0)
-                    rows.Add(new AlignBreakRow(IsBlankLine: true));
-                foreach (var lc in leading)
-                    rows.Add(new AlignBreakRow(IsBlankLine: false, CommentText: lc.FormattedText));
-
-                var leftCell = commaPos == "leading" && i > 0 ? (ctx.Options.CommaSpacing == "none" ? "," : ", ") + colName : colName;
-                var rightCell = commaPos != "leading" && !isLast ? rhs + "," : rhs;
-                rows.Add(new AlignDataRow(leftCell, "", rightCell, trail?.FormattedText, ctx.Options.TrailCommentGap));
-            }
-
-            Doc itemDoc;
-            if (hasMultilineTail && restDoc is not null)
-            {
-                var head = string.IsNullOrEmpty(typeStr) ? colName : $"{colName} {typeStr}";
-                itemDoc = Doc.Concat(Doc.Text(head), restDoc);
-            }
-            else
-            {
-                itemDoc = string.IsNullOrEmpty(rhs) ? Doc.Text(colName) : Doc.Text($"{colName} {rhs}");
-            }
-            plainItems.Add(new TsqlListItem(itemDoc, cd.FirstTokenIndex, cd.LastTokenIndex, trail, leading, hasBlankBefore));
-            cursor = cd.LastTokenIndex + 1;
-        }
-
-        // Append table constraints, inline indexes, and PERIOD FOR SYSTEM_TIME in source order
-        for (var j = 0; j < extraNodes.Count; j++)
-        {
-            var (node, isFirstConstraint) = extraNodes[j];
-            var idx = colDefs.Count + j;
-            var isLast = idx == totalItems - 1;
+            var (node, isFirstConstraint) = allNodes[idx];
+            var isLast = idx == allNodes.Count - 1;
             var leading = ctx.Stream.TakeLeadingComments(cursor, node.FirstTokenIndex);
-            var hasBlankBefore = ctx.Stream.CountBlankLinesBetween(cursor - 1, node.FirstTokenIndex) > 0;
-            var cText = ctx.PrintInline(ctx.EmitFragmentTokensPreserving(node, preserveOriginalLineBreaks: false));
-            var nextBound = j + 1 < extraNodes.Count ? extraNodes[j + 1].Node.FirstTokenIndex : def.LastTokenIndex + 1;
+            var hasBlankBefore = idx > 0 && ctx.Stream.CountBlankLinesBetween(allNodes[idx - 1].Node.LastTokenIndex, node.FirstTokenIndex) > 0;
+            var nextBound = idx + 1 < allNodes.Count ? allNodes[idx + 1].Node.FirstTokenIndex : def.LastTokenIndex + 1;
             var trail = ctx.Stream.TryTakeTrailingCommentAfterOptionalComma(node.LastTokenIndex, nextBound);
 
-            if (cText.Contains('\n'))
+            if (node is ColumnDefinition cd)
             {
-                canAlignDdl = false;
+                // DDL column definition: NEVER mutated by identCase!
+                var colName = ctx.Identifiers.FormatIdentifier(cd.ColumnIdentifier, TsqlIdentifierRole.DdlDefinition);
+                var typeStr = cd.DataType is not null ? ctx.PrintInline(expr.FormatDataType(cd.DataType)) : "";
+                var restDoc = FormatColumnDefinitionTailDoc(cd);
+                var hasMultilineTail = restDoc is not null && restDoc.HasForcedBreak;
+                var restStr = restDoc is not null && !hasMultilineTail ? ctx.PrintInline(restDoc) : "";
+                var rhs = string.IsNullOrEmpty(restStr) ? typeStr : (string.IsNullOrEmpty(typeStr) ? restStr : $"{typeStr} {restStr}");
+
+                if (hasMultilineTail || rhs.Contains('\n'))
+                {
+                    canAlignDdl = false;
+                }
+                else if (canAlignDdl)
+                {
+                    if (hasBlankBefore && ctx.Options.MaxBlankLines > 0)
+                        rows.Add(new AlignBreakRow(IsBlankLine: true));
+                    foreach (var lc in leading)
+                        rows.Add(new AlignBreakRow(IsBlankLine: false, CommentText: lc.FormattedText));
+
+                    var leftCell = commaPos == "leading" && idx > 0 ? (ctx.Options.CommaSpacing == "none" ? "," : ", ") + colName : colName;
+                    var rightCell = commaPos != "leading" && !isLast ? rhs + "," : rhs;
+                    rows.Add(new AlignDataRow(leftCell, "", rightCell, trail?.FormattedText, ctx.Options.TrailCommentGap));
+                }
+
+                Doc itemDoc;
+                if (hasMultilineTail && restDoc is not null)
+                {
+                    var head = string.IsNullOrEmpty(typeStr) ? colName : $"{colName} {typeStr}";
+                    itemDoc = Doc.Concat(Doc.Text(head), restDoc);
+                }
+                else
+                {
+                    itemDoc = string.IsNullOrEmpty(rhs) ? Doc.Text(colName) : Doc.Text($"{colName} {rhs}");
+                }
+                plainItems.Add(new TsqlListItem(itemDoc, cd.FirstTokenIndex, cd.LastTokenIndex, trail, leading, hasBlankBefore));
             }
-            else if (canAlignDdl)
+            else
             {
-                rows.Add(new AlignBreakRow(IsBlankLine: (isFirstConstraint && ctx.Options.DdlConstraintLayout == "newLine") || (hasBlankBefore && ctx.Options.MaxBlankLines > 0)));
-                foreach (var lc in leading)
-                    rows.Add(new AlignBreakRow(IsBlankLine: false, CommentText: lc.FormattedText));
-                var leftCell = commaPos == "leading" && idx > 0 ? (ctx.Options.CommaSpacing == "none" ? "," : ", ") + cText : cText;
-                if (commaPos != "leading" && !isLast) leftCell += ",";
-                rows.Add(new AlignDataRow(leftCell, "", "", trail?.FormattedText, ctx.Options.TrailCommentGap));
+                // Table constraint, inline index, or PERIOD FOR SYSTEM_TIME emitted in exact original source order
+                var cText = ctx.PrintInline(ctx.EmitFragmentTokensPreserving(node, preserveOriginalLineBreaks: false));
+                if (cText.Contains('\n'))
+                {
+                    canAlignDdl = false;
+                }
+                else if (canAlignDdl)
+                {
+                    rows.Add(new AlignBreakRow(IsBlankLine: (isFirstConstraint && ctx.Options.DdlConstraintLayout == "newLine") || (hasBlankBefore && ctx.Options.MaxBlankLines > 0)));
+                    foreach (var lc in leading)
+                        rows.Add(new AlignBreakRow(IsBlankLine: false, CommentText: lc.FormattedText));
+                    var leftCell = commaPos == "leading" && idx > 0 ? (ctx.Options.CommaSpacing == "none" ? "," : ", ") + cText : cText;
+                    if (commaPos != "leading" && !isLast) leftCell += ",";
+                    rows.Add(new AlignDataRow(leftCell, "", "", trail?.FormattedText, ctx.Options.TrailCommentGap));
+                    rows.Add(new AlignBreakRow(IsBlankLine: false));
+                }
+                plainItems.Add(new TsqlListItem(Doc.Text(cText), node.FirstTokenIndex, node.LastTokenIndex, trail, leading, hasBlankBefore));
             }
-            plainItems.Add(new TsqlListItem(Doc.Text(cText), node.FirstTokenIndex, node.LastTokenIndex, trail, leading, hasBlankBefore));
+
             cursor = node.LastTokenIndex + 1;
         }
 
@@ -1441,7 +1445,10 @@ internal sealed class TsqlDmlAndDdlPrinter
 
     private string FormatProcParamTypeAndDefault(ProcedureParameter p)
     {
+        var asIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.As, p.VariableName.LastTokenIndex + 1, p.DataType.FirstTokenIndex - 1);
         var typeText = ctx.PrintInline(expr.FormatDataType(p.DataType));
+        if (asIdx >= 0)
+            typeText = $"{ctx.AsAt(asIdx, asIdx)} {typeText}";
         var startAfterType = p.DataType.LastTokenIndex + 1;
         if (startAfterType > p.LastTokenIndex || ctx.Stream.FindNextCodeToken(startAfterType, p.LastTokenIndex + 1) < 0)
             return typeText;

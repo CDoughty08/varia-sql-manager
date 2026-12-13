@@ -82,7 +82,7 @@ internal sealed partial class SqlService
         if (lease is null || (lease.Hot & IndexLedgerTier.Names) == 0) return null;
 
         var table = lease.Table;
-        var hasChildren = (!db.Held.Tiered || (lease.Hot & IndexLedgerTier.Children) != 0) && !table.ChildrenCold;
+        var hasChildren = !db.Held.ChildrenLeftOut && (!db.Held.Tiered || (lease.Hot & IndexLedgerTier.Children) != 0) && !table.ChildrenCold;
         var indexToTable = new Dictionary<int, (string Schema, string Name, string Kind, List<string> Columns)>();
 
         for (var at = 0; at < table.NamesCount && indexToTable.Count < MaxFormatCatalogTables; at++)

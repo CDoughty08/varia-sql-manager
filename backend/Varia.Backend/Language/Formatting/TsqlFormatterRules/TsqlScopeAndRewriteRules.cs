@@ -53,10 +53,12 @@ internal enum TsqlAnchorAction
     RemoveLeadingOrConjunct
 }
 
+internal sealed record TsqlCteColumnSet(IReadOnlyList<string> Columns, bool Complete);
+
 internal sealed record TsqlAnchorPlan(
     TsqlAnchorAction Action,
     List<BooleanExpression>? RemainingConjuncts = null,
-    List<(BooleanExpression AnchorExpr, string AndKeyword)>? RemovedAnchors = null);
+    List<(BooleanExpression AnchorExpr, string AndKeyword, bool AndBefore)>? RemovedAnchors = null);
 
 /// <summary>
 /// AST scope resolution and Rewrite planners for <c>qualifyColumns</c>, <c>autoGenAliases</c>,
@@ -142,11 +144,11 @@ internal sealed class TsqlScopeAndRewriteRules
             ambiguousOrdered.Add(bareColumnName);
     }
 
-    public Dictionary<string, IReadOnlyList<string>> BuildCteColumnMap(
+    public Dictionary<string, TsqlCteColumnSet> BuildCteColumnMap(
         WithCtesAndXmlNamespaces? withClause,
         TsqlQueryScope? outerScope)
     {
-        var map = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, TsqlCteColumnSet>(StringComparer.OrdinalIgnoreCase);
         if (withClause is null) return map;
 
         foreach (var cte in withClause.CommonTableExpressions)
@@ -156,11 +158,12 @@ internal sealed class TsqlScopeAndRewriteRules
 
             if (cte.Columns is { Count: > 0 })
             {
-                map[cteName] = cte.Columns.Select(c => c.Value).ToList();
+                map[cteName] = new TsqlCteColumnSet(cte.Columns.Select(c => c.Value).ToList(), Complete: true);
             }
             else
             {
-                map[cteName] = InferQueryOutputColumns(cte.QueryExpression, map, outerScope);
+                var (cols, complete) = InferQueryOutputColumns(cte.QueryExpression, map, outerScope);
+                map[cteName] = new TsqlCteColumnSet(cols, complete);
             }
         }
         return map;
@@ -168,7 +171,7 @@ internal sealed class TsqlScopeAndRewriteRules
 
     public TsqlQueryScope BuildScope(
         IEnumerable<TableReference>? tableReferences,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? cteColumns,
+        IReadOnlyDictionary<string, TsqlCteColumnSet>? cteColumns,
         TsqlQueryScope? parent = null,
         NamedTableReference? dmlTarget = null,
         string? dmlTargetAlias = null)
@@ -265,9 +268,39 @@ internal sealed class TsqlScopeAndRewriteRules
                 case QueryDerivedTable derived:
                 {
                     var alias = derived.Alias?.Value ?? string.Empty;
-                    var cols = derived.Columns is { Count: > 0 }
-                        ? derived.Columns.Select(c => c.Value).ToList()
-                        : InferQueryOutputColumns(derived.QueryExpression, cteColumns, scope);
+                    IReadOnlyList<string> cols;
+                    bool complete;
+                    if (derived.Columns is { Count: > 0 })
+                    {
+                        cols = derived.Columns.Select(c => c.Value).ToList();
+                        complete = true;
+                    }
+                    else
+                    {
+                        (cols, complete) = InferQueryOutputColumns(derived.QueryExpression, cteColumns, scope);
+                    }
+                    var binding = new TsqlSourceBinding(
+                        DisplayName: alias,
+                        ExplicitAlias: alias,
+                        GeneratedAlias: null,
+                        SchemaName: null,
+                        CatalogTableName: null,
+                        IsCte: false,
+                        IsTempOrVar: false,
+                        IsDerived: true,
+                        Columns: cols,
+                        ColumnsComplete: complete);
+                    scope.Sources.Add(binding);
+                    if (!string.IsNullOrEmpty(alias)) scope.ByQualifier[alias] = binding;
+                    break;
+                }
+
+                case InlineDerivedTable inlineDerived:
+                {
+                    var alias = inlineDerived.Alias?.Value ?? string.Empty;
+                    var cols = inlineDerived.Columns is { Count: > 0 }
+                        ? inlineDerived.Columns.Select(c => c.Value).ToList()
+                        : (IReadOnlyList<string>)[];
                     var binding = new TsqlSourceBinding(
                         DisplayName: alias,
                         ExplicitAlias: alias,
@@ -303,6 +336,27 @@ internal sealed class TsqlScopeAndRewriteRules
                     if (!string.IsNullOrEmpty(alias)) scope.ByQualifier[alias] = binding;
                     break;
                 }
+
+                default:
+                {
+                    // Unknown/opaque table sources (TVFs, PIVOT/UNPIVOT, OPENROWSET, CHANGETABLE, etc.)
+                    // must be recorded as incomplete sources so multi-table `qualifyColumns` never mis-attributes columns!
+                    var alias = (tr as TableReferenceWithAlias)?.Alias?.Value;
+                    var binding = new TsqlSourceBinding(
+                        DisplayName: alias ?? string.Empty,
+                        ExplicitAlias: alias,
+                        GeneratedAlias: null,
+                        SchemaName: null,
+                        CatalogTableName: null,
+                        IsCte: false,
+                        IsTempOrVar: false,
+                        IsDerived: true,
+                        Columns: [],
+                        ColumnsComplete: false);
+                    scope.Sources.Add(binding);
+                    if (!string.IsNullOrEmpty(alias)) scope.ByQualifier[alias] = binding;
+                    break;
+                }
             }
         }
 
@@ -316,7 +370,7 @@ internal sealed class TsqlScopeAndRewriteRules
         string? explicitAlias,
         bool skipAutoAlias,
         HashSet<string> usedAliases,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? cteColumns)
+        IReadOnlyDictionary<string, TsqlCteColumnSet>? cteColumns)
     {
         var bareName = schemaObject.BaseIdentifier?.Value ?? string.Empty;
         var schemaName = schemaObject.SchemaIdentifier?.Value;
@@ -331,10 +385,10 @@ internal sealed class TsqlScopeAndRewriteRules
 
         if (isCte)
         {
-            if (cteColumns is not null && cteColumns.TryGetValue(bareName, out var cteCols))
+            if (cteColumns is not null && cteColumns.TryGetValue(bareName, out var cteInfo))
             {
-                cols = cteCols;
-                complete = cteCols.Count > 0;
+                cols = cteInfo.Columns;
+                complete = cteInfo.Complete;
             }
         }
         else if (isTemp)
@@ -626,25 +680,36 @@ internal sealed class TsqlScopeAndRewriteRules
             if (!TryFlattenTopLevelAnd(root, conjuncts) || conjuncts.Count < 2)
                 return new TsqlAnchorPlan(TsqlAnchorAction.None);
 
+            var firstRemainingIdx = -1;
+            for (var i = 0; i < conjuncts.Count; i++)
+            {
+                if (!IsOneEqualsOne(conjuncts[i]))
+                {
+                    firstRemainingIdx = i;
+                    break;
+                }
+            }
+            if (firstRemainingIdx < 0)
+                return new TsqlAnchorPlan(TsqlAnchorAction.None);
+
             var remaining = new List<BooleanExpression>();
-            var removed = new List<(BooleanExpression, string)>();
+            var removed = new List<(BooleanExpression, string, bool)>();
             for (var i = 0; i < conjuncts.Count; i++)
             {
                 var c = conjuncts[i];
                 if (IsOneEqualsOne(c))
                 {
+                    var andBefore = i > firstRemainingIdx;
                     var andText = "AND";
                     if (stream is not null)
                     {
-                        int andIdx;
-                        if (i + 1 < conjuncts.Count)
-                            andIdx = stream.FindTokenIndex(TSqlTokenType.And, c.LastTokenIndex + 1, conjuncts[i + 1].FirstTokenIndex - 1);
-                        else
-                            andIdx = stream.FindTokenIndex(TSqlTokenType.And, conjuncts[i - 1].LastTokenIndex + 1, c.FirstTokenIndex - 1);
+                        var andIdx = andBefore
+                            ? stream.FindTokenIndex(TSqlTokenType.And, conjuncts[i - 1].LastTokenIndex + 1, c.FirstTokenIndex - 1)
+                            : stream.FindTokenIndex(TSqlTokenType.And, c.LastTokenIndex + 1, conjuncts[i + 1].FirstTokenIndex - 1);
                         if (andIdx >= 0 && !string.IsNullOrEmpty(stream[andIdx].Text))
                             andText = stream[andIdx].Text!;
                     }
-                    removed.Add((c, andText));
+                    removed.Add((c, andText, andBefore));
                 }
                 else
                 {
@@ -758,9 +823,9 @@ internal sealed class TsqlScopeAndRewriteRules
             && string.Equals(a.ServerIdentifier?.Value, b.ServerIdentifier?.Value, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static List<string> InferQueryOutputColumns(
+    private static (IReadOnlyList<string> Columns, bool Complete) InferQueryOutputColumns(
         QueryExpression? query,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? cteColumns,
+        IReadOnlyDictionary<string, TsqlCteColumnSet>? cteColumns,
         TsqlQueryScope? outerScope)
     {
         var result = new List<string>();
@@ -768,8 +833,10 @@ internal sealed class TsqlScopeAndRewriteRules
             query = paren.QueryExpression;
         if (query is BinaryQueryExpression bin)
             query = bin.FirstQueryExpression;
-        if (query is not QuerySpecification spec) return result;
+        if (query is not QuerySpecification spec || spec.SelectElements.Count == 0)
+            return (result, false);
 
+        var complete = true;
         foreach (var elem in spec.SelectElements)
         {
             if (elem is SelectScalarExpression scalar)
@@ -779,13 +846,23 @@ internal sealed class TsqlScopeAndRewriteRules
                     result.Add(aliasName);
                 }
                 else if (scalar.Expression is ColumnReferenceExpression colRef
+                    && colRef.ColumnType == ColumnType.Regular
                     && colRef.MultiPartIdentifier?.Identifiers is { Count: > 0 } ids)
                 {
                     result.Add(ids[^1].Value);
                 }
+                else
+                {
+                    complete = false;
+                }
+            }
+            else
+            {
+                // SelectStarExpression (`*` / `t.*`) or other non-scalar element: output column set is incomplete
+                complete = false;
             }
         }
-        return result;
+        return (result, complete && result.Count > 0);
     }
 
     private void CollectBatchLocalTables(TSqlFragment root)

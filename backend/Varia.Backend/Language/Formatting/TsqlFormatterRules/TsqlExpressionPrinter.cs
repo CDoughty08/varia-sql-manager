@@ -34,14 +34,14 @@ internal sealed class TsqlExpressionPrinter
             {
                 ColumnReferenceExpression col => FormatColumnRef(col, scope, out usedPreservingFallback),
                 StringLiteral str => FormatStringLiteral(str),
-                BinaryLiteral bin => Doc.Text(ctx.Casing.NumberLiteral(ctx.Stream.GetRawSlice(bin.FirstTokenIndex, bin.LastTokenIndex))),
-                NumericLiteral num => Doc.Text(ctx.Casing.NumberLiteral(ctx.Stream.GetRawSlice(num.FirstTokenIndex, num.LastTokenIndex))),
-                RealLiteral real => Doc.Text(ctx.Casing.NumberLiteral(ctx.Stream.GetRawSlice(real.FirstTokenIndex, real.LastTokenIndex))),
-                IntegerLiteral intLit => Doc.Text(ctx.Casing.NumberLiteral(ctx.Stream.GetRawSlice(intLit.FirstTokenIndex, intLit.LastTokenIndex))),
-                MoneyLiteral mon => Doc.Text(ctx.Stream.GetRawSlice(mon.FirstTokenIndex, mon.LastTokenIndex)),
-                NullLiteral nl => Doc.Text(ctx.Casing.NullLiteral(ctx.Stream.GetRawSlice(nl.FirstTokenIndex, nl.LastTokenIndex), isInIsOrNotNull: false)),
-                DefaultLiteral def => Doc.Text(ctx.Casing.Keyword(ctx.Stream.GetRawSlice(def.FirstTokenIndex, def.LastTokenIndex))),
-                MaxLiteral max => Doc.Text(ctx.Casing.Keyword(ctx.Stream.GetRawSlice(max.FirstTokenIndex, max.LastTokenIndex))),
+                BinaryLiteral bin => Doc.Text(ctx.Casing.NumberLiteral(LiteralTokenSlice(bin))),
+                NumericLiteral num => Doc.Text(ctx.Casing.NumberLiteral(LiteralTokenSlice(num))),
+                RealLiteral real => Doc.Text(ctx.Casing.NumberLiteral(LiteralTokenSlice(real))),
+                IntegerLiteral intLit => Doc.Text(ctx.Casing.NumberLiteral(LiteralTokenSlice(intLit))),
+                MoneyLiteral mon => Doc.Text(LiteralTokenSlice(mon)),
+                NullLiteral nl => Doc.Text(ctx.Casing.NullLiteral(LiteralTokenSlice(nl), isInIsOrNotNull: false)),
+                DefaultLiteral def => Doc.Text(ctx.Casing.Keyword(LiteralTokenSlice(def))),
+                MaxLiteral max => Doc.Text(ctx.Casing.Keyword(LiteralTokenSlice(max))),
                 VariableReference varRef => Doc.Text(ctx.Casing.Variable(varRef.Name)),
                 GlobalVariableExpression gvar => Doc.Text(ctx.Casing.SystemFunction(gvar.Name)),
                 UnaryExpression unary => FormatUnary(unary, scope),
@@ -78,6 +78,17 @@ internal sealed class TsqlExpressionPrinter
         {
             ctx.Depth--;
         }
+    }
+
+    private string LiteralTokenSlice(Literal lit)
+    {
+        if (lit.Collation is null)
+            return ctx.Stream.GetRawSlice(lit.FirstTokenIndex, lit.LastTokenIndex);
+        var collateIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.Collate, lit.FirstTokenIndex + 1, lit.Collation.FirstTokenIndex - 1);
+        var litEnd = collateIdx > lit.FirstTokenIndex
+            ? ctx.Stream.FindPrevCodeToken(collateIdx - 1, lit.FirstTokenIndex)
+            : lit.FirstTokenIndex;
+        return ctx.Stream.GetRawSlice(lit.FirstTokenIndex, litEnd >= lit.FirstTokenIndex ? litEnd : lit.FirstTokenIndex);
     }
 
     private Doc FormatFallbackScalar(ScalarExpression expr, out bool usedPreservingFallback)
@@ -281,7 +292,11 @@ internal sealed class TsqlExpressionPrinter
     private Doc FormatParenScalar(ParenthesisExpression paren, TsqlQueryScope? scope)
     {
         var openPad = ctx.ParenInsidePad(paren.FirstTokenIndex, isOpen: true);
-        var closePad = ctx.ParenInsidePad(paren.LastTokenIndex, isOpen: false);
+        var closeParenIdx = paren.Collation is not null
+            ? FindMatchingCloseParen(paren.FirstTokenIndex, paren.LastTokenIndex)
+            : paren.LastTokenIndex;
+        if (closeParenIdx < 0) closeParenIdx = paren.LastTokenIndex;
+        var closePad = ctx.ParenInsidePad(closeParenIdx, isOpen: false);
         return Doc.Concat(
             Doc.Text("(" + openPad),
             FormatScalar(paren.Expression, scope),
@@ -795,18 +810,33 @@ internal sealed class TsqlExpressionPrinter
         TsqlCommentInfo? TrailingComment,
         bool HasBlankBefore);
 
+    private int FindLastTokenIndex(TSqlTokenType type, int minIdx, int maxIdx)
+    {
+        var lo = Math.Max(0, minIdx);
+        var hi = Math.Min(maxIdx, ctx.Stream.Count - 1);
+        for (var i = hi; i >= lo; i--)
+        {
+            if (ctx.Stream[i].TokenType == type) return i;
+        }
+        return -1;
+    }
+
     private Doc FormatSearchedCase(SearchedCaseExpression sc, TsqlQueryScope? scope)
     {
         var caseKw = ctx.KwAt(sc.FirstTokenIndex, "CASE");
+        var endSearchEnd = sc.Collation is not null ? sc.Collation.FirstTokenIndex - 1 : sc.LastTokenIndex;
+        var endTokIdx = FindLastTokenIndex(TSqlTokenType.End, sc.FirstTokenIndex, endSearchEnd);
+        if (endTokIdx < 0) endTokIdx = sc.LastTokenIndex;
+
         var elseIdx = sc.ElseExpression is not null
             ? ctx.Stream.FindTokenIndex(TSqlTokenType.Else, sc.WhenClauses[^1].LastTokenIndex + 1, sc.ElseExpression.FirstTokenIndex - 1)
             : -1;
-        var elseKw = elseIdx >= 0 ? ctx.KwAt(elseIdx, "ELSE") : ctx.Kw(TSqlTokenType.Else, sc.FirstTokenIndex, sc.LastTokenIndex, "ELSE");
-        var endKw = ctx.KwAt(sc.LastTokenIndex, "END");
+        var elseKw = elseIdx >= 0 ? ctx.KwAt(elseIdx, "ELSE") : ctx.Kw(TSqlTokenType.Else, sc.FirstTokenIndex, endTokIdx, "ELSE");
+        var endKw = ctx.KwAt(endTokIdx, "END");
 
         var hasNestedCase = sc.WhenClauses.Any(w => ContainsCase(w.WhenExpression) || ContainsCase(w.ThenExpression))
             || (sc.ElseExpression is not null && ContainsCase(sc.ElseExpression));
-        var hasComments = ctx.Stream.HasCommentsInRange(sc.FirstTokenIndex, sc.LastTokenIndex);
+        var hasComments = ctx.Stream.HasCommentsInRange(sc.FirstTokenIndex, endTokIdx);
 
         var branches = new List<CaseBranchItem>(sc.WhenClauses.Count);
         var cursor = sc.FirstTokenIndex + 1;
@@ -818,8 +848,11 @@ internal sealed class TsqlExpressionPrinter
             var wKw = ctx.KwAt(wc.FirstTokenIndex, "WHEN");
             var tKw = ctx.Kw(TSqlTokenType.Then, wc.WhenExpression.LastTokenIndex + 1, wc.ThenExpression.FirstTokenIndex - 1, "THEN");
             var wDoc = FormatBoolean(wc.WhenExpression, scope, allowMultiline: false);
+            var whenTrail = ctx.Stream.TryTakeTrailingLineComment(wc.WhenExpression.LastTokenIndex, wc.ThenExpression.FirstTokenIndex);
+            if (whenTrail is not null)
+                wDoc = Doc.Concat(wDoc, Doc.LineSuffix(whenTrail.FormattedText, ctx.Options.TrailCommentGap, whenTrail.IsLineComment));
             var tDoc = FormatScalar(wc.ThenExpression, scope);
-            var trail = ctx.Stream.TryTakeTrailingLineComment(wc.LastTokenIndex, sc.LastTokenIndex);
+            var trail = ctx.Stream.TryTakeTrailingLineComment(wc.LastTokenIndex, endTokIdx);
             branches.Add(new CaseBranchItem(wKw, tKw, wDoc, tDoc, leading, trail, hasBlank));
             cursor = wc.LastTokenIndex + 1;
         }
@@ -832,10 +865,10 @@ internal sealed class TsqlExpressionPrinter
             var elseAnchor = elseIdx >= 0 ? elseIdx : sc.ElseExpression.FirstTokenIndex;
             elseLeading = ctx.Stream.TakeLeadingComments(cursor, elseAnchor);
             elseDoc = FormatScalar(sc.ElseExpression, scope);
-            elseTrail = ctx.Stream.TryTakeTrailingLineComment(sc.ElseExpression.LastTokenIndex, sc.LastTokenIndex);
+            elseTrail = ctx.Stream.TryTakeTrailingLineComment(sc.ElseExpression.LastTokenIndex, endTokIdx);
             cursor = sc.ElseExpression.LastTokenIndex + 1;
         }
-        var endLeading = ctx.Stream.TakeLeadingComments(cursor, sc.LastTokenIndex);
+        var endLeading = ctx.Stream.TakeLeadingComments(cursor, endTokIdx);
 
         if (ctx.Options.InlineShortCase && !hasNestedCase && !hasComments && branches.Count <= 2)
         {
@@ -851,17 +884,21 @@ internal sealed class TsqlExpressionPrinter
     private Doc FormatSimpleCase(SimpleCaseExpression sc, TsqlQueryScope? scope)
     {
         var caseKw = ctx.KwAt(sc.FirstTokenIndex, "CASE");
+        var endSearchEnd = sc.Collation is not null ? sc.Collation.FirstTokenIndex - 1 : sc.LastTokenIndex;
+        var endTokIdx = FindLastTokenIndex(TSqlTokenType.End, sc.FirstTokenIndex, endSearchEnd);
+        if (endTokIdx < 0) endTokIdx = sc.LastTokenIndex;
+
         var elseIdx = sc.ElseExpression is not null
             ? ctx.Stream.FindTokenIndex(TSqlTokenType.Else, sc.WhenClauses[^1].LastTokenIndex + 1, sc.ElseExpression.FirstTokenIndex - 1)
             : -1;
-        var elseKw = elseIdx >= 0 ? ctx.KwAt(elseIdx, "ELSE") : ctx.Kw(TSqlTokenType.Else, sc.FirstTokenIndex, sc.LastTokenIndex, "ELSE");
-        var endKw = ctx.KwAt(sc.LastTokenIndex, "END");
+        var elseKw = elseIdx >= 0 ? ctx.KwAt(elseIdx, "ELSE") : ctx.Kw(TSqlTokenType.Else, sc.FirstTokenIndex, endTokIdx, "ELSE");
+        var endKw = ctx.KwAt(endTokIdx, "END");
 
         var inputDoc = FormatScalar(sc.InputExpression, scope);
         var hasNestedCase = ContainsCase(sc.InputExpression)
             || sc.WhenClauses.Any(w => ContainsCase(w.WhenExpression) || ContainsCase(w.ThenExpression))
             || (sc.ElseExpression is not null && ContainsCase(sc.ElseExpression));
-        var hasComments = ctx.Stream.HasCommentsInRange(sc.FirstTokenIndex, sc.LastTokenIndex);
+        var hasComments = ctx.Stream.HasCommentsInRange(sc.FirstTokenIndex, endTokIdx);
 
         var branches = new List<CaseBranchItem>(sc.WhenClauses.Count);
         var cursor = sc.InputExpression.LastTokenIndex + 1;
@@ -873,8 +910,11 @@ internal sealed class TsqlExpressionPrinter
             var wKw = ctx.KwAt(wc.FirstTokenIndex, "WHEN");
             var tKw = ctx.Kw(TSqlTokenType.Then, wc.WhenExpression.LastTokenIndex + 1, wc.ThenExpression.FirstTokenIndex - 1, "THEN");
             var wDoc = FormatScalar(wc.WhenExpression, scope);
+            var whenTrail = ctx.Stream.TryTakeTrailingLineComment(wc.WhenExpression.LastTokenIndex, wc.ThenExpression.FirstTokenIndex);
+            if (whenTrail is not null)
+                wDoc = Doc.Concat(wDoc, Doc.LineSuffix(whenTrail.FormattedText, ctx.Options.TrailCommentGap, whenTrail.IsLineComment));
             var tDoc = FormatScalar(wc.ThenExpression, scope);
-            var trail = ctx.Stream.TryTakeTrailingLineComment(wc.LastTokenIndex, sc.LastTokenIndex);
+            var trail = ctx.Stream.TryTakeTrailingLineComment(wc.LastTokenIndex, endTokIdx);
             branches.Add(new CaseBranchItem(wKw, tKw, wDoc, tDoc, leading, trail, hasBlank));
             cursor = wc.LastTokenIndex + 1;
         }
@@ -887,10 +927,10 @@ internal sealed class TsqlExpressionPrinter
             var elseAnchor = elseIdx >= 0 ? elseIdx : sc.ElseExpression.FirstTokenIndex;
             elseLeading = ctx.Stream.TakeLeadingComments(cursor, elseAnchor);
             elseDoc = FormatScalar(sc.ElseExpression, scope);
-            elseTrail = ctx.Stream.TryTakeTrailingLineComment(sc.ElseExpression.LastTokenIndex, sc.LastTokenIndex);
+            elseTrail = ctx.Stream.TryTakeTrailingLineComment(sc.ElseExpression.LastTokenIndex, endTokIdx);
             cursor = sc.ElseExpression.LastTokenIndex + 1;
         }
-        var endLeading = ctx.Stream.TakeLeadingComments(cursor, sc.LastTokenIndex);
+        var endLeading = ctx.Stream.TakeLeadingComments(cursor, endTokIdx);
 
         if (ctx.Options.InlineShortCase && !hasNestedCase && !hasComments && branches.Count <= 2)
         {
@@ -975,7 +1015,9 @@ internal sealed class TsqlExpressionPrinter
                     bodyLines.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
                     bodyLines.Add(Doc.HardLine);
                 }
-                bodyLines.Add(Doc.Concat(Doc.Text(b.WhenKw + " "), b.WhenDoc, Doc.Text(" " + b.ThenKw + " "), b.ThenDoc));
+                bodyLines.Add(b.WhenDoc.HasForcedBreak
+                    ? Doc.Concat(Doc.Text(b.WhenKw + " "), b.WhenDoc, Doc.Indent(Doc.Concat(Doc.HardLine, Doc.Text(b.ThenKw + " "), b.ThenDoc)))
+                    : Doc.Concat(Doc.Text(b.WhenKw + " "), b.WhenDoc, Doc.Text(" " + b.ThenKw + " "), b.ThenDoc));
                 if (b.TrailingComment is { } tr)
                     bodyLines.Add(Doc.LineSuffix(tr.FormattedText, ctx.Options.TrailCommentGap, tr.IsLineComment));
             }
