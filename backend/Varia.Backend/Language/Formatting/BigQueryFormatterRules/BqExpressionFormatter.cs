@@ -749,10 +749,10 @@ internal static class BqExpressionFormatter
         var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
         foreach (var (wk, cond, tk, res) in whenDocs)
         {
-            if (!BqLayoutHelpers.TryRenderDocFlat(wk, out var wStr, pendingBlockEdits)
-                || !BqLayoutHelpers.TryRenderDocFlat(cond, out var cStr, pendingBlockEdits)
-                || !BqLayoutHelpers.TryRenderDocFlat(tk, out var tStr, pendingBlockEdits)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap, pendingBlockEdits))
+            if (!BqLayoutHelpers.TryRenderDocFlat(wk, out var wStr, pendingBlockEdits, allowFill: false)
+                || !BqLayoutHelpers.TryRenderDocFlat(cond, out var cStr, pendingBlockEdits, allowFill: false)
+                || !BqLayoutHelpers.TryRenderDocFlat(tk, out var tStr, pendingBlockEdits, allowFill: false)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap, pendingBlockEdits, allowFill: false))
             {
                 result = Doc.Empty;
                 return false;
@@ -1673,8 +1673,8 @@ internal static class BqExpressionFormatter
                 return false;
             }
             var allowConvertEnd = i < segments.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
-            if (!BqLayoutHelpers.TryRenderDocFlat(s.EqLhsDoc, out var lhsFlat, pendingBlockEdits)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(s.EqRhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd))
+            if (!BqLayoutHelpers.TryRenderDocFlat(s.EqLhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(s.EqRhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false))
             {
                 alignedDoc = Doc.Empty;
                 return false;
@@ -1698,9 +1698,9 @@ internal static class BqExpressionFormatter
             if (i > 0) len += 5;
             if (allowTrailingSuffix && i == segments.Count - 1)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out var trailLast, out var gapLast))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out _, out _))
                     return false;
-                len += flatLast.Length + (trailLast is not null ? gapLast + trailLast.Length : 0);
+                len += flatLast.Length;
             }
             else
             {

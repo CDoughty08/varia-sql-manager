@@ -639,7 +639,8 @@ internal static class BqLayoutHelpers
     public static bool TryRenderDocFlat(
         Doc doc,
         out string flatText,
-        List<(string Rule, string Before, string After)>? pendingBlockEdits = null)
+        List<(string Rule, string Before, string After)>? pendingBlockEdits = null,
+        bool allowFill = true)
     {
         if (doc.HasForcedBreak)
         {
@@ -678,6 +679,10 @@ internal static class BqLayoutHelpers
                     for (var i = c.Parts.Count - 1; i >= 0; i--)
                         stack.Push(c.Parts[i]);
                     break;
+                case FillDoc f when allowFill:
+                    for (var i = f.Parts.Count - 1; i >= 0; i--)
+                        stack.Push(f.Parts[i]);
+                    break;
                 case IndentDoc ind:
                     stack.Push(ind.Content);
                     break;
@@ -709,7 +714,8 @@ internal static class BqLayoutHelpers
         out string? trailingComment,
         out int trailingGap,
         List<(string Rule, string Before, string After)>? pendingBlockEdits = null,
-        bool allowConvertEndBlock = true)
+        bool allowConvertEndBlock = true,
+        bool allowFill = true)
     {
         trailingComment = null;
         trailingGap = 2;
@@ -761,6 +767,10 @@ internal static class BqLayoutHelpers
                 case ConcatDoc c:
                     for (var i = c.Parts.Count - 1; i >= 0; i--)
                         stack.Push(c.Parts[i]);
+                    break;
+                case FillDoc f when allowFill:
+                    for (var i = f.Parts.Count - 1; i >= 0; i--)
+                        stack.Push(f.Parts[i]);
                     break;
                 case IndentDoc ind:
                     stack.Push(ind.Content);
@@ -877,10 +887,11 @@ internal static class BqLayoutHelpers
             return BuildPreserveList(ctx, items, commaPos, allowAddTrailingComma, preserveBlankLines, isSingleItemMultiLine);
         }
 
-        if (layoutMode == "fill" && !anyForcedBreak && !items[^1].Content.HasForcedBreak
-            && !(isOpenEnded && EndsWithTrailingBlockComment(items[^1].Content)) && commaPos != "leading")
+        if (layoutMode == "fill" && !anyForcedBreak
+            && (isOpenEnded ? !HasInternalForcedBreak(items[^1].Content) : !items[^1].Content.HasForcedBreak)
+            && commaPos != "leading")
         {
-            return BuildFillList(ctx, items);
+            return BuildFillList(ctx, items, isOpenEnded);
         }
 
         var forceBreak = anyForcedBreak || layoutMode switch
@@ -904,12 +915,14 @@ internal static class BqLayoutHelpers
                 {
                     if (isOpenEnded && i == items.Count - 1)
                     {
-                        if (!TryRenderDocFlatWithSuffix(items[i].Content, out var flatLast, out var trailLast, out var gapLast))
+                        if (!TryRenderDocFlatWithSuffix(items[i].Content, out var flatLast, out _, out _))
                         {
                             canFlat = false;
                             break;
                         }
-                        flatLen += flatLast.Length + (trailLast is not null ? gapLast + trailLast.Length : 0);
+                        // H1: Exclude trailing line-comment width from inline-break threshold so Pass 1 (before `;`)
+                        // and Pass 2 (after `;` migration) compute identical widths!
+                        flatLen += flatLast.Length;
                     }
                     else
                     {
@@ -992,10 +1005,62 @@ internal static class BqLayoutHelpers
         return false;
     }
 
-    private static Doc BuildFillList(BqFormatContext ctx, IReadOnlyList<ListItemSpec> items)
+    private static (Doc Core, Doc TrailingComment) SplitTrailingCommentDoc(Doc doc)
+    {
+        switch (doc)
+        {
+            case LineSuffixDoc:
+            case TrailingBlockCommentDoc:
+                return (Doc.Empty, doc);
+            case ConcatDoc c when c.Parts.Count > 0:
+            {
+                var lastNonEmpty = -1;
+                for (var i = c.Parts.Count - 1; i >= 0; i--)
+                {
+                    if (c.Parts[i] is not EmptyDoc) { lastNonEmpty = i; break; }
+                }
+                if (lastNonEmpty < 0) return (doc, Doc.Empty);
+                var (subCore, subTrail) = SplitTrailingCommentDoc(c.Parts[lastNonEmpty]);
+                if (subTrail is EmptyDoc) return (doc, Doc.Empty);
+                var rebuilt = new List<Doc>(c.Parts.Count);
+                for (var i = 0; i < c.Parts.Count; i++)
+                {
+                    if (i == lastNonEmpty)
+                    {
+                        if (subCore is not EmptyDoc) rebuilt.Add(subCore);
+                    }
+                    else
+                    {
+                        rebuilt.Add(c.Parts[i]);
+                    }
+                }
+                return (rebuilt.Count == 0 ? Doc.Empty : Doc.Concat(rebuilt), subTrail);
+            }
+            case IndentDoc ind:
+            {
+                var (subCore, subTrail) = SplitTrailingCommentDoc(ind.Content);
+                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : ind with { Content = subCore }, subTrail);
+            }
+            case AlignDoc al:
+            {
+                var (subCore, subTrail) = SplitTrailingCommentDoc(al.Content);
+                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : al with { Content = subCore }, subTrail);
+            }
+            case GroupDoc grp:
+            {
+                var (subCore, subTrail) = SplitTrailingCommentDoc(grp.Content);
+                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : grp with { Content = subCore }, subTrail);
+            }
+            default:
+                return (doc, Doc.Empty);
+        }
+    }
+
+    private static Doc BuildFillList(BqFormatContext ctx, IReadOnlyList<ListItemSpec> items, bool isOpenEnded)
     {
         var fillParts = new List<Doc>(items.Count * 2);
         var commaSpace = ctx.Options.CommaSpacing == "none" ? "" : " ";
+        Doc hoistedTrail = Doc.Empty;
         for (var i = 0; i < items.Count; i++)
         {
             var item = items[i];
@@ -1006,11 +1071,17 @@ internal static class BqLayoutHelpers
             }
             else
             {
+                // H1: For open-ended fill lists (e.g. multi-row INSERT VALUES), hoist any trailing LineSuffixDoc /
+                // TrailingBlockCommentDoc outside Doc.Fill(...) so Pass 1 and Pass 2 pack identically across `;` migration!
+                var lastContent = item.Content;
+                if (isOpenEnded)
+                    (lastContent, hoistedTrail) = SplitTrailingCommentDoc(lastContent);
                 var trailing = EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: false, "trailing", allowAdd: false);
-                fillParts.Add(Doc.Concat(item.Content, trailing));
+                fillParts.Add(Doc.Concat(lastContent, trailing));
             }
         }
-        return Doc.Fill(fillParts);
+        var fillDoc = Doc.Fill(fillParts);
+        return hoistedTrail is not EmptyDoc ? Doc.Concat(fillDoc, hoistedTrail) : fillDoc;
     }
 
     private static Doc BuildPreserveList(

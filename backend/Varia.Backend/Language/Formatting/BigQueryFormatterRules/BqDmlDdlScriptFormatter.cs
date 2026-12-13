@@ -158,8 +158,8 @@ internal static class BqDmlDdlScriptFormatter
         {
             var (lhsDoc, rhsDoc, _) = built[i];
             var allowConvertEnd = i < built.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
-            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd))
+            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false))
             {
                 allFlat = false;
                 break;
@@ -273,8 +273,8 @@ internal static class BqDmlDdlScriptFormatter
         {
             var (lhsDoc, defaultKw, rhsDoc, _) = built[i];
             var allowConvertEnd = i < built.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
-            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd))
+            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false))
             {
                 allFlat = false;
                 break;
@@ -621,8 +621,8 @@ internal static class BqDmlDdlScriptFormatter
             {
                 if (i == built.Count - 1)
                 {
-                    if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(built[i].FullDoc, out var flatLast, out var trailLast, out var gapLast)) { widthOverflow = true; break; }
-                    len += flatLast.Length + (trailLast is not null ? gapLast + trailLast.Length : 0);
+                    if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(built[i].FullDoc, out var flatLast, out _, out _)) { widthOverflow = true; break; }
+                    len += flatLast.Length;
                 }
                 else
                 {
@@ -688,8 +688,8 @@ internal static class BqDmlDdlScriptFormatter
                 ctx.Rollback(cp);
                 return false;
             }
-            if (!BqLayoutHelpers.TryRenderDocFlat(b.LhsDoc, out var lhsFlat, pendingBlockEdits)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd))
+            if (!BqLayoutHelpers.TryRenderDocFlat(b.LhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false))
             {
                 ctx.Rollback(cp);
                 return false;
@@ -1158,7 +1158,7 @@ internal static class BqDmlDdlScriptFormatter
 
             if (b.TypedColName is not null && b.TypedRightDoc is not null)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.TypedRightDoc, out var rightFlat, out var trail, out var gap, pendingBlockEdits))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.TypedRightDoc, out var rightFlat, out var trail, out var gap, pendingBlockEdits, allowFill: false))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -1176,7 +1176,7 @@ internal static class BqDmlDdlScriptFormatter
             }
             else
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowFill: false))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -1408,8 +1408,8 @@ internal static class BqDmlDdlScriptFormatter
                 ctx.Rollback(cp);
                 return false;
             }
-            if (!BqLayoutHelpers.TryRenderDocFlat(b.LeftDoc, out var lhsFlat, pendingBlockEdits)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RightDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits))
+            if (!BqLayoutHelpers.TryRenderDocFlat(b.LeftDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RightDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowFill: false))
             {
                 ctx.Rollback(cp);
                 return false;

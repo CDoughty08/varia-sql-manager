@@ -1336,6 +1336,41 @@ internal static class BigQueryFormatterChecks
                 $"R5-H2: Multi-row INSERT VALUES passes isOpenEnded=true cleanly under commentStyle=line (a={r5h2a.AbortReason}, b={r5h2b.AbortReason})");
         }
 
+        // 21. Adversarial Review Round 6 Regressions (H1: trailing comment migration across ';', M1: FillDoc allowFill)
+        {
+            // R6-H1: Multi-row INSERT VALUES fill + open-ended inlineIfFits with long trailing comment across ';' migration (100% defaults!)
+            var r6h1InsAlways = Fmt("INSERT INTO t (a) VALUES (1), (2) -- note",
+                options: new { insertValuesLayout = "fill", semicolons = "always" });
+            var r6h1InsFinalOpt = Fmt("INSERT INTO t (a) VALUES (1), (2); -- note",
+                options: new { insertValuesLayout = "fill", semicolons = "finalOptional" });
+            var r6h1GroupByDefault = Fmt("SELECT a FROM t GROUP BY col_one, col_two -- a long trailing comment that pushes the total line length well past 100 characters");
+            var r6h1WhereDefault = Fmt("SELECT a FROM t WHERE x = 1 AND y = 2 -- a long trailing comment that pushes the total line length well past 100 characters",
+                options: new { andBreakPolicy = "inlineIfFits" });
+            check(!r6h1InsAlways.Aborted && r6h1InsAlways.Report.Verified && r6h1InsAlways.Report.Idempotent
+                && r6h1InsAlways.FormattedSql.Contains("(1), (2);  -- note", StringComparison.Ordinal)
+                && !r6h1InsFinalOpt.Aborted && r6h1InsFinalOpt.Report.Verified && r6h1InsFinalOpt.Report.Idempotent
+                && r6h1InsFinalOpt.FormattedSql.Contains("(1), (2)  -- note", StringComparison.Ordinal)
+                && !r6h1GroupByDefault.Aborted && r6h1GroupByDefault.Report.Verified && r6h1GroupByDefault.Report.Idempotent
+                && !r6h1WhereDefault.Aborted && r6h1WhereDefault.Report.Verified && r6h1WhereDefault.Report.Idempotent,
+                $"R6-H1: Trailing line comment migration across ';' is 100% idempotent for fill & open-ended inlineIfFits (insA={r6h1InsAlways.AbortReason}, insF={r6h1InsFinalOpt.AbortReason}, grp={r6h1GroupByDefault.AbortReason}, whr={r6h1WhereDefault.AbortReason})");
+
+            // R6-M1: TryRenderDocFlat supports FillDoc with allowFill=true (FitsSegmentsInline / inlineShortCase)
+            // while alignment tables pass allowFill=false so long FillDocs keep greedy wrapping!
+            var r6m1Where = Fmt("SELECT a FROM t WHERE x = 1 AND id IN (1, 2, 3);",
+                options: new { andBreakPolicy = "inlineIfFits", inListLayout = "fill", colLayout = "inline", nlAfterSelect = false, shortStatementInline = "never" });
+            var r6m1Case = Fmt("SELECT CASE WHEN id IN (1, 2, 3) THEN 'y' ELSE 'n' END FROM t;",
+                options: new { inlineShortCase = true, inListLayout = "fill", colLayout = "inline", nlAfterSelect = false, shortStatementInline = "never" });
+            var r6m1LongAlign = Fmt("SELECT CASE WHEN id IN (100, 200, 300, 400, 500, 600, 700, 800, 900, 1000) THEN 'a' WHEN x = 1 THEN 'b' END FROM t;",
+                options: new { alignCaseThen = true, inlineShortCase = false, inListLayout = "fill", maxLineWidth = 60 });
+            check(!r6m1Where.Aborted && r6m1Where.Report.Verified && r6m1Where.Report.Idempotent
+                && r6m1Where.FormattedSql.Contains("WHERE x = 1 AND id IN (1, 2, 3);", StringComparison.Ordinal)
+                && !r6m1Case.Aborted && r6m1Case.Report.Verified && r6m1Case.Report.Idempotent
+                && r6m1Case.FormattedSql.Contains("CASE WHEN id IN (1, 2, 3) THEN 'y' ELSE 'n' END", StringComparison.Ordinal)
+                && !r6m1LongAlign.Aborted && r6m1LongAlign.Report.Verified && r6m1LongAlign.Report.Idempotent
+                && r6m1LongAlign.FormattedSql.Split('\n').Any(l => l.Contains("100,", StringComparison.Ordinal) && !l.Contains("1000", StringComparison.Ordinal)),
+                $"R6-M1: FillDoc flattens for inline width checks and preserves wrapping under alignment tables (whr=\n{r6m1Where.FormattedSql}\ncase=\n{r6m1Case.FormattedSql}\nlong=\n{r6m1LongAlign.FormattedSql})");
+        }
+
         await Task.CompletedTask;
     }
 }
