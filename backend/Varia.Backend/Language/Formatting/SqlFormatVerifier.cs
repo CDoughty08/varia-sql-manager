@@ -59,6 +59,7 @@ internal static class SqlFormatLexer
         var line = 1;
         var col = 1;
         var iter = 0;
+        var genericDepth = 0;
 
         while (i < sql.Length)
         {
@@ -269,7 +270,7 @@ internal static class SqlFormatLexer
                 var two = sql.Substring(i, 2);
                 var isMultiOp = two is "<>" or "!=" or "<=" or ">=" or "||" or "::" or "|>" or "=>"
                     or "+=" or "-=" or "*=" or "/=" or "%=" or "&=" or "|=" or "^=" or "<<" or "!<" or "!>"
-                    || (two == ">>" && dialect != SqlFormatDialect.BigQuery);
+                    || (two == ">>" && (dialect != SqlFormatDialect.BigQuery || genericDepth == 0));
                 if (isMultiOp)
                 {
                     i += 2; col += 2;
@@ -281,12 +282,20 @@ internal static class SqlFormatLexer
             // 10. Single-character punctuation vs operators
             if (ch is '(' or ')' or ',' or ';' or '.' or ':' or '{' or '}' or '[' or ']')
             {
+                if (ch == ';') genericDepth = 0;
                 i++; col++;
                 tokens.Add(new SqlFormatToken(SqlTokenKind.Punctuation, ch.ToString(), start, 1, startLine, startCol));
                 continue;
             }
             if (ch is '=' or '<' or '>' or '+' or '-' or '*' or '/' or '%' or '&' or '|' or '^' or '~' or '!' or '?')
             {
+                if (dialect == SqlFormatDialect.BigQuery)
+                {
+                    if (ch == '<' && IsPrecededByBqGenericType(tokens))
+                        genericDepth++;
+                    else if (ch == '>' && genericDepth > 0)
+                        genericDepth--;
+                }
                 i++; col++;
                 tokens.Add(new SqlFormatToken(SqlTokenKind.Operator, ch.ToString(), start, 1, startLine, startCol));
                 continue;
@@ -298,6 +307,23 @@ internal static class SqlFormatLexer
 
         SqlFormatMetrics.AddWork(iter);
         return tokens;
+    }
+
+    private static bool IsPrecededByBqGenericType(List<SqlFormatToken> tokens)
+    {
+        for (var k = tokens.Count - 1; k >= 0; k--)
+        {
+            var kind = tokens[k].Kind;
+            if (kind is SqlTokenKind.Whitespace or SqlTokenKind.Newline or SqlTokenKind.LineComment or SqlTokenKind.BlockComment)
+                continue;
+            if (kind != SqlTokenKind.Word) return false;
+            var t = tokens[k].Text;
+            return t.Equals("ARRAY", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("STRUCT", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("RANGE", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("TABLE", StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
     }
 
     private static int DetectBqStringPrefix(string sql, int i)

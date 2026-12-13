@@ -135,11 +135,9 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             }
 
             var isSentinel = ctx.IsSentinelText(tr.Text);
-            // M1: Only allow EOF block-comment conversion when followed by NewLine or AllowEofLineComment is true
-            var j = i + 1;
-            while (j < eof.LeadingTrivia.Count && eof.LeadingTrivia[j].Kind == GoogleSqlTriviaKind.Whitespace) j++;
-            var canConvert = (j < eof.LeadingTrivia.Count && eof.LeadingTrivia[j].Kind == GoogleSqlTriviaKind.NewLine)
-                || (j >= eof.LeadingTrivia.Count && ctx.PrintConfig.AllowEofLineComment);
+            // C2 & H4: EmitEofComments emits a HardLine before every subsequent comment;
+            // only the final EOF comment has no emitted newline after it, so it may convert iff AllowEofLineComment is true!
+            var canConvert = BqLayoutHelpers.HasCommentAfter(eof.LeadingTrivia, i + 1) || ctx.PrintConfig.AllowEofLineComment;
             var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: canConvert);
             var isLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
             if (isSentinel || formatted.Contains('\n'))

@@ -1154,6 +1154,98 @@ internal static class BigQueryFormatterChecks
                 $"R2-L1/L2/L3/L4: Banner exemption, Layout-OFF OptionName strip, hoisted SET comment, broken fn clauses & IN preserve all pass (l1={r2l1.FormattedSql} | l2={r2l2.FormattedSql} | l3={r2l3.FormattedSql} | l4={r2l4.FormattedSql})");
         }
 
+        // 18. Adversarial Review Round 3 Regressions (C1-C2, H1-H4, M1-M3, L1-L4)
+        {
+            // R3-C1: Open-ended inline lists, boolean chains, clauses, and bare short SELECT with trailing /* note */
+            // under commentStyle=line are 100% 2nd-pass idempotent!
+            var r3c1Cases = new (string Label, string Sql, object Opts)[]
+            {
+                ("inline SELECT list", "SELECT a, b /* note */\nFROM t;", new { commentStyle = "line", colLayout = "inlineIfFits", nlAfterSelect = false, shortStatementInline = "never" }),
+                ("inline WHERE chain", "SELECT a FROM t WHERE x = 1 AND y = 2 /* note */\nORDER BY a;", new { commentStyle = "line", andBreakPolicy = "inlineIfFits", colLayout = "inline", nlAfterSelect = false, shortStatementInline = "never" }),
+                ("inline GROUP/ORDER", "SELECT a, b FROM t GROUP BY a, b /* gnote */\nORDER BY a, b /* onote */;", new { commentStyle = "line", groupOrderLayout = "inlineIfFits", colLayout = "inline", nlAfterSelect = false, shortStatementInline = "never" }),
+                ("inline UPDATE SET", "UPDATE t SET a = 1, b = 2 /* unote */\nWHERE id = 1;", new { commentStyle = "line", updateSetLayout = "inlineIfFits" }),
+                ("bare short SELECT", "SELECT a, b /* note */", new { commentStyle = "line", shortStatementInline = "inlineIfFits" }),
+                ("short SELECT + FROM", "SELECT a FROM t /* note */", new { commentStyle = "line", shortStatementInline = "inlineIfFits" }),
+            };
+            foreach (var (label, sqlCase, opts) in r3c1Cases)
+            {
+                var r = Fmt(sqlCase, options: opts);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent,
+                    $"R3-C1 ({label}): commentStyle=line is 2nd-pass idempotent on trailing /* note */ (abort={r.AbortReason}, got:\n{r.FormattedSql})");
+            }
+
+            // R3-C2: Mid-line range ending on EOF comment OR aligned table final row NEVER converts /* ... */ to `--`
+            const string rangeAlignSql = "SELECT\n    a AS x,\n    longer_b AS y /* keep */ FROM t;";
+            var r3c2Align = Fmt(rangeAlignSql, options: new { alignAs = true, commentStyle = "line", colLayout = "alwaysBreak", semicolons = "preserve" },
+                range: new FormatSqlRange(1, 1, 3, 29));
+            const string rangeSetSql = "SET a = 1;\nSET longer_b = 2 /* keep */ + 1;";
+            var r3c2Set = Fmt(rangeSetSql, options: new { alignEquals = true, commentStyle = "line", semicolons = "preserve" },
+                range: new FormatSqlRange(1, 1, 2, 28));
+            const string rangeEofInlineSql = "SELECT 1; /* keep */ SELECT 2;";
+            var r3c2Inline = Fmt(rangeEofInlineSql, options: new { commentStyle = "line" },
+                range: new FormatSqlRange(1, 1, 1, 21));
+            check(!r3c2Align.Aborted && r3c2Align.FormattedSql.Contains("/* keep */ FROM t;", StringComparison.Ordinal)
+                && !r3c2Set.Aborted && r3c2Set.FormattedSql.Contains("/* keep */ + 1;", StringComparison.Ordinal)
+                && !r3c2Inline.Aborted && r3c2Inline.FormattedSql.Contains("/* keep */ SELECT 2;", StringComparison.Ordinal),
+                $"R3-C2: Mid-line range preserves block comment at end of aligned table & EOF slice (align={r3c2Align.FormattedSql} | set={r3c2Set.FormattedSql} | inline={r3c2Inline.FormattedSql})");
+
+            // R3-H1: TryRenderDocFlat normalizes compact /*note*/ -> /* note */ inside River modDoc, alignAs ExprDoc, and alignEquals LhsDoc without aborting
+            var r3h1River = Fmt("SELECT DISTINCT /*note*/ a FROM t;", options: new { clauseAlign = "river", commentStyle = "line", normCommentSpace = true });
+            var r3h1AlignAs = Fmt("SELECT a /*note*/ AS x, longer_b AS y FROM t;", options: new { alignAs = true, commentStyle = "line", normCommentSpace = true, colLayout = "alwaysBreak" });
+            check(!r3h1River.Aborted && r3h1River.Report.Verified && r3h1River.Report.Idempotent
+                && r3h1River.FormattedSql.Contains("SELECT DISTINCT /* note */", StringComparison.Ordinal)
+                && !r3h1AlignAs.Aborted && r3h1AlignAs.Report.Verified && r3h1AlignAs.Report.Idempotent
+                && r3h1AlignAs.FormattedSql.Contains("a /* note */ AS x,", StringComparison.Ordinal),
+                $"R3-H1: TryRenderDocFlat records normCommentSpace inside River modDoc and alignAs ExprDoc (river=\n{r3h1River.FormattedSql}\nalignAs=\n{r3h1AlignAs.FormattedSql})");
+
+            // R3-H2: River SELECT /* note */ a FROM t; uses EmitRiverClauseTrailingComments cleanly (identical spacing on Pass 1 & Pass 2)
+            var r3h2 = Fmt("SELECT /* note */ a FROM t;", options: new { clauseAlign = "river", commentStyle = "line" });
+            check(!r3h2.Aborted && r3h2.Report.Verified && r3h2.Report.Idempotent
+                && r3h2.FormattedSql.StartsWith("SELECT -- note\n", StringComparison.Ordinal),
+                $"R3-H2: River SELECT trailing comment emits with exact single space and 2nd-pass idempotence (got:\n{r3h2.FormattedSql})");
+
+            // R3-H3: Whitespace-padded short SELECT inlines on Pass 1 without Span.Length false rejection
+            var r3h3 = Fmt("SELECT                    a                    FROM                    t;",
+                options: new { shortStatementInline = "inlineIfFits", shortStatementMaxChars = 30 });
+            check(!r3h3.Aborted && r3h3.Report.Verified && r3h3.Report.Idempotent
+                && r3h3.FormattedSql == "SELECT a FROM t;",
+                $"R3-H3: Whitespace-padded short SELECT inlines cleanly on Pass 1 (got: {r3h3.FormattedSql})");
+
+            // R3-H4: Two same-line EOF block comments both convert cleanly to line comments on Pass 1 (idempotent!)
+            var r3h4 = Fmt("SELECT 1;\n/* c1 */ /* c2 */", options: new { commentStyle = "line" });
+            check(!r3h4.Aborted && r3h4.Report.Verified && r3h4.Report.Idempotent
+                && r3h4.FormattedSql == "SELECT 1;\n-- c1\n-- c2",
+                $"R3-H4: Two same-line EOF block comments convert idempotently on Pass 1 (got:\n{r3h4.FormattedSql})");
+
+            // R3-M2: Raw DDL utility preserves reserved keywords after ON/TO/etc. and known keyword pairs (ON TABLE, CONSTRAINT IF)
+            var r3m2 = Fmt("grant select on table ds.tbl to 'user:a@b.com';\nalter table ds.tbl drop constraint if exists pk;",
+                options: new { kwCase = "upper" });
+            check(!r3m2.Aborted && r3m2.Report.Verified && r3m2.Report.Idempotent
+                && r3m2.FormattedSql.Contains("GRANT SELECT ON TABLE ds.tbl TO 'user:a@b.com';", StringComparison.Ordinal)
+                && r3m2.FormattedSql.Contains("ALTER TABLE ds.tbl DROP CONSTRAINT IF EXISTS pk;", StringComparison.Ordinal),
+                $"R3-M2: Raw DDL cases ON TABLE, TO, and DROP CONSTRAINT IF EXISTS cleanly (got:\n{r3m2.FormattedSql})");
+
+            // R3-M3: Leading comma with inline block comment emits single space before and after comment (`, /* note */ b`)
+            var r3m3 = Fmt("SELECT a\n, /* note */ b FROM t;", options: new { commaPos = "leading", colLayout = "alwaysBreak" });
+            check(!r3m3.Aborted && r3m3.Report.Verified && r3m3.Report.Idempotent
+                && r3m3.FormattedSql.Contains(", /* note */ b", StringComparison.Ordinal)
+                && !r3m3.FormattedSql.Contains(",  /* note */b", StringComparison.Ordinal),
+                $"R3-M3: Leading comma with trailing block comment has clean spacing (got:\n{r3m3.FormattedSql})");
+
+            // R3-L1, L2, L4: MERGE USING subqueryParenStyle=preserve, tab-width trail comment alignment, inline leading block comment on aligned SET
+            var r3l1 = Fmt("MERGE INTO tgt USING (SELECT id FROM src WHERE x = 1) AS s ON tgt.id = s.id WHEN MATCHED THEN DELETE;",
+                options: new { subqueryParenStyle = "preserve" });
+            var r3l2 = Fmt("SELECT\n    a, -- c1\n    longer_b -- c2\nFROM t;",
+                options: new { alignTrailComments = true, indentStyle = "tabs", tabWidth = 4, colLayout = "alwaysBreak" });
+            var r3l4 = Fmt("/* note */ SET a = 1;\nSET longer_var_b = 2;",
+                options: new { alignEquals = true });
+            check(!r3l1.Aborted && r3l1.Report.Verified && r3l1.Report.Idempotent
+                && !r3l2.Aborted && r3l2.Report.Verified && r3l2.Report.Idempotent
+                && !r3l4.Aborted && r3l4.Report.Verified && r3l4.Report.Idempotent
+                && r3l4.FormattedSql.StartsWith("/* note */ SET a = 1;\nSET longer_var_b = 2;", StringComparison.Ordinal),
+                $"R3-L1/L2/L4: MERGE USING preserve, tabbed trail alignment, and inline /* note */ aligned SET all pass (l1={r3l1.AbortReason} | l2={r3l2.AbortReason} | l4=\n{r3l4.FormattedSql})");
+        }
+
         await Task.CompletedTask;
     }
 }

@@ -1562,6 +1562,24 @@ internal static class SqlFormatCoreChecks
             overlongProfileThrew = true;
         }
         check(overlongProfileThrew, "language.formatSql RPC rejects profileName exceeding 64 characters with INVALID_PARAMS");
+
+        // M1 (QOL-07c R3): BigQuery SqlFormatLexer preserves `>>` as a single bitwise-shift operator outside generics,
+        // while splitting `>>` into `[">", ">"]` inside `ARRAY<...>` / `STRUCT<...>` / `RANGE<...>` / `TABLE<...>`!
+        var bqShiftSplitRejected = SqlFormatVerifier.Verify(
+            "SELECT a >> 2;",
+            "SELECT a > > 2;",
+            SqlFormatDialect.BigQuery,
+            new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: true));
+        check(!bqShiftSplitRejected.Verified,
+            "M1: BigQuery verifier rejects splitting bitwise right-shift `>>` into `> >` outside generic types");
+
+        var bqGenericBreakAllowed = SqlFormatVerifier.Verify(
+            "SELECT CAST(x AS STRUCT<a INT64, b ARRAY<INT64>>);",
+            "SELECT CAST(x AS STRUCT<\n    a INT64,\n    b ARRAY<INT64>\n>);",
+            SqlFormatDialect.BigQuery,
+            new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: true));
+        check(bqGenericBreakAllowed.Verified,
+            "M1: BigQuery verifier allows breaking nested generic `STRUCT<..., ARRAY<INT64>>` across lines");
     }
 
     private sealed class RogueDialectFormatter(SqlFormatDialect dialect, Func<string, string> transform) : ISqlDialectFormatter

@@ -123,9 +123,11 @@ internal static class BqDmlDdlScriptFormatter
         }
 
         // Pre-build each SET statement ONCE (zero duplicate edits, zero ToFullText fallback!)
-        // L3: Hoist leading comments on statements[startIndex] before Doc.AlignTable so they are never rejected or lost!
+        // L4: Only hoist leading comments on statements[startIndex] before Doc.AlignTable when they contain a forced break;
+        // keep inline leading block comments (`/* note */ SET a = 1;`) inside row 0's lhsDoc so row 0 aligns with row 1!
         var firstSet = (GoogleSqlSetStatement)statements[startIndex];
         var leadComments = BqLayoutHelpers.EmitLeadingComments(ctx, firstSet.SetKeyword);
+        var hoistLead = leadComments.HasForcedBreak;
 
         var ectx = new BqExpressionFormatter.ExprContext(AllowQualifyBareColumns: false);
         var built = new List<(Doc LhsDoc, Doc RhsDoc, Doc FullDoc)>(count);
@@ -134,7 +136,9 @@ internal static class BqDmlDdlScriptFormatter
             var st = (GoogleSqlSetStatement)statements[k];
             var isFinalTop = isTopLevel && k == statements.Count - 1;
             var setKwDoc = k == startIndex
-                ? Doc.Concat(Doc.Text(BqTokenRules.FormatKeyword(ctx, st.SetKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, st.SetKeyword))
+                ? (hoistLead || leadComments is EmptyDoc
+                    ? Doc.Concat(Doc.Text(BqTokenRules.FormatKeyword(ctx, st.SetKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, st.SetKeyword))
+                    : Doc.Concat(leadComments, Doc.Text(BqTokenRules.FormatKeyword(ctx, st.SetKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, st.SetKeyword)))
                 : BqLayoutHelpers.EmitToken(ctx, st.SetKeyword, BqTokenRules.FormatKeyword(ctx, st.SetKeyword));
             var targetDoc = BqExpressionFormatter.FormatExpression(ctx, st.Target, ectx);
             var valueDoc = BqExpressionFormatter.FormatExpression(ctx, st.Value, ectx);
@@ -150,10 +154,12 @@ internal static class BqDmlDdlScriptFormatter
         var rows = new List<AlignRow>(count);
         var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
         var allFlat = true;
-        foreach (var (lhsDoc, rhsDoc, _) in built)
+        for (var i = 0; i < built.Count; i++)
         {
-            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits))
+            var (lhsDoc, rhsDoc, _) = built[i];
+            var allowConvertEnd = i < built.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
+            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd))
             {
                 allFlat = false;
                 break;
@@ -166,13 +172,13 @@ internal static class BqDmlDdlScriptFormatter
             foreach (var (rule, before, after) in pendingBlockEdits)
                 ctx.RecordEdit("normalize", rule, before, after);
             var aligned = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
-            result = leadComments is not EmptyDoc ? Doc.Concat(leadComments, aligned) : aligned;
+            result = hoistLead ? Doc.Concat(leadComments, aligned) : aligned;
             return true;
         }
 
         // Unaligned fallback reusing already-built FullDocs (zero duplicate edits, zero ToFullText!)
         var fallback = new List<Doc>(count * 2 + 1);
-        if (leadComments is not EmptyDoc) fallback.Add(leadComments);
+        if (hoistLead) fallback.Add(leadComments);
         for (var i = 0; i < built.Count; i++)
         {
             if (i > 0) fallback.Add(Doc.HardLine);
@@ -222,9 +228,10 @@ internal static class BqDmlDdlScriptFormatter
                 return false;
         }
 
-        // Pre-build each DECLARE statement ONCE (H5: zero duplicate edits, zero ToFullText! L3: hoist leading comments!)
+        // Pre-build each DECLARE statement ONCE (H5: zero duplicate edits, zero ToFullText! L4: only hoist multi-line/line comments!)
         var firstDecl = (GoogleSqlDeclareStatement)statements[startIndex];
         var leadComments = BqLayoutHelpers.EmitLeadingComments(ctx, firstDecl.DeclareKeyword);
+        var hoistLead = leadComments.HasForcedBreak;
 
         var ectx = new BqExpressionFormatter.ExprContext(AllowQualifyBareColumns: false);
         var built = new List<(Doc LhsDoc, string DefaultKw, Doc RhsDoc, Doc FullDoc)>(count);
@@ -233,7 +240,9 @@ internal static class BqDmlDdlScriptFormatter
             var decl = (GoogleSqlDeclareStatement)statements[k];
             var isFinalTop = isTopLevel && k == statements.Count - 1;
             var declKwDoc = k == startIndex
-                ? Doc.Concat(Doc.Text(BqTokenRules.FormatKeyword(ctx, decl.DeclareKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, decl.DeclareKeyword))
+                ? (hoistLead || leadComments is EmptyDoc
+                    ? Doc.Concat(Doc.Text(BqTokenRules.FormatKeyword(ctx, decl.DeclareKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, decl.DeclareKeyword))
+                    : Doc.Concat(leadComments, Doc.Text(BqTokenRules.FormatKeyword(ctx, decl.DeclareKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, decl.DeclareKeyword)))
                 : BqLayoutHelpers.EmitToken(ctx, decl.DeclareKeyword, BqTokenRules.FormatKeyword(ctx, decl.DeclareKeyword));
             var leftParts = new List<Doc>(8) { declKwDoc, Doc.Text(" ") };
             for (var v = 0; v < decl.Variables.Count; v++)
@@ -260,10 +269,12 @@ internal static class BqDmlDdlScriptFormatter
         var rows = new List<AlignRow>(count);
         var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
         var allFlat = true;
-        foreach (var (lhsDoc, defaultKw, rhsDoc, _) in built)
+        for (var i = 0; i < built.Count; i++)
         {
-            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits))
+            var (lhsDoc, defaultKw, rhsDoc, _) = built[i];
+            var allowConvertEnd = i < built.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
+            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd))
             {
                 allFlat = false;
                 break;
@@ -276,12 +287,12 @@ internal static class BqDmlDdlScriptFormatter
             foreach (var (rule, before, after) in pendingBlockEdits)
                 ctx.RecordEdit("normalize", rule, before, after);
             var aligned = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
-            result = leadComments is not EmptyDoc ? Doc.Concat(leadComments, aligned) : aligned;
+            result = hoistLead ? Doc.Concat(leadComments, aligned) : aligned;
             return true;
         }
 
         var fallback = new List<Doc>(count * 2 + 1);
-        if (leadComments is not EmptyDoc) fallback.Add(leadComments);
+        if (hoistLead) fallback.Add(leadComments);
         for (var i = 0; i < built.Count; i++)
         {
             if (i > 0) fallback.Add(Doc.HardLine);
@@ -534,7 +545,7 @@ internal static class BqDmlDdlScriptFormatter
         var singleBroken = upd.Assignments.Count == 1
             && ctx.Options.UpdateSetLayout == "preserve"
             && BqLayoutHelpers.IsSingleItemContainerBroken(upd.SetKeyword, BqLayoutHelpers.FirstToken(upd.Assignments[0].Target), "preserve");
-        if (assignsDoc.HasForcedBreak || ctx.Options.UpdateSetLayout == "onePerLine" || singleBroken)
+        if (BqLayoutHelpers.HasInternalForcedBreak(assignsDoc) || ctx.Options.UpdateSetLayout == "onePerLine" || singleBroken)
             parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, assignsDoc)));
         else
             parts.Add(Doc.Concat(Doc.Text(" "), assignsDoc));
@@ -607,14 +618,31 @@ internal static class BqDmlDdlScriptFormatter
             var len = 8;
             for (var i = 0; i < built.Count; i++)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlat(built[i].FullDoc, out var flat)) { widthOverflow = true; break; }
-                len += flat.Length + (i < built.Count - 1 ? 2 : 0);
+                if (i == built.Count - 1)
+                {
+                    if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(built[i].FullDoc, out var flatLast, out var trailLast, out var gapLast)) { widthOverflow = true; break; }
+                    len += flatLast.Length + (trailLast is not null ? gapLast + trailLast.Length : 0);
+                }
+                else
+                {
+                    if (!BqLayoutHelpers.TryRenderDocFlat(built[i].FullDoc, out var flat)) { widthOverflow = true; break; }
+                    len += flat.Length + 2;
+                }
                 if (len > ctx.EffectiveMaxLineWidth) { widthOverflow = true; break; }
             }
         }
 
+        var anyAssignForced = false;
+        for (var i = 0; i < built.Count; i++)
+        {
+            var forced = i == built.Count - 1
+                ? BqLayoutHelpers.HasInternalForcedBreak(built[i].FullDoc)
+                : built[i].FullDoc.HasForcedBreak;
+            if (forced) { anyAssignForced = true; break; }
+        }
+
         var isMultiLine = layoutMode == "alwaysBreak"
-            || built.Any(b => b.FullDoc.HasForcedBreak)
+            || anyAssignForced
             || (layoutMode == "preserve" && sourceBroken)
             || widthOverflow;
 
@@ -632,7 +660,8 @@ internal static class BqDmlDdlScriptFormatter
 
         return BqLayoutHelpers.FormatDelimitedList(
             ctx, specs, layoutMode, breakOverN: 1, commaContext: "set",
-            openContainerToken: setKw, allowAddTrailingComma: false, estimatedPrefixWidth: 8);
+            openContainerToken: setKw, allowAddTrailingComma: false, estimatedPrefixWidth: 8,
+            isOpenEnded: true);
     }
 
     private static bool TryBuildAlignedAssignments(
@@ -650,14 +679,16 @@ internal static class BqDmlDdlScriptFormatter
         for (var i = 0; i < built.Count; i++)
         {
             var b = built[i];
+            var isLast = i == built.Count - 1;
+            var allowConvertEnd = !isLast || ctx.PrintConfig.AllowEofLineComment;
             if (BqLayoutHelpers.HasAnyComment(b.Item.EqualsToken)
                 || (commaPos != "trailing" && b.Item.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead)))
             {
                 ctx.Rollback(cp);
                 return false;
             }
-            if (!BqLayoutHelpers.TryRenderDocFlat(b.LhsDoc, out var lhsFlat)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits))
+            if (!BqLayoutHelpers.TryRenderDocFlat(b.LhsDoc, out var lhsFlat, pendingBlockEdits)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd))
             {
                 ctx.Rollback(cp);
                 return false;
@@ -665,7 +696,7 @@ internal static class BqDmlDdlScriptFormatter
             // H4: Pick up single trailing line/convertible comment on the trailing comma
             if (commaPos == "trailing" && b.Item.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
             {
-                if (trail is not null || !BqLayoutHelpers.TryExtractAlignableCommaTrailingComment(ctx, tc, out trail))
+                if (trail is not null || !BqLayoutHelpers.TryExtractAlignableCommaTrailingComment(ctx, tc, out trail, allowConvertEndBlock: allowConvertEnd))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -673,7 +704,6 @@ internal static class BqDmlDdlScriptFormatter
                 gap = ctx.Options.TrailCommentGap;
             }
 
-            var isLast = i == built.Count - 1;
             var prefix = (i > 0 && commaPos == "leading") ? leadingPrefix : "";
             var suffix = (!isLast && commaPos != "leading") ? "," : "";
             rows.Add(new AlignDataRow(prefix + lhsFlat, "=", rhsFlat + suffix, trail, gap));
@@ -730,7 +760,7 @@ internal static class BqDmlDdlScriptFormatter
         parts.Add(Doc.HardLine);
         parts.Add(BqLayoutHelpers.EmitToken(ctx, merge.UsingKeyword, BqTokenRules.FormatKeyword(ctx, merge.UsingKeyword)));
         parts.Add(Doc.Text(" "));
-        parts.Add(BqQueryFormatter.FormatTablePrimary(ctx, merge.Source, scope: null));
+        parts.Add(BqQueryFormatter.FormatTablePrimary(ctx, merge.Source, scope: null, prevTok: merge.UsingKeyword));
 
         parts.Add(Doc.HardLine);
         parts.Add(BqLayoutHelpers.EmitToken(ctx, merge.OnKeyword, BqTokenRules.FormatKeyword(ctx, merge.OnKeyword)));
@@ -799,7 +829,7 @@ internal static class BqDmlDdlScriptFormatter
                     BqLayoutHelpers.EmitToken(ctx, upd.UpdateKeyword, BqTokenRules.FormatKeyword(ctx, upd.UpdateKeyword)),
                     Doc.Text(" "),
                     BqLayoutHelpers.EmitToken(ctx, upd.SetKeyword, BqTokenRules.FormatKeyword(ctx, upd.SetKeyword)));
-                return assignsDoc.HasForcedBreak || ctx.Options.UpdateSetLayout == "onePerLine"
+                return BqLayoutHelpers.HasInternalForcedBreak(assignsDoc) || ctx.Options.UpdateSetLayout == "onePerLine"
                     ? Doc.Concat(head, Doc.Indent(Doc.Concat(Doc.HardLine, assignsDoc)))
                     : Doc.Concat(head, Doc.Text(" "), assignsDoc);
             }
@@ -1377,7 +1407,7 @@ internal static class BqDmlDdlScriptFormatter
                 ctx.Rollback(cp);
                 return false;
             }
-            if (!BqLayoutHelpers.TryRenderDocFlat(b.LeftDoc, out var lhsFlat)
+            if (!BqLayoutHelpers.TryRenderDocFlat(b.LeftDoc, out var lhsFlat, pendingBlockEdits)
                 || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RightDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits))
             {
                 ctx.Rollback(cp);
@@ -1836,12 +1866,18 @@ internal static class BqDmlDdlScriptFormatter
         || (prev.IsKeyword("TABLE") && (cur.IsKeyword("IF") || cur.IsKeyword("FUNCTION")))
         || (prev.IsKeyword("VIEW") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("SCHEMA") && cur.IsKeyword("IF"))
+        || (prev.IsKeyword("DATASET") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("FUNCTION") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("PROCEDURE") && cur.IsKeyword("IF"))
+        || (prev.IsKeyword("ROUTINE") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("INDEX") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("POLICY") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("MODEL") && cur.IsKeyword("IF"))
-        || (prev.IsKeyword("COLUMN") && cur.IsKeyword("IF"));
+        || (prev.IsKeyword("COLUMN") && cur.IsKeyword("IF"))
+        || (prev.IsKeyword("CONSTRAINT") && cur.IsKeyword("IF"))
+        || (prev.IsKeyword("ON") && (cur.IsKeyword("TABLE") || cur.IsKeyword("VIEW") || cur.IsKeyword("SCHEMA")
+            || cur.IsKeyword("DATASET") || cur.IsKeyword("MODEL") || cur.IsKeyword("ROUTINE")
+            || cur.IsKeyword("EXTERNAL") || cur.IsKeyword("FUNCTION") || cur.IsKeyword("PROCEDURE")));
 
     public static Doc FormatRawTokenSpan(BqFormatContext ctx, IReadOnlyList<GoogleSqlToken> tokens, bool leadingSpace)
     {
@@ -1862,9 +1898,10 @@ internal static class BqDmlDdlScriptFormatter
                     parts.Add(Doc.Text(" "));
             }
 
-            // H1: Never uppercase a non-reserved keyword when it is part of a dotted qualifier (`DROP TABLE data.orders`)
-            // or immediately follows an object/identifier-introducing keyword (except known DDL pairs like `SET OPTIONS` / `TABLE IF`)!
+            // H1 & M2: Guard ReservedKeywords only against dot-adjacent member/qualifier positions,
+            // and guard NonReservedDdlUtilityKeywords against both dot-adjacent and IdentifierIntroKeywords positions!
             var followedByDot = i + 1 < tokens.Count && tokens[i + 1].Kind == GoogleSqlTokenKind.Dot;
+            var precededByDot = i > 0 && tokens[i - 1].Kind == GoogleSqlTokenKind.Dot;
             var precededByIdentPos = i > 0 && (tokens[i - 1].Kind is GoogleSqlTokenKind.Dot or GoogleSqlTokenKind.OpenParen or GoogleSqlTokenKind.Comma
                 || (prevWasKeyword && IdentifierIntroKeywords.Contains(tokens[i - 1].Text) && !IsKnownKeywordPair(tokens[i - 1], tok)));
             var isKw = false;
@@ -1878,8 +1915,14 @@ internal static class BqDmlDdlScriptFormatter
             {
                 formatted = BqTokenRules.FormatTypeName(ctx, tok);
             }
+            else if (tok.Kind == GoogleSqlTokenKind.Word && !followedByDot && !precededByDot
+                && GoogleSqlParser.ReservedKeywords.Contains(tok.Text))
+            {
+                formatted = BqTokenRules.FormatKeyword(ctx, tok);
+                isKw = true;
+            }
             else if (tok.Kind == GoogleSqlTokenKind.Word && !followedByDot && !precededByIdentPos
-                && (GoogleSqlParser.ReservedKeywords.Contains(tok.Text) || NonReservedDdlUtilityKeywords.Contains(tok.Text)))
+                && NonReservedDdlUtilityKeywords.Contains(tok.Text))
             {
                 formatted = BqTokenRules.FormatKeyword(ctx, tok);
                 isKw = true;

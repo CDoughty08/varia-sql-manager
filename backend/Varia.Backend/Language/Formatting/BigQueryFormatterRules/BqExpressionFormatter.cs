@@ -749,9 +749,9 @@ internal static class BqExpressionFormatter
         var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
         foreach (var (wk, cond, tk, res) in whenDocs)
         {
-            if (!BqLayoutHelpers.TryRenderDocFlat(wk, out var wStr)
-                || !BqLayoutHelpers.TryRenderDocFlat(cond, out var cStr)
-                || !BqLayoutHelpers.TryRenderDocFlat(tk, out var tStr)
+            if (!BqLayoutHelpers.TryRenderDocFlat(wk, out var wStr, pendingBlockEdits)
+                || !BqLayoutHelpers.TryRenderDocFlat(cond, out var cStr, pendingBlockEdits)
+                || !BqLayoutHelpers.TryRenderDocFlat(tk, out var tStr, pendingBlockEdits)
                 || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap, pendingBlockEdits))
             {
                 result = Doc.Empty;
@@ -1533,7 +1533,20 @@ internal static class BqExpressionFormatter
         var policy = layoutOverride ?? (isOr ? ctx.Options.OrBreakPolicy : ctx.Options.AndBreakPolicy);
         var boolPos = forceLeadingBool ? "before" : ctx.Options.BoolPos;
 
-        var anyForced = segments.Any(s => s.OperandDoc.HasForcedBreak || (s.LeadingOp is not null && BqLayoutHelpers.HasAnyComment(s.LeadingOp)));
+        var anyForced = false;
+        for (var i = 0; i < segments.Count; i++)
+        {
+            var s = segments[i];
+            var isLastOpen = !isInsideParens && i == segments.Count - 1;
+            var opForced = isLastOpen
+                ? BqLayoutHelpers.HasInternalForcedBreak(s.OperandDoc)
+                : s.OperandDoc.HasForcedBreak;
+            if (opForced || (s.LeadingOp is not null && BqLayoutHelpers.HasAnyComment(s.LeadingOp)))
+            {
+                anyForced = true;
+                break;
+            }
+        }
         var sourceBroken = false;
         for (var i = 1; i < segments.Count; i++)
         {
@@ -1553,7 +1566,7 @@ internal static class BqExpressionFormatter
             "respectFirstBreak" => sourceBroken,
             "breakOverN" => segments.Count > 2,
             "inline" => false,
-            _ => !FitsSegmentsInline(ctx, segments)
+            _ => !FitsSegmentsInline(ctx, segments, allowTrailingSuffix: !isInsideParens)
         };
 
         if (!shouldBreak)
@@ -1652,8 +1665,9 @@ internal static class BqExpressionFormatter
                 alignedDoc = Doc.Empty;
                 return false;
             }
-            if (!BqLayoutHelpers.TryRenderDocFlat(s.EqLhsDoc, out var lhsFlat)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(s.EqRhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits))
+            var allowConvertEnd = i < segments.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
+            if (!BqLayoutHelpers.TryRenderDocFlat(s.EqLhsDoc, out var lhsFlat, pendingBlockEdits)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(s.EqRhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd))
             {
                 alignedDoc = Doc.Empty;
                 return false;
@@ -1667,17 +1681,26 @@ internal static class BqExpressionFormatter
         return true;
     }
 
-    private static bool FitsSegmentsInline(BqFormatContext ctx, List<BoolSegment> segments)
+    private static bool FitsSegmentsInline(BqFormatContext ctx, List<BoolSegment> segments, bool allowTrailingSuffix)
     {
         var maxW = ctx.EffectiveMaxLineWidth;
         if (maxW <= 0) return true;
         var len = 10; // clause keyword prefix estimate
         for (var i = 0; i < segments.Count; i++)
         {
-            if (!BqLayoutHelpers.TryRenderDocFlat(segments[i].OperandDoc, out var flat))
-                return false;
             if (i > 0) len += 5;
-            len += flat.Length;
+            if (allowTrailingSuffix && i == segments.Count - 1)
+            {
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out var trailLast, out var gapLast))
+                    return false;
+                len += flatLast.Length + (trailLast is not null ? gapLast + trailLast.Length : 0);
+            }
+            else
+            {
+                if (!BqLayoutHelpers.TryRenderDocFlat(segments[i].OperandDoc, out var flat))
+                    return false;
+                len += flat.Length;
+            }
             if (len > maxW) return false;
         }
         return true;
