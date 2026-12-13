@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (664)
+## Commands (666)
 
 ### File
 
@@ -636,6 +636,8 @@ keys it uses are listed below.
 | Kill Process… | `activity.killProcess` | — | — | — | `activeDocumentIsActivityMonitor` | Query Output context menu › Kill Process… |
 | Open Job | `activity.openJob` | — | — | — | `activeDocumentIsActivityMonitor` | Query Output context menu › Open Job |
 | Stop Job | `activity.stopJob` | — | — | — | `activeDocumentIsActivityMonitor` | Query Output context menu › Stop Job |
+| View Live Plan | `activity.viewLivePlan` | — | — | — | `activeDocumentIsActivityMonitor` | Query Output context menu › View Live Plan |
+| View Cached Plan | `activity.viewCachedPlan` | — | — | — | `activeDocumentIsActivityMonitor` | Query Output context menu › View Cached Plan |
 | Close Activity Monitor | `activity.close` | Shift+Escape (`activityMonitorFocus`) | Shift+Escape (`activityMonitorFocus`) | ⇧⎋ (`activityMonitorFocus`) | `activeDocumentIsActivityMonitor && !documentBusy` | — |
 
 ### SQL Server Agent
@@ -1323,6 +1325,8 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `0_session` | **K**ill Process… | `activity.killProcess` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `0_session` | Open **J**ob | `activity.openJob` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `0_session` | Sto**p** Job | `activity.stopJob` | `outputView == 'live' && outputLiveRows == 'session'` |
+| `0_session` | View Live Plan | `activity.viewLivePlan` | `outputView == 'live' && outputLiveRows == 'session'` |
+| `0_session` | View Cached Plan | `activity.viewCachedPlan` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `1_copy` | **C**opy | `output.copy` | Always |
 | `1_copy` | Copy with **H**eaders | `output.copyWithHeaders` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Copy Raw | `output.copyRaw` | `outputView == 'grid' \|\| outputView == 'live'` |

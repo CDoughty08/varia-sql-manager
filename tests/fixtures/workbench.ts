@@ -382,6 +382,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     // The Activity Monitor's session actions: an ended session and an untried kill unless a test says otherwise.
     activityDetails: vi.fn<VariaApi['activityDetails']>(async params => ({ ok: true, value: { sessionId: params.sessionId, state: 'ended', elapsedMs: 1 } })),
     activityKill: vi.fn<VariaApi['activityKill']>(async () => ({ ok: true, value: { results: [], elapsedMs: 1 } })),
+    activitySessionPlan: vi.fn<VariaApi['activitySessionPlan']>(async params => ({ ok: true, value: { sessionId: params.sessionId, mode: params.mode, state: 'noRequest', elapsedMs: 1 } })),
+    activityBufferPoolSnapshot: vi.fn<VariaApi['activityBufferPoolSnapshot']>(async () => ({ ok: true, value: { databases: [], totalCachedMb: 0, totalDirtyMb: 0, totalFreeSpaceMb: 0, totalPages: 0, truncated: false, elapsedMs: 1 } })),
     cancelActivity: vi.fn<VariaApi['cancelActivity']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
     revealSqlFile: vi.fn<VariaApi['revealSqlFile']>(async () => ({ ok: true, value: undefined })),
     tableColumns: vi.fn<VariaApi['tableColumns']>(async () => ({ ok: true, value: { columns: [{ name: 'Id', dataType: 'int' }, { name: 'CustomerName', dataType: 'nvarchar' }], truncated: false } })),
@@ -532,7 +534,14 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   // Activity Monitors subscribe through a stand-in for LiveService that records each view.
   const liveViews = fakeLiveViews()
   const activity = new ActivityMonitorService({ api, documents, connections, live: liveViews, targetIdOf, owner: id => documentOwner(id, documents, panes), settings: () => settings.getSnapshot().values,
-    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') } })
+    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') },
+    openPlan: (xml, title, connectionId, database) => {
+      documents.openText({ name: title, text: xml, kind: 'sqlplan', connectionId, database })
+      documents.focusActive()
+    },
+    notify: (kind, message) => {
+      notifications.notify({ severity: kind, message })
+    } })
   const workspace = new WorkspaceService({ settings })
   const page = { hidden: () => false, workspaceHidden: workspace.sqlHidden.hidden, subscribe: workspace.sqlHidden.subscribe }
   const live = { ...fakeLive(), page, pageHidden: page.hidden, workspaceHidden: page.workspaceHidden }

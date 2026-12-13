@@ -941,9 +941,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
 - **Activity Monitor.** Probes, panes, tables and columns, tiles, view chips, wait categories and limits live only in
   `src/shared/activity/catalog.ts` (regenerate `docs/activity-monitor.md` and embedded `Activity/activity-catalog.json`);
   its live probes are built from it, column ids unique within a probe (`liveColumnId`). SQL is constant per probe,
-  statement, band and capability in `Activity/ActivitySql.cs`: DMVs (joined to `sys.databases` and `sys.master_files`
-  for names), sizes and caps from the catalogue, no metadata built-ins, temp tables, `sys.sysprocesses` or
-  `dm_tran_locks`, every TOP ordered (only the capability probe asks what the login may do). The one msdb read is the
+  statement, band and capability in `Activity/ActivitySql.cs` and `Activity/ActivityPlanSql.cs`: DMVs (joined to
+  `sys.databases` and `sys.master_files` for names), sizes and caps from the catalogue, no metadata built-ins, temp
+  tables, `sys.sysprocesses`, `dm_tran_locks`, `dm_os_buffer_descriptors` or `tempdb`, every TOP ordered (only the
+  capability probe asks what the login may do). The one msdb read is the
   Agent job and step names for job-step sessions (`AgentJobs`, `AgentSteps`): after the sessions statement, with server
   state, at most `agentJobSlots` uniqueidentifier parameters, cached per connection (`AgentJobNames`), and a refusal
   (916, permission denied, not supported) is never asked again on that connection, so a row falls back to the decoded id. Filters run in backend
@@ -951,11 +952,24 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   its id is one Varia's pooled or Object Actions connections were given (`ILiveHost.OwnSessions`), never by claimed
   process id, host or program alone; `VariaSessions.Protected` (ledger ids or those claims) is the wider set refusals
   use, since SqlClient's reconnect can move a pool connection to an unrecorded id.
-  Session actions (`Activity/SessionActions.cs`) have the only exemptions: `activity.details` reads `dm_tran_locks`
-  only on request, on the monitor's pool under the live gates; `activity.kill` runs on the object actions' connection,
-  one guarded batch per session that checks identity (login time, host process id), refuses its own, system and this
-  backend's pool sessions (every connection, any Application Name), then runs a server-built KILL from an int
-  parameter. Neither logs session ids, logins, hosts or SQL.
+  The lint admits five scoped exemptions, each held strictly to its own statement(s):
+  1. `activity.details` (`Activity/SessionActions.cs`) reads `sys.dm_tran_locks` only on request, on the monitor's pool
+     under the live gates.
+  2. `activity.kill` (`Activity/SessionActions.cs`) runs on the object actions' connection, one guarded batch per session
+     that checks identity (login time, host process id), refuses its own, system and this backend's pool sessions (every
+     connection, any Application Name), then runs a server-built KILL from an int parameter.
+  3. `activity.memory` (`Activity/ActivitySql.cs`) reads `tempdb.sys.dm_db_file_space_usage`,
+     `tempdb.sys.dm_db_session_space_usage` and `tempdb.sys.dm_db_task_space_usage` explicitly from `tempdb.sys.*` (never
+     unqualified `sys.*`, gated off on Azure SQL Database, paused whenever the pane is hidden or showing Buffer Pool).
+  4. `activity.bufferPoolSnapshot` (`Activity/ActivitySql.cs`, `Activity/SessionActions.cs`) is the only statement allowed
+     to read `sys.dm_os_buffer_descriptors`, must end with `OPTION (MAXDOP 1);`, is gated off on Azure SQL Database, and
+     is never a live probe (manual one-shot after explicit user confirmation only).
+  5. `activity.sessionPlan` (`Activity/ActivityPlanSql.cs`, `Activity/SessionActions.cs`) binds
+     `(session_id, request_id, connection_id)` alongside `login_time` and `start_time` (matching physical and MARS logical
+     connections via `LEFT JOIN sys.dm_exec_connections` and `parent_connection_id`) before reading
+     `sys.dm_exec_query_statistics_xml`, `sys.dm_exec_query_plan` or `sys.dm_exec_text_query_plan`, streaming a single
+     `CONVERT(nvarchar(max), ...)` sequentially in C# to stop past `sessionPlanMaxBytes` UTF-8 bytes.
+  None of these actions logs session ids, logins, hosts or SQL.
 - **Actual-plan collector** (`ActualPlanSql`, docs/execution-plans.md) runs on the observer's own connection, never the
   query's. Its SQL is constant text per scope and version variant, rendered once; its event-session SQL is held to `ActualPlanSql.Lint` (a connection-id read in
   `ActualPlanCapture` is not):

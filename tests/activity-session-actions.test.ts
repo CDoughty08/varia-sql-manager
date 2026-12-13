@@ -29,9 +29,9 @@ const present = (overrides: Partial<ActivityDetailsResult> = {}): ActivityDetail
 
 describe('session rows', () => {
   it('reads the identity every session pane carries, by the live layer\'s column ids', () => {
-    expect(sessionColumns('sessions')).toEqual(['sessionId', 'loginTime', 'hostProcessId', 'login', 'hostName', 'openTransactions', 'varia', 'application', 'job', 'jobName'])
-    expect(sessionColumns('blocking')).toEqual(['chainSessionId', 'chainLoginTime', 'chainHostProcessId', 'chainLogin', 'chainHostName', 'chainOpenTransactions', 'chainVaria', 'chainApplication', 'chainJob', 'chainJobName'])
-    expect(sessionColumns('activeQueries')).toEqual(['activeSessionId', 'activeLoginTime', 'activeHostProcessId', 'activeLogin', 'activeHostName', 'activeOpenTransactions', 'activeVaria', 'activeApplication', 'activeJob', 'activeJobName'])
+    expect(sessionColumns('sessions')).toEqual(['sessionId', 'loginTime', 'hostProcessId', 'login', 'hostName', 'openTransactions', 'varia', 'application', 'job', 'jobName', 'requestId', 'connectionId', 'database'])
+    expect(sessionColumns('blocking')).toEqual(['chainSessionId', 'chainLoginTime', 'chainHostProcessId', 'chainLogin', 'chainHostName', 'chainOpenTransactions', 'chainVaria', 'chainApplication', 'chainJob', 'chainJobName', 'chainDatabase'])
+    expect(sessionColumns('activeQueries')).toEqual(['activeSessionId', 'activeLoginTime', 'activeHostProcessId', 'activeLogin', 'activeHostName', 'activeOpenTransactions', 'activeVaria', 'activeApplication', 'activeJob', 'activeJobName', 'activeRequestId', 'activeStartTime', 'activeConnectionId', 'activeDatabase'])
     // Every one of them is a column of the live table the pane's grid shows.
     const tables = liveProbes['activity.sessions'].tables!
     for (const [index, table] of (['sessions', 'blocking', 'activeQueries'] as const).entries())

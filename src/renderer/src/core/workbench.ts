@@ -799,7 +799,17 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, connections, live, targetIdOf, owner: id => documentOwner(id, documents, panes, editorGroups), settings: () => settings.getSnapshot().values,
     focus: id => focusLater(() => findInWindows(`[data-activity-monitor="${CSS.escape(id)}"] [data-activity-focus]`)?.focus()),
     // AG-16: a session's Agent job link opens the job's document at its History (created below; called only later).
-    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') }
+    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') },
+    // QOL-16: View Live Plan / View Cached Plan opens Showplan XML directly in Varia's Pixi Execution Plan tab.
+    openPlan: (xml, title, connectionId, database) => {
+      documents.openText({ name: title, text: xml, kind: 'sqlplan', connectionId, database })
+      documents.focusActive()
+    },
+    notify: (kind, message) => {
+      if (kind === 'error') commands.reportError(message)
+      else if (kind === 'warning') commands.reportWarning(message)
+      else notifications.notify({ severity: 'info', message })
+    }
   })
   const ssisPlaces = new SsisPlacesService({ api })
   const operations = new SsisOperationsService({

@@ -226,7 +226,7 @@ backend schedules it:
 | `results` | One of 16 read slots, waited for at most 30 s or the remaining deadline, then `BUSY`. |
 | `explorer` | At once, under Object Explorer's gates (4 statements per connection, 8 in all; static folders need neither). |
 | `actions` | At once, under the action service's gates: execute 1 per Varia connection, 2 in all; long actions (restore, backup) a separate long gate, also 1 and 2; each waited for at most 30 s, then `BUSY`. `activity.kill` has its own gates (1 and 2, waited for at most 5 s, then `BUSY`), so it never queues behind a DROP waiting on the session it kills. A DROP waiting on a lock never holds a metadata slot. |
-| `live` | No slot. A subscription samples on its own task; its statements and unary `live` methods (`activity.details`, via `LiveService.RunGatedAsync`) run under the live gates (2 per connection, 8 in all, waited for at most the statement's budget, Details' 10 s, then `BUSY`; an unconnected id is `NOT_CONNECTED`). |
+| `live` | No slot. A subscription samples on its own task; its statements and unary `live` methods (`activity.details`, `activity.sessionPlan`, `activity.bufferPoolSnapshot`, via `LiveService.RunGatedAsync`) run under the live gates (2 per connection, 8 in all, waited for at most the statement's budget — Details 10 s, plan peek and buffer pool snapshot 15 s — then `BUSY`; an unconnected id is `NOT_CONNECTED`). |
 | `ssis` | At once, under the SSIS gates (reads 2 per connection and 4 in all, writes 1 and 2, waited for at most 30 s, then `BUSY`). |
 | `ssisStudio` | At once, for local SSIS Studio solution/project authoring RPCs (`SsisStudioDispatcher`); never competes with SQL Server `metadata`, `explorer`, or `ssis` catalog slots. |
 
@@ -393,6 +393,8 @@ noted where it matters.
 | `ssisStudio.plugins.pin` | main only (`varia:ssis-studio-plugins-pin`) | unary | ssisStudio | 15 s. Workspace-Trust-gated; pins an installed verified plugin's SHA-256 digests into workspace `.varia/plugins.lock.json`. |
 | `ssisStudio.plugins.probeTools` | main only (`varia:ssis-studio-plugins-probe-tools`) | unary | ssisStudio | 30 s. Read-only (`ReadOnlySearchSafeMethods`), strictly Workspace-Trust-gated and refuses tampered/invalid-signature plugins; probes declared `externalTools` commands using `UseShellExecute = false`, `ArgumentList`, bare basename validation, PATH resolution, and bounded timeout with process-tree kill. |
 | `activity.details` | invoke; `cancelActivity` (closing Details) | unary | live (live gates) | 15 s, budget 10 s |
+| `activity.sessionPlan` | invoke; `cancelActivity` (superseded peek or closing monitor); SQL Server only | unary | live (live gates) | 20 s, budget 15 s; fetches live (`sys.dm_exec_query_statistics_xml`) or cached (`sys.dm_exec_query_plan` with `sys.dm_exec_text_query_plan` fallback) Showplan XML pinned to `(sessionId, loginTime, sqlRequestId, sqlConnectionId, startTime)`, capped at 16 MiB |
+| `activity.bufferPoolSnapshot` | invoke; `cancelActivity` (Cancel Snapshot or closing monitor); SQL Server only (refused on Azure SQL Database) | unary | live (live gates) | 20 s, budget 15 s; strictly manual one-shot `sys.dm_os_buffer_descriptors` scan with `OPTION (MAXDOP 1)` (never polled on a live timer), capped at 200 databases |
 | `activity.kill` | invoke | unary | actions (own gates) | 30 s, budget 25 s, answered with the outcomes of the sessions tried. Never re-sent |
 | `agent.profile` | invoke | unary: one login's SQL Server Agent facts ([SQL Server Agent](sql-server-agent.md)); SQL Server only | explorer, on its own slot per connection (never behind the tree's paging) | 15 s, budget 10 s from when it has the slot (`agentLimits.profileMs`). Main checks the answer (`agentProfileResultSchema`) |
 | `language.parse` | invoke (the job step editor's Parse) | unary | metadata | 15 s; ScriptDom's parser only, no connection, nothing runs. Takes `{ text }` of at most `parseChars`; answers `{ errors: [{ line, column, number, message }], truncated }` with at most `parseErrors` errors ([SQL Server Agent](sql-server-agent.md)) |
@@ -501,7 +503,7 @@ sent right after it; one for an unseen id is a 60 s tombstone, and that request 
 | `ScriptingRequests` | `varia:scripting-cancel` | 1–64 | 256 | 256 | `scripting.script` |
 | `ActionRequests` | `varia:actions-cancel` | 1–16 | 64 | 128 | `actions.describe`, `.script`, `.execute` |
 | `SsisRequests` | `varia:ssis-cancel` | 1–64 | 64 | 256 | every `ssis.*` |
-| `ActivityRequests` | `varia:activity-cancel` | 1–16 | 64 | 32 | `activity.details` |
+| `ActivityRequests` | `varia:activity-cancel` | 1–16 | 64 | 32 | `activity.details`, `activity.sessionPlan`, `activity.bufferPoolSnapshot` |
 
 **Connect cancellation.** The Connect dialog's Stop, a changed form, and a closed dialog cancel a connect or Load
 databases.
@@ -671,6 +673,21 @@ pool. Refusals: Azure SQL Database, Managed Instance and other cloud editions, b
   statement?, batch?, inputBuffer?, waits? (≤ 20), transactions? (≤ 50), transactionsTruncated?, tempdb?, locks?
   (≤ 1,000), locksTruncated?, sectionErrors?: { section, code, message }[], readAt?, elapsedMs, error? }`. Texts are
   `{ text, chars, truncated }`, cut at 65,536 characters unless `text` asks for one (alone, up to 1,000,000).
+- `activity.sessionPlan { connectionId, requestId, mode: live | cached, sessionId: 1–32,767, loginTime, sqlRequestId?: int,
+  sqlConnectionId?: uuid, startTime? }` reads on the Activity Monitor pool (READ UNCOMMITTED, `LOCK_TIMEOUT` 1000) under
+  one live gate within 15 s. A preflight verifies `(session_id, login_time)` and pins `connection_id` against SPID reuse
+  before querying `sys.dm_exec_query_statistics_xml` (`live`; requires SQL Server 2016 SP1+ — error 208 on 2016 RTM maps
+  to `unavailable` — and lightweight profiling / TF 7412 on SQL Server 2016 SP1–2017) or `sys.dm_exec_query_plan` with
+  `sys.dm_exec_text_query_plan` fallback (`cached`, including SQL error 6335 depth-limit fallback), streaming a single
+  `CONVERT(nvarchar(max), ...)` sequentially in C# and refusing Showplan XML over 16,711,680 UTF-8 bytes (`tooLarge`).
+  Answers `{ sessionId, mode, state: present | ended | changed | noRequest | unavailable | tooLarge | unknown, planXml?,
+  xmlBytes?, source?, requestId?, database?, note?, elapsedMs, error? }`.
+- `activity.bufferPoolSnapshot { connectionId, requestId }` runs strictly on explicit user confirmation (never on a
+  repeating `LiveService` timer) on the Activity Monitor pool under one live gate within 60 s (deadline 65 s), scanning
+  `sys.dm_os_buffer_descriptors` with `OPTION (MAXDOP 1)` (refused `NOT_SUPPORTED` on Azure SQL Database) and returning at
+  most 200 databases with pool-wide totals and shares computed across all cached databases in the same scan:
+  `{ databases: { databaseId, database, pageCount, cachedMb, dirtyMb, cleanMb, freeSpaceMb, sharePercent }[], totalPages,
+  totalCachedMb, totalDirtyMb, totalFreeSpaceMb, truncated, capturedAt?, elapsedMs, error? }`.
 - `activity.kill { connectionId, sessions: { sessionId, loginTime, hostProcessId: int | null }[1..64] }` (distinct) runs
   on the object actions' connection one batch per session that checks it is not its own, a user session with that login
   time and host process, and not this backend's, then `KILL`. Answers `{ results: { sessionId, outcome: killed | ended |
@@ -2110,8 +2127,7 @@ schedules every sample and the renderer never polls. A subscription names one **
 each with its own interval; a probe emits metrics (series values), up to 4 snapshot tables (replaced by each sample), up to
 4 append tables (that grow) and status values. `src/shared/live/catalog.ts` declares every source and probe; it generates
 [docs/live.md](live.md), the backend's embedded `Live/live-catalog.json` (`npx vitest run tests/live-catalog.test.ts -u`)
-and the schemas in `src/shared/live/schema.ts`. Production sources: `activity` (Activity Monitor: `activity.overview`,
-`.sessions`, `.resources`, `.queries`), `explorer` (Object Explorer status chips) and the scope-`ssisdb` sources
+and the schemas in `src/shared/live/schema.ts`. Production sources: `activity` (Activity Monitor: `activity.overview`, `.sessions`, `.resources`, `.queries`, `.memory`), `explorer` (Object Explorer status chips) and the scope-`ssisdb` sources
 `ssis.catalog` (its `ssis.catalogProbe` fingerprints the catalog) and `ssis.operations`, plus `query.plan` (scope
 `server`, the live execution plan, through `Plans.LivePlanSampler` rather than a `SqlSampler`). The test source `debug.synthetic`
 is accepted only by main's test schemas (`ResultsPortHost` with `testSources`, unpackaged smoke runs) and a backend with

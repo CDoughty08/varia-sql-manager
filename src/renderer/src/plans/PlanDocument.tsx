@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { planLimits } from '../../../shared/plans'
 import { useWorkbench } from '../core/WorkbenchContext'
 import PlanHistoryButton from './PlanHistoryButton'
 import PlanViewer from './PlanViewer'
@@ -47,6 +48,13 @@ export default function PlanDocument({ documentId, source, onSource, openQueryTa
     return model && position ? { offset: model.getOffsetAt(position), revision: model.getVersionId() } : undefined
   }
   const [version, setVersion] = useState<number | undefined>(() => documents.isFilling(documentId) ? undefined : model?.getVersionId() ?? 0)
+  // Showplan XML above plans.parse's 8 MiB character cap (e.g., 8–16 MiB Activity Monitor plan peeks) opens in XML
+  // source view cleanly instead of firing an invalid plans.parse request.
+  const tooLargeForGraph = useMemo(() => {
+    const length = typeof model?.getValueLength === 'function' ? model.getValueLength() : 0
+    return length > planLimits.characters
+  }, [model, version])
+  useEffect(() => { if (tooLargeForGraph && !source) onSource(true) }, [tooLargeForGraph, source, onSource])
   // An explicit XML target handed to a remounting document is a navigation, like Go to XML: it replaces kept bookkeeping.
   useEffect(() => { if (xmlTarget) { kept.preserve = false; kept.entry = undefined; onSource(true) } }, [])
   useEffect(() => { if (source && kept.preserve && !kept.entry) kept.entry = xmlPosition() }, [source])
@@ -69,7 +77,8 @@ export default function PlanDocument({ documentId, source, onSource, openQueryTa
   const sources = useMemo(() => version === undefined ? [] : [{ key: documentId, revision: version, label: 'Execution plan', read: async () => model?.getValue() ?? '' }], [documentId, model, version])
   return <>
     <div className="plan-document-tools" role="group" aria-label="Execution plan document views">
-      <button type="button" aria-pressed={!source} disabled={version === undefined || documents.isFilling(documentId)} onClick={() => {
+      <button type="button" aria-pressed={!source && !tooLargeForGraph} disabled={tooLargeForGraph || version === undefined || documents.isFilling(documentId)}
+        title={tooLargeForGraph ? 'Showplan XML exceeds the 8 MiB graph parser limit; showing XML source.' : undefined} onClick={() => {
         if (source && locations) {
           const position = xmlPosition(), previous = kept.preserve ? kept.entry : undefined
           // A view switch preserves independent editor and graph positions. Moving the XML caret,
@@ -79,13 +88,13 @@ export default function PlanDocument({ documentId, source, onSource, openQueryTa
         }
         if (!documents.isFilling(documentId)) setVersion(model?.getVersionId() ?? 0); onSource(false)
       }}>Graph</button>
-      <button type="button" aria-pressed={source} onClick={() => {
+      <button type="button" aria-pressed={source || tooLargeForGraph} onClick={() => {
         if (!source) { kept.preserve = true; kept.entry = xmlPosition() }
         onSource(true)
       }}>XML source</button>
       <PlanHistoryButton />
     </div>
-    {!source && <PlanViewer key={documentId} sources={sources} identity={'document:' + documentId} scope={documentId} xmlNavigation={navigation}
+    {!source && !tooLargeForGraph && <PlanViewer key={documentId} sources={sources} identity={'document:' + documentId} scope={documentId} xmlNavigation={navigation}
       connectionId={connectionId} database={docDatabase || undefined}
       openQueryTab={openQueryTab ?? (documents.newQuery ? (sql, target) => {
         const boundConn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null

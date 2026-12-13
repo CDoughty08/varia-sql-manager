@@ -20,11 +20,11 @@ describe('activity monitor catalogue', () => {
     expect(notes.filter(note => /\bSSMS\b/.test(note))).toEqual([])
     expect(renderActivityMonitorDocs()).not.toMatch(/\bSSMS\b/)
   })
-  it('declares one live source with SSMS\'s panes in SSMS\'s order and four probes, each pane fed by its probe', () => {
+  it('declares one live source with SSMS\'s panes in SSMS\'s order and five probes, each pane fed by its probe', () => {
     expect([activitySource, activityPoolSuffix]).toEqual(['activity', ' - Activity Monitor'])
-    expect(activityProbes).toEqual(['activity.overview', 'activity.sessions', 'activity.resources', 'activity.queries'])
+    expect(activityProbes).toEqual(['activity.overview', 'activity.sessions', 'activity.resources', 'activity.queries', 'activity.memory'])
     expect(activityLimits.probesPerMonitor).toBe(activityProbes.length)
-    expect(activityPanes.map(pane => paneSpecs[pane].title)).toEqual(['Sessions', 'Blocking', 'Resource Waits', 'Data File I/O', 'Recent Expensive Queries', 'Active Expensive Queries'])
+    expect(activityPanes.map(pane => paneSpecs[pane].title)).toEqual(['Sessions', 'Blocking', 'Resource Waits', 'Data File I/O', 'Recent Expensive Queries', 'Active Expensive Queries', 'TempDB & Memory'])
     for (const pane of activityPanes) {
       const spec = paneSpecs[pane]
       for (const table of spec.tables) expect(probeSpecs[spec.probe].tables, `${pane} ${table}`).toContain(table)
@@ -109,8 +109,10 @@ describe('activity monitor catalogue', () => {
     }
   })
   it('caps every table at the limits D-am binds, sessions at 10,000', () => {
-    expect([tableSpecs.sessions.rowCap, tableSpecs.blocking.rowCap, tableSpecs.activeQueries.rowCap, tableSpecs.waitTypes.rowCap, tableSpecs.files.rowCap, tableSpecs.recentQueries.rowCap])
-      .toEqual([activityLimits.sessions, activityLimits.blockingRows, activityLimits.activeQueries, activityLimits.waitTypes, activityLimits.files, activityLimits.shownHashes])
+    expect([tableSpecs.sessions.rowCap, tableSpecs.blocking.rowCap, tableSpecs.activeQueries.rowCap, tableSpecs.waitTypes.rowCap, tableSpecs.files.rowCap, tableSpecs.recentQueries.rowCap,
+      tableSpecs.tempdbSpace.rowCap, tableSpecs.tempdbSessions.rowCap, tableSpecs.memoryClerks.rowCap])
+      .toEqual([activityLimits.sessions, activityLimits.blockingRows, activityLimits.activeQueries, activityLimits.waitTypes, activityLimits.files, activityLimits.shownHashes,
+        activityLimits.tempdbFiles, activityLimits.tempdbSessions, activityLimits.memoryClerks])
     expect(tableSpecs.waitCategories.rowCap).toBe(waitCategories.length)
     expect(activityLimits).toMatchObject({ sessions: 10_000, blockingEdges: 20_000, blockingDepth: 32, killSessions: 64, filterText: 400, columnFilters: 8, columnFilterValues: 50, columnFilterChars: 256,
       facetValues: 100, facetChars: 128, detailsChars: 1_000_000, sessionId: 32_767 })

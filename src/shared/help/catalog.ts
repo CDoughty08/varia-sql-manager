@@ -58,6 +58,28 @@ export const guideCatalog = {
     settings: [], gestures: [],
     sourceAreas: ['src/shared/agent/', 'src/shared/actions/agent-job.ts', 'src/renderer/src/agent/', 'src/renderer/src/contributions/agent.ts', 'src/shared/explorer/catalog.ts', 'backend/Varia.Backend/Agent/', 'docs/sql-server-agent.md']
   },
+  'activity-monitor': {
+    title: 'Watch live workload in Activity Monitor',
+    summary: 'Inspect active sessions, blocking, resource waits, file I/O, live and cached execution plans, TempDB space, memory clerks and manual buffer pool snapshots.',
+    keywords: ['Activity Monitor', 'processes', 'sessions', 'blocking', 'waits', 'file I/O', 'expensive queries', 'live plan', 'cached plan', 'TempDB', 'memory clerks', 'buffer pool', 'TF 7412', 'MAXDOP 1'],
+    sections: [
+      { id: 'open', title: 'Open and control Activity Monitor' },
+      { id: 'plans', title: 'Inspect live and cached execution plans' },
+      { id: 'tempdb', title: 'Watch TempDB, memory clerks and buffer pool' }
+    ],
+    related: ['connect', 'run-query', 'sql-server-agent'],
+    commands: [
+      { id: 'activity.open', context: 'workbench' },
+      { id: 'activity.togglePause', context: 'workbench' },
+      { id: 'activity.refresh', context: 'workbench' },
+      { id: 'activity.sessionDetails', context: 'workbench' },
+      { id: 'activity.viewLivePlan', context: 'workbench' },
+      { id: 'activity.viewCachedPlan', context: 'workbench' }
+    ],
+    settings: ['activityMonitor.refreshIntervalSeconds', 'activityMonitor.primaryPane', 'activityMonitor.secondaryPane'],
+    gestures: [],
+    sourceAreas: ['src/shared/activity/', 'src/renderer/src/activity/', 'src/renderer/src/contributions/activity.ts', 'backend/Varia.Backend/Activity/', 'docs/activity-monitor.md']
+  },
   'multi-server-query': {
     title: 'Run queries across multiple servers',
     summary: 'Select several SQL Servers or BigQuery projects, pick a run mode, or compare both engines side by side.',
