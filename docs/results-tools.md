@@ -11,12 +11,14 @@ open **Details** to check affected layouts and **Results guide** for the new con
 second monitor, move the query there.
 
 - **Ctrl+R** (**⌘R** on macOS) shows or hides output for the current query. **F6** moves focus between
-  that query's editor and output. **Hide** returns the space to the editor and keeps the data. A normal run
-  shows output at start and finish, even if you switch tabs. It leaves the active query and window alone.
+  that query's editor and output. **Hide output** returns the space to the editor and keeps the data.
+  An ordinary run opens output when it starts. If you hide output during the run, it opens again on completion
+  without changing your active tab or window.
 - **Output hidden** on the Query Bar brings back the selected view. A dot marks new content. Errors in
   Messages or a failed plan estimate change the button's appearance. In a narrow group, look for its icon.
-- Choose **Right** or **Below** and drag **Resize output** to set the split. Narrow groups temporarily
-  use Below. Each position remembers its own size. Cross-Engine always shares one output below both editors.
+- Choose **Window › Toggle Output Position** to switch between Right and Below, then drag the divider
+  to set the split. Narrow groups temporarily use Below. Each position remembers its own size. Cross-Engine
+  always shares one output below both editors.
 - Choose **Results** for the grid or **Messages** for the complete log. Additional tabs appear when the
   query has an [execution plan or client statistics](execution-plans.md). A saved plan or a value document
   uses its own editor space.
@@ -51,10 +53,35 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
   (first 4,096 rows plus visible rows, within width limits). From the keyboard menu, the active column.
+- **Columns** (grid menu › **Columns**, results toolbar **Columns** button, **More results tools**, or Command Palette):
+  the grid context menu offers **Pin / Unpin Column**, **Pin Columns Up to Here**, **Hide Column**, **Unpin All Columns**,
+  **Show All Columns**, and **Choose Columns…** on the clicked or active column; the Command Palette offers
+  **Choose Columns…**, **Unpin All Columns**, and **Show All Columns**.
 - **Close Results** (grid menu, results toolbar, palette): releases all the query's result sets, keeps Messages. Once a
   BigQuery job starts you can use the palette even before rows arrive. Choose whether to cancel the job or leave it running, unless a choice was remembered
   ([BigQuery](bigquery.md#re-attaching-to-jobs)); otherwise it is unavailable while executing.
   Hiding the results pane keeps results. The toolbar never switches or closes documents.
+
+## Column pinning, visibility and jump picker
+
+- **Freeze columns on the left:** Pin up to **8 columns** (and at most **60% of the grid viewport width**, whichever limit
+  is reached first) from the grid context menu (**Columns › Pin / Unpin Column** or **Pin Columns Up to Here**) or the
+  **Columns** picker popover (and clear all pins or hidden columns from the Command Palette via **Unpin All Columns** and
+  **Show All Columns**). Pinned columns stay fixed at the left edge beside the row-number
+  gutter while scrolling horizontally, scroll vertically in lockstep with the rest of the grid, and support seamless
+  keyboard navigation (`ArrowLeft`/`ArrowRight`, `Home`/`End`, `Shift+Arrow`, `Ctrl+A`), drag selection, sorting,
+  filtering, and column resizing across the pinned divider.
+- **Columns picker & jump-to-column:** Click the **Columns** button in the results toolbar (or run **Choose Columns…**)
+  to open a searchable floating picker listing every column with its SQL data type. Filter live by column name or SQL type,
+  tick or untick visibility checkboxes (at least one column always remains visible), pin or unpin columns, move columns up
+  or down within their group, click a column name (or press Enter in the search box) to scroll straight to it (unhiding it
+  automatically if hidden), or use **Show All**, **Unpin All**, and **Reset Order**. When any column is pinned, hidden, or
+  reordered, the toolbar button highlights as a compact chip (for example `12/48` or `2 pinned`).
+- **Scope & copy behavior:** Pinned, hidden, and reordered column state is kept per result set while you switch between
+  Result tabs and resets cleanly when a new query runs. **Copy** (`Ctrl+C`, Copy with Headers, Copy Special) and the
+  selection summary bar exclude user-hidden columns (copying the selected visible columns in result-set column order);
+  **Save Results As** exports the full result set's columns. Column layout controls are unavailable on bare preview grids
+  and while a grid is transposed.
 
 ## Sorting, filtering and highlighting
 
@@ -348,9 +375,10 @@ contrast, changed values are outlined and keep their strikethrough or bold. A co
 Result (Exact Text)** in the palette compares every character. Comparisons share the four-per-window limit with Pivot builds, retrying a busy backend after 1, 4 and 16 seconds.
 A run keeps at most 1,000 results, comparisons and Pivots (including those building); past that it is refused.
 
-The popover closes, returning focus to its opener, on Escape, **Close**, the toolbar's Compare, a press outside or in
-another window, a focus key (F6, F8), a re-run, its result or the results closing, the pane hiding or popping out or
-docking, or another document showing. A picked result that closes leaves nothing picked.
+Escape or **Close** returns focus to the control that opened the popover. The toolbar's Compare button
+also closes it. Clicking outside, moving focus with F6 or F8, hiding output, switching tabs in that group or
+moving the query between windows dismisses it. Running the query again or closing the source result also
+closes the popover. Closing a picked result clears the selection.
 
 A comparison's strip links its two inputs while open; a closed one reads "Result 1 (closed)".
 
@@ -559,17 +587,17 @@ text by** to compact 1-button popover menus when at their defaults (`Off` / `Val
 only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active so the run summary stays visible at desktop
 widths.
 
-Each toolbar folds to fit the output width in its own editor group. Tools give way in
-order: **Export All Results to Excel** and **Tabs**; the search box's magnifier, Previous and Next (Clear stays; Enter, Shift+Enter, F3, Shift+F3 still step) and tighter
-padding; **Transposed**, **Headers**, **Compare**; **Sort text by**; **White space**; the Profile, Row size and Pivot
-group. The search field keeps its placeholder ("Search cells", "Search column names", or "Search cells & columns") and narrows last. Below
-400 px, the tools move to a second row so the search field, **Cells**, **Columns**, **Both**, **⋯**, and **Close Results** stay
-available beside the pane's other controls. A short pane's Pivot builder drops its explanations so **Build Pivot** stays
-whole.
+Each toolbar folds to fit its own editor group. **Export All Results to Excel** and **Tabs** move to
+**⋯** (More results tools) first. The search box then loses its magnifier, Previous and Next buttons.
+Clear stays available. Enter, Shift+Enter, F3 and Shift+F3 still step through matches. **Columns**,
+**Transposed**, **Headers** and **Compare** fold next, followed by **Sort text by**, **White space** and
+finally Profile, Row size and Pivot. The search field narrows last. Below 400 px the tools move to a second
+row so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available. A short
+pane's Pivot builder drops its explanations so **Build Pivot** stays visible.
 
-**⋯** (More results tools) holds every tool: Results as Tabs, Go to
-Result…, Pivot…, Compare…, Transposed, Choose Headers… (while transposed), Column Profile, Profile Selected Columns Only, Column Profile on Left, Row Size, Show Spaces and Tabs,
-Show All White Space, Sort Text by Characters or Bytes, and Close Results.
+Use **⋯** to reach folded tools, including **Results as Tabs**, **Columns…** for the column picker and
+**Choose Headers…** while transposed. The menu also includes **Go to Result…**, the Cell Preview and
+Column Profile settings, and actions for the active comparison.
 
 Long names end in ellipses in tabs, captions and Go to Result…; popouts show the same names as the main window.
 

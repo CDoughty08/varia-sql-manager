@@ -261,6 +261,15 @@ function useHeight(): [(element: HTMLDivElement | null) => void, number] {
 
 const viewNames: Record<OutputViewName, string> = { results: 'Results', messages: 'Messages', plan: 'Execution plan', statistics: 'Client Statistics' }
 
+/** Align to the trigger unless the progress box would cross an edge of its window. */
+export function progressPosition(anchor: Pick<DOMRect, 'right' | 'bottom'>, box: Pick<DOMRect, 'width' | 'height'>, view: Pick<Window, 'innerWidth' | 'innerHeight'>) {
+  const inset = 4
+  return {
+    left: Math.max(inset, Math.min(anchor.right - box.width, view.innerWidth - box.width - inset)),
+    top: Math.max(inset, Math.min(anchor.bottom + 2, view.innerHeight - box.height - inset))
+  }
+}
+
 function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: TabResults; pane: OutputViewName }) {
   const workbench = useWorkbench()
   const { results, compare, output } = workbench
@@ -292,9 +301,9 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
     box.showPopover?.()
     const page = source.ownerDocument, win = windowOf(source)
     const place = () => {
-      const rect = source.getBoundingClientRect()
-      box.style.right = Math.max(4, win.innerWidth - rect.right) + 'px'
-      box.style.top = Math.max(4, Math.min(rect.bottom + 2, win.innerHeight - box.offsetHeight - 4)) + 'px'
+      const { left, top } = progressPosition(source.getBoundingClientRect(), box.getBoundingClientRect(), win)
+      box.style.left = left + 'px'
+      box.style.top = top + 'px'
     }
     const outside = (event: Event) => {
       if (!event.composedPath().includes(source) && !event.composedPath().includes(box)) setOpened(false)

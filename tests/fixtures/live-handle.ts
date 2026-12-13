@@ -13,6 +13,10 @@ export interface FakeLiveHandle extends LiveHandle {
   readonly paused: boolean[]
   refreshes: number
   disposed: boolean
+  /** When true, `deliver()` does not auto-advance `appliedSeq` (lets tests simulate stale in-flight samples). */
+  holdArgsApplied: boolean
+  /** Explicitly sets `appliedSeq` for a probe (simulating backend ack of cleared filters/args). */
+  applyArgs(probe: LiveProbeId, seq?: number): void
   /** Replaces the view's snapshot and tells its subscribers. */
   set(snapshot: Partial<LiveSnapshot>): void
   /** Delivers a tick to `onTick` listeners, as the service does before it acknowledges one. */
@@ -23,20 +27,36 @@ export interface FakeLiveHandle extends LiveHandle {
 export function fakeLiveHandle(spec: LiveSpec, owner: LiveOwner): FakeLiveHandle {
   const listeners = new Set<() => void>(), ticks = new Set<(tick: AppliedTick) => void>()
   let snapshot: LiveSnapshot = { status: 'connecting', probes: {}, connectionId: spec.connectionId }
+  let argsSeq = 0
+  const applied = new Map<LiveProbeId, number>()
   const handle: FakeLiveHandle = {
-    id: crypto.randomUUID(), source: spec.source as LiveSourceId, ownerKey: owner.key, spec, owner, args: [], probes: [], paused: [], refreshes: 0, disposed: false, tables: new Map(),
+    id: crypto.randomUUID(), source: spec.source as LiveSourceId, ownerKey: owner.key, spec, owner, args: [], probes: [], paused: [], refreshes: 0, disposed: false, holdArgsApplied: false, tables: new Map(),
     getSnapshot: () => snapshot,
     subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
     set: next => { snapshot = { ...snapshot, ...next }; for (const listener of [...listeners]) listener() },
-    deliver: tick => { for (const listener of [...ticks]) listener({ subscriptionId: snapshot.subscriptionId ?? 'sub', tick }) },
-    setProbe: (probe, patch) => { handle.probes.push({ probe, patch }) },
-    setArgs: (args, options) => { handle.args.push(args); if (options?.refresh) handle.refreshes++ },
+    applyArgs: (probe, seq = argsSeq) => { applied.set(probe, seq) },
+    deliver: tick => {
+      if (!handle.holdArgsApplied) {
+        for (const sample of tick.samples) applied.set(sample.probe, argsSeq)
+      }
+      for (const listener of [...ticks]) listener({ subscriptionId: snapshot.subscriptionId ?? 'sub', tick })
+    },
+    setProbe: (probe, patch) => {
+      handle.probes.push({ probe, patch })
+      if ('view' in patch || 'filter' in patch) argsSeq++
+    },
+    setArgs: (args, options) => {
+      handle.args.push(args)
+      argsSeq++
+      if (options?.refresh) handle.refreshes++
+    },
     setUserPaused: paused => { handle.paused.push(paused); handle.set(paused ? { status: 'paused', pausedBy: 'user' } : { status: 'live', pausedBy: undefined }) },
     refresh: () => { handle.refreshes++ },
     probeOptions: () => undefined,
     track: vi.fn(),
     ring: () => undefined,
     table: (probe, index = 0) => handle.tables.get(`${probe}:${index}`),
+    argsState: probe => ({ seq: argsSeq, appliedSeq: applied.get(probe) ?? 0 }),
     onTick: listener => { ticks.add(listener); return { dispose: () => { ticks.delete(listener) } } },
     onRings: () => ({ dispose: () => {} }),
     dispose: () => { handle.disposed = true }

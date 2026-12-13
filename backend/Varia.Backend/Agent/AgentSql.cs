@@ -152,7 +152,7 @@ internal static partial class AgentSql
         HistoryAll, HistoryAllSince, HistorySince, HistoryMessage, HistoryMessageFallback, HistoryAllMessageFallback, JobDocument, JobDocumentSteps, JobCategories, JobCategoryCounts, Operators, Alerts, AgentMail, MailProfiles, JobDocumentFacts, OwnerLogins,
         AlertDocument, AlertRows, OperatorRows, OperatorDocument, Notifications, AlertNotifications, OperatorNotifications, JobNotifications, AlertJobs, AlertDatabases, Counters, CounterValues, MessageText,
         JobStepDatabases, ..JobStepProxies, JobSchedules, Schedules, ScheduleVersions, ScheduleLinks, JobsInSchedule, JobDurations, IdleCondition,
-        ErrorLogMi, OverviewJobs, OverviewOwners, OverviewHistory, OverviewAlerts, OverviewService];
+        ErrorLogMi, ServerErrorLogs, ServerErrorLog, ServerErrorLogMi, OverviewJobs, OverviewOwners, OverviewHistory, OverviewAlerts, OverviewService];
 
     /// <summary>Whether a statement is one of <see cref="All"/>: the reader runs nothing else, so everything it runs was linted.</summary>
     public static bool Known(AgentStatement statement) => All.Any(known => ReferenceEquals(known, statement));
@@ -175,7 +175,7 @@ internal static partial class AgentSql
     [GeneratedRegex(@"N?'(?:[^']|'')*'")]
     private static partial Regex Literal();
 
-    private static readonly Lazy<Regex[]> MasterShapes = new(() => [.. AgentCatalog.Current.MasterReadShapes.Values.Select(Shape)]);
+    private static readonly Lazy<Regex[]> MasterShapes = new(() => [.. AgentCatalog.Current.MasterReadShapes.Values.SelectMany(list => list).Select(Shape)]);
 
     /// <summary>A master shape as a pattern: the statement exactly, with each `@p` any parameter.</summary>
     internal static Regex Shape(string shape) => new("^" + Regex.Replace(Regex.Escape(shape), "@p(?=[,;])", @"@\w+") + "$", RegexOptions.CultureInvariant);
@@ -185,7 +185,7 @@ internal static partial class AgentSql
     public static List<string> LintRead(string text, string? prologue, AgentCatalog? catalog = null)
     {
         catalog ??= AgentCatalog.Current;
-        var shapes = catalog == AgentCatalog.Current ? MasterShapes.Value : [.. catalog.MasterReadShapes.Values.Select(Shape)];
+        var shapes = catalog == AgentCatalog.Current ? MasterShapes.Value : [.. catalog.MasterReadShapes.Values.SelectMany(list => list).Select(Shape)];
         var problems = new List<string>();
         var body = text;
         if (prologue is not null)

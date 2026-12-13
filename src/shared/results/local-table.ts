@@ -5,9 +5,10 @@
 import type { ColumnView, PageView } from '../ipc/wire/pages.ts'
 import { copyText, exportText, jsonKeyBytes, NO_COLUMN_NAME, type CopyFormat, type SqlDialect, type TextColumn, type TextFormat, type TextPart, type TextWriter } from './text-writer.ts'
 
-/** How a column's values read: numbers right-align, sort by value and are numbers in JSON; the rest is text. */
+/** How a column's values read: numbers right-align, sort by value and are numbers in JSON; the rest is text.
+ *  A trailing column with `role: 'tone'` carries each row's tone ('error', 'warning', …) and is hidden from data, copy and save. */
 export type LocalColumnKind = 'text' | 'number'
-export interface LocalColumn { readonly name: string; readonly kind?: LocalColumnKind }
+export interface LocalColumn { readonly name: string; readonly kind?: LocalColumnKind; readonly role?: 'tone' }
 /** A cell's display text, or null for NULL. */
 export type LocalCell = string | null
 export interface LocalTableData { readonly columns: readonly LocalColumn[]; readonly rows: readonly (readonly LocalCell[])[] }

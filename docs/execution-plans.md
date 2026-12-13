@@ -183,8 +183,8 @@ Behaviour:
   backoff. Statements that finish between samples appear through Actual capture when available. SQL Server can return
   NULL when profiling is unavailable or the plan exceeds its XML nesting limit.
 - Hidden-view settings apply when you hide the plan or minimize the window showing it.
-  Switching to SSIS Studio keeps a selected docked plan sampling at most once every 30 seconds. A visible
-  plan in another window keeps its usual interval.
+  Switching to SSIS Studio keeps a selected plan in the main window sampling at most once every 30 seconds.
+  A visible plan in a separate query window keeps its usual interval.
 - The first sample (or a changed plan or batch) carries the parsed plan; later samples carry counters only. Live and
   completed statements match by StatementId, QueryHash, a SQL text hash, NodeId, batch and GO iteration. The text and
   literal-expression hashes together separate different SQL that reuses IDs and query hashes; a statement with an
@@ -220,8 +220,8 @@ Plan History intact.
 
 Estimation keeps the last data grids and leaves **Include Actual Execution Plan** unchanged. The next ordinary
 execution replaces the estimate. Varia remembers the selected output view when you return to the tab or press
-**Ctrl+R**. Hiding output during compilation keeps it hidden when the estimate finishes. **F6** moves focus
-between the query editor and its selected output, including a plan without any result grids.
+**Ctrl+R** (**⌘R** on macOS). Hiding output during compilation keeps it hidden when the estimate finishes.
+**F6** moves focus between the query editor and its selected output, including a plan without any result grids.
 
 ### Isolated and query-session modes
 
@@ -325,8 +325,12 @@ short identifier. Hover for the full path or capture context.
   closing a source or removing a snapshot leave the frozen inputs intact. An unavailable input cannot be used
   for a new comparison. **Swap plans** reverses the sides and delta direction, reusing parses and layouts.
 - **Open frozen XML** opens one side's exact input. Return to Plan History to see the comparison again. While
-  hidden, the tab releases the prepared comparison and worker. It rebuilds from the frozen XML when you return.
-  Changing a pick, comparing again, **Close comparison** or closing the tab releases the previous inputs.
+  hidden, the tab releases both graphs and the matching worker. Returning can reuse a parse still in progress.
+  The tab remembers the selected pair and operator, view settings and expanded details. If the comparison
+  paused, choose **Load comparison** to resume it. If it failed, the error stays visible until you choose
+  different inputs or press **Compare selected plans** to retry.
+- The active comparison keeps its own two frozen XML inputs outside the snapshot budget, even after you
+  clear history. Choosing another input, comparing again, closing the comparison or closing the tab releases them.
 - Retained inputs keep capture type, estimation mode, batch/repetition, outcome and partial/incomplete/truncated flags.
   Saved XML has none of these, and they are shown as unavailable; runtime fields do not imply a capture type.
 
@@ -423,7 +427,7 @@ Turning collection off keeps the tab and its history. Reset removes the tab unti
 | Comparison | 2 frozen inputs (up to 32 MiB UTF-16 XML); 35 s preparation deadline; up to 20,000 operator entries; 50 pairing entries per page; text cells show 4,096 characters (equality uses the full value) |
 | Diagnostics | 64 items per structured list, 128 thread entries per operator, 16,384 structured entries per document, 1 Mi-character diagnostic text allowance |
 | Preparation | Up to 2 plans assembled at once and 2 active XML reads or parses, each with a limit of 64 requests including its queue |
-| Mounted viewers | 32 views, 20,000 operators and 1,024 statements across models, 24 Mi serialized text units for parsed data and space for 20,000 graph nodes. A comparison reserves both graphs together |
+| Mounted viewers | 32 views, 20,000 operators and 1,024 statements across models, 24 Mi serialized text units for accepted XML models and space for 20,000 graph nodes. A comparison reserves both graphs together |
 | Parsed LRU | 64 entries, 20,000 operators, 16 Mi serialized text units |
 | Layout LRU | 32 entries, 20,000 operators, 4 Mi weighted units |
 | Labels | 128 reusable spare sprites; 2,048 fitted-text entries |
@@ -441,7 +445,9 @@ view. A paused plan waits for you to load it, so two large graphs cannot keep re
 
 The viewer keeps its selection, outline settings, zoom and position. Compare keeps both frozen inputs.
 Loading a view does not execute SQL again. Normal limits on live snapshots, retained plans and estimates
-still apply. A paused live plan counts as hidden for sampling and eviction.
+still apply. Live samples use the operator and layout allowances, with their own live data limits.
+A visible plan can grow as new samples arrive, pausing another graph if necessary.
+A paused live plan counts as hidden for sampling and eviction.
 
 ## Implementation notes
 

@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
+import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { LayoutAcknowledgement, LayoutLoad } from '../../../shared/layouts'
 import type { SqlLayoutUpgradeReport } from '../../../shared/sql-layout-upgrade'
 import { returnFocusTo } from '../core/focus'
@@ -82,7 +83,7 @@ export function LayoutUpgradeDetails({ report, previousFocus, close }: { report:
         <h3>Skipped layouts</h3>
         <ul style={{ overflowWrap: 'anywhere' }}>{report.dropped.map((name, index) => <li key={index}><bdi>{name}</bdi></li>)}</ul>
       </>}
-      <p>To keep results on a second monitor, move the query tab into a new window. Use Position to put output beside the editor when space allows.</p>
+      <p>To keep results on a second monitor, move the query tab into a new window. Choose Window › {commandDescriptor('view.toggleOutputPosition').title} to put output beside the editor when space allows.</p>
       <div className="dialog-actions">
         <button onClick={() => {
           close()

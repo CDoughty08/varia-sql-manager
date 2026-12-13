@@ -26,14 +26,15 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   can show different output views at once. Dragging a tab to another group or window takes its output with it.
   Activity Monitor, designers, saved plans, opened values and other documents use their entire group.
 - **Show and hide.** Queries start with output hidden. Executing a query opens output and resizes that editor
-  to make room. **Hide** gives the space back. Use **Toggle Results Pane** (Ctrl+R, Cmd+R on macOS) to switch,
+  to make room. **Hide output** gives the space back. Use **Toggle Results Pane** (Ctrl+R, Cmd+R on macOS) to switch,
   or choose **Output hidden** on the Query Bar to return to the selected output view. A dot marks new content.
-  F6 switches focus between the editor and its output.
-- **Position and size.** Output starts below the editor. Use **Position** to switch to the right. A narrow group
-  temporarily uses Below until both sides have room. Cross-Engine uses one output below both dialects. Drag
-  **Resize output**, or focus it and use the arrow keys. Double-click or press Enter to restore the default
-  size (34% below or 50% on the right). Each query keeps its own choices. New outputs use the most recent
-  position and the last size chosen for each direction.
+  F6 switches focus between the editor and its output. On an output tab, use Left, Right, Home or End to switch views.
+- **Position and size.** Output starts below the editor. Use **Window › Toggle Output Position** or the output
+  toolbar to switch to the right. A narrow group temporarily uses Below until both sides have room. Cross-Engine
+  uses one output below both dialects. Drag the divider or focus it and use the arrow keys. Home minimizes
+  output and End maximizes it. Double-click or press Enter to restore the default size (34% below or 50% on
+  the right). Each query keeps its own choices. New outputs use the most recent position and the last size
+  chosen for each direction.
 - **Status bar.** Click **Ln/Col** to go to a line, or **INS/OVR** to switch between insert and overtype mode.
 - **SSMS query shortcuts.** SSMS's Alt+F1 `sp_help`, Ctrl+1 `sp_who` and Ctrl+2 `sp_lock` are the palette commands
   **New Query with sp_help**, **New Query with sp_who** and **New Query with sp_lock**. Each opens a new query on the

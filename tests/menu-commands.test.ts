@@ -718,7 +718,7 @@ describe('Query Output commands', () => {
     return { tools, grid: argsFor(outputTarget(grid.dom)!) }
   }
   it.each(['tools', 'grid'] as const)('keeps the %s menu on the original result when another grid or query gets focus', async origin => {
-    const { commands, documents, results, tab, key, pivot, compare, unmountOutput } = await ran()
+    const { api, commands, documents, results, tab, key, pivot, compare, editorGroups, unmountOutput } = await ran()
     const first = key(0), second = key(1)
     results.focusEntry(tab.id, first)
     const args = capture(results, tab.id)[origin]
@@ -731,6 +731,14 @@ describe('Query Output commands', () => {
     results.begin(other.id, 'other')
     results.finish(other.id, 'other', { summary: { ...queryOutput, resultSets: [descriptor(10)] } })
     // Another query can be active beside this one. Compare needs its own Results view on screen.
+    editorGroups.update({ activeGroup: 'right', groups: [
+      { id: 'left', active: tab.id, documents: [tab.id] }, { id: 'right', active: other.id, documents: [other.id] }
+    ] })
+    expect(commands.isEnabled('output.compare', args)).toBe(true)
+    const hidden = api.onMainWindowHidden.mock.calls[0][0]
+    hidden(true)
+    expect(commands.isEnabled('output.compare', args)).toBe(false)
+    hidden(false)
     expect(commands.isEnabled('output.compare', args)).toBe(true)
     unmountOutput()
     expect(commands.isEnabled('output.compare', args)).toBe(false)

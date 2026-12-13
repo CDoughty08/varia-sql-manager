@@ -3,7 +3,7 @@ import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorSlotMismatches, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, outputPane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, resultGrid, resultTabs, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -1141,6 +1141,17 @@ try {
   await page.keyboard.press('F5')
   await expect(narrowTab.locator(part.tabSid)).toHaveText(/^SID \d{5}$/)
   await expect(queryBarButton(page, /Execute/)).toBeEnabled()
+  // Execute Current Statement (Ctrl+Shift+Enter) on a two-statement buffer executes only the statement at the caret (1 result set instead of 2).
+  await setText("SELECT 'STMT_AT_CARET_FIRST';\nSELECT 'STMT_AT_CARET_SECOND';")
+  await page.keyboard.press('F5')
+  await expect(resultTabs(page).getByRole('tab')).toHaveCount(2)
+  await textbox().focus()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.press('Control+Shift+Enter')
+  await expect(resultTabs(page).getByRole('tab')).toHaveCount(1)
+  await expect(resultGrid(page, 'Result 1')).toContainText('STMT_AT_CARET_SECOND')
+  await expect(resultGrid(page, 'Result 1')).not.toContainText('STMT_AT_CARET_FIRST')
+  console.log('Editor checks: Ctrl+Shift+Enter executes only the statement at the caret (1 result set from a two-statement buffer).')
   const narrowTabFit = () => narrowTab.evaluate((tab, part) => {
     const box = element => element.getBoundingClientRect(), outer = box(tab), select = box(tab.querySelector(part.tabSelect))
     const sidElement = tab.querySelector(part.tabSid), sid = box(sidElement)

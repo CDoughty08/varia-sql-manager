@@ -9,12 +9,11 @@ import { resolve } from 'node:path'
 import { explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
-  documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, expectEditorShown, explorerTree, gridCell, messages, moveQueryToWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
+  documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, expectEditorShown, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, pressToClose, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
   submitConnect, tabNameBox, toolbarButton
 } from './fixtures/ui.mjs'
-import { underXvfb } from './fixtures/xvfb.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -500,42 +499,45 @@ try {
   await expect(aOutput).toHaveCount(0)
   await expect.poll(() => resultIdOf(resultGrid(detached))).toBe(aResult)
   await visible(aResult, bResult)
-  // Smoke launches keep windows hidden. Playwright's page session keeps visibilityState visible
-  // after native minimize, even with focus emulation disabled. Pair the verified OS transition
-  // with Chromium's matching page lifecycle state so the real visibilitychange handler runs.
+  // Smoke launches keep windows hidden. Expose the child before exercising real minimize/restore.
   const showChild = await application.browserWindow(queryPop)
   try {
     await showChild.evaluate(win => { if (!win.isVisible()) win.showInactive() })
   } finally { await showChild.dispose() }
-  const setHidden = async (target, hidden) => {
-    const handle = await application.browserWindow(target)
-    const bare = underXvfb()
+  await expect.poll(() => queryPop.evaluate(() => document.visibilityState)).toBe('visible')
+  for (const target of [queryPop, page]) {
+    let mirrored = false
     try {
-      await handle.evaluate((win, { hidden, bare }) => {
-        if (bare) hidden ? win.hide() : win.show()
-        else hidden ? win.minimize() : win.restore()
-      }, { hidden, bare })
-      await expect.poll(() => handle.evaluate((win, bare) => bare ? !win.isVisible() : win.isMinimized(), bare)).toBe(hidden)
-      if (target === queryPop) {
-        await visibilitySession.send('Page.setWebLifecycleState', { state: hidden ? 'frozen' : 'active' })
-        await expect.poll(() => target.evaluate(() => document.visibilityState)).toBe(hidden ? 'hidden' : 'visible')
-      }
-    } finally { await handle.dispose() }
-  }
-  const visibilitySession = await queryPop.context().newCDPSession(queryPop)
-  try {
-    await visibilitySession.send('Emulation.setFocusEmulationEnabled', { enabled: false })
-    await expect.poll(() => queryPop.evaluate(() => document.visibilityState)).toBe('visible')
-    for (const target of [queryPop, page]) {
-      await setHidden(target, true)
-      await visible(target === queryPop ? bResult : aResult)
-      await setHidden(target, false)
-      await visible(aResult, bResult)
+      await withHiddenWindow(application, target, async nativeHidden => {
+        if (target === queryPop) {
+          // Playwright can keep a minimized page in the foreground even with focus emulation off.
+          // Prefer Electron's own visibilitychange. If masked, mirror only the verified native state.
+          try {
+            await target.waitForFunction(() => document.hidden, undefined, { polling: 50, timeout: 1500 })
+          } catch (error) {
+            if (error.name !== 'TimeoutError' || !await nativeHidden()) throw error
+            mirrored = await target.evaluate(() => {
+              if (document.hidden) return false
+              Object.defineProperties(document, {
+                visibilityState: { configurable: true, value: 'hidden' },
+                hidden: { configurable: true, value: true }
+              })
+              document.dispatchEvent(new Event('visibilitychange'))
+              return true
+            })
+            if (mirrored) console.log('Playwright masked the hidden query window. Mirrored its native state for visibilitychange.')
+          }
+        }
+        await visible(target === queryPop ? bResult : aResult)
+      })
+    } finally {
+      if (mirrored) await target.evaluate(() => {
+        delete document.visibilityState
+        delete document.hidden
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
     }
-  } finally {
-    await visibilitySession.send('Page.setWebLifecycleState', { state: 'active' })
-    await visibilitySession.send('Emulation.setFocusEmulationEnabled', { enabled: true })
-    await visibilitySession.detach()
+    await visible(aResult, bResult)
   }
   const switcher = page.getByRole('tablist', { name: 'Workspace Switcher' })
   await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()

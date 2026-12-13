@@ -36,7 +36,16 @@ or disconnected (collapsed if it showed none, or if the session file predates th
 | Replication | — | — | — | Planned | — |
 | PolyBase | — | 2019 (15) | — | Planned | — |
 | Always On High Availability | — | — | — | Planned | — |
-| Management | — | — | — | Planned: Policy Management, Data Collection, Resource Governor, Extended Events, Maintenance Plans, SQL Server Logs, Database Mail, Distributed Transaction Coordinator, Legacy | — |
+| Management | `management` | — | No | — | — |
+| Management › Policy Management | — | — | — | Planned | — |
+| Management › Data Collection | — | — | — | Planned | — |
+| Management › Resource Governor | — | — | — | Planned | — |
+| Management › Extended Events | — | — | — | Planned | — |
+| Management › Maintenance Plans | — | — | — | Planned | — |
+| Management › SQL Server Logs | `sqlServerLogs` | — | No | SQL Server Log (`serverErrorLogs`) | — |
+| Management › Database Mail | — | — | — | Planned | — |
+| Management › Distributed Transaction Coordinator | — | — | — | Planned | — |
+| Management › Legacy | — | — | — | Planned | — |
 | Integration Services Catalogs | `integrationServicesCatalogs` | 2016 (13) | Yes | Integration Services Catalog (`ssisCatalogs`) | — |
 | SQL Server Agent | `agent` node | — | No | Its own node; SQL Server Agent platforms `windows`, `linux`, `managedInstance` | — |
 | XEvent Profiler | — | — | — | Planned | — |
@@ -236,7 +245,7 @@ a job, alert, operator or proxy name unquoted, as the msdb procedures take it. T
 | Unassigned Proxies | `agentUnassignedProxies` | SQL Server Agent platforms `windows`, `linux` |
 | Error Logs | `agentErrorLogs` | SQL Server Agent platforms `windows`, `linux`, `managedInstance` |
 
-## Node kinds (73)
+## Node kinds (74)
 
 Icons are ids of the [icon registry](icons.md): Varia's own stroke icons or codicons. Folders show `folder` (`folder-opened` while expanded).
 Inserts is what dragging the node into a query or Copy Name produces; names are bracket-quoted with `]` doubled.
@@ -253,6 +262,7 @@ Inserts is what dragging the node into a query or Copy Name produces; names are 
 | `backupDevice` | Backup Device | `serverObject` | `archive` | BackupDevice | Yes | `[name]` |
 | `linkedServer` | Linked Server | `serverObject` | `remote` | LinkedServer | Yes | `[name]` |
 | `serverTrigger` | Trigger | `serverObject` | `zap` | ServerDdlTrigger | Yes | `[name]` |
+| `serverErrorLog` | SQL Server Log | `serverObject` | `output` | — | No | — |
 | `database` | Database | `database` | `database`; `snapshot` → `device-camera` | Database | Yes | `[name]` |
 | `user` | User | `databaseObject` | `person` | User | Yes | `[name]` |
 | `databaseRole` | Database Role | `databaseObject` | `role` | DatabaseRole | Yes | `[name]` |
@@ -330,7 +340,7 @@ lengths (`src/shared/bigquery/names.ts`) instead, a column's name being its dot-
 | Scope | Requires | Forbids | Kinds |
 | --- | --- | --- | --- |
 | `server` | — | `database`, `schema`, `name`, `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `server`, `agent`, `agentJobActivity` |
-| `serverObject` | `name` | `database`, `schema`, `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `login`, `serverRole`, `credential`, `cryptographicProvider`, `audit`, `serverAuditSpecification`, `backupDevice`, `linkedServer`, `serverTrigger`, `agentJob`, `agentAlert`, `agentOperator`, `agentProxySubsystem`, `agentProxy`, `agentErrorLog` |
+| `serverObject` | `name` | `database`, `schema`, `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `login`, `serverRole`, `credential`, `cryptographicProvider`, `audit`, `serverAuditSpecification`, `backupDevice`, `linkedServer`, `serverTrigger`, `serverErrorLog`, `agentJob`, `agentAlert`, `agentOperator`, `agentProxySubsystem`, `agentProxy`, `agentErrorLog` |
 | `database` | `name` | `database`, `schema`, `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `database` |
 | `databaseObject` | `database`, `name` | `schema`, `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `user`, `databaseRole`, `applicationRole`, `schema`, `assembly`, `asymmetricKey`, `certificate`, `symmetricKey`, `columnMasterKey`, `columnEncryptionKey`, `databaseAuditSpecification`, `databaseTrigger`, `externalDataSource`, `externalFileFormat`, `fullTextCatalog`, `fullTextStoplist`, `partitionScheme`, `partitionFunction`, `searchPropertyList`, `planGuide` |
 | `schemaObject` | `database`, `schema`, `name` | `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `table`, `view`, `synonym`, `procedure`, `function`, `sequence`, `type`, `tableType`, `xmlSchemaCollection`, `rule`, `default`, `securityPolicy` |

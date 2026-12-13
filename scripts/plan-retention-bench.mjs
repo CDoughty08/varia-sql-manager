@@ -1,5 +1,5 @@
 // Run from the assigned worktree with the unpackaged app and Release .NET sidecar already built.
-// node scripts/plan-retention-bench.mjs after-1 [--screenshot] [--recover]. No database connection.
+// node scripts/plan-retention-bench.mjs after-1 [--screenshot] [--recover] [--matched]. No database connection.
 // Use before-1 on a build preceding admission. Add --peak for an independent no-GC load sample.
 import { electron, expect } from './fixtures/smoke.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
@@ -16,7 +16,10 @@ await mkdir('artifacts', { recursive: true })
 const root = await realpath(resolve('artifacts'))
 if (dirname(root) !== await realpath(process.cwd()) || basename(root) !== 'artifacts') throw Error('Unexpected artifact directory.')
 const profile = await mkdtemp(join(root, 'plan-retention-profile-'))
-const counts = [7850, 7950, 8050, 8150]
+// Four comparable graphs below the limit on both builds, distinct from the admission stress case.
+const matched = process.argv.includes('--matched')
+if (matched && recovery) throw Error('Recovery requires the pressure case.')
+const counts = matched ? [3850, 3950, 4050, 4150] : [7850, 7950, 8050, 8150]
 const names = counts.map(count => 'Report-' + count + '.sqlplan')
 const env = { ...process.env }
 for (const key of Object.keys(env)) if (/^VARIA_TEST_|^VARIA_SMOKE_PROFILE$|^ELECTRON_RUN_AS_NODE$/.test(key)) delete env[key]
@@ -129,14 +132,14 @@ try {
   const before = label.startsWith('before')
   await expect.poll(async () => {
     const s = await read()
-    return before ? s.parsed === 4 && s.operators === 32_000 : s.parsed === 2 && s.loadActions === 2 && s.operators >= 15_800 && s.operators <= 16_200
+    return before || matched ? s.parsed === 4 && s.operators === counts.reduce((sum, n) => sum + n) && !s.loadActions : s.parsed === 2 && s.loadActions === 2 && s.operators >= 15_800 && s.operators <= 16_200
   }, { timeout: 60_000 }).toBe(true)
   expect((await sample('parsed')).canvases).toBe(0)
   phase = 'graphed'
   await hide('')
   await expect.poll(async () => {
     const s = await read()
-    return before ? s.drawn === 4 : s.drawn === 2 && s.loadActions === 2
+    return before || matched ? s.drawn === 4 : s.drawn === 2 && s.loadActions === 2
   }, { timeout: 60_000 }).toBe(true)
   const ready = await sample('graphed')
   expect(ready.planTabs).toBe(4)
@@ -233,7 +236,7 @@ try {
 } finally {
   sampling = false
   await app?.close()
-  await writeFile(join(root, 'plan-retention-live-' + label + (peak ? '-peak' : '') + (recovery ? '-recovery' : '') + '.json'), JSON.stringify({ operators: counts, ticks, sampledPeak: high, replacementPeak, errors, complete: !process.exitCode, samples }, null, 2) + '\n')
+  await writeFile(join(root, 'plan-retention-live-' + label + (matched ? '-matched' : '') + (peak ? '-peak' : '') + (recovery ? '-recovery' : '') + '.json'), JSON.stringify({ operators: counts, ticks, sampledPeak: high, replacementPeak, errors, complete: !process.exitCode, samples }, null, 2) + '\n')
   // Only the isolated profile created for this launch can be removed.
   const target = await realpath(profile)
   if (target === profile && dirname(target) === root && /^plan-retention-profile-[a-zA-Z0-9]{6}$/.test(basename(target))) {

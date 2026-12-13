@@ -255,6 +255,7 @@ describe('SQL workspace layout startup', () => {
     const details = toast.actions!.find(action => action.label === 'Details')!
     act(() => f.notifications.run(toast.id, details))
     expect(Array.from(document.querySelectorAll('[role="dialog"] li'), item => item.textContent)).toEqual(names)
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Window › Toggle Output Position')
     expect(button('Results guide')).toBeDefined()
     act(() => button('Close')!.click())
     expect(acknowledgeLayoutUpgrade).toHaveBeenCalledTimes(2)

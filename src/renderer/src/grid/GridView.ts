@@ -33,6 +33,7 @@ import { partnerKind, type DiffUnit } from './diff-navigation'
 import { OverviewStrip } from './overview'
 import { diffGutter, type DiffSides } from './diff-gutter'
 import { diffSuffixOf, visibleColumnCount, type DiffSuffix } from './hidden-columns'
+import { buildColumnViewLayout, effectivePinnedCount, MappedColumnAxis, mapSelectionToDescriptor, mapSelectionToDisplay, pinnedWidthCap, remapDrawnSelectionForLayout, type ColumnLayoutState, type ColumnViewLayout } from './column-layout'
 import { displayText } from '../../../shared/ipc/wire/cells'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 
@@ -78,6 +79,9 @@ export function rowToneOf(toneText: string): string {
 // A highlight (highlights.ts) adds its colour's class to both: 0 for none, else 1 + its index in highlightColors.
 const highlightClass = ['', ...highlightColors.map(color => ' hl hl-' + color)]
 const rowClasses = [false, true].map(odd => ['', ...rowTones].map(tone => highlightClass.map(hl => 'rg-row' + (odd ? ' odd' : '') + (tone ? ' tone-' + tone : '') + hl)))
+const liveToneSet: ReadonlySet<string> = new Set(liveTones)
+const pinRowClasses = [false, true].map(odd => ['', ...rowTones].map(tone => highlightClass.map((_, hlIndex) =>
+  'rg-pin-row' + (odd && hlIndex === 0 && tone !== 'added' && tone !== 'removed' && !liveToneSet.has(tone) ? ' is-odd' : '') + (liveToneSet.has(tone) ? ' tone-' + tone : ''))))
 const markClasses = [false, true].map(sel => ['', ...rowTones].map(tone => highlightClass.map(hl => 'rg-rn' + (sel ? ' sel' : '') + (tone ? ' tone-' + tone : '') + hl)))
 let nextGridId = 1
 /** What a screen reader hears on a highlighted row's header. */
@@ -86,7 +90,7 @@ const highlightLabel = (highlight: number): string => 'Highlighted ' + highlight
 /** `mode` is the white space mode `value` was written under; `marked`, that the cell shows marks (runs of nodes) in place of
  *  `text` alone; `old`, a one-row comparison's changed cell's previous value as drawn before the new one (null for NULL,
  *  undefined for none: an unchanged cell, or its tile not read yet). */
-interface CellSlot { readonly el: HTMLDivElement; readonly text: Text; column: number; bits: number; value: string; old: string | null | undefined; oldBits: number; mode: WhitespaceMode; marked: boolean; label: string; shown: boolean; left: number; width: number }
+interface CellSlot { readonly el: HTMLDivElement; readonly text: Text; column: number; bits: number; value: string; old: string | null | undefined; oldBits: number; mode: WhitespaceMode; decorKey: string; marked: boolean; label: string; shown: boolean; left: number; width: number }
 /**
  * A pooled row. `header` is its row header for screen readers, inside the row; `mark` draws the number in the sticky
  * row-number column (one composited layer for every row, where a sticky header in each row made a layer per row). The
@@ -96,6 +100,8 @@ interface RowSlot {
   /** `size` is what the mark's row-size bar shows ('' for none), so it is written only when it changes. */
   readonly el: HTMLDivElement; readonly header: HTMLDivElement; readonly number: Text; readonly mark?: SizeMark & { readonly text: Text; readonly diffMark?: Text; readonly diffFlag?: Text } & NameParts
   readonly cells: CellSlot[]; readonly pin: CellSlot
+  /** Pooled pinned-pane row wrapper and pinned cells (allocated lazily only while pinnedCount > 0). */
+  pinnedEl?: HTMLDivElement; pinnedCells?: CellSlot[]
   row: number; top: number; width: number; odd: boolean; headerSel: boolean; shown: boolean
   /** 0 for none, else 1 + the tone's index in rowTones. */
   tone: number
@@ -219,6 +225,8 @@ export interface GridViewOptions {
   onViewport?(viewport: GridViewport): void
   /** What a screen reader hears for a toned row's active cell ("blocked"); nothing when it returns undefined. */
   toneLabel?(tone: LiveTone): string | undefined
+  /** Optional lightweight decoration drawn before a cell's text via DOM Text nodes (e.g. Fleet Server color dot + [ENV] badge). */
+  cellDecorator?(row: number, column: number): { readonly dotColor?: string; readonly badgeText?: string; readonly badgeTone?: string } | undefined
   /** A comparison's inputs as its gutter names them (diff-gutter.ts), and the larger one's row count. */
   readonly diffSides?: DiffSides
   /** A one-row comparison's pairs that have changed cells (its answer's `columnChanges`): only their widths make room for
@@ -251,6 +259,10 @@ export interface GridViewOptions {
   readonly headerColumn?: number
   /** Transposed: a search match to reveal is in a row past those drawn, so nothing moved. */
   onBeyondCap?(row: number): void
+  /** A search match to reveal is in a user-hidden column, so nothing moved. */
+  onHiddenMatch?(column: number): void
+  /** A search match was revealed on a visible cell or column, clearing any prior hidden-match notice. */
+  onVisibleMatch?(): void
 }
 
 /**
@@ -283,7 +295,17 @@ export class GridView {
   private handle: GridSource
   private descriptor: ResultDescriptor
   private stopHandle: () => void = () => {}
-  private readonly layout: ColumnAxis
+  private layout: ColumnAxis
+  /** Per-result-entry user column layout (pinned, hidden, reordered); identity when unmodified or transposed. */
+  private columnView: ColumnViewLayout
+  private mappedAxis: MappedColumnAxis | undefined
+  /** Effective pinned columns active on the last frame (clamped to <= 8 and <= 60% viewport width). */
+  private pinnedCount = 0
+  private pinnedWidth = 0
+  private pinnedHeadEl: HTMLDivElement | undefined
+  private pinnedHeaderSlots: HeaderSlot[] = []
+  private pinnedCellsPerRow = 0
+  private readonly tileColsScratch: number[] = []
   /** Transposed (the option): what is drawn is turned, and `layout` is `uniform`. */
   private readonly rotated: boolean
   private readonly uniform: UniformLayout | undefined
@@ -311,7 +333,7 @@ export class GridView {
   private gaps: { readonly shown: boolean; readonly trailing: number } = { shown: false, trailing: 0 }
   /** A change unit landed on before its row's tone was read: once it is, `settle` says where it lands (an added, removed or
    *  cut row takes the whole row), unless the selection moved meanwhile. */
-  private landing: { readonly row: number; readonly selection: GridSelection; readonly settle: (tone: string | null) => DiffUnit } | undefined
+  private landing: { readonly row: number; readonly selection: GridSelection; readonly whole: boolean; readonly descriptorColumn: number; readonly settle: (tone: string | null) => DiffUnit } | undefined
   /** The active row and tone last told to `onDiffRow`. */
   private diffRowKey: string | undefined
   /** Moves waiting for a row's tone (toneWhenRead), answered after a frame once it is read or can no longer come. */
@@ -455,6 +477,7 @@ export class GridView {
     this.rotated = !!o.transposed
     this.tiles = this.rotated ? transposedTiles : tableTiles
     this.headerColumn = this.rotated ? this.validHeaderColumn(o.headerColumn) : undefined
+    this.columnView = buildColumnViewLayout(this.columns, this.rotated ? undefined : o.state.columnLayout)
     if (this.rotated) {
       // One width for every drawn column, from the widest type hint until the first rows are measured.
       const kept: NonNullable<GridViewState['transposed']> = o.state.transposed ??= { topRow: 0, virtualTop: 0, scrollLeft: 0, width: this.sharedWidth(Math.max(1, ...o.descriptor.columns.slice(0, this.columns).map(typeHintChars))), overrides: new Map(), sized: false }
@@ -473,7 +496,12 @@ export class GridView {
         o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth) : width)
       }
       this.offsets = o.state
-      this.layout = new ColumnLayout(o.state.widths, this.cap - rowHeaderWidth(0, this.charWidth))
+      const maxTotal = this.cap - rowHeaderWidth(0, this.charWidth)
+      if (this.columnView.isDefault) {
+        this.layout = new ColumnLayout(o.state.widths, maxTotal)
+      } else {
+        this.layout = this.mappedAxis = new MappedColumnAxis(o.state.widths, this.columnView, maxTotal)
+      }
     }
     const doc = this.scroller.ownerDocument
     const div = (className: string, role?: string) => { const element = doc.createElement('div'); element.className = className; if (role) element.setAttribute('role', role); return element }
@@ -564,10 +592,68 @@ export class GridView {
     // Transposed, the active row is a drawn column: one past those drawn is brought within them.
     const kept = this.sourceSelection()?.active.row ?? 0
     const row = this.rotated ? Math.min(kept, wire.transpose.maxRows - 1, Math.max(0, this.rows() - 1)) : kept
-    const source = columnSelection(this.o.entry, column, row)
-    this.select(this.rotated ? withinCap(rotateSelection(source)) : source)
-    if (this.rotated) this.reveal(column, -1)
-    else this.reveal(Math.min(Math.max(0, this.rows() - 1), this.viewport?.firstRow ?? row), column)
+    if (this.rotated) {
+      const source = columnSelection(this.o.entry, column, row)
+      this.select(withinCap(rotateSelection(source)))
+      this.reveal(column, -1)
+      return
+    }
+    const displayCol = this.displayCol(column)
+    if (displayCol < 0) return
+    this.select(columnSelection(this.o.entry, displayCol, row))
+    this.reveal(Math.min(Math.max(0, this.rows() - 1), this.viewport?.firstRow ?? row), displayCol)
+  }
+  /** Applies an updated user column layout (pinned, hidden, reordered) and repaints. No-op when transposed. */
+  setColumnLayout(layoutState: ColumnLayoutState): void {
+    if (this.rotated || this.disposed) return
+    const prevView = this.columnView
+    const prevDrawn = this.selection()
+    const nextView = buildColumnViewLayout(this.columns, layoutState)
+    this.columnView = nextView
+    const maxTotal = this.cap - this.rowHeader
+    if (nextView.isDefault) {
+      this.mappedAxis = undefined
+      this.layout = new ColumnLayout(this.o.state.widths!, maxTotal)
+    } else {
+      this.layout = this.mappedAxis = new MappedColumnAxis(this.o.state.widths!, nextView, maxTotal)
+    }
+    // Remap active selection across layout change while keeping the active cell on the same descriptor column.
+    const remapped = remapDrawnSelectionForLayout(prevDrawn, prevView, nextView)
+    if (remapped) {
+      if (nextView.isDefault) {
+        this.o.state.drawnSelection = undefined
+        this.o.state.selection = remapped
+      } else {
+        this.o.state.drawnSelection = remapped
+        this.o.state.selection = mapSelectionToDescriptor(remapped, nextView)
+      }
+      this.o.onSelection(this.o.state.selection)
+    }
+    for (const header of this.headerSlots) header.column = -1
+    for (const header of this.pinnedHeaderSlots) header.column = -1
+    for (const slot of this.rowSlots) {
+      for (const cell of slot.cells) cell.column = -1
+      if (slot.pinnedCells) for (const cell of slot.pinnedCells) cell.column = -1
+      slot.pin.column = -1
+    }
+    this.pinSlot.pin.column = -1
+    this.width = -1
+    this.root.setAttribute('aria-colcount', String(this.drawnColumns() + 1))
+    this.schedule()
+  }
+  /** Scrolls a base descriptor column into view (Jump-to-Column) and selects its cell in the current row. */
+  jumpToColumn(descriptorColumn: number): void {
+    if (this.rotated || this.disposed) return
+    const displayCol = this.displayCol(descriptorColumn)
+    if (displayCol < 0) return
+    const rows = this.rows()
+    const row = rows > 0 ? Math.min(Math.max(0, rows - 1), this.selection()?.active.row ?? this.viewport?.firstRow ?? 0) : 0
+    if (rows > 0) this.selectCell(row, displayCol)
+    this.reveal(row, displayCol)
+  }
+  /** Current scroller client width and row-header width, for enforcing the 60% pinned-width cap. */
+  pinMetrics(): { readonly viewportWidth: number; readonly rowHeader: number } {
+    return { viewportWidth: this.viewportWidth || this.scroller.clientWidth, rowHeader: this.rowHeader }
   }
   /** A hidden output keeps its grid, scroll position, selection and explicit jobs. Its next frame reads the latest
    *  snapshot even when showing the output again did not resize it. */
@@ -602,6 +688,7 @@ export class GridView {
       this.notes = o.notes ?? undefined
       // Every sort button and funnel paints its tooltip again.
       for (const header of this.headerSlots) { if (header.sort) header.sort.state = '0000'; if (header.funnel) header.funnel.note = '0000' }
+      for (const header of this.pinnedHeaderSlots) { if (header.sort) header.sort.state = '0000'; if (header.funnel) header.funnel.note = '0000' }
       this.schedule()
     }
     if (o.busy !== undefined && (o.busy?.column !== this.busy?.column || o.busy?.percent !== this.busy?.percent)) { this.busy = o.busy ?? undefined; this.schedule() }
@@ -616,6 +703,7 @@ export class GridView {
       this.filterable = o.filterable ?? undefined
       // Each header shows or hides its funnel again (a transposed grid's name cells do each frame).
       for (const header of this.headerSlots) header.column = -1
+      for (const header of this.pinnedHeaderSlots) header.column = -1
       this.schedule()
     }
     const showTypes = o.showTypes ?? this.showTypes, whitespace = o.whitespace ?? this.whitespace
@@ -636,6 +724,7 @@ export class GridView {
       // Widths stay as they are; every header writes its type again.
       this.showTypes = showTypes
       for (const header of this.headerSlots) header.column = -1
+      for (const header of this.pinnedHeaderSlots) header.column = -1
       // A transposed grid shows the types after the names, down its name column, which fits them unless it was sized by hand.
       if (this.rotated) {
         for (const slot of this.rowSlots) slot.row = -1
@@ -666,11 +755,17 @@ export class GridView {
     if (marks?.current && marks.handle === this.handle) {
       // Transposed, a match in a row past those drawn has no cell to show: the owner is told, and nothing moves.
       if (this.rotated && marks.current.row >= wire.transpose.maxRows) { this.o.onBeyondCap?.(marks.current.row); return true }
-      const at = this.rotated ? { row: marks.current.column, column: marks.current.row } : marks.current
+      const col = this.rotated ? marks.current.row : this.displayCol(marks.current.column)
+      if (!this.rotated && col < 0) {
+        if (marks.current.column < this.columns) this.o.onHiddenMatch?.(marks.current.column)
+        return true
+      }
+      const at = this.rotated ? { row: marks.current.column, column: marks.current.row } : { row: marks.current.row, column: col }
       // A hidden column (a diff's or live table's tone) is never the active cell.
       if (select && marks.current.column < this.columns) this.selectCell(at.row, at.column)
       this.revealMatch(at.row, at.column)
       this.outerReveal = { row: at.row, column: at.column, frames: 10 }
+      this.o.onVisibleMatch?.()
       return true
     }
     if (this.rotated && marks?.currentColumn !== undefined && marks.currentColumn < this.columns) {
@@ -678,13 +773,20 @@ export class GridView {
       const columns = this.drawnColumns()
       if (select && columns > 0) this.selectCell(marks.currentColumn, Math.min(columns - 1, this.firstColumnInView()))
       this.revealMatch(marks.currentColumn, -1)
+      this.o.onVisibleMatch?.()
       return true
     }
     if (marks?.currentColumn !== undefined && marks.currentColumn < this.columns) {
+      const displayCol = this.displayCol(marks.currentColumn)
+      if (displayCol < 0) {
+        this.o.onHiddenMatch?.(marks.currentColumn)
+        return true
+      }
       const rows = this.rows()
       const row = Math.min(Math.max(0, rows - 1), this.viewport?.firstRow ?? this.selection()?.active.row ?? 0)
-      if (select && rows > 0) this.selectCell(row, marks.currentColumn)
-      this.revealMatch(row, marks.currentColumn)
+      if (select && rows > 0) this.selectCell(row, displayCol)
+      this.revealMatch(row, displayCol)
+      this.o.onVisibleMatch?.()
       return true
     }
     return false
@@ -743,7 +845,9 @@ export class GridView {
     const selection = this.diff ? this.sourceSelection() : undefined, rows = this.rows()
     if (!selection || rows === 0 || this.columns === 0) return undefined
     const row = Math.min(selection.active.row, rows - 1), column = Math.min(selection.active.column, this.columns - 1)
-    const block = selection.blocks.length === 1 ? selection.blocks[0] : undefined
+    const drawn = this.selection()
+    const drawnBlock = drawn && drawn.blocks.length === 1 ? drawn.blocks[0] : undefined
+    const block = drawnBlock ?? (selection.blocks.length === 1 ? selection.blocks[0] : undefined)
     const whole = block?.kind === 'rows' && block.anchor.row === row && block.focus.row === row
     return { row, column, whole, tone: this.diffTone(row) }
   }
@@ -764,10 +868,13 @@ export class GridView {
     const tone = settle ? this.diffTone(row) : undefined
     const unit = settle && tone !== undefined ? settle(tone) : first
     const selection = this.unitSelection(row, unit)
+    const landedWhole = selection.blocks.length === 1 && selection.blocks[0].kind === 'rows'
     this.select(selection)
     if (focus && this.visible) this.root.focus({ preventScroll: true })
     this.revealUnit(row, unit)
-    this.landing = settle && tone === undefined ? { row, selection, settle } : undefined
+    this.landing = settle && tone === undefined && this.o.state.selection
+      ? { row, selection: this.o.state.selection, whole: landedWhole, descriptorColumn: landedWhole ? -1 : unit.column, settle }
+      : undefined
   }
   /**
    * A comparison row's tone once its tile is read, so a quick repeat steps within the row it landed on. Only a landing still
@@ -800,11 +907,17 @@ export class GridView {
     })
   }
   private unitSelection(row: number, unit: DiffUnit): GridSelection {
-    const cell = { row, column: Math.min(Math.max(0, this.columns - 1), unit.whole ? 0 : unit.column) }
-    return { entry: this.o.entry, blocks: [{ kind: unit.whole ? 'rows' : 'cells', anchor: cell, focus: cell }], active: cell }
+    const clampedDesc = Math.min(Math.max(0, this.columns - 1), unit.column)
+    const display = unit.whole ? 0 : this.displayCol(clampedDesc)
+    const whole = unit.whole || display < 0
+    const col = whole ? 0 : display
+    const cell = { row, column: Math.min(Math.max(0, this.drawnColumns() - 1), col) }
+    return { entry: this.o.entry, blocks: [{ kind: whole ? 'rows' : 'cells', anchor: cell, focus: cell }], active: cell }
   }
   private revealUnit(row: number, unit: DiffUnit): void {
-    const column = unit.whole ? 0 : unit.column
+    const display = unit.whole ? 0 : this.displayCol(Math.min(Math.max(0, this.columns - 1), unit.column))
+    const col = unit.whole || display < 0 ? 0 : display
+    const column = Math.min(Math.max(0, this.drawnColumns() - 1), col)
     this.reveal(row, column)
     this.outerReveal = { row, column, frames: 10 }
   }
@@ -827,8 +940,8 @@ export class GridView {
       const tone = this.diffTone(landing.row)
       if (tone !== undefined) {
         this.landing = undefined
-        const unit = landing.settle(tone), was = landing.selection
-        if (unit.whole !== (was.blocks[0].kind === 'rows') || (!unit.whole && unit.column !== was.active.column)) {
+        const unit = landing.settle(tone)
+        if (unit.whole !== landing.whole || (!unit.whole && unit.column !== landing.descriptorColumn)) {
           this.select(this.unitSelection(landing.row, unit))
           this.revealUnit(landing.row, unit)
         }
@@ -873,7 +986,15 @@ export class GridView {
     this.highlights = this.highlightSets.find(set => set.handle === handle)
     const selection = this.sourceSelection()
     if (selection) {
-      state.selection = remapSelection(selection, mapRow, handle.getSnapshot().rowsAvailable, this.columns)
+      const nextRows = handle.getSnapshot().rowsAvailable
+      if (!this.rotated && !this.columnView.isDefault && state.drawnSelection?.entry === this.o.entry) {
+        const remappedDrawn = remapSelection(state.drawnSelection, mapRow, nextRows, this.columnView.visibleCount)
+        state.drawnSelection = remappedDrawn
+        state.selection = remappedDrawn ? mapSelectionToDescriptor(remappedDrawn, this.columnView) : undefined
+      } else {
+        state.selection = remapSelection(selection, mapRow, nextRows, this.columns)
+        state.drawnSelection = undefined
+      }
       // The owner hears of a moved or cleared selection as of any other (CellPreviewPanel, details pane, Kill, the active row's key).
       if (!state.selection || !sameSelection(selection, state.selection)) this.o.onSelection(state.selection)
     }
@@ -894,13 +1015,28 @@ export class GridView {
    * Reads the tiles a swap to `handle` shows first (from `firstRow`, over the rows and columns in view now) into the window
    * cache, so the swap paints whole rows at once rather than a frame of empty cells. Failures are left to the swap's reads.
    */
+  private visibleTileColumns(range: VisibleRange, pinnedCount: number): readonly number[] | undefined {
+    if (this.rotated || this.columnView.isDefault) return undefined
+    const scratch = this.tileColsScratch
+    scratch.length = 0
+    const step = this.tiles.columns
+    const pushDesc = (descCol: number) => {
+      if (descCol < 0) return
+      const tc = Math.floor(descCol / step)
+      if (!scratch.includes(tc)) scratch.push(tc)
+    }
+    for (let d = 0; d < pinnedCount; d++) pushDesc(this.columnView.descriptorOf(d))
+    for (let d = range.firstColumn; d <= range.lastColumn; d++) pushDesc(this.columnView.descriptorOf(d))
+    return scratch
+  }
   prepare(handle: GridSource, firstRow: number, signal?: AbortSignal): Promise<void> {
     if (!this.visible || this.disposed || signal?.aborted) return Promise.resolve()
     const range = this.lastRange && this.sourceRange(this.lastRange), rows = handle.getSnapshot().rowsAvailable
     if (!range || rows <= 0 || this.viewportWidth <= 0 || this.viewportHeight <= 0) return Promise.resolve()
     const first = Math.max(0, Math.min(firstRow, rows - 1)), last = Math.min(rows - 1, first + Math.max(0, range.lastRow - range.firstRow))
     const data = this.dataFor(handle)
-    return Promise.allSettled(data.plan({ ...range, firstRow: first, lastRow: last }, rows).map(key => data.fetch(key, signal))).then(() => data.dispose())
+    const tileCols = this.lastRange ? this.visibleTileColumns(this.lastRange, this.pinnedCount) : undefined
+    return Promise.allSettled(data.plan({ ...range, firstRow: first, lastRow: last }, rows, tileCols).map(key => data.fetch(key, signal))).then(() => data.dispose())
   }
   /** Scrolls to the last row (a live log's "n new rows" button): follow tail goes on from there. */
   revealEnd(): void {
@@ -982,7 +1118,11 @@ export class GridView {
   }
   /** The rows and columns drawn: the result's own, or turned, with at most `limits.transpose.maxRows` rows as columns. */
   private drawnRows(rows = this.rows()): number { return this.rotated ? this.columns : rows }
-  private drawnColumns(rows = this.rows()): number { return this.rotated ? Math.min(rows, wire.transpose.maxRows) : this.columns }
+  private drawnColumns(rows = this.rows()): number { return this.rotated ? Math.min(rows, wire.transpose.maxRows) : this.columnView.visibleCount }
+  /** Display column index -> base descriptor column index (identity on default/unmodified layouts). */
+  private descriptorCol(displayColumn: number): number { return this.columnView.isDefault ? displayColumn : this.columnView.descriptorOf(displayColumn) }
+  /** Base descriptor column index -> display column index (-1 when user-hidden; identity on default layouts). */
+  private displayCol(descriptorColumn: number): number { return this.columnView.isDefault ? descriptorColumn : this.columnView.displayOf(descriptorColumn) }
   private sizesFor(handle: GridSource): RowSizes | undefined {
     const { rowBytes, profile } = handle
     return rowBytes && profile ? new RowSizes({ getSnapshot: () => handle.getSnapshot(), rowBytes: rowBytes.bind(handle), profile: profile.bind(handle) }, () => this.schedule()) : undefined
@@ -1008,20 +1148,36 @@ export class GridView {
     const selection = this.o.state.selection
     return selection?.entry === this.o.entry && selection.blocks.length > 0 ? selection : undefined
   }
-  /** The selection as drawn, which presses, drags, keys and the frame work in: the state's, turned when transposed. */
+  /** The selection as drawn, which presses, drags, keys and the frame work in: the state's, turned when transposed or mapped when column layout is modified. */
   private selection(): GridSelection | undefined {
     const source = this.sourceSelection()
-    if (!source || !this.rotated) return source
-    if (source !== this.turnedFrom) { this.turnedFrom = source; this.turnedTo = withinCap(rotateSelection(source)) }
-    return this.turnedTo
+    if (!source) return undefined
+    if (this.rotated) {
+      if (source !== this.turnedFrom) { this.turnedFrom = source; this.turnedTo = withinCap(rotateSelection(source)) }
+      return this.turnedTo
+    }
+    if (this.columnView.isDefault) return source
+    const drawn = this.o.state.drawnSelection
+    if (drawn && drawn.entry === this.o.entry && drawn.blocks.length > 0) return drawn
+    const mapped = mapSelectionToDisplay(source, this.columnView)
+    this.o.state.drawnSelection = mapped
+    return mapped
   }
   /** Takes a selection as drawn; the state and the owner get it in the result's rows and columns. */
   private select(selection: GridSelection): void {
     if (!this.rotated) {
-      if (selection === this.o.state.selection) return
-      this.o.state.selection = selection
+      if (this.columnView.isDefault) {
+        if (selection === this.o.state.selection) return
+        this.o.state.drawnSelection = undefined
+        this.o.state.selection = selection
+      } else {
+        if (selection === this.o.state.drawnSelection) return
+        this.o.state.drawnSelection = selection
+        this.o.state.selection = mapSelectionToDescriptor(selection, this.columnView)
+      }
     } else {
       if (selection === this.selection()) return
+      this.o.state.drawnSelection = undefined
       this.turnedTo = selection
       this.o.state.selection = this.turnedFrom = rotateSelection(selection)
     }
@@ -1052,7 +1208,8 @@ export class GridView {
   private offsetsFor(row: number, column: number, rowHeader: number) {
     return ensureVisible({
       virtualTop: this.pendingTop ?? this.offsets.virtualTop, scrollLeft: this.pendingLeft ?? this.offsets.scrollLeft, viewportWidth: this.viewportWidth,
-      viewportHeight: this.viewportHeight, rowHeader, layout: this.layout, rows: this.drawnRows()
+      viewportHeight: this.viewportHeight, rowHeader, layout: this.layout, rows: this.drawnRows(),
+      ...(this.pinnedCount > 0 ? { pinnedCount: this.pinnedCount, pinnedWidth: this.pinnedWidth } : {})
     }, row, column)
   }
 
@@ -1108,7 +1265,8 @@ export class GridView {
     if (!target || this.pendingMatch) return
     for (const slot of this.rowSlots) {
       if (!slot.shown || slot.row !== target.row) continue
-      const cell = slot.cells.find(cell => cell.shown && cell.column === target.column)
+      const cell = slot.pinnedCells?.find(cell => cell.shown && cell.column === target.column)
+        ?? slot.cells.find(cell => cell.shown && cell.column === target.column)
       if (!cell) break
       this.outerReveal = undefined
       const { el } = cell, { row, column } = target
@@ -1189,7 +1347,9 @@ export class GridView {
     const range = this.lastRange
     if (range && this.rowSlots.length > 0 && this.ring) {
       const slot = this.rowSlots[slotOf(this.ring, range.firstRow, this.rowSlots.length)]
-      const first = slot.shown && slot.row === range.firstRow ? slot.cells.find(cell => cell.shown && cell.column === range.firstColumn) : undefined
+      const first = slot.shown && slot.row === range.firstRow
+        ? (slot.pinnedCells?.find(cell => cell.shown) ?? slot.cells.find(cell => cell.shown && cell.column === range.firstColumn))
+        : undefined
       if (first) return first.el
     }
     return this.head
@@ -1294,7 +1454,8 @@ export class GridView {
       || (scroller.offsetHeight === scroller.clientHeight && scroller.scrollWidth > scroller.clientWidth && y >= this.viewportHeight - g.overlayScrollBar)
   }
   private hitAt(x: number, y: number, clamp = false) {
-    return hitTest(x, y, { viewport: { top: this.offsets.virtualTop, left: this.offsets.scrollLeft, width: this.viewportWidth, height: this.viewportHeight }, rows: this.drawnRows(), layout: this.layout, rowHeader: this.rowHeader, clamp, frozenResize: this.rotated })
+    const pinned = this.pinnedCount > 0 ? { count: this.pinnedCount, width: this.pinnedWidth } : undefined
+    return hitTest(x, y, { viewport: { top: this.offsets.virtualTop, left: this.offsets.scrollLeft, width: this.viewportWidth, height: this.viewportHeight }, rows: this.drawnRows(), layout: this.layout, rowHeader: this.rowHeader, clamp, frozenResize: this.rotated, ...(pinned ? { pinned } : {}) })
   }
 
   /** Native scrolling (including a cell's scrollIntoView) can precede its scroll event and our next frame. A press must
@@ -1386,8 +1547,8 @@ export class GridView {
     this.endDrag()
     // A link opens on a single click: the second press of a double-click lands before the first one's tab has opened.
     if (drag.dragging || drag.modifiers || drag.hit.kind !== 'cell' || this.clicks > 1) return
-    const row = this.rotated ? drag.hit.column : drag.hit.row, column = this.rotated ? drag.hit.row : drag.hit.column
-    if (this.links[column] && !this.emptyLink(row, column)) this.o.onOpenValue?.(row, column)
+    const row = this.rotated ? drag.hit.column : drag.hit.row, column = this.rotated ? drag.hit.row : this.descriptorCol(drag.hit.column)
+    if (column >= 0 && this.links[column] && !this.emptyLink(row, column)) this.o.onOpenValue?.(row, column)
   }
 
   private endDrag(): void {
@@ -1412,7 +1573,9 @@ export class GridView {
    *  name cell names. */
   private buttonColumn(button: Element): number {
     const slot = this.slots.get(button.parentElement!)
-    return this.rotated ? slot?.row?.row ?? -1 : slot?.header?.column ?? -1
+    if (this.rotated) return slot?.row?.row ?? -1
+    const displayCol = slot?.header?.column ?? -1
+    return displayCol >= 0 ? this.descriptorCol(displayCol) : -1
   }
 
   /** A press on a header's right border: the column follows the pointer (a new resize stops a running fit). */
@@ -1428,8 +1591,9 @@ export class GridView {
         : { pointerId, column, x0: x, width0: this.layout.width(column), wasUserSized: true, x, applied: x }
     } else {
       const userSized = this.o.state.userSized ??= new Set()
-      this.resizing = { pointerId, column, x0: x, width0: this.layout.width(column), wasUserSized: userSized.has(column), x, applied: x }
-      userSized.add(column)
+      const descCol = this.descriptorCol(column)
+      this.resizing = { pointerId, column, x0: x, width0: this.layout.width(column), wasUserSized: descCol >= 0 && userSized.has(descCol), x, applied: x }
+      if (descCol >= 0) userSized.add(descCol)
     }
     this.root.classList.add('rg-resizing')
     try { this.root.setPointerCapture(pointerId) } catch { /* A synthetic pointer has nothing to capture. */ }
@@ -1449,10 +1613,21 @@ export class GridView {
       }
     } else {
       if (restore) this.layout.setWidth(resize.column, resize.width0)
-      if (!this.rotated && !resize.wasUserSized && this.layout.width(resize.column) === resize.width0) this.o.state.userSized?.delete(resize.column)
+      if (!this.rotated && !resize.wasUserSized && this.layout.width(resize.column) === resize.width0) {
+        const descCol = this.descriptorCol(resize.column)
+        if (descCol >= 0) this.o.state.userSized?.delete(descCol)
+      }
     }
     if (this.root.hasPointerCapture?.(resize.pointerId)) { try { this.root.releasePointerCapture(resize.pointerId) } catch { /* Already released. */ } }
     this.schedule()
+  }
+  /** Maximum width a pinned display column may take while keeping total pinned width within the 60% viewport cap. */
+  private maxPinnedWidthFor(displayColumn: number): number {
+    const cap = pinnedWidthCap(this.viewportWidth, this.rowHeader)
+    if (!Number.isFinite(cap)) return g.columnMaxWidth
+    let others = 0
+    for (let i = 0; i < this.pinnedCount; i++) if (i !== displayColumn) others += this.layout.width(i)
+    return Math.max(g.columnMinWidth, Math.floor(cap - others))
   }
   /** Once a frame while resizing: the dragged border's column takes the pointer's offset, within [32, 3,000]. */
   private resizeStep(): void {
@@ -1460,7 +1635,13 @@ export class GridView {
     if (!resize || resize.x === resize.applied) return
     resize.applied = resize.x
     if (resize.column === frozenColumn) this.setNameWidth(resize.width0 + resize.x - resize.x0)
-    else this.layout.setWidth(resize.column, resize.width0 + resize.x - resize.x0)
+    else {
+      let desired = resize.width0 + resize.x - resize.x0
+      if (!this.rotated && resize.column >= 0 && resize.column < this.pinnedCount) {
+        desired = Math.min(desired, this.maxPinnedWidthFor(resize.column))
+      }
+      this.layout.setWidth(resize.column, desired)
+    }
   }
   /** A transposed grid's name column takes a width of the user's (a drag, a fit), kept in the state; the frame lays it out. */
   private setNameWidth(width: number): void {
@@ -1492,9 +1673,9 @@ export class GridView {
       if (!this.o.onPreviewCell || this.gestures.hasModifier(event)) return
       const hit = this.hitAt(point.x, point.y)
       if (hit?.kind !== 'cell') return
-      const row = this.rotated ? hit.column : hit.row, column = this.rotated ? hit.row : hit.column
+      const row = this.rotated ? hit.column : hit.row, column = this.rotated ? hit.row : this.descriptorCol(hit.column)
       // Active link cells (plan/XML/JSON/live link) already handled click 1 in pointerUp; never fire twice or preview a plan link on double-click.
-      if (this.links[column] && !this.emptyLink(row, column)) return
+      if (column < 0 || (this.links[column] && !this.emptyLink(row, column))) return
       this.o.onPreviewCell(row, column)
       return
     }
@@ -1503,7 +1684,7 @@ export class GridView {
     // Transposed, the corner's border fits the name column to its names, and a header's its drawn column, which is a row.
     if (hit.column === frozenColumn) this.fitNames()
     else if (this.rotated) this.fitRow(hit.column)
-    else this.fitColumn(hit.column)
+    else { const descCol = this.descriptorCol(hit.column); if (descCol >= 0) this.fitColumn(descCol) }
   }
   /**
    * Fits a column to its header and the widest display text of its first 4,096 rows and the rows in view, measured by
@@ -1531,9 +1712,16 @@ export class GridView {
       done()
       let chars = 0
       for (const result of results) chars = Math.max(chars, result.widths[0] ?? 0)
+      chars += this.decorationExtraChars(column, this.rows())
       const userSized = this.o.state.userSized ??= new Set()
       userSized.add(column)
-      this.layout.setWidth(column, fitWidth(this.headerTextWidth(column), chars, this.charWidth))
+      let nextWidth = fitWidth(this.headerTextWidth(column), chars, this.charWidth)
+      const displayCol = this.displayCol(column)
+      if (displayCol >= 0 && displayCol < this.pinnedCount) {
+        nextWidth = Math.min(nextWidth, this.maxPinnedWidthFor(displayCol))
+      }
+      if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
+      else this.layout.setWidth(column, nextWidth)
       this.schedule()
     }, error => {
       if (abort.signal.aborted || this.disposed) return
@@ -1589,7 +1777,10 @@ export class GridView {
       const above = g.headerHeight - drag.y, below = drag.y - height
       if (above > 0 || below > 0) dy = Math.min(40, 1 + Math.floor(Math.max(above, below) / 16)) * (above > 0 ? -1 : 1) * g.rowHeight
     }
-    const before = rowHeader - drag.x, after = drag.x - width
+    const dragHitCol = 'column' in drag.hit ? drag.hit.column : -1
+    const leftEdge = !this.rotated && this.pinnedCount > 0 && dragHitCol >= this.pinnedCount && this.offsets.scrollLeft > 0
+      ? rowHeader + this.pinnedWidth : rowHeader
+    const before = leftEdge - drag.x, after = drag.x - width
     if (before > 0 || after > 0) dx = Math.min(240, 16 + 2 * Math.max(before, after)) * (before > 0 ? -1 : 1)
     return { dy, dx, outerDy }
   }
@@ -1618,15 +1809,18 @@ export class GridView {
     this.hovered = element ?? undefined
     if (!element) return
     let title = ''
-    if (slot?.header && slot.header.column >= 0) title = this.rotated ? this.rowTitle(slot.header.column, slot.header.label) : this.headerTitle(slot.header.column)
-    else if (slot?.cell) {
+    if (slot?.header && slot.header.column >= 0) {
+      if (this.rotated) title = this.rowTitle(slot.header.column, slot.header.label)
+      else { const descCol = this.descriptorCol(slot.header.column); if (descCol >= 0) title = this.headerTitle(descCol) }
+    } else if (slot?.cell) {
       const bits = slot.cell.bits
+      const descCol = this.rotated ? Math.max(0, slot.row?.row ?? 0) : this.descriptorCol(slot.cell.column)
       if (bits & LOAD) title = ''
       else if (bits & ERR) title = 'This value could not be read and is shown as NULL.'
-      else if (bits & TRUNC) title = `This value was truncated at ${this.truncationLimit(this.rotated ? Math.max(0, slot.row?.row ?? 0) : slot.cell.column)}.`
+      else if (bits & TRUNC && descCol >= 0) title = `This value was truncated at ${this.truncationLimit(descCol)}.`
       // A live table's link opens what it names (an Agent job, AG-16), which may be a tab already open.
-      else if (bits & LINK) {
-        const linkRole = this.descriptor.columns[this.rotated ? Math.max(0, slot.row?.row ?? 0) : slot.cell.column]?.role
+      else if (bits & LINK && descCol >= 0) {
+        const linkRole = this.descriptor.columns[descCol]?.role
         title = linkRole === 'link' ? 'Open (Enter)' : (linkRole === 'plan' || !this.o.onPreviewCell) ? 'Open in a new tab (Enter)' : 'Preview cell (Enter)'
       }
     } else if (this.rotated && slot?.row && slot.row.row >= 0) title = this.headerTitle(slot.row.row)
@@ -1636,7 +1830,8 @@ export class GridView {
   private headerTitle(column: number): string {
     const info = this.descriptor.columns[column]
     const cue = this.diff ? headerCues[(this.o.diffChanged?.[column] ? 1 : 0) | (this.o.diffKeys?.[column] ? 2 : 0)] : ''
-    return `${columnTitle(info.name)} (${this.types[column]}, ${info.nullable ? 'null' : 'not null'})${cue ? '\n' + cue : ''}`
+    const pinned = !this.rotated && this.columnView.isPinned(column) ? ' · Pinned' : ''
+    return `${columnTitle(info.name)} (${this.types[column]}, ${info.nullable ? 'null' : 'not null'})${pinned}${cue ? '\n' + cue : ''}`
   }
   /** A transposed header's tooltip: the row it stands for, and the header column's value when that is what it shows. */
   private rowTitle(row: number, label: string): string {
@@ -1740,9 +1935,94 @@ export class GridView {
     el.style.display = 'none'
     el.append(text)
     parent.append(el)
-    const cell: CellSlot = { el, text, column: -1, bits: 0, value: '', old: undefined, oldBits: 0, mode: 'none', marked: false, label: '', shown: false, left: Number.NaN, width: -1 }
+    const cell: CellSlot = { el, text, column: -1, bits: 0, value: '', old: undefined, oldBits: 0, mode: 'none', decorKey: '', marked: false, label: '', shown: false, left: Number.NaN, width: -1 }
     this.slots.set(el, { cell, ...row ? { row } : {} })
     return cell
+  }
+
+  private createHeaderSlot(parent: HTMLElement, pinned = false): HeaderSlot {
+    const doc = parent.ownerDocument, el = doc.createElement('div'), nameEl = doc.createElement('span'), text = doc.createTextNode(''), typeEl = doc.createElement('span'), type = doc.createTextNode('')
+    el.className = pinned ? 'rg-ch is-pinned' : 'rg-ch'
+    el.setAttribute('role', 'columnheader')
+    el.style.display = 'none'
+    if (pinned) {
+      const pinBadge = doc.createElement('span')
+      pinBadge.className = 'rg-cp ' + codiconClass('pinned')
+      pinBadge.setAttribute('aria-hidden', 'true')
+      el.append(pinBadge)
+    }
+    nameEl.className = 'rg-cn'
+    nameEl.append(text)
+    typeEl.className = 'rg-ct'
+    typeEl.setAttribute('aria-hidden', 'true')
+    typeEl.append(type)
+    el.append(nameEl, typeEl)
+    // A transposed grid's headers stand for rows, and there is nothing to sort or filter a row by: the buttons are in
+    // its name cells.
+    const sort = this.o.onSort && !this.rotated ? this.sortButton(el) : undefined
+    const funnel = this.o.onFilter && !this.rotated ? this.funnelButton(el) : undefined
+    if (funnel) el.classList.add('fb')
+    parent.append(el)
+    const header: HeaderSlot = { el, text, type, column: -1, sel: false, mark: 0, shown: false, left: Number.NaN, width: -1, label: '', highlight: 0, size: '', cue: 0, ...sort ? { sort } : {}, ...funnel ? { funnel } : {} }
+    this.slots.set(el, { header })
+    return header
+  }
+
+  /** Lazily mounts or tears down the DOM-pooled pinned-left header and sticky in-row pinned cells. Zero DOM overhead when pinnedCount === 0. */
+  private syncPinnedPools(pinnedCount: number): boolean {
+    if (pinnedCount <= 0) {
+      if (!this.pinnedHeadEl && this.pinnedCellsPerRow === 0 && !this.root.classList.contains('has-pin')) return false
+      this.pinnedHeadEl?.remove()
+      this.pinnedHeadEl = undefined
+      this.pinnedHeaderSlots = []
+      this.pinnedCellsPerRow = 0
+      for (const slot of this.rowSlots) {
+        slot.pinnedEl?.remove()
+        slot.pinnedEl = undefined
+        slot.pinnedCells = undefined
+      }
+      this.root.classList.remove('has-pin')
+      this.root.style.removeProperty('--rg-pinw')
+      return true
+    }
+    let changed = false
+    const doc = this.scroller.ownerDocument
+    if (!this.root.classList.contains('has-pin')) this.root.classList.add('has-pin')
+    if (!this.pinnedHeadEl) {
+      const headPin = doc.createElement('div')
+      headPin.className = 'rg-head-pin'
+      headPin.setAttribute('role', 'presentation')
+      this.corner.after(headPin)
+      this.pinnedHeadEl = headPin
+      changed = true
+    }
+    if (this.pinnedHeaderSlots.length !== pinnedCount) {
+      while (this.pinnedHeaderSlots.length < pinnedCount) this.pinnedHeaderSlots.push(this.createHeaderSlot(this.pinnedHeadEl, true))
+      while (this.pinnedHeaderSlots.length > pinnedCount) this.pinnedHeaderSlots.pop()!.el.remove()
+      for (const header of this.pinnedHeaderSlots) header.column = -1
+      changed = true
+    }
+    if (this.pinnedCellsPerRow !== pinnedCount || this.rowSlots.some(slot => !slot.pinnedEl)) {
+      for (const slot of this.rowSlots) {
+        if (!slot.pinnedEl) {
+          const pel = doc.createElement('div')
+          pel.className = pinRowClasses[slot.odd ? 1 : 0][slot.tone][slot.highlight]
+          pel.setAttribute('role', 'presentation')
+          slot.header.after(pel)
+          this.slots.set(pel, { row: slot })
+          slot.pinnedEl = pel
+          slot.pinnedCells = []
+          slot.row = -1
+        }
+        const cells = slot.pinnedCells!
+        while (cells.length < pinnedCount) cells.push(this.createCell(slot.pinnedEl, slot))
+        while (cells.length > pinnedCount) cells.pop()!.el.remove()
+        for (const cell of cells) cell.column = -1
+      }
+      this.pinnedCellsPerRow = pinnedCount
+      changed = true
+    }
+    return changed
   }
 
   /** Grows the pools to cover the frame; shrinks them only when more than 25 % too large. */
@@ -1759,7 +2039,7 @@ export class GridView {
     }
     if (rowSlots > this.rowSlots.length || rowSlots < this.rowSlots.length * (1 - g.poolSlack)) {
       while (this.rowSlots.length < rowSlots) this.rowSlots.push(this.createRow())
-      while (this.rowSlots.length > rowSlots) { const slot = this.rowSlots.pop()!; slot.el.remove(); slot.mark?.el.remove() }
+      while (this.rowSlots.length > rowSlots) { const slot = this.rowSlots.pop()!; slot.el.remove(); slot.mark?.el.remove(); slot.pinnedEl?.remove() }
       for (const slot of this.rowSlots) slot.row = -1
       // The ring starts again in slot order.
       this.ring = undefined
@@ -1770,27 +2050,7 @@ export class GridView {
     }
     const headers = cellsPerRow
     if (headers > this.headerSlots.length || headers < this.headerSlots.length * (1 - g.poolSlack)) {
-      while (this.headerSlots.length < headers) {
-        const doc = this.head.ownerDocument, el = doc.createElement('div'), nameEl = doc.createElement('span'), text = doc.createTextNode(''), typeEl = doc.createElement('span'), type = doc.createTextNode('')
-        el.className = 'rg-ch'
-        el.setAttribute('role', 'columnheader')
-        el.style.display = 'none'
-        nameEl.className = 'rg-cn'
-        nameEl.append(text)
-        typeEl.className = 'rg-ct'
-        typeEl.setAttribute('aria-hidden', 'true')
-        typeEl.append(type)
-        el.append(nameEl, typeEl)
-        // A transposed grid's headers stand for rows, and there is nothing to sort or filter a row by: the buttons are in
-        // its name cells.
-        const sort = this.o.onSort && !this.rotated ? this.sortButton(el) : undefined
-        const funnel = this.o.onFilter && !this.rotated ? this.funnelButton(el) : undefined
-        if (funnel) el.classList.add('fb')
-        this.head.append(el)
-        const header: HeaderSlot = { el, text, type, column: -1, sel: false, mark: 0, shown: false, left: Number.NaN, width: -1, label: '', highlight: 0, size: '', cue: 0, ...sort ? { sort } : {}, ...funnel ? { funnel } : {} }
-        this.slots.set(el, { header })
-        this.headerSlots.push(header)
-      }
+      while (this.headerSlots.length < headers) this.headerSlots.push(this.createHeaderSlot(this.head, false))
       while (this.headerSlots.length > headers) this.headerSlots.pop()!.el.remove()
       for (const header of this.headerSlots) header.column = -1
       changed = true
@@ -1825,7 +2085,10 @@ export class GridView {
       } else {
         for (let column = 0; column < this.columns; column++) {
           if (state.userSized?.has(column)) continue
-          this.layout.setWidth(column, initialWidth(this.headerTextWidth(column), withPrevious(widths[column] ?? 0, widths[this.previousOf(column)] ?? 0), this.charWidth))
+          const extra = this.decorationExtraChars(column, measured)
+          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious((widths[column] ?? 0) + extra, widths[this.previousOf(column)] ?? 0), this.charWidth)
+          if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
+          else this.layout.setWidth(column, nextWidth)
         }
       }
       kept.sized = true
@@ -1886,11 +2149,21 @@ export class GridView {
     for (let at: Element | null = element; at && at !== this.root; at = at.parentElement) {
       const slot = this.slots.get(at)
       if (!slot) continue
-      if (slot.header) return slot.header.column < 0 ? undefined : this.rotated ? { row: slot.header.column } : { column: slot.header.column }
+      if (slot.header) {
+        if (slot.header.column < 0) return undefined
+        if (this.rotated) return { row: slot.header.column }
+        const descCol = this.descriptorCol(slot.header.column)
+        return descCol >= 0 ? { column: descCol } : undefined
+      }
       const row = slot.row && slot.row.row >= 0 ? slot.row.row : undefined
       // A comparison's row says whether it has a possible match, for Go to Possible Match in its menu.
       const partner = row !== undefined && this.diff && partnerKind(this.diffTone(row)) ? { partner: true } : {}
-      if (slot.cell) return row === undefined || slot.cell.column < 0 ? undefined : this.rotated ? { row: slot.cell.column, column: row } : { row, column: slot.cell.column, ...partner }
+      if (slot.cell) {
+        if (row === undefined || slot.cell.column < 0) return undefined
+        if (this.rotated) return { row: slot.cell.column, column: row }
+        const descCol = this.descriptorCol(slot.cell.column)
+        return descCol >= 0 ? { row, column: descCol, ...partner } : undefined
+      }
       return row === undefined ? undefined : this.rotated ? { column: row } : { row, ...partner }
     }
     return undefined
@@ -2025,11 +2298,31 @@ export class GridView {
     const containerY = rowsContainerY(model, top, virtualTop, baseRow)
     if (containerY !== this.containerY) {
       this.containerY = containerY
-      this.rowsEl.style.transform = this.marksRows.style.transform = `translateY(${containerY}px)`
+      const translate = `translateY(${containerY}px)`
+      this.rowsEl.style.transform = this.marksRows.style.transform = translate
     }
+    // Effective pinned columns for this frame (clamped to <= 8 and <= 60% viewport width; 0 when transposed or unmodified).
+    const nextPinnedCount = this.rotated || this.columnView.pinnedCount === 0 ? 0 : effectivePinnedCount(this.columnView, this.layout, width, rowHeader)
+    const nextPinnedWidth = nextPinnedCount > 0 ? this.layout.xOf(nextPinnedCount) : 0
+    if (nextPinnedCount !== this.pinnedCount || nextPinnedWidth !== this.pinnedWidth) {
+      this.pinnedCount = nextPinnedCount
+      this.pinnedWidth = nextPinnedWidth
+      if (nextPinnedCount > 0) this.root.style.setProperty('--rg-pinw', nextPinnedWidth + 'px')
+      columnsMoved = true
+    }
+    const pinnedSpan = nextPinnedCount > 0 ? { count: nextPinnedCount, width: nextPinnedWidth } : undefined
     // SSMS's current cell: once rows arrive, the first cell is selected until another is chosen, so Copy, Shift+click
     // and the keys start from it and screen readers hear it. It is not announced as a selection change.
-    if (drawnRows > 0 && drawnColumns > 0 && !this.sourceSelection()) { state.selection = firstCell(this.o.entry); this.o.onFirstCell?.() }
+    if (drawnRows > 0 && drawnColumns > 0 && !this.sourceSelection()) {
+      const initial = firstCell(this.o.entry)
+      if (!this.rotated && !this.columnView.isDefault) {
+        state.drawnSelection = initial
+        state.selection = mapSelectionToDescriptor(initial, this.columnView)
+      } else {
+        state.selection = initial
+      }
+      this.o.onFirstCell?.()
+    }
     if (this.rotated) this.keepActiveDrawn()
 
     this.dragSelect()
@@ -2072,24 +2365,26 @@ export class GridView {
         bodyRows = Math.ceil(Math.max(0, fallbackHeight - g.headerHeight) / g.rowHeight)
       }
     }
-    let range = visibleRange(viewport, drawnRows, this.layout, rowHeader, overscan)
+    let range = visibleRange(viewport, drawnRows, this.layout, rowHeader, overscan, pinnedSpan)
     // A very large view of narrow columns (a 4K screen) keeps less in reserve: every pooled cell costs style, layout and
     // paint when a jump rewrites them all.
-    if ((bodyRows + 1 + 2 * overscan.rows) * (range.lastColumn - range.firstColumn + 1) > g.poolCells) {
+    const scrollableCount = Math.max(0, range.lastColumn - range.firstColumn + 1)
+    if ((bodyRows + 1 + 2 * overscan.rows) * (scrollableCount + nextPinnedCount) > g.poolCells) {
       overscan = { rows: g.reducedOverscanRows, columns: g.reducedOverscanColumns }
-      range = visibleRange(viewport, drawnRows, this.layout, rowHeader, overscan)
+      range = visibleRange(viewport, drawnRows, this.layout, rowHeader, overscan, pinnedSpan)
     }
     // A transposed result with no rows has no column to draw, and still names its columns down the frozen one.
     if (this.rotated && drawnColumns === 0) range = { ...visibleRange(viewport, drawnRows, oneColumn, rowHeader, overscan), firstColumn: 0, lastColumn: -1 }
     this.lastRange = range
     // An empty result still shows its column headers.
-    const headerRange = drawnRows > 0 ? range : visibleRange({ top: 0, left, width, height }, 1, this.layout, rowHeader, overscan)
+    const headerRange = drawnRows > 0 ? range : visibleRange({ top: 0, left, width, height }, 1, this.layout, rowHeader, overscan, pinnedSpan)
     if (snapshot.state !== 'lost' && snapshot.state !== 'released') {
       // The reads are asked for in the result's rows and columns. Transposed, the rows run across, so a scroll too fast to
       // read is one across them.
       const view = this.sourceRange(range)
       const moved = this.rotated ? range.firstColumn - this.lastFirstColumn : offsets.topRow - this.lastTopRow
-      const again = this.data.ensure(view, available, moved, Math.max(1, this.rotated ? range.lastColumn - range.firstColumn + 1 : bodyRows), state.selection?.active)
+      const tileCols = this.visibleTileColumns(range, nextPinnedCount)
+      const again = this.data.ensure(view, available, moved, Math.max(1, this.rotated ? range.lastColumn - range.firstColumn + 1 : bodyRows), state.selection?.active, tileCols)
       if (again) this.schedule()
       if (!this.rotated || view.lastRow >= view.firstRow) this.sizes?.ensure(view.firstRow, view.lastRow)
     }
@@ -2097,8 +2392,9 @@ export class GridView {
     this.lastFirstColumn = range.firstColumn
     const tileError = this.data.error, expired = tileError !== undefined && this.data.expired ? true : undefined
     if (tileError !== this.status.tileError || expired !== this.status.expired) this.setStatus({ ...this.status, tileError, expired })
-    const visibleColumns = headerRange.lastColumn - headerRange.firstColumn + 1
+    const visibleColumns = Math.max(0, headerRange.lastColumn - headerRange.firstColumn + 1)
     if (this.pools(bodyRows + 1 + 2 * overscan.rows, Math.max(1, visibleColumns))) columnsMoved = true
+    if (this.syncPinnedPools(nextPinnedCount)) columnsMoved = true
     this.paint(range, headerRange, drawnRows, drawnColumns, rebased, columnsMoved, scrollMoved)
     if (this.rotated) this.paintBands(headerRange, Math.max(0, Math.min(height - g.headerHeight, drawnRows * g.rowHeight - virtualTop)))
     this.aria(snapshot.state, rows)
@@ -2113,6 +2409,7 @@ export class GridView {
   private keepActiveDrawn(): void {
     const selection = this.sourceSelection(), last = wire.transpose.maxRows - 1
     if (!selection || selection.active.row <= last) return
+    this.o.state.drawnSelection = undefined
     this.o.state.selection = { ...selection, active: { row: last, column: selection.active.column } }
     this.o.onSelection(this.o.state.selection)
   }
@@ -2133,7 +2430,7 @@ export class GridView {
    *  result's own rows and columns (paintCell is where a cell's place becomes the result's). */
   private paint(range: VisibleRange, headerRange: VisibleRange, rows: number, columns: number, rebased: boolean, columnsMoved: boolean, scrollMoved: boolean): void {
     const selection = this.selection()
-    const window: CellRange = { top: range.firstRow, bottom: range.lastRow, left: range.firstColumn, right: range.lastColumn }
+    const window: CellRange = { top: range.firstRow, bottom: range.lastRow, left: this.pinnedCount > 0 ? 0 : range.firstColumn, right: Math.max(range.lastColumn, this.pinnedCount - 1) }
     const ranges = selection ? windowRanges(selection, rows, columns, window) : []
     const active = selection && rows > 0 && columns > 0 ? { row: Math.min(selection.active.row, rows - 1), column: Math.min(selection.active.column, columns - 1) } : undefined
     const tiles = new Map<number, RowWindow | null>()
@@ -2192,7 +2489,7 @@ export class GridView {
       const toned = active && !this.rotated ? this.activeTone(active.row) : undefined
       // A comparison's changed cell names its column and its values: one row per entry "Price, changed from 5120.00 to
       // 4980.00", in two rows "Price, old value 5120.00" on the − half and "Price, new value 4980.00" on the + half.
-      const changedName = bits & CHG && active ? this.changedName(activeCell, active.row, active.column) : undefined
+      const changedName = bits & CHG && active ? this.changedName(activeCell, active.row, this.descriptorCol(active.column)) : undefined
       const diff = changedName ? '' : bits & CHG ? ', changed' : bits & SOFT ? ', differs only by collation' : ''
       const label = bits & LOAD ? (bits & ERR ? 'Not loaded, use Retry to read these rows again' : 'Loading') : (changedName ?? displayText(activeCell.value) + (bits & ERR ? ', could not be read' : bits & NULL ? ', null value' : ''))
         + (bits & TRUNC ? ', truncated' : '') + (bits & LINK ? ', link, press Enter to open' : '') + (bits & HIT ? ', search match' : '') + diff + (toned && !changedName ? ', ' + toned : '')
@@ -2270,6 +2567,7 @@ export class GridView {
         slot.el.setAttribute('aria-rowindex', String(row + 2))
         slot.gutterKey = '\0'
         for (const cell of slot.cells) cell.column = -1
+        if (slot.pinnedCells) for (const cell of slot.pinnedCells) cell.column = -1
         slot.pin.column = -1
       }
       const top = slot === this.pinSlot && this.model?.mode === 'virtual' && Math.abs(row - this.baseRow) > 50_000 ? -1000 : rowTop(row, this.baseRow)
@@ -2289,7 +2587,9 @@ export class GridView {
     const odd = row % 2 === 1, tone = slot.toneOf, highlight = this.rotated ? 0 : colorAt(this.highlights, row)
     if (odd !== slot.odd || tone !== slot.tone || highlight !== slot.highlight) {
       slot.odd = odd
-      slot.el.className = rowClasses[odd ? 1 : 0][tone][highlight]
+      const rowClass = rowClasses[odd ? 1 : 0][tone][highlight]
+      slot.el.className = rowClass
+      if (slot.pinnedEl) slot.pinnedEl.className = pinRowClasses[odd ? 1 : 0][tone][highlight]
       if (highlight !== slot.highlight) {
         if (highlight) slot.header.setAttribute('aria-description', highlightLabel(highlight))
         else slot.header.removeAttribute('aria-description')
@@ -2306,14 +2606,22 @@ export class GridView {
     const perRow = slot.cells.length
     // One row per entry, a changed entry's changed cells draw their previous value before the new one (old → new).
     const old = this.diff && this.diff.old >= 0 && rowTones[tone - 1] === 'changed' ? this.diff.old : -1
+    // Paint pinned left cells (pooled in slot.pinnedCells) when pinnedCount > 0.
+    if (slot.pinnedCells && this.pinnedCount > 0) {
+      for (let column = 0; column < this.pinnedCount; column++) {
+        const cell = slot.pinnedCells[column]
+        this.paintCell(cell, row, column, ranges, active, tile, columnsMoved, slot.cellMarks, old, true)
+        if (cell.bits & ACT) activeCell = cell
+      }
+    }
     for (let column = range.firstColumn; column <= range.lastColumn; column++) {
       const cell = slot.cells[column % perRow]
-      this.paintCell(cell, row, column, ranges, active, tile, columnsMoved, slot.cellMarks, old)
+      this.paintCell(cell, row, column, ranges, active, tile, columnsMoved, slot.cellMarks, old, false)
       if (cell.bits & ACT) activeCell = cell
     }
     for (const cell of slot.cells) if (cell.column < range.firstColumn || cell.column > range.lastColumn) this.hideCell(cell)
-    if (active && active.row === row && (active.column < range.firstColumn || active.column > range.lastColumn)) {
-      this.paintCell(slot.pin, row, active.column, ranges, active, tile, columnsMoved, slot.cellMarks, old)
+    if (active && active.row === row && !activeCell) {
+      this.paintCell(slot.pin, row, active.column, ranges, active, tile, columnsMoved, slot.cellMarks, old, false)
       activeCell = slot.pin
     } else this.hideCell(slot.pin)
     return activeCell
@@ -2436,7 +2744,8 @@ export class GridView {
     const gutter = loaded ? diffGutter(mark, left, right, this.o.diffSides, tone, { shown: this.gaps.shown, trailing }) : undefined
     // Changes only: a dashed rule over the row after a hidden run, and under the last row before a trailing one.
     const gap = [gutter?.above ? 'above' : '', gutter?.below ? 'below' : ''].filter(Boolean).join(' ')
-    for (const el of slot.mark ? [slot.el, slot.mark.el] : [slot.el]) {
+    const gapTargets = slot.mark ? (slot.pinnedEl ? [slot.el, slot.mark.el, slot.pinnedEl] : [slot.el, slot.mark.el]) : [slot.el]
+    for (const el of gapTargets) {
       if (gap) el.dataset.gap = gap
       else delete el.dataset.gap
     }
@@ -2448,17 +2757,17 @@ export class GridView {
   }
 
   private paintCell(cell: CellSlot, row: number, column: number, ranges: readonly CellRange[], active: { row: number; column: number } | undefined,
-    tile: (row: number, column: number) => RowWindow | null, columnsMoved: boolean, cellMarks?: ReadonlyMap<number, number>, old = -1): void {
+    tile: (row: number, column: number) => RowWindow | null, columnsMoved: boolean, cellMarks?: ReadonlyMap<number, number>, old = -1, pinned = false): void {
     if (cell.column !== column || columnsMoved) {
       if (cell.column !== column) { cell.column = column; cell.el.setAttribute('aria-colindex', String(column + 2)) }
-      const left = this.rowHeader + this.layout.xOf(column), width = this.layout.width(column)
+      const left = (pinned ? 0 : this.rowHeader) + this.layout.xOf(column), width = this.layout.width(column)
       if (left !== cell.left) { cell.left = left; cell.el.style.left = left + 'px' }
       if (width !== cell.width) { cell.width = width; cell.el.style.width = width + 'px' }
     }
     if (!cell.shown) { cell.shown = true; cell.el.style.display = '' }
     let bits = 0, value = ''
     // The cell's place in the result: its text, link and marks are read there; the selection and the active cell are as drawn.
-    const sourceRow = this.rotated ? column : row, sourceColumn = this.rotated ? row : column
+    const sourceRow = this.rotated ? column : row, sourceColumn = this.rotated ? row : this.descriptorCol(column)
     const window = tile(sourceRow, sourceColumn)
     if (!window || sourceRow - window.first >= window.count) {
       bits = LOAD
@@ -2489,13 +2798,17 @@ export class GridView {
     // A changed cell of a one-row comparison: its previous value, once its tile is read (until then the new value alone).
     const read = old >= 0 && bits & CHG && !(bits & LOAD) ? this.previousCell(sourceRow, old + sourceColumn, tile) : undefined
     const previous = read === undefined ? undefined : read.text, previousBits = read?.bits ?? 0
-    if (value !== cell.value || this.whitespace !== cell.mode || previous !== cell.old || previousBits !== cell.oldBits) {
+    const decor = !(bits & (NULL | ERR | LOAD)) && read === undefined ? this.o.cellDecorator?.(sourceRow, sourceColumn) : undefined
+    const decorKey = decor ? `${decor.dotColor ?? ''}\u001f${decor.badgeTone ?? ''}\u001f${decor.badgeText ?? ''}` : ''
+    if (value !== cell.value || this.whitespace !== cell.mode || previous !== cell.old || previousBits !== cell.oldBits || decorKey !== cell.decorKey) {
       cell.value = value
       cell.mode = this.whitespace
       cell.old = previous
       cell.oldBits = previousBits
+      cell.decorKey = decorKey
       const runs = bits & (NULL | ERR | LOAD) ? undefined : whitespaceRuns(value, this.whitespace)
       if (read !== undefined) this.writeChange(cell, read, displayText(value))
+      else if (decor) this.writeDecorated(cell, decor, displayText(value))
       else if (runs) this.writeMarked(cell, runs)
       else {
         if (cell.marked) { cell.marked = false; cell.el.replaceChildren(cell.text) }
@@ -2503,6 +2816,45 @@ export class GridView {
         cell.text.nodeValue = displayText(value)
       }
     }
+  }
+  /** Extra character cells reserved for cellDecorator's dot and/or badge so short labels do not clip. */
+  private decorationExtraChars(column: number, rowCount: number): number {
+    const decorator = this.o.cellDecorator
+    if (!decorator || rowCount <= 0) return 0
+    const limit = Math.min(rowCount, g.measureInitialRows)
+    let extra = 0
+    for (let row = 0; row < limit; row++) {
+      const decor = decorator(row, column)
+      if (!decor) continue
+      const needed = (decor.dotColor ? 2 : 0) + (decor.badgeText ? decor.badgeText.length + 2 : 0)
+      if (needed > extra) extra = needed
+    }
+    return extra
+  }
+  /** Writes a decorated cell (color dot and/or environment badge before text) using only DOM elements and Text nodes. */
+  private writeDecorated(cell: CellSlot, decor: { readonly dotColor?: string; readonly badgeText?: string; readonly badgeTone?: string }, text: string): void {
+    const doc = cell.el.ownerDocument
+    cell.marked = true
+    const nodes: Node[] = []
+    if (decor.dotColor) {
+      const dot = doc.createElement('span')
+      dot.className = 'rg-cell-dot'
+      dot.style.backgroundColor = decor.dotColor
+      dot.setAttribute('aria-hidden', 'true')
+      nodes.push(dot)
+    }
+    if (decor.badgeText) {
+      const badge = doc.createElement('span')
+      badge.className = 'rg-cell-badge'
+      if (decor.badgeTone) badge.dataset.tone = decor.badgeTone
+      const badgeNode = doc.createTextNode('')
+      badgeNode.nodeValue = decor.badgeText
+      badge.append(badgeNode)
+      nodes.push(badge)
+    }
+    cell.text.nodeValue = text
+    nodes.push(cell.text)
+    cell.el.replaceChildren(...nodes)
   }
   /**
    * Writes a value with its white space marked: its text as Text nodes, and the marks in spans hidden from screen readers,
@@ -2561,75 +2913,86 @@ export class GridView {
     cell.el.removeAttribute('aria-colindex')
   }
 
+  private paintHeaderSlot(header: HeaderSlot, column: number, ranges: readonly CellRange[], columnsMoved: boolean, tile: (row: number, column: number) => RowWindow | null, pinned: boolean): void {
+    const descCol = this.rotated ? column : this.descriptorCol(column)
+    if (header.column !== column || columnsMoved) {
+      if (header.column !== column) {
+        header.column = column
+        // A transposed header stands for a row: its text is written below, each frame.
+        if (this.rotated) header.label = ''
+        else if (descCol >= 0) {
+          const name = this.descriptor.columns[descCol].name
+          header.text.nodeValue = columnTitle(name)
+          header.type.nodeValue = this.showTypes ? this.types[descCol] : ''
+          header.el.classList.toggle('unnamed', !name)
+          header.el.classList.toggle('rg-ch-num', this.numeric[descCol] === 1)
+        }
+        header.el.setAttribute('aria-colindex', String(column + 2))
+        if (header.funnel) header.el.classList.toggle('fb', !this.rotated && descCol >= 0 && this.canFilter(descCol))
+        if (this.hovered === header.el) { this.hovered.removeAttribute('title'); this.hovered = undefined }
+      }
+      const left = (pinned ? 0 : this.rowHeader) + this.layout.xOf(column), width = this.layout.width(column)
+      if (left !== header.left) { header.left = left; header.el.style.left = left + 'px' }
+      if (width !== header.width) {
+        header.width = width
+        header.el.style.width = width + 'px'
+        if (header.sort || header.funnel) header.el.classList.toggle('narrow', width < g.sortButtonMinWidth)
+      }
+      if (pinned) header.el.classList.toggle('is-pin-edge', column === this.pinnedCount - 1)
+    }
+    if (!header.shown) { header.shown = true; header.el.style.display = '' }
+    if (this.rotated) {
+      // Each frame: the header column's value may have been read since, and the row's highlight or size may have changed.
+      const label = this.headerLabel(column, tile)
+      if (label !== header.label) { header.label = label; header.text.nodeValue = label }
+      const highlight = colorAt(this.highlights, column)
+      if (highlight !== header.highlight) {
+        if (header.highlight) header.el.classList.remove('hl', 'hl-' + highlightColors[header.highlight - 1])
+        if (highlight) { header.el.classList.add('hl', 'hl-' + highlightColors[highlight - 1]); header.el.setAttribute('aria-description', highlightLabel(highlight)) }
+        else header.el.removeAttribute('aria-description')
+        header.highlight = highlight
+      }
+      if (this.sizes || header.size) this.paintSize(header, column)
+    }
+    let sel = false
+    for (const item of ranges) if (column >= item.left && column <= item.right) { sel = true; break }
+    if (sel !== header.sel) { header.sel = sel; header.el.classList.toggle('sel', sel) }
+    // A transposed grid marks a matched name in its name cell (paintName).
+    const columns = this.rotated ? undefined : this.searchMarks?.columns, state = columns && descCol >= 0 && descCol < columns.length ? columns[descCol] : 2
+    const mark = state === 2 ? 0 : state === 0 ? 3 : this.searchMarks!.currentColumn === descCol ? 2 : 1
+    if (mark !== header.mark) {
+      if (header.mark) header.el.classList.remove(headerMarks[header.mark])
+      if (mark) header.el.classList.add(headerMarks[mark])
+      header.mark = mark
+    }
+    // A comparison (never transposed) underlines and dots its columns with changes, the cue for changes off-screen, and
+    // marks its key columns ⚷ (CSS); a transposed header's description is its highlight's.
+    const cue = this.diff && descCol >= 0 ? (this.o.diffChanged?.[descCol] ? 1 : 0) | (this.o.diffKeys?.[descCol] ? 2 : 0) : 0
+    if (cue !== header.cue) {
+      header.cue = cue
+      header.el.classList.toggle('chg', (cue & 1) !== 0)
+      header.el.classList.toggle('key', (cue & 2) !== 0)
+      if (cue) header.el.setAttribute('aria-description', headerCues[cue])
+      else header.el.removeAttribute('aria-description')
+      if (this.hovered === header.el && descCol >= 0) header.el.title = this.headerTitle(descCol)
+    }
+    if (header.sort && descCol >= 0) this.paintSort(header.el, header.sort, descCol)
+    if (header.funnel && descCol >= 0) this.paintFunnel(header.funnel, descCol)
+  }
+
   private paintHeaders(range: VisibleRange, ranges: readonly CellRange[], columnsMoved: boolean, tile: (row: number, column: number) => RowWindow | null): void {
+    if (this.pinnedCount > 0 && this.pinnedHeaderSlots.length > 0) {
+      for (let column = 0; column < this.pinnedCount; column++) {
+        this.paintHeaderSlot(this.pinnedHeaderSlots[column], column, ranges, columnsMoved, tile, true)
+      }
+    }
     const count = this.headerSlots.length
     if (count === 0) return
     const used = new Set<HeaderSlot>()
     for (let column = range.firstColumn; column <= range.lastColumn; column++) {
       const header = this.headerSlots[column % count]
       used.add(header)
-      if (header.column !== column || columnsMoved) {
-        if (header.column !== column) {
-          header.column = column
-          // A transposed header stands for a row: its text is written below, each frame.
-          if (this.rotated) header.label = ''
-          else {
-            const name = this.descriptor.columns[column].name
-            header.text.nodeValue = columnTitle(name)
-            header.type.nodeValue = this.showTypes ? this.types[column] : ''
-            header.el.classList.toggle('unnamed', !name)
-            header.el.classList.toggle('rg-ch-num', this.numeric[column] === 1)
-          }
-          header.el.setAttribute('aria-colindex', String(column + 2))
-          if (header.funnel) header.el.classList.toggle('fb', this.canFilter(column))
-          if (this.hovered === header.el) { this.hovered.removeAttribute('title'); this.hovered = undefined }
-        }
-        const left = this.rowHeader + this.layout.xOf(column), width = this.layout.width(column)
-        if (left !== header.left) { header.left = left; header.el.style.left = left + 'px' }
-        if (width !== header.width) {
-          header.width = width
-          header.el.style.width = width + 'px'
-          if (header.sort || header.funnel) header.el.classList.toggle('narrow', width < g.sortButtonMinWidth)
-        }
-      }
-      if (!header.shown) { header.shown = true; header.el.style.display = '' }
-      if (this.rotated) {
-        // Each frame: the header column's value may have been read since, and the row's highlight or size may have changed.
-        const label = this.headerLabel(column, tile)
-        if (label !== header.label) { header.label = label; header.text.nodeValue = label }
-        const highlight = colorAt(this.highlights, column)
-        if (highlight !== header.highlight) {
-          if (header.highlight) header.el.classList.remove('hl', 'hl-' + highlightColors[header.highlight - 1])
-          if (highlight) { header.el.classList.add('hl', 'hl-' + highlightColors[highlight - 1]); header.el.setAttribute('aria-description', highlightLabel(highlight)) }
-          else header.el.removeAttribute('aria-description')
-          header.highlight = highlight
-        }
-        if (this.sizes || header.size) this.paintSize(header, column)
-      }
-      let sel = false
-      for (const item of ranges) if (column >= item.left && column <= item.right) { sel = true; break }
-      if (sel !== header.sel) { header.sel = sel; header.el.classList.toggle('sel', sel) }
-      // A transposed grid marks a matched name in its name cell (paintName).
-      const columns = this.rotated ? undefined : this.searchMarks?.columns, state = columns && column < columns.length ? columns[column] : 2
-      const mark = state === 2 ? 0 : state === 0 ? 3 : this.searchMarks!.currentColumn === column ? 2 : 1
-      if (mark !== header.mark) {
-        if (header.mark) header.el.classList.remove(headerMarks[header.mark])
-        if (mark) header.el.classList.add(headerMarks[mark])
-        header.mark = mark
-      }
-      // A comparison (never transposed) underlines and dots its columns with changes, the cue for changes off-screen, and
-      // marks its key columns ⚷ (CSS); a transposed header's description is its highlight's.
-      const cue = this.diff ? (this.o.diffChanged?.[column] ? 1 : 0) | (this.o.diffKeys?.[column] ? 2 : 0) : 0
-      if (cue !== header.cue) {
-        header.cue = cue
-        header.el.classList.toggle('chg', (cue & 1) !== 0)
-        header.el.classList.toggle('key', (cue & 2) !== 0)
-        if (cue) header.el.setAttribute('aria-description', headerCues[cue])
-        else header.el.removeAttribute('aria-description')
-        if (this.hovered === header.el) header.el.title = this.headerTitle(column)
-      }
-      if (header.sort) this.paintSort(header.el, header.sort, column)
-      if (header.funnel) this.paintFunnel(header.funnel, column)
+      this.paintHeaderSlot(header, column, ranges, columnsMoved, tile, false)
     }
     for (const header of this.headerSlots) if (!used.has(header) && header.shown) { header.shown = false; header.column = -1; header.el.style.display = 'none'; header.el.removeAttribute('aria-colindex') }
   }
@@ -2657,8 +3020,17 @@ export class GridView {
       const first = box.top + g.headerHeight, top = first + column * g.rowHeight - this.offsets.virtualTop
       return new DOMRect(box.left, Math.min(Math.max(first, box.bottom - g.rowHeight), Math.max(first, top)), box.width, g.rowHeight)
     }
-    const start = box.left + this.rowHeader, x = start + this.layout.xOf(column) - this.offsets.scrollLeft
-    const left = Math.min(box.right, Math.max(start, x)), right = Math.min(box.right, Math.max(start, x + this.layout.width(column)))
+    const displayCol = this.displayCol(column)
+    if (displayCol < 0) return new DOMRect(box.left + this.rowHeader, box.top, 0, box.height)
+    const start = box.left + this.rowHeader
+    if (displayCol < this.pinnedCount) {
+      const x = start + this.layout.xOf(displayCol)
+      const left = Math.min(box.right, Math.max(start, x)), right = Math.min(box.right, Math.max(start, x + this.layout.width(displayCol)))
+      return new DOMRect(left, box.top, right - left, box.height)
+    }
+    const scrollStart = start + this.pinnedWidth
+    const x = start + this.layout.xOf(displayCol) - this.offsets.scrollLeft
+    const left = Math.min(box.right, Math.max(scrollStart, x)), right = Math.min(box.right, Math.max(scrollStart, x + this.layout.width(displayCol)))
     return new DOMRect(left, box.top, right - left, box.height)
   }
 
@@ -2693,7 +3065,7 @@ export class GridView {
   private aria(state: string, rows: number): void {
     const open = state === 'open'
     const name = this.o.label ?? `${this.o.resultName ? this.o.resultName + ', ' : ''}Result ${this.o.resultNumber} of ${this.resultCount}`, drawnColumns = this.drawnColumns(rows)
-    const label = this.rotated ? transposedLabel(name, rows, this.columns, drawnColumns, open) : gridLabel(name, rows, this.columns, open)
+    const label = this.rotated ? transposedLabel(name, rows, this.columns, drawnColumns, open) : gridLabel(name, rows, drawnColumns, open)
     if (label === this.ariaLabel) return
     const now = performance.now()
     if (open && rows !== this.ariaRows && now - this.ariaAt < g.ariaRowCountMs) {
@@ -2705,7 +3077,7 @@ export class GridView {
     this.ariaLabel = label
     // The counts describe what is drawn, which is what a screen reader walks.
     this.root.setAttribute('aria-rowcount', String(this.drawnRows(rows) + 1))
-    if (this.rotated) this.root.setAttribute('aria-colcount', String(drawnColumns + 1))
+    this.root.setAttribute('aria-colcount', String(drawnColumns + 1))
     this.root.setAttribute('aria-busy', String(open))
     this.root.setAttribute('aria-label', label)
   }

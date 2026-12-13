@@ -703,6 +703,42 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
   }
 })
 
+it.each([false, true])('keeps a growing live sample admitted beside a peer (explicit load %s)', async requested => {
+  const preparation = new PlanPreparationCache(), peer = new PlanReservation(preparation.mounted)
+  const localHost = document.body.appendChild(document.createElement('div')), localRoot = createRoot(localHost)
+  const wb = { ...workbench, documents: { get: () => true }, planPreparation: preparation } as unknown as Workbench
+  const original = model.statements[0], node = original.nodes[0]
+  const render = async (count: number) => {
+    const nodes = Array.from({ length: count }, (_, i) => ({ ...node, id: 'n' + i, nodeId: String(i), parentId: i ? 'n0' : null }))
+    const live = { queryId: 'growing', running: true, note: '', model: { ...emptyLivePlan,
+      statements: [{ ...original, nodes, id: 'partial', sourceKey: 'live', partial: true }] } }
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb,
+      children: createElement(PlanViewer, { identity: 'growing', sources: [input], live }) })))
+  }
+  try {
+    peer.active = true
+    const claim = (n: number) => [{ ...original, nodes: Array(n).fill(node) }]
+    if (requested) peer.reserve([claim(10_000)], [claim(10_000)])
+    else peer.reserve([claim(10_000)], [claim(9_990)])
+    await render(3)
+    await act(async () => mocks.observe?.(true, false))
+    if (requested) {
+      await act(async () => { peer.reserve([claim(10_000)], [claim(9_990)]) })
+      await act(async () => Array.from(localHost.querySelectorAll('button')).find(b => b.textContent === 'Load plan')!.click())
+      await act(async () => mocks.observe?.(true, false))
+    }
+    expect(preparation.mounted.stats.viewers).toBe(2)
+    await render(12)
+    expect(peer.isPaused()).toBe(true)
+    expect(localHost.textContent).not.toContain('Plan paused')
+    expect(preparation.mounted.stats.nodes).toBe(13)
+  } finally {
+    await act(async () => localRoot.unmount())
+    preparation.dispose()
+    localHost.remove()
+  }
+})
+
 it('uses a single Load action for live plus actual and restores a finished query’s explicit Live choice', async () => {
   const preparation = new PlanPreparationCache(), localHost = document.body.appendChild(document.createElement('div'))
   const localRoot = createRoot(localHost), wb = { ...workbench, documents: { get: () => true }, planPreparation: preparation } as unknown as Workbench

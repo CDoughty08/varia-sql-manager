@@ -3,6 +3,8 @@ import type { MainDiagnosticsSnapshot } from './diagnostics'
 import type { LayoutAcknowledgement, LayoutLoad, LayoutState, WorkspaceLayout } from './layouts'
 import type { SsisLayoutLoad, SsisLayoutState, SsisWorkspaceLayout } from './ssis-studio/layouts'
 import type { InspectorVitalsLoad, InspectorVitalsPrefs } from './inspector-vitals'
+import type { ExplorerPinsLoad, ExplorerPinsState } from './explorer/pins'
+import type { ConnectionFoldersLoad, ConnectionFoldersState } from './connection-folders'
 import type { EstimatedPlanRequest, EstimatedPlanResult } from './estimated-plans'
 import type { QueryParseRequest, QueryParseResult } from './query-parse'
 import type { ConnectContext, ConnectionEnvironmentInput, ConnectionLibraryView, ConnectionProfileInput, ConnectionSaveView, SecretStorageState } from './connections'
@@ -10,6 +12,7 @@ import type { ConnectionAuthentication, ConnectionFailureReason } from './connec
 import type { ConnectionBindingsChanged } from './connection-bindings'
 import type { BigQueryLibraryView, BigQueryProfileInput, BigQueryStarProjectInput, BigQueryStarredProjectsView, PickedKeyFile } from './bigquery-connections'
 import type { StepScriptSubsystem } from './agent/step-file'
+import type { SuspendSnapshot, SuspendSnapshotLoad, SuspendSnapshotSaveResult } from './agent/suspend-snapshot'
 import type { BigQueryDryRunRequest, BigQueryDryRunResult } from './bigquery/dry-run'
 import type { ResultsRemoteQueryParams } from './bigquery/remote-view'
 import type { BigQueryPreviewTarget, BigQueryProperties, BigQueryPropertiesRequest } from './bigquery/objects'
@@ -53,6 +56,16 @@ import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
+import type { LineMapSegment, ResolveStatementParams, ResolveStatementResult } from './statement-scope'
+import type { DeleteProfileRequest, FormatSqlParams, FormatSqlResult, SetScopedDefaultRequest, SqlFormatProfile, SqlFormatProfilesState } from './formatting'
+import type {
+  QueryHistoryEntry,
+  QueryHistoryListParams,
+  QueryHistoryListResult,
+  QueryHistoryRecord,
+  QueryHistoryRecordInput,
+  QueryHistoryStatusInfo
+} from './query-history'
 import type {
   SsisPluginEntry,
   SsisPluginProbeToolsResult,
@@ -513,6 +526,8 @@ export interface QueryOptions {
   readOnly?: boolean
   /** Permits local DECLARE / scalar variable assignments when Read-Only mode is enabled. */
   allowDeclareInReadOnly?: boolean
+  /** Optional bounded line-mapping segments (max 256) translating synthesized effective SQL lines back to source editor lines. */
+  lineMap?: LineMapSegment[]
 }
 /** A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults): its default project and dataset as
  *  Varia last read them (`defaultProjectSet` when the project is set, even to a value not shown), the temp tables its
@@ -1312,6 +1327,9 @@ export interface RpcMethods {
   'language.lookup': { params: LanguageLookupRequest; result: LanguageLookupResult }
   'language.hydrate': { params: LanguageHydrateRequest; result: LanguageHydrateResult }
   'language.classifySafety': { params: ClassifySafetyParams; result: ClassifySafetyResult }
+  'language.resolveStatement': { params: ResolveStatementParams; result: ResolveStatementResult }
+  /** Unified SQL formatting for T-SQL and GoogleSQL (QOL-07a1). */
+  'language.formatSql': { params: FormatSqlParams; result: FormatSqlResult }
 }
 export type RpcMethod = keyof RpcMethods
 /** results.visibility: distinct result ids of the backend's current generation, at most limits.visibility.maxResults.
@@ -1659,6 +1677,17 @@ export interface VariaApi {
   languageParse(params: LanguageParseRequest): Promise<ApiResult<LanguageParseResult>>
   /** Static safety & Read-Only classification for T-SQL and GoogleSQL scripts (QOL-02). */
   classifySafety(params: ClassifySafetyParams): Promise<ApiResult<ClassifySafetyResult>>
+  /** Resolves the enclosing statement at caret plus pure in-scope preamble (QOL-06). */
+  resolveStatement(params: ResolveStatementParams): Promise<ApiResult<ResolveStatementResult>>
+  /** Unified SQL formatting for T-SQL and GoogleSQL scripts (QOL-07a1). */
+  formatSql(params: FormatSqlParams): Promise<ApiResult<FormatSqlResult>>
+  /** Persistent all-dialect SQL formatting profiles and scoped defaults (QOL-07a1). */
+  formattingProfiles: {
+    listState(): Promise<ApiResult<SqlFormatProfilesState>>
+    saveProfile(profile: SqlFormatProfile): Promise<ApiResult<SqlFormatProfilesState>>
+    deleteProfile(request: DeleteProfileRequest): Promise<ApiResult<SqlFormatProfilesState>>
+    setScopedDefault(request: SetScopedDefaultRequest): Promise<ApiResult<SqlFormatProfilesState>>
+  }
   /** The Search Objects index by path, for the editor's completion and hover (BigQuery connections; src/shared/language-lookup.ts). */
   languageLookup(params: LanguageLookupRequest): Promise<ApiResult<LanguageLookupResult>>
   /** Free on-demand REST tables.get / routines.get schema hydration for referenced BigQuery objects (src/shared/language-lookup.ts). */
@@ -1816,6 +1845,14 @@ export interface VariaApi {
   saveSsisLayouts(state: SsisLayoutState): Promise<ApiResult<void>>
   loadInspectorVitals(): Promise<ApiResult<InspectorVitalsLoad>>
   saveInspectorVitals(prefs: InspectorVitalsPrefs): Promise<ApiResult<InspectorVitalsPrefs>>
+  /** Maintenance "Suspend & Restore" Snapshots (`<userData>/agent-suspend-snapshots.json`, bounded to 20, zero secrets). */
+  loadAgentSuspendSnapshots(): Promise<ApiResult<SuspendSnapshotLoad>>
+  saveAgentSuspendSnapshot(snapshot: SuspendSnapshot): Promise<ApiResult<SuspendSnapshotSaveResult>>
+  removeAgentSuspendSnapshot(id: string): Promise<ApiResult<readonly SuspendSnapshot[]>>
+  loadExplorerPins(): Promise<ApiResult<ExplorerPinsLoad>>
+  saveExplorerPins(state: ExplorerPinsState): Promise<ApiResult<ExplorerPinsState>>
+  loadConnectionFolders(): Promise<ApiResult<ConnectionFoldersLoad>>
+  saveConnectionFolders(state: ConnectionFoldersState): Promise<ApiResult<ConnectionFoldersState>>
   importLayout(): Promise<ApiResult<WorkspaceLayout | null>>
   exportLayout(layout: WorkspaceLayout): Promise<ApiResult<boolean>>
   importSsisLayout(): Promise<ApiResult<SsisWorkspaceLayout | null>>
@@ -1849,8 +1886,20 @@ export interface VariaApi {
   /** Whether the main window is minimized or hidden, as main sees it: popouts turn its background throttling off, so the
    *  page's own visibility stays visible then. Sent on each change. */
   onMainWindowHidden(callback: (hidden: boolean) => void): () => void
+  /** Opt-in encrypted local query execution history (main-process owned). */
+  queryHistory?: QueryHistoryApi
   /** SSIS Studio: opaque-handle workspace, trust, OS-encrypted vault, recent list, and host readiness API. */
   ssisStudio?: SsisStudioApi
+}
+
+export interface QueryHistoryApi {
+  list(params?: QueryHistoryListParams): Promise<ApiResult<QueryHistoryListResult>>
+  get(entryId: string): Promise<ApiResult<QueryHistoryRecord | null>>
+  record(input: QueryHistoryRecordInput): Promise<ApiResult<QueryHistoryEntry | null>>
+  togglePin(entryId: string, pinned?: boolean): Promise<ApiResult<QueryHistoryEntry | null>>
+  delete(entryId: string): Promise<ApiResult<boolean>>
+  clear(options?: { readonly keepPinned?: boolean }): Promise<ApiResult<{ readonly deleted: number }>>
+  status(): Promise<ApiResult<QueryHistoryStatusInfo>>
 }
 
 export interface SsisStudioApi {

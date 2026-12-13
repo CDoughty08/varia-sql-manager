@@ -99,7 +99,7 @@ describe('output commands addressed to another query', () => {
       vi.mocked(windows.activeElement).mockReturnValue(grid(a))
     })
     try {
-      for (const command of ['output.copy', 'output.saveResultsAs', 'output.transpose'] as const) {
+      for (const command of ['output.copy', 'output.saveResultsAs', 'output.pinColumn', 'output.transpose'] as const) {
         vi.mocked(windows.activeElement).mockReturnValue(grid(b))
         results.focusEntry(b, first)
         expect(await commands.execute(command, undefined, 'keybinding'), command).toBe(true)
@@ -107,9 +107,22 @@ describe('output commands addressed to another query', () => {
     } finally { restore.dispose() }
     expect(api.copyResults.mock.lastCall?.[0]).toMatchObject({ resultId: 3 })
     expect(api.saveResults.mock.lastCall?.[0]).toMatchObject({ resultId: 3 })
+    expect(results.columnLayout(b, first).pinned).toEqual([0])
+    expect(results.columnLayout(b, tab(b).sets[1].key).pinned).toEqual([])
+    expect(results.columnLayout(a, tab(a).sets[0].key).pinned).toEqual([])
     expect(results.orientation(b, first).transposed).toBe(true)
     expect(results.orientation(b, tab(b).sets[1].key).transposed).toBe(false)
     expect(results.orientation(a, tab(a).sets[0].key).transposed).toBe(false)
+  })
+
+  it('refuses an invalid header without pinning the selected column instead', async () => {
+    const { a, commands, grid, selectFirstRow } = await pair()
+    selectFirstRow(a)
+    const target = outputTarget(grid(a))!
+    expect(commands.isEnabled('output.pinColumn', argsFor({ ...target, column: 0 }))).toBe(true)
+    for (const column of [-1, 1, 0.5]) {
+      expect(await commands.execute('output.pinColumn', argsFor({ ...target, column }), 'menu')).toBe(false)
+    }
   })
 
   it('refuses conflicting or incomplete addresses even if every referenced grid still exists', async () => {
@@ -227,7 +240,7 @@ describe('output commands addressed to another query', () => {
     const menu = capture(a)
     const toolbar = argsFor({ kind: 'resultsTools', tabId: a, queryId: tab(a).queryId })
     await run(a, 5)
-    for (const id of ['output.find', 'output.findPrevious', 'output.nextResult', 'output.goToResult', 'output.exportAllExcel'] as const) {
+    for (const id of ['output.find', 'output.findPrevious', 'output.nextResult', 'output.goToResult', 'output.exportAllExcel', 'output.columnPicker', 'output.pinColumn', 'output.pinColumnsUpToHere', 'output.unpinAllColumns', 'output.hideColumn', 'output.showAllColumns'] as const) {
       for (const args of [menu, toolbar]) expect(commands.isEnabled(id, args), id).toBe(false)
     }
     expect(tab(b).view).toBe('messages')
@@ -317,6 +330,8 @@ describe('output commands addressed to another query', () => {
     selectFirstRow(a, key)
     expect(await commands.execute('output.openValue', args, 'menu')).toBe(false)
     for (const id of actions) expect(await commands.execute(id, click, 'keybinding'), id).toBe(false)
+    expect(await commands.execute('output.pinColumn', args, 'menu')).toBe(false)
+    expect(await commands.execute('output.columnPicker', click, 'toolbar')).toBe(false)
     expect(resultClient.handle(6)!.getCell).not.toHaveBeenCalled()
   })
 

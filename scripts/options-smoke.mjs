@@ -151,7 +151,7 @@ try {
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark')
   for (const name of ['Text Editor', 'Transact-SQL', 'Query Execution', 'Query Results', 'SQL Server Object Explorer']) await node(name).click()
   expect(await treeNames()).toEqual([
-    'Environment', '  General', '  AutoRecover', '  Documents', '  Fonts and Colors', '  Shortcuts', '  Product Updates', '  Live Data', '  Object Explorer', '  Network', '  Connections', 'Text Editor', '  General', '  Editor Tab and Status Bar', '  Transact-SQL', '    General', '    IntelliSense', '    Tabs', '  GoogleSQL', '  Monaco Advanced', 'Query Execution', '  SQL Server', '    General', '    Advanced', '  BigQuery', '  Safety & Guardrails',
+    'Environment', '  General', '  AutoRecover', '  Documents', '  Fonts and Colors', '  Shortcuts', '  Product Updates', '  Live Data', '  Object Explorer', '  Network', '  Connections', '  Query History', 'Text Editor', '  General', '  Editor Tab and Status Bar', '  Transact-SQL', '    General', '    IntelliSense', '    Tabs', '  GoogleSQL', '  Monaco Advanced', 'Query Execution', '  General', '  SQL Server', '  BigQuery', '  Safety & Guardrails',
     'Query Results', '  SQL Server', '    Results to Grid', '  BigQuery', 'SQL Server Object Explorer', '  Commands', '  Scripting', 'Activity Monitor',
     'SQL Server Integration Services'
   ])
@@ -377,7 +377,7 @@ try {
 
   // 4. OK refuses an out-of-range value, shows why and focuses the field; Cancel discards a draft across pages.
   await openOptions()
-  await node('Query Execution').click()
+  await showPage('Query Execution', 'SQL Server')
   const validBorder = await field('Execution time-out').evaluate(element => getComputedStyle(element).borderTopColor)
   await field('Execution time-out').fill('99999')
   await showPage('Text Editor', 'Transact-SQL', 'Tabs')
@@ -703,7 +703,7 @@ try {
   expect((await readdir(workbenchProfile(profile))).filter(name => /^settings\.json\.invalid-[0-9a-f-]{36}\.json$/.test(name))).toHaveLength(1)
   expect(await stored()).toEqual({ version: 1, values: { 'queryExecution.executionTimeout': 30 } })
   await openOptions()
-  await node('Query Execution').click()
+  await showPage('Query Execution', 'SQL Server')
   await expect(field('Execution time-out')).toHaveValue('30')
   await pressToClose(options, 'Escape')
   await closed()

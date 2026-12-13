@@ -1,8 +1,9 @@
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { developmentCheckout } from './src/main/development-profile'
 import { contentSecurityPolicy } from './src/shared/csp'
 
 /** Production pages carry main's policy themselves, first in <head>, before any script; the dev server's page cannot. */
@@ -511,10 +512,11 @@ export function patchedDomPurify(): Plugin {
   }
 }
 
-// Serve the renderer's sources and dependencies only. Keep the profile out of both Chokidar and Rolldown.
+// Keep any previous in-tree profile out of both Chokidar and Rolldown.
 const profileGlob = '**/.varia-dev/**'
+const { host, port } = developmentCheckout(realpathSync.native(process.cwd()))
 export const rendererDevServer = {
-  host: '127.0.0.1',
+  host, port, strictPort: true,
   fs: { allow: [resolve('src'), resolve('node_modules')] },
   watch: { ignored: profileGlob, exclude: [profileGlob] }
 }

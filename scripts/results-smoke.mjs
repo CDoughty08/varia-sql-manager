@@ -12,7 +12,7 @@ import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { enlargeOutput, pinStackedResults, sizeResultStack } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, inactiveGridState, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, inactiveGridState, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
@@ -66,6 +66,7 @@ const tsv = rows => rows.map(row => row.join('\t')).join(eol)
 const p95 = values => { const sorted = [...values].sort((a, b) => a - b); return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0 }
 async function typeSql(sql) {
   await textbox().focus()
+  await expect(textbox()).toBeFocused()
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText(sql)
 }
@@ -365,6 +366,52 @@ try {
     expect(wide.nodes).toBeLessThanOrEqual(4000)
   }
   await page.evaluate(() => window.__variaGrid.setScrollCap())
+
+  // 3b. Column pinning sticky geometry in Chromium: pin two columns via the Columns picker, scroll right, and verify
+  // pinned headers and pinned row cells stay aligned to the row-header edge; then unpin all and confirm zero pinned DOM.
+  await scroller().evaluate(element => { element.scrollTop = 0; element.scrollLeft = 0 })
+  const showGroup = resultsToolbar(page).getByRole('group', { name: 'Show', exact: true })
+  const openColumnsPicker = async (name) => {
+    const btn = showGroup.getByRole('button', typeof name === 'string' ? { name, exact: true } : { name })
+    if (await btn.isVisible()) {
+      await btn.click()
+    } else {
+      await moreResultsTools(page).click()
+      await resultsToolsMenu(page).getByRole('menuitem', { name: 'Columns…', exact: true }).click()
+    }
+  }
+  await openColumnsPicker('Columns')
+  const colPicker = page.getByRole('dialog', { name: 'Columns', exact: true })
+  await expect(colPicker).toBeVisible()
+  await colPicker.getByRole('button', { name: 'Pin c000', exact: true }).click()
+  await colPicker.getByRole('button', { name: 'Pin c001', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(colPicker).toHaveCount(0)
+  await scroller().evaluate(element => { element.scrollLeft = Math.min(2000, element.scrollWidth - element.clientWidth) })
+  await expect.poll(() => scroller().evaluate(element => element.scrollLeft)).toBeGreaterThan(500)
+  await expect.poll(() => grid().evaluate((root, gp) => {
+    const corner = root.querySelector(gp.corner)?.getBoundingClientRect()
+    const headPin = root.querySelector(gp.headPin)?.getBoundingClientRect()
+    const firstRow = [...root.querySelectorAll(gp.row)].find(row => row.style.display !== 'none' && Number(row.getAttribute('aria-rowindex')) === 2)
+    const pinRow = firstRow?.querySelector(gp.pinRow)
+    const pinRowRect = pinRow?.getBoundingClientRect()
+    const pinnedCells = pinRow ? [...pinRow.querySelectorAll(gp.cell)].filter(item => item.style.display !== 'none') : []
+    return {
+      headAligned: !!corner && !!headPin && Math.abs(headPin.left - corner.right) <= 1.5,
+      rowAligned: !!corner && !!pinRowRect && Math.abs(pinRowRect.left - corner.right) <= 1.5,
+      pinnedCellsInRow1: pinnedCells.length
+    }
+  }, gridPart)).toEqual({ headAligned: true, rowAligned: true, pinnedCellsInRow1: 2 })
+  await openColumnsPicker(/^Columns \(/)
+  await expect(colPicker).toBeVisible()
+  await colPicker.getByRole('button', { name: 'Unpin All', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(colPicker).toHaveCount(0)
+  await expect.poll(() => grid().evaluate((root, gp) => ({
+    headPins: root.querySelectorAll(gp.headPin).length,
+    pinRows: root.querySelectorAll(gp.pinRow).length
+  }), gridPart)).toEqual({ headPins: 0, pinRows: 0 })
+  console.log('Results checks: pinned headers and row cells stay aligned at the row-header edge while scrolling horizontally, and unpinning tears down pinned DOM.')
 
   // 4. Stacked sets: equal heights; a splitter by mouse and keys; Tab order; a thousand one-row sets.
   const fullSize = await page.evaluate(() => [innerWidth, innerHeight])
@@ -1969,7 +2016,7 @@ try {
   await page.keyboard.press('Shift+F10')
   const outputMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   await expect(outputMenu).toBeVisible()
-  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
+  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
   await page.keyboard.press('Escape')
   await expect(outputMenu).toHaveCount(0)
   // Shift+F10 right after a click opens at the cell just clicked, though the grid paints it as active only on its next
@@ -3133,7 +3180,7 @@ try {
     await page.keyboard.press('Escape')
     await expect(resultsToolsMenu(page)).toHaveCount(0)
   }
-  await expect(diffTools.getByRole('status')).toContainText('Comparison ready: matched by ItemId, 1 changed, 1 added, 1 removed.')
+  await expect(outputAnnouncer(page)).toContainText('Comparison ready: matched by ItemId, 1 changed, 1 added, 1 removed.')
   if (!layoutFolded) {
     await diffTools.getByRole('button', { name: 'Two rows', exact: true }).click()
   } else {
@@ -3150,7 +3197,7 @@ try {
     await page.keyboard.press('Escape')
     await expect(resultsToolsMenu(page)).toHaveCount(0)
   }
-  await expect(diffTools.getByRole('status')).toContainText('Comparison updated: matched by ItemId, 1 changed, 1 added, 1 removed.')
+  await expect(outputAnnouncer(page)).toContainText('Comparison updated: matched by ItemId, 1 changed, 1 added, 1 removed.')
   for (const name of ['ItemId', 'Name', 'Price']) await expect(diff.getByRole('columnheader', { name: new RegExp(`^${name}`) })).toHaveCount(1)
   for (const name of ['Change', 'R1', 'R2', 'Old row', 'New row']) await expect(diff.getByRole('columnheader', { name: new RegExp(`^${name}`) })).toHaveCount(0)
   // The row-number corner and the three data columns.
@@ -3254,7 +3301,7 @@ try {
   // the + half, the removed row, the added row), wrapping round; the live region and the toolbar say "Change n of 3", and
   // an added or removed row is selected whole. The toolbar's buttons and the grid's menu do the same. The overview strip
   // marks where the changes are while the grid shows all of the comparison's rows; under a chip the counts are the view's.
-  const nav = diffTools.getByRole('group', { name: 'Differences', exact: true }), spoken = diffTools.getByRole('status')
+  const nav = diffTools.getByRole('group', { name: 'Differences', exact: true }), spoken = outputAnnouncer(page)
   const activeAt = (row, column) => expect(cell(row, column, diff).and(diff.locator(gridPart.activeCell))).toHaveCount(1)
   await expect(nav).toContainText('3 changes')
   await cell(0, 0, diff).click()
@@ -3326,11 +3373,15 @@ try {
   // The toolbar folds Compare into ⋯ when it is narrow (a CI runner's window can be), so the window is made wide enough.
   await resize(1280, 800)
   const compareTool = resultsToolbar(page).getByRole('button', { name: 'Compare', exact: true })
-  // Minimize and restore without a focus or grid change to refresh the toolbar.
+  // A hidden window unmounts its result tools. Restore must recreate Compare in its enabled state.
+  // Restore native focus as well so subsequent Monaco input reaches this query.
+  await focusQueryWindow(application, page)
   await expect(compareTool).toBeEnabled()
-  await page.evaluate(() => window.__variaLive.setPageHidden(true))
-  await expect(compareTool).toBeDisabled()
-  await page.evaluate(() => window.__variaLive.setPageHidden(false))
+  await withHiddenWindow(application, page, async () => {
+    await expect(resultsToolbar(page)).toHaveCount(0)
+    await expect(compareTool).toHaveCount(0)
+  })
+  await focusQueryWindow(application, page)
   await expect(compareTool).toBeEnabled()
   await compareTool.click()
   await expect(picker).toBeVisible()
@@ -3421,7 +3472,7 @@ try {
   await expect(wholeTools.getByRole('button', { name: 'All rows', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await wholeTools.getByRole('button', { name: 'Changes only', exact: true }).click()
   await expect(wholeTools.getByRole('button', { name: 'Changes only', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await expect(wholeTools.getByRole('status')).toContainText('Comparison updated: matched by whole rows, 0 changed, 1 added, 1 removed.')
+  await expect(outputAnnouncer(page)).toContainText('Comparison updated: matched by whole rows, 0 changed, 1 added, 1 removed.')
   await expect(whole.getByRole('rowheader')).toHaveCount(2)
   await expect(whole.getByRole('rowheader', { name: /unchanged rows? hidden/ }).first()).toBeAttached()
   await expect(wholeTools).toContainText('3 unchanged (hidden)')
@@ -3448,7 +3499,7 @@ try {
   await expect(matchMenu).toHaveCount(0)
   await expect(wholeTools.getByRole('button', { name: /^Match rows/ })).toHaveText('Row position')
   await expect(wholeTools.getByRole('button', { name: /^Match rows/ })).toBeFocused()
-  await expect(wholeTools.getByRole('status')).toContainText('Comparison updated: matched by position')
+  await expect(outputAnnouncer(page)).toContainText('Comparison updated: matched by position')
   // A key column, ticked with Space in the checklist.
   await page.keyboard.press('Enter')
   await expect(matchMenu).toBeVisible()
@@ -3460,7 +3511,7 @@ try {
   await page.keyboard.press('Enter')
   await expect(matchMenu).toHaveCount(0)
   await expect(wholeTools.getByRole('button', { name: 'Match rows by key columns: high' })).toHaveText('high')
-  await expect(wholeTools.getByRole('status')).toContainText('Comparison updated: matched by high')
+  await expect(outputAnnouncer(page)).toContainText('Comparison updated: matched by high')
   // Go to Possible Match: matched by high, the removed row (high 8) looks like the added offline row, its key changed (? in
   // both row headers); the grid's menu on one selects the other, whole, and gives the grid the focus.
   const rowOf = async header => Number(await header.evaluate(element => element.closest('[aria-rowindex]').getAttribute('aria-rowindex'))) - 2
@@ -3665,8 +3716,11 @@ try {
   await openOutputProgress(page)
   await expect(strips).toHaveCount(2)
   expect(await grid().boundingBox()).toEqual(gridBeforeProgress)
-  await expect(strips.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(2)
-  for (const locator of [...await outputToolbar(page).locator(':scope > *').filter({ visible: true }).all(), ...await strips.getByRole('button', { name: 'Cancel', exact: true }).all()]) {
+  const cancelSave = strips.getByRole('button', { name: /^Cancel Saving / })
+  const cancelCopy = strips.getByRole('button', { name: /^Cancel Copying Result 1/ })
+  await expect(cancelSave).toBeVisible()
+  await expect(cancelCopy).toBeVisible()
+  for (const locator of [...await outputToolbar(page).locator(':scope > *').filter({ visible: true }).all(), cancelSave, cancelCopy]) {
     const box = await locator.boundingBox()
     expect(box.x).toBeGreaterThanOrEqual(-1)
     expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1)

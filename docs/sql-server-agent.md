@@ -111,9 +111,35 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   opens its job document, and F5 in it refreshes the list (Refresh Jobs). View › Job Activity Monitor opens it too, on the active
   tab's server or Object Explorer's selected one, else asking which server when more than one is connected. The list's row menu (right-click, Shift+F10 or the context-menu
   key; `agent.jobs.context` through MenuService) acts on the selected jobs: Open, Create Job Like This and Script Job as CREATE
-  (a new query window, through Object Explorer's Script As) on one job, Start Job, Stop Job, Enable Job and Disable Job as the
+  (a new query window, through Object Explorer's Script As) on one job, Start Job, Stop Job, Enable Job, Disable Job, and Suspend Jobs… as the
   bar runs them, View History, and Refresh. The row menu replaces Query Output's, but the grid keeps Query Output's keys
   (Ctrl+C, Ctrl+Shift+C, Ctrl+A, Ctrl+S, and Alt+Down for a column's filter).
+- **Fleet Job Activity Monitor** (`src/shared/agent/fleet.ts`, `FleetJobActivityService.ts`, `FleetJobActivity.tsx`). Open via
+  **View › Fleet Job Activity Monitor**, the Command Palette, or Object Explorer server multi-select (**Open Fleet Job Activity…**).
+  Candidate connected servers are filtered strictly through `agentPlatform()` (Standard, Enterprise/Developer, Personal, and Managed Instance;
+  Express, Azure SQL Database, Synapse, Fabric, and BigQuery are excluded automatically). To protect Varia's live-stream and statement budgets
+  (`live.portStreams` and `live.statements`), active concurrent subscriptions default to **16** servers (configurable 1–24 via
+  **Environment › Live Data › Fleet Job Activity** or the toolbar picker) with a fleet poll interval of **15–300 s** (30 s minimum for
+  `agent.jobs.service`), opening initial slots in staggered waves of 3 servers (≤ 6 concurrent statements) and surfacing a zero-shift toolbar
+  chip whenever additional connected Agent-capable servers wait past the active cap. The dashboard reuses Varia's pooled `GridView` (displaying
+  up to 10,000 rows with an explicit zero-shift truncation chip and per-server popover whenever more rows match) with a prepended `Server` column
+  showing each connection's color dot and `[ENV]` badge, clickable Fleet KPI tiles (`Running`, `Failed`, `Disabled`, `Servers`), server filter
+  chips, deferred search and outcome filters, double-click/Enter to open a server's native Job Document, a global **`Suspended (N)`** chip
+  listing all active snapshots across servers, and safe per-server bulk Start, Stop, Enable, Disable (and single-server Maintenance Suspend)
+  through `ActionService` with Production confirmation.
+- **Maintenance Suspend & Restore Snapshots** (`src/shared/agent/suspend-snapshot.ts`, `src/main/suspend-snapshot.ts`, `SuspendSnapshotChip.tsx`).
+  **Suspend Jobs…** in Job Activity Monitor (or for a single-server selection in Fleet Job Activity Monitor) validates the label, re-reads fresh
+  live enabled state (treating unknown state as disabled), writes a pending non-secret snapshot to `<userData>/agent-suspend-snapshots.json`
+  (compact JSON, strict Zod validation, atomic writes, bounded to 20 active snapshots and 512 KiB with corrupt files quarantined) *before*
+  disabling any job—refusing up front with zero disables if the store is unreadable, at the 20-snapshot cap, or over the byte limit—and then
+  trims the snapshot to confirmed and uncertain disabled jobs afterwards (never evicting an active snapshot). Snapshots are keyed by normalized
+  server identity so they survive Remove from Explorer and reconnects with a new `targetId`, and can also be listed or dismissed across all
+  servers (including disconnected ones) via the Fleet **`Suspended (N)`** chip or **SQL Server Agent: Manage Maintenance Suspend Snapshots…**.
+  While a server has active snapshots, Job Activity Monitor renders a zero-shift amber **`Suspended (N)`** toolbar chip paired with a floating
+  `.state-chip-popover` offering **Restore Jobs…** (which gates filter clearing on `argsState.appliedSeq`, diffs live job state, retains
+  unlisted jobs when truncated or when the login's msdb role below `SQLAgentReaderRole`/`SQLAgentOperatorRole`/`sysadmin` cannot see every job,
+  prompts confirmation on `Production` servers, and enables only still-disabled originally-enabled jobs—never already-disabled jobs),
+  **Inspect Snapshot**, and **Dismiss**.
 - **Job categories** (`src/shared/agent/categories.ts`, `src/renderer/src/agent/job-categories.ts`). The `agentJobCategories`
   describe (`AgentSql.JobCategoryCounts`) lists every job category from `msdb.dbo.syscategories` with how many jobs the login may
   see in each (`sysjobs_view` filters by role; SQLAgentUserRole may read both). Job Activity Monitor's toolbar has a
@@ -520,20 +546,35 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   sysadmin and SQLAgentOperatorRole it is offered only with EXECUTE on `sp_purge_jobhistory`, and msdb lets such a login delete only
   its own jobs' history; msdb's 14392 is `PERMISSION_DENIED` and Agent XPs off `AGENT_STOPPED`. Agent stopped is the same banner as Job Activity
   Monitor's.
-- **Agent error logs** (`agent.errorLog`, `agent.errorLogs`). For sysadmin, Select logs lists SQL Server Agent's error logs
-  under the jobs ("Current - date", "Archive #1 - date", the date in one format with Object Explorer's Error Logs labels, both
-  parsed by `ErrorLogTime` from `xp_enumerrorlogs`' text; `xp_enumerrorlogs 2`, archive order, Current alone where the server
-  lists none, as on Linux). View Agent Log on the Error Logs folder (Current) or a log opens the server's viewer with that log
-  checked and no job. The checked logs' rows show in their own grid (Agent log: date, log, type, message), newest first across
-  logs, with the window and text filters shared with the runs: the window reads the server's clock, and the text is
-  `xp_readerrorlog`'s search argument (`sp_readmierrorlog` on Managed Instance, which reads oldest first, so its truncation note
-  says the oldest rows were kept). A read holds at most `logRows` rows; the selected row's whole message shows in **Log row
-  details** with Copy. The rows are a separate grid from the runs rather than the same one because their columns differ (no
-  duration, steps or outcome); with logs checked and no job, only the log grid shows. **Recycle…** (the viewer's header, the
-  Error Logs folder or a log, or the palette) runs `msdb.dbo.sp_cycle_agent_errorlog` after a destructive confirmation whose
-  Cancel takes focus, so Enter recycles nothing. It is the `recycleAgentErrorLog` object action (target the Agent node, one
-  exact-shape batch, `AgentSql.LintRecycle`), sysadmin only and not offered on Managed Instance; Agent stopped or Agent XPs off
-  is `AGENT_STOPPED`. Afterwards the viewer reads the logs again and Object Explorer reloads the Error Logs folder.
+- **SQL Server & Agent error logs** (`server.errorLog`, `agent.errorLog`, `agent.errorLogs`). The Log File Viewer
+  offers a **Log sources** checkboxes rail (`SQL Server`, `SQL Server Agent`, `Job History`) sharing the window and message
+  text filters. When both SQL Server and Agent error logs are checked, their rows merge newest first by date into one error
+  log grid (`Date`, `Log`, `Source`, `Message`) with one **Log row details** pane; Job History runs stay in their own grid
+  because their columns differ (duration, steps, outcome).
+  - **SQL Server Error Logs** (`server.errorLog`, `agent.errorLogs` with `source: 'server'`, `xp_enumerrorlogs 1` / `xp_readerrorlog <log>, 1`):
+    Available under **Management › SQL Server Logs** in Object Explorer and inside the Log File Viewer on SQL Server box editions
+    (including **SQL Server Express**, where SQL Server Agent sources are disabled) and Azure SQL Managed Instance (gated off Azure
+    SQL Database). Rows map `(LogDate, ProcessInfo, Text)` newest first across checked archives under one shared `logRows` read
+    budget (skipping rotated archives whose `xp_enumerrorlogs 1` last-write date predates the active date window; with Managed
+    Instance oldest-first truncation notice via `sp_readmierrorlog`, and Linux `xp_enumerrorlogs` fallback to Current alone). Row
+    tones classify parsed `Severity:` first (`>= 16` error, `11–15` warning, `<= 10` none) and fall back to keyword heuristics only
+    when no severity is present. **Recycle SQL Server Error Log…**
+    runs `master.dbo.sp_cycle_errorlog` via `ActionService` (`recycleServerErrorLog`, target `server`) behind a destructive Cancel-focused
+    confirmation on box SQL Server only (refused on Managed Instance and Azure SQL Database), then reloads Management › SQL Server Logs.
+  - **Agent error logs** (`agent.errorLog`, `agent.errorLogs`). For sysadmin, Select logs lists SQL Server Agent's error logs
+    under the jobs ("Current - date", "Archive #1 - date", the date in one format with Object Explorer's Error Logs labels, both
+    parsed by `ErrorLogTime` from `xp_enumerrorlogs`' text; `xp_enumerrorlogs 2`, archive order, Current alone where the server
+    lists none, as on Linux). View Agent Log on the Error Logs folder (Current) or a log opens the server's viewer with that log
+    checked and no job. The checked logs' rows show in their own grid (Agent log: date, log, type, message), newest first across
+    logs, with the window and text filters shared with the runs: the window reads the server's clock, and the text is
+    `xp_readerrorlog`'s search argument (`sp_readmierrorlog` on Managed Instance, which reads oldest first, so its truncation note
+    says the oldest rows were kept). A read holds at most `logRows` rows; the selected row's whole message shows in **Log row
+    details** with Copy. The rows are a separate grid from the runs rather than the same one because their columns differ (no
+    duration, steps or outcome); with logs checked and no job, only the log grid shows. **Recycle…** (the viewer's header, the
+    Error Logs folder or a log, or the palette) runs `msdb.dbo.sp_cycle_agent_errorlog` after a destructive confirmation whose
+    Cancel takes focus, so Enter recycles nothing. It is the `recycleAgentErrorLog` object action (target the Agent node, one
+    exact-shape batch, `AgentSql.LintRecycle`), sysadmin only and not offered on Managed Instance; Agent stopped or Agent XPs off
+    is `AGENT_STOPPED`. Afterwards the viewer reads the logs again and Object Explorer reloads the Error Logs folder.
 - **Status bar.** A job Start started from Job Activity Monitor is followed in the status bar ("Nightly: running step 1
   of 3", then its outcome and start in server time) with Stop and Dismiss, and +N for more; at most `watchedJobs` per
   connection are followed, and as many ended items are kept (the oldest goes). Each connection has one view of `agent.jobs.watched` and `agent.jobs.service` with
@@ -667,7 +708,7 @@ docs/agent-plan.md (AG-10 to AG-16) or to its Later row.
 | An SSIS execution messages view for the job history's SSIS link (a query window today) | AG-13 |
 | Schedules timeline; schedule occurrences across midnight and for every N months; an Agent live suite for schedules | AG-14 |
 | Activity Monitor sessions that link to the job they run | AG-16 |
-| Manage Job Categories; multi-server targets (MSX/TSX); Script Action to Job; output file and table log viewers; SQL Server Logs and Database Mail in the Log File Viewer; Agent Properties' Advanced, Alert System, Job System and Connection pages and the fail-safe operator; the operator's History page; Error Logs' Configure; WMI alert editing; Copy to another server; New Job templates; Elastic Jobs | Later |
+| Manage Job Categories; multi-server targets (MSX/TSX); Script Action to Job; output file and table log viewers; Database Mail in the Log File Viewer; Agent Properties' Advanced, Alert System, Job System and Connection pages and the fail-safe operator; the operator's History page; Error Logs' Configure; WMI alert editing; Copy to another server; New Job templates; Elastic Jobs | Later |
 | SSMS's Start PowerShell, Reports and Policies items on Agent nodes | Not planned (Varia has none of them on any node) |
 
 AG-4's Script As output still waits for SSMS goldens from an SSMS run (the owner's); it is compared with SMO's own
@@ -1024,8 +1065,11 @@ And these master procedures, each in exactly this shape (`@p` is a parameter):
 
 | Procedure | Statement | Who can run it |
 | --- | --- | --- |
+| `xp_enumerrorlogs` | `EXEC master.dbo.xp_enumerrorlogs 1;` | sysadmin |
 | `xp_enumerrorlogs` | `EXEC master.dbo.xp_enumerrorlogs 2;` | sysadmin |
+| `xp_readerrorlog` | `EXEC master.dbo.xp_readerrorlog @p, 1, @p, @p, NULL, NULL, N'desc';` | sysadmin |
 | `xp_readerrorlog` | `EXEC master.dbo.xp_readerrorlog @p, 2, @p, @p, NULL, NULL, N'desc';` | sysadmin |
+| `sp_readmierrorlog` | `EXEC master.dbo.sp_readmierrorlog @p, 1, @p, @p;` | Managed Instance; sysadmin |
 | `sp_readmierrorlog` | `EXEC master.dbo.sp_readmierrorlog @p, 2, @p, @p;` | Managed Instance; sysadmin |
 | `xp_servicecontrol` | `EXEC @rc = master.dbo.xp_servicecontrol N'QueryState', N'SQLServerAgent';` | sysadmin |
 

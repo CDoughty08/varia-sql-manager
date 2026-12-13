@@ -12,10 +12,11 @@ import type { LiveOutput, OutputTarget } from '../menus/targets'
 import { hasMultiSummary, isSummaryActive, summaryEntryKey, targetOfEntry, type ResultSetEntry, type SelectionFilter } from '../results/ResultsService'
 import { pendingFocusedWindow } from '../core/focus'
 import { windows } from '../core/windows'
-import { captureTool, commandView, currentGrid, outputRun } from './output-target'
+import { captureTool, commandView, currentGrid, outputRun, toolGrid } from './output-target'
 import { jumpResult, pickerRequests, stackReveals, stepResult, stepView } from '../grid/result-picker'
+import { columnPickerRequests } from '../grid/ColumnPickerPopover'
 import { focusHeld } from '../core/modal'
-import { isHiddenColumn } from '../grid/hidden-columns'
+import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
 import { cellPreviewRequests, previewSource } from '../results/cell-preview'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
@@ -299,6 +300,23 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     const info = set.descriptor.columns[column]
     return info && !isHiddenColumn(info) ? { tabId, entry, row, column, source: previewSource(results.drawnViewOf(tabId, entry) ?? set.handle) } : undefined
   }
+  const columnLayoutGrid = (args?: CommandArgs) => {
+    const target = toolGrid(sources, args)
+    if (!target) return undefined
+    const tab = results.getSnapshot()[target.tabId]
+    if (!tab || tab.bare || tab.status === 'closed' || results.orientation(target.tabId, target.key).transposed) return undefined
+    const totalColumns = visibleColumnCount(target.set.descriptor)
+    return totalColumns > 0 ? { ...target, totalColumns } : undefined
+  }
+  const columnLayoutTarget = (args?: CommandArgs) => {
+    const grid = columnLayoutGrid(args)
+    if (!grid) return undefined
+    // A stale or out-of-bounds header must never fall through to a different active column.
+    const column = grid.column ?? results.selection(grid.tabId, grid.key)?.active.column
+    return column !== undefined && Number.isInteger(column) && column >= 0 && column < grid.totalColumns
+      && !isHiddenColumn(grid.set.descriptor.columns[column]) ? { ...grid, column } : undefined
+  }
+  const captureColumns = (args?: CommandArgs) => captureTool(sources, args, 'first')
   const registrations = [
     commands.register('output.find', {
       capture,
@@ -472,6 +490,81 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         if (live) live.live.fitColumn(live.column)
         else if (drawn) results.fitDrawn(drawn.tabId, drawn.key, drawn.row)
         else if (at) results.fitColumn(at.tabId, at.key, at.column)
+      }
+    }),
+    commands.register('output.columnPicker', {
+      capture: captureColumns,
+      when: args => !!columnLayoutGrid(args),
+      run: args => {
+        const target = columnLayoutGrid(args)
+        if (!target) return
+        const { tabId, key, set } = target
+        const queryId = results.getSnapshot()[tabId]?.queryId
+        // The same entry key can acquire a different Pivot or comparison while its toolbar is mounting.
+        const current = () => results.getSnapshot()[tabId]?.queryId === queryId && currentGrid(results, tabId, key)?.set.handle === set.handle
+          && !results.orientation(tabId, key).transposed
+        if (!queryId || !showResults(tabId, queryId) || !current()) return
+        const canFocus = focusResults(tabId)
+        if (!canFocus()) return
+        output.raise(tabId)
+        columnPickerRequests.request({ tabId, entry: key, current, canFocus })
+      }
+    }),
+    commands.register('output.pinColumn', {
+      capture: captureColumns,
+      when: args => !!columnLayoutTarget(args),
+      run: args => {
+        const at = columnLayoutTarget(args)
+        if (!at) return
+        const res = results.togglePinColumn(at.tabId, at.key, at.column)
+        if (res.blockedReason) results.notify(at.tabId, res.blockedReason)
+      }
+    }),
+    commands.register('output.pinColumnsUpToHere', {
+      capture: captureColumns,
+      when: args => !!columnLayoutTarget(args),
+      run: args => {
+        const at = columnLayoutTarget(args)
+        if (!at) return
+        const res = results.pinColumnsUpTo(at.tabId, at.key, at.column)
+        if (res.blockedReason) results.notify(at.tabId, res.blockedReason)
+      }
+    }),
+    commands.register('output.unpinAllColumns', {
+      capture: captureColumns,
+      when: args => {
+        const target = columnLayoutGrid(args)
+        return !!target && results.columnLayout(target.tabId, target.key).pinned.length > 0
+      },
+      run: args => {
+        const target = columnLayoutGrid(args)
+        if (target) results.unpinAllColumns(target.tabId, target.key)
+      }
+    }),
+    commands.register('output.hideColumn', {
+      capture: captureColumns,
+      when: args => {
+        const at = columnLayoutTarget(args)
+        if (!at) return false
+        const layout = results.columnLayout(at.tabId, at.key)
+        return at.totalColumns - layout.hidden.length > 1
+      },
+      run: args => {
+        const at = columnLayoutTarget(args)
+        if (!at) return
+        const res = results.hideColumn(at.tabId, at.key, at.column)
+        if (res.blockedReason) results.notify(at.tabId, res.blockedReason)
+      }
+    }),
+    commands.register('output.showAllColumns', {
+      capture: captureColumns,
+      when: args => {
+        const target = columnLayoutGrid(args)
+        return !!target && results.columnLayout(target.tabId, target.key).hidden.length > 0
+      },
+      run: args => {
+        const target = columnLayoutGrid(args)
+        if (target) results.showAllColumns(target.tabId, target.key)
       }
     }),
     commands.register('output.saveResultsAs', {

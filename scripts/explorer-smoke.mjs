@@ -1489,7 +1489,7 @@ try {
     const hitMenu = menu('Search result')
     await expect(hitMenu).toBeVisible()
     await expect(objectSearchSelected(page)).toHaveAttribute('title', 'Reveal in Object Explorer: dbo.table2')
-    expect(await menuItemNames(hitMenu)).toEqual(['Reveal in Object Explorer', 'Select Top 1000 Rows', 'Script Table as', 'Copy'])
+    expect(await menuItemNames(hitMenu)).toEqual(['Reveal in Object Explorer', 'Select Top 1000 Rows', 'Script Table as', 'Compare With…', 'Copy'])
     await page.keyboard.press('Escape')
     await expect(hitMenu).toHaveCount(0)
     await expect(tabHits.nth(1)).toBeFocused()
@@ -2156,6 +2156,8 @@ try {
   const disabledServerItems = await menuItemNames(menu('Object Explorer'), { disabled: true })
   await page.keyboard.press('Escape')
   await scrollToMiddle()
+  await expect(upper.getByRole('button', { name: /1 more above/ })).toBeVisible()
+  await expect(lower.getByRole('button', { name: /1 more below/ })).toBeVisible()
   const checkPinnedMenu = async (button, server, keyboard, restore, overflow) => {
     const before = await tree().evaluate(element => element.scrollTop)
     if (keyboard) { await button.focus(); await page.keyboard.press('Shift+F10') }
@@ -2550,7 +2552,7 @@ try {
     // Synthetic drag events with a real DataTransfer, as step 7's fallback: with the Chromium sandbox on Windows, the
     // platform's drag loop does not deliver Playwright's pointer moves as dragover.
     const dragOnto = async (name, to, { ctrl = false, shift = false, card } = {}) => {
-      const id = await (await explorerRow(page, name)).getAttribute('id')
+      const id = await (await revealExplorerRow(page, name)).getAttribute('id')
       await page.evaluate(({ id, to, ctrl, shift }) => {
         const row = document.getElementById(id), dataTransfer = new DataTransfer()
         const at = { clientX: to.x, clientY: to.y, bubbles: true, cancelable: true, ctrlKey: ctrl, shiftKey: shift, dataTransfer }
@@ -2600,8 +2602,8 @@ try {
     // query; Shift with one server keeps the query's own beside it; on a multi-server query the lists merge, and servers
     // it already targets are refused; on the strip a new multi-server query opens.
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
-    await (await explorerRow(page, 'pin-a')).click()
-    await (await explorerRow(page, 'pin-b')).click({ modifiers: [mod] })
+    await (await revealExplorerRow(page, 'pin-a')).click()
+    await (await revealExplorerRow(page, 'pin-b')).click({ modifiers: [mod] })
     await expect(explorerMultiBar(page)).toContainText('2 SQL Servers selected')
     const replaced = await activeDocumentName(page)
     await dragOnto('pin-a', await centre(activeDocument(page)), { card: `Run ${replaced} on 2 servers instead of pin-e` })

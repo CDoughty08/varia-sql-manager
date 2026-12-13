@@ -110,6 +110,7 @@ export function applyWheel(model: ScrollModel, virtualTop: number, deltaPx: numb
 export function ensureVisible(o: {
   readonly virtualTop: number; readonly scrollLeft: number; readonly viewportWidth: number; readonly viewportHeight: number
   readonly rowHeader: number; readonly layout: ColumnAxis; readonly rows: number
+  readonly pinnedCount?: number; readonly pinnedWidth?: number
 }, row: number, column: number): { readonly virtualTop: number; readonly scrollLeft: number } {
   const bodyHeight = Math.max(g.rowHeight, o.viewportHeight - g.headerHeight), bodyWidth = Math.max(0, o.viewportWidth - o.rowHeader)
   const maxVirtual = Math.max(0, g.headerHeight + o.rows * g.rowHeight - o.viewportHeight)
@@ -120,10 +121,12 @@ export function ensureVisible(o: {
     else if (top + g.rowHeight > virtualTop + bodyHeight) virtualTop = top + g.rowHeight - bodyHeight
   }
   let scrollLeft = o.scrollLeft
-  if (column >= 0 && column < o.layout.count) {
+  const pinnedCount = o.pinnedCount ?? 0, pinnedWidth = pinnedCount > 0 ? (o.pinnedWidth ?? 0) : 0
+  if (column >= 0 && column < o.layout.count && column >= pinnedCount) {
     const left = o.layout.xOf(column), right = left + o.layout.width(column)
-    if (left < scrollLeft || right - left > bodyWidth) scrollLeft = left
-    else if (right > scrollLeft + bodyWidth) scrollLeft = right - bodyWidth
+    const scrollBodyWidth = Math.max(0, bodyWidth - pinnedWidth)
+    if (left < scrollLeft + pinnedWidth || right - left > scrollBodyWidth) scrollLeft = left - pinnedWidth
+    else if (right > scrollLeft + pinnedWidth + scrollBodyWidth) scrollLeft = right - pinnedWidth - scrollBodyWidth
   }
   return { virtualTop: clamp(virtualTop, 0, maxVirtual), scrollLeft: clamp(scrollLeft, 0, Math.max(0, o.layout.total + o.rowHeader - o.viewportWidth)) }
 }

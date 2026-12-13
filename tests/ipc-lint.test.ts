@@ -84,7 +84,8 @@ await import(${JSON.stringify(core)})`
       [join('src', 'main', 'validation.ts'), 'viewIds: z.array(u32.nullable())', 'per-sheet view ids of a save request the renderer sends, never a backend answer'],
       [join('src', 'main', 'validation.ts'), 'sheetHeaderColumns: z.array(z.number().int().min(0).max(limits.page.maxColumns - 1).nullable())', 'per-sheet transposed header columns of a save request the renderer sends, never a backend answer'],
       [join('src', 'main', 'ssis-host', 'execution-client.ts'), 'cells: z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable())', 'NULL cells in wideRow chunk array from Varia.SsisHost execution.viewerBatch'],
-      [join('src', 'main', 'ssis-host', 'execution-client.ts'), 'rows: z.array(z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable())', 'NULL cells in row arrays from Varia.SsisHost execution.viewerBatch']
+      [join('src', 'main', 'ssis-host', 'execution-client.ts'), 'rows: z.array(z.array(z.string().max(ssisDataViewerLimits.maxCellChars).nullable())', 'NULL cells in row arrays from Varia.SsisHost execution.viewerBatch'],
+      [join('src', 'shared', 'formatting', 'schema.ts'), 'const nullableProfileIdSchema = profileIdSchema.nullable()', 'main profile store & renderer scoped-default clear/inherit request (null means inherit), never a backend answer']
     ]
     const names = (line: string, text: string | RegExp) => typeof text === 'string' ? line.includes(text) : text.test(line)
     const nulls = (line: string) => [...line.matchAll(/\.nullable\(\)(?!\.(?:optional|default)\()|\bz\.nullable\(|\bz\.null\(\)|\bz\.literal\(null\)/g)].length

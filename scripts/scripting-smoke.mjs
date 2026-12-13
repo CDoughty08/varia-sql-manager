@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { encryptedMessage, installScriptingStub, scriptingStubData, viewDefinitionWarning } from './fixtures/scripting-stub.mjs'
-import { activeDocument, backendReady, connectDialogWindow, documentTabs, editorText as editorTextOf, errorBanner, explorerLabel, menuItemNames, openMenus as openMenusOf, optionsDescription, optionsHeading, part, queryDatabase, quickInput as quickInputOf, quickInputActive, serverRows, statusSegment, submitConnect, toolbarButton, unsavedMark, warningBanner as warningBannerOf, expectEditorShown, dialogClosed, dialogWindow, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocument, backendReady, connectDialogWindow, documentTabs, editorText as editorTextOf, errorBanner, objectDiffEditor, objectDiffSide, objectDiffToolbar, explorerLabel, menuItemNames, openMenus as openMenusOf, optionsDescription, optionsHeading, part, queryDatabase, quickInput as quickInputOf, quickInputActive, serverRows, statusSegment, submitConnect, toolbarButton, unsavedMark, warningBanner as warningBannerOf, expectEditorShown, dialogClosed, dialogWindow, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 
 // Same rules as the backend live checks: SQL authentication when a test login is supplied, otherwise Windows authentication.
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -240,7 +240,7 @@ try {
   await expandExplorerPath(page, ...ordersPath.slice(0, -1))
   const orders = await explorerRow(page, ...ordersPath)
   await orders.click({ button: 'right', force: true })
-  expect(await menuItemNames(explorerMenu())).toEqual(['Select Top 1000 Rows', 'Peek', 'Script Table as', 'View Dependencies', 'Copy Name', 'Rename', 'Delete', 'Refresh', 'Properties'])
+  expect(await menuItemNames(explorerMenu())).toEqual(['Select Top 1000 Rows', 'Peek', 'Script Table as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
   await explorerMenu().getByRole('menuitem', { name: 'Script Table as', exact: true }).click()
   const scriptMenu = menuNamed('Script Table as')
   expect(await menuItemNames(scriptMenu)).toEqual(['CREATE To', 'ALTER To', 'CREATE OR ALTER To', 'DROP To', 'DROP And CREATE To', 'SELECT To', 'INSERT To', 'UPDATE To', 'DELETE To', 'EXECUTE To'])
@@ -295,7 +295,7 @@ try {
   const procedurePath = ['server-a', 'Databases', 'AppData', 'Programmability', 'Stored Procedures', 'dbo.ShipOrder']
   await expandExplorerPath(page, ...procedurePath.slice(0, -1))
   await (await explorerRow(page, ...procedurePath)).click({ button: 'right', force: true })
-  expect(await menuItemNames(explorerMenu())).toEqual(['Modify', 'Peek', 'Script Stored Procedure as', 'View Dependencies', 'Copy Name', 'Rename', 'Delete', 'Refresh'])
+  expect(await menuItemNames(explorerMenu())).toEqual(['Modify', 'Peek', 'Script Stored Procedure as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh'])
   await explorerMenu().getByRole('menuitem', { name: 'Script Stored Procedure as', exact: true }).click()
   expect(await menuItemNames(menuNamed('Script Stored Procedure as'))).toEqual(['CREATE To', 'ALTER To', 'CREATE OR ALTER To', 'DROP To', 'DROP And CREATE To', 'EXECUTE To'])
   await page.keyboard.press('ArrowLeft')
@@ -310,7 +310,7 @@ try {
   await expandExplorerPath(page, ...jobPath.slice(0, -1))
   // The job sits below the tree the earlier steps expanded, so it is scrolled into view first.
   await (await revealExplorerRow(page, ...jobPath)).click({ button: 'right', force: true })
-  expect(await menuItemNames(explorerMenu())).toEqual(['New Job…', 'Create Job Like This…', 'View History', 'Start Job at Step…', 'Stop Job', 'Change Category…', 'Script Job as', 'Copy Name', 'Disable', 'Rename', 'Delete', 'Refresh', 'Properties'])
+  expect(await menuItemNames(explorerMenu())).toEqual(['New Job…', 'Create Job Like This…', 'View History', 'Start Job at Step…', 'Stop Job', 'Change Category…', 'Script Job as', 'Compare With…', 'Copy Name', 'Disable', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
   await explorerMenu().getByRole('menuitem', { name: 'Script Job as', exact: true }).click()
   expect(await menuItemNames(menuNamed('Script Job as'))).toEqual(['CREATE To', 'DROP To', 'DROP And CREATE To'])
   await menuNamed('Script Job as').getByRole('menuitem', { name: 'CREATE To', exact: true }).click()
@@ -367,6 +367,38 @@ try {
   await expect(commandBanner()).toHaveCount(0)
   expect(failures).toEqual([])
   console.log('Scripting checks: a slow script shows in the status bar, and Cancel from the keyboard cancels it in main, opens nothing, and returns focus to the tree.')
+
+  // 9b. Compare With… (QOL-14): connect a second server, right-click dbo.Orders -> Compare With…, pick dbo.Orders on
+  // server-b, verify the "Diff: dbo.Orders" tab with toolbar "Object diff actions" and a real Monaco diff editor,
+  // then Swap Sides and Copy Diff.
+  await connect('server-b')
+  await (await revealExplorerRow(page, ...ordersPath)).click({ button: 'right', force: true })
+  await explorerMenu().getByRole('menuitem', { name: 'Compare With…', exact: true }).click()
+  await expect(quickInput()).toBeVisible()
+  await quickInput().getByRole('option', { name: /server-b/ }).click()
+  await expect(activeDocument(page)).toContainText('Diff: dbo.Orders')
+  await expect(objectDiffToolbar(page)).toBeVisible()
+  await expect(objectDiffEditor(page)).toBeVisible()
+  await expect(objectDiffSide(page, 'left')).toContainText('server-a')
+  await expect(objectDiffSide(page, 'right')).toContainText('server-b')
+  await objectDiffToolbar(page).getByRole('button', { name: 'Swap Sides', exact: true }).click()
+  await expect(objectDiffSide(page, 'left')).toContainText('server-b')
+  await expect(objectDiffSide(page, 'right')).toContainText('server-a')
+  await objectDiffToolbar(page).getByRole('button', { name: 'Copy Diff', exact: true }).click()
+  await expect.poll(clipboard).toContain('--- server-b / AppData / dbo.Orders')
+  expect(await clipboard()).toContain('+++ server-a / AppData / dbo.Orders')
+  expect(await clipboard()).toContain('\n--- server-b')
+  // Close the diff tab and disconnect server-b so step 10 starts cleanly on server-a.
+  await activeDocument(page).getByRole('button', { name: /^Close / }).click()
+  await expect(objectDiffToolbar(page)).toHaveCount(0)
+  await (await revealExplorerRow(page, 'server-b')).click({ button: 'right', force: true })
+  await explorerMenu().getByRole('menuitem', { name: 'Disconnect', exact: true }).click()
+  const disconnectDialog = page.getByRole('dialog', { name: 'Disconnect server-b?', exact: true })
+  await expect(disconnectDialog).toBeVisible()
+  await disconnectDialog.getByRole('button', { name: 'Disconnect and Close Query Tabs', exact: true }).click()
+  await expect(disconnectDialog).toHaveCount(0)
+  await expect(tabs()).toHaveCount(opened)
+  console.log('Scripting checks: Compare With… opens Diff: dbo.Orders with a Monaco diff editor, Swap Sides, and Copy Diff.')
 
   // 10. 1024×768 (Windows CI's display): the dialog and Script As's nested menus fit inside the window, and the dialog's
   // list scrolls; screenshots in Dark and Light.

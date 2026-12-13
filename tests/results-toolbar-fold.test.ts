@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { stylesheetRules } from './fixtures/css-rules'
 import { buildMenuModel, contextMenuIds } from '../src/shared/commands/menus'
 import { fitFold, foldWords, moreIsTabStop, toolbarFolds } from '../src/renderer/src/results/ResultsToolbar'
-import { jobText } from '../src/renderer/src/results/OutputPane'
+import { jobText, progressPosition } from '../src/renderer/src/results/OutputPane'
 import { argsFor, menuForTarget } from '../src/renderer/src/menus/targets'
 
 describe('results toolbar in a narrow pane', () => {
@@ -25,12 +26,23 @@ describe('results toolbar in a narrow pane', () => {
     for (const platform of ['win32', 'linux', 'darwin'] as const) {
       const items = buildMenuModel('output.tools', platform).map(entry => entry.kind === 'command' ? entry.id : entry.kind === 'separator' ? '-' : entry.kind)
       expect(items).toEqual([
-        'output.toggleResultsTabs', 'output.goToResult', '-', 'output.pivot', 'output.compare', 'output.transpose', 'output.transposeChooseHeaders', 'output.loadIntoMemory', 'output.loadSample', '-',
+        'output.toggleResultsTabs', 'output.goToResult', '-', 'output.pivot', 'output.compare', 'output.transpose', 'output.transposeChooseHeaders', 'output.loadIntoMemory', 'output.loadSample', 'output.columnPicker', '-',
         'output.toggleCellPreview', 'output.toggleCellPreviewLeft', 'output.toggleColumnProfile', 'output.toggleProfileSelectedColumns', 'output.toggleProfileLeft', 'output.toggleRowSize', '-', 'output.showSpaces', 'output.showAllWhitespace', 'output.sortTextByChars', 'output.sortTextByBytes', '-',
         // A comparison's toolbar controls, shown while the focused grid is a comparison.
         'output.compareMatch', 'output.compareChangesOnly', 'output.compareOneRow', 'output.compareExactText', 'output.compareSwapSides', 'output.compareGoToOld', 'output.compareGoToNew', 'output.saveResultsAs', 'output.compareNextDifference', 'output.comparePreviousDifference', '-', 'output.exportAllExcel', '-', 'output.closeResults'
       ])
     }
+  })
+  it('keeps the progress popover by the trigger and inside its own window in a narrow split', () => {
+    const progress = stylesheetRules().find(rule => rule.selector === '.output-progress')
+    expect(progress?.declarations).toEqual(expect.arrayContaining([
+      { property: 'width', value: 'max-content' }, { property: 'max-width', value: 'min(480px, calc(100vw - 16px))' }
+    ]))
+    const view = { innerWidth: 1024, innerHeight: 800 }, popup = { width: 480, height: 61 }
+    expect(progressPosition({ right: 595, bottom: 572 }, popup, view)).toEqual({ left: 115, top: 574 })
+    // A long file name makes the popover wider than the left group. Its left edge must stay inset.
+    expect(progressPosition({ right: 184, bottom: 572 }, popup, view)).toEqual({ left: 4, top: 574 })
+    expect(progressPosition({ right: 1023, bottom: 780 }, popup, view)).toEqual({ left: 540, top: 735 })
   })
   it("keeps a job's progress apart from its name, so a long name never hides it", () => {
     const job = { jobId: 'j', kind: 'copy', entry: 'e', label: 'x'.repeat(128), rowsDone: 37, rowsTotal: 100, startedAt: 0, visible: true } as const

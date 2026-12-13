@@ -507,6 +507,9 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
     public async Task<BigQueryDryRunResult> DryRunQueryAsync(BigQueryDryRunArgs args, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(args.Sql) || args.Sql.Length > MaxDryRunCharacters) throw new RequestException("INVALID_PARAMS", "The query text is empty or too long.");
+        QueryMessages.ValidateLineMap(args.LineMap);
+        if (args.StartColumn is < 1 or > QueryMessages.MaxLineNumber)
+            throw new RequestException("INVALID_PARAMS", "Start column is outside its supported range.");
         if (args.NoDefaultDataset && args.Dataset is not null)
             throw new RequestException("INVALID_PARAMS", "A dry run cannot name both a dataset and no default dataset.");
         if (args.Dataset is { } dataset && (dataset.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(dataset)))
@@ -530,8 +533,18 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
                 ? bound.Location
                 : await ResolveDatasetLocationAsync(connection, resolvedDataset, token);
         }
-        var estimate = await EstimateAsync(connection, args.Sql, token, resolvedDataset, location: location, session: session);
-        return new(estimate.BytesProcessed, estimate.Incomplete, estimate.StatementType, estimate.Faked);
+        try
+        {
+            var estimate = await EstimateAsync(connection, args.Sql, token, resolvedDataset, location: location, session: session);
+            return new(estimate.BytesProcessed, estimate.Incomplete, estimate.StatementType, estimate.Faked);
+        }
+        catch (RequestException ex) when (args.LineMap is { Count: > 0 } || args.StartColumn is > 1)
+        {
+            var rewritten = SqlService.EditorPositions(ex.Message, 1, args.StartColumn ?? 1, out _, args.LineMap);
+            if (!string.Equals(rewritten, ex.Message, StringComparison.Ordinal))
+                throw new RequestException(ex.Code, rewritten);
+            throw;
+        }
     }
 
     /// <summary>Resolves a dataset's BigQuery location (cached per connection on <see cref="BigQueryConnection.DatasetLocations"/>)

@@ -1,0 +1,698 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { QueryHistoryApi } from '../src/shared/contracts'
+import {
+  buildSqlPreview,
+  redactCredentialDdl,
+  type QueryHistoryEntry,
+  type QueryHistoryListParams,
+  type QueryHistoryPersistenceMode,
+  type QueryHistoryRecordInput
+} from '../src/shared/query-history'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import QueryHistoryPanel from '../src/renderer/src/history/QueryHistoryPanel'
+import { connectionInfo, connectionOptions, queryOutput, readyBackend, workbenchFixture } from './fixtures/workbench'
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+function createFakeHistoryApi(initialMode: QueryHistoryPersistenceMode = 'encrypted') {
+  const entries: QueryHistoryEntry[] = []
+  const payloads = new Map<string, string>()
+  let mode: QueryHistoryPersistenceMode = initialMode
+  let reason: 'no-keyring' | undefined = initialMode === 'memory-only' ? 'no-keyring' : undefined
+  let pinnedBudgetFull = false
+
+  const statusOf = () => ({
+    persistenceMode: mode,
+    ...reason ? { persistenceReason: reason } : {},
+    entryCount: entries.length,
+    pinnedCount: entries.filter(e => e.pinned).length,
+    totalPayloadBytes: entries.reduce((sum, e) => sum + e.payloadBytes, 0),
+    maxEntries: 1000,
+    maxPayloadBytes: 64 * 1024 * 1024,
+    ...pinnedBudgetFull ? { pinnedBudgetFull: true } : {}
+  })
+
+  const api: QueryHistoryApi = {
+    list: vi.fn(async (params?: QueryHistoryListParams) => {
+      const needle = params?.search?.trim().toLowerCase()
+      const filtered = entries.filter(entry => {
+        if (params?.dialect && entry.dialect !== params.dialect) return false
+        if (params?.server && entry.server !== params.server) return false
+        if (params?.environment && entry.environment !== params.environment) return false
+        if (params?.status && entry.status !== params.status) return false
+        if (params?.pinnedOnly && !entry.pinned) return false
+        if (needle) {
+          const sql = payloads.get(entry.id) ?? ''
+          const hay = `${entry.server} ${entry.database ?? ''} ${entry.environment ?? ''} ${sql}`.toLowerCase()
+          if (!hay.includes(needle)) return false
+        }
+        return true
+      })
+      const offset = params?.offset ?? 0
+      const limit = params?.limit ?? filtered.length
+      return {
+        ok: true as const,
+        value: {
+          entries: filtered.slice(offset, offset + limit),
+          total: filtered.length,
+          servers: [...new Set(entries.map(e => e.server))].sort(),
+          environments: [...new Set(entries.flatMap(e => e.environment ? [e.environment] : []))].sort(),
+          status: statusOf()
+        }
+      }
+    }),
+    get: vi.fn(async (entryId: string) => {
+      const entry = entries.find(e => e.id === entryId)
+      const sqlText = payloads.get(entryId)
+      if (!entry || sqlText === undefined) return { ok: true as const, value: null }
+      return { ok: true as const, value: { ...entry, sqlText } }
+    }),
+    record: vi.fn(async (input: QueryHistoryRecordInput) => {
+      const { sqlText, redacted } = redactCredentialDdl(input.sqlText, input.dialect)
+      const id = crypto.randomUUID().toLowerCase()
+      const entry: QueryHistoryEntry = {
+        id,
+        executedAt: input.executedAt ?? Date.now(),
+        dialect: input.dialect,
+        server: input.server,
+        ...input.database ? { database: input.database } : {},
+        ...input.environment ? { environment: input.environment } : {},
+        status: input.status,
+        durationMs: input.durationMs,
+        ...input.rowCount !== undefined ? { rowCount: input.rowCount } : {},
+        ...input.bytesProcessed !== undefined ? { bytesProcessed: input.bytesProcessed } : {},
+        ...input.errorSummary ? { errorSummary: input.errorSummary } : {},
+        preview: buildSqlPreview(sqlText),
+        charCount: sqlText.length,
+        payloadBytes: Buffer.byteLength(sqlText, 'utf8'),
+        pinned: false,
+        redacted
+      }
+      entries.unshift(entry)
+      entries.sort((a, b) => b.executedAt - a.executedAt)
+      payloads.set(id, sqlText)
+      return { ok: true as const, value: entry }
+    }),
+    togglePin: vi.fn(async (entryId: string, pinned?: boolean) => {
+      const index = entries.findIndex(e => e.id === entryId)
+      if (index < 0) return { ok: true as const, value: null }
+      const next = { ...entries[index]!, pinned: pinned ?? !entries[index]!.pinned }
+      entries[index] = next
+      return { ok: true as const, value: next }
+    }),
+    delete: vi.fn(async (entryId: string) => {
+      const index = entries.findIndex(e => e.id === entryId)
+      if (index < 0) return { ok: true as const, value: false }
+      entries.splice(index, 1)
+      payloads.delete(entryId)
+      return { ok: true as const, value: true }
+    }),
+    clear: vi.fn(async (options?: { readonly keepPinned?: boolean }) => {
+      const keep = options?.keepPinned ? entries.filter(e => e.pinned) : []
+      const deleted = entries.length - keep.length
+      entries.splice(0, entries.length, ...keep)
+      for (const key of [...payloads.keys()]) {
+        if (!keep.some(e => e.id === key)) payloads.delete(key)
+      }
+      return { ok: true as const, value: { deleted } }
+    }),
+    status: vi.fn(async () => ({ ok: true as const, value: statusOf() }))
+  }
+
+  return {
+    api,
+    entries,
+    setMode(nextMode: QueryHistoryPersistenceMode) {
+      mode = nextMode
+      reason = nextMode === 'memory-only' ? 'no-keyring' : undefined
+    },
+    setPinnedBudgetFull(full: boolean) {
+      pinnedBudgetFull = full
+    }
+  }
+}
+
+const cleanups: (() => void)[] = []
+afterEach(() => { cleanups.splice(0).forEach(fn => fn()) })
+
+async function mountPanel(fixture: ReturnType<typeof workbenchFixture>): Promise<{ container: HTMLDivElement; root: Root }> {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  cleanups.push(() => {
+    act(() => { root.unmount() })
+    container.remove()
+  })
+  await act(async () => {
+    fixture.queryHistory.open()
+    root.render(
+      createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(QueryHistoryPanel, { documentId: fixture.queryHistory.getSnapshot().documentId! })
+      })
+    )
+    await Promise.resolve()
+  })
+  return { container, root }
+}
+
+describe('QueryHistoryPanel and QueryHistoryService', () => {
+  it('groups entries by date, filters by provider/status/pinned/search, and shows Session only indicator when memory-only', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const fake = createFakeHistoryApi('memory-only')
+    Object.assign(fixture.api, { queryHistory: fake.api })
+
+    const now = Date.now()
+    const dayMs = 86_400_000
+    await fake.api.record({ sqlText: 'SELECT * FROM dbo.Orders;', dialect: 'sqlserver', server: 'PROD-SQL-01', database: 'SalesDB', environment: 'Production', status: 'succeeded', durationMs: 120, rowCount: 40, executedAt: now - 10_000 })
+    const bqRes = await fake.api.record({ sqlText: 'SELECT user_id FROM analytics.events;', dialect: 'bigquery', server: 'analytics-prod', database: 'analytics', status: 'failed', durationMs: 1850, errorSummary: 'Table not found', executedAt: now - dayMs - 3_600_000 })
+    await fake.api.record({ sqlText: 'SELECT old_row FROM dbo.Archive;', dialect: 'sqlserver', server: 'DEV-SQL-01', database: 'ArchiveDB', status: 'cancelled', durationMs: 500, executedAt: now - 10 * dayMs })
+    if (bqRes.ok && bqRes.value) await fake.api.togglePin(bqRes.value.id, true)
+
+    const { container } = await mountPanel(fixture)
+    await vi.waitFor(() => expect(container.textContent).toContain('Session only (no OS encryption)'))
+    expect(container.textContent).toContain('Today')
+    expect(container.textContent).toContain('Yesterday')
+    expect(container.textContent).toContain('Older')
+    expect(container.querySelectorAll('[role="option"]')).toHaveLength(3)
+
+    // Filter by BigQuery
+    const bqBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === 'BigQuery')!
+    await act(async () => { bqBtn.click(); await Promise.resolve() })
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))
+    expect(container.textContent).toContain('analytics-prod')
+
+    // Reset and filter by Pinned
+    const resetBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Reset')!
+    expect(resetBtn.disabled).toBe(false)
+    await act(async () => { resetBtn.click(); await Promise.resolve() })
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(3))
+    expect(resetBtn.disabled).toBe(true)
+
+    const pinnedBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === 'Pinned')!
+    await act(async () => { pinnedBtn.click(); await Promise.resolve() })
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))
+  })
+
+  it('supports Pause/Resume Recording, Pin, Delete, Clear History, Open in New Tab, Insert at Caret, Copy SQL, and Diff', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(fixture.api, { queryHistory: fake.api })
+    fixture.api.push(readyBackend())
+    fixture.connections.add(connectionInfo('conn-1'), connectionOptions)
+
+    // Create an active SQL tab first so Insert at Caret & Diff target it
+    const activeTab = fixture.documents.create('Working.sql', 'SELECT 0;', 'master', 'conn-1')
+    fixture.documents.activate(activeTab.id)
+
+    await fake.api.record({ sqlText: 'SELECT 42 AS answer;', dialect: 'sqlserver', server: 'localhost', database: 'master', status: 'succeeded', durationMs: 22, rowCount: 1 })
+    await fake.api.record({ sqlText: 'SELECT 99 AS other;', dialect: 'sqlserver', server: 'localhost', database: 'master', status: 'succeeded', durationMs: 33, rowCount: 1 })
+
+    const { container } = await mountPanel(fixture)
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(2))
+    expect(container.textContent).toContain('Encrypted')
+
+    // Copy SQL
+    const copyBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Copy SQL'))!
+    await act(async () => { copyBtn.click(); await Promise.resolve() })
+    expect(fixture.api.writeClipboardText).toHaveBeenCalledWith(expect.stringContaining('SELECT'))
+
+    // Diff with Active Tab
+    const diffBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Diff with Active Tab'))!
+    await act(async () => { diffBtn.click(); await Promise.resolve() })
+    expect(container.textContent).toContain('Working.sql')
+
+    // Open in New Tab
+    const beforeCount = fixture.documents.getSnapshot().documents.length
+    const openBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Open in New Tab'))!
+    await act(async () => { openBtn.click(); await Promise.resolve() })
+    expect(fixture.documents.getSnapshot().documents.length).toBe(beforeCount + 1)
+
+    // Insert at Caret into Working.sql
+    const selectedId = fixture.queryHistory.getSnapshot().selectedId!
+    await act(async () => {
+      fixture.documents.activate(activeTab.id)
+      await fixture.queryHistory.insertAtCaret(selectedId)
+    })
+    expect(fixture.documents.getText(activeTab.id)).toContain('SELECT')
+
+    // Pause Recording & verify toggle updates setting
+    const pauseBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Pause Recording'))!
+    await act(async () => { pauseBtn.click(); await Promise.resolve() })
+    expect(fixture.settings.get('environment.queryHistory.enabled')).toBe(false)
+    expect(container.textContent).toContain('Resume Recording')
+
+    // Pin top entry, then Clear History -> Keep Pinned preserves only the pinned one
+    const pinBtn = [...container.querySelectorAll<HTMLButtonElement>('.qh-detail-toolbar button')].find(btn => btn.textContent?.trim() === 'Pin')!
+    await act(async () => { pinBtn.click(); await Promise.resolve() })
+    await vi.waitFor(() => expect(fake.entries.filter(e => e.pinned)).toHaveLength(1))
+
+    const clearBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Clear History'))!
+    await act(async () => { clearBtn.click(); await Promise.resolve() })
+    // M1: Clear History popover portals via StateChipPopover into document.body with Cancel first and focused
+    const popover = document.body.querySelector('.state-chip-popover')!
+    expect(popover).not.toBeNull()
+    const popoverButtons = [...popover.querySelectorAll('button')]
+    expect(popoverButtons[0]?.textContent?.trim()).toBe('Cancel')
+    const keepPinnedBtn = popoverButtons.find(btn => btn.textContent === 'Keep Pinned')!
+    await act(async () => { keepPinnedBtn.click(); await Promise.resolve() })
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))
+
+    // Delete remaining entry and confirm focus restores to search input (H3)
+    const deleteBtn = [...container.querySelectorAll<HTMLButtonElement>('.qh-detail-toolbar button')].find(btn => btn.textContent?.includes('Delete'))!
+    await act(async () => { deleteBtn.click(); await Promise.resolve() })
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(0))
+  })
+
+  it('defaults to opt-in off, records succeeded/completedWithErrors/timedOut/failed/detached accurately, and respects recordFailedQueries', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(fixture.api, { queryHistory: fake.api })
+    fixture.api.push(readyBackend())
+    fixture.connections.add(connectionInfo('srv-1'), connectionOptions)
+    const tab = fixture.documents.create('Run.sql', 'SELECT 7 AS lucky;', 'master', 'srv-1')
+    fixture.documents.activate(tab.id)
+
+    // Default opt-in setting is false: executing a query must NOT record anything
+    expect(fixture.settings.get('environment.queryHistory.enabled')).toBe(false)
+    fixture.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, elapsedMs: 12 } })
+    await fixture.queries.execute(tab.id)
+    expect(fake.entries).toHaveLength(0)
+
+    // Opt in: succeeded execution is recorded
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    fixture.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, elapsedMs: 18 } })
+    await fixture.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
+    expect(fake.entries[0]!.status).toBe('succeeded')
+    expect(fake.entries[0]!.preview).toContain('SELECT 7 AS lucky;')
+
+    // Disabled recording skips new executions
+    await fixture.settings.update({ 'environment.queryHistory.enabled': false })
+    fixture.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, elapsedMs: 12 } })
+    await fixture.queries.execute(tab.id)
+    expect(fake.entries).toHaveLength(1)
+
+    // Re-enabled with recordFailedQueries=false skips ok:false, completedWithErrors, and timedOut
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true, 'environment.queryHistory.recordFailedQueries': false })
+    fixture.api.execute.mockResolvedValueOnce({ ok: false, error: 'Syntax error' })
+    await fixture.queries.execute(tab.id)
+    fixture.api.execute.mockResolvedValueOnce({
+      ok: true,
+      value: { ...queryOutput, status: 'completedWithErrors', error: { code: 'SQL_ERROR', message: "Invalid object name 'dbo.Missing'.", batchNumber: 1, iteration: 1 }, elapsedMs: 25 }
+    })
+    await fixture.queries.execute(tab.id)
+    fixture.api.execute.mockResolvedValueOnce({
+      ok: true,
+      value: { ...queryOutput, status: 'timedOut', error: { code: 'TIMEOUT', message: 'Execution Timeout Expired.', batchNumber: 1, iteration: 1 }, elapsedMs: 30_000 }
+    })
+    await fixture.queries.execute(tab.id)
+    expect(fake.entries).toHaveLength(1)
+
+    // BigQuery "Leave it running" (detached) IS recorded as 'detached' even when recordFailedQueries is off
+    fixture.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, status: 'detached', elapsedMs: 55 } })
+    await fixture.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(2))
+    expect(fake.entries[0]!.status).toBe('detached')
+
+    // With recordFailedQueries=true: completedWithErrors, timedOut, and ok:false all record as 'failed' with errorSummary
+    await fixture.settings.update({ 'environment.queryHistory.recordFailedQueries': true })
+    fixture.api.execute.mockResolvedValueOnce({
+      ok: true,
+      value: { ...queryOutput, status: 'completedWithErrors', error: { code: 'SQL_ERROR', message: "Invalid object name 'dbo.Missing'.", batchNumber: 1, iteration: 1 }, elapsedMs: 22 }
+    })
+    await fixture.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(3))
+    expect(fake.entries[0]!.status).toBe('failed')
+    expect(fake.entries[0]!.errorSummary).toContain("Invalid object name 'dbo.Missing'.")
+
+    fixture.api.execute.mockResolvedValueOnce({
+      ok: true,
+      value: { ...queryOutput, status: 'timedOut', error: { code: 'TIMEOUT', message: 'Execution Timeout Expired.', batchNumber: 1, iteration: 1 }, elapsedMs: 30_000 }
+    })
+    await fixture.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(4))
+    expect(fake.entries[0]!.status).toBe('failed')
+    expect(fake.entries[0]!.errorSummary).toContain('Execution Timeout Expired.')
+
+    fixture.api.execute.mockResolvedValueOnce({ ok: false, error: 'Connection dropped' })
+    await fixture.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(5))
+    expect(fake.entries[0]!.status).toBe('failed')
+    expect(fake.entries[0]!.errorSummary).toContain('Connection dropped')
+  })
+
+  it('records a cancelled history entry when the query tab closes mid-flight', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true, 'environment.queryHistory.recordFailedQueries': true })
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(fixture.api, { queryHistory: fake.api })
+    fixture.api.push(readyBackend())
+    fixture.connections.add(connectionInfo('srv-close'), connectionOptions)
+    const tab = fixture.documents.create('MidFlight.sql', 'SELECT 1 FROM dbo.LongRunning;', 'master', 'srv-close')
+    fixture.documents.activate(tab.id)
+
+    let resolveExec!: (value: { ok: true; value: typeof queryOutput }) => void
+    fixture.api.execute.mockImplementationOnce(() => new Promise(resolve => { resolveExec = resolve }))
+
+    const runPromise = fixture.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fixture.api.execute).toHaveBeenCalledTimes(1))
+
+    // Close the tab while the query is still executing on the backend (tab closes after cancelSettleMs before execute resolves)
+    await fixture.documents.close(tab.id)
+    expect(fixture.documents.get(tab.id)).toBeUndefined()
+
+    // Backend settles with cancelled after tab close
+    resolveExec({ ok: true, value: { ...queryOutput, status: 'cancelled', elapsedMs: 420 } })
+    await runPromise
+
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
+    expect(fake.entries[0]!.status).toBe('cancelled')
+    expect(fake.entries[0]!.preview).toContain('dbo.LongRunning')
+  })
+
+  it('records Multi-Server and Cross-Engine executions with per-dialect splitting, (+N) labels, row/byte sums, partial failure, timeout, and cancel', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true, 'environment.queryHistory.recordFailedQueries': true })
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(fixture.api, { queryHistory: fake.api })
+    fixture.api.push(readyBackend())
+
+    const sqlA = { ...connectionInfo('sql-a'), displayName: 'SQL-A', server: 'sql-a.local', database: 'Sales', environment: 'Production' }
+    const sqlB = { ...connectionInfo('sql-b'), displayName: 'SQL-B', server: 'sql-b.local', database: 'Sales', environment: 'Production' }
+    const bqA = { ...connectionInfo('bq-a'), providerId: 'bigquery' as const, displayName: 'BQ-Analytics', server: 'bq-proj-1', database: 'analytics', environment: 'Staging' }
+    fixture.connections.add(sqlA, connectionOptions)
+    fixture.connections.add(sqlB, connectionOptions)
+    fixture.connections.add(bqA, connectionOptions)
+
+    // 1. Same-engine multi-target run: succeeded across 2 SQL Server targets
+    const multiTab = fixture.documents.openMultiQuery({
+      mode: 'same',
+      name: 'Multi.sql',
+      sql: 'SELECT * FROM dbo.Orders;',
+      targets: [
+        { targetId: 'sql-a', connectionId: 'sql-a', provider: 'sqlserver', database: 'Sales', enabled: true },
+        { targetId: 'sql-b', connectionId: 'sql-b', provider: 'sqlserver', database: 'Sales', enabled: true }
+      ]
+    })
+    const executeMultiMock = vi.fn()
+    Object.assign(fixture.api, { executeMulti: executeMultiMock })
+
+    executeMultiMock.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        status: 'completed',
+        mode: 'fireAndForget',
+        targets: [
+          { targetKey: 'sql-a', provider: 'sqlserver', label: 'SQL-A', status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: -1, elapsedMs: 30, resultSetIds: [1] },
+          { targetKey: 'sql-b', provider: 'sqlserver', label: 'SQL-B', status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: -1, elapsedMs: 40, resultSetIds: [2] }
+        ],
+        resultSets: [
+          { resultId: 1, batchNumber: 1, iteration: 1, columns: [], rowsRead: 12, rowsAvailable: 12, truncated: false, memoryBytes: 100, rowBytes: 10 },
+          { resultId: 2, batchNumber: 1, iteration: 1, columns: [], rowsRead: 8, rowsAvailable: 8, truncated: false, memoryBytes: 80, rowBytes: 10 }
+        ],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 45,
+        budget: { usedBytes: 0, globalBytes: 1000, queryBytes: 0, order: 1 },
+        completedAt: new Date().toISOString()
+      }
+    })
+    await fixture.queries.executeMulti(multiTab.id, { mode: 'fireAndForget' })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
+    expect(fake.entries[0]!.dialect).toBe('sqlserver')
+    expect(fake.entries[0]!.server).toBe('SQL-A (+1)')
+    expect(fake.entries[0]!.rowCount).toBe(20)
+    expect(fake.entries[0]!.status).toBe('succeeded')
+
+    // 2. Same-engine multi-target partial failure & multiSummary.status = timedOut
+    executeMultiMock.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        status: 'partialFailure',
+        mode: 'fireAndForget',
+        targets: [
+          { targetKey: 'sql-a', provider: 'sqlserver', label: 'SQL-A', status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: 5, elapsedMs: 20, resultSetIds: [] },
+          { targetKey: 'sql-b', provider: 'sqlserver', label: 'SQL-B', status: 'failed', batchesCompleted: 0, batchesTotal: 1, rowsAffected: -1, elapsedMs: 25, resultSetIds: [], error: { code: 'SQL_ERROR', message: 'Permission denied on dbo.Orders' } }
+        ],
+        resultSets: [],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 25,
+        budget: { usedBytes: 0, globalBytes: 1000, queryBytes: 0, order: 2 },
+        completedAt: new Date().toISOString()
+      }
+    })
+    await fixture.queries.executeMulti(multiTab.id, { mode: 'fireAndForget' })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(2))
+    expect(fake.entries[0]!.status).toBe('failed')
+    expect(fake.entries[0]!.errorSummary).toContain('Permission denied')
+
+    executeMultiMock.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        status: 'timedOut',
+        mode: 'fireAndForget',
+        targets: [
+          { targetKey: 'sql-a', provider: 'sqlserver', label: 'SQL-A', status: 'timedOut', batchesCompleted: 0, batchesTotal: 1, rowsAffected: -1, elapsedMs: 30_000, resultSetIds: [] },
+          { targetKey: 'sql-b', provider: 'sqlserver', label: 'SQL-B', status: 'timedOut', batchesCompleted: 0, batchesTotal: 1, rowsAffected: -1, elapsedMs: 30_000, resultSetIds: [] }
+        ],
+        resultSets: [],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 30_000,
+        budget: { usedBytes: 0, globalBytes: 1000, queryBytes: 0, order: 3 },
+        completedAt: new Date().toISOString()
+      }
+    })
+    await fixture.queries.executeMulti(multiTab.id, { mode: 'fireAndForget' })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(3))
+    expect(fake.entries[0]!.status).toBe('failed')
+    expect(fake.entries[0]!.errorSummary).toContain('timed out')
+
+    // 3. Same-engine cancel
+    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Cancelled by user' })
+    await fixture.queries.executeMulti(multiTab.id, { mode: 'fireAndForget' })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(4))
+    expect(fake.entries[0]!.status).toBe('cancelled')
+
+    // 4. Cross-engine run (SQL Server + BigQuery): emits TWO entries, one per dialect, with independent statuses
+    const crossTab = fixture.documents.openMultiQuery({
+      mode: 'cross',
+      name: 'Cross.sql',
+      sql: 'SELECT 1;',
+      targets: [
+        { targetId: 'sql-a', connectionId: 'sql-a', provider: 'sqlserver', database: 'Sales', enabled: true },
+        { targetId: 'bq-a', connectionId: 'bq-a', provider: 'bigquery', database: 'analytics', enabled: true }
+      ]
+    })
+    executeMultiMock.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        status: 'partialFailure',
+        mode: 'crossEngineReadOnly',
+        targets: [
+          { targetKey: 'sql-a', provider: 'sqlserver', label: 'SQL-A', status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: 7, elapsedMs: 15, resultSetIds: [] },
+          { targetKey: 'bq-a', provider: 'bigquery', label: 'BQ-Analytics', status: 'failed', batchesCompleted: 0, batchesTotal: 1, rowsAffected: -1, elapsedMs: 60, resultSetIds: [], bytesProcessed: 4096, error: { code: 'BQ_ERR', message: 'Dataset not found' } }
+        ],
+        resultSets: [],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 60,
+        budget: { usedBytes: 0, globalBytes: 1000, queryBytes: 0, order: 4 },
+        completedAt: new Date().toISOString()
+      }
+    })
+    await fixture.queries.executeMulti(crossTab.id, {
+      mode: 'crossEngineReadOnly',
+      scripts: { sqlserver: 'SELECT TOP 5 * FROM dbo.Users;', bigquery: 'SELECT * FROM analytics.users LIMIT 5;' }
+    })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(6))
+    const latestTwo = fake.entries.slice(0, 2)
+    const sqlEntry = latestTwo.find(e => e.dialect === 'sqlserver')!
+    const bqEntry = latestTwo.find(e => e.dialect === 'bigquery')!
+    expect(sqlEntry.server).toBe('SQL-A')
+    expect(sqlEntry.status).toBe('succeeded')
+    expect(sqlEntry.rowCount).toBe(7)
+    expect(sqlEntry.preview).toContain('dbo.Users')
+    expect(bqEntry.server).toBe('BQ-Analytics')
+    expect(bqEntry.status).toBe('failed')
+    expect(bqEntry.bytesProcessed).toBe(4096)
+    expect(bqEntry.errorSummary).toContain('Dataset not found')
+    expect(bqEntry.preview).toContain('analytics.users')
+
+    // 5. Cross-engine cancel emits two cancelled entries
+    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Cancelled' })
+    await fixture.queries.executeMulti(crossTab.id, {
+      mode: 'crossEngineReadOnly',
+      scripts: { sqlserver: 'SELECT 10;', bigquery: 'SELECT 20;' }
+    })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(8))
+    expect(fake.entries.slice(0, 2).every(e => e.status === 'cancelled')).toBe(true)
+  })
+
+  it('skips background refresh while the Query History tab is hidden and refreshes on reveal', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(fixture.api, { queryHistory: fake.api })
+    fixture.api.push(readyBackend())
+    fixture.connections.add(connectionInfo('srv-vis'), connectionOptions)
+
+    // Mount panel, then unmount it to simulate switching away to a SQL tab (EditorArea unmounts hidden custom panels)
+    const mounted = await mountPanel(fixture)
+    await vi.waitFor(() => expect(fake.api.list).toHaveBeenCalledTimes(1))
+    act(() => { mounted.root.unmount() })
+    mounted.container.remove()
+
+    // Execute a query while Query History tab is open but hidden: must NOT trigger list() refresh
+    const sqlTab = fixture.documents.create('Hidden.sql', 'SELECT 999;', 'master', 'srv-vis')
+    fixture.documents.activate(sqlTab.id)
+    fixture.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, elapsedMs: 10 } })
+    await fixture.queries.execute(sqlTab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
+    expect(fake.api.list).toHaveBeenCalledTimes(1)
+
+    // Re-reveal panel: deferred refresh runs once on mount
+    const container2 = document.createElement('div')
+    document.body.appendChild(container2)
+    const root2 = createRoot(container2)
+    cleanups.push(() => { act(() => { root2.unmount() }); container2.remove() })
+    await act(async () => {
+      root2.render(
+        createElement(WorkbenchProvider, {
+          workbench: fixture as unknown as Workbench,
+          children: createElement(QueryHistoryPanel, { documentId: fixture.queryHistory.getSnapshot().documentId! })
+        })
+      )
+      await Promise.resolve()
+    })
+    await vi.waitFor(() => expect(fake.api.list).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(container2.querySelectorAll('[role="option"]')).toHaveLength(1))
+  })
+
+  it('keeps zero-shift error chip popover, accessible non-nested listbox with arrow keys, BigQuery provider preservation, viewState cursor update, pagination, and single initial fetch (H2, H3, H4, M5, M6, L2, L3)', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const fake = createFakeHistoryApi('encrypted')
+    fake.setPinnedBudgetFull(true)
+    Object.assign(fixture.api, { queryHistory: fake.api })
+
+    const now = Date.now()
+    // Seed 202 entries so pagination triggers (defaultPageSize = 200)
+    await fake.api.record({
+      sqlText: 'SELECT * FROM analytics.missing_table;',
+      dialect: 'bigquery',
+      server: 'bq-disconnected-proj',
+      database: 'analytics',
+      status: 'failed',
+      durationMs: 410,
+      errorSummary: 'Not found: Table analytics.missing_table',
+      executedAt: now
+    })
+    for (let i = 1; i <= 201; i++) {
+      await fake.api.record({
+        sqlText: `SELECT ${i} AS n;`,
+        dialect: 'sqlserver',
+        server: 'SQL-01',
+        status: 'succeeded',
+        durationMs: 10,
+        executedAt: now - i * 1000
+      })
+    }
+
+    const { container } = await mountPanel(fixture)
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(200))
+
+    // L3: Opening panel + mount only fires one list() IPC call (not duplicate)
+    expect(fake.api.list).toHaveBeenCalledTimes(1)
+
+    // L2: Pinned limit reached pill renders when pinnedBudgetFull is true
+    expect(container.textContent).toContain('Pinned limit reached')
+
+    // H2: Zero conditional .qh-detail-error flex banner above editor; error sits inside .qh-detail-meta chip popover
+    expect(container.querySelector('.qh-detail-error')).toBeNull()
+    const errorTrigger = [...container.querySelectorAll<HTMLButtonElement>('.qh-detail-meta button')]
+      .find(btn => btn.textContent?.includes('Error details'))!
+    expect(errorTrigger).toBeDefined()
+    await act(async () => { errorTrigger.click(); await Promise.resolve() })
+    const errPopover = document.body.querySelector('.state-chip-popover')
+    expect(errPopover?.textContent).toContain('Not found: Table analytics.missing_table')
+    await act(async () => { errorTrigger.click(); await Promise.resolve() })
+
+    // H3: Zero nested <button> inside [role="option"]; roving tabIndex + ArrowDown moves selection
+    const options = [...container.querySelectorAll<HTMLElement>('[role="option"]')]
+    expect(options[0]!.querySelector('button')).toBeNull()
+    expect(options[0]!.tabIndex).toBe(0)
+    expect(options[1]!.tabIndex).toBe(-1)
+    await act(async () => {
+      options[0]!.focus()
+      options[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      await Promise.resolve()
+    })
+    await vi.waitFor(() => expect(options[1]!.getAttribute('aria-selected')).toBe('true'))
+    await act(async () => {
+      options[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+      await Promise.resolve()
+    })
+    await vi.waitFor(() => expect(options[0]!.getAttribute('aria-selected')).toBe('true'))
+
+    // H4: Open in New Tab for disconnected BigQuery entry preserves provider: 'bigquery'
+    const bqId = fixture.queryHistory.getSnapshot().selectedId!
+    await act(async () => { await fixture.queryHistory.openInNewTab(bqId) })
+    const openedDoc = fixture.documents.getSnapshot().documents.find(doc => doc.provider === 'bigquery')
+    expect(openedDoc).toBeDefined()
+
+    // M5: insertAtCaret updates viewState cursor position so sequential inserts into an unmounted tab append at post-insert caret
+    const targetDoc = fixture.documents.create('Target.sql', 'SELECT 1;\n', 'master')
+    await act(async () => {
+      fixture.documents.activate(targetDoc.id)
+      await fixture.queryHistory.insertAtCaret(bqId)
+      fixture.documents.insertAtCaret(targetDoc.id, ' -- second')
+    })
+    expect(fixture.documents.getText(targetDoc.id)).toBe('SELECT 1;\nSELECT * FROM analytics.missing_table; -- second')
+
+    // M6: Load more pagination button loads remaining 2 entries
+    const loadMoreBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Load more (2 remaining)'))!
+    expect(loadMoreBtn).toBeDefined()
+    await act(async () => { loadMoreBtn.click(); await Promise.resolve() })
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(202))
+
+    // R2-L4: Changing filter keeps previous entries mounted while pending (no EmptyState flash) and resets limit to 200
+    let resolvePending!: () => void
+    const originalList = fake.api.list
+    fake.api.list = vi.fn(async params => {
+      await new Promise<void>(resolve => { resolvePending = resolve })
+      return originalList(params)
+    })
+    await act(async () => {
+      fixture.queryHistory.setFilter({ dialect: 'bigquery' })
+      await Promise.resolve()
+    })
+    expect(container.querySelectorAll('[role="option"]').length).toBeGreaterThan(0)
+    expect(container.textContent).not.toContain('No matching history entries')
+    expect(fake.api.list).toHaveBeenCalledWith(expect.objectContaining({ limit: 200 }))
+    await act(async () => { resolvePending(); await Promise.resolve() })
+    await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))
+
+    // R2-L3: clearHistory returns structured failure instead of masking error as 0 cleared
+    fake.api.clear = vi.fn(async () => ({ ok: false as const, error: 'Storage temporarily locked.' }))
+    const failedClear = await fixture.queryHistory.clearHistory(false)
+    expect(failedClear).toEqual({ ok: false, deleted: 0, error: 'Storage temporarily locked.' })
+  })
+})

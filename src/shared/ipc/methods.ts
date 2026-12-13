@@ -255,6 +255,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // slotless lookup lane so cold-part waits (at most 8 s) never occupy metadata slots.
   'language.lookup': { kind: 'unary', lane: 'lookup', deadlineMs: 10_000, ...both },
   'language.classifySafety': { kind: 'unary', lane: 'lookup', deadlineMs: 5_000, ...both },
+  'language.resolveStatement': { kind: 'unary', lane: 'lookup', deadlineMs: 5_000, ...both },
+  'language.formatSql': { kind: 'unary', lane: 'lookup', deadlineMs: 10_000, ...both },
   // Free on-demand REST tables.get / routines.get hydration into the in-memory index, rate-limited per principal.
   'language.hydrate': { kind: 'unary', lane: 'metadata', deadlineMs: 15_000, providers: ['bigquery'] },
   // Help › Clear Entra ID Token Cache: empties memory only, at once.
