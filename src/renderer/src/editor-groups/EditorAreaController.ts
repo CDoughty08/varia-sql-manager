@@ -158,6 +158,12 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
       hasGroups: () => pane.api.groups.length > 0,
       activeGroup: () => pane.api.activeGroup
     })
+    const refreshVisibility = () => { if (!this.reconciling && this.panes.get(key) === pane) this.publish() }
+    if (windowId) {
+      const page = root.ownerDocument
+      page.addEventListener('visibilitychange', refreshVisibility)
+      pane.disposables.push({ dispose: () => page.removeEventListener('visibilitychange', refreshVisibility) })
+    }
     const adapterMount = this.adapter.onPaneMounted?.({ key, windowId, api, root, localStatus })
     pane.disposables.push(
       guides,
@@ -166,6 +172,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
       ...onStripDoubleClick ? [{ dispose: () => root.removeEventListener('dblclick', onStripDoubleClick) }] : [],
       { dispose: () => { if (windowId) view?.removeEventListener('focus', onWindowFocus) } },
       ...adapterMount ? [adapterMount] : [],
+      api.onDidMaximizedGroupChange(refreshVisibility),
       api.onDidActivePanelChange(event => {
         if (!this.reconciling && event.panel && this.adapter.store.getSnapshot().activeId !== event.panel.id) {
           this.publish(event.panel.id)
@@ -386,13 +393,19 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     const refreshPane = (pane: PaneRuntime) => {
       pane.regions.refresh()
       for (const strip of pane.root.querySelectorAll('.dv-tabs-container:not([aria-label])')) strip.setAttribute('aria-label', this.adapter.tablistLabel)
-      return groupsOf(pane.api.toJSON(), pane.windowId)
+      const page = pane.root.ownerDocument
+      const childHidden = pane.windowId && (page.visibilityState !== 'visible' || !page.defaultView || page.defaultView.closed)
+      const maximized = pane.api.hasMaximizedGroup()
+      return groupsOf(pane.api.toJSON(), pane.windowId).map(group => {
+        const dock = group.active ? pane.api.getPanel(group.active)?.group.api : undefined
+        return childHidden || !dock?.isVisible || (maximized && !dock.isMaximized()) ? { ...group, hidden: true } : group
+      })
     }
     groups.push(...refreshPane(mainPane))
     for (const record of this.popoutCoordinator.records) {
       const pane = this.paneFor(record.id)
       if (pane) groups.push(...refreshPane(pane))
-      else groups.push(...pendingPopoutGroups(record))
+      else groups.push(...pendingPopoutGroups(record).map(group => ({ ...group, hidden: true })))
     }
     const activeDocId = overrideActiveId ?? this.adapter.store.getSnapshot().activeId
     const activeGroup = (activeDocId ? groups.find(group => group.documents.includes(activeDocId))?.id : undefined)

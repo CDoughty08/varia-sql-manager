@@ -57,11 +57,12 @@ function mountWorkspace(currentLayout: WorkspaceLayout | null, saveLayouts = vi.
   const root = createRoot(host)
   cleanups.push(() => { act(() => root.unmount()); host.remove() })
 
-  act(() => {
+  const setHidden = (hidden: boolean) => act(() => {
     root.render(createElement(WorkbenchProvider, {
       workbench: f as unknown as Workbench,
       children: createElement(DockWorkspace, {
         ref: handleRef,
+        hidden,
         explorer: createElement('div', null, 'Explorer'),
         editor: createElement('div', null, 'Editor'),
         results: createElement('div', null, 'Results'),
@@ -71,7 +72,8 @@ function mountWorkspace(currentLayout: WorkspaceLayout | null, saveLayouts = vi.
       })
     }))
   })
-  return { f, host, handleRef, saveLayouts }
+  setHidden(false)
+  return { f, host, handleRef, saveLayouts, setHidden }
 }
 
 async function flushMicrotasks() {
@@ -79,6 +81,31 @@ async function flushMicrotasks() {
 }
 
 describe('DockWorkspace M28: zero startup 5-panel churn', () => {
+  it('preserves dock selection behind SSIS and reports changes while the workspace stays hidden', async () => {
+    const { f, handleRef, setHidden } = mountWorkspace(null)
+    await flushMicrotasks()
+    const stop = f.panes.selectLivePlan('a', 'run')
+    const sampling = () => f.panes.livePlanVisible('a', 'run')
+    act(() => { handleRef.current!.reveal('plan') })
+    await flushMicrotasks()
+    expect(sampling()).toBe(true)
+    setHidden(true)
+    expect(f.panes.getSnapshot()).toMatchObject({ editor: false, plan: false })
+    expect(f.panes.editorSelected()).toBe(true)
+    expect(sampling()).toBe(true)
+    act(() => { handleRef.current!.reveal('messages') })
+    await flushMicrotasks()
+    expect(sampling()).toBe(false)
+    act(() => { handleRef.current!.reveal('plan') })
+    await flushMicrotasks()
+    expect(sampling()).toBe(true)
+    act(() => f.panes.select('messages'))
+    expect(sampling()).toBe(false)
+    act(() => f.panes.select('plan'))
+    expect(sampling()).toBe(true)
+    stop()
+  })
+
   it('matches the exact Dockview arrangement produced by the 5 default panels and handles zero/small viewports', () => {
     const el = document.body.appendChild(document.createElement('div'))
     const api = createDockview(el, {

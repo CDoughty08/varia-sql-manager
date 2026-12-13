@@ -29,6 +29,7 @@
 
 #### Results and object search
 
+- **Live plans.** Switching to SSIS Studio keeps a selected docked plan sampling in the background. Opening Plan history or minimizing the plan window now respects your hidden-view settings.
 - **Client Statistics.** Each query remembers the selected execution and each report’s scroll position and selected cells. Converting the query to Multi-Server clears its statistics.
 - **Grid scrolling.** Returning to a wide grid at the bottom or right edge keeps the last row and column fully in view.
 - **Results commands.** Find and navigation reveal the intended query. Grid tools keep the result you chose when you opened the menu. An old Stop button or a delayed Copy message no longer affects a newer run.

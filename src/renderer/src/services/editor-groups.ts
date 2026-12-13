@@ -32,8 +32,15 @@ export const emptyEditorGroupDocuments: EditorGroupDocuments = {
   canPopOut: () => false
 }
 
-/** One editor group: its documents in tab order, the one it shows, the OS query window holding it, and whether it is its window's active group. */
-export interface EditorGroupInfo { readonly id: string; readonly documents: readonly string[]; readonly active?: string; readonly windowId?: string; readonly activeInWindow?: boolean }
+/** An editor group retains its selected tab while pending, covered by maximization or in a hidden child window. */
+export interface EditorGroupInfo {
+  readonly id: string
+  readonly documents: readonly string[]
+  readonly active?: string
+  readonly windowId?: string
+  readonly activeInWindow?: boolean
+  readonly hidden?: boolean
+}
 /** The editor groups in order across Main and OS query windows, and the active one; '' while there is none. */
 export interface EditorGroupSnapshot { readonly groups: readonly EditorGroupInfo[]; readonly activeGroup: string }
 export type SplitDirection = 'right' | 'down'
@@ -341,7 +348,7 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
 }
 
 function sameGroup(a: EditorGroupInfo, b: EditorGroupInfo): boolean {
-  return a.id === b.id && a.active === b.active && a.windowId === b.windowId && a.activeInWindow === b.activeInWindow && a.documents.length === b.documents.length && a.documents.every((id, index) => id === b.documents[index])
+  return a.id === b.id && a.active === b.active && a.windowId === b.windowId && a.activeInWindow === b.activeInWindow && a.hidden === b.hidden && a.documents.length === b.documents.length && a.documents.every((id, index) => id === b.documents[index])
 }
 
 function normalizedTabRows(rows: EditorTabRows): EditorTabRows {
