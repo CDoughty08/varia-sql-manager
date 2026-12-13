@@ -400,6 +400,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
         loadAgentSuspendSnapshots: vi.fn<VariaApi['loadAgentSuspendSnapshots']>(async () => ({ ok: true, value: { snapshots: [...stored] } })),
         saveAgentSuspendSnapshot: vi.fn<VariaApi['saveAgentSuspendSnapshot']>(async snapshot => {
           const result = upsertSnapshot(stored, snapshot)
+          if (!result.ok) return { ok: false as const, error: result.error }
           stored = result.snapshots
           return { ok: true, value: { snapshot, snapshots: [...stored], pruned: result.pruned } }
         }),
@@ -521,7 +522,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const agentJobs = new AgentJobStatusService({ api, live, connections })
   const suspendSnapshots = new SuspendSnapshotService(api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
-  const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt) })
+  const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt) })
   const jobDocuments = new JobDocumentService({ api, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }, ...(options.timers ? { timers: options.timers } : {}) })
   const agentObjectOptions = { api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
   const alertDocuments = new AlertOperatorDocumentService(alertSpec, agentObjectOptions)

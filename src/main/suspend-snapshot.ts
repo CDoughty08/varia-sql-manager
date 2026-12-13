@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import {
-  boundSnapshots, suspendSnapshotFileSchema, suspendSnapshotLimits, suspendSnapshotSchema, upsertSnapshot,
-  type SuspendSnapshot, type SuspendSnapshotFile, type SuspendSnapshotLoad, type SuspendSnapshotSaveResult
+  boundSnapshots, serializeSuspendSnapshotFile, suspendSnapshotErrors, suspendSnapshotFileSchema,
+  suspendSnapshotLimits, suspendSnapshotSchema, upsertSnapshot,
+  type SuspendSnapshot, type SuspendSnapshotLoad, type SuspendSnapshotSaveResult
 } from '../shared/agent/suspend-snapshot'
 import { quarantine, readJsonFile, writeBytesAtomic, type JsonInvalidReason, type JsonRead } from './json-file'
 import { profilePathsRefused } from './sandbox-guard'
@@ -9,7 +10,8 @@ import { profilePathsRefused } from './sandbox-guard'
 /** Fixed sentences: never file content, paths or raw file-system errors. */
 export const suspendSnapshotSentences = {
   unreadable: 'Agent suspend snapshots could not be read, so changes are not saved.',
-  tooLarge: `Agent suspend snapshots exceed their size limit of ${suspendSnapshotLimits.fileBytes / 1024} KiB.`,
+  capReached: suspendSnapshotErrors.capReached,
+  tooLarge: suspendSnapshotErrors.tooLarge,
   saveFailed: 'Agent suspend snapshots could not be saved: the file could not be written.'
 } as const
 
@@ -37,7 +39,8 @@ const defaultIo: SuspendSnapshotStoreIo = { readJsonFile, quarantine, writeBytes
 
 /**
  * `<userData>/agent-suspend-snapshots.json`: persisted Maintenance "Suspend & Restore" Snapshots for SQL Server Agent.
- * Non-secret, strictly validated with Zod, bounded to 20 snapshots, written atomically, with corrupt files quarantined.
+ * Non-secret, strictly validated with Zod, bounded to 20 active snapshots / 512 KiB compact JSON, written atomically,
+ * with corrupt files quarantined and transient read failures retried without ever overwriting an unreadable file.
  */
 export class SuspendSnapshotStore {
   private queue: Promise<void> = Promise.resolve()
@@ -65,7 +68,7 @@ export class SuspendSnapshotStore {
   }
 
   private async ensureLoaded(): Promise<SuspendSnapshotLoad> {
-    if (this.loaded) return { snapshots: [...this.snapshots] }
+    if (this.loaded && !this.readFailed) return { snapshots: [...this.snapshots] }
     if (this.pathsRefused) {
       this.snapshots = []
       this.loaded = true
@@ -75,6 +78,7 @@ export class SuspendSnapshotStore {
     let read: JsonRead
     try { read = await this.io.readJsonFile(this.path, suspendSnapshotLimits.fileBytes) } catch {
       this.readFailed = true
+      this.loaded = false
       throw new Error(suspendSnapshotSentences.unreadable)
     }
     if (read.kind === 'missing') {
@@ -95,6 +99,7 @@ export class SuspendSnapshotStore {
     }
     try { await this.io.quarantine(this.path) } catch {
       this.readFailed = true
+      this.loaded = false
       throw new Error(suspendSnapshotSentences.unreadable)
     }
     this.snapshots = []
@@ -114,33 +119,35 @@ export class SuspendSnapshotStore {
   save(value: unknown): Promise<SuspendSnapshotSaveResult> {
     const snapshot = suspendSnapshotSchema.parse(value)
     return this.serial(async () => {
-      if (this.readFailed) throw new Error(suspendSnapshotSentences.unreadable)
-      if (!this.loaded) await this.ensureLoaded()
-      const { snapshots, pruned } = upsertSnapshot(this.snapshots, snapshot)
-      await this.write(snapshots)
-      this.snapshots = [...snapshots]
-      return { snapshot, snapshots: [...this.snapshots], pruned }
+      // Retry reading from disk if a previous read failed (e.g. AV/OneDrive lock released),
+      // while still refusing to write if the file remains unreadable.
+      if (!this.loaded || this.readFailed) await this.ensureLoaded()
+      const upserted = upsertSnapshot(this.snapshots, snapshot)
+      if (!upserted.ok) throw new Error(upserted.error)
+      await this.writeSerialized(upserted.json, upserted.bytes)
+      this.snapshots = [...upserted.snapshots]
+      return { snapshot, snapshots: [...this.snapshots], pruned: 0 }
     })
   }
 
   remove(id: unknown): Promise<readonly SuspendSnapshot[]> {
     const validId = this.idSchema.parse(id)
     return this.serial(async () => {
-      if (this.readFailed) throw new Error(suspendSnapshotSentences.unreadable)
-      if (!this.loaded) await this.ensureLoaded()
+      if (!this.loaded || this.readFailed) await this.ensureLoaded()
       const next = this.snapshots.filter(item => item.id !== validId)
       if (next.length !== this.snapshots.length) {
-        await this.write(next)
+        const { json, bytes } = serializeSuspendSnapshotFile(next)
+        await this.writeSerialized(json, bytes)
         this.snapshots = next
       }
       return [...this.snapshots]
     })
   }
 
-  private async write(snapshots: readonly SuspendSnapshot[]): Promise<void> {
+  private async writeSerialized(json: string, byteLength: number): Promise<void> {
+    if (byteLength > suspendSnapshotLimits.fileBytes) throw new Error(suspendSnapshotSentences.tooLarge)
     if (this.pathsRefused) return
-    const file: SuspendSnapshotFile = { version: 1, snapshots: [...snapshots] }
-    const bytes = Buffer.from(JSON.stringify(file, null, 2) + '\n')
+    const bytes = Buffer.from(json, 'utf8')
     if (bytes.length > suspendSnapshotLimits.fileBytes) throw new Error(suspendSnapshotSentences.tooLarge)
     try { await this.io.writeBytesAtomic(this.path, bytes) } catch { throw new Error(suspendSnapshotSentences.saveFailed) }
   }

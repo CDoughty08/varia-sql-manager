@@ -6186,6 +6186,13 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .fleet-confirm-servers { margin: var(--varia-space-2) 0 0; padding: var(--varia-space-1) var(--varia-space-2); list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 4px; font-size: var(--varia-size-xs); }
 .fleet-confirm-servers > li { display: flex; align-items: center; gap: var(--varia-space-1); }
 .fleet-confirm-count { margin-left: auto; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.fleet-snapshots-popover { width: 380px; }
+.fleet-snapshots-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--varia-space-2); max-height: 280px; overflow: auto; }
+.fleet-snapshot-row { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
+.fleet-snapshot-meta { display: flex; flex-direction: column; gap: 2px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.fleet-snapshot-meta > strong { color: var(--varia-foreground); font-size: var(--varia-size-sm); }
+.fleet-snapshot-actions { display: flex; justify-content: flex-end; gap: var(--varia-space-1); }
+.fleet-trunc-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
 .agent-bulk-server { flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .rg-cell-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: middle; flex: none; }
 .rg-cell-badge { display: inline-block; padding: 0 4px; margin-right: 5px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; vertical-align: middle; }

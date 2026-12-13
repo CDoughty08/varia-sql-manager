@@ -8,8 +8,10 @@ import {
 import { agentJobsProbe, agentServiceProbe } from '../src/shared/agent/jobs'
 import { liveProbes } from '../src/shared/live/catalog'
 import { FleetJobActivityService } from '../src/renderer/src/agent/FleetJobActivityService'
-import { buildFleetRowRemap } from '../src/renderer/src/agent/FleetJobActivity'
+import { buildBoundedFleetTable, buildFleetRowRemap } from '../src/renderer/src/agent/FleetJobActivity'
 import { SuspendSnapshotService } from '../src/renderer/src/agent/SuspendSnapshotService'
+import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
+import { suspendSnapshotSentences } from '../src/main/suspend-snapshot'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { fakeLive } from './fixtures/live-handle'
@@ -284,7 +286,8 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
       panes,
       live,
       connections: connectionsStore,
-      suspendSnapshots
+      suspendSnapshots,
+      preSuspendRefreshTimeoutMs: 0
     })
 
     const docId = service.open()
@@ -425,7 +428,7 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     expect(midClose.disabledCount).toBe(1)
     expect(midClose.skippedCount).toBe(1)
     expect(midClose.snapshot?.originallyEnabledJobIds).toEqual(['11111111-1111-1111-1111-111111111111'])
-    expect(suspendSnapshots.forServer(targetId)).toHaveLength(2)
+    expect(suspendSnapshots.forServer({ server: conn.server, targetId })).toHaveLength(2)
 
     service.dispose()
     suspendSnapshots.dispose()
@@ -497,5 +500,309 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     } finally {
       fixture.dispose()
     }
+  })
+
+  it('explicitly tracks >10,000 merged Fleet rows truncation and surfaces per-server hidden counts without dropping filtered servers', () => {
+    const rows: FleetJobRow[] = []
+    for (let s = 0; s < 16; s++) {
+      const connectionId = `conn-${s}`
+      for (let j = 0; j < 700; j++) {
+        rows.push(makeFleetRow({
+          connectionId,
+          serverLabel: `SQL-${s}`,
+          jobId: `00000000-0000-4000-8000-${String(s * 1000 + j + 1).padStart(12, '0')}`,
+          name: `Job ${s}-${j}`
+        }))
+      }
+    }
+    expect(rows).toHaveLength(11_200)
+
+    const bounded = buildBoundedFleetTable(rows)
+    expect(bounded.totalRows).toBe(11_200)
+    expect(bounded.displayedRows).toHaveLength(10_000)
+    expect(bounded.bound.rows).toHaveLength(10_000)
+    expect(bounded.hiddenRows).toBe(1_200)
+    // Last two servers (SQL-14: 500 hidden, SQL-15: 700 hidden) are explicitly reported!
+    expect(bounded.hiddenByServer).toEqual([
+      { connectionId: 'conn-14', label: 'SQL-14', hidden: 500 },
+      { connectionId: 'conn-15', label: 'SQL-15', hidden: 700 }
+    ])
+
+    // Filtering to SQL-15 recovers all 700 of its rows with 0 hidden!
+    const onlyLast = filterFleetRows(rows, { view: 'all', serverIds: ['conn-15'], outcome: '', text: '' })
+    const boundedLast = buildBoundedFleetTable(onlyLast)
+    expect(boundedLast.displayedRows).toHaveLength(700)
+    expect(boundedLast.hiddenRows).toBe(0)
+  })
+
+  it('refuses Fleet Suspend up front with ZERO disables when snapshot save fails, and re-reads fresh enabled state before disabling', async () => {
+    const { documents } = documentFixture()
+    const panes = new PaneService()
+    const conn = makeLiveConnection({ id: 'conn-1', targetId: 't-1', server: 'prod01.corp', engineEdition: 3 })
+    const connectionsStore = new MutableConnectionsStore([conn])
+    const live = fakeLive()
+    const api = { executeObjectAction: vi.fn(async () => ({ ok: true as const, value: { steps: [{ status: 'done' as const, title: 'disable' }], messages: [], elapsedMs: 1 } })) }
+
+    // Part 1: save rejects -> ZERO executeObjectAction calls!
+    const failingStore = new SuspendSnapshotService({
+      loadAgentSuspendSnapshots: vi.fn(async () => ({ ok: true as const, value: { snapshots: [] } })),
+      saveAgentSuspendSnapshot: vi.fn(async () => ({ ok: false as const, error: suspendSnapshotSentences.capReached }))
+    })
+    const svc1 = new FleetJobActivityService({ api: api as never, documents, panes, live, connections: connectionsStore, suspendSnapshots: failingStore, staggerWaveMs: 0 })
+    svc1.open()
+    const staleRowA = makeFleetRow({ connectionId: 'conn-1', serverLabel: 'prod01.corp', jobId: '11111111-1111-1111-1111-111111111111', name: 'Job A', enabled: 'Yes' })
+    const staleRowB = makeFleetRow({ connectionId: 'conn-1', serverLabel: 'prod01.corp', jobId: '22222222-2222-2222-2222-222222222222', name: 'Job B', enabled: 'Yes' })
+    const refused = await svc1.suspendSingleServerSelection('Patch\u200b window\u200b', [staleRowA, staleRowB])
+    expect(refused.error).toBe(suspendSnapshotSentences.capReached)
+    expect(api.executeObjectAction).not.toHaveBeenCalled()
+    svc1.dispose()
+    failingStore.dispose()
+
+    // Part 2: Job B became disabled in live table after dialog opened -> only Job A is disabled and recorded!
+    const okStore = new SuspendSnapshotService({})
+    const svc2 = new FleetJobActivityService({ api: api as never, documents, panes, live, connections: connectionsStore, suspendSnapshots: okStore, staggerWaveMs: 0 })
+    svc2.open()
+    const handle = live.handles.at(-1)!
+    handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable([
+      ['Job A', 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', '11111111-1111-1111-1111-111111111111', '2025-01-01', ''],
+      ['Job B', 'No', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', '22222222-2222-2222-2222-222222222222', '2025-01-01', 'muted']
+    ]) as never)
+    const freshRes = await svc2.suspendSingleServerSelection('Fresh Fleet check', [staleRowA, staleRowB])
+    expect(freshRes.disabledCount).toBe(1)
+    expect(freshRes.alreadyDisabledCount).toBe(1)
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(1)
+    expect(freshRes.snapshot?.originallyEnabledJobIds).toEqual(['11111111-1111-1111-1111-111111111111'])
+    expect(freshRes.snapshot?.alreadyDisabledJobIds).toEqual(['22222222-2222-2222-2222-222222222222'])
+    svc2.dispose()
+    okStore.dispose()
+  })
+
+  it('reads and writes Fleet max-servers and poll interval through SettingsService (no localStorage) and reacts live', async () => {
+    const { documents } = documentFixture()
+    const panes = new PaneService()
+    const conns = Array.from({ length: 14 }, (_, i) => makeLiveConnection({ id: `c-${i}`, server: `sql${i}.corp`, engineEdition: 3 }))
+    const connectionsStore = new MutableConnectionsStore(conns)
+    const live = fakeLive()
+    const settingsStore = new SnapshotStore<{ readonly values: SettingsValues; readonly revision: number; readonly loaded: boolean }>({
+      values: { ...defaultSettings, 'liveData.fleetMaxServers': 10, 'liveData.fleetPollIntervalSeconds': 30 },
+      revision: 1,
+      loaded: true
+    })
+    const update = vi.fn(async (patch: Partial<SettingsValues>) => {
+      const prev = settingsStore.getSnapshot()
+      ;(settingsStore as unknown as { publish(v: typeof prev): void }).publish({
+        ...prev,
+        revision: prev.revision + 1,
+        values: { ...prev.values, ...patch }
+      })
+    })
+    const service = new FleetJobActivityService({
+      api: { executeObjectAction: vi.fn() } as never,
+      documents,
+      panes,
+      live,
+      connections: connectionsStore,
+      settings: { getSnapshot: () => settingsStore.getSnapshot(), subscribe: l => settingsStore.subscribe(l), update },
+      staggerWaveMs: 0
+    })
+
+    expect(service.getSnapshot().maxServers).toBe(10)
+    expect(service.getSnapshot().pollIntervalMs).toBe(30_000)
+
+    service.open()
+    expect(live.handles).toHaveLength(10)
+
+    // Changing settings from the picker persists through SettingsService.update().
+    service.setMaxServers(12)
+    service.setPollIntervalMs(60_000)
+    expect(update).toHaveBeenCalledWith({ 'liveData.fleetMaxServers': 12 })
+    expect(update).toHaveBeenCalledWith({ 'liveData.fleetPollIntervalSeconds': 60 })
+    expect(live.handles).toHaveLength(12)
+
+    // External Tools > Options settings update applies live!
+    await update({ 'liveData.fleetMaxServers': 14, 'liveData.fleetPollIntervalSeconds': 45 })
+    expect(service.getSnapshot().maxServers).toBe(14)
+    expect(service.getSnapshot().pollIntervalMs).toBe(45_000)
+    expect(live.handles).toHaveLength(14)
+
+    service.dispose()
+  })
+
+  it('staggers initial Fleet slot waves (<= 3 servers / 6 statements per wave) and skips republishing filteredRows when rows do not change', async () => {
+    vi.useFakeTimers()
+    try {
+      const { documents } = documentFixture()
+      const panes = new PaneService()
+      const conns = Array.from({ length: 10 }, (_, i) => makeLiveConnection({ id: `s-${i}`, server: `sql${i}.corp`, engineEdition: 3 }))
+      const connectionsStore = new MutableConnectionsStore(conns)
+      const live = fakeLive()
+      const service = new FleetJobActivityService({
+        api: { executeObjectAction: vi.fn() } as never,
+        documents,
+        panes,
+        live,
+        connections: connectionsStore,
+        staggerWaveMs: 500
+      })
+
+      service.open()
+      expect(live.handles).toHaveLength(10)
+      // Wave 0 (indices 0, 1, 2): active immediately (<= 6 statements < limits.live.statements = 8).
+      // Waves 1..3 (indices 3..9): opened paused so they do not burst 20 statements at once!
+      expect(live.handles.slice(0, 3).every(h => !h.spec.paused)).toBe(true)
+      expect(live.handles.slice(3).every(h => h.spec.paused === true)).toBe(true)
+
+      // Advancing 500 ms unpauses wave 1 (indices 3, 4, 5) ONLY!
+      vi.advanceTimersByTime(500)
+      expect(live.handles.slice(3, 6).every(h => h.paused.at(-1) === false)).toBe(true)
+      expect(live.handles.slice(6).every(h => h.paused.length === 0)).toBe(true)
+
+      // Advancing through remaining waves unpauses all 10 handles.
+      vi.advanceTimersByTime(1500)
+      expect(live.handles.slice(3).every(h => h.paused.at(-1) === false)).toBe(true)
+
+      // Incremental change-detection: deliver rows on s-0, then deliver a service tick (no row change) -> filteredRows ref stays identical!
+      live.handles[0]!.tables.set(`${agentJobsProbe}:0`, makeJobsTable([
+        ['Job 1', 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', '11111111-1111-1111-1111-111111111111', '2025-01-01', '']
+      ]) as never)
+      live.handles[0]!.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+      await Promise.resolve()
+      await Promise.resolve()
+      const rowsRefBefore = service.getSnapshot().filteredRows
+      expect(rowsRefBefore).toHaveLength(1)
+
+      let publishes = 0
+      const stopSub = service.subscribe(() => { publishes++ })
+      // Identical handle status notification -> zero publishes!
+      live.handles[0]!.set({ status: 'connecting' })
+      expect(publishes).toBe(0)
+      // Service tick that changes availability -> publishes server status, KEEPS exact same filteredRows ref!
+      live.handles[0]!.deliver({
+        type: 'live.tick', seq: 2, sampledAt: 2,
+        samples: [{ probe: agentServiceProbe, costMs: 1, effectiveIntervalMs: 30_000, status: [{ id: 'agentXps', value: 1 }, { id: 'serviceState', value: 4 }] }]
+      })
+      expect(publishes).toBe(1)
+      expect(service.getSnapshot().filteredRows).toBe(rowsRefBefore)
+      // Duplicate identical service tick -> zero publishes!
+      live.handles[0]!.deliver({
+        type: 'live.tick', seq: 3, sampledAt: 3,
+        samples: [{ probe: agentServiceProbe, costMs: 1, effectiveIntervalMs: 30_000, status: [{ id: 'agentXps', value: 1 }, { id: 'serviceState', value: 4 }] }]
+      })
+      expect(publishes).toBe(1)
+
+      stopSub()
+      service.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('triggers handle.refresh() before Fleet Suspend, guards transient getWindow errors without wedging bulk.running, recomputes filteredRows on open({ connectionIds }), and uses single-pass selectOnlyServer', async () => {
+    const { documents } = documentFixture()
+    const panes = new PaneService()
+    const conn1 = makeLiveConnection({ id: 'conn-1', targetId: 't-1', server: 'sql1.corp', displayName: 'SQL-1', engineEdition: 3 })
+    const conn2 = makeLiveConnection({ id: 'conn-2', targetId: 't-2', server: 'sql2.corp', displayName: 'SQL-2', engineEdition: 3 })
+    const connectionsStore = new MutableConnectionsStore([conn1, conn2])
+    const live = fakeLive()
+    const disabledIds: string[] = []
+    const api = {
+      executeObjectAction: vi.fn(async (params: { agentIdentity?: { jobId: string } }) => {
+        if (params.agentIdentity?.jobId) disabledIds.push(params.agentIdentity.jobId)
+        return { ok: true as const, value: { steps: [{ status: 'done' as const, title: 'disable' }], messages: [], elapsedMs: 1 } }
+      })
+    }
+    const suspendSnapshots = new SuspendSnapshotService({})
+    const service = new FleetJobActivityService({
+      api: api as never, documents, panes, live, connections: connectionsStore, suspendSnapshots, staggerWaveMs: 0
+    })
+
+    service.open()
+    const h1 = live.handles[0]!
+    const h2 = live.handles[1]!
+    h1.set({ status: 'live' })
+    h2.set({ status: 'live' })
+    const j1 = '11111111-1111-4111-8111-111111111111'
+    const j2 = '22222222-2222-4222-8222-222222222222'
+    const j3 = '33333333-3333-4333-8333-333333333333'
+    h1.tables.set(`${agentJobsProbe}:0`, makeJobsTable([
+      ['Job 1', 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', j1, '2025-01-01', ''],
+      ['Job 2', 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', j2, '2025-01-01', '']
+    ]) as never)
+    h2.tables.set(`${agentJobsProbe}:0`, makeJobsTable([
+      ['Job 3', 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', j3, '2025-01-01', '']
+    ]) as never)
+    h1.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    h2.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    await vi.waitFor(() => { expect(service.getSnapshot().rows).toHaveLength(3) })
+
+    // Single-pass selectOnlyServer publishes once and filters to conn-2.
+    let filterPublishes = 0
+    const stopFilterSub = service.subscribe(() => { filterPublishes++ })
+    service.selectOnlyServer('conn-2')
+    stopFilterSub()
+    expect(filterPublishes).toBe(1)
+    expect(service.getSnapshot().filteredRows.map(r => r.connectionId)).toEqual(['conn-2'])
+
+    // Calling open({ connectionIds: ['conn-1', 'conn-2'] }) resets filter.serverIds AND MUST recompute filteredRows!
+    service.open({ connectionIds: ['conn-1', 'conn-2'] })
+    expect(service.getSnapshot().filter.serverIds).toEqual([])
+    expect(service.getSnapshot().filteredRows).toHaveLength(3)
+
+    // Pre-suspend refresh: handle.refresh() fires and returns Job 2 newly disabled by another DBA -> skipped!
+    const origRefresh = h1.refresh
+    h1.refresh = () => {
+      origRefresh()
+      if (h1.refreshes === 1) {
+        queueMicrotask(() => {
+          const t = makeJobsTable([
+            ['Job 1', 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', j1, '2025-01-01', ''],
+            ['Job 2', 'No', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', j2, '2025-01-01', 'muted']
+          ])
+          t.descriptor.resultId = 2
+          h1.tables.set(`${agentJobsProbe}:0`, t as never)
+          h1.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+        })
+      }
+    }
+    const conn1Rows = service.getSnapshot().rows.filter(r => r.connectionId === 'conn-1')
+    const suspended = await service.suspendSingleServerSelection('Fleet refresh check', conn1Rows)
+    expect(h1.refreshes).toBeGreaterThanOrEqual(1)
+    expect(disabledIds).toEqual([j1])
+    expect(suspended.disabledCount).toBe(1)
+    expect(suspended.alreadyDisabledCount).toBe(1)
+    expect(suspended.snapshot?.originallyEnabledJobIds).toEqual([j1])
+    expect(suspended.snapshot?.alreadyDisabledJobIds).toEqual([j2])
+    expect(service.getSnapshot().bulk?.running).toBe(false)
+
+    // Mid-suspend transient getWindow RESULT_RELEASED error must NOT wedge bulk.running or skip trimming!
+    const failingTable = makeJobsTable([['Job 1', 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', j1, '2025-01-01', '']])
+    failingTable.descriptor.resultId = 3
+    failingTable.handle.getWindow = async () => { throw Object.assign(new Error('released'), { code: 'RESULT_RELEASED' }) }
+    h1.tables.set(`${agentJobsProbe}:0`, failingTable as never)
+    h1.set({ status: 'connecting' })
+    const transientRes = await service.suspendSingleServerSelection('Transient check', [conn1Rows[0]!])
+    expect(transientRes.error).toBeUndefined()
+    expect(transientRes.disabledCount).toBe(1)
+    expect(service.getSnapshot().bulk?.running).toBe(false)
+    service.dispose()
+
+    // When 0 jobs disabled AND remove() fails, surface removal error and retain pendingSnapshot reference!
+    const removeFailStore = new SuspendSnapshotService({
+      loadAgentSuspendSnapshots: vi.fn(async () => ({ ok: true as const, value: { snapshots: [] } })),
+      saveAgentSuspendSnapshot: vi.fn(async snap => ({ ok: true as const, value: { snapshot: snap, snapshots: [snap], pruned: 0 } })),
+      removeAgentSuspendSnapshot: vi.fn(async () => ({ ok: false as const, error: 'Locked file' }))
+    })
+    api.executeObjectAction.mockResolvedValue({ ok: false as const, error: 'SQL error' } as never)
+    const svcRf = new FleetJobActivityService({
+      api: api as never, documents, panes, live, connections: connectionsStore, suspendSnapshots: removeFailStore, staggerWaveMs: 0, preSuspendRefreshTimeoutMs: 0
+    })
+    svcRf.open()
+    const rfRes = await svcRf.suspendSingleServerSelection('Remove fail fleet', [conn1Rows[0]!])
+    expect(rfRes.snapshot?.label).toBe('Remove fail fleet')
+    expect(rfRes.error).toContain('could not be removed: Locked file')
+
+    svcRf.dispose()
+    removeFailStore.dispose()
+    suspendSnapshots.dispose()
   })
 })

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (640)
+## Commands (641)
 
 ### File
 
@@ -631,6 +631,7 @@ keys it uses are listed below.
 | Fleet Job Activity Monitor | `agent.fleetJobActivity` | — | — | — | `backendReady && hasConnection` | View › Fleet Job Activity Monitor; Object Explorer context menu › Open Fleet Job Activity… |
 | Refresh Fleet Jobs | `agent.refreshFleetJobs` | — | — | — | `backendReady && activeDocumentIsFleetJobActivity` | — |
 | Suspend Jobs… | `agent.suspendJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Suspend Jobs… |
+| Manage Maintenance Suspend Snapshots… | `agent.manageSuspendSnapshots` | — | — | — | `backendReady` | — |
 | Change Job Category… | `agent.changeJobCategory` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Change Category… |
 | Change Category… (not in the palette) | `explorer.changeJobCategory` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Change Category… |
 | Open Job… | `agent.openJob` | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobActivity && liveGridFocus`) | `backendReady && hasConnection` | Job Activity Monitor context menu › Open |

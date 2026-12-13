@@ -37,7 +37,7 @@ import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
 import type { FleetBulkLine, FleetBulkRun } from './FleetJobActivityService'
 import { selectionRows, type BulkLineState, type SelectedJob } from './JobActivityService'
-import { SuspendJobsDialog } from './SuspendSnapshotChip'
+import { FleetSuspendSnapshotsChip, SuspendJobsDialog } from './SuspendSnapshotChip'
 
 const maxSortKeys = 4
 const localCopyBytes = Math.min(maxClipboardText, wire.jobs.copyBytes)
@@ -96,7 +96,41 @@ function buildFleetTable(rows: readonly FleetJobRow[]): LocalTableData {
   }
 }
 
+export interface BoundedFleetTable {
+  readonly bound: ReturnType<typeof boundTable>
+  readonly displayedRows: readonly FleetJobRow[]
+  readonly totalRows: number
+  readonly hiddenRows: number
+  readonly hiddenByServer: readonly { readonly connectionId: string; readonly label: string; readonly hidden: number }[]
+}
+
+/**
+ * Slices filtered Fleet rows to `fleetLimits.maxGridRows` (10,000) before mapping to `LocalTableData` and runs
+ * `boundTable()`, returning exact displayed vs hidden row counts so truncation is NEVER silent and `buildFleetTable`
+ * / `buildFleetRowRemap` never process rows past the grid cap.
+ */
+export function buildBoundedFleetTable(rows: readonly FleetJobRow[]): BoundedFleetTable {
+  const capped = rows.length > fleetLimits.maxGridRows ? rows.slice(0, fleetLimits.maxGridRows) : rows
+  const bound = boundTable(buildFleetTable(capped))
+  const displayedCount = bound.rows.length
+  const displayedRows = displayedCount === capped.length ? capped : capped.slice(0, displayedCount)
+  const hiddenRows = Math.max(0, rows.length - displayedCount)
+  const hiddenByServer: { readonly connectionId: string; readonly label: string; readonly hidden: number }[] = []
+  if (hiddenRows > 0) {
+    const counts = new Map<string, { label: string; hidden: number }>()
+    for (let i = displayedCount; i < rows.length; i++) {
+      const row = rows[i]!
+      const entry = counts.get(row.connectionId)
+      if (entry) entry.hidden++
+      else counts.set(row.connectionId, { label: row.serverLabel, hidden: 1 })
+    }
+    for (const [connectionId, info] of counts) hiddenByServer.push({ connectionId, label: info.label, hidden: info.hidden })
+  }
+  return { bound, displayedRows, totalRows: rows.length, hiddenRows, hiddenByServer }
+}
+
 interface FleetGridProps {
+  readonly bound: ReturnType<typeof boundTable>
   readonly rows: readonly FleetJobRow[]
   readonly state: GridViewState
   readonly onSelection: (selected: readonly FleetJobRow[]) => void
@@ -132,10 +166,8 @@ export function buildFleetRowRemap(
   }
 }
 
-function FleetGridBody({ rows, state, onSelection, onActivate }: FleetGridProps) {
+function FleetGridBody({ bound, rows, state, onSelection, onActivate }: FleetGridProps) {
   const { commands, platform, settings } = useWorkbench()
-  const tableData = useMemo(() => buildFleetTable(rows), [rows])
-  const bound = useMemo(() => boundTable(tableData), [tableData])
   const [keys, setKeys] = useState<readonly LocalSortKey[]>(unsorted)
   const [notice, setNotice] = useState<{ readonly text: string; readonly error?: boolean }>()
   const apiRef = useRef<GridShellApi | undefined>(undefined)
@@ -420,12 +452,34 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   const service = workbench.fleetJobActivity
   const state = useServiceSnapshot(service)
   const [capOpen, setCapOpen] = useState(false)
+  const [truncOpen, setTruncOpen] = useState(false)
   const [configOpen, setConfigOpen] = useState(false)
+  const [searchDraft, setSearchDraft] = useState(state.filter.text)
   // Snapshot modal targets at open time so live ticks cannot mutate targets underneath an open confirmation dialog.
   const [pendingProdBulk, setPendingProdBulk] = useState<{ readonly verb: AgentBulkVerb; readonly plan: FleetBulkPlan; readonly rows: readonly FleetJobRow[] } | undefined>(undefined)
   const [pendingSuspend, setPendingSuspend] = useState<{ readonly serverLabel: string; readonly isProduction: boolean; readonly jobs: readonly FleetJobRow[]; readonly selected: readonly SelectedJob[] } | undefined>(undefined)
   const searchId = useId()
   const outcomeId = useId()
+
+  useEffect(() => { setSearchDraft(state.filter.text) }, [state.filter.text])
+  useEffect(() => {
+    if (searchDraft === state.filter.text) return
+    const timer = window.setTimeout(() => service.setText(searchDraft), 120)
+    return () => window.clearTimeout(timer)
+  }, [searchDraft, state.filter.text, service])
+
+  const fleetTable = useMemo(() => buildBoundedFleetTable(state.filteredRows), [state.filteredRows])
+  const truncatedServers = useMemo(() => state.servers.filter(server => server.truncated), [state.servers])
+  const pollChoices = useMemo(() => (
+    (fleetPollIntervalChoices as readonly number[]).includes(state.pollIntervalMs)
+      ? [...fleetPollIntervalChoices]
+      : [...fleetPollIntervalChoices, state.pollIntervalMs].sort((a, b) => a - b)
+  ), [state.pollIntervalMs])
+  const maxServerChoices = useMemo(() => (
+    (fleetMaxServerChoices as readonly number[]).includes(state.maxServers)
+      ? [...fleetMaxServerChoices]
+      : [...fleetMaxServerChoices, state.maxServers].sort((a, b) => a - b)
+  ), [state.maxServers])
 
   const handleSelection = useCallback((rows: readonly FleetJobRow[]) => service.setSelection(rows), [service])
   const handleActivate = useCallback((row: FleetJobRow) => {
@@ -574,7 +628,17 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           <Icon name="search" />
           <label htmlFor={searchId} className="visually-hidden">Filter fleet jobs</label>
           <input id={searchId} type="search" spellCheck={false} placeholder="Filter fleet jobs" maxLength={128}
-            value={state.filter.text} onChange={event => service.setText(event.target.value)} />
+            value={searchDraft}
+            onChange={event => {
+              const next = event.target.value
+              setSearchDraft(next)
+              if (next === '' && state.filter.text !== '') service.setText('')
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter') { event.preventDefault(); service.setText(searchDraft) }
+              else if (event.key === 'Escape' && searchDraft !== state.filter.text) { event.preventDefault(); event.stopPropagation(); setSearchDraft(state.filter.text) }
+            }}
+            onBlur={() => { if (searchDraft !== state.filter.text) service.setText(searchDraft) }} />
         </span>
         <label htmlFor={outcomeId} className="visually-hidden">Filter by last run outcome</label>
         <select id={outcomeId} className="activity-tool fleet-outcome-select" value={state.filter.outcome}
@@ -585,8 +649,8 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           <option value="Canceled">Canceled</option>
           <option value="Unknown">Unknown</option>
         </select>
-        <button type="button" className="activity-tool icon-only" disabled={activeFilterCount === 0}
-          aria-label="Clear filters" title="Clear all fleet filters" onClick={() => service.clearFilters()}>
+        <button type="button" className="activity-tool icon-only" disabled={activeFilterCount === 0 && searchDraft === state.filter.text}
+          aria-label="Clear filters" title="Clear all fleet filters" onClick={() => { setSearchDraft(''); service.clearFilters() }}>
           <Icon name="clear-all" />
         </button>
 
@@ -622,6 +686,58 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         </button>
 
         <span className="fleet-toolbar-spacer" aria-hidden="true" />
+
+        <FleetSuspendSnapshotsChip />
+
+        {(fleetTable.hiddenRows > 0 || truncatedServers.length > 0) && <StateChipPopover
+          open={truncOpen}
+          onOpenChange={setTruncOpen}
+          tone="warning"
+          placement="below"
+          align="end"
+          triggerClassName="fleet-cap-chip"
+          triggerTitle={fleetTable.hiddenRows > 0
+            ? `Showing ${formatCount(fleetTable.displayedRows.length)} of ${formatCount(fleetTable.totalRows)} matching jobs (${formatCount(fleetTable.hiddenRows)} truncated by the ${formatCount(fleetLimits.maxGridRows)}-row display limit)`
+            : `${truncatedServers.length} ${plural(truncatedServers.length, 'server')} reached the 5,000-job per-server list limit`}
+          triggerAriaLabel={fleetTable.hiddenRows > 0
+            ? `Showing ${fleetTable.displayedRows.length} of ${fleetTable.totalRows} rows (${fleetTable.hiddenRows} truncated)`
+            : `${truncatedServers.length} servers truncated at 5,000 jobs`}
+          popoverClassName="fleet-cap-popover"
+          popoverAriaLabel="Fleet row truncation"
+          triggerContent={<><Icon name="warning" /><span>{fleetTable.hiddenRows > 0 ? `Showing ${formatCount(fleetTable.displayedRows.length)} of ${formatCount(fleetTable.totalRows)}` : `${truncatedServers.length} truncated`}</span></>}
+        >
+          <div className="agent-suspend-pop-head">
+            <Icon name="warning" className="state-chip-popover-icon" />
+            <div className="agent-suspend-pop-title">
+              <strong>Fleet rows truncated</strong>
+              <span>{fleetTable.hiddenRows > 0
+                ? `${formatCount(fleetTable.hiddenRows)} ${plural(fleetTable.hiddenRows, 'job')} not shown in the grid`
+                : `${truncatedServers.length} ${plural(truncatedServers.length, 'server')} reached the 5,000-job limit`}</span>
+            </div>
+          </div>
+          {fleetTable.hiddenRows > 0 && <>
+            <p className="agent-suspend-pop-summary">
+              The Fleet grid displays up to {formatCount(fleetLimits.maxGridRows)} rows at once (KPIs and filters still cover all {formatCount(fleetTable.totalRows)} matching jobs). Filter by server or search text to view hidden rows.
+            </p>
+            <div className="agent-suspend-list-block">
+              <div className="agent-suspend-list-title">Servers with hidden rows ({fleetTable.hiddenByServer.length})</div>
+              <ul>
+                {fleetTable.hiddenByServer.map(item => (
+                  <li key={item.connectionId} className="fleet-trunc-row">
+                    <span>{item.label}: {formatCount(item.hidden)} hidden</span>
+                    <button type="button" onClick={() => {
+                      service.selectOnlyServer(item.connectionId)
+                      setTruncOpen(false)
+                    }}>Show server</button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </>}
+          {truncatedServers.length > 0 && <p className="agent-suspend-pop-summary">
+            Per-server 5,000-job cap reached on: {truncatedServers.map(s => s.label).join(', ')}.
+          </p>}
+        </StateChipPopover>}
 
         {state.overflowServers.length > 0 && <StateChipPopover
           open={capOpen}
@@ -677,13 +793,13 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
           <label className="fleet-config-row">
             <span>Poll interval (≥ 15 s)</span>
             <select value={state.pollIntervalMs} onChange={event => service.setPollIntervalMs(Number(event.target.value))}>
-              {fleetPollIntervalChoices.map(ms => <option key={ms} value={ms}>{ms / 1000} seconds</option>)}
+              {pollChoices.map(ms => <option key={ms} value={ms}>{Math.round(ms / 1000)} seconds</option>)}
             </select>
           </label>
           <label className="fleet-config-row">
             <span>Max active servers (≤ 24)</span>
             <select value={state.maxServers} onChange={event => service.setMaxServers(Number(event.target.value))}>
-              {fleetMaxServerChoices.map(cap => <option key={cap} value={cap}>{cap} servers</option>)}
+              {maxServerChoices.map(cap => <option key={cap} value={cap}>{cap} {plural(cap, 'server')}</option>)}
             </select>
           </label>
           {state.excludedCount > 0 && <p className="agent-suspend-pop-summary">
@@ -699,7 +815,8 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         ) : (
           <>
             <FleetGrid
-              rows={state.filteredRows}
+              bound={fleetTable.bound}
+              rows={fleetTable.displayedRows}
               state={service.gridState(documentId)}
               onSelection={handleSelection}
               onActivate={handleActivate}
@@ -737,20 +854,25 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         onConfirm={async label => {
           const confirmed = pendingSuspend
           setPendingSuspend(undefined)
-          const outcome = await service.suspendSingleServerSelection(label, confirmed.jobs)
-          if (outcome.error) {
-            workbench.notifications.notify({ severity: outcome.disabledCount > 0 || outcome.uncertainCount > 0 ? 'warning' : 'error', message: outcome.error })
-          } else if (outcome.failedCount > 0 || outcome.skippedCount > 0 || outcome.uncertainCount > 0) {
-            const parts: string[] = [`Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} on ${confirmed.serverLabel} in snapshot "${label}"`]
-            if (outcome.uncertainCount > 0) parts.push(`${outcome.uncertainCount} uncertain (recorded for restore check)`)
-            if (outcome.failedCount > 0) parts.push(`${outcome.failedCount} failed`)
-            if (outcome.skippedCount > 0) parts.push(`${outcome.skippedCount} not sent`)
-            workbench.notifications.notify({ severity: 'warning', message: `${parts.join('; ')}.` })
-          } else {
-            const extra = outcome.alreadyDisabledCount > 0 ? ` (${outcome.alreadyDisabledCount} already disabled, untouched)` : ''
-            workbench.notifications.notify({ severity: 'info', message: `Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} on ${confirmed.serverLabel} in snapshot "${label}"${extra}.` })
+          try {
+            const outcome = await service.suspendSingleServerSelection(label, confirmed.jobs)
+            if (outcome.error) {
+              workbench.notifications.notify({ severity: outcome.disabledCount > 0 || outcome.uncertainCount > 0 ? 'warning' : 'error', message: outcome.error })
+            } else if (outcome.failedCount > 0 || outcome.skippedCount > 0 || outcome.uncertainCount > 0) {
+              const parts: string[] = [`Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} on ${confirmed.serverLabel} in snapshot "${outcome.snapshot?.label ?? label}"`]
+              if (outcome.uncertainCount > 0) parts.push(`${outcome.uncertainCount} uncertain (recorded for restore check)`)
+              if (outcome.failedCount > 0) parts.push(`${outcome.failedCount} failed`)
+              if (outcome.skippedCount > 0) parts.push(`${outcome.skippedCount} not sent`)
+              workbench.notifications.notify({ severity: 'warning', message: `${parts.join('; ')}.` })
+            } else {
+              const extra = outcome.alreadyDisabledCount > 0 ? ` (${outcome.alreadyDisabledCount} already disabled, untouched)` : ''
+              workbench.notifications.notify({ severity: 'info', message: `Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} on ${confirmed.serverLabel} in snapshot "${outcome.snapshot?.label ?? label}"${extra}.` })
+            }
+          } catch (error) {
+            workbench.notifications.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Could not suspend selected jobs.' })
+          } finally {
+            service.focus(documentId)
           }
-          service.focus(documentId)
         }}
       />}
     </div>

@@ -1,5 +1,5 @@
 // Maintenance "Suspend & Restore" Snapshots for SQL Server Agent jobs (QOL-19, docs/sql-server-agent.md).
-// Persists ONLY non-secret job-enable state per durable server target identity in `<userData>/agent-suspend-snapshots.json`.
+// Persists ONLY non-secret job-enable state per durable server identity in `<userData>/agent-suspend-snapshots.json`.
 // Connection credentials, server passwords, usernames, tokens and connection strings are NEVER stored here; `.strict()`
 // schemas reject unknown properties on every read and write.
 import { z } from 'zod'
@@ -7,7 +7,7 @@ import { boundedRecord } from '../zod-bounds.ts'
 import { agentLimits } from './catalog.ts'
 
 export const suspendSnapshotLimits = {
-  /** Maximum snapshots retained on disk (newest first; older snapshots are pruned on save). */
+  /** Maximum active snapshots retained on disk; new suspends past this cap are refused rather than evicting active records. */
   maxSnapshots: 20,
   /** Maximum JSON file size on disk (512 KiB). */
   fileBytes: 512 * 1024,
@@ -15,14 +15,25 @@ export const suspendSnapshotLimits = {
   labelChars: 120,
   /** Maximum length of the durable server target identifier. */
   serverTargetIdChars: 128,
-  /** Maximum job IDs in either list of a single snapshot (bounded by Job Activity Monitor's list cap). */
-  maxJobsPerList: agentLimits.listRows,
+  /** Maximum length of the optional display server label stored for offline/global listing. */
+  serverLabelChars: 128,
+  /** Maximum job IDs in either list of a single snapshot (bounded by the bulk disable cap). */
+  maxJobsPerList: agentLimits.startJobs,
   /** Maximum characters per optional job display name. */
   jobNameChars: agentLimits.nameChars
 } as const
 
+export const suspendSnapshotErrors = {
+  capReached: `Cannot save maintenance suspend snapshot: maximum of ${suspendSnapshotLimits.maxSnapshots} active snapshots reached. Restore or dismiss an existing snapshot first.`,
+  tooLarge: `Agent suspend snapshots exceed their size limit of ${suspendSnapshotLimits.fileBytes / 1024} KiB. Restore or dismiss an existing snapshot first.`
+} as const
+
 // Reject control, formatting and line/paragraph separator characters in persisted labels and identifiers.
+// Keep `hiddenChars` non-global for `.test()` and use `hiddenCharsGlobal` for `.replace()`.
 const hiddenChars = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
+const hiddenCharsGlobal = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu
+const utf8Encoder = new TextEncoder()
+
 const safeString = (max: number, name: string) => z.string().trim().min(1, `${name} is required.`).max(max, `${name} must be at most ${max} characters.`)
   .refine(value => !hiddenChars.test(value), `${name} cannot contain control or formatting characters.`)
 
@@ -39,6 +50,7 @@ const jobNamesSchema = boundedRecord(z.record(
 export const suspendSnapshotSchema = z.object({
   id: z.uuid(),
   serverTargetId: safeString(suspendSnapshotLimits.serverTargetIdChars, 'Server target ID'),
+  serverLabel: safeString(suspendSnapshotLimits.serverLabelChars, 'Server label').optional(),
   createdAt: z.iso.datetime({ offset: true }),
   label: safeString(suspendSnapshotLimits.labelChars, 'Snapshot label'),
   originallyEnabledJobIds: uniqueGuidList,
@@ -92,6 +104,23 @@ export interface SuspendPlan {
   readonly alreadyDisabled: readonly SuspendCandidateJob[]
 }
 
+/** Strips all hidden/control/bidi characters and trims a snapshot label, returning empty string if nothing remains. */
+export function cleanSuspendLabel(raw: string): string {
+  return raw.replace(hiddenCharsGlobal, '').trim().slice(0, suspendSnapshotLimits.labelChars).trim()
+}
+
+/** Sanitizes a snapshot label for persistence, falling back to `'Maintenance suspend'` when blank. */
+export function sanitizeSuspendLabel(raw: string): string {
+  return cleanSuspendLabel(raw) || 'Maintenance suspend'
+}
+
+/** Validates a user-entered snapshot label up front before any disable runs. */
+export function validateSuspendLabel(raw: string): { readonly ok: true; readonly label: string } | { readonly ok: false; readonly error: string } {
+  const cleaned = cleanSuspendLabel(raw)
+  if (!cleaned) return { ok: false, error: 'Snapshot label is required.' }
+  return { ok: true, label: cleaned }
+}
+
 /**
  * Splits a selected set of jobs into `originallyEnabled` (the only jobs to disable) and `alreadyDisabled`
  * (recorded so Restore never accidentally enables them). Deduplicates by lowercase job ID preserving order.
@@ -104,17 +133,18 @@ export function planSuspendJobs(jobs: readonly SuspendCandidateJob[]): SuspendPl
     const id = job.id.trim().toLowerCase()
     if (!id || seen.has(id)) continue
     seen.add(id)
-    const entry: SuspendCandidateJob = { id, name: job.name, enabled: job.enabled }
-    if (job.enabled) originallyEnabled.push(entry)
+    const entry: SuspendCandidateJob = { id, name: job.name, enabled: job.enabled === true }
+    if (entry.enabled) originallyEnabled.push(entry)
     else alreadyDisabled.push(entry)
   }
   return { originallyEnabled, alreadyDisabled }
 }
 
-/** Builds a validated, non-secret `SuspendSnapshot` record from the jobs actually disabled and those already disabled. */
+/** Builds a validated, non-secret `SuspendSnapshot` record from the jobs planned/actually disabled and those already disabled. */
 export function buildSuspendSnapshot(input: {
   readonly id: string
   readonly serverTargetId: string
+  readonly serverLabel?: string
   readonly createdAt: string
   readonly label: string
   readonly disabledJobs: readonly Pick<SuspendCandidateJob, 'id' | 'name'>[]
@@ -124,26 +154,31 @@ export function buildSuspendSnapshot(input: {
   const originallyEnabledJobIds: string[] = []
   const seen = new Set<string>()
   for (const job of input.disabledJobs) {
+    if (originallyEnabledJobIds.length >= suspendSnapshotLimits.maxJobsPerList) break
     const id = job.id.trim().toLowerCase()
     if (!id || seen.has(id)) continue
     seen.add(id)
     originallyEnabledJobIds.push(id)
-    const cleanName = job.name.trim().slice(0, suspendSnapshotLimits.jobNameChars)
+    const cleanName = job.name.replace(hiddenCharsGlobal, '').trim().slice(0, suspendSnapshotLimits.jobNameChars).trim()
     if (cleanName && !hiddenChars.test(cleanName)) names[id] = cleanName
   }
   const alreadyDisabledJobIds: string[] = []
   for (const job of input.alreadyDisabledJobs) {
+    if (alreadyDisabledJobIds.length >= suspendSnapshotLimits.maxJobsPerList) break
     const id = job.id.trim().toLowerCase()
     if (!id || seen.has(id)) continue
     seen.add(id)
     alreadyDisabledJobIds.push(id)
-    const cleanName = job.name.trim().slice(0, suspendSnapshotLimits.jobNameChars)
+    const cleanName = job.name.replace(hiddenCharsGlobal, '').trim().slice(0, suspendSnapshotLimits.jobNameChars).trim()
     if (cleanName && !hiddenChars.test(cleanName)) names[id] = cleanName
   }
-  const trimmedLabel = input.label.trim().replace(hiddenChars, '').slice(0, suspendSnapshotLimits.labelChars) || 'Maintenance suspend'
+  const cleanTargetId = input.serverTargetId.replace(hiddenCharsGlobal, '').trim().slice(0, suspendSnapshotLimits.serverTargetIdChars).trim() || 'sqlserver:unknown'
+  const cleanServerLabel = input.serverLabel?.replace(hiddenCharsGlobal, '').trim().slice(0, suspendSnapshotLimits.serverLabelChars).trim()
+  const trimmedLabel = sanitizeSuspendLabel(input.label)
   return suspendSnapshotSchema.parse({
     id: input.id,
-    serverTargetId: input.serverTargetId,
+    serverTargetId: cleanTargetId,
+    ...(cleanServerLabel ? { serverLabel: cleanServerLabel } : {}),
     createdAt: input.createdAt,
     label: trimmedLabel,
     originallyEnabledJobIds,
@@ -222,28 +257,96 @@ export function remainingSnapshotAfterRestore(snapshot: SuspendSnapshot, restore
   })
 }
 
-/** Sorts snapshots newest first (by `createdAt` descending, then `id` tie-breaker) and bounds to `maxSnapshots`. */
-export function boundSnapshots(snapshots: readonly SuspendSnapshot[]): { readonly kept: readonly SuspendSnapshot[]; readonly pruned: number } {
-  const sorted = [...snapshots].sort((a, b) => {
+/** Serializes the snapshot file in compact JSON and returns its exact UTF-8 byte length. */
+export function serializeSuspendSnapshotFile(snapshots: readonly SuspendSnapshot[]): { readonly json: string; readonly bytes: number } {
+  const file: SuspendSnapshotFile = { version: 1, snapshots: [...snapshots] }
+  const json = JSON.stringify(file)
+  return { json, bytes: utf8Encoder.encode(json).byteLength }
+}
+
+/** Sorts snapshots newest first (by `createdAt` descending, then `id` tie-breaker). */
+export function sortSnapshots(snapshots: readonly SuspendSnapshot[]): SuspendSnapshot[] {
+  return [...snapshots].sort((a, b) => {
     const cmp = b.createdAt.localeCompare(a.createdAt)
     return cmp !== 0 ? cmp : a.id.localeCompare(b.id)
   })
+}
+
+/** Sorts snapshots newest first and bounds to `maxSnapshots` (used when sanitizing loaded files). */
+export function boundSnapshots(snapshots: readonly SuspendSnapshot[]): { readonly kept: readonly SuspendSnapshot[]; readonly pruned: number } {
+  const sorted = sortSnapshots(snapshots)
   const kept = sorted.slice(0, suspendSnapshotLimits.maxSnapshots)
   return { kept, pruned: Math.max(0, sorted.length - kept.length) }
 }
 
-/** Upserts a validated snapshot by `id`, sorts newest-first, and enforces the 20-snapshot cap. */
-export function upsertSnapshot(existing: readonly SuspendSnapshot[], incoming: SuspendSnapshot): { readonly snapshots: readonly SuspendSnapshot[]; readonly pruned: number } {
-  const without = existing.filter(item => item.id !== incoming.id)
-  const { kept, pruned } = boundSnapshots([incoming, ...without])
-  return { snapshots: kept, pruned }
+export type UpsertSnapshotResult =
+  | { readonly ok: true; readonly snapshots: readonly SuspendSnapshot[]; readonly json: string; readonly bytes: number; readonly pruned: 0 }
+  | { readonly ok: false; readonly reason: 'capReached' | 'tooLarge'; readonly error: string }
+
+/**
+ * Upserts a validated snapshot by `id`, sorts newest-first, and enforces BOTH the 20-snapshot cap (never evicting an
+ * active snapshot with unrestored jobs) and the 512 KiB compact-JSON byte cap.
+ */
+export function upsertSnapshot(existing: readonly SuspendSnapshot[], incoming: SuspendSnapshot): UpsertSnapshotResult {
+  const hasExisting = existing.some(item => item.id === incoming.id)
+  if (!hasExisting && existing.length >= suspendSnapshotLimits.maxSnapshots) {
+    return { ok: false, reason: 'capReached', error: suspendSnapshotErrors.capReached }
+  }
+  const without = hasExisting ? existing.filter(item => item.id !== incoming.id) : existing
+  const next = sortSnapshots([incoming, ...without])
+  const { json, bytes } = serializeSuspendSnapshotFile(next)
+  if (bytes > suspendSnapshotLimits.fileBytes) {
+    return { ok: false, reason: 'tooLarge', error: suspendSnapshotErrors.tooLarge }
+  }
+  return { ok: true, snapshots: next, json, bytes, pruned: 0 }
 }
 
-/** Durable server target identifier for a connection, preferring main's durable `targetId` UUID. */
-export function durableServerTargetId(connection: { readonly targetId?: string; readonly server: string }): string {
-  const targetId = connection.targetId?.trim()
+/** Normalizes a SQL Server connection address for durable identity matching across reconnects and saved entries. */
+export function normalizeServerIdentity(server: string): string {
+  let normalized = server.replace(hiddenCharsGlobal, '').trim().toLowerCase()
+  if (normalized.startsWith('tcp:')) normalized = normalized.slice(4).trim()
+  normalized = normalized.replace(/,\s*1433$/, '').trim()
+  return normalized
+}
+
+/**
+ * Durable server identity for Maintenance Suspend snapshots.
+ * Keys on the normalized SQL Server address (so snapshots survive Remove from Explorer + `pruneUnreferenced`
+ * and match across multiple saved entries for the same server), falling back to `targetId` only when server is blank.
+ */
+export function durableServerTargetId(connection: { readonly serverName?: string; readonly server: string; readonly targetId?: string }): string {
+  const server = normalizeServerIdentity(connection.serverName || connection.server)
+  if (server) return `sqlserver:${server}`.slice(0, suspendSnapshotLimits.serverTargetIdChars).trim()
+  const targetId = connection.targetId?.replace(hiddenCharsGlobal, '').trim()
   if (targetId && targetId.length <= suspendSnapshotLimits.serverTargetIdChars && !hiddenChars.test(targetId)) return targetId
-  return `sqlserver:${connection.server.trim().toLowerCase()}`.slice(0, suspendSnapshotLimits.serverTargetIdChars)
+  return 'sqlserver:unknown'
+}
+
+export interface ServerSnapshotMatch {
+  readonly serverTargetId?: string
+  readonly server?: string
+  readonly serverName?: string
+  readonly targetId?: string
+}
+
+/** Returns true when `snapshot` belongs to the given server (matching durable normalized identity or legacy `targetId`). */
+export function snapshotMatchesServer(snapshot: SuspendSnapshot, identity: string | ServerSnapshotMatch | undefined): boolean {
+  if (!identity) return false
+  if (typeof identity === 'string') return snapshot.serverTargetId === identity
+  const durable = (identity.serverName || identity.server)
+    ? durableServerTargetId({ serverName: identity.serverName, server: identity.server ?? '', targetId: identity.targetId })
+    : identity.serverTargetId
+  if (durable && snapshot.serverTargetId === durable) return true
+  if (identity.serverTargetId && snapshot.serverTargetId === identity.serverTargetId) return true
+  if (identity.targetId && snapshot.serverTargetId === identity.targetId) return true
+  return false
+}
+
+/** Formats a human-readable display name for a snapshot's server when no live connection is attached. */
+export function snapshotServerDisplay(snapshot: SuspendSnapshot): string {
+  if (snapshot.serverLabel) return snapshot.serverLabel
+  if (snapshot.serverTargetId.startsWith('sqlserver:')) return snapshot.serverTargetId.slice('sqlserver:'.length)
+  return snapshot.serverTargetId
 }
 
 /** Formats a concise human summary of a Restore diff's four counts. */

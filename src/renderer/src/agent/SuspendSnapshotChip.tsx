@@ -1,10 +1,11 @@
-// Zero-shift Maintenance "Suspend & Restore" UI for Job Activity Monitor (QOL-19, docs/sql-server-agent.md).
+// Zero-shift Maintenance "Suspend & Restore" UI for Job Activity Monitor and Fleet (QOL-19, docs/sql-server-agent.md).
 // Renders an amber `.state-chip-trigger` (`Suspended (N)`) inside the already-mounted toolbar paired with a portaled
 // `.state-chip-popover` offering Restore Jobs… (with live diff + Production guard), Inspect Snapshot, and Dismiss.
-// Also provides the modal Suspend Jobs… confirmation dialog.
+// Also provides the modal Suspend Jobs… confirmation dialog and the global Fleet snapshot chip.
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
-  diffSuspendSnapshot, formatRestoreDiffSummary, planSuspendJobs, suspendSnapshotLimits,
+  diffSuspendSnapshot, formatRestoreDiffSummary, planSuspendJobs, snapshotMatchesServer,
+  snapshotServerDisplay, suspendSnapshotLimits, validateSuspendLabel,
   type SuspendCandidateJob, type SuspendRestoreDiff, type SuspendSnapshot
 } from '../../../shared/agent/suspend-snapshot'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -28,12 +29,17 @@ function formatSnapshotTime(iso: string): string {
 export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChipProps) {
   const workbench = useWorkbench()
   const { snapshots } = useServiceSnapshot(workbench.suspendSnapshots)
-  // Subscribe to connections so `live` and `isProduction` update reactively on connect/disconnect/environment changes.
+  // Subscribe to connections so `live`, `isProduction`, and `serverMatch` update reactively on connect/disconnect/reconnect.
   useServiceSnapshot(workbench.connections)
-  const serverTargetId = service.serverTargetId(documentId)
+  const match = service.serverMatch(documentId)
+  const serverTargetId = match?.serverTargetId
+  const serverName = match?.server
+  const connectionTargetId = match?.targetId
   const serverSnapshots = useMemo(
-    () => serverTargetId ? snapshots.filter(item => item.serverTargetId === serverTargetId) : [],
-    [snapshots, serverTargetId]
+    () => (serverTargetId || serverName || connectionTargetId)
+      ? snapshots.filter(item => snapshotMatchesServer(item, { serverTargetId, server: serverName, targetId: connectionTargetId }))
+      : [],
+    [snapshots, serverTargetId, serverName, connectionTargetId]
   )
   const suspendedCount = useMemo(() => {
     const ids = new Set<string>()
@@ -50,6 +56,7 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
     readonly diff?: SuspendRestoreDiff
     readonly filtered?: boolean
     readonly truncated?: boolean
+    readonly fullVisibility?: boolean
     readonly error?: string
   }>({ loading: false })
   const [busy, setBusy] = useState(false)
@@ -74,6 +81,7 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
   const isProduction = service.isProduction(documentId)
   const live = service.isLive(documentId)
   const currentDiff = diffState.snapshotId === activeSnapshot?.id ? diffState : undefined
+  const retainUnlisted = !!currentDiff?.truncated || currentDiff?.fullVisibility === false
 
   useEffect(() => {
     if (serverSnapshots.length === 0 && open) {
@@ -114,7 +122,14 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
         return
       }
       const diff = diffSuspendSnapshot(snapshot, liveRead.jobs)
-      setDiffState({ snapshotId: snapshot.id, loading: false, diff, filtered: liveRead.filtered, truncated: liveRead.truncated })
+      setDiffState({
+        snapshotId: snapshot.id,
+        loading: false,
+        diff,
+        filtered: liveRead.filtered,
+        truncated: liveRead.truncated,
+        fullVisibility: liveRead.fullVisibility
+      })
     } catch (error) {
       if (diffSeqRef.current !== seq || abort.signal.aborted) return
       setDiffState({ snapshotId: snapshot.id, loading: false, error: error instanceof Error ? error.message : 'Could not read live jobs to diff snapshot.' })
@@ -128,9 +143,10 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
     const targetSnapshot = activeSnapshot
     const diff = currentDiff.diff
     const truncated = !!currentDiff.truncated
+    const fullVisibility = !!currentDiff.fullVisibility
     setBusy(true)
     try {
-      const result = await service.restoreSnapshot(documentId, targetSnapshot, diff, { truncated })
+      const result = await service.restoreSnapshot(documentId, targetSnapshot, diff, { truncated, fullVisibility })
       if (result.error) {
         workbench.notifications.notify({ severity: 'error', message: result.error })
       } else if (result.failedCount > 0 || result.skippedCount > 0 || result.remainingSnapshot) {
@@ -150,6 +166,8 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
       invalidateDiff()
       setMode('summary')
       if (!result.remainingSnapshot) setOpen(false)
+    } catch (error) {
+      workbench.notifications.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Could not restore suspended jobs.' })
     } finally {
       setBusy(false)
     }
@@ -167,6 +185,8 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
         setMode('summary')
         if (serverSnapshots.length <= 1) setOpen(false)
       }
+    } catch (error) {
+      workbench.notifications.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Could not dismiss snapshot.' })
     } finally {
       setBusy(false)
     }
@@ -258,10 +278,11 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
           <button type="button" onClick={() => void computeRestoreDiff(activeSnapshot, true)}>Clear filters &amp; re-check</button>
         </div>}
         {currentDiff.truncated && <p className="agent-suspend-pop-warn">This server has more than 5,000 jobs; unlisted jobs will remain in the snapshot rather than being marked deleted.</p>}
+        {!currentDiff.truncated && currentDiff.fullVisibility === false && <p className="agent-suspend-pop-warn">This login may not see every job on the server; unlisted jobs will remain in the snapshot rather than being marked deleted.</p>}
         <dl className="agent-suspend-diff-counts">
           <div><dt>To restore (enable)</dt><dd>{formatCount(currentDiff.diff.toRestore.length)}</dd></div>
           <div><dt>Already enabled</dt><dd>{formatCount(currentDiff.diff.alreadyEnabled.length)}</dd></div>
-          <div><dt>{currentDiff.truncated ? 'Unlisted (retained)' : 'Deleted'}</dt><dd>{formatCount(currentDiff.diff.deleted.length)}</dd></div>
+          <div><dt>{retainUnlisted ? 'Unlisted (retained)' : 'Deleted'}</dt><dd>{formatCount(currentDiff.diff.deleted.length)}</dd></div>
           <div><dt>Staying disabled</dt><dd>{formatCount(currentDiff.diff.stayingDisabled.length)}</dd></div>
         </dl>
         {isProduction && currentDiff.diff.toRestore.length > 0 && <p className="agent-suspend-prod-warn" role="note">
@@ -273,7 +294,7 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
             onClick={() => void runRestore()}>
             {busy ? 'Restoring…' : currentDiff.diff.toRestore.length > 0
               ? `Restore ${formatCount(currentDiff.diff.toRestore.length)} ${plural(currentDiff.diff.toRestore.length, 'job')}`
-              : currentDiff.truncated && currentDiff.diff.deleted.length > 0 ? 'Keep Unlisted in Snapshot' : 'Clear Snapshot'}
+              : retainUnlisted && currentDiff.diff.deleted.length > 0 ? 'Keep Unlisted in Snapshot' : 'Clear Snapshot'}
           </button>
         </div>
       </>}
@@ -296,6 +317,113 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
   </StateChipPopover>
 }
 
+/**
+ * Global/Fleet Maintenance Suspend snapshots chip: lists every active snapshot across all servers (including
+ * disconnected or orphaned servers) in a floating popover so snapshots can always be opened to restore or dismissed.
+ */
+export function FleetSuspendSnapshotsChip() {
+  const workbench = useWorkbench()
+  const { snapshots } = useServiceSnapshot(workbench.suspendSnapshots)
+  const connections = useServiceSnapshot(workbench.connections)
+  const [open, setOpen] = useState(false)
+  const [confirmDismissId, setConfirmDismissId] = useState<string | undefined>(undefined)
+  const [busyId, setBusyId] = useState<string | undefined>(undefined)
+
+  const totalSuspended = useMemo(() => {
+    const keys = new Set<string>()
+    for (const snap of snapshots) {
+      for (const id of snap.originallyEnabledJobIds) keys.add(`${snap.serverTargetId}:${id.toLowerCase()}`)
+    }
+    return keys.size
+  }, [snapshots])
+
+  useEffect(() => {
+    if (snapshots.length === 0 && open) {
+      setOpen(false)
+      setConfirmDismissId(undefined)
+    }
+  }, [snapshots.length, open])
+
+  if (snapshots.length === 0) return null
+
+  const liveSql = connections.filter(conn => !conn.lost && conn.providerId !== 'bigquery' && (!conn.lifecycle || conn.lifecycle.state === 'connected'))
+  const findLiveConnection = (snapshot: SuspendSnapshot) =>
+    liveSql.find(conn => snapshotMatchesServer(snapshot, { server: conn.server, targetId: conn.targetId }))
+
+  const dismissSnapshot = async (snapshot: SuspendSnapshot) => {
+    if (busyId) return
+    setBusyId(snapshot.id)
+    try {
+      const removed = await workbench.suspendSnapshots.remove(snapshot.id)
+      if (!removed.ok) {
+        workbench.notifications.notify({ severity: 'error', message: removed.error })
+      } else {
+        workbench.notifications.notify({ severity: 'info', message: `Dismissed maintenance snapshot "${snapshot.label}".` })
+        setConfirmDismissId(undefined)
+      }
+    } catch (error) {
+      workbench.notifications.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Could not dismiss snapshot.' })
+    } finally {
+      setBusyId(undefined)
+    }
+  }
+
+  return <StateChipPopover
+    open={open}
+    onOpenChange={next => { setOpen(next); if (!next) setConfirmDismissId(undefined) }}
+    tone="warning"
+    placement="below"
+    align="end"
+    triggerClassName="agent-suspend-chip"
+    triggerTitle={`${formatCount(totalSuspended)} ${plural(totalSuspended, 'job')} suspended across ${snapshots.length} maintenance ${plural(snapshots.length, 'snapshot')}`}
+    triggerAriaLabel={`Suspended (${totalSuspended}) snapshots across all servers`}
+    popoverClassName="agent-suspend-popover fleet-snapshots-popover"
+    popoverAriaLabel="All maintenance suspend snapshots"
+    autoFocusOnKeyboard
+    triggerContent={<><Icon name="warning" /><span>Suspended ({formatCount(totalSuspended)})</span></>}
+  >
+    <div className="agent-suspend-pop-head">
+      <Icon name="warning" className="state-chip-popover-icon" />
+      <div className="agent-suspend-pop-title">
+        <strong>Maintenance Suspend snapshots</strong>
+        <span>{formatCount(snapshots.length)} active {plural(snapshots.length, 'snapshot')} · {formatCount(totalSuspended)} {plural(totalSuspended, 'job')}</span>
+      </div>
+    </div>
+    <ul className="fleet-snapshots-list" aria-label="Active suspend snapshots">
+      {snapshots.map(snap => {
+        const conn = findLiveConnection(snap)
+        const serverName = conn?.displayName || conn?.server || snapshotServerDisplay(snap)
+        const confirming = confirmDismissId === snap.id
+        const isBusy = busyId === snap.id
+        return <li key={snap.id} className="fleet-snapshot-row">
+          <div className="fleet-snapshot-meta">
+            <strong>{snap.label}</strong>
+            <span>{serverName} · {conn ? 'Connected' : 'Disconnected'} · {formatCount(snap.originallyEnabledJobIds.length)} {plural(snap.originallyEnabledJobIds.length, 'job')}</span>
+            <span>{formatSnapshotTime(snap.createdAt)}</span>
+          </div>
+          {confirming ? (
+            <div className="fleet-snapshot-actions">
+              <button type="button" disabled={isBusy} onClick={() => setConfirmDismissId(undefined)}>Cancel</button>
+              <button type="button" className="danger" disabled={isBusy} onClick={() => void dismissSnapshot(snap)}>
+                {isBusy ? 'Dismissing…' : 'Confirm Dismiss'}
+              </button>
+            </div>
+          ) : (
+            <div className="fleet-snapshot-actions">
+              {conn && <button type="button" className="primary" disabled={isBusy} onClick={() => {
+                setOpen(false)
+                try { workbench.jobActivity.open(conn.id) }
+                catch (error) { workbench.notifications.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Job Activity Monitor could not open.' }) }
+              }}>Open Monitor</button>}
+              <button type="button" disabled={isBusy} onClick={() => setConfirmDismissId(snap.id)}>Dismiss</button>
+            </div>
+          )}
+        </li>
+      })}
+    </ul>
+  </StateChipPopover>
+}
+
 export interface SuspendJobsDialogProps {
   readonly open: boolean
   readonly serverLabel: string
@@ -310,11 +438,13 @@ export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, o
   const labelId = useId()
   const [label, setLabel] = useState('Maintenance suspend')
   const [busy, setBusy] = useState(false)
+  const [submitError, setSubmitError] = useState<string | undefined>(undefined)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const plan = useMemo(() => {
-    const candidates: SuspendCandidateJob[] = selected.map(job => ({ id: job.id, name: job.name, enabled: job.enabled !== false }))
+    // Unknown `enabled` defaults to disabled (safe default: never record an unverified job as originally enabled).
+    const candidates: SuspendCandidateJob[] = selected.map(job => ({ id: job.id, name: job.name, enabled: job.enabled === true }))
     return planSuspendJobs(candidates)
   }, [selected])
 
@@ -322,6 +452,7 @@ export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, o
     if (!open) return
     setLabel('Maintenance suspend')
     setBusy(false)
+    setSubmitError(undefined)
     // On Production servers, focus Cancel by default to prevent accidental confirmation via Enter.
     if (isProduction) cancelRef.current?.focus({ preventScroll: true })
     else inputRef.current?.focus({ preventScroll: true })
@@ -329,13 +460,17 @@ export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, o
 
   if (!open) return null
 
-  const canConfirm = plan.originallyEnabled.length > 0 && label.trim().length > 0 && !busy
+  const labelCheck = validateSuspendLabel(label)
+  const canConfirm = plan.originallyEnabled.length > 0 && labelCheck.ok && !busy
 
   const submit = async () => {
-    if (!canConfirm) return
+    if (!canConfirm || !labelCheck.ok) return
     setBusy(true)
+    setSubmitError(undefined)
     try {
-      await onConfirm(label.trim())
+      await onConfirm(labelCheck.label)
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'Could not suspend selected jobs.')
     } finally {
       setBusy(false)
     }
@@ -366,10 +501,11 @@ export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, o
           <label className="agent-suspend-label-field" htmlFor={labelId}>
             <span>Snapshot label</span>
             <input ref={inputRef} id={labelId} type="text" value={label} maxLength={suspendSnapshotLimits.labelChars}
-              onChange={event => setLabel(event.target.value)}
+              onChange={event => { setLabel(event.target.value); if (submitError) setSubmitError(undefined) }}
               onKeyDown={event => { if (event.key === 'Enter' && canConfirm && !isProduction) { event.preventDefault(); void submit() } }} />
           </label>
         )}
+        {submitError && <p className="agent-suspend-pop-error" role="alert">{submitError}</p>}
       </div>
       <div className="modal-footer">
         <button ref={cancelRef} type="button" disabled={busy} onClick={onCancel}>Cancel</button>

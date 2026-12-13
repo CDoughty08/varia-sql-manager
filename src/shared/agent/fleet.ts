@@ -3,10 +3,17 @@
 // unified row filtering, KPI aggregation, per-server bulk grouping, and command catalogue entries.
 import { environmentPreset } from '../environments.ts'
 import type { ProviderId } from '../providers.ts'
+import { localTableLimits } from '../results/local-table.ts'
 import { agentLimits, agentPlatform, type AgentPlatform } from './catalog.ts'
 import type { AgentAvailability, AgentBulkVerb, AgentJobView } from './jobs.ts'
 
-/** Budget-protecting Fleet live-subscription bounds (keeping well under `limits.live.portStreams` = 64 and `limits.live.statements` = 8). */
+/**
+ * Budget-protecting Fleet live-subscription bounds: caps active servers at 16 (max 24) out of
+ * `limits.live.portStreams = 64`, polls at >= 15 s (service probe >= 30 s), caps displayed grid rows at
+ * `localTableLimits.rows = 10_000` with explicit truncation reporting, and staggers initial slot waves
+ * (3 servers / at most 6 concurrent statements per wave) under `limits.live.statements = 8` so concurrent
+ * live views (e.g. Activity Monitor) keep backend statement slots available without hitting BUSY.
+ */
 export const fleetLimits = {
   defaultMaxServers: 16,
   minMaxServers: 1,
@@ -14,7 +21,12 @@ export const fleetLimits = {
   defaultPollIntervalMs: 15_000,
   minPollIntervalMs: 15_000,
   maxPollIntervalMs: 300_000,
-  minServicePollIntervalMs: 30_000
+  minServicePollIntervalMs: 30_000,
+  maxGridRows: localTableLimits.rows,
+  /** Servers admitted per stagger wave (3 servers * 2 probes = 6 statements < limits.live.statements = 8). */
+  staggerWaveSize: 3,
+  /** Milliseconds between stagger waves when opening Fleet with more than `staggerWaveSize` servers. */
+  staggerWaveMs: 750
 } as const
 
 export const fleetPollIntervalChoices = [15_000, 30_000, 60_000, 120_000] as const
@@ -231,6 +243,21 @@ export function computeFleetKpis(rows: readonly FleetJobRow[], servers: readonly
   return { running, failed, disabled, serversActive: servers.length, serversWithIssues }
 }
 
+/** O(servers) KPI aggregation reusing each server slot's cached row counts (avoids scanning every merged row). */
+export function computeFleetKpisFromServers(servers: readonly FleetServerState[]): FleetKpis {
+  let running = 0
+  let failed = 0
+  let disabled = 0
+  let serversWithIssues = 0
+  for (const server of servers) {
+    running += server.runningCount
+    failed += server.failedCount
+    disabled += server.disabledCount
+    if (serverHasIssue(server)) serversWithIssues++
+  }
+  return { running, failed, disabled, serversActive: servers.length, serversWithIssues }
+}
+
 export type FleetOutcomeFilter = '' | 'Failed' | 'Succeeded' | 'Canceled' | 'Unknown'
 
 export interface FleetFilterState {
@@ -240,21 +267,38 @@ export interface FleetFilterState {
   readonly text: string
 }
 
-export function filterFleetRows(rows: readonly FleetJobRow[], filter: FleetFilterState): FleetJobRow[] {
+export function isFleetFilterEmpty(filter: FleetFilterState): boolean {
+  return filter.view === 'all' && filter.serverIds.length === 0 && filter.outcome === '' && filter.text.trim() === ''
+}
+
+function rowMatchesNeedle(row: FleetJobRow, needle: string): boolean {
+  return row.name.toLowerCase().includes(needle)
+    || row.serverLabel.toLowerCase().includes(needle)
+    || (row.serverEnvironment !== undefined && row.serverEnvironment.toLowerCase().includes(needle))
+    || row.status.toLowerCase().includes(needle)
+    || (row.step !== '' && row.step.toLowerCase().includes(needle))
+    || row.lastOutcome.toLowerCase().includes(needle)
+    || row.category.toLowerCase().includes(needle)
+    || row.owner.toLowerCase().includes(needle)
+    || row.jobId.includes(needle)
+}
+
+export function filterFleetRows(rows: readonly FleetJobRow[], filter: FleetFilterState): readonly FleetJobRow[] {
+  if (isFleetFilterEmpty(filter)) return rows
   const serverSet = filter.serverIds.length > 0 ? new Set(filter.serverIds) : undefined
   const needle = filter.text.trim().toLowerCase()
-  return rows.filter(row => {
-    if (serverSet && !serverSet.has(row.connectionId)) return false
-    if (filter.view === 'running' && !isFleetRowRunning(row)) return false
-    if (filter.view === 'failed' && !isFleetRowFailed(row)) return false
-    if (filter.view === 'disabled' && !isFleetRowDisabled(row)) return false
-    if (filter.outcome && row.lastOutcome !== filter.outcome) return false
-    if (needle) {
-      const hay = `${row.serverLabel}\u0000${row.serverEnvironment ?? ''}\u0000${row.name}\u0000${row.status}\u0000${row.step}\u0000${row.lastOutcome}\u0000${row.category}\u0000${row.owner}\u0000${row.jobId}`.toLowerCase()
-      if (!hay.includes(needle)) return false
-    }
-    return true
-  })
+  const out: FleetJobRow[] = []
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!
+    if (serverSet && !serverSet.has(row.connectionId)) continue
+    if (filter.view === 'running' && !isFleetRowRunning(row)) continue
+    if (filter.view === 'failed' && !isFleetRowFailed(row)) continue
+    if (filter.view === 'disabled' && !isFleetRowDisabled(row)) continue
+    if (filter.outcome && row.lastOutcome !== filter.outcome) continue
+    if (needle && !rowMatchesNeedle(row, needle)) continue
+    out.push(row)
+  }
+  return out
 }
 
 export interface FleetServerBulkGroup {
@@ -321,12 +365,12 @@ export function fleetBulkUnavailable(selection: readonly FleetJobRow[], running:
 
 export const fleetJobActivityTitle = 'Fleet Job Activity Monitor'
 
-export type FleetJobActivityCommandId = 'agent.fleetJobActivity' | 'agent.refreshFleetJobs' | 'agent.suspendJobs'
+export type FleetJobActivityCommandId = 'agent.fleetJobActivity' | 'agent.refreshFleetJobs' | 'agent.suspendJobs' | 'agent.manageSuspendSnapshots'
 
 export interface FleetJobActivityCommandEntry {
   readonly title: string
   readonly category: 'SQL Server Agent'
-  readonly icon: 'agent-activity' | 'refresh' | 'circle-slash'
+  readonly icon: 'agent-activity' | 'refresh' | 'circle-slash' | 'warning'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -373,6 +417,14 @@ export function fleetJobActivityCommandEntries(): { readonly [K in FleetJobActiv
       precondition: 'backendReady && activeDocumentIsJobActivity',
       unavailableHint: 'Select jobs in Job Activity Monitor first.',
       menus: [{ menu: 'agent.jobs.context', group: '3_state', order: 4, title: 'Suspend Jobs…', mnemonic: 'u' }]
+    },
+    'agent.manageSuspendSnapshots': {
+      title: 'Manage Maintenance Suspend Snapshots…',
+      category: 'SQL Server Agent',
+      icon: 'warning',
+      keywords: ['agent', 'job', 'jobs', 'suspend', 'maintenance', 'snapshot', 'restore', 'dismiss', 'orphaned', 'all'],
+      precondition: 'backendReady',
+      unavailableHint: 'Wait for the SQL backend to be ready.'
     }
   }
 }

@@ -631,20 +631,25 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
         onCancel={() => { service.setSuspendOpen(documentId, false); service.focus(documentId) }}
         onConfirm={async label => {
           service.setSuspendOpen(documentId, false)
-          const outcome = await service.suspendSelected(documentId, { label, jobs: selected })
-          if (outcome.error) {
-            workbench.notifications.notify({ severity: outcome.disabledCount > 0 || outcome.uncertainCount > 0 ? 'warning' : 'error', message: outcome.error })
-          } else if (outcome.failedCount > 0 || outcome.skippedCount > 0 || outcome.uncertainCount > 0) {
-            const parts: string[] = [`Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} in snapshot "${label}"`]
-            if (outcome.uncertainCount > 0) parts.push(`${outcome.uncertainCount} uncertain (recorded for restore check)`)
-            if (outcome.failedCount > 0) parts.push(`${outcome.failedCount} failed`)
-            if (outcome.skippedCount > 0) parts.push(`${outcome.skippedCount} not sent`)
-            workbench.notifications.notify({ severity: 'warning', message: `${parts.join('; ')}.` })
-          } else {
-            const extra = outcome.alreadyDisabledCount > 0 ? ` (${outcome.alreadyDisabledCount} already disabled, untouched)` : ''
-            workbench.notifications.notify({ severity: 'info', message: `Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} in snapshot "${label}"${extra}.` })
+          try {
+            const outcome = await service.suspendSelected(documentId, { label, jobs: selected })
+            if (outcome.error) {
+              workbench.notifications.notify({ severity: outcome.disabledCount > 0 || outcome.uncertainCount > 0 ? 'warning' : 'error', message: outcome.error })
+            } else if (outcome.failedCount > 0 || outcome.skippedCount > 0 || outcome.uncertainCount > 0) {
+              const parts: string[] = [`Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} in snapshot "${outcome.snapshot?.label ?? label}"`]
+              if (outcome.uncertainCount > 0) parts.push(`${outcome.uncertainCount} uncertain (recorded for restore check)`)
+              if (outcome.failedCount > 0) parts.push(`${outcome.failedCount} failed`)
+              if (outcome.skippedCount > 0) parts.push(`${outcome.skippedCount} not sent`)
+              workbench.notifications.notify({ severity: 'warning', message: `${parts.join('; ')}.` })
+            } else {
+              const extra = outcome.alreadyDisabledCount > 0 ? ` (${outcome.alreadyDisabledCount} already disabled, untouched)` : ''
+              workbench.notifications.notify({ severity: 'info', message: `Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} in snapshot "${outcome.snapshot?.label ?? label}"${extra}.` })
+            }
+          } catch (error) {
+            workbench.notifications.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Could not suspend selected jobs.' })
+          } finally {
+            service.focus(documentId)
           }
-          service.focus(documentId)
         }}
       />
     </div>

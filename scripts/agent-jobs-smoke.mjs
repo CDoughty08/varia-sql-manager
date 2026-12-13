@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, gridPart, gridTones, explorerLiveStatus, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, statusBar, statusChips, submitConnect, toolbarButton, waitingChips } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, statusBar, statusChips, submitConnect, toolbarButton, waitingChips } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -411,6 +411,68 @@ try {
   await page.getByRole('button', { name: 'Close Log File Viewer - server-a', exact: true }).click()
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
   console.log("Error logs passed: the Agent error log shows its rows and a row's message, and Recycle asks first and starts a new log.")
+
+  step = 'suspend & restore'
+  // QOL-19: Maintenance Suspend records only originally-enabled jobs (Nightly + Backup; Purge stays disabled),
+  // shows the Suspended (2) chip, keeps Restore disabled while filters are active, clears filters & re-checks, and restores.
+  await jobCell('Nightly').click()
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+ArrowDown')
+  await expect(bulkBar()).toContainText('3 jobs selected')
+  await bulkBar().getByRole('button', { name: 'Suspend Jobs…', exact: true }).click()
+  const suspendDialog = jamSuspendDialog(page)
+  await expect(suspendDialog).toBeVisible()
+  await suspendDialog.getByLabel('Snapshot label', { exact: true }).fill('Patch window')
+  await suspendDialog.getByRole('button', { name: 'Suspend 2 jobs', exact: true }).click()
+  await expect(suspendDialog).toHaveCount(0)
+  await frame().getByRole('region', { name: 'Disable Jobs', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
+  const suspendChip = jamSuspendChip(frame(), 2)
+  await expect(suspendChip).toBeVisible()
+  await expect.poll(async () => (await rows()).map(row => `${row.name}:${row.tone}`)).toEqual(['Nightly:muted', 'Backup:muted', 'Purge:muted'])
+  // Apply a filter before opening Restore: Restore button must be disabled until Clear filters & re-check runs.
+  await tile('Disabled').click()
+  await expect(tile('Disabled')).toHaveAttribute('aria-pressed', 'true')
+  await suspendChip.click()
+  const suspendPopover = jamSuspendPopover(page)
+  await expect(suspendPopover).toBeVisible()
+  await suspendPopover.getByRole('button', { name: 'Restore Jobs…', exact: true }).click()
+  await expect(suspendPopover.getByRole('button', { name: 'Restore 2 jobs', exact: true })).toBeDisabled()
+  await suspendPopover.getByRole('button', { name: 'Clear filters & re-check', exact: true }).click()
+  await expect(tile('Disabled')).toHaveAttribute('aria-pressed', 'false')
+  const restoreBtn = suspendPopover.getByRole('button', { name: 'Restore 2 jobs', exact: true })
+  await expect(restoreBtn).toBeEnabled()
+  await restoreBtn.click()
+  await expect(suspendChip).toHaveCount(0)
+  await frame().getByRole('region', { name: 'Enable Jobs', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
+  await expect.poll(async () => (await rows()).map(row => `${row.name}:${row.tone}`)).toEqual(['Nightly:none', 'Backup:none', 'Purge:muted'])
+  console.log('Suspend & Restore passed: Suspended (2) chip appeared, Restore stayed disabled while filtered, Clear filters & re-check enabled Restore, and Purge remained disabled.')
+
+  step = 'fleet multi-select'
+  // QOL-19: Connect a second Agent-capable server, multi-select both in Object Explorer, and open Fleet Job Activity Monitor.
+  await connect('server-b')
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const rowA = await revealExplorerRow(page, 'server-a')
+  const rowB = await revealExplorerRow(page, 'server-b')
+  await rowA.click()
+  await rowB.click({ modifiers: [mod] })
+  await rowB.click({ button: 'right' })
+  const serverMenu = page.getByRole('menu', { name: 'Object Explorer', exact: true })
+  await expect(serverMenu).toBeVisible()
+  await serverMenu.getByRole('menuitem', { name: /^Open Fleet Job Activity…/ }).click()
+  await expect(documentTab(page, 'Fleet Job Activity Monitor')).toHaveAttribute('aria-selected', 'true')
+  const fleetFrame = documentFrame(page, 'Fleet Job Activity Monitor')
+  await expect(fleetFrame).toBeVisible()
+  await expect(fleetToolbar(fleetFrame)).toBeVisible()
+  await expect(fleetServerChips(fleetFrame).getByRole('button', { name: /server-a/ })).toBeVisible()
+  await expect(fleetServerChips(fleetFrame).getByRole('button', { name: /server-b/ })).toBeVisible()
+  await expect(fleetFrame.getByRole('grid', { name: /^Fleet Agent jobs/ })).toContainText('server-a')
+  await expect(fleetFrame.getByRole('grid', { name: /^Fleet Agent jobs/ })).toContainText('server-b')
+  await expect(fleetFrame.getByRole('grid', { name: /^Fleet Agent jobs/ })).toContainText('Nightly')
+  await page.getByRole('button', { name: 'Close Fleet Job Activity Monitor', exact: true }).click()
+  await expect(documentTab(page, 'Fleet Job Activity Monitor')).toHaveCount(0)
+  await documentTab(page, tabName).click()
+  await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
+  console.log('Fleet multi-select passed: Object Explorer multi-select opens Fleet Job Activity Monitor showing both servers and their jobs.')
 
   step = 'light'
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))

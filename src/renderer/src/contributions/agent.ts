@@ -1,6 +1,7 @@
 import { agentLimits } from '../../../shared/agent/catalog'
 import { isFleetEligibleConnection } from '../../../shared/agent/fleet'
 import { agentBulkCommands, agentBulkFormVerbs, agentBulkVerbs, bulkUnavailable } from '../../../shared/agent/jobs'
+import { snapshotMatchesServer, snapshotServerDisplay } from '../../../shared/agent/suspend-snapshot'
 import type { LogViewerOpen } from '../agent/LogViewerService'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
@@ -21,7 +22,7 @@ import { serverItems } from './query'
  * (AG-5b) opens the viewer on that log (Current from the folder) with no job checked, and their Recycle opens it on Current with Recycle's
  * confirmation; Recycle from the palette or the viewer's header asks in the viewer it runs on.
  */
-export function agentContribution({ commands, jobActivity, fleetJobActivity, logViewer, documents, connections, explorer, quickInput, jobDocuments, schedules, scripting, agentOverview }: Pick<Workbench, 'commands' | 'jobActivity' | 'fleetJobActivity' | 'logViewer' | 'documents' | 'connections' | 'explorer' | 'quickInput' | 'jobDocuments' | 'schedules' | 'agentOverview'> & Partial<Pick<Workbench, 'scripting'>>): Disposable {
+export function agentContribution({ commands, jobActivity, fleetJobActivity, suspendSnapshots, notifications, logViewer, documents, connections, explorer, quickInput, jobDocuments, schedules, scripting, agentOverview }: Pick<Workbench, 'commands' | 'jobActivity' | 'fleetJobActivity' | 'suspendSnapshots' | 'notifications' | 'logViewer' | 'documents' | 'connections' | 'explorer' | 'quickInput' | 'jobDocuments' | 'schedules' | 'agentOverview'> & Partial<Pick<Workbench, 'scripting'>>): Disposable {
   const live = (id: string | undefined) => id !== undefined && connections.isLiveSqlServer(id) ? id : undefined
   const target = (args?: CommandArgs): string | undefined => {
     const node = explorerNodeOf(args)
@@ -215,6 +216,69 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, log
       when: args => { const id = monitorOf(args); return !!id && jobActivity.canBulk(id, 'disable') },
       unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id, 'disable') : undefined },
       run: args => { const id = monitorOf(args); if (id) jobActivity.setSuspendOpen(id, true) }
+    }),
+    commands.register('agent.manageSuspendSnapshots', {
+      run: async () => {
+        const ok = await suspendSnapshots.ensureLoaded()
+        if (!ok) {
+          commands.reportError(suspendSnapshots.getSnapshot().unreadable ?? 'Agent suspend snapshots could not be loaded.')
+          return
+        }
+        const list = suspendSnapshots.getSnapshot().snapshots
+        if (list.length === 0) {
+          notifications.notify({ severity: 'info', message: 'No active Maintenance Suspend snapshots.' })
+          return
+        }
+        const matchConn = (snapshot: typeof list[number]) => connections.liveSqlServer().find(conn =>
+          snapshotMatchesServer(snapshot, { server: conn.server, targetId: conn.targetId })
+        )
+        quickInput.show({
+          ariaLabel: 'Maintenance Suspend Snapshots',
+          title: 'Maintenance Suspend Snapshots',
+          placeholder: 'Select a snapshot to restore or dismiss',
+          noun: 'snapshots',
+          items: list.map(snap => {
+            const conn = matchConn(snap)
+            const serverName = conn?.displayName || conn?.server || snapshotServerDisplay(snap)
+            const count = snap.originallyEnabledJobIds.length
+            return {
+              id: snap.id,
+              label: `${snap.label} (${count} ${count === 1 ? 'job' : 'jobs'})`,
+              description: `${serverName} · ${conn ? 'Connected' : 'Disconnected'}`,
+              icon: 'warning' as const
+            }
+          }),
+          onDidAccept: picked => {
+            const targetSnap = suspendSnapshots.getSnapshot().snapshots.find(item => item.id === picked.id)
+            if (!targetSnap) return
+            const conn = matchConn(targetSnap)
+            const actions: { id: 'open' | 'dismiss'; label: string; description: string }[] = []
+            if (conn) {
+              actions.push({ id: 'open', label: 'Open Job Activity Monitor to Restore…', description: `Review live diff and restore on ${conn.displayName || conn.server}` })
+            }
+            actions.push({ id: 'dismiss', label: 'Dismiss Snapshot', description: 'Remove snapshot without re-enabling jobs' })
+            quickInput.show({
+              ariaLabel: targetSnap.label,
+              title: `${targetSnap.label} — ${conn?.displayName || conn?.server || snapshotServerDisplay(targetSnap)}`,
+              placeholder: 'Choose an action',
+              noun: 'actions',
+              sort: 'none',
+              items: actions,
+              onDidAccept: async action => {
+                if (action.id === 'open' && conn) {
+                  open(conn.id)
+                  return
+                }
+                if (action.id === 'dismiss') {
+                  const removed = await suspendSnapshots.remove(targetSnap.id)
+                  if (!removed.ok) notifications.notify({ severity: 'error', message: removed.error })
+                  else notifications.notify({ severity: 'info', message: `Dismissed maintenance snapshot "${targetSnap.label}".` })
+                }
+              }
+            })
+          }
+        })
+      }
     }),
     commands.register('agent.viewHistory', {
       when: args => { const node = explorerNodeOf(args); return (!node || (!node.lost && connections.isLiveSqlServer(node.connectionId))) && !historyUnavailable(args) },
