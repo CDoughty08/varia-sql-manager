@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
+  queryStoreLimits,
   queryStoreMetricSpecs,
   queryStoreStateLabel,
   queryStoreStatisticLabels,
@@ -27,7 +28,7 @@ import { chartLimits } from '../live/ChartView'
 import PlanViewer from '../plans/PlanViewer'
 import type { PlanSource } from '../plans/sources'
 import QueryStoreChart from './QueryStoreChart'
-import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, isProductionTarget, type QueryStoreDocumentState } from './QueryStoreService'
+import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, type QueryStoreDocumentState } from './QueryStoreService'
 
 function stateTone(actualState: number | undefined): StateChipTone {
   if (actualState === 2) return 'success'
@@ -94,13 +95,15 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const doc = useServiceSelector(queryStore, s => s.documents[documentId])
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false)
   const [errorPopoverOpen, setErrorPopoverOpen] = useState(false)
+  const [truncationPopoverOpen, setTruncationPopoverOpen] = useState(false)
   const [confirmAction, setConfirmAction] = useState<{ readonly action: QueryStoreAction; readonly queryId: number; readonly planId: number } | undefined>()
 
   const canWrite = Boolean(doc && !doc.disconnected && (doc.capabilities?.canWrite ?? false))
 
-  // Reset pending confirmation popover whenever the active query, plan, view, connection, or write capability changes (M5/L1/L2).
+  // Reset pending confirmation and truncation popovers whenever the active query, plan, view, connection, or write capability changes.
   useEffect(() => {
     setConfirmAction(undefined)
+    setTruncationPopoverOpen(false)
   }, [doc?.selectedQueryId, doc?.selectedPlanId, doc?.view, doc?.disconnected, canWrite])
 
   const primaryError = doc ? (doc.overviewError ?? doc.rankedError) : undefined
@@ -141,16 +144,20 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   }
 
   const modeLabel = doc.disconnected ? 'Disconnected' : queryStoreStateLabel(doc.options?.actualState) ?? (doc.loadingOverview ? 'Loading…' : 'Unknown')
-  const isProd = isProductionTarget(doc.environment)
+  const isProd = queryStore.isProduction(documentId)
   const writeReason = doc.disconnected ? 'Connection lost.' : doc.capabilities?.writeBlockedReason
   const allPlans = doc.detail?.plans ?? []
   const hasMultiplePlans = allPlans.length >= 2
   const hasOverflowPlans = allPlans.length > chartLimits.series
   const otherPlans = allPlans.filter(p => p.planId !== doc.selectedPlanId)
+  const truncationReasons: string[] = []
+  if (doc.detail?.sqlTruncated) truncationReasons.push(`SQL text truncated at ${queryStoreLimits.maxSqlTextChars.toLocaleString('en-US')} characters.`)
+  if (doc.detail?.plansTruncated) truncationReasons.push(`Plans list capped at the top ${queryStoreLimits.maxPlansPerQuery.toLocaleString('en-US')} plans for this query.`)
+  if (doc.detail?.intervalsTruncated) truncationReasons.push(`Timeline capped to the latest ${queryStoreLimits.maxIntervals.toLocaleString('en-US')} statistics intervals.`)
 
   const handlePlanWrite = (action: QueryStoreAction) => {
     if (doc.selectedQueryId === undefined || doc.selectedPlanId === undefined) return
-    if (isProd || action === 'queryStoreRemovePlan') {
+    if (queryStore.isProduction(documentId) || action === 'queryStoreRemovePlan') {
       setConfirmAction({ action, queryId: doc.selectedQueryId, planId: doc.selectedPlanId })
       return
     }
@@ -473,6 +480,23 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                           title={selectedPlan.lastForceFailureReasonDesc}
                           size="small"
                         />
+                      )}
+                      {truncationReasons.length > 0 && (
+                        <StateChipPopover
+                          open={truncationPopoverOpen}
+                          onOpenChange={setTruncationPopoverOpen}
+                          tone="warning"
+                          placement="below"
+                          align="start"
+                          triggerAriaLabel={`Query Store detail truncated (${truncationReasons.length})`}
+                          triggerContent={<StatusPill tone="warning" label="Truncated" size="small" />}
+                          popoverAriaLabel="Query Store truncation details"
+                        >
+                          <div className="qs-status-popover">
+                            <strong>Detail limits applied</strong>
+                            {truncationReasons.map(reason => <p key={reason}>{reason}</p>)}
+                          </div>
+                        </StateChipPopover>
                       )}
                     </div>
 

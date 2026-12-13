@@ -248,7 +248,8 @@ internal static class ExplorerChecks
             problems.AddRange(CatalogSql.Lint(ExplorerQueries.HistoryTable(new SqlRender(band)), new SqlRender(band), list: false, mayCheckAccess: false).Select(problem => "historyTable " + band + ": " + problem));
             renders++;
         }
-        problems.AddRange(CatalogSql.Lint(ExplorerQueries.DatabaseState, new SqlRender(17), list: false, mayCheckAccess: true));
+        foreach (var band in new[] { 12, 13, 14, 15, 16, 17 })
+            problems.AddRange(CatalogSql.Lint(ExplorerQueries.DatabaseState(new SqlRender(band)), new SqlRender(band), list: false, mayCheckAccess: true));
         problems.AddRange(CatalogSql.Lint(AgentListings.Access, new SqlRender(17), list: false, mayCheckAccess: false, AgentListings.AccessLiterals).Select(problem => "agent access: " + problem));
         check(CatalogSql.Text("owner", "notContains", "@fowner") == "owner IS NULL OR owner NOT LIKE N'%' + @fowner + N'%' ESCAPE N'\\'"
             && ExplorerQueries.All["tables"].Render(new SqlRender(16, Filter: new(Owner: "notContains"))).Contains("IS NULL OR ", StringComparison.Ordinal),

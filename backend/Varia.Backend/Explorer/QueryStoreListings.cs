@@ -1,12 +1,9 @@
-using System.Globalization;
-using Microsoft.Data.SqlClient;
-using Varia.Backend.QueryStore;
-
 namespace Varia.Backend.Explorer;
 
 /// <summary>Object Explorer listings for the database-level Query Store folder (SQL Server 2016+ / Azure SQL / MI):
-/// returns the five standard Query Store dashboard views without heavy DMV scans, and probes actual_state on a DB-scoped
-/// connection so the Query Store folder row displays its Read Write / Read Only / Off badge.</summary>
+/// returns the five standard Query Store dashboard views without heavy DMV scans. The folder's status badge
+/// (`On` / `Read Only` / `Off`) is derived from `sys.databases.is_query_store_on` during the server-pool database check
+/// (skipping system databases, never opening a database-scoped connection on expand).</summary>
 internal static class QueryStoreListings
 {
     public static readonly IReadOnlyList<string> Lists = ["queryStoreViews"];
@@ -21,6 +18,9 @@ internal static class QueryStoreListings
         new("forcedPlans", "Queries With Forced Plans", "pass", "Queries with forced execution plans in Query Store"),
         new("overview", "Query Store Overview", "history", "Configuration, storage usage, and summary metrics")
     ];
+
+    public static string DatabaseStateSublabel(bool isQueryStoreOn, bool isReadOnly) =>
+        !isQueryStoreOn ? "Off" : isReadOnly ? "Read Only" : "On";
 
     public static string? StateSublabel(int? actualState) => actualState switch
     {
@@ -38,36 +38,6 @@ internal static class QueryStoreListings
 
 internal sealed partial class ExplorerService
 {
-    /// <summary>Probes sys.database_query_store_options.actual_state on a DB-scoped connection (never cross-DB USE).
-    /// Failures are swallowed cleanly so expanding a database is never blocked by Query Store permissions.</summary>
-    private async Task<string?> QueryStoreStateAsync(ExplorerRequest request, ExplorerProfile profile, CancellationToken token)
-    {
-        if (profile.Band < 13 || string.IsNullOrEmpty(request.Object.Name)) return null;
-        try
-        {
-            await using var connection = host.Connection(request.ConnectionId, request.Object.Name);
-            await host.OpenAsync(connection, token);
-            await using var cmd = connection.CreateCommand();
-            cmd.CommandTimeout = 5;
-            cmd.CommandText = QueryStoreSql.StateProbeSql;
-            var scalar = await cmd.ExecuteScalarAsync(token);
-            if (scalar is null or DBNull) return null;
-            return QueryStoreListings.StateSublabel(Convert.ToInt32(scalar, CultureInfo.InvariantCulture));
-        }
-        catch (SqlException)
-        {
-            return null;
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
-        catch (RequestException)
-        {
-            return null;
-        }
-    }
-
     private Task<ExplorerChildrenResult> QueryStoreViewsAsync(ExplorerRequest request, ExplorerProfile profile, List<ExplorerNode> nodes)
     {
         var context = new RowContext(catalog, profile, request.Database, request.Object);

@@ -1575,7 +1575,7 @@ internal sealed record QueryStorePlanDto(long PlanId, long QueryId, bool IsForce
 internal sealed record QueryStoreIntervalPointDto(long IntervalId, string StartTime, string EndTime, long PlanId, long Executions,
     double MetricValue, double AvgDurationMs, double AvgCpuMs, double AvgLogicalReads, double? AvgWaitTimeMs = null);
 internal sealed record QueryStoreDetailDto(long QueryId, int ObjectId, string? ObjectName, string SqlText, bool? SqlTruncated,
-    List<QueryStorePlanDto> Plans, List<QueryStoreIntervalPointDto> Intervals, bool? IntervalsTruncated = null);
+    List<QueryStorePlanDto> Plans, List<QueryStoreIntervalPointDto> Intervals, bool? IntervalsTruncated = null, bool? PlansTruncated = null);
 internal sealed record QueryStorePlanXmlDto(long QueryId, long PlanId, string PlanXml, long XmlBytes);
 internal sealed record QueryStoreQueryResult(string Operation, string Database, long ElapsedMs,
     QueryStoreOptionsDto? Options = null, QueryStoreCapabilitiesDto? Capabilities = null, QueryStoreSummaryDto? Summary = null,

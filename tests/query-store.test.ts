@@ -1227,4 +1227,314 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     host.remove()
     service.dispose()
   })
+
+  it('PR #984 #8: surfaces sqlTruncated, plansTruncated, and intervalsTruncated chips + Open SQL truncation note', async () => {
+    const newQuery = vi.fn()
+    const notify = vi.fn()
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-trunc' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery,
+        focusActive: vi.fn(),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => [] },
+      notifications: { notify },
+      api: { queryStoreQuery: vi.fn(), scriptObjectAction: vi.fn(), executeObjectAction: vi.fn() }
+    })
+
+    const docId = 'doc-trunc'
+    service.seedDocument({
+      documentId: docId, connectionId: connId, serverLabel: 'SQL01', database: 'SalesDb',
+      view: 'regressed', window: '7d', metric: 'duration', statistic: 'avg', searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      options: {
+        actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE',
+        readonlyReason: 0, currentStorageSizeMb: 10, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+        intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+        queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO'
+      },
+      capabilities: { supportsWaitStats: true, canRead: true, canWrite: true },
+      rows: [{ queryId: 42, objectId: 0, sqlPreview: 'SELECT 1', executions: 10, metricValue: 15, planCount: 100, hasForcedPlan: false, hasForceFailure: false }],
+      rowsTruncated: false, selectedQueryId: 42, selectedPlanId: 10,
+      detail: {
+        queryId: 42, objectId: 0, sqlText: 'SELECT 1 /* truncated */',
+        sqlTruncated: true, plansTruncated: true, intervalsTruncated: true,
+        plans: [{ planId: 10, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 15, avgDurationMs: 15, avgCpuMs: 5, avgLogicalReads: 20 }],
+        intervals: []
+      },
+      script: { open: false, size: 0.28, content: { state: 'idle', message: '' } }
+    })
+
+    // Open SQL includes an explicit truncation comment note and notifies when sqlTruncated is true.
+    service.openSqlInQueryTab(docId)
+    expect(newQuery).toHaveBeenCalledTimes(1)
+    expect(String(newQuery.mock.calls[0][0])).toContain('NOTE: SQL text was truncated at 262,144 characters')
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ key: 'queryStore.openSql.truncated' }))
+
+    // QueryStoreDocument renders the zero-shift Truncated chip and details all 3 truncation reasons when opened.
+    const activeTheme = resolveBuiltin('dark')
+    const fakeWorkbench = {
+      queryStore: service,
+      documents: { newQuery: vi.fn(), focusActive: vi.fn() },
+      theme: new SnapshotStore({ revision: 1, preference: { mode: 'dark', dark: 'varia-dark', light: 'varia-light' }, active: activeTheme, fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0 }),
+      commands: { execute: vi.fn() },
+      platform: 'win32',
+      settings: new SnapshotStore({ values: {} })
+    }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
+    })
+    const truncBtn = host.querySelector('button[aria-label*="Query Store detail truncated"]') as HTMLButtonElement | null
+    expect(truncBtn).not.toBeNull()
+    await act(async () => { truncBtn!.click() })
+    expect(document.body.textContent).toContain('SQL text truncated at 262,144 characters')
+    expect(document.body.textContent).toContain('Plans list capped at the top 100 plans')
+    expect(document.body.textContent).toContain('Timeline capped to the latest 100 statistics intervals')
+
+    await act(async () => { root.unmount() })
+    host.remove()
+    service.dispose()
+  })
+
+  it('PR #984 #9: relabeling a server to Production after open() triggers live confirmation before Force/Unforce', async () => {
+    let conns = [{ id: connId, server: 'SQL01', environment: 'Development', productVersion: '16.0.4150.1', engineEdition: 3, lost: false }]
+    const listeners = new Set<() => void>()
+    const setConns = (next: typeof conns) => { conns = next; for (const fn of listeners) fn() }
+    const executeObjectAction = vi.fn(async () => ({ ok: true as const, value: { steps: [{ status: 'done' as const, title: 'ok' }], messages: [], elapsedMs: 1 } }))
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-relabel' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => conns as never, subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener) } } },
+      api: {
+        queryStoreQuery: vi.fn(async req => {
+          if (req.operation === 'overview') {
+            return {
+              ok: true as const,
+              value: {
+                operation: 'overview' as const, database: 'SalesDb', elapsedMs: 1,
+                options: {
+                  actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE',
+                  readonlyReason: 0, currentStorageSizeMb: 10, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+                  intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+                  queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO'
+                },
+                capabilities: { supportsWaitStats: true, canRead: true, canWrite: true }
+              }
+            }
+          }
+          if (req.operation === 'ranked') {
+            return { ok: true as const, value: { operation: 'ranked' as const, database: 'SalesDb', elapsedMs: 1, rows: [{ queryId: 42, objectId: 0, sqlPreview: 'SELECT 1', executions: 10, metricValue: 15, planCount: 1, hasForcedPlan: false, hasForceFailure: false }] } }
+          }
+          if (req.operation === 'detail') {
+            return { ok: true as const, value: { operation: 'detail' as const, database: 'SalesDb', elapsedMs: 1, detail: { queryId: 42, objectId: 0, sqlText: 'SELECT 1', plans: [{ planId: 10, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 15, avgDurationMs: 15, avgCpuMs: 5, avgLogicalReads: 20 }], intervals: [] } } }
+          }
+          return { ok: true as const, value: { operation: 'planXml' as const, database: 'SalesDb', elapsedMs: 1, error: { code: 'NOT_FOUND' as const, message: 'No XML in unit test', retryable: false } } }
+        }),
+        scriptObjectAction: vi.fn(),
+        executeObjectAction
+      }
+    })
+
+    const docId = service.open(connId, 'SalesDb')
+    expect(service.isProduction(docId)).toBe(false)
+    await vi.waitFor(() => expect(service.getSnapshot().documents[docId].selectedPlanId).toBe(10))
+
+    // Relabel the server to Production AFTER open().
+    setConns([{ id: connId, server: 'SQL01', environment: 'Production', productVersion: '16.0.4150.1', engineEdition: 3, lost: false }])
+    expect(service.isProduction(docId)).toBe(true)
+    expect(service.getSnapshot().documents[docId].environment).toBe('Production')
+
+    const activeTheme = resolveBuiltin('dark')
+    const fakeWorkbench = {
+      queryStore: service,
+      documents: { newQuery: vi.fn(), focusActive: vi.fn() },
+      theme: new SnapshotStore({ revision: 1, preference: { mode: 'dark', dark: 'varia-dark', light: 'varia-light' }, active: activeTheme, fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0 }),
+      commands: { execute: vi.fn() },
+      platform: 'win32',
+      settings: new SnapshotStore({ values: {} })
+    }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
+    })
+    const forceBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Force Plan'))
+    await act(async () => { forceBtn!.click() })
+    expect(executeObjectAction).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Confirm & Execute')
+    expect(document.body.textContent).toContain('Production database')
+
+    await act(async () => { root.unmount() })
+    host.remove()
+    service.dispose()
+  })
+
+  it('PR #984 #10: setWindow, setMetric, and setStatistic each send exactly 1 ranked + 1 detail request with 0 cancels', async () => {
+    const ops: string[] = []
+    const cancels: string[][] = []
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-no-dup' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => [] },
+      api: {
+        queryStoreQuery: vi.fn(async req => {
+          ops.push(req.operation)
+          if (req.operation === 'ranked') {
+            return { ok: true as const, value: { operation: 'ranked' as const, database: 'SalesDb', elapsedMs: 1, rows: [{ queryId: 42, objectId: 0, sqlPreview: 'SELECT 1', executions: 5, metricValue: 10, planCount: 1, hasForcedPlan: false, hasForceFailure: false }] } }
+          }
+          if (req.operation === 'detail') {
+            return { ok: true as const, value: { operation: 'detail' as const, database: 'SalesDb', elapsedMs: 1, detail: { queryId: 42, objectId: 0, sqlText: 'SELECT 1', plans: [{ planId: 10, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 5, metricValue: 10, avgDurationMs: 10, avgCpuMs: 4, avgLogicalReads: 12 }], intervals: [] } } }
+          }
+          return { ok: true as const, value: { operation: 'planXml' as const, database: 'SalesDb', elapsedMs: 1, error: { code: 'NOT_FOUND' as const, message: 'No XML in unit test', retryable: false } } }
+        }),
+        cancelQueryStore: vi.fn(async ids => { cancels.push([...ids]); return { ok: true as const, value: { cancelled: ids.length } } }),
+        scriptObjectAction: vi.fn(),
+        executeObjectAction: vi.fn()
+      }
+    })
+
+    const docId = 'doc-no-dup'
+    service.seedDocument({
+      documentId: docId, connectionId: connId, serverLabel: 'SQL01', database: 'SalesDb',
+      view: 'regressed', window: '1h', metric: 'duration', statistic: 'avg', searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      options: {
+        actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE',
+        readonlyReason: 0, currentStorageSizeMb: 10, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+        intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+        queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO'
+      },
+      capabilities: { supportsWaitStats: true, canRead: true, canWrite: true },
+      rows: [{ queryId: 42, objectId: 0, sqlPreview: 'SELECT 1', executions: 5, metricValue: 10, planCount: 1, hasForcedPlan: false, hasForceFailure: false }],
+      rowsTruncated: false, selectedQueryId: 42, selectedPlanId: 10,
+      planXml: '<ShowPlanXML/>', planXmlBytes: 14, planXmlQueryId: 42, planXmlPlanId: 10,
+      script: { open: false, size: 0.28, content: { state: 'idle', message: '' } }
+    })
+
+    for (const run of [
+      () => service.setWindow(docId, '24h'),
+      () => service.setMetric(docId, 'cpuTime'),
+      () => service.setStatistic(docId, 'max')
+    ]) {
+      ops.length = 0
+      cancels.length = 0
+      run()
+      await vi.waitFor(() => expect(ops).toEqual(['ranked', 'detail']))
+      expect(cancels).toEqual([])
+    }
+    service.dispose()
+  })
+
+  it('PR #984 #11: plan XML cache evicts globally by bytes across dashboards and skips oversized plans', async () => {
+    let fetches = 0
+    const sizes = new Map<number, number>([
+      [1, 600],
+      [2, 600],
+      [3, 900],
+      [4, 500]
+    ])
+    let closedCallback: ((id: string) => void) | undefined
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: (_k, title) => ({ id: title }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: p => { if (p.kind === 'queryStore') closedCallback = p.closed; return { dispose: () => {} } }
+      },
+      connections: { getSnapshot: () => [] },
+      planCacheMaxBytes: 1000,
+      planCacheMaxEntryBytes: 800,
+      api: {
+        queryStoreQuery: vi.fn(async req => {
+          fetches++
+          const bytes = sizes.get(req.planId ?? 1) ?? 100
+          return { ok: true as const, value: { operation: 'planXml' as const, database: req.database, elapsedMs: 1, plan: { queryId: req.queryId!, planId: req.planId!, planXml: `<P id="${req.planId}"/>`, xmlBytes: bytes } } }
+        }),
+        scriptObjectAction: vi.fn(),
+        executeObjectAction: vi.fn()
+      }
+    })
+
+    const baseDoc = (documentId: string, database: string) => ({
+      documentId, connectionId: connId, serverLabel: 'SQL01', database,
+      view: 'regressed' as const, window: '1h' as const, metric: 'duration' as const, statistic: 'avg' as const, searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      rows: [], rowsTruncated: false, script: { open: false, size: 0.28, content: { state: 'idle' as const, message: '' } }
+    })
+    service.seedDocument(baseDoc('doc-a', 'DbA'))
+    service.seedDocument(baseDoc('doc-b', 'DbB'))
+
+    await service.loadPlanXml('doc-a', 1, 1)
+    expect(fetches).toBe(1)
+    expect(service.cachedPlanXmlBytes).toBe(600)
+    await service.loadPlanXml('doc-a', 1, 1)
+    expect(fetches).toBe(1)
+
+    await service.loadPlanXml('doc-a', 1, 3)
+    expect(fetches).toBe(2)
+    expect(service.cachedPlanXmlBytes).toBe(600)
+    await service.loadPlanXml('doc-a', 1, 3)
+    expect(fetches).toBe(3)
+
+    await service.loadPlanXml('doc-b', 1, 2)
+    expect(service.cachedPlanXmlBytes).toBe(600)
+    await service.loadPlanXml('doc-a', 1, 1)
+    expect(fetches).toBe(5)
+    expect(service.cachedPlanXmlBytes).toBe(600)
+
+    closedCallback?.('doc-a')
+    expect(service.cachedPlanXmlBytes).toBe(0)
+    service.dispose()
+  })
+
+  it('PR #984 Nit #2 & #7: open() matches database names case-sensitively and queryStoreChips supports On badge', () => {
+    let seq = 0
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: `doc-cs-${++seq}` }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => [] },
+      api: {
+        queryStoreQuery: vi.fn(async () => ({ ok: true as const, value: { operation: 'overview' as const, database: 'Sales', elapsedMs: 1 } })),
+        scriptObjectAction: vi.fn(),
+        executeObjectAction: vi.fn()
+      }
+    })
+    const upper = service.open(connId, 'Sales')
+    const lower = service.open(connId, 'sales')
+    const upperAgain = service.open(connId, 'Sales')
+    expect(upper).not.toBe(lower)
+    expect(upperAgain).toBe(upper)
+    service.dispose()
+
+    const onChips = queryStoreChips('On')
+    expect(onChips).toHaveLength(1)
+    expect(onChips[0]).toMatchObject({ label: 'On', tone: 'success', words: 'Query Store On' })
+  })
 })

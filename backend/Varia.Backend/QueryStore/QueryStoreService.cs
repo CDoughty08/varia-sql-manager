@@ -32,6 +32,7 @@ internal sealed class QueryStoreService : IDisposable
     public const int GlobalLimit = 6;
     public const int MaxRegistered = 128;
     public TimeSpan ReadBudget { get; set; } = TimeSpan.FromSeconds(30);
+    internal Func<DateTimeOffset> Clock { get; set; } = static () => DateTimeOffset.UtcNow;
 
     public QueryStoreService(IQueryStoreHost host, ExplorerCatalog? explorer = null)
     {
@@ -115,8 +116,8 @@ internal sealed class QueryStoreService : IDisposable
             var result = args.Operation switch
             {
                 "overview" => await ReadOverviewAsync(connection, args, exp.Band, supportsWaitStats, source.Token),
-                "ranked" => await ReadRankedAsync(connection, args, metric, supportsWaitStats, source.Token),
-                "detail" => await ReadDetailAsync(connection, args, metric, supportsWaitStats, source.Token),
+                "ranked" => await ReadRankedAsync(connection, args, metric, supportsWaitStats, Clock(), source.Token),
+                "detail" => await ReadDetailAsync(connection, args, metric, supportsWaitStats, Clock(), source.Token),
                 "planXml" => await ReadPlanXmlAsync(connection, args, source.Token),
                 _ => throw Invalid("operation.")
             };
@@ -150,14 +151,10 @@ internal sealed class QueryStoreService : IDisposable
         cmd.CommandText = QueryStoreSql.OverviewSql(band, supportsWaitStats);
         await using var reader = await cmd.ExecuteReaderAsync(token);
 
-        bool canRead = true, hasAlter = false, isReadOnly = false;
-        string? updateability = null;
+        bool isReadOnly = false;
         if (await reader.ReadAsync(token))
         {
-            canRead = !reader.IsDBNull(0) && reader.GetBoolean(0);
-            hasAlter = !reader.IsDBNull(1) && reader.GetBoolean(1);
-            isReadOnly = !reader.IsDBNull(2) && reader.GetBoolean(2);
-            updateability = reader.IsDBNull(3) ? null : reader.GetString(3);
+            isReadOnly = !reader.IsDBNull(0) && reader.GetBoolean(0);
         }
 
         QueryStoreOptionsDto? options = null;
@@ -190,46 +187,57 @@ internal sealed class QueryStoreService : IDisposable
                 FailedForcedPlans: ToLong(reader, 3));
         }
 
-        var writableReplica = !isReadOnly && !string.Equals(updateability, "READ_ONLY", StringComparison.OrdinalIgnoreCase);
+        // Reading Query Store DMVs succeeded, so the login has read permission; ALTER permission is enforced by
+        // SQL Server (229/297) when plan procedures execute (no lock-taking HAS_PERMS_BY_NAME or DATABASEPROPERTYEX).
+        // readonly_reason bit 8 indicates a secondary replica (Always On / Azure SQL geo-replica).
+        var isSecondaryReplica = options is not null && (options.ReadonlyReason & 8) != 0;
+        var writableReplica = !isReadOnly && !isSecondaryReplica;
         var qsWritable = options?.ActualState == 2;
-        var canWrite = hasAlter && writableReplica && qsWritable;
+        var canWrite = writableReplica && qsWritable;
         string? writeBlockedReason = null;
         if (!canWrite)
         {
-            if (!hasAlter) writeBlockedReason = "ALTER permission on this database is required to force, unforce, or remove Query Store plans.";
-            else if (!writableReplica) writeBlockedReason = "The database is read-only or on a secondary replica.";
+            if (!writableReplica) writeBlockedReason = "The database is read-only or on a secondary replica.";
             else if (options is null || options.ActualState == 0) writeBlockedReason = "Query Store is turned off for this database.";
             else if (options.ActualState == 1) writeBlockedReason = "Query Store is in Read Only mode.";
             else writeBlockedReason = "Query Store is not in Read Write mode.";
         }
 
-        var caps = new QueryStoreCapabilitiesDto(supportsWaitStats, canRead, canWrite, writeBlockedReason);
+        var caps = new QueryStoreCapabilitiesDto(supportsWaitStats, CanRead: true, canWrite, writeBlockedReason);
         return new QueryStoreQueryResult("overview", args.Database, 0, Options: options, Capabilities: caps, Summary: summary);
     }
 
-    private static async Task<QueryStoreQueryResult> ReadRankedAsync(SqlConnection connection, QueryStoreQueryArgs args, string metric, bool supportsWaitStats, CancellationToken token)
+    private static async Task<QueryStoreQueryResult> ReadRankedAsync(SqlConnection connection, QueryStoreQueryArgs args, string metric, bool supportsWaitStats, DateTimeOffset nowUtc, CancellationToken token)
     {
         var view = args.View is null or "overview" ? "regressed" : args.View;
         var statistic = args.Statistic ?? "avg";
         var top = Math.Clamp(args.Top ?? 50, 1, QueryStoreSql.MaxQueries);
         var minutes = QueryStoreSql.WindowMinutes(args.Window);
-        var nowUtc = DateTimeOffset.UtcNow;
-        var startUtc = nowUtc.AddMinutes(-minutes);
-        var midUtc = nowUtc.AddMinutes(-minutes / 2.0);
+        var search = string.IsNullOrWhiteSpace(args.SearchText) ? null : CatalogSql.EscapeLike(args.SearchText.Trim());
+        var trackedFilter = view == "tracked"
+            ? args.QueryId is not null ? TrackedFilterKind.QueryId : search is not null ? TrackedFilterKind.SearchText : TrackedFilterKind.None
+            : TrackedFilterKind.None;
 
         await using var cmd = connection.CreateCommand();
         cmd.CommandTimeout = 0;
-        cmd.CommandText = QueryStoreSql.RankedSql(view, metric, statistic, supportsWaitStats);
+        cmd.CommandText = QueryStoreSql.RankedSql(view, metric, statistic, supportsWaitStats, trackedFilter);
         cmd.Parameters.Add(new SqlParameter("@top", SqlDbType.Int) { Value = top + 1 });
-        cmd.Parameters.Add(new SqlParameter("@start_utc", SqlDbType.DateTimeOffset) { Value = startUtc });
         if (view == "regressed")
-            cmd.Parameters.Add(new SqlParameter("@mid_utc", SqlDbType.DateTimeOffset) { Value = midUtc });
-        if (view == "tracked")
         {
-            cmd.Parameters.Add(new SqlParameter("@query_id", SqlDbType.BigInt) { Value = args.QueryId is { } qid ? qid : DBNull.Value });
-            var search = string.IsNullOrWhiteSpace(args.SearchText) ? null : CatalogSql.EscapeLike(args.SearchText.Trim());
-            cmd.Parameters.Add(new SqlParameter("@search", SqlDbType.NVarChar, 400) { Value = (object?)search ?? DBNull.Value });
+            var (endUtc, recentStartUtc, histStartUtc) = QueryStoreSql.RegressedBounds(args.Window, nowUtc);
+            cmd.Parameters.Add(new SqlParameter("@end_utc", SqlDbType.DateTimeOffset) { Value = endUtc });
+            cmd.Parameters.Add(new SqlParameter("@recent_start_utc", SqlDbType.DateTimeOffset) { Value = recentStartUtc });
+            cmd.Parameters.Add(new SqlParameter("@hist_start_utc", SqlDbType.DateTimeOffset) { Value = histStartUtc });
         }
+        else
+        {
+            cmd.Parameters.Add(new SqlParameter("@end_utc", SqlDbType.DateTimeOffset) { Value = nowUtc });
+            cmd.Parameters.Add(new SqlParameter("@start_utc", SqlDbType.DateTimeOffset) { Value = nowUtc.AddMinutes(-minutes) });
+        }
+        if (trackedFilter == TrackedFilterKind.QueryId)
+            cmd.Parameters.Add(new SqlParameter("@query_id", SqlDbType.BigInt) { Value = args.QueryId!.Value });
+        else if (trackedFilter == TrackedFilterKind.SearchText)
+            cmd.Parameters.Add(new SqlParameter("@search", SqlDbType.NVarChar, 400) { Value = search! });
 
         var rows = new List<QueryStoreRankedRowDto>();
         var truncated = false;
@@ -260,17 +268,18 @@ internal sealed class QueryStoreService : IDisposable
         return new QueryStoreQueryResult("ranked", args.Database, 0, Rows: rows, Truncated: truncated ? true : null);
     }
 
-    private static async Task<QueryStoreQueryResult> ReadDetailAsync(SqlConnection connection, QueryStoreQueryArgs args, string metric, bool supportsWaitStats, CancellationToken token)
+    private static async Task<QueryStoreQueryResult> ReadDetailAsync(SqlConnection connection, QueryStoreQueryArgs args, string metric, bool supportsWaitStats, DateTimeOffset nowUtc, CancellationToken token)
     {
         var statistic = args.Statistic ?? "avg";
         var minutes = QueryStoreSql.WindowMinutes(args.Window);
-        var startUtc = DateTimeOffset.UtcNow.AddMinutes(-minutes);
+        var startUtc = nowUtc.AddMinutes(-minutes);
 
         await using var cmd = connection.CreateCommand();
         cmd.CommandTimeout = 0;
         cmd.CommandText = QueryStoreSql.DetailSql(metric, statistic, supportsWaitStats);
         cmd.Parameters.Add(new SqlParameter("@query_id", SqlDbType.BigInt) { Value = args.QueryId!.Value });
         cmd.Parameters.Add(new SqlParameter("@start_utc", SqlDbType.DateTimeOffset) { Value = startUtc });
+        cmd.Parameters.Add(new SqlParameter("@end_utc", SqlDbType.DateTimeOffset) { Value = nowUtc });
 
         await using var reader = await cmd.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token))
@@ -286,10 +295,16 @@ internal sealed class QueryStoreService : IDisposable
         var sqlTruncated = ToBool(reader, 4);
 
         var plans = new List<QueryStorePlanDto>();
+        var plansTruncated = false;
         if (await reader.NextResultAsync(token))
         {
-            while (await reader.ReadAsync(token) && plans.Count < QueryStoreSql.MaxPlansPerQuery)
+            while (await reader.ReadAsync(token))
             {
+                if (plans.Count >= QueryStoreSql.MaxPlansPerQuery)
+                {
+                    plansTruncated = true;
+                    break;
+                }
                 plans.Add(new QueryStorePlanDto(
                     PlanId: ToLong(reader, 0),
                     QueryId: ToLong(reader, 1),
@@ -312,18 +327,24 @@ internal sealed class QueryStoreService : IDisposable
         }
 
         var intervals = new List<QueryStoreIntervalPointDto>();
+        var distinctIntervals = new HashSet<long>();
         var intervalsTruncated = false;
         if (await reader.NextResultAsync(token))
         {
             while (await reader.ReadAsync(token))
             {
-                if (intervals.Count >= QueryStoreSql.MaxIntervals)
+                var intervalId = ToLong(reader, 0);
+                if (!distinctIntervals.Contains(intervalId))
                 {
-                    intervalsTruncated = true;
-                    break;
+                    if (distinctIntervals.Count >= QueryStoreSql.MaxIntervals)
+                    {
+                        intervalsTruncated = true;
+                        break;
+                    }
+                    distinctIntervals.Add(intervalId);
                 }
                 intervals.Add(new QueryStoreIntervalPointDto(
-                    IntervalId: ToLong(reader, 0),
+                    IntervalId: intervalId,
                     StartTime: ToIsoTime(reader, 1) ?? "",
                     EndTime: ToIsoTime(reader, 2) ?? "",
                     PlanId: ToLong(reader, 3),
@@ -335,11 +356,18 @@ internal sealed class QueryStoreService : IDisposable
                     AvgWaitTimeMs: supportsWaitStats ? ToNullableDouble(reader, 9) : null));
             }
         }
-        // Return chronological order for timeline plotting.
-        intervals.Reverse();
+        // Return chronological order (start_time ASC, interval_id ASC, plan_id ASC) for timeline plotting.
+        intervals.Sort(static (a, b) =>
+        {
+            var cmp = string.CompareOrdinal(a.StartTime, b.StartTime);
+            if (cmp != 0) return cmp;
+            cmp = a.IntervalId.CompareTo(b.IntervalId);
+            return cmp != 0 ? cmp : a.PlanId.CompareTo(b.PlanId);
+        });
 
         return new QueryStoreQueryResult("detail", args.Database, 0,
-            Detail: new QueryStoreDetailDto(queryId, objectId, objectName, sqlText, sqlTruncated ? true : null, plans, intervals, intervalsTruncated ? true : null));
+            Detail: new QueryStoreDetailDto(queryId, objectId, objectName, sqlText, sqlTruncated ? true : null, plans, intervals,
+                intervalsTruncated ? true : null, plansTruncated ? true : null));
     }
 
     private static async Task<QueryStoreQueryResult> ReadPlanXmlAsync(SqlConnection connection, QueryStoreQueryArgs args, CancellationToken token)

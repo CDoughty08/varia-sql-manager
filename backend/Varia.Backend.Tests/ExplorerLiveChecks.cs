@@ -426,7 +426,7 @@ internal static class ExplorerLiveChecks
         var folderNodes = (await client.All(Object(db))).Nodes;
         var queryStoreFolder = folderNodes.SingleOrDefault(node => node.Ref.Folder == "queryStore");
         check(folderNodes.Select(node => node.Label).SequenceEqual(["Tables", "Views", "External Resources", "Synonyms", "Programmability", "Query Store", "Storage", "Security"])
-            && queryStoreFolder?.Sublabel is null or "Off" or "Read Only" or "Read Write" or "Error",
+            && queryStoreFolder?.Sublabel is null or "On" or "Off" or "Read Only" or "Read Write" or "Error",
             "the scratch database's folders: " + string.Join(", ", folderNodes.Select(Show)));
 
         await GroupBySchemaAsync(check, client, db, Schema);

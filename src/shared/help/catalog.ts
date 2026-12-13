@@ -60,12 +60,13 @@ export const guideCatalog = {
   },
   'activity-monitor': {
     title: 'Watch live workload in Activity Monitor',
-    summary: 'Inspect active sessions, blocking, resource waits, file I/O, live and cached execution plans, TempDB space, memory clerks and manual buffer pool snapshots.',
+    summary: 'Inspect active sessions, blocking, resource waits, file I/O, live and cached execution plans, TempDB space, memory clerks, manual buffer pool snapshots and Query Store regressions.',
     keywords: ['Activity Monitor', 'processes', 'sessions', 'blocking', 'waits', 'file I/O', 'expensive queries', 'live plan', 'cached plan', 'TempDB', 'memory clerks', 'buffer pool', 'TF 7412', 'MAXDOP 1', 'Query Store', 'regressed queries', 'forced plan', 'plan comparison'],
     sections: [
       { id: 'open', title: 'Open and control Activity Monitor' },
       { id: 'plans', title: 'Inspect live and cached execution plans' },
-      { id: 'tempdb', title: 'Watch TempDB, memory clerks and buffer pool' }
+      { id: 'tempdb', title: 'Watch TempDB, memory clerks and buffer pool' },
+      { id: 'query-store', title: 'Inspect Query Store regressions and forced plans' }
     ],
     related: ['connect', 'run-query', 'sql-server-agent'],
     commands: [

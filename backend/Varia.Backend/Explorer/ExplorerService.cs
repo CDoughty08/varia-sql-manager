@@ -303,9 +303,9 @@ internal sealed partial class ExplorerService : IDisposable
             string? queryStoreSublabel = null;
             if (target.Kind == "database")
             {
-                var problem = await DatabaseProblemAsync(request, profile, token);
+                var (problem, qsSublabel) = await DatabaseCheckAsync(request, profile, token);
                 if (problem is not null) return new(nodes, 0, Error: problem);
-                if (profile.Band >= 13) queryStoreSublabel = await QueryStoreStateAsync(request, profile, token);
+                queryStoreSublabel = qsSublabel;
             }
             else if (request.Subtype is { } subtype && catalog.KindOf(target.Kind).HistoryLookup.Contains(subtype))
             {
@@ -465,10 +465,11 @@ internal sealed partial class ExplorerService : IDisposable
         command.Parameters["@take"].Value = take;
     }
 
-    private async Task<ExplorerError?> DatabaseProblemAsync(ExplorerRequest request, ExplorerProfile profile, CancellationToken token)
+    private async Task<(ExplorerError? Error, string? QueryStoreSublabel)> DatabaseCheckAsync(ExplorerRequest request, ExplorerProfile profile, CancellationToken token)
     {
         var name = request.Object.Name!;
-        var result = await RunAsync(request, profile, QueryScope.Server, ExplorerQueries.DatabaseState, Parameters(request, null, false, name), async (_, reader) =>
+        string? queryStoreSublabel = null;
+        var result = await RunAsync(request, profile, QueryScope.Server, ExplorerQueries.DatabaseState(new SqlRender(profile.Band)), Parameters(request, null, false, name), async (_, reader) =>
         {
             if (!await reader.ReadAsync(token)) return new ExplorerChildrenResult([], 0, Error: ExplorerErrors.Create("NOT_FOUND", "Database " + name, null));
             var state = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
@@ -478,9 +479,20 @@ internal sealed partial class ExplorerService : IDisposable
                 return new([], 0, Error: Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture) == 1
                     ? ExplorerErrors.Create("DATABASE_UNAVAILABLE", name, name, 0, "Single User, in use by another session")
                     : ExplorerErrors.Create("NO_DB_ACCESS", name, name));
+            // Read Query Store enabled/read-only state from sys.databases on the server pool (skip system databases <= 4; no DB-scoped open).
+            if (profile.Band >= 13 && reader.FieldCount >= 6)
+            {
+                var databaseId = Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture);
+                if (databaseId > 4)
+                {
+                    var isQueryStoreOn = !reader.IsDBNull(4) && reader.GetBoolean(4);
+                    var isReadOnly = !reader.IsDBNull(5) && reader.GetBoolean(5);
+                    queryStoreSublabel = QueryStoreListings.DatabaseStateSublabel(isQueryStoreOn, isReadOnly);
+                }
+            }
             return new([], 0);
         }, token, []);
-        return result.Error;
+        return (result.Error, queryStoreSublabel);
     }
 
     private async Task<(ExplorerNode? Row, ExplorerError? Error)> HistoryAsync(ExplorerRequest request, ExplorerProfile profile, bool vector, CancellationToken token)

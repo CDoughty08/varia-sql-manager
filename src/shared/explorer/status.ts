@@ -296,10 +296,12 @@ export function liveJobStatus(listed: NodeStatus | undefined, listedAt: number |
   return live.enabled ? (listed === 'disabled' ? undefined : listed) : 'disabled'
 }
 
-/** Query Store folder status badge from its listing sublabel (`Read Write`, `Read Only`, `Off`, `Error`). */
+/** Query Store folder status badge from its listing sublabel (`On`, `Read Write`, `Read Only`, `Off`, `Error`). */
 export function queryStoreChips(sublabel: string | undefined): StatusChip[] {
   if (!sublabel) return []
   switch (sublabel) {
+    case 'On':
+      return [{ id: 'queryStore', tone: 'success', label: 'On', words: 'Query Store On', title: 'Query Store is enabled for this database. Open the dashboard to inspect its mode.' }]
     case 'Read Write':
       return [{ id: 'queryStore', tone: 'success', label: 'Read Write', words: 'Query Store Read Write', title: 'Query Store is enabled in Read Write mode.' }]
     case 'Read Only':

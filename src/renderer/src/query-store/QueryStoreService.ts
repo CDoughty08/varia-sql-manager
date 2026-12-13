@@ -110,11 +110,24 @@ export interface QueryStoreServiceDeps {
   readonly notifications?: Pick<NotificationService, 'notify'>
   readonly files?: Pick<FileService, 'saveCopy'>
   readonly api?: QueryStoreBackendApi
+  /** Optional cache byte limits for unit tests (defaults: 64 MiB total across all dashboards, 4 MiB max single cached plan). */
+  readonly planCacheMaxBytes?: number
+  readonly planCacheMaxEntryBytes?: number
 }
 
 type QueryStoreSlot = 'overview' | 'ranked' | 'detail' | 'planXml'
 
-const maxCachedPlansPerDoc = 24
+/** Global byte budget across all open Query Store dashboards (64 MiB). */
+export const maxPlanXmlCacheBytes = 64 * 1024 * 1024
+/** Plans larger than 4 MiB are rendered directly without being retained in the in-memory cache. */
+export const maxCacheablePlanXmlBytes = 4 * 1024 * 1024
+const maxCachedPlansTotal = 128
+
+interface CachedPlanEntry {
+  readonly documentId: string
+  readonly xml: string
+  readonly bytes: number
+}
 const clearedPlanXml = {
   planXml: undefined,
   planXmlBytes: undefined,
@@ -224,7 +237,10 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   private readonly docs = new Map<string, QueryStoreDocumentState>()
   private readonly comparisons = new Map<string, PlanComparisonTabState>()
   private readonly gridStates = new Map<string, GridViewState>()
-  private readonly planXmlCache = new Map<string, Map<string, { xml: string; bytes: number }>>()
+  private readonly planXmlCache = new Map<string, CachedPlanEntry>()
+  private planXmlCacheBytes = 0
+  private readonly planCacheMaxBytes: number
+  private readonly planCacheMaxEntryBytes: number
   private readonly inFlight = new Map<string, Set<string>>()
   private readonly slotRequests = new Map<string, string>()
   private readonly generations = new Map<string, number>()
@@ -235,6 +251,8 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   constructor(private readonly deps: QueryStoreServiceDeps) {
     super({ documents: {}, comparisons: {} })
     this.api = deps.api ?? defaultApi()
+    this.planCacheMaxBytes = deps.planCacheMaxBytes ?? maxPlanXmlCacheBytes
+    this.planCacheMaxEntryBytes = deps.planCacheMaxEntryBytes ?? maxCacheablePlanXmlBytes
     if (deps.connections.subscribe) {
       const stopConnections = deps.connections.subscribe(() => this.syncConnections())
       this.disposables.push({ dispose: stopConnections })
@@ -352,6 +370,55 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     }
   }
 
+  private evictDocumentPlanCache(documentId: string): void {
+    for (const [key, entry] of [...this.planXmlCache.entries()]) {
+      if (entry.documentId === documentId) {
+        this.planXmlCache.delete(key)
+        this.planXmlCacheBytes = Math.max(0, this.planXmlCacheBytes - entry.bytes)
+      }
+    }
+  }
+
+  private evictPlanCacheEntry(documentId: string, queryId: number, planId: number): void {
+    const key = `${documentId}:${queryId}:${planId}`
+    const existing = this.planXmlCache.get(key)
+    if (!existing) return
+    this.planXmlCache.delete(key)
+    this.planXmlCacheBytes = Math.max(0, this.planXmlCacheBytes - existing.bytes)
+  }
+
+  private putPlanCacheEntry(documentId: string, queryId: number, planId: number, xml: string, bytes: number): void {
+    if (bytes > this.planCacheMaxEntryBytes || bytes > this.planCacheMaxBytes) return
+    const key = `${documentId}:${queryId}:${planId}`
+    const existing = this.planXmlCache.get(key)
+    if (existing) {
+      this.planXmlCache.delete(key)
+      this.planXmlCacheBytes = Math.max(0, this.planXmlCacheBytes - existing.bytes)
+    }
+    while (this.planXmlCache.size > 0 && (this.planXmlCacheBytes + bytes > this.planCacheMaxBytes || this.planXmlCache.size >= maxCachedPlansTotal)) {
+      const oldestKey = this.planXmlCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.planXmlCache.get(oldestKey)
+      this.planXmlCache.delete(oldestKey)
+      if (oldest) this.planXmlCacheBytes = Math.max(0, this.planXmlCacheBytes - oldest.bytes)
+    }
+    this.planXmlCache.set(key, { documentId, xml, bytes })
+    this.planXmlCacheBytes += bytes
+  }
+
+  /** Total bytes currently retained in the cross-document Showplan XML LRU cache. */
+  get cachedPlanXmlBytes(): number {
+    return this.planXmlCacheBytes
+  }
+
+  /** Live check of whether the dashboard's connection is currently tagged Production (mirrors JobActivityService.isProduction). */
+  isProduction(documentId: string): boolean {
+    const doc = this.docs.get(documentId)
+    if (!doc) return false
+    const conn = this.deps.connections.getSnapshot().find(c => c.id === doc.connectionId)
+    return isProductionTarget(conn?.environment ?? doc.environment)
+  }
+
   private syncConnections(): void {
     if (this.disposed || this.docs.size === 0) return
     const live = new Map(this.deps.connections.getSnapshot().map(c => [c.id, c]))
@@ -363,9 +430,10 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       if (isLost && !doc.disconnected) {
         this.cancelDocumentRequests(docId)
         this.invalidateDocumentGenerations(docId)
-        this.planXmlCache.delete(docId)
+        this.evictDocumentPlanCache(docId)
         this.docs.set(docId, {
           ...doc,
+          environment: conn?.environment ?? doc.environment,
           disconnected: true,
           loadingOverview: false,
           loadingRanked: false,
@@ -377,6 +445,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       } else if (!isLost && doc.disconnected) {
         this.docs.set(docId, {
           ...doc,
+          environment: conn.environment,
           disconnected: false,
           overviewError: undefined,
           capabilities: undefined,
@@ -384,6 +453,9 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
           engineEdition: conn.engineEdition ?? doc.engineEdition
         })
         reconnected.push(docId)
+        changed = true
+      } else if (conn && conn.environment !== doc.environment) {
+        this.docs.set(docId, { ...doc, environment: conn.environment })
         changed = true
       }
     }
@@ -403,7 +475,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.invalidateDocumentGenerations(documentId)
     this.docs.delete(documentId)
     this.gridStates.delete(documentId)
-    this.planXmlCache.delete(documentId)
+    this.evictDocumentPlanCache(documentId)
     this.inFlight.delete(documentId)
     this.emit()
   }
@@ -413,10 +485,11 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.emit()
   }
 
-  /** Opens or focuses the Query Store Dashboard for `(connectionId, database)` on the chosen view. */
+  /** Opens or focuses the Query Store Dashboard for `(connectionId, database)` on the chosen view.
+   *  Compares database names verbatim so case-sensitive collations keep distinct databases in separate tabs. */
   open(connectionId: string, database: string, view: QueryStoreView = 'regressed'): string {
     for (const existing of this.docs.values()) {
-      if (existing.connectionId === connectionId && existing.database.toLowerCase() === database.toLowerCase()) {
+      if (existing.connectionId === connectionId && existing.database === database) {
         this.deps.documents.activate(existing.documentId)
         if (existing.view !== view) this.setView(existing.documentId, view)
         return existing.documentId
@@ -477,7 +550,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const doc = this.updateDoc(documentId, { window })
     if (!doc || !this.canQueryStoreData(doc)) return
     if (doc.view !== 'overview') void this.loadRanked(documentId)
-    if (doc.selectedQueryId !== undefined) void this.loadDetail(documentId, doc.selectedQueryId)
+    else if (doc.selectedQueryId !== undefined) void this.loadDetail(documentId, doc.selectedQueryId)
   }
 
   setMetric(documentId: string, metric: QueryStoreMetric): void {
@@ -487,14 +560,14 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const doc = this.updateDoc(documentId, { metric })
     if (!doc || !this.canQueryStoreData(doc)) return
     if (doc.view !== 'overview') void this.loadRanked(documentId)
-    if (doc.selectedQueryId !== undefined) void this.loadDetail(documentId, doc.selectedQueryId)
+    else if (doc.selectedQueryId !== undefined) void this.loadDetail(documentId, doc.selectedQueryId)
   }
 
   setStatistic(documentId: string, statistic: QueryStoreStatistic): void {
     const doc = this.updateDoc(documentId, { statistic })
     if (!doc || !this.canQueryStoreData(doc)) return
     if (doc.view !== 'overview') void this.loadRanked(documentId)
-    if (doc.selectedQueryId !== undefined) void this.loadDetail(documentId, doc.selectedQueryId)
+    else if (doc.selectedQueryId !== undefined) void this.loadDetail(documentId, doc.selectedQueryId)
   }
 
   setSearchText(documentId: string, searchText: string): void {
@@ -793,11 +866,14 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const doc = this.docs.get(documentId)
     if (!doc) return { error: { code: 'NOT_FOUND', message: 'Document closed.', retryable: false } }
     if (doc.disconnected) return { error: { code: 'CONNECTION_LOST', message: 'Connection lost.', retryable: true } }
-    let cache = this.planXmlCache.get(documentId)
-    if (!cache) { cache = new Map(); this.planXmlCache.set(documentId, cache) }
-    const key = `${queryId}:${planId}`
-    const hit = cache.get(key)
-    if (hit) return hit
+    const key = `${documentId}:${queryId}:${planId}`
+    const hit = this.planXmlCache.get(key)
+    if (hit) {
+      // Refresh LRU recency.
+      this.planXmlCache.delete(key)
+      this.planXmlCache.set(key, hit)
+      return { xml: hit.xml, bytes: hit.bytes }
+    }
 
     const { requestId, untrack } = slot
       ? this.beginSlotRequest(documentId, slot)
@@ -816,11 +892,9 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
         return { error: response.value.error ?? { code: 'NOT_FOUND', message: 'Plan XML was not found.', retryable: false } }
       }
       const value = { xml: response.value.plan.planXml, bytes: response.value.plan.xmlBytes }
-      if (cache.size >= maxCachedPlansPerDoc) {
-        const oldest = cache.keys().next().value
-        if (oldest !== undefined) cache.delete(oldest)
+      if (!this.disposed && this.docs.has(documentId) && !this.docs.get(documentId)?.disconnected) {
+        this.putPlanCacheEntry(documentId, queryId, planId, value.xml, value.bytes)
       }
-      cache.set(key, value)
       return value
     } finally {
       untrack()
@@ -887,9 +961,19 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   openSqlInQueryTab(documentId: string): void {
     const doc = this.docs.get(documentId)
     if (!doc || !doc.detail?.sqlText) return
-    const header = `-- Query Store Query #${doc.detail.queryId}${doc.detail.objectName ? ` (${doc.detail.objectName})` : ''} · ${doc.database}\n`
+    const truncationNote = doc.detail.sqlTruncated
+      ? `-- NOTE: SQL text was truncated at ${queryStoreLimits.maxSqlTextChars.toLocaleString('en-US')} characters by Query Store Dashboard.\n`
+      : ''
+    const header = `-- Query Store Query #${doc.detail.queryId}${doc.detail.objectName ? ` (${doc.detail.objectName})` : ''} · ${doc.database}\n${truncationNote}`
     this.deps.documents.newQuery(header + doc.detail.sqlText, `Query ${doc.detail.queryId}.sql`, doc.connectionId, doc.database, false)
     this.deps.documents.focusActive()
+    if (doc.detail.sqlTruncated) {
+      this.deps.notifications?.notify({
+        severity: 'info',
+        key: 'queryStore.openSql.truncated',
+        message: `Query #${doc.detail.queryId} SQL text was truncated at ${queryStoreLimits.maxSqlTextChars.toLocaleString('en-US')} characters.`
+      })
+    }
   }
 
   // --- ActionService Script Drawer & Write Execution -------------------------------------------------------------------
@@ -992,7 +1076,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       }
       const verb = action === 'queryStoreForcePlan' ? `Forced plan #${planId}` : action === 'queryStoreUnforcePlan' ? `Unforced plan #${planId}` : `Removed plan #${planId}`
       this.deps.notifications?.notify({ severity: 'info', key: `queryStore.action.${action}`, message: `${verb} for query #${queryId} in ${doc.database}.` })
-      if (action === 'queryStoreRemovePlan') this.planXmlCache.get(documentId)?.delete(`${queryId}:${planId}`)
+      if (action === 'queryStoreRemovePlan') this.evictPlanCacheEntry(documentId, queryId, planId)
       await this.refresh(documentId)
       return true
     } finally {
@@ -1020,6 +1104,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.comparisons.clear()
     this.gridStates.clear()
     this.planXmlCache.clear()
+    this.planXmlCacheBytes = 0
     this.inFlight.clear()
     this.slotRequests.clear()
     this.clearListeners()

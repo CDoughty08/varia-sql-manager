@@ -83,6 +83,8 @@ describe('Getting Started registration and dependencies', () => {
     expect(matchingGuides('Read the outcome')).toEqual(['run-query'])
     expect(matchingGuides('Before you connect')).toEqual(['connect', 'bigquery'])
     expect(matchingGuides('If Agent is unavailable')).toEqual(['sql-server-agent'])
+    expect(matchingGuides('Query Store')).toEqual(['activity-monitor'])
+    expect(matchingGuides('Inspect Query Store regressions')).toEqual(['activity-monitor'])
     expect(matchingGuides('not-a-feature')).toEqual([])
     expect(matchingGuides('')).toEqual(guideIds)
     for (const value of ['constructor', '__proto__', '../connect', 'connect'.repeat(1000), null]) expect(isGuideId(value)).toBe(false)

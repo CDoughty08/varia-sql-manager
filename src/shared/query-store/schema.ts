@@ -131,6 +131,7 @@ export interface QueryStoreDetailDto {
   readonly plans: readonly QueryStorePlanDto[]
   readonly intervals: readonly QueryStoreIntervalPointDto[]
   readonly intervalsTruncated?: boolean
+  readonly plansTruncated?: boolean
 }
 
 export interface QueryStorePlanXmlDto {

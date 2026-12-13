@@ -19,14 +19,11 @@ internal sealed partial class ActionService
     internal const string QueryStoreRemovePlanAction = "queryStoreRemovePlan";
 
     internal const string QueryStorePreflightSql =
-        "SELECT "
-        + "CONVERT(bit, ISNULL(HAS_PERMS_BY_NAME(NULL, N'DATABASE', N'ALTER'), 0)) AS has_alter, "
-        + "CONVERT(bit, ISNULL(d.is_read_only, 0)) AS is_read_only, "
-        + "CONVERT(nvarchar(60), DATABASEPROPERTYEX(d.name, N'Updateability')) AS updateability "
+        "SELECT CONVERT(bit, CASE WHEN d.is_read_only = 1 OR d.is_in_standby = 1 OR d.source_database_id IS NOT NULL THEN 1 ELSE 0 END) AS is_read_only "
         + "FROM sys.databases AS d WHERE d.database_id = DB_ID();";
 
     internal const string QueryStoreStateCheckSql =
-        "SELECT TOP (1) o.actual_state FROM sys.database_query_store_options AS o;";
+        "SELECT TOP (1) o.actual_state, o.readonly_reason FROM sys.database_query_store_options AS o;";
 
     internal const string QueryStoreForcePlanSql = "EXEC sys.sp_query_store_force_plan @query_id = @query_id, @plan_id = @plan_id;";
     internal const string QueryStoreUnforcePlanSql = "EXEC sys.sp_query_store_unforce_plan @query_id = @query_id, @plan_id = @plan_id;";
@@ -127,7 +124,7 @@ internal sealed partial class ActionService
             async (connection, _, _, job) =>
             {
                 var messages = CollectMessages(connection);
-                // Preflight: verify database ALTER permission, writable primary replica, and Query Store READ_WRITE state.
+                // Preflight: verify database is writable (no DATABASEPROPERTYEX or HAS_PERMS_BY_NAME; ALTER is enforced by SQL Server 229/297).
                 await using (var check = connection.CreateCommand())
                 {
                     check.CommandTimeout = 0;
@@ -138,36 +135,41 @@ internal sealed partial class ActionService
                         return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
                             Error("NOT_FOUND", $"Database {database} was not found."));
                     }
-                    var hasAlter = !reader.IsDBNull(0) && reader.GetBoolean(0);
-                    var isReadOnly = !reader.IsDBNull(1) && reader.GetBoolean(1);
-                    var updateability = reader.IsDBNull(2) ? null : reader.GetString(2);
-
-                    if (!hasAlter)
+                    var isReadOnly = !reader.IsDBNull(0) && reader.GetBoolean(0);
+                    if (isReadOnly)
                     {
                         return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
-                            Error("PERMISSION_DENIED", $"ALTER permission on database {database} is required to modify Query Store plans."));
-                    }
-                    if (isReadOnly || string.Equals(updateability, "READ_ONLY", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
-                            Error("REFUSED", $"Database {database} is read-only or on a secondary replica and cannot modify Query Store plans."));
+                            Error("REFUSED", $"Database {database} is read-only or a snapshot and cannot modify Query Store plans."));
                     }
                 }
 
-                // Check Query Store actual_state only when readable so ALTER-only logins without VIEW DATABASE STATE are not blocked by SQL error 297.
+                // Check Query Store actual_state and secondary-replica readonly_reason bit 8 when readable so ALTER-only logins
+                // without VIEW DATABASE STATE are not blocked by SQL error 297.
                 int? actualState = null;
+                int readonlyReason = 0;
                 try
                 {
                     await using var stateCmd = connection.CreateCommand();
                     stateCmd.CommandTimeout = 0;
                     stateCmd.CommandText = QueryStoreStateCheckSql;
                     await using var stateReader = await stateCmd.ExecuteReaderAsync(job);
-                    if (await stateReader.ReadAsync(job) && !stateReader.IsDBNull(0))
-                        actualState = Convert.ToInt32(stateReader.GetValue(0), CultureInfo.InvariantCulture);
+                    if (await stateReader.ReadAsync(job))
+                    {
+                        if (!stateReader.IsDBNull(0))
+                            actualState = Convert.ToInt32(stateReader.GetValue(0), CultureInfo.InvariantCulture);
+                        if (!stateReader.IsDBNull(1))
+                            readonlyReason = Convert.ToInt32(stateReader.GetValue(1), CultureInfo.InvariantCulture);
+                    }
                 }
                 catch (SqlException ex) when (!job.IsCancellationRequested && ex.Number is 229 or 297 or 300)
                 {
                     actualState = null;
+                }
+
+                if ((readonlyReason & 8) != 0)
+                {
+                    return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
+                        Error("REFUSED", $"Database {database} is on a secondary replica and cannot modify Query Store plans."));
                 }
 
                 if (actualState is { } modeValue && modeValue != 2)

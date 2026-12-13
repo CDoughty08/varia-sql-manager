@@ -597,7 +597,7 @@ function explorerObject(object, label, fields = {}) { return { ref: { type: 'obj
 async function explorerChildren({ node, subtype, filter }) {
   const owner = node.type === 'object' ? node.object : node.owner
   const statics = staticChildren(node.type === 'object' ? { kind: node.object.kind, subtype } : { folder: node.folder }, explorerProfile)
-    .map(folder => ({ ref: { type: 'folder', owner, folder }, label: folderSpecs[folder].label, icon: 'folder', hasChildren: true, ...folder === 'queryStore' ? { sublabel: 'Read Write' } : {} }))
+    .map(folder => ({ ref: { type: 'folder', owner, folder }, label: folderSpecs[folder].label, icon: 'folder', hasChildren: true, ...folder === 'queryStore' ? { sublabel: 'On' } : {} }))
   if (node.type === 'folder' && node.folder === 'audits' && !await controlled(join('allow', 'audits'))) {
     return { nodes: statics, elapsedMs: 1, error: { code: 'PERMISSION_DENIED', message: 'You do not have permission to view Audits.', retryable: true } }
   }

@@ -16,7 +16,7 @@ export const queryStoreViewSpecs: { readonly [V in QueryStoreView]: QueryStoreVi
     id: 'regressed',
     label: 'Regressed Queries',
     explorerLabel: 'Regressed Queries',
-    description: 'Queries whose performance regressed between the earlier and recent halves of the selected time window.'
+    description: 'Queries whose performance regressed in the selected recent window compared with the preceding baseline history.'
   },
   topResource: {
     id: 'topResource',
