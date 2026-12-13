@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import { platformSubsystems } from '../src/shared/agent/catalog'
+import { copyScheduleChoice, createFromCompare, jobCopySource, withCopyScheduleChoice } from '../src/shared/agent/create-from'
 import {
   buildPromoteDraft, diffAgentJobs, formatJobDiffSummary, runPromotePreflight, suggestedPromoteJobName,
   type PromoteContext
@@ -481,14 +482,15 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
       databases: ['AppDB', 'master'],
       proxies: []
     })
-    const { draft, sourceProxyNames } = buildPromoteDraft(ssisSource, winDest)
+    const { draft, sourceProxyNames, sourceSsisEnvRefs } = buildPromoteDraft(ssisSource, winDest)
     const context: PromoteContext = {
       sourceConnectionId: 'c-src',
       sourceServer: 'SRC-SQL',
       sourcePlatform: 'windows',
       sourceJobName: 'Nightly ETL',
       sourceModel: ssisSource,
-      sourceProxyNames
+      sourceProxyNames,
+      sourceSsisEnvRefs
     }
     const report = runPromotePreflight({
       context,
@@ -643,5 +645,104 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))
     })
     expect(document.activeElement).toBe(buttons[0])
+  })
+
+  it('Round 2 H1/H2/M1/M2: destinationHost matches conn.server (with/without port), SSIS envref resolves via edit/confirm/clear, crossServer schedules never collide, and createFromCompare uses distinct source/copy proxies', async () => {
+    const baseSched = makeJobModel().schedules![0]!
+    const baseStep = makeJobModel().steps[0]!
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    // H1: Destination has friendly displayName "Prod ERP" while actual hostname is "prod-sql-01.corp,1433"
+    fixture.connect({ ...connectionInfo('c-src'), server: 'dev-sql-01.corp', displayName: 'Dev ERP', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-dst'), server: 'prod-sql-01.corp,1433', displayName: 'Prod ERP', engineEdition: 3 })
+
+    const srcJob = makeJobModel({
+      proxies: [{ id: 1, name: 'Source_ETL_Proxy', enabled: true, identity: 'CORP\\src_etl', subsystems: ['SSIS', 'CmdExec'] }],
+      schedules: [{ ...baseSched, id: 1, name: 'Source Nightly' }],
+      steps: [
+        {
+          ...baseStep,
+          id: 1,
+          name: 'Run Catalog Pkg',
+          subsystem: 'SSIS',
+          databaseName: '',
+          proxyId: 1,
+          command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Load.dtsx\"" /SERVER "\"prod-sql-01.corp\"" /ENVREFERENCE 42 /CALLERINFO SQLAGENT /REPORTING E`
+        }
+      ]
+    })
+    const dstShell = makeDestinationShell('windows', {
+      databases: ['master'],
+      jobs: [],
+      // M2: Same numeric proxy id=1 on destination has a DIFFERENT name; matching proxy has id=99!
+      proxies: [
+        { id: 1, name: 'Dest_Unrelated_Proxy', enabled: true, identity: 'CORP\\other', subsystems: ['SSIS'] },
+        { id: 99, name: 'Source_ETL_Proxy', enabled: true, identity: 'CORP\\dst_etl', subsystems: ['SSIS'] }
+      ]
+    })
+
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: dstShell, elapsedMs: 1 } }
+      }
+      return { ok: true, value: { agentJobDocument: srcJob, elapsedMs: 1 } }
+    })
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: { view: 'package', parameters: [] } as never, elapsedMs: 1 } })
+
+    const docId = fixture.jobDocuments.promoteJob('c-src', 'Nightly ETL', 'c-dst')
+    await settled()
+
+    // H1: `/SERVER "prod-sql-01.corp"` matches `conn.server` `"prod-sql-01.corp,1433"` (NOT displayName `"Prod ERP"`), so NO ssis:server warning!
+    const preflight1 = fixture.jobDocuments.promotePreflight(docId)!
+    expect(preflight1.findings.some(f => f.id === 'ssis:server:s1')).toBe(false)
+    // H2: Source /ENVREFERENCE 42 is flagged initially
+    expect(preflight1.findings.some(f => f.id === 'ssis:envref:s1')).toBe(true)
+
+    // H2: Editing SSIS command to destination /ENVREFERENCE 77 resolves ssis:envref:s1!
+    fixture.jobDocuments.updateStep(docId, 's1', {
+      command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Load.dtsx\"" /SERVER "\"prod-sql-01.corp\"" /ENVREFERENCE 77 /CALLERINFO SQLAGENT /REPORTING E`
+    })
+    expect(fixture.jobDocuments.promotePreflight(docId)!.findings.some(f => f.id === 'ssis:envref:s1')).toBe(false)
+
+    // H2: Also verify confirmPromoteSsisEnv and clearPromoteSsisEnv on fresh promote draft
+    const docId2 = fixture.jobDocuments.promoteJob('c-src', 'Nightly ETL', 'c-dst')
+    await settled()
+    expect(fixture.jobDocuments.promotePreflight(docId2)!.findings.some(f => f.id === 'ssis:envref:s1')).toBe(true)
+    fixture.jobDocuments.confirmPromoteSsisEnv(docId2, 's1')
+    expect(fixture.jobDocuments.promotePreflight(docId2)!.findings.some(f => f.id === 'ssis:envref:s1')).toBe(false)
+
+    const docId3 = fixture.jobDocuments.promoteJob('c-src', 'Nightly ETL', 'c-dst')
+    await settled()
+    fixture.jobDocuments.clearPromoteSsisEnv(docId3, 's1')
+    expect(fixture.jobDocuments.get(docId3)?.draft?.steps.steps[0]?.command).not.toContain('/ENVREFERENCE')
+    expect(fixture.jobDocuments.promotePreflight(docId3)!.findings.some(f => f.id === 'ssis:envref:s1')).toBe(false)
+
+    // M2: Proxy id=1 on source ("Source_ETL_Proxy") remapped to id=99 on destination ("Source_ETL_Proxy") -> compareRows shows NO bogus proxy diff!
+    const compare = fixture.jobDocuments.compareRows(docId)
+    expect(compare.some(row => row.field === 'Run as')).toBe(false)
+    // And when user switches destination step to id=1 ("Dest_Unrelated_Proxy"), compareRows shows Source_ETL_Proxy -> Dest_Unrelated_Proxy!
+    fixture.jobDocuments.updateStep(docId, 's1', { proxyId: 1 })
+    const compareAfter = fixture.jobDocuments.compareRows(docId)
+    expect(compareAfter.find(row => row.field === 'Run as')).toMatchObject({ source: 'Source_ETL_Proxy', copy: 'Dest_Unrelated_Proxy' })
+
+    // M1: Attaching a destination shared schedule with the SAME numeric id=1 as source schedule id=1
+    // must NOT be treated as sharing the source schedule, must NOT be deleted when toggling source schedule,
+    // and must appear as a newly attached destination shared schedule in createFromCompare!
+    const destSharedSched = { ...baseSched, id: 1, name: 'Dest Shared Schedule #1' }
+    const draftWithDestShared = {
+      ...fixture.jobDocuments.get(docId)!.draft!,
+      schedules: [
+        ...fixture.jobDocuments.get(docId)!.draft!.schedules,
+        { key: 's:1', id: 1, attached: true as const, base: destSharedSched, fields: { ...destSharedSched } }
+      ]
+    }
+    const sourceRecord = srcJob.schedules![0]!
+    expect(copyScheduleChoice(draftWithDestShared.schedules, sourceRecord, { crossServer: true })).toBe('copy')
+    const afterLeave = withCopyScheduleChoice(draftWithDestShared.schedules, srcJob.schedules!, sourceRecord, 'leave', { crossServer: true })
+    // Destination shared schedule id=1 MUST survive intact!
+    expect(afterLeave.some(entry => entry.id === 1 && entry.fields.name === 'Dest Shared Schedule #1')).toBe(true)
+    const compareSchedRows = createFromCompare(jobCopySource(srcJob), { ...draftWithDestShared, schedules: afterLeave }, srcJob.proxies, { crossServer: true, copyProxies: dstShell.proxies })
+    expect(compareSchedRows.some(row => row.group === "Schedule 'Dest Shared Schedule #1'" && row.source === '(none)' && row.copy.startsWith('Shared Dest Shared Schedule #1'))).toBe(true)
   })
 })

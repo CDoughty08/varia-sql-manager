@@ -90,15 +90,28 @@ export function copyScheduleEntry(record: AgentScheduleRecord, choice: CopySched
   return undefined
 }
 /** What the copy does with a source schedule now: read from the draft, so the Schedules section's own edits show here. */
-export function copyScheduleChoice(schedules: readonly JobScheduleEntry[], record: Pick<AgentScheduleRecord, 'id'>): CopyScheduleChoice {
-  if (schedules.some(entry => entry.id === record.id && entry.attached && !entry.remove)) return 'share'
+export function copyScheduleChoice(
+  schedules: readonly JobScheduleEntry[],
+  record: Pick<AgentScheduleRecord, 'id'>,
+  options?: { readonly crossServer?: boolean }
+): CopyScheduleChoice {
+  if (!options?.crossServer && schedules.some(entry => entry.id === record.id && entry.attached && !entry.remove)) return 'share'
   if (schedules.some(entry => entry.key === copiedScheduleKey(record.id))) return 'copy'
   return 'leave'
 }
 /** The copy's schedules with `record` switched to `choice`, in the source's order; schedules the user added stay after them. */
-export function withCopyScheduleChoice(schedules: readonly JobScheduleEntry[], records: readonly AgentScheduleRecord[], record: AgentScheduleRecord, choice: CopyScheduleChoice): readonly JobScheduleEntry[] {
-  if (copyScheduleChoice(schedules, record) === choice) return schedules
-  const own = (entry: JobScheduleEntry, item: AgentScheduleRecord) => (entry.id === item.id && entry.attached) || entry.key === copiedScheduleKey(item.id)
+export function withCopyScheduleChoice(
+  schedules: readonly JobScheduleEntry[],
+  records: readonly AgentScheduleRecord[],
+  record: AgentScheduleRecord,
+  choice: CopyScheduleChoice,
+  options?: { readonly crossServer?: boolean }
+): readonly JobScheduleEntry[] {
+  if (options?.crossServer && choice === 'share') return schedules
+  if (copyScheduleChoice(schedules, record, options) === choice) return schedules
+  const own = (entry: JobScheduleEntry, item: AgentScheduleRecord) => options?.crossServer
+    ? entry.key === copiedScheduleKey(item.id)
+    : (entry.id === item.id && entry.attached) || entry.key === copiedScheduleKey(item.id)
   const next = copyScheduleEntry(record, choice)
   // Copy while a copy is already there (beside a share) keeps that copy and what was typed into it.
   const kept = choice === 'copy' ? schedules.find(entry => entry.key === copiedScheduleKey(record.id)) : undefined
@@ -282,13 +295,24 @@ const flowText = (steps: readonly AgentStepDraft[], step: AgentStepDraft, which:
 
 /** Every difference between the copy and its source, field by field: the job's own fields, each step (added, removed, moved or edited)
  *  and each schedule (copied, left out, or new). Shared schedules are the same schedule, so they are no difference. */
-export function createFromCompare(source: JobCopySource, draft: AgentJobDraft, proxies: readonly { readonly id: number; readonly name: string }[] = []): CopyCompareRow[] {
+export function createFromCompare(
+  source: JobCopySource,
+  draft: AgentJobDraft,
+  sourceProxies: readonly { readonly id: number; readonly name: string }[] = source.model.proxies ?? [],
+  options?: {
+    readonly crossServer?: boolean
+    readonly copyProxies?: readonly { readonly id: number; readonly name: string }[]
+  }
+): CopyCompareRow[] {
   const base = source.base, rows: CopyCompareRow[] = []
+  const copyProxies = options?.copyProxies ?? sourceProxies
+  const crossServer = !!options?.crossServer
   for (const field of ['name', 'owner', 'category', 'description', 'enabled', 'email', 'page', 'netSend', 'eventLog', 'delete'] as const) {
     const before = agentJobFieldText(base, field), after = agentJobFieldText(draft, field)
     if (before !== after) rows.push({ group: 'Job', field: agentJobFieldLabels[field], source: before, copy: after })
   }
-  const proxyName = (id: number) => id === 0 ? 'SQL Server Agent Service Account' : proxies.find(proxy => proxy.id === id)?.name ?? `Proxy ${id}`
+  const proxyName = (list: readonly { readonly id: number; readonly name: string }[], id: number) =>
+    id === 0 ? 'SQL Server Agent Service Account' : list.find(proxy => proxy.id === id)?.name ?? `Proxy ${id}`
   const sourceSteps = base.steps.steps, steps = draft.steps.steps
   sourceSteps.forEach((from, at) => {
     if (!steps.some(step => step.key === from.key)) rows.push({ group: `Step ${at + 1} '${from.name}'`, field: 'Step', source: stepSummary(from), copy: createFromText.removed })
@@ -305,7 +329,7 @@ export function createFromCompare(source: JobCopySource, draft: AgentJobDraft, p
       ['Database', from.databaseName, step.databaseName],
       ['Command', from.command, step.command],
       ['Output file', from.outputFileName, step.outputFileName],
-      ['Run as', proxyName(from.proxyId), proxyName(step.proxyId)],
+      ['Run as', proxyName(sourceProxies, from.proxyId), proxyName(copyProxies, step.proxyId)],
       ['Retries', `${from.retryAttempts}, ${from.retryInterval} min apart`, `${step.retryAttempts}, ${step.retryInterval} min apart`],
       ['On success', flowText(sourceSteps, from, 'onSuccess'), flowText(steps, step, 'onSuccess')],
       ['On failure', flowText(sourceSteps, from, 'onFail'), flowText(steps, step, 'onFail')]
@@ -315,13 +339,13 @@ export function createFromCompare(source: JobCopySource, draft: AgentJobDraft, p
   const startOf = (value: AgentJobDraft) => { const at = value.steps.steps.findIndex(step => step.key === value.steps.startKey); return at >= 0 ? `Step ${at + 1} '${value.steps.steps[at]!.name}'` : createFromText.none }
   if (startOf(base) !== startOf(draft)) rows.push({ group: 'Job', field: 'Start step', source: startOf(base), copy: startOf(draft) })
   for (const record of source.model.schedules ?? []) {
-    const choice = copyScheduleChoice(draft.schedules, record)
+    const choice = copyScheduleChoice(draft.schedules, record, { crossServer })
     if (choice === 'share') continue
     const entry = draft.schedules.find(item => item.key === copiedScheduleKey(record.id))
     rows.push({ group: `Schedule '${record.name}'`, field: 'Schedule', source: `${record.name} · ${scheduleWhen(record)}`, copy: entry ? `New schedule ${entry.fields.name} · ${scheduleWhen(entry.fields)}` : 'Left out' })
   }
   for (const entry of draft.schedules) {
-    if (entry.remove || (entry.id !== undefined && (source.model.schedules ?? []).some(record => record.id === entry.id)) || /^n:copy:/.test(entry.key)) continue
+    if (entry.remove || (!crossServer && entry.id !== undefined && (source.model.schedules ?? []).some(record => record.id === entry.id)) || /^n:copy:/.test(entry.key)) continue
     rows.push({ group: `Schedule '${entry.fields.name}'`, field: 'Schedule', source: createFromText.none, copy: `${entry.id === undefined ? 'New schedule' : 'Shared'} ${entry.fields.name} · ${scheduleWhen(entry.fields)}` })
   }
   return rows

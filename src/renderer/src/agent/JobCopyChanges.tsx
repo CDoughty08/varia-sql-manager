@@ -134,7 +134,18 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
     }
     if (finding.category === 'ssis' && finding.stepKey) {
       const stepKey = finding.stepKey
-      return <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Change package</button>
+      if (finding.id.startsWith('ssis:checking:')) return null
+      if (finding.id.startsWith('ssis:missing:')) {
+        return <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Change package</button>
+      }
+      if (finding.id.startsWith('ssis:envref:')) {
+        return <>
+          <button type="button" onClick={() => service.confirmPromoteSsisEnv(state.id, stepKey)}>Confirm destination environment</button>
+          <button type="button" onClick={() => service.clearPromoteSsisEnv(state.id, stepKey)}>Clear environment</button>
+          <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
+        </>
+      }
+      return <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
     }
     if (finding.category === 'schedule') {
       return <button type="button" className="link-button" onClick={() => goTo('schedules')}>Edit schedules</button>
@@ -298,7 +309,7 @@ function Schedules({ state, draft, editable, service, goTo }: Props) {
     <h3>{createFromText.schedulesTitle}</h3>
     <div className="properties-fields">
       {records.map(record => {
-        const id = fieldId(state.id, `schedule-${record.id}`), choice = copyScheduleChoice(draft.schedules, record)
+        const id = fieldId(state.id, `schedule-${record.id}`), choice = copyScheduleChoice(draft.schedules, record, { crossServer })
         const copied = draft.schedules.find(entry => entry.key === copiedScheduleKey(record.id))
         const shareable = !crossServer && canShareSchedule(record)
         const segments = crossServer

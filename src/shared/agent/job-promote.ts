@@ -471,8 +471,12 @@ export interface PromoteContext {
   readonly sourceModel: AgentJobDocumentModel
   /** Original source proxy names keyed by step `key` (for steps where source `proxyId > 0`). */
   readonly sourceProxyNames: Readonly<Record<string, string>>
+  /** Original source SSIS `/ENVREFERENCE` IDs keyed by step `key`, so selecting or confirming a destination environment resolves the warning. */
+  readonly sourceSsisEnvRefs?: Readonly<Record<string, number>>
   /** Step keys where the user explicitly accepted running under the Agent Service Account. */
   readonly acceptedServiceAccountKeys?: readonly string[]
+  /** Step keys whose SSIS environment reference has been edited or confirmed for the destination server. */
+  readonly confirmedSsisEnvKeys?: readonly string[]
 }
 
 /**
@@ -482,18 +486,28 @@ export interface PromoteContext {
  * - Remaps step `proxyId` by proxy name (not server-local numeric id) when destination has an active proxy granted
  *   for that subsystem; otherwise clears `proxyId` to 0 and records the original proxy name in `sourceProxyNames`
  *   so Destination Preflight flags it loudly.
+ * - Records source SSIS `/ENVREFERENCE` IDs in `sourceSsisEnvRefs` so preflight flags them until remapped/confirmed.
  * - Converts source schedules into new destination schedules (never referencing source server's `schedule_id`).
  */
 export function buildPromoteDraft(
   source: AgentJobDocumentModel,
   destination: AgentJobDocumentModel
-): { readonly draft: AgentJobDraft; readonly sourceProxyNames: Readonly<Record<string, string>> } {
+): {
+  readonly draft: AgentJobDraft
+  readonly sourceProxyNames: Readonly<Record<string, string>>
+  readonly sourceSsisEnvRefs: Readonly<Record<string, number>>
+} {
   const from = initialAgentJobDraft(source)
   const sourceProxyNames: Record<string, string> = {}
+  const sourceSsisEnvRefs: Record<string, number> = {}
   const proxiesSupported = agentGateOpen('proxies', destination.platform)
 
   const steps: AgentStepDraft[] = from.steps.steps.map(({ from: _from, ...step }) => {
     const canonical = canonicalSubsystem(step.subsystem)
+    if (canonical === 'SSIS') {
+      const parsed = parseSsisCommand(step.command)
+      if (parsed?.environmentReference !== undefined) sourceSsisEnvRefs[step.key] = parsed.environmentReference
+    }
     let proxyId = 0
     if (step.proxyId > 0) {
       const sourceProxy = source.proxies?.find(item => item.id === step.proxyId)
@@ -557,7 +571,7 @@ export function buildPromoteDraft(
     schedules
   }
 
-  return { draft, sourceProxyNames }
+  return { draft, sourceProxyNames, sourceSsisEnvRefs }
 }
 
 export type PromotePreflightCategory = 'subsystem' | 'platform' | 'name' | 'database' | 'proxy' | 'operator' | 'category' | 'ssis' | 'schedule' | 'alerts'
@@ -627,6 +641,8 @@ export function runPromotePreflight(input: {
   const allowedByPlatform: readonly SubsystemId[] = platformSubsystems[platform]
   const serverSubsystems = destination.subsystems ? new Set(destination.subsystems.map(canonicalSubsystem)) : undefined
   const acceptedServiceKeys = new Set(context.acceptedServiceAccountKeys ?? [])
+  const confirmedSsisEnvKeys = new Set(context.confirmedSsisEnvKeys ?? [])
+  const stripHostPort = (host: string): string => host.trim().replace(/,\s*\d+$/, '').toLowerCase()
   const findings: PromotePreflightFinding[] = []
 
   // 1. Source truncation check
@@ -790,7 +806,10 @@ export function runPromotePreflight(input: {
         const parsedServer = parsed.server.trim()
         const destServer = destinationServer?.trim() ?? ''
         const isLocalServer = !parsedServer || parsedServer === '.' || parsedServer.toLowerCase() === 'localhost' || parsedServer.toLowerCase() === '(local)'
-        const matchesDestServer = !!destServer && parsedServer.toLowerCase() === destServer.toLowerCase()
+        const matchesDestServer = !!destServer && (
+          parsedServer.toLowerCase() === destServer.toLowerCase()
+          || stripHostPort(parsedServer) === stripHostPort(destServer)
+        )
         if (!isLocalServer && !matchesDestServer) {
           findings.push({
             id: `ssis:server:${step.key}`,
@@ -807,7 +826,8 @@ export function runPromotePreflight(input: {
           })
         }
 
-        if (parsed.environmentReference !== undefined) {
+        const sourceEnvRef = context.sourceSsisEnvRefs?.[step.key]
+        if (sourceEnvRef !== undefined && parsed.environmentReference !== undefined && parsed.environmentReference === sourceEnvRef && !confirmedSsisEnvKeys.has(step.key)) {
           findings.push({
             id: `ssis:envref:${step.key}`,
             category: 'ssis',
@@ -815,7 +835,7 @@ export function runPromotePreflight(input: {
             field: 'steps',
             title: `${stepLabel}: SSIS environment reference #${parsed.environmentReference} is server-local`,
             message: `${stepLabel} references /ENVREFERENCE ${parsed.environmentReference}. SSISDB environment reference IDs are server-local IDENTITY values and must be remapped on destination.`,
-            remediation: `Edit ${stepLabel} and select the matching SSISDB environment on destination (or clear the environment reference).`,
+            remediation: `Edit ${stepLabel} to select the destination SSISDB environment, clear the environment reference, or confirm if destination uses ID #${parsed.environmentReference}.`,
             stepKey: step.key,
             stepNumber,
             ssisPath: path

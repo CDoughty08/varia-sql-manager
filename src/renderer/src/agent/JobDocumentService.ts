@@ -43,7 +43,7 @@ import {
 import { addStep, agentStepProblems, deleteStep, initialStepsDraft, moveStep, newStepDraft, newStepKey, undoStepDeletion, withSubsystem, type AgentStepDraft, type AgentStepProblem, type StepAction, type StepDeletion } from '../../../shared/agent/steps.ts'
 import type { FlowFix } from '../../../shared/agent/flow.ts'
 import type { HistoryRunKey } from '../../../shared/agent/history.ts'
-import { parseSsisCommand, ssisParameterRows, ssisProblems } from '../../../shared/agent/ssis-step.ts'
+import { buildSsisCommand, parseSsisCommand, ssisParameterRows, ssisProblems } from '../../../shared/agent/ssis-step.ts'
 import type { LanguageParseError } from '../../../shared/agent/parse.ts'
 import type { SsisPackageModel, SsisProjectModel } from '../../../shared/ssis/schema.ts'
 import { catalogDatabase } from '../../../shared/ssis/catalog.ts'
@@ -492,7 +492,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     }
     const current = this.get(id)
     if (!current?.model || current.phase !== 'choosing') return
-    const { draft, sourceProxyNames } = buildPromoteDraft(source, current.model)
+    const { draft, sourceProxyNames, sourceSsisEnvRefs } = buildPromoteDraft(source, current.model)
     const promote: PromoteContext = {
       sourceConnectionId: pending.sourceConnectionId,
       sourceServer: pending.sourceServer,
@@ -500,7 +500,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       sourcePlatform: source.platform,
       sourceJobName: source.job?.name ?? pending.sourceJobName,
       sourceModel: source,
-      sourceProxyNames
+      sourceProxyNames,
+      sourceSsisEnvRefs
     }
     this.patch(id, {
       phase: 'ready',
@@ -520,6 +521,13 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     void this.verifyPromoteSsis(id).catch(onUnexpectedError)
   }
 
+  /** Resolves the actual destination SQL Server hostname (`conn.server`, falling back to `state.server`) for SSIS `/SERVER` preflight. */
+  private destinationHost(id: string): string {
+    const connectionId = this.connectionOf(id)
+    const conn = connectionId ? this.options.connections.getSnapshot().find(item => item.id === connectionId) : undefined
+    return conn?.server ?? this.get(id)?.server ?? ''
+  }
+
   /** Runs Destination Preflight checks for a cross-server Copy Job draft. */
   promotePreflight(id: string): PromotePreflightReport | undefined {
     const state = this.get(id)
@@ -528,7 +536,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       context: state.promote,
       destination: state.model,
       draft: state.draft,
-      destinationServer: state.server,
+      destinationServer: this.destinationHost(id),
       ...(state.promoteSsis ? { ssisPackages: state.promoteSsis } : {})
     })
   }
@@ -570,7 +578,14 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       }))
       if (this.disposed) return
       const latest = this.get(id)
-      if (!latest?.promote || this.connectionOf(id) !== connectionId) return
+      if (!latest?.promote) return
+      if (this.connectionOf(id) !== connectionId) {
+        if (latest.promoteSsis?.[key]?.state === 'checking') {
+          const rest = Object.fromEntries(Object.entries(latest.promoteSsis).filter(([k]) => k !== key))
+          this.patch(id, { promoteSsis: Object.keys(rest).length ? rest : undefined })
+        }
+        return
+      }
       const ok = result.ok && !result.value.error && result.value.model?.view === 'package'
       const reason = !result.ok ? result.error : result.value.error?.message
       const nextStatus: PromoteSsisStatus = ok ? { state: 'found' } : { state: 'missing', ...(reason ? { reason } : {}) }
@@ -585,6 +600,26 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const existing = state.promote.acceptedServiceAccountKeys ?? []
     if (existing.includes(stepKey)) return
     this.patch(id, { promote: { ...state.promote, acceptedServiceAccountKeys: [...existing, stepKey] } })
+  }
+
+  /** Confirms that a promoted SSIS step's `/ENVREFERENCE` ID is valid on the destination SSISDB. */
+  confirmPromoteSsisEnv(id: string, stepKey: string): void {
+    const state = this.get(id)
+    if (!state?.promote) return
+    const existing = state.promote.confirmedSsisEnvKeys ?? []
+    if (existing.includes(stepKey)) return
+    this.patch(id, { promote: { ...state.promote, confirmedSsisEnvKeys: [...existing, stepKey] } })
+  }
+
+  /** Clears `/ENVREFERENCE` from a promoted SSIS step so it uses destination catalog/package defaults. */
+  clearPromoteSsisEnv(id: string, stepKey: string): void {
+    const state = this.get(id)
+    const step = state?.draft?.steps.steps.find(item => item.key === stepKey)
+    if (!state?.promote || !step || step.subsystem !== 'SSIS') return
+    const parsed = parseSsisCommand(step.command)
+    if (!parsed || parsed.environmentReference === undefined) return
+    const { environmentReference: _removed, ...rest } = parsed
+    this.updateStep(id, stepKey, { command: buildSsisCommand(rest) })
   }
 
   /** Quick-fix for a destination job name collision: renames the draft to a non-colliding copy name. */
@@ -647,7 +682,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       context: state.promote,
       destination: state.model,
       draft: state.draft,
-      destinationServer: state.server,
+      destinationServer: this.destinationHost(id),
       ...(state.promoteSsis ? { ssisPackages: state.promoteSsis } : {})
     })
     const promoteProblems: AgentJobProblem[] = preflight.findings
@@ -836,6 +871,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state?.draft || !this.canEditSteps(id)) return
     let changed = false
     let reverifySsis = false
+    let envRefChanged = false
     const steps = state.draft.steps.steps.map(step => {
       if (step.key !== key) return step
       const typed = patch.subsystem !== undefined ? withSubsystem(step, patch.subsystem) : step
@@ -844,11 +880,17 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       changed = JSON.stringify(next) !== JSON.stringify(step)
       if (changed && state.promote && (step.subsystem === 'SSIS' || next.subsystem === 'SSIS') && (patch.command !== undefined || patch.subsystem !== undefined)) {
         reverifySsis = true
+        if (next.subsystem === 'SSIS' && patch.command !== undefined) {
+          const prevEnv = parseSsisCommand(step.command)?.environmentReference
+          const nextEnv = parseSsisCommand(next.command)?.environmentReference
+          if (prevEnv !== nextEnv) envRefChanged = true
+        }
       }
       return next
     })
     if (!changed) return
     this.updateDraft(id, { steps: { ...state.draft.steps, steps } })
+    if (envRefChanged) this.confirmPromoteSsisEnv(id, key)
     if (state.parse?.key === key && patch.command !== undefined) this.patch(id, { parse: undefined })
     if (state.stepFile?.key === key && !state.stepFile.running && (patch.command !== undefined || patch.subsystem !== undefined)) this.patch(id, { stepFile: undefined })
     if (reverifySsis) void this.verifyPromoteSsis(id).catch(onUnexpectedError)
@@ -1628,7 +1670,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       ? read
       : (state?.shared?.state === 'ready' ? state.shared.model?.schedules.find(item => item.id === scheduleId) : undefined) ?? read
     if (!state?.draft || !read || !record || !this.canEdit(id)) return
-    const schedules = withCopyScheduleChoice(state.draft.schedules, records, record, choice)
+    const schedules = withCopyScheduleChoice(state.draft.schedules, records, record, choice, { crossServer: !!state.promote })
     if (schedules !== state.draft.schedules) this.updateDraft(id, { schedules })
   }
   /** Sysadmin keeps the source's owner (msdb lets only sysadmin give a job to another login). */
@@ -1644,7 +1686,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   /** Compare with source: every difference between the copy and the job it copies. */
   compareRows(id: string): CopyCompareRow[] {
     const state = this.get(id)
-    return state?.source && state.draft ? createFromCompare(state.source, state.draft, state.model?.proxies ?? state.source.model.proxies ?? []) : []
+    if (!state?.source || !state.draft) return []
+    const sourceProxies = state.source.model.proxies ?? []
+    const copyProxies = state.model?.proxies ?? sourceProxies
+    return createFromCompare(state.source, state.draft, sourceProxies, { crossServer: !!state.promote, copyProxies })
   }
 
   // --- Create several (AG-6f): the copy as a table, one row per new job, each created by New Job's save ------------------------
@@ -1934,6 +1979,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const request = this.requests.get(state.id), preview = this.previews.get(state.id)
       if (preview) { this.previews.delete(state.id); this.cancel([preview]) }
       if (state.live) this.patch(state.id, { live: undefined })
+      if (state.promoteSsis && Object.values(state.promoteSsis).some(item => item.state === 'checking')) {
+        const rest = Object.fromEntries(Object.entries(state.promoteSsis).filter(([, item]) => item.state !== 'checking'))
+        this.patch(state.id, { promoteSsis: Object.keys(rest).length ? rest : undefined })
+      }
       if (!request || request.dropped) continue
       request.dropped = true
       this.requests.delete(state.id)
