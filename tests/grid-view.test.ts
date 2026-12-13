@@ -20,7 +20,7 @@ import { FLAG_TRUNCATED } from '../src/renderer/src/results/worker-protocol'
 const column = (name: string, role?: 'xml') => ({ name, dataType: 'nvarchar', wire: 'text' as const, nullable: true, ...role ? { role } : {} })
 /** A result of `rows` × `columns` whose cell (r, c) reads "r:c", answered from a cache keyed as ResultClient keys its windows. */
 function source(rows: number, columns: number) {
-  const cache = new Map<string, RowWindow>(), reads: { first: number; count: number; o: WindowShape }[] = []
+  const cache = new Map<string, RowWindow>(), reads: { first: number; count: number; o: WindowOptions }[] = []
   const keyOf = (first: number, count: number, s: WindowShape) => `${first}:${count}:${s.colStart}:${s.colEnd}`
   const snapshot = { rowsRead: rows, rowsStored: rows, rowsAvailable: rows, bytesStored: 0, truncatedCells: 0, state: 'complete' as const, incomplete: false }
   const handle = {
@@ -61,7 +61,7 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn()
   const view = new GridView({
-    root, scroller, handle: made.handle, client: { windowsInFlight: 0 }, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
+    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
     onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter: () => {}
   })
   /** The reads answered and the frame after them painted. */
@@ -316,6 +316,22 @@ describe('a mounted grid under another output view', () => {
     } finally { grid.view.dispose(); grid.root.remove() }
   })
 
+  it('shares one read allowance across a grid, its pending swap and the next handle', async () => {
+    const grid = mount({ rows: 200, columns: 3 })
+    const next = source(200, 3)
+    try {
+      await grid.frame()
+      const owner = grid.reads[0].o.grid
+      expect(owner).toBeDefined()
+      await grid.view.prepare(next.handle, 128)
+      expect(next.reads[0].o.grid).toBe(owner)
+      grid.view.swap(next.handle, descriptor(next.handle), row => row)
+      await grid.frame()
+      await vi.waitFor(() => expect(next.reads.length).toBeGreaterThan(1))
+      expect(next.reads.every(read => read.o.grid === owner)).toBe(true)
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
   it('cancels automatic work but keeps an explicit fit, and swaps to the latest handle without pre-reading it', async () => {
     const grid = mount({ rows: 200, columns: 3, rowSize: true, unsized: true })
     const next = source(20, 3)
@@ -448,6 +464,36 @@ describe('a mounted grid under another output view', () => {
 })
 
 describe('the first measure', () => {
+  it.each([false, true])('measures the new BigQuery revision after a queued measurement is withdrawn (transposed %s)', async transposed => {
+    let revision = 1
+    const grid = mount({ rows: 500, columns: 3, transposed, unsized: true, before: handle => {
+      const snapshot = handle.getSnapshot()
+      vi.spyOn(handle, 'getSnapshot').mockImplementation(() => ({ ...snapshot, revision }))
+      vi.mocked(handle.measure).mockRejectedValueOnce(new DOMException('Residence changed', 'AbortError'))
+    } })
+    try {
+      // The client drops queued work when BigQuery changes residence. The grid's own signal is still live.
+      revision++
+      expect(vi.mocked(grid.handle.measure).mock.calls[0][4]?.aborted).toBe(false)
+      await vi.waitFor(() => expect((grid.state.transposed ?? grid.state).sized).toBe(true))
+      expect(grid.handle.measure).toHaveBeenCalledTimes(2)
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
+  it('ignores a late successful measurement from a previous revision', async () => {
+    let revision = 1
+    const grid = mount({ rows: 500, columns: 3, unsized: true, before: handle => {
+      const snapshot = handle.getSnapshot()
+      vi.spyOn(handle, 'getSnapshot').mockImplementation(() => ({ ...snapshot, revision }))
+      vi.mocked(handle.measure).mockResolvedValueOnce({ rows: 1, widths: new Uint16Array([500, 500, 500]) })
+    } })
+    try {
+      revision++
+      await vi.waitFor(() => expect(grid.state.sized).toBe(true))
+      expect(grid.handle.measure).toHaveBeenCalledTimes(2)
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
   it('measures again when it answered no rows (a windowed result not read yet), rather than sizing from headers for good', async () => {
     let calls = 0
     const grid = mount({ rows: 500, columns: 3, unsized: true, before: handle => {
@@ -520,7 +566,7 @@ describe('natural-height outer-scroll virtualization', () => {
     const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true }
     let lastViewport: { firstRow: number; lastRow: number; rows: number } | undefined
     const view = new GridView({
-      root, scroller, handle: made.handle, client: { windowsInFlight: 0 }, descriptor: descriptor(made.handle), state, entry: 'e1',
+      root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1',
       resultNumber: 1, resultCount: 1, platform: 'win32', outerScroll: true,
       onViewport: vp => { lastViewport = vp },
       onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
@@ -635,7 +681,7 @@ describe('natural-height outer-scroll virtualization', () => {
     const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, widths: Float64Array.from([120, 120, 120]) }
     const cellCaps: CellCapLimits = { text: 100_000, document: 500_000, binary: 64_000 }
     const view = new GridView({
-      root, scroller, handle, client: { windowsInFlight: 0 }, descriptor: descriptor(handle), state, entry: 'e1',
+      root, scroller, handle, descriptor: descriptor(handle), state, entry: 'e1',
       resultNumber: 1, resultCount: 1, platform: 'win32', cellCaps,
       onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
     })

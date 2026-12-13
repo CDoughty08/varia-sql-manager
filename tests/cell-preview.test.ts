@@ -438,7 +438,7 @@ describe('GridView double-click preview trigger', () => {
 
     const view = new GridView({
       root, scroller, entry: 'e1', descriptor, handle, state, resultNumber: 1, resultCount: 1,
-      client: {} as never, platform: 'win32', whitespace: 'none',
+      platform: 'win32', whitespace: 'none',
       onSelection: vi.fn(), onCopy: vi.fn(), onEscape: () => false, onOpenValue: vi.fn(), onPreviewCell, onStatus: vi.fn(), onError: vi.fn()
     })
     cleanups.push(() => view.dispose())

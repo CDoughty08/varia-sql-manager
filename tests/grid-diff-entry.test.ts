@@ -56,7 +56,7 @@ function mount(columns: readonly ResultColumn[], cells: readonly (readonly Cell[
   const at = o.active, selection: GridSelection | undefined = at && { entry: 'e1', active: { row: at[0], column: at[1] }, blocks: [{ kind: 'cells', anchor: { row: at[0], column: at[1] }, focus: { row: at[0], column: at[1] } }] }
   const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, ...selection ? { selection } : {} }
   const view = new GridView({
-    root, scroller, handle, client: { windowsInFlight: 0 }, descriptor, state, entry: 'e1', resultNumber: 3, resultCount: 3, platform: 'win32',
+    root, scroller, handle, descriptor, state, entry: 'e1', resultNumber: 3, resultCount: 3, platform: 'win32',
     diffSides: { old: 'Result 1', new: 'Result 2', rows: cells.length }, ...o.diffChanged ? { diffChanged: o.diffChanged } : {}, ...o.diffKeys ? { diffKeys: o.diffKeys } : {}, ...o.onDiffRow ? { onDiffRow: o.onDiffRow } : {},
     onSelection: () => {}, onFirstCell: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue: () => {}, onSort: () => {}, onFilter: () => {}
   })

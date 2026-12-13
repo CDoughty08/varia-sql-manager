@@ -95,6 +95,10 @@ to column commands in Tools > Options > Environment > Shortcuts.
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
   Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
   and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does).
+- When several grids are loading, they take turns reading rows. Visible rows take priority over reading
+  ahead, so you can start reviewing one grid while the others are still loading. If the visible grids
+  repeatedly fill the shared cache before all their rows appear, the affected grid pauses those reads.
+  Make the grid smaller or hide another grid, then choose **Retry**.
 - When you switch from Results to Messages in the same group, hide Results or minimize its window,
   the grid pauses drawing, row sizing, selection summaries, column profiling and cell previews. Queries,
   searches, copies and saves continue. When you return, the grid shows the latest rows and your selection.

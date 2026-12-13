@@ -232,7 +232,10 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
       }, err => {
         if (abort.signal.aborted) return
         const code = err instanceof ResultError ? err.code : undefined
-        if (code === 'CANCELLED') return
+        if (code === 'CANCELLED' || (err as Error | undefined)?.name === 'AbortError') {
+          setSummaryState({ kind: 'idle' })
+          return
+        }
         if (code === 'REMOTE_RESULT') setSummaryState({ kind: 'windowed' })
         else if (code === 'RESULT_RELEASED' || code === 'RESULT_NOT_FOUND' || code === 'RESULT_UNAVAILABLE' || code === 'VIEW_NOT_FOUND') setSummaryState({ kind: 'idle' })
         else setSummaryState({ kind: 'error', message: err instanceof Error ? err.message : 'Summary unavailable' })
@@ -399,6 +402,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const lastSwapsRef = useRef(swaps)
   const lastRowsRef = useRef(shownRows)
   const lastResidenceRef = useRef(snapshot.residence)
+  const lastRevisionRef = useRef(snapshot.revision)
   useEffect(() => {
     const resumed = !lastVisible.current && visible
     lastVisible.current = visible
@@ -409,15 +413,16 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
       return
     }
     const swapChanged = swaps !== lastSwapsRef.current
-    const residenceChanged = snapshot.residence !== lastResidenceRef.current
+    const sourceChanged = snapshot.residence !== lastResidenceRef.current || snapshot.revision !== lastRevisionRef.current
     lastSwapsRef.current = swaps
     lastResidenceRef.current = snapshot.residence
+    lastRevisionRef.current = snapshot.revision
     // Mount already requested the saved selection. Only open-ended selections grow when rows arrive.
     const rowsChanged = shownRows !== lastRowsRef.current
     lastRowsRef.current = shownRows
     const sel = viewRef.current?.currentSelection()
-    if (resumed || swapChanged || residenceChanged || (rowsChanged && sel?.blocks.some(b => b.kind === 'columns' || b.kind === 'all'))) refreshSummary(sel)
-  }, [visible, lost, swaps, shownRows, snapshot.residence, refreshSummary, clearSummaryPending])
+    if (resumed || swapChanged || sourceChanged || (rowsChanged && sel?.blocks.some(b => b.kind === 'columns' || b.kind === 'all'))) refreshSummary(sel)
+  }, [visible, lost, swaps, shownRows, snapshot.residence, snapshot.revision, refreshSummary, clearSummaryPending])
   // Load into memory is offered while the projection fits the result memory free, so it follows memory's reports too.
   const loadSubscribe = useCallback((listener: () => void) => {
     const unsubscribe = results.subscribe(listener), memory = resultMemory?.subscribe(listener)

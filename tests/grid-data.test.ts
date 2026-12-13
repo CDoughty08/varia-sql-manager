@@ -4,18 +4,28 @@ import { gridLimits } from '../src/renderer/src/grid/constants'
 import { planTiles, tileColumnOf, tileKey, tileRowOf, type TileShape } from '../src/renderer/src/grid/tiles'
 import type { RowWindow, WindowOptions, WindowShape } from '../src/renderer/src/results/ResultClient'
 import { ResultError } from '../src/renderer/src/results/ResultClient'
+import { ReadQueue } from '../src/renderer/src/results/read-queue'
+import { deferred } from './fixtures/documents'
 import { manualTimers } from './fixtures/workbench'
 
 interface Read { first: number; count: number; o: WindowOptions; resolve(rows?: number): void; reject(error: unknown): void; aborted: () => boolean }
 
 /** A handle whose reads the test answers: a window lands in `cache` (as ResultClient's window cache) when answered. */
-function fixture(columns = 40, inflight = { value: 0 }, extra: { shape?: TileShape; also?: number; tone?: number; suffix?: number; previous?: number } = {}) {
+function fixture(columns = 40, extra: { shape?: TileShape; also?: number; tone?: number; suffix?: number; previous?: number } = {}) {
   const cache = new Map<string, RowWindow>(), reads: Read[] = []
   const keyOf = (first: number, count: number, o: WindowShape) => `${first}:${count}:${o.colStart}:${o.colEnd}:${o.maxCellChars}:${o.display}`
   const snapshot = { revision: 0, rowsRead: 128, rowsStored: 128, rowsAvailable: 128, bytesStored: 0, truncatedCells: 0, state: 'complete' as const, incomplete: false }
+  const queue = new ReadQueue(gridLimits.fetchesPerClient, gridLimits.speculativeReads)
+  const occupy = (slots: number, speculative = false) => {
+    const hold = deferred<void>()
+    for (let i = 0; i < slots; i++) void queue.run({ source: {}, speculative }, () => hold.promise)
+    return hold.resolve
+  }
   const handle = {
     getSnapshot: () => snapshot,
-    getWindow: (first: number, count: number, o: WindowOptions = {}) => new Promise<RowWindow>((resolve, reject) => {
+    windowQueued: (grid: object, signal: AbortSignal) => queue.queued(grid, signal),
+    promoteWindow: vi.fn((grid: object, signal: AbortSignal) => queue.promote(grid, signal)),
+    getWindow: (first: number, count: number, o: WindowOptions = {}) => queue.run({ source: snapshot, grid: o.grid, signal: o.signal, speculative: o.speculative }, () => new Promise<RowWindow>((resolve, reject) => {
       const read: Read = {
         first, count, o, aborted: () => !!o.signal?.aborted, reject,
         resolve: (rows = count) => {
@@ -27,16 +37,16 @@ function fixture(columns = 40, inflight = { value: 0 }, extra: { shape?: TileSha
       }
       o.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
       reads.push(read)
-    }),
+    })),
     peekWindow: (first: number, count: number, o: WindowShape = {}) => cache.get(keyOf(first, count, o)),
     prefetch: vi.fn()
   }
   const timers = manualTimers()
   let now = 0
   const changed = vi.fn()
-  const data = new GridData({ handle, columns, ...extra, clientInflight: () => inflight.value + data.reading, changed, timers: timers.timers, now: () => now })
+  const data = new GridData({ handle, columns, ...extra, changed, timers: timers.timers, now: () => now })
   const settle = () => new Promise(resolve => setImmediate(resolve))
-  return { data, reads, cache, changed, timers, settle, advance: (ms: number) => { now += ms; timers.advance(ms) }, handle }
+  return { data, reads, cache, changed, timers, settle, occupy, advance: (ms: number) => { now += ms; timers.advance(ms) }, handle }
 }
 const range = (firstRow: number, lastRow: number, firstColumn = 0, lastColumn = 9) => ({ firstRow, lastRow, firstColumn, lastColumn })
 
@@ -58,10 +68,15 @@ describe('grid data', () => {
     expect(data.counters.hits).toBeGreaterThan(0)
     expect(data.counters.misses).toBeGreaterThan(0)
   })
-  it('shares 16 reads between a client\'s grids', () => {
-    const { data, reads } = fixture(40, { value: 14 })
+  it('shares 16 reads between a client\'s grids without filling more than four local slots', async () => {
+    const { data, reads, settle, occupy } = fixture()
+    const release = occupy(14)
     data.ensure(range(0, 1000), 10_000, 0, 30)
     expect(reads).toHaveLength(2)
+    expect(data.reading).toBe(4)
+    release()
+    await settle()
+    expect(reads).toHaveLength(4)
   })
   it('aborts a tile the frames have not wanted for 2 frames', async () => {
     const { data, reads, settle } = fixture()
@@ -107,34 +122,98 @@ describe('grid data', () => {
     data.ensure(range(90_000, 90_040), 1_000_000, 0, 30)
     expect(reads.length).toBeGreaterThan(before)
   })
-  it('looks again shortly when other grids hold all the client\'s reads', () => {
-    const inflight = { value: 16 }
-    const { data, reads, changed, advance } = fixture(40, inflight)
+  it('drops queued tiles that have moved into the ring before they can take visible slots', async () => {
+    const { data, reads, occupy, settle } = fixture(128)
+    const openOne = occupy(1)
+    const release = occupy(15)
+    data.ensure(range(0, 127, 0, 127), 10_000, 0, 128)
+    expect(data.reading).toBe(4)
+    data.ensure(range(128, 255, 0, 127), 10_000, 128, 128)
+    openOne()
+    await settle()
+    expect(reads.map(read => read.first)).toEqual([128])
+    release()
+    await settle()
+    expect(reads.map(read => read.first)).toEqual([128, 128, 128, 128])
+    data.dispose()
+  })
+  it('starts the queued tile when a slot opens without polling or another frame', async () => {
+    const { data, reads, changed, timers, settle, occupy } = fixture()
+    const release = occupy(16)
     data.ensure(range(0, 30), 10_000, 0, 30)
     expect(reads).toHaveLength(0)
-    inflight.value = 0
-    advance(50)
-    expect(changed).toHaveBeenCalledOnce()
-    data.ensure(range(0, 30), 10_000, 0, 30)
+    expect(timers.pending.size).toBe(0)
+    release()
+    await settle()
+    expect(changed).not.toHaveBeenCalled()
     expect(reads).toHaveLength(1)
   })
-  it('looks again shortly when other grids hold all the client\'s reads as a tile answered short is to be read on', async () => {
-    const inflight = { value: 0 }
-    const { data, reads, settle, changed, advance } = fixture(8, inflight)
-    data.ensure(range(0, 40, 0, 7), 10_000, 0, 30)
-    // A windowed result answers short (its cache full, or its wait ended): no rows yet.
-    inflight.value = 16
+  it('queues one retry of a short windowed tile and resumes without a new result event', async () => {
+    const { data, reads, settle, timers, advance, occupy } = fixture(8)
+    const frame = () => data.ensure(range(0, 40, 0, 7), 10_000, 0, 30)
+    frame()
     reads[0].resolve(0)
     await settle()
-    changed.mockClear()
+    const release = occupy(16)
     advance(1000)
-    for (let frame = 0; frame < 5; frame++) data.ensure(range(0, 40, 0, 7), 10_000, 0, 30)
+    for (let i = 0; i < 5; i++) frame()
     expect(reads).toHaveLength(1)
-    inflight.value = 0
-    advance(1000)
-    expect(changed).toHaveBeenCalled()
-    data.ensure(range(0, 40, 0, 7), 10_000, 0, 30)
+    expect(data.reading).toBe(1)
+    expect(timers.pending.size).toBe(0)
+    release()
+    await settle()
     expect(reads).toHaveLength(2)
+    reads[1].resolve()
+    await settle()
+    expect(data.peek(0)?.count).toBe(128)
+  })
+  it('schedules the second miss after a single jump when all four local reads are obsolete', async () => {
+    const { data, reads, settle } = fixture()
+    data.ensure(range(0, 1000), 10_000, 0, 30)
+    expect(reads).toHaveLength(4)
+    const jump = range(5000, 5010)
+    expect(data.ensure(jump, 10_000, 5000, 30)).toBe(true)
+    expect(data.ensure(jump, 10_000, 0, 30)).toBe(false)
+    await settle()
+    expect(reads.slice(0, 4).every(read => read.aborted())).toBe(true)
+    expect(reads[4].first).toBe(4992)
+  })
+  it('promotes a queued ring tile exactly once when it scrolls into view', async () => {
+    const { data, reads, settle, handle, occupy } = fixture(8)
+    const release = occupy(gridLimits.speculativeReads, true)
+    const frame = () => data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
+    frame()
+    reads[0].resolve()
+    await settle()
+    frame()
+    frame()
+    expect(reads).toHaveLength(1)
+    expect(data.reading).toBe(2)
+    for (let i = 0; i < 3; i++) data.ensure(range(1152, 1250, 0, 7), 10_000, 0, 30)
+    expect(handle.promoteWindow).toHaveBeenCalledOnce()
+    expect(handle.promoteWindow).toHaveBeenCalledWith(reads[0].o.grid, reads[1].o.signal)
+    expect(reads[1].first).toBe(1152)
+    release()
+    await settle()
+    expect(reads.filter(r => r.first === 1152)).toHaveLength(1)
+  })
+  it('reserves local room for a jump even while a wide ring waits behind other grids', async () => {
+    const { data, reads, settle, occupy } = fixture(40)
+    const release = occupy(gridLimits.speculativeReads, true)
+    const frame = () => data.ensure(range(1024, 1151, 0, 39), 10_000, 0, 30)
+    frame()
+    for (const read of reads) read.resolve()
+    await settle()
+    frame()
+    frame()
+    expect(reads).toHaveLength(2)
+    expect(data.reading).toBe(2)
+    data.ensure(range(5000, 5010, 0, 39), 10_000, 3976, 30)
+    expect(reads.slice(2).map(read => read.first)).toEqual([4992, 4992])
+    data.suspend()
+    release()
+    await settle()
+    expect(reads).toHaveLength(4)
   })
   it('tries a read again shortly when main\'s results port is full, without marking the tile', async () => {
     const { data, reads, settle, advance, changed } = fixture()
@@ -149,7 +228,7 @@ describe('grid data', () => {
     expect(reads).toHaveLength(2)
   })
   it('reads and looks up tiles of the shape it is given', async () => {
-    const { data, reads, settle } = fixture(4096, { value: 0 }, { shape: { rows: 32, columns: 128 } })
+    const { data, reads, settle } = fixture(4096, { shape: { rows: 32, columns: 128 } })
     // Rows 40–70 over columns 200–260: row tiles 1–2 of 32 rows, column tiles 1–2 of 128 columns.
     data.ensure(range(40, 70, 200, 260), 5000, 0, 30)
     expect(reads.map(read => [read.first, read.count, read.o.colStart, read.o.colEnd]).sort()).toEqual([[32, 32, 128, 256], [32, 32, 256, 384], [64, 32, 128, 256], [64, 32, 256, 384]])
@@ -158,7 +237,7 @@ describe('grid data', () => {
     await settle()
     expect(data.peek(tileKey(1, 1))).toMatchObject({ first: 32, count: 32, colStart: 128, colEnd: 256 })
     // The active cell's tile and the prepared reads follow the shape too.
-    const active = fixture(4096, { value: 0 }, { shape: { rows: 32, columns: 128 } })
+    const active = fixture(4096, { shape: { rows: 32, columns: 128 } })
     active.data.ensure(range(0, 10, 0, 9), 5000, 0, 30, { row: 100, column: 300 })
     expect(active.reads.map(read => [read.first, read.count, read.o.colStart, read.o.colEnd])).toEqual([[0, 32, 0, 128], [96, 32, 256, 384]])
     void active.data.fetch(tileKey(4, 3))
@@ -166,14 +245,14 @@ describe('grid data', () => {
   })
   it('reads one more column with every row tile of the frame, wherever the view\'s columns are', () => {
     // Column 5 is in column tile 0; the view is over column tile 2, in row tiles 0 and 1.
-    const { data, reads } = fixture(100, { value: 0 }, { also: 5 })
+    const { data, reads } = fixture(100, { also: 5 })
     data.ensure(range(100, 200, 70, 80), 10_000, 0, 30)
     expect(reads.map(read => [read.first, read.o.colStart])).toEqual([[128, 64], [0, 64], [128, 0], [0, 0]])
     expect(data.plan(range(100, 200, 70, 80), 10_000)).toEqual([tileKey(1, 2), tileKey(0, 2), tileKey(1, 0), tileKey(0, 0)])
     // A column already in the view's tiles adds nothing, nor does one the result does not have; it can change later.
-    const inView = fixture(100, { value: 0 }, { also: 70 })
+    const inView = fixture(100, { also: 70 })
     expect(inView.data.plan(range(100, 200, 70, 80), 10_000)).toEqual([tileKey(1, 2), tileKey(0, 2)])
-    const past = fixture(100, { value: 0 }, { also: 100 })
+    const past = fixture(100, { also: 100 })
     expect(past.data.plan(range(0, 30, 70, 80), 10_000)).toEqual([tileKey(0, 2)])
     past.data.also = 40
     expect(past.data.plan(range(0, 30, 70, 80), 10_000)).toEqual([tileKey(0, 2), tileKey(0, 1)])
@@ -182,13 +261,13 @@ describe('grid data', () => {
   })
   it('reads a one-row comparison\'s previous values with the columns in view, and none in two rows', async () => {
     // 40 pairs: data 0-39, previous values 40-79, then the marker, row numbers and tone (80-83), in tiles of 32 columns.
-    const { data } = fixture(40, { value: 0 }, { tone: 83, suffix: 80, previous: 40 })
+    const { data } = fixture(40, { tone: 83, suffix: 80, previous: 40 })
     // Columns 0-9 are in tile 0, whose pairs' previous values (40-71) are in tiles 1 and 2; the suffix is in tile 2.
     expect(data.plan(range(0, 30, 0, 9), 10_000)).toEqual([tileKey(0, 0), tileKey(0, 2), tileKey(0, 1)])
     // Columns 32-39 (tile 1): previous values 72-79, in tile 2 with the suffix.
     expect(data.plan(range(0, 30, 33, 39), 10_000)).toEqual([tileKey(0, 1), tileKey(0, 2)])
     // The active cell out of view brings its previous values too.
-    const reads = fixture(40, { value: 0 }, { tone: 83, suffix: 80, previous: 40 })
+    const reads = fixture(40, { tone: 83, suffix: 80, previous: 40 })
     reads.data.ensure(range(0, 30, 0, 9), 10_000, 0, 30, { row: 5000, column: 35 })
     // Four reads a frame: the active row's previous values come in the next.
     expect(reads.reads.map(read => [read.first, read.o.colStart])).toEqual([[0, 0], [0, 64], [0, 32], [4992, 32]])
@@ -197,7 +276,7 @@ describe('grid data', () => {
     reads.data.ensure(range(0, 30, 0, 9), 10_000, 0, 30, { row: 5000, column: 35 })
     expect(reads.reads.slice(4).map(read => [read.first, read.o.colStart])).toEqual([[4992, 64]])
     // Two rows a change (no previous values): only the suffix.
-    const unified = fixture(40, { value: 0 }, { tone: 43, suffix: 40 })
+    const unified = fixture(40, { tone: 43, suffix: 40 })
     expect(unified.data.plan(range(0, 30, 0, 9), 10_000)).toEqual([tileKey(0, 0), tileKey(0, 1)])
   })
   it('reads the active cell\'s tile when the cell is out of view, after the view\'s own', () => {
@@ -343,7 +422,7 @@ describe('grid data', () => {
     await settle()
     data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
     data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
-    expect(handle.prefetch).toHaveBeenCalledWith(798, 580, expect.any(AbortSignal))
+    expect(handle.prefetch).toHaveBeenCalledWith(798, 580, expect.any(AbortSignal), reads[0].o.grid)
     data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
     data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
     expect(handle.prefetch).toHaveBeenCalledOnce()
@@ -485,6 +564,71 @@ describe('grid data', () => {
     expect(reads).toHaveLength(2)
   })
 
+  it('starts a fresh refill allowance after a complete frame and skips evicted read-ahead', async () => {
+    const { data, reads, settle, cache } = fixture(8)
+    const frame = () => data.ensure(range(0, 127, 0, 7), 256, 0, 128)
+    for (let i = 0; i < 5; i++) {
+      cache.clear()
+      frame()
+      expect(data.error).toBeUndefined()
+      expect(reads).toHaveLength(i + 1)
+      reads[i].resolve()
+      await settle()
+      data.ensure(range(0, 127, 0, 7), 128, 0, 128)
+      data.ensure(range(0, 127, 0, 7), 128, 0, 128)
+    }
+    frame()
+    expect(reads).toHaveLength(6)
+    expect(reads[5].first).toBe(128)
+    reads[5].resolve()
+    await settle()
+    cache.delete('128:128:0:8:512:false')
+    frame()
+    frame()
+    expect(reads).toHaveLength(6)
+  })
+
+  it('does not reset pressure on a single frame between alternating evictions', async () => {
+    const { data, reads, settle, cache } = fixture(8)
+    const frame = () => data.ensure(range(0, 127, 0, 7), 128, 0, 128)
+    for (let i = 0; i < 3; i++) {
+      frame()
+      reads[i].resolve()
+      await settle()
+      expect(frame()).toBe(true)
+      cache.clear()
+    }
+    frame()
+    expect(reads).toHaveLength(3)
+    expect(data.error).toContain('cache')
+  })
+
+  it('drops refill errors on scroll, suspension and source changes', async () => {
+    const { data, reads, settle, cache, handle } = fixture(8)
+    const pressure = async () => {
+      for (let i = 0; i < 3; i++) {
+        cache.clear()
+        data.ensure(range(0, 127, 0, 7), 256, 0, 128)
+        reads.at(-1)!.resolve()
+        await settle()
+      }
+      cache.clear()
+      data.ensure(range(0, 127, 0, 7), 256, 0, 128)
+      expect(data.error).toContain('cache')
+    }
+    await pressure()
+    data.ensure(range(128, 255, 0, 7), 256, 128, 128)
+    expect(data.error).toBeUndefined()
+    data.suspend()
+    await pressure()
+    data.suspend()
+    expect(data.error).toBeUndefined()
+    await pressure()
+    handle.getSnapshot().revision++
+    data.ensure(range(0, 127, 0, 7), 256, 0, 128)
+    expect(data.error).toBeUndefined()
+  })
+
   it('keeps a pending read-ahead during small scrolls until the viewport reaches the next band', async () => {
     const { data, reads, settle, handle } = fixture(8)
     const frame = (offset: number) => data.ensure(range(1030 + offset, 1145 + offset, 0, 7), 10_000, 1, 30)
@@ -572,7 +716,7 @@ describe('grid data stalls', () => {
     }
     const timers = manualTimers()
     let now = 0
-    const data = new GridData({ handle, columns: 8, clientInflight: () => data.reading, changed: () => {}, timers: timers.timers, now: () => now })
+    const data = new GridData({ handle, columns: 8, changed: () => {}, timers: timers.timers, now: () => now })
     const settle = () => new Promise(resolve => setImmediate(resolve))
     const advance = (ms: number) => { now += ms; timers.advance(ms) }
     const frame = () => data.ensure({ firstRow: 0, lastRow: 40, firstColumn: 0, lastColumn: 7 }, 60, 0, 30)
