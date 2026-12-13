@@ -91,7 +91,12 @@ export interface DockShellProps<
   readonly onPopoutSelect?: (id: TPopoutPaneId) => void
   readonly onPublishVisibility: (
     api: DockviewApi,
-    helpers: { showing: (id: TPaneId) => boolean; location: (id: TPaneId) => PaneLocation; recordOf: (id: string) => DockPopoutRecord<TPopoutPaneId> | undefined }
+    helpers: {
+      showing: (id: TPaneId) => boolean
+      selected: (id: TPaneId) => boolean
+      location: (id: TPaneId) => PaneLocation
+      recordOf: (id: string) => DockPopoutRecord<TPopoutPaneId> | undefined
+    }
   ) => void
   readonly beforeClose?: (id: TPaneId) => boolean | Promise<boolean>
   readonly beforeApply?: (api: DockviewApi) => void

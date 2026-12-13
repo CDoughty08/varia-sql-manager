@@ -182,6 +182,9 @@ Behaviour:
 - Sampling runs at most once a second, slowed by the scheduler's time budget, renderer acknowledgements and load
   backoff. Statements that finish between samples appear through Actual capture when available. SQL Server can return
   NULL when profiling is unavailable or the plan exceeds its XML nesting limit.
+- Hidden-view settings apply when you hide the plan, open Plan history or minimize the window showing it.
+  Switching to SSIS Studio keeps a selected docked plan sampling at most once every 30 seconds. A visible
+  plan in another window keeps its usual interval.
 - The first sample (or a changed plan or batch) carries the parsed plan; later samples carry counters only. Live and
   completed statements match by StatementId, QueryHash, a SQL text hash, NodeId, batch and GO iteration. The text and
   literal-expression hashes together separate different SQL that reuses IDs and query hashes; a statement with an

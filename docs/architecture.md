@@ -668,6 +668,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   (READ UNCOMMITTED, or READ COMMITTED for an SSISDB with RCSI; LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW), under the live
   gates and one budget per probe (shared by an `ActivityReader` probe's statements); failures are values that back off.
   The out-of-band open-transaction observer (`Plans/TxnObserverSql.cs`, run by `SqlService.TransactionObserver.cs`) mirrors `LivePlanSql`'s three permission scopes and `LiveSql` lint to query `sys.dm_exec_sessions`, `sys.dm_exec_connections`, and `sys.dm_tran_active_transactions` on a separate short-timeout pooled connection by `(@spid, @client)`.
+- **Live visibility.** Report the selected view, including group maximization and a child window's visibility.
+  Let `LiveService` apply main-window hiding and the SSIS workspace throttle separately. A docked plan
+  selected behind SSIS still samples at the background interval, but its snapshot counts as off screen
+  for eviction. Plan history and estimates do not keep the live view selected.
 - **Views.** Views open live data only through `LiveService` (`src/renderer/src/live/`), which pauses hidden views, ends
   dormant ones and follows Reconnect; badges and summaries read `LiveService.peek` and never subscribe. Charts draw only
   through `ChartView` (`live/ChartView.ts`): a canvas from the probe's ring, at most one draw a frame and none off screen
