@@ -300,10 +300,12 @@ internal sealed partial class ExplorerService : IDisposable
         // node's rows follow: a folder's, or those an object kind lists directly below itself.
         if (key is null && request.Folder is null)
         {
+            string? queryStoreSublabel = null;
             if (target.Kind == "database")
             {
                 var problem = await DatabaseProblemAsync(request, profile, token);
                 if (problem is not null) return new(nodes, 0, Error: problem);
+                if (profile.Band >= 13) queryStoreSublabel = await QueryStoreStateAsync(request, profile, token);
             }
             else if (request.Subtype is { } subtype && catalog.KindOf(target.Kind).HistoryLookup.Contains(subtype))
             {
@@ -321,10 +323,10 @@ internal sealed partial class ExplorerService : IDisposable
             }
             // Group by Schema: a database keeps the folders of its database-scoped objects and lists its schemas after them, and
             // a schema row has the folders of the objects in it. Other kinds merge their folders and singletons by order.
-            if (target.Kind == "database" && request.Grouped) nodes.AddRange(catalog.GroupedDatabaseFolders(profile).Select(id => FolderNode(target, id)));
+            if (target.Kind == "database" && request.Grouped) nodes.AddRange(catalog.GroupedDatabaseFolders(profile).Select(id => FolderNode(target, id, id == "queryStore" ? queryStoreSublabel : null)));
             else if (target.Kind == "schema") nodes.AddRange(catalog.SchemaGroupFolders(profile).Select(id => FolderNode(target, id)));
             else nodes.AddRange(catalog.Children(target.Kind, request.Subtype, profile).Where(child => target.Kind != "agent" || AgentListings.Reads(agentRole, child))
-                .Select(child => child.Folder is { } id ? FolderNode(target, id) : SingletonNode(child.Singleton!, profile)));
+                .Select(child => child.Folder is { } id ? FolderNode(target, id, id == "queryStore" ? queryStoreSublabel : null) : SingletonNode(child.Singleton!, profile)));
         }
         else if (key is null) nodes.AddRange(catalog.Subfolders(request.Folder!.Id, target.Kind, request.Grouped, profile).Where(id => !catalog.Folder(id)!.AfterRows).Select(id => FolderNode(target, id)));
         // Subfolders SSMS shows after the folder's rows (Unassigned Proxies), on its last page.
@@ -333,6 +335,7 @@ internal sealed partial class ExplorerService : IDisposable
             : [];
         if (request.List is null) return new([.. nodes, .. after], 0, Total: nodes.Count + after.Count);
         if (AgentListings.ReaderLists.Contains(request.List)) return await AgentErrorLogsAsync(request, profile, nodes, token);
+        if (QueryStoreListings.Lists.Contains(request.List)) return await QueryStoreViewsAsync(request, profile, nodes);
         var query = queries[request.List];
         var render = new SqlRender(profile.Band, vector, FilterShape.From(request.Filter), query.ChildFolder ? target.Kind : null);
         var first = key is null;
@@ -513,7 +516,8 @@ internal sealed partial class ExplorerService : IDisposable
 
     private string Subject(ExplorerRequest request) => request.Folder?.Label ?? (request.Object.Schema is null ? request.Object.Name ?? "Server" : request.Object.Schema + "." + request.Object.Name);
 
-    private ExplorerNode FolderNode(ObjectRefDto owner, string folder) => new(new NodeRefDto("folder", Owner: owner, Folder: folder), catalog.Folder(folder)!.Label, "folder", true);
+    private ExplorerNode FolderNode(ObjectRefDto owner, string folder, string? sublabel = null) =>
+        new(new NodeRefDto("folder", Owner: owner, Folder: folder), catalog.Folder(folder)!.Label, "folder", true, Sublabel: sublabel);
 
     /// <summary>A node's share of the response: 96 bytes plus two per character of its text and ref.</summary>
     internal static long Estimate(ExplorerNode node)

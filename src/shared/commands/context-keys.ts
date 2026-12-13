@@ -136,6 +136,7 @@ export const contextKeys = {
   restoreRunning: { type: 'boolean', scope: 'state', description: 'The active Restore Database document is restoring (Stop cancels the running statement in SQL Server).' },
   restoreRefreshable: { type: 'boolean', scope: 'state', description: 'The active Restore Database document can read the server and the backups again: nothing runs in it and its server is connected.' },
   activeDocumentIsActivityMonitor: { type: 'boolean', scope: 'state', description: 'The active document is an Activity Monitor.' },
+  activeDocumentIsQueryStore: { type: 'boolean', scope: 'state', description: 'The active document is a Query Store Dashboard.' },
   activeDocumentIsPeek: { type: 'boolean', scope: 'state', description: 'The active document is a Peek tab.' },
   activityPaused: { type: 'boolean', scope: 'state', description: 'The active Activity Monitor is paused: it runs no SQL until Resume.' },
   activitySplit: { type: 'boolean', scope: 'state', description: 'The active Activity Monitor shows two panes (Split View).' },

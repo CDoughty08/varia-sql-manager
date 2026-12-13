@@ -61,7 +61,7 @@ export const guideCatalog = {
   'activity-monitor': {
     title: 'Watch live workload in Activity Monitor',
     summary: 'Inspect active sessions, blocking, resource waits, file I/O, live and cached execution plans, TempDB space, memory clerks and manual buffer pool snapshots.',
-    keywords: ['Activity Monitor', 'processes', 'sessions', 'blocking', 'waits', 'file I/O', 'expensive queries', 'live plan', 'cached plan', 'TempDB', 'memory clerks', 'buffer pool', 'TF 7412', 'MAXDOP 1'],
+    keywords: ['Activity Monitor', 'processes', 'sessions', 'blocking', 'waits', 'file I/O', 'expensive queries', 'live plan', 'cached plan', 'TempDB', 'memory clerks', 'buffer pool', 'TF 7412', 'MAXDOP 1', 'Query Store', 'regressed queries', 'forced plan', 'plan comparison'],
     sections: [
       { id: 'open', title: 'Open and control Activity Monitor' },
       { id: 'plans', title: 'Inspect live and cached execution plans' },
@@ -74,11 +74,12 @@ export const guideCatalog = {
       { id: 'activity.refresh', context: 'workbench' },
       { id: 'activity.sessionDetails', context: 'workbench' },
       { id: 'activity.viewLivePlan', context: 'workbench' },
-      { id: 'activity.viewCachedPlan', context: 'workbench' }
+      { id: 'activity.viewCachedPlan', context: 'workbench' },
+      { id: 'queryStore.open', context: 'workbench' }
     ],
     settings: ['activityMonitor.refreshIntervalSeconds', 'activityMonitor.primaryPane', 'activityMonitor.secondaryPane'],
     gestures: [],
-    sourceAreas: ['src/shared/activity/', 'src/renderer/src/activity/', 'src/renderer/src/contributions/activity.ts', 'backend/Varia.Backend/Activity/', 'docs/activity-monitor.md']
+    sourceAreas: ['src/shared/activity/', 'src/renderer/src/activity/', 'src/renderer/src/contributions/activity.ts', 'backend/Varia.Backend/Activity/', 'docs/activity-monitor.md', 'src/shared/query-store/', 'src/renderer/src/query-store/', 'src/renderer/src/contributions/query-store.ts', 'backend/Varia.Backend/QueryStore/', 'backend/Varia.Backend/Actions/QueryStoreActions.cs', 'docs/query-store.md']
   },
   'multi-server-query': {
     title: 'Run queries across multiple servers',

@@ -1248,6 +1248,14 @@ export const commandCatalog = {
       { menu: 'explorer.context', group: '1_query', order: 5, mnemonic: 't', when: "explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected" }
     ]
   },
+  'queryStore.open': {
+    title: 'Query Store', category: 'Tools', icon: 'graph', keywords: ['querystore', 'regressed', 'forced', 'resource', 'tracked', 'performance', 'plans'],
+    methods: ['queryStore.query'],
+    precondition: 'backendReady && !documentBusy', unavailableHint: 'Connect to a SQL Server 2016+ or Azure SQL database first.',
+    menus: [
+      { menu: 'explorer.context', group: '1_query', order: 6, title: 'Open Query Store', mnemonic: 'o', when: "(explorerNode == 'queryStoreView' || (explorerNode == 'folder' && explorerFolder == 'queryStore')) && !explorerServerLost && !explorerMultiSelected" }
+    ]
+  },
   // The monitor's header verbs and keys act on the active monitor. Pause stops collecting (no SQL), as SSMS's does.
   'activity.togglePause': {
     title: 'Pause', category: 'Activity Monitor', icon: 'debug-pause', keywords: ['resume', 'stop', 'live'], toggled: 'activityPaused',

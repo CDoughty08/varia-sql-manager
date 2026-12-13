@@ -24,10 +24,11 @@ using Varia.Backend.Search;
 using Varia.Backend.Scripting;
 using Varia.Backend.Ssis;
 using Varia.Backend.SsisStudio;
+using Varia.Backend.QueryStore;
 
 namespace Varia.Backend;
 
-internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IScriptingHost, IActionHost, ISsisHost, ILiveHost, IActivityHost, IObjectSearchHost
+internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IScriptingHost, IActionHost, ISsisHost, ILiveHost, IActivityHost, IObjectSearchHost, IQueryStoreHost
 {
     /// <summary>Announced in HELLO; main refuses a backend that lacks any method it may call (a stale build).</summary>
     public static readonly string[] MethodNames =
@@ -40,7 +41,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.selectionStats", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
         "results.setMemoryLimit", "results.distinct", "results.distinctRead", "results.distinctTick", "results.distinctClose",
         "scripting.script", "actions.describe", "actions.script", "actions.execute",
-        "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill", "activity.sessionPlan", "activity.bufferPoolSnapshot",
+        "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill", "activity.sessionPlan", "activity.bufferPoolSnapshot", "queryStore.query",
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
@@ -163,6 +164,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private readonly SsisStudioDispatcher ssisStudio;
     private readonly LiveService live;
     private readonly SessionActions sessionActions;
+    private readonly QueryStoreService queryStore;
     private readonly EntraService entra;
     private readonly LanguageServiceBroker language;
     private readonly BigQueryService bigQuery;
@@ -404,6 +406,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             ssisService: ssis);
         live = new LiveService(this);
         sessionActions = new SessionActions(this, live);
+        queryStore = new QueryStoreService(this);
         var readOnlyValidator = new ReadOnlySqlValidator();
         var crossEngineRunner = new CrossEngineRunner(this, readOnlyValidator);
         var combiner = new ResultCombiner();
@@ -838,6 +841,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "activity.kill" => await sessionActions.KillAsync(Read<ActivityKillArgs>(parameters, json), Token(context)),
         "activity.sessionPlan" => await sessionActions.SessionPlanAsync(Read<ActivitySessionPlanArgs>(parameters, json), Token(context)),
         "activity.bufferPoolSnapshot" => await sessionActions.BufferPoolSnapshotAsync(Read<ActivityBufferPoolSnapshotArgs>(parameters, json), Token(context)),
+        "queryStore.query" => await queryStore.QueryAsync(Read<QueryStoreQueryArgs>(parameters, json), Token(context)),
         "agent.profile" => await explorer.AgentProfileAsync(Read<AgentProfileArgs>(parameters, json), Token(context)),
         "agent.historyMessage" => await actions.HistoryMessageAsync(Read<AgentHistoryMessageArgs>(parameters, json), Token(context)),
         "agent.errorLogs" => await actions.ErrorLogsAsync(Read<AgentErrorLogsArgs>(parameters, json), Token(context)),
@@ -1309,6 +1313,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         ssisActions.Forget(args.ConnectionId);
         live.Forget(args.ConnectionId);
         sessionActions.Forget(args.ConnectionId);
+        queryStore.Forget(args.ConnectionId);
         foreach (var query in queries.Values.Where(query => query.ConnectionIds.Contains(args.ConnectionId))) query.Cancel();
         // Session() checks the target and stores a new session under sessionGate, so one it was creating as the target went
         // is either found here or refused NOT_CONNECTED, never left behind. Closing waits on the network, so it is outside.
@@ -1364,6 +1369,18 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         builder.ApplicationName = Program(builder.ApplicationName, ActionsProgram);
         return Owned(new SqlConnection(builder.ConnectionString), connectionId);
     }
+
+    SqlConnection IActionHost.DatabaseConnection(string connectionId, string database)
+    {
+        if (!connections.TryGetValue(connectionId, out var connectionString)) throw new RequestException("NOT_CONNECTED", "Connect to a SQL Server first.");
+        var builder = new SqlConnectionStringBuilder(connectionString) { Pooling = false, ConnectRetryCount = 0, CommandTimeout = 0, InitialCatalog = Name(database) };
+        builder.ApplicationName = Program(builder.ApplicationName, ActionsProgram);
+        return Owned(new SqlConnection(builder.ConnectionString), connectionId);
+    }
+
+    ServerProfile IQueryStoreHost.Profile(string connectionId) => Profile(connectionId);
+    SqlConnection IQueryStoreHost.Connection(string connectionId, string database) => PoolConnection(connectionId, Name(database), ExplorerPool);
+    Task IQueryStoreHost.OpenAsync(SqlConnection connection, CancellationToken token) => Open(connection, token);
 
     Task IActionHost.OpenAsync(SqlConnection connection, CancellationToken token) => Open(connection, token);
 
@@ -4393,6 +4410,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         search.Dispose();
         scripting.Dispose();
         actions.Dispose();
+        queryStore.Dispose();
         ssis.Dispose();
         ssisActions.Dispose();
         ssisStudio.Dispose();

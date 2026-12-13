@@ -819,7 +819,7 @@ internal sealed record ActionArgs(string Action, string ConnectionId, string Req
     AgentPropertiesChangesDto? AgentProperties = null, AgentHistoryPurgeDto? AgentPurge = null, AgentHistoryDeleteDto? AgentHistory = null, AgentJobSaveDto? AgentJob = null,
     AgentAlertSaveDto? AgentAlert = null, AgentOperatorSaveDto? AgentOperator = null, AgentRecommendedDto? AgentRecommended = null, int? AgentObjectId = null, string? ReassignTo = null,
     AgentScheduleSaveDto? AgentSchedule = null, AgentProxySaveDto? AgentProxy = null, CredentialSaveDto? Credential = null, int? ProxyId = null,
-    string? JobOwner = null, string? JobCategory = null);
+    string? JobOwner = null, string? JobCategory = null, long? QueryId = null, long? PlanId = null);
 /// <summary>The alert document's Save (AG-7, src/shared/actions/agent-alert.ts AgentAlertSave): an existing alert's changed arguments, New Alert's every one
 /// it sets. NewOperators are created first and Notifications applied last, each one msdb call.</summary>
 internal sealed record AgentAlertSaveDto(string? Name = null, bool? Enabled = null, int? MessageId = null, int? Severity = null, string? Database = null, string? Keyword = null,
@@ -1553,6 +1553,34 @@ internal sealed record ActivityBufferPoolDatabaseDto(int DatabaseId, string Data
     double FreeSpaceMb, double SharePercent, long PageCount);
 internal sealed record ActivityBufferPoolSnapshotResult(List<ActivityBufferPoolDatabaseDto> Databases, double TotalCachedMb, double TotalDirtyMb,
     double TotalFreeSpaceMb, long TotalPages, bool Truncated, string? CapturedAt, long ElapsedMs, ActivityError? Error = null);
+
+/// <summary>queryStore.query (src/shared/query-store/schema.ts): DB-scoped parameterized Query Store read requests.</summary>
+internal sealed record QueryStoreQueryArgs(string ConnectionId, string RequestId, string Database, string Operation,
+    string? View = null, string? Window = null, string? Metric = null, string? Statistic = null, int? Top = null,
+    long? QueryId = null, long? PlanId = null, string? SearchText = null);
+internal sealed record QueryStoreError(string Code, string Message, bool Retryable);
+internal sealed record QueryStoreOptionsDto(int ActualState, string ActualStateDesc, int DesiredState, string DesiredStateDesc,
+    int ReadonlyReason, long CurrentStorageSizeMb, long MaxStorageSizeMb, long FlushIntervalSeconds, long IntervalLengthMinutes,
+    long StaleQueryThresholdDays, long MaxPlansPerQuery, string QueryCaptureModeDesc, string SizeBasedCleanupModeDesc,
+    string? WaitStatsCaptureModeDesc = null);
+internal sealed record QueryStoreCapabilitiesDto(bool SupportsWaitStats, bool CanRead, bool CanWrite, string? WriteBlockedReason = null);
+internal sealed record QueryStoreSummaryDto(long TotalQueries, long TotalPlans, long ForcedPlans, long FailedForcedPlans);
+internal sealed record QueryStoreRankedRowDto(long QueryId, int ObjectId, string? ObjectName, string SqlPreview, long Executions,
+    double MetricValue, double? RecentMetricValue, double? HistoryMetricValue, double? RegressionDelta, int PlanCount,
+    bool HasForcedPlan, bool HasForceFailure, string? LastExecutionTime);
+internal sealed record QueryStorePlanDto(long PlanId, long QueryId, bool IsForcedPlan, int ForceFailureCount,
+    string? LastForceFailureReasonDesc, bool IsTrivialPlan, bool IsParallelPlan, int CompatibilityLevel, string? EngineVersion,
+    long CountCompiles, string? LastExecutionTime, long Executions, double MetricValue, double AvgDurationMs, double AvgCpuMs,
+    double AvgLogicalReads, double? AvgWaitTimeMs = null);
+internal sealed record QueryStoreIntervalPointDto(long IntervalId, string StartTime, string EndTime, long PlanId, long Executions,
+    double MetricValue, double AvgDurationMs, double AvgCpuMs, double AvgLogicalReads, double? AvgWaitTimeMs = null);
+internal sealed record QueryStoreDetailDto(long QueryId, int ObjectId, string? ObjectName, string SqlText, bool? SqlTruncated,
+    List<QueryStorePlanDto> Plans, List<QueryStoreIntervalPointDto> Intervals, bool? IntervalsTruncated = null);
+internal sealed record QueryStorePlanXmlDto(long QueryId, long PlanId, string PlanXml, long XmlBytes);
+internal sealed record QueryStoreQueryResult(string Operation, string Database, long ElapsedMs,
+    QueryStoreOptionsDto? Options = null, QueryStoreCapabilitiesDto? Capabilities = null, QueryStoreSummaryDto? Summary = null,
+    List<QueryStoreRankedRowDto>? Rows = null, bool? Truncated = null, QueryStoreDetailDto? Detail = null,
+    QueryStorePlanXmlDto? Plan = null, QueryStoreError? Error = null);
 
 /// <summary>What the Connect dialog shows under a failed connection: SQL Server's error number, state and class (level), and
 /// the server that answered, plus <c>Reason</c> "certificate" when the server's TLS certificate was not trusted (the dialog

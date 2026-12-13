@@ -20,6 +20,8 @@ internal interface IActionHost
     /// <summary>An unopened, unpooled connection under the program name plus " - Object Actions", never retried, in master
     /// on box servers.</summary>
     SqlConnection Connection(string connectionId);
+    /// <summary>An unopened, unpooled connection scoped directly to <paramref name="database"/> (never cross-DB USE).</summary>
+    SqlConnection DatabaseConnection(string connectionId, string database) => Connection(connectionId);
     /// <summary>Opens it; a Kerberos token failure throws AUTH_KERBEROS (or AUTH_UNSUPPORTED), answered as a value.</summary>
     Task OpenAsync(SqlConnection connection, CancellationToken token);
     /// <summary>Clears every pool of the connection whose initial catalog is the database, so none of the backend's idle
@@ -327,6 +329,8 @@ internal sealed partial class ActionService : IDisposable
         if (ValidateAgentHistory(args, script) is { } historyTarget) return historyTarget;
         // Its Recycle of the Agent error log (AG-5b) likewise.
         if (ValidateAgentErrorLog(args, script) is { } errorLogTarget) return errorLogTarget;
+        // Query Store plan writes (QOL-18) validate themselves on database targets (force/unforce/remove).
+        if (ValidateQueryStorePlanAction(args) is { } qsTarget) return qsTarget;
         // SQL Server Agent's job verbs and service control (AG-2) validate themselves.
         if (ValidateAgent(args, script) is { } agentTarget) return agentTarget;
         // SQL Server Agent Properties (AG-8a) validates itself too.
@@ -531,6 +535,7 @@ internal sealed partial class ActionService : IDisposable
         if (args.Action == "credential") return ScriptCredential(args, target);
         if (target.Kind == "agentJob") return ScriptAgentJob(args, target);
         if (args.Action == "agentProperties") return ScriptAgentProperties(args);
+        if (IsQueryStoreAction(args.Action)) return ScriptQueryStorePlanAsync(args, target);
         // The restores' Script reads nothing: it is written from the request and the catalogue, on no connection and under no gate.
         if (catalog.Restore.Requests.Contains(args.Action))
         {
@@ -569,6 +574,7 @@ internal sealed partial class ActionService : IDisposable
         if (AgentServiceActions.Contains(args.Action)) return ExecuteAgentServiceAsync(args, token);
         if (args.Action == DeleteJobHistoryAction) return ExecuteAgentHistoryAsync(args, token);
         if (args.Action is RecycleErrorLogAction or RecycleServerErrorLogAction) return ExecuteRecycleErrorLogAsync(args, token);
+        if (IsQueryStoreAction(args.Action)) return ExecuteQueryStorePlanAsync(args, target, token);
         if (args.Action is ChangeJobOwnerAction or ChangeJobCategoryAction) return ExecuteChangeJobOwnerAsync(args, target, token);
         if (args.Action is "agentAlert" or "agentOperator" or AddRecommendedAlertsAction or NotifyOperatorAction || target.Kind is "agentAlert" or "agentOperator") return ExecuteAgentObjectRequestAsync(args, target, token);
         // Managed Instance refuses sp_set_sqlagent_properties (41905): refused before any connection opens, as the dialog opens read-only there.
@@ -610,7 +616,7 @@ internal sealed partial class ActionService : IDisposable
     /// action is the server file picker's listing, which checks its own engines first; it and Attach's file read take only the
     /// browse gate (own Browse), and Restore Database's reads of msdb and backup media only the restore gate (own Restore).</summary>
     private async Task<T> RunAsync<T>(string connectionId, string requestId, string? action, bool read, TimeSpan? budget, CancellationToken token,
-        Func<SqlConnection, ServerProfile, int, CancellationToken, Task<T>> work, Func<ActionError, T> failed, string reading = "Reading the object", OwnGate own = OwnGate.None)
+        Func<SqlConnection, ServerProfile, int, CancellationToken, Task<T>> work, Func<ActionError, T> failed, string reading = "Reading the object", OwnGate own = OwnGate.None, string? database = null)
     {
         var profile = host.Profile(connectionId);
         var served = profile.Explorer(explorer);
@@ -636,7 +642,7 @@ internal sealed partial class ActionService : IDisposable
                 OwnGate.Restore => ActionGate.Restore,
                 _ => read ? ActionGate.Read : action is not null && catalog.IsLong(action) ? ActionGate.Long : ActionGate.Execute
             };
-            var job = Task.Run(() => JobAsync(connectionId, gate, profile, served.Band, work, failed, jobSource), CancellationToken.None);
+            var job = Task.Run(() => JobAsync(connectionId, gate, profile, served.Band, work, failed, jobSource, database), CancellationToken.None);
             _ = job.ContinueWith(done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             if (gate == ActionGate.Long)
             {
@@ -661,7 +667,7 @@ internal sealed partial class ActionService : IDisposable
     }
 
     private async Task<T> JobAsync<T>(string connectionId, ActionGate kind, ServerProfile profile, int band, Func<SqlConnection, ServerProfile, int, CancellationToken, Task<T>> work,
-        Func<ActionError, T> failed, CancellationTokenSource jobSource)
+        Func<ActionError, T> failed, CancellationTokenSource jobSource, string? database = null)
     {
         Interlocked.Increment(ref activeJobs);
         try
@@ -685,7 +691,7 @@ internal sealed partial class ActionService : IDisposable
                 if (total is not null && !await total.WaitAsync(Options.GateWait, token)) throw Busy(kind, total: true);
                 try
                 {
-                    await using var connection = host.Connection(connectionId);
+                    await using var connection = database is null ? host.Connection(connectionId) : host.DatabaseConnection(connectionId, database);
                     try { await host.OpenAsync(connection, token); }
                     catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY") { return failed(ActionErrors.Create(catalog, error.Code, error.Message)); }
                     // Nothing ran yet, so the outcome is known: the action did not start.

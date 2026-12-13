@@ -654,6 +654,12 @@ if (args is ["--authentication-catalog-checks"])
     Console.WriteLine("Passed " + passed + " scripting, action and SSIS authentication catalog checks.");
     return;
 }
+if (args is ["--query-store-checks"])
+{
+    await QueryStoreChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " Query Store checks.");
+    return;
+}
 var liveGroup = LiveGroups.Parse(args);
 // Focused SQL Server lanes: their scratch and permission checks are required, never an offline-only or skipped success.
 if (args is [var lane and ("--activity-actions-live" or "--explorer-status-live" or "--server-files-live" or "--seams-live" or "--new-database-live" or "--action-progress-live" or "--attach-live" or "--restore-live" or "--logins-live" or "--login-listing-live" or "--database-state-live" or "--delete-live" or "--detach-live" or "--rename-database-live" or "--login-actions-live" or "--login-delete-live" or "--login-properties-live" or "--securables-live" or "--login-kinds-live")])
@@ -1051,6 +1057,7 @@ if (liveGroup is null)
         ("ActivityQuery", Sync(() => ActivityQueryChecks.Run(Check))),
         ("ActivityAction", () => ActivityActionChecks.RunAsync(Check, json)),
         ("ActivityMemory", () => ActivityMemoryChecks.RunAsync(Check, json)),
+        ("QueryStore", () => QueryStoreChecks.RunAsync(Check)),
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
         ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
         ("SsisCoreAudit", () => SsisCoreAuditChecks.RunAsync(Check)),

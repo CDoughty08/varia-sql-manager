@@ -19,13 +19,19 @@ const mark = (operator: ComparisonIndex['operators'][number]) => operator.status
 /** Owns exactly two immutable inputs. Each frozen input keeps one preparation scope for as long as it is held, so a swap
  * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs
  * or unmounting drops the scopes. Hiding detaches readers and releases cached models while in-flight parses settle. */
-export default function PlanComparison({ initialSnapshot, initialDocument, active = true, close }: { initialSnapshot?: string; initialDocument?: string; active?: boolean; close(): void }) {
+export default function PlanComparison({ initialSnapshot, initialDocument, initialInputs, active = true, close }: {
+  initialSnapshot?: string; initialDocument?: string; initialInputs?: readonly [ComparisonInput, ComparisonInput]; active?: boolean; close(): void
+}) {
   const { retainedPlans, documents, planPreparation, files, connections } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), docs = useServiceSnapshot(documents)
   const choices = useMemo(() => comparisonChoices(history.entries, docs.documents), [history.entries, docs.documents])
   const initial = initialSnapshot ? 'snapshot:' + initialSnapshot : initialDocument ? 'document:' + initialDocument : choices[0]?.id ?? ''
   const [picks, setPicks] = useState<[string, string]>([initial, choices.find(choice => choice.id !== initial)?.id ?? initial])
-  const [run, setRun] = useState<{ id: string; owner: string; inputs: [ComparisonInput, ComparisonInput]; scopes: [string, string] }>()
+  const [run, setRun] = useState<{ id: string; owner: string; inputs: [ComparisonInput, ComparisonInput]; scopes: [string, string] } | undefined>(() => {
+    if (!initialInputs) return undefined
+    const id = 'comparison:' + crypto.randomUUID()
+    return { id, owner: id, inputs: [initialInputs[0], initialInputs[1]], scopes: [id + ':input:0', id + ':input:1'] }
+  })
   const [comparison, setComparison] = useState<Comparison>()
   const [error, setError] = useState('')
   const [linked, setLinked] = useState(true)

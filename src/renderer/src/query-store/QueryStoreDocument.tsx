@@ -1,0 +1,608 @@
+import { useMemo, useState } from 'react'
+import {
+  queryStoreMetricSpecs,
+  queryStoreStateLabel,
+  queryStoreStatisticLabels,
+  queryStoreStatistics,
+  queryStoreViewSpecs,
+  queryStoreViews,
+  queryStoreWindowSpecs,
+  queryStoreWindows,
+  type QueryStoreAction,
+  type QueryStoreMetric,
+  type QueryStoreStatistic,
+  type QueryStoreView,
+  type QueryStoreWindow
+} from '../../../shared/query-store/catalog'
+import type { LocalTableData } from '../../../shared/results/local-table'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { LocalGrid } from '../grid/LocalGrid'
+import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
+import InlineError from '../kit/InlineError'
+import ScriptDrawer from '../kit/ScriptDrawer'
+import StateChipPopover, { type StateChipTone } from '../kit/StateChipPopover'
+import StatusPill from '../kit/StatusPill'
+import PlanViewer from '../plans/PlanViewer'
+import type { PlanSource } from '../plans/sources'
+import QueryStoreChart from './QueryStoreChart'
+import { formatQueryStoreMetricValue, isProductionTarget, type QueryStoreDocumentState } from './QueryStoreService'
+
+function stateTone(actualState: number | undefined): StateChipTone {
+  if (actualState === 2) return 'success'
+  if (actualState === 1) return 'warning'
+  if (actualState === 3) return 'error'
+  return 'info'
+}
+
+function buildRankedTable(doc: QueryStoreDocumentState): LocalTableData {
+  const metricLabel = `${queryStoreStatisticLabels[doc.statistic]} ${queryStoreMetricSpecs[doc.metric].label}`
+  const isRegressed = doc.view === 'regressed'
+  const columns: LocalTableData['columns'] = [
+    { name: 'Query ID', kind: 'number' },
+    { name: 'Object' },
+    { name: 'SQL Preview' },
+    { name: 'Executions', kind: 'number' },
+    { name: metricLabel, kind: 'number' },
+    ...isRegressed ? [{ name: 'Delta', kind: 'number' as const }] : [],
+    { name: 'Plans', kind: 'number' },
+    { name: 'Plan State' }
+  ]
+  const rows = doc.rows.map(row => [
+    String(row.queryId),
+    row.objectName ?? '(ad-hoc)',
+    row.sqlPreview,
+    row.executions.toLocaleString(),
+    formatQueryStoreMetricValue(doc.metric, row.metricValue),
+    ...isRegressed ? [row.regressionDelta !== undefined ? `+${formatQueryStoreMetricValue(doc.metric, row.regressionDelta)}` : '—'] : [],
+    String(row.planCount),
+    row.hasForceFailure ? 'Force Failed' : row.hasForcedPlan ? 'Forced' : 'Auto'
+  ])
+  return { columns, rows }
+}
+
+function buildOverviewOptionsTable(doc: QueryStoreDocumentState): LocalTableData {
+  const opt = doc.options
+  if (!opt) return { columns: [{ name: 'Option' }, { name: 'Value' }], rows: [] }
+  const rows: (string | null)[][] = [
+    ['Operation Mode (Actual)', opt.actualStateDesc],
+    ['Operation Mode (Desired)', opt.desiredStateDesc],
+    ['Storage Used', `${opt.currentStorageSizeMb.toLocaleString()} MB / ${opt.maxStorageSizeMb.toLocaleString()} MB`],
+    ['Query Capture Mode', opt.queryCaptureModeDesc],
+    ['Size-Based Cleanup Mode', opt.sizeBasedCleanupModeDesc],
+    ['Data Flush Interval', `${opt.flushIntervalSeconds.toLocaleString()} s`],
+    ['Statistics Collection Interval', `${opt.intervalLengthMinutes.toLocaleString()} min`],
+    ['Stale Query Threshold', `${opt.staleQueryThresholdDays.toLocaleString()} days`],
+    ['Max Plans Per Query', opt.maxPlansPerQuery.toLocaleString()],
+    ...opt.waitStatsCaptureModeDesc ? [['Wait Stats Capture Mode', opt.waitStatsCaptureModeDesc]] : []
+  ]
+  return { columns: [{ name: 'Option' }, { name: 'Value' }], rows }
+}
+
+export default function QueryStoreDocument({ documentId }: { readonly documentId: string }) {
+  const { queryStore, documents } = useWorkbench()
+  const doc = useServiceSelector(queryStore, s => s.documents[documentId])
+  const [statusPopoverOpen, setStatusPopoverOpen] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<{ readonly action: QueryStoreAction; readonly queryId: number; readonly planId: number } | undefined>()
+
+  const rankedTable = useMemo(() => doc ? buildRankedTable(doc) : { columns: [], rows: [] }, [doc?.rows, doc?.metric, doc?.statistic, doc?.view])
+  const rankedRowKeys = useMemo(() => doc?.rows.map(r => String(r.queryId)) ?? [], [doc?.rows])
+  const overviewTable = useMemo(() => doc ? buildOverviewOptionsTable(doc) : { columns: [], rows: [] }, [doc?.options])
+
+  const selectedPlan = useMemo(() => doc?.detail?.plans.find(p => p.planId === doc.selectedPlanId), [doc?.detail, doc?.selectedPlanId])
+  const availableMetrics = useMemo(() => doc ? queryStore.availableMetrics(documentId) : [], [doc?.capabilities, doc?.serverMajor, doc?.engineEdition, documentId, queryStore])
+
+  const planSources = useMemo<readonly PlanSource[]>(() => {
+    if (!doc?.planXml || doc.selectedQueryId === undefined || doc.selectedPlanId === undefined) return []
+    const xml = doc.planXml
+    return [{
+      key: `qs:${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`,
+      label: `Plan #${doc.selectedPlanId}`,
+      read: async () => xml
+    }]
+  }, [doc?.planXml, doc?.selectedQueryId, doc?.selectedPlanId, documentId])
+
+  if (!doc) {
+    return (
+      <div className="qs-root" data-query-store="">
+        <EmptyState icon="graph" title="Query Store unavailable" detail="This Query Store document is no longer open." />
+      </div>
+    )
+  }
+
+  const modeLabel = queryStoreStateLabel(doc.options?.actualState) ?? (doc.loadingOverview ? 'Loading…' : 'Unknown')
+  const isProd = isProductionTarget(doc.environment)
+  const canWrite = doc.capabilities?.canWrite ?? false
+  const writeReason = doc.capabilities?.writeBlockedReason
+  const hasMultiplePlans = (doc.detail?.plans.length ?? 0) >= 2
+  const otherPlans = (doc.detail?.plans ?? []).filter(p => p.planId !== doc.selectedPlanId)
+
+  const handlePlanWrite = (action: QueryStoreAction) => {
+    if (doc.selectedQueryId === undefined || doc.selectedPlanId === undefined) return
+    if (isProd || action === 'queryStoreRemovePlan') {
+      setConfirmAction({ action, queryId: doc.selectedQueryId, planId: doc.selectedPlanId })
+      return
+    }
+    void queryStore.executePlanAction(documentId, action, doc.selectedQueryId, doc.selectedPlanId)
+  }
+
+  const confirmAndRun = () => {
+    if (!confirmAction) return
+    const target = confirmAction
+    setConfirmAction(undefined)
+    void queryStore.executePlanAction(documentId, target.action, target.queryId, target.planId)
+  }
+
+  const primaryError = doc.overviewError ?? doc.rankedError
+  const qsOff = doc.options?.actualState === 0
+
+  return (
+    <div className="qs-root document-frame" data-query-store="">
+      {/* Single-row zero-shift toolbar */}
+      <header className="qs-toolbar" role="toolbar" aria-label="Query Store controls">
+        <div className="qs-toolbar-group">
+          <label className="qs-control">
+            <span className="qs-control-label">View</span>
+            <select
+              aria-label="Query Store view"
+              value={doc.view}
+              onChange={e => queryStore.setView(documentId, e.target.value as QueryStoreView)}
+            >
+              {queryStoreViews.map(v => (
+                <option key={v} value={v}>{queryStoreViewSpecs[v].label}</option>
+              ))}
+            </select>
+          </label>
+
+          {doc.view !== 'overview' && (
+            <>
+              <label className="qs-control">
+                <span className="qs-control-label">Window</span>
+                <select
+                  aria-label="Time window"
+                  value={doc.window}
+                  onChange={e => queryStore.setWindow(documentId, e.target.value as QueryStoreWindow)}
+                >
+                  {queryStoreWindows.map(w => (
+                    <option key={w} value={w}>{queryStoreWindowSpecs[w].label}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="qs-control">
+                <span className="qs-control-label">Metric</span>
+                <select
+                  aria-label="Metric"
+                  value={doc.metric}
+                  onChange={e => queryStore.setMetric(documentId, e.target.value as QueryStoreMetric)}
+                >
+                  {availableMetrics.map(m => (
+                    <option key={m} value={m}>{queryStoreMetricSpecs[m].label}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="qs-control">
+                <span className="qs-control-label">Statistic</span>
+                <select
+                  aria-label="Statistic"
+                  value={doc.statistic}
+                  onChange={e => queryStore.setStatistic(documentId, e.target.value as QueryStoreStatistic)}
+                >
+                  {queryStoreStatistics.map(s => (
+                    <option key={s} value={s}>{queryStoreStatisticLabels[s]}</option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
+
+          {doc.view === 'tracked' && (
+            <form
+              className="qs-search-form"
+              onSubmit={e => { e.preventDefault(); queryStore.submitTrackedSearch(documentId) }}
+            >
+              <input
+                type="search"
+                className="qs-search-input"
+                aria-label="Query ID or SQL text"
+                placeholder="Query ID or SQL text…"
+                value={doc.searchText}
+                onChange={e => queryStore.setSearchText(documentId, e.target.value)}
+              />
+              <button type="submit" className="qs-btn">Find</button>
+            </form>
+          )}
+        </div>
+
+        <div className="qs-toolbar-end">
+          <span className="qs-db-badge" title={`${doc.serverLabel} / ${doc.database}`}>
+            <Icon name="database" />
+            <span>{doc.database}</span>
+          </span>
+
+          <StateChipPopover
+            open={statusPopoverOpen}
+            onOpenChange={setStatusPopoverOpen}
+            tone={stateTone(doc.options?.actualState)}
+            placement="below"
+            align="end"
+            triggerAriaLabel={`Query Store status: ${modeLabel}`}
+            triggerContent={
+              <StatusPill
+                tone={doc.options?.actualState === 2 ? 'success' : doc.options?.actualState === 1 ? 'warning' : doc.options?.actualState === 3 ? 'critical' : 'neutral'}
+                label={modeLabel}
+                size="small"
+              />
+            }
+            popoverAriaLabel="Query Store status details"
+          >
+            <div className="qs-status-popover">
+              <strong>Query Store · {doc.database}</strong>
+              <p>Mode: {doc.options?.actualStateDesc ?? modeLabel}</p>
+              {doc.options && (
+                <p>Storage: {doc.options.currentStorageSizeMb.toLocaleString()} / {doc.options.maxStorageSizeMb.toLocaleString()} MB</p>
+              )}
+              {doc.capabilities && !doc.capabilities.supportsWaitStats && (
+                <p>Wait Time statistics are unavailable on SQL Server 2016 (requires SQL Server 2017+ or Azure SQL).</p>
+              )}
+              {writeReason && <p>{writeReason}</p>}
+            </div>
+          </StateChipPopover>
+
+          <button
+            type="button"
+            className="qs-btn"
+            onClick={() => void queryStore.refresh(documentId)}
+            disabled={doc.loadingOverview || doc.loadingRanked}
+            title="Refresh Query Store data"
+          >
+            <Icon name="refresh" />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main dashboard surface */}
+      <div className="qs-body">
+        {primaryError && !doc.rows.length && doc.view !== 'overview' ? (
+          <div className="qs-empty-surface">
+            <InlineError
+              message={primaryError.message}
+              code={primaryError.code}
+              actions={primaryError.retryable ? [{ label: 'Retry', run: () => { void queryStore.refresh(documentId) } }] : []}
+            />
+          </div>
+        ) : qsOff && doc.view !== 'overview' ? (
+          <div className="qs-empty-surface">
+            <EmptyState
+              icon="graph"
+              title="Query Store is Off"
+              detail={`Query Store is currently disabled for ${doc.database}. Enable Query Store in Database Properties or via ALTER DATABASE [${doc.database}] SET QUERY_STORE = ON to capture runtime statistics and execution plans.`}
+              actions={[{ label: 'View Overview', primary: true, run: () => queryStore.setView(documentId, 'overview') }]}
+            />
+          </div>
+        ) : doc.view === 'overview' ? (
+          <section className="qs-overview" aria-label="Query Store Overview">
+            {doc.overviewError ? (
+              <div className="qs-empty-surface">
+                <InlineError message={doc.overviewError.message} code={doc.overviewError.code} actions={doc.overviewError.retryable ? [{ label: 'Retry', run: () => { void queryStore.refresh(documentId) } }] : []} />
+              </div>
+            ) : (
+              <>
+                <div className="qs-kpi-strip">
+                  <div className="qs-kpi-card">
+                    <span className="qs-kpi-label">Operation Mode</span>
+                    <strong className="qs-kpi-value">{modeLabel}</strong>
+                    <span className="qs-kpi-sub">Desired: {doc.options?.desiredStateDesc ?? '—'}</span>
+                  </div>
+                  <div className="qs-kpi-card">
+                    <span className="qs-kpi-label">Storage Used</span>
+                    <strong className="qs-kpi-value">
+                      {doc.options ? `${doc.options.currentStorageSizeMb.toLocaleString()} MB` : '—'}
+                    </strong>
+                    <span className="qs-kpi-sub">
+                      {doc.options ? `of ${doc.options.maxStorageSizeMb.toLocaleString()} MB max` : '—'}
+                    </span>
+                  </div>
+                  <div className="qs-kpi-card">
+                    <span className="qs-kpi-label">Tracked Queries</span>
+                    <strong className="qs-kpi-value">{doc.summary ? doc.summary.totalQueries.toLocaleString() : '—'}</strong>
+                    <span className="qs-kpi-sub">{doc.summary ? `${doc.summary.totalPlans.toLocaleString()} plans stored` : '—'}</span>
+                  </div>
+                  <div className="qs-kpi-card">
+                    <span className="qs-kpi-label">Forced Plans</span>
+                    <strong className="qs-kpi-value">{doc.summary ? doc.summary.forcedPlans.toLocaleString() : '—'}</strong>
+                    <span className="qs-kpi-sub">
+                      {doc.summary && doc.summary.failedForcedPlans > 0
+                        ? `${doc.summary.failedForcedPlans.toLocaleString()} with force failures`
+                        : 'No force failures'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="qs-overview-jumps" role="group" aria-label="Open Query Store view">
+                  {(['regressed', 'topResource', 'tracked', 'forcedPlans'] as const).map(v => (
+                    <button key={v} type="button" className="qs-btn" onClick={() => queryStore.setView(documentId, v)}>
+                      {queryStoreViewSpecs[v].label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="qs-overview-grid">
+                  <LocalGrid
+                    table={overviewTable}
+                    label="Query Store configuration"
+                    preset="page"
+                    sortable={false}
+                    empty="No Query Store options available."
+                    suggestedName={`QueryStore_Options_${doc.database}`}
+                  />
+                </div>
+              </>
+            )}
+          </section>
+        ) : (
+          <div className="qs-split">
+            {/* Ranked queries pane using virtual GridView (LocalGrid) */}
+            <section className="qs-ranked-pane" aria-label="Ranked queries">
+              <div className="qs-pane-head">
+                <span className="qs-pane-title">{queryStoreViewSpecs[doc.view].label}</span>
+                <span className="qs-pane-meta">
+                  {doc.loadingRanked ? 'Loading…' : `${doc.rows.length.toLocaleString()} ${doc.rows.length === 1 ? 'query' : 'queries'}${doc.rowsTruncated ? ' (top 200 cap)' : ''}`}
+                </span>
+              </div>
+              <div className="qs-grid-wrap">
+                <LocalGrid
+                  table={rankedTable}
+                  label="Query Store ranked queries"
+                  preset="page"
+                  fill
+                  sortable
+                  filterable
+                  rowKeys={rankedRowKeys}
+                  empty={doc.loadingRanked ? 'Loading Query Store queries…' : 'No matching queries in the selected time window.'}
+                  suggestedName={`QueryStore_${doc.view}_${doc.database}`}
+                  onActiveRow={(index: number | undefined) => {
+                    if (index !== undefined && doc.rows[index]) {
+                      queryStore.selectQuery(documentId, doc.rows[index].queryId)
+                    }
+                  }}
+                />
+              </div>
+            </section>
+
+            {/* Detail pane: Plan Timeline ChartView + Plan Actions + Embedded PlanViewer */}
+            <section className="qs-detail-pane" aria-label="Selected query plans and execution plan">
+              {doc.selectedQueryId === undefined ? (
+                <div className="qs-empty-surface">
+                  <EmptyState icon="execution-plan" title="Select a query" detail="Choose a query from the ranked list to inspect its execution plans, timeline, and force plan controls." />
+                </div>
+              ) : doc.detailError ? (
+                <div className="qs-empty-surface">
+                  <InlineError message={doc.detailError.message} code={doc.detailError.code} actions={doc.detailError.retryable ? [{ label: 'Retry', run: () => { void queryStore.loadDetail(documentId, doc.selectedQueryId!) } }] : []} />
+                </div>
+              ) : (
+                <>
+                  <div className="qs-chart-section">
+                    <QueryStoreChart
+                      plans={doc.detail?.plans ?? []}
+                      intervals={doc.detail?.intervals ?? []}
+                      metric={doc.metric}
+                      selectedPlanId={doc.selectedPlanId}
+                      onSelectPlan={planId => queryStore.selectPlan(documentId, planId)}
+                    />
+                  </div>
+
+                  {/* Plan action bar */}
+                  <div className="qs-plan-bar" role="toolbar" aria-label="Plan actions">
+                    <div className="qs-plan-bar-left">
+                      <span className="qs-plan-summary">
+                        <strong>Query #{doc.selectedQueryId}</strong>
+                        {doc.detail?.objectName && <span className="qs-muted"> · {doc.detail.objectName}</span>}
+                        {selectedPlan && (
+                          <span className="qs-muted">
+                            {' '}· Plan #{selectedPlan.planId} ({selectedPlan.executions.toLocaleString()} execs, avg {formatQueryStoreMetricValue('duration', selectedPlan.avgDurationMs)})
+                          </span>
+                        )}
+                      </span>
+                      {selectedPlan?.isForcedPlan && <StatusPill tone="success" label="Forced" size="small" />}
+                      {selectedPlan && selectedPlan.forceFailureCount > 0 && (
+                        <StatusPill
+                          tone="critical"
+                          label={`Force Failed (${selectedPlan.forceFailureCount})`}
+                          title={selectedPlan.lastForceFailureReasonDesc}
+                          size="small"
+                        />
+                      )}
+                    </div>
+
+                    <div className="qs-plan-bar-actions">
+                      {hasMultiplePlans && (
+                        <label className="qs-compare-picker">
+                          <span className="qs-control-label">vs</span>
+                          <select
+                            aria-label="Plan to compare against"
+                            value={doc.comparePlanId ?? ''}
+                            onChange={e => queryStore.setComparePlan(documentId, e.target.value ? Number(e.target.value) : undefined)}
+                          >
+                            {otherPlans.map(p => (
+                              <option key={p.planId} value={p.planId}>
+                                Plan #{p.planId}{p.isForcedPlan ? ' (Forced)' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+
+                      <button
+                        type="button"
+                        className="qs-btn qs-btn-primary"
+                        disabled={!hasMultiplePlans || doc.selectedPlanId === undefined || doc.comparePlanId === undefined}
+                        title={hasMultiplePlans ? 'Open native side-by-side Pixi Plan Comparison' : 'Requires at least 2 plans for this query'}
+                        onClick={() => void queryStore.comparePlans(documentId)}
+                      >
+                        <Icon name="git-compare" />
+                        <span>Compare Plans…</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="qs-btn"
+                        disabled={!doc.detail?.sqlText}
+                        onClick={() => queryStore.openSqlInQueryTab(documentId)}
+                        title="Open this query's SQL text in a new query tab"
+                      >
+                        <Icon name="file-code" />
+                        <span>Open SQL</span>
+                      </button>
+
+                      {selectedPlan && (
+                        selectedPlan.isForcedPlan ? (
+                          <button
+                            type="button"
+                            className="qs-btn"
+                            disabled={!canWrite || doc.executingAction}
+                            title={writeReason ?? `Unforce plan #${selectedPlan.planId} via ActionService`}
+                            onClick={() => handlePlanWrite('queryStoreUnforcePlan')}
+                          >
+                            <Icon name="unlock" />
+                            <span>Unforce Plan</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="qs-btn"
+                            disabled={!canWrite || doc.executingAction}
+                            title={writeReason ?? `Force plan #${selectedPlan.planId} via ActionService`}
+                            onClick={() => handlePlanWrite('queryStoreForcePlan')}
+                          >
+                            <Icon name="pass" />
+                            <span>Force Plan</span>
+                          </button>
+                        )
+                      )}
+
+                      {selectedPlan && (
+                        <button
+                          type="button"
+                          className="qs-btn"
+                          disabled={!canWrite || doc.executingAction}
+                          title={writeReason ?? `Remove plan #${selectedPlan.planId} from Query Store`}
+                          onClick={() => handlePlanWrite('queryStoreRemovePlan')}
+                        >
+                          <Icon name="trash" />
+                          <span>Remove Plan</span>
+                        </button>
+                      )}
+
+                      {selectedPlan && (
+                        <button
+                          type="button"
+                          className="qs-btn"
+                          onClick={() => {
+                            const action: QueryStoreAction = selectedPlan.isForcedPlan ? 'queryStoreUnforcePlan' : 'queryStoreForcePlan'
+                            void queryStore.previewActionScript(documentId, action, doc.selectedQueryId!, selectedPlan.planId)
+                          }}
+                          title="Preview T-SQL in Script drawer"
+                        >
+                          <Icon name="code" />
+                          <span>Script</span>
+                        </button>
+                      )}
+
+                      {confirmAction && (
+                        <StateChipPopover
+                          open={true}
+                          onOpenChange={open => { if (!open) setConfirmAction(undefined) }}
+                          tone="warning"
+                          placement="below"
+                          align="end"
+                          triggerAriaLabel="Confirm Query Store plan action"
+                          triggerContent={<StatusPill tone="warning" label={isProd ? 'Confirm PROD Action' : 'Confirm Remove'} size="small" />}
+                          popoverAriaLabel="Confirm Query Store plan modification"
+                        >
+                          <div className="qs-confirm-popover">
+                            <strong>
+                              {confirmAction.action === 'queryStoreForcePlan'
+                                ? `Force Plan #${confirmAction.planId}`
+                                : confirmAction.action === 'queryStoreUnforcePlan'
+                                  ? `Unforce Plan #${confirmAction.planId}`
+                                  : `Remove Plan #${confirmAction.planId}`}
+                            </strong>
+                            <p>
+                              {isProd ? `Production database "${doc.database}": ` : ''}
+                              Execute {confirmAction.action === 'queryStoreForcePlan' ? 'sp_query_store_force_plan' : confirmAction.action === 'queryStoreUnforcePlan' ? 'sp_query_store_unforce_plan' : 'sp_query_store_remove_plan'} for Query #{confirmAction.queryId}?
+                            </p>
+                            <div className="qs-confirm-actions">
+                              <button type="button" className="qs-btn qs-btn-primary" onClick={confirmAndRun}>Confirm &amp; Execute</button>
+                              <button
+                                type="button"
+                                className="qs-btn"
+                                onClick={() => {
+                                  const target = confirmAction
+                                  setConfirmAction(undefined)
+                                  void queryStore.previewActionScript(documentId, target.action, target.queryId, target.planId)
+                                }}
+                              >
+                                Script Instead
+                              </button>
+                              <button type="button" className="qs-btn" onClick={() => setConfirmAction(undefined)}>Cancel</button>
+                            </div>
+                          </div>
+                        </StateChipPopover>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Embedded native Pixi PlanViewer */}
+                  <div className="qs-plan-viewer-wrap">
+                    {doc.planXmlError ? (
+                      <div className="qs-empty-surface">
+                        <InlineError message={doc.planXmlError.message} code={doc.planXmlError.code}
+                          actions={doc.planXmlError.retryable ? [{ label: 'Retry', run: () => { if (doc.selectedQueryId !== undefined && doc.selectedPlanId !== undefined) void queryStore.loadPlanXml(documentId, doc.selectedQueryId, doc.selectedPlanId) } }] : []} />
+                      </div>
+                    ) : planSources.length > 0 ? (
+                      <PlanViewer
+                        key={`${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`}
+                        sources={planSources}
+                        identity={`queryStore:${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`}
+                        connectionId={doc.connectionId}
+                        database={doc.database}
+                        compact
+                        openQueryTab={(sql, target) => {
+                          documents.newQuery(sql, target.title, target.connectionId ?? doc.connectionId, target.database ?? doc.database, false)
+                          documents.focusActive()
+                        }}
+                      />
+                    ) : (
+                      <div className="qs-empty-surface">
+                        <EmptyState
+                          icon="execution-plan"
+                          title={doc.loadingPlanXml ? 'Loading execution plan…' : 'No plan XML available'}
+                          detail={doc.loadingPlanXml ? 'Fetching Showplan XML from Query Store.' : 'Select a plan to view its graphical execution plan.'}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </section>
+          </div>
+        )}
+      </div>
+
+      {/* Docked ActionService T-SQL ScriptDrawer */}
+      <ScriptDrawer
+        id={documentId}
+        open={doc.script.open}
+        size={doc.script.size}
+        content={doc.script.content}
+        notice={doc.script.notice}
+        onToggle={() => queryStore.toggleScriptDrawer(documentId)}
+        onResize={size => queryStore.resizeScriptDrawer(documentId, size)}
+        onDeliver={dest => void queryStore.deliverActionScript(documentId, dest)}
+      />
+    </div>
+  )
+}

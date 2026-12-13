@@ -93,7 +93,7 @@ A database expands only while it is online (or in emergency mode). Expanding one
 | Programmability › Defaults | `defaults` | — | Yes | Default (`defaults`) | Name, Schema |
 | Programmability › Plan Guides | `planGuides` | — | Yes | Plan Guide (`planGuides`) | Name |
 | Programmability › Sequences | `sequences` | — | Yes | Sequence (`sequences`) | Name, Schema, Owner, Creation Date |
-| Query Store | — | 2016 (13) | — | Planned | — |
+| Query Store | `queryStore` | 2016 (13) | Yes | Query Store View (`queryStoreViews`) | — |
 | Service Broker | — | — | — | Planned | — |
 | Storage | `storage` | — | Yes | — | — |
 | Storage › Full Text Catalogs | `fullTextCatalogs` | — | Yes | Full-Text Catalog (`fullTextCatalogs`) | Name |
@@ -245,7 +245,7 @@ a job, alert, operator or proxy name unquoted, as the msdb procedures take it. T
 | Unassigned Proxies | `agentUnassignedProxies` | SQL Server Agent platforms `windows`, `linux` |
 | Error Logs | `agentErrorLogs` | SQL Server Agent platforms `windows`, `linux`, `managedInstance` |
 
-## Node kinds (74)
+## Node kinds (75)
 
 Icons are ids of the [icon registry](icons.md): Varia's own stroke icons or codicons. Folders show `folder` (`folder-opened` while expanded).
 Inserts is what dragging the node into a query or Copy Name produces; names are bracket-quoted with `]` doubled.
@@ -284,6 +284,7 @@ Inserts is what dragging the node into a query or Copy Name produces; names are 
 | `partitionFunction` | Partition Function | `databaseObject` | `symbol-ruler` | PartitionFunction | Yes | `[name]` |
 | `searchPropertyList` | Search Property List | `databaseObject` | `list-flat` | SearchPropertyList | Yes | `[name]` |
 | `planGuide` | Plan Guide | `databaseObject` | `milestone` | PlanGuide | Yes | `[name]` |
+| `queryStoreView` | Query Store View | `databaseObject` | `graph` | — | No | — |
 | `table` | Table | `schemaObject` | `table`; `history` → `history`; `ledgerHistory` → `history`; `updatableLedger` → `verified`; `appendOnlyLedger` → `verified`; `graphNode` → `type-hierarchy`; `graphEdge` → `git-compare`; `fileTable` → `file`; `external` → `cloud`; `droppedLedger` → `trash` | Table | Yes | `[schema].[name]` |
 | `view` | View | `schemaObject` | `view`; `ledger` → `verified`; `droppedLedger` → `trash` | View | Yes | `[schema].[name]` |
 | `synonym` | Synonym | `schemaObject` | `link` | Synonym | Yes | `[schema].[name]` |
@@ -342,7 +343,7 @@ lengths (`src/shared/bigquery/names.ts`) instead, a column's name being its dot-
 | `server` | — | `database`, `schema`, `name`, `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `server`, `agent`, `agentJobActivity` |
 | `serverObject` | `name` | `database`, `schema`, `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `login`, `serverRole`, `credential`, `cryptographicProvider`, `audit`, `serverAuditSpecification`, `backupDevice`, `linkedServer`, `serverTrigger`, `serverErrorLog`, `agentJob`, `agentAlert`, `agentOperator`, `agentProxySubsystem`, `agentProxy`, `agentErrorLog` |
 | `database` | `name` | `database`, `schema`, `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `database` |
-| `databaseObject` | `database`, `name` | `schema`, `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `user`, `databaseRole`, `applicationRole`, `schema`, `assembly`, `asymmetricKey`, `certificate`, `symmetricKey`, `columnMasterKey`, `columnEncryptionKey`, `databaseAuditSpecification`, `databaseTrigger`, `externalDataSource`, `externalFileFormat`, `fullTextCatalog`, `fullTextStoplist`, `partitionScheme`, `partitionFunction`, `searchPropertyList`, `planGuide` |
+| `databaseObject` | `database`, `name` | `schema`, `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `user`, `databaseRole`, `applicationRole`, `schema`, `assembly`, `asymmetricKey`, `certificate`, `symmetricKey`, `columnMasterKey`, `columnEncryptionKey`, `databaseAuditSpecification`, `databaseTrigger`, `externalDataSource`, `externalFileFormat`, `fullTextCatalog`, `fullTextStoplist`, `partitionScheme`, `partitionFunction`, `searchPropertyList`, `planGuide`, `queryStoreView` |
 | `schemaObject` | `database`, `schema`, `name` | `parent`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `table`, `view`, `synonym`, `procedure`, `function`, `sequence`, `type`, `tableType`, `xmlSchemaCollection`, `rule`, `default`, `securityPolicy` |
 | `child` | `database`, `parent`, `name` | `schema`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `column`, `key`, `constraint`, `trigger`, `index`, `statistic`, `parameter` |
 | `childUnnamed` | `database`, `parent` | `schema`, `name`, `ssisFolder`, `ssisProject`, `project`, `dataset`, `table` | `returnValue` |

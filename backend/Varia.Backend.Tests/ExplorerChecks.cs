@@ -94,10 +94,10 @@ internal static class ExplorerChecks
     private static void Catalog(Action<bool, string> check)
     {
         var catalog = ExplorerCatalog.Current;
-        check(catalog.FolderIds.Count == 91 && catalog.Kinds.Count() == 74 && catalog.Kinds.Count(kind => kind.BigQuery) == 9 && catalog.CloudEditions.SetEquals([5, 6, 9, 11, 12]), "the embedded Object Explorer catalogue loads");
+        check(catalog.FolderIds.Count == 92 && catalog.Kinds.Count() == 75 && catalog.Kinds.Count(kind => kind.BigQuery) == 9 && catalog.CloudEditions.SetEquals([5, 6, 9, 11, 12]), "the embedded Object Explorer catalogue loads");
         var lists = SqlListings(catalog).Select(listing => listing.Query).ToHashSet();
-        var queries = ExplorerQueries.All.Keys.Append("historyTable").Concat(AgentListings.ReaderLists).Concat(Varia.Backend.BigQuery.BigQueryService.Lists).ToHashSet();
-        check(queries.SetEquals(catalog.Queries) && lists.All(list => ExplorerQueries.All.ContainsKey(list) || AgentListings.ReaderLists.Contains(list) || Varia.Backend.BigQuery.BigQueryService.Lists.Contains(list))
+        var queries = ExplorerQueries.All.Keys.Append("historyTable").Concat(AgentListings.ReaderLists).Concat(QueryStoreListings.Lists).Concat(Varia.Backend.BigQuery.BigQueryService.Lists).ToHashSet();
+        check(queries.SetEquals(catalog.Queries) && lists.All(list => ExplorerQueries.All.ContainsKey(list) || AgentListings.ReaderLists.Contains(list) || QueryStoreListings.Lists.Contains(list) || Varia.Backend.BigQuery.BigQueryService.Lists.Contains(list))
             && ExplorerQueries.All.Keys.Concat(Varia.Backend.BigQuery.BigQueryService.Lists).All(lists.Contains),
             "every catalogue query is implemented and every implemented query is listed by a folder or a kind");
         check(catalog.Kinds.Any(kind => kind.HistoryLookup.Count > 0), "the history row's query is referenced through historyLookup");
@@ -130,7 +130,7 @@ internal static class ExplorerChecks
         check(catalog.FolderOwnerKinds("columns").SequenceEqual(["table", "view", "function", "tableType"]) && catalog.FolderOwnerKinds("logins").SequenceEqual(["server"]),
             "folder owners come from the kinds' folder sets");
         var box16 = new ExplorerProfile(16, false);
-        check(Names(catalog.GroupedDatabaseFolders(box16)) == "externalResources,programmability,storage,databaseSecurity" && Names(catalog.SchemaGroupFolders(box16)) == "tables,views,synonyms,programmability"
+        check(Names(catalog.GroupedDatabaseFolders(box16)) == "externalResources,programmability,queryStore,storage,databaseSecurity" && Names(catalog.SchemaGroupFolders(box16)) == "tables,views,synonyms,programmability"
             && Names(catalog.Subfolders("programmability", "schema", false, box16)) == "storedProcedures,functions,types,rules,defaults,sequences"
             && Names(catalog.Subfolders("programmability", "database", true, box16)) == "databaseTriggers,assemblies,planGuides"
             && Names(catalog.Subfolders("programmability", "database", false, box16)) == Names(catalog.Subfolders("programmability", box16))
