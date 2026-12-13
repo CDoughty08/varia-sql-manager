@@ -845,8 +845,13 @@ internal static class SqlFormatCore
                     remaining -= VisualWidthOf(text.Value, config.TabWidth);
                     break;
                 case TrailingBlockCommentDoc blk:
-                    remaining -= 1 + VisualWidthOf(blk.BlockText, config.TabWidth);
+                {
+                    var convertsToLine = TrailingBlockConvertsToLineInFits(probe, outerStack, outerIdx, config);
+                    remaining -= convertsToLine
+                        ? blk.Gap + VisualWidthOf(blk.LineText, config.TabWidth)
+                        : 1 + VisualWidthOf(blk.BlockText, config.TabWidth);
                     break;
+                }
                 case VerbatimDoc verbatim:
                     if (verbatim.Value.Contains('\n')) return false;
                     remaining -= VisualWidthOf(verbatim.Value, config.TabWidth);
@@ -890,6 +895,58 @@ internal static class SqlFormatCore
             }
         }
         return remaining >= 0;
+    }
+
+    /// <summary>
+    /// M1: Determines whether a <see cref="TrailingBlockCommentDoc"/> encountered during <see cref="Fits"/>
+    /// will convert to a line comment before the next line break (or allowed EOF), matching <see cref="Print"/>
+    /// so Pass 1 width probing agrees identically with Pass 2 <see cref="LineSuffixDoc"/> width probing.
+    /// </summary>
+    private static bool TrailingBlockConvertsToLineInFits(
+        Stack<Command> probe,
+        List<Command> outerStack,
+        int outerIdx,
+        DocPrintConfig config)
+    {
+        var lookahead = new Stack<Command>();
+        var probeArr = probe.ToArray();
+        for (var k = probeArr.Length - 1; k >= 0; k--)
+            lookahead.Push(probeArr[k]);
+        var oIdx = outerIdx;
+
+        while (lookahead.Count > 0 || oIdx >= 0)
+        {
+            var c = lookahead.Count > 0 ? lookahead.Pop() : outerStack[oIdx--];
+            switch (c.Doc)
+            {
+                case EmptyDoc:
+                    break;
+                case TextDoc text when string.IsNullOrWhiteSpace(text.Value):
+                    break;
+                case LineDoc line:
+                    if (line.Hard || c.Mode == Mode.Break) return true;
+                    break;
+                case BlankLinesDoc:
+                case BlankLineMarkerDoc:
+                    return true;
+                case ConcatDoc concat:
+                    for (var i = concat.Parts.Count - 1; i >= 0; i--)
+                        lookahead.Push(c with { Doc = concat.Parts[i] });
+                    break;
+                case IndentDoc ind:
+                    lookahead.Push(c with { Doc = ind.Content });
+                    break;
+                case AlignDoc align:
+                    lookahead.Push(c with { Doc = align.Content });
+                    break;
+                case GroupDoc group:
+                    lookahead.Push(c with { Mode = group.ForceBreak ? Mode.Break : Mode.Flat, Doc = group.Content });
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return config.AllowEofLineComment;
     }
 
     private static bool FitsSingleLine(int maxWidth, int currentCol, Doc d0, Doc d1, Doc d2, DocPrintConfig config)

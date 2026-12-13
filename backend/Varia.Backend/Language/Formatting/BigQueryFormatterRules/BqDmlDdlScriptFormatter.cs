@@ -123,11 +123,11 @@ internal static class BqDmlDdlScriptFormatter
         }
 
         // Pre-build each SET statement ONCE (zero duplicate edits, zero ToFullText fallback!)
-        // L4: Only hoist leading comments on statements[startIndex] before Doc.AlignTable when they contain a forced break;
-        // keep inline leading block comments (`/* note */ SET a = 1;`) inside row 0's lhsDoc so row 0 aligns with row 1!
+        // L2: Split leading comments at the last forced break so standalone comments hoist above Doc.AlignTable
+        // while any same-line inline block comment (`-- header\n/* note */ SET a = 1;`) stays inside row 0's lhsDoc!
         var firstSet = (GoogleSqlSetStatement)statements[startIndex];
-        var leadComments = BqLayoutHelpers.EmitLeadingComments(ctx, firstSet.SetKeyword);
-        var hoistLead = leadComments.HasForcedBreak;
+        var (hoistedLead, inlineLead) = BqLayoutHelpers.SplitLeadingCommentsAtLastBreak(
+            BqLayoutHelpers.EmitLeadingComments(ctx, firstSet.SetKeyword));
 
         var ectx = new BqExpressionFormatter.ExprContext(AllowQualifyBareColumns: false);
         var built = new List<(Doc LhsDoc, Doc RhsDoc, Doc FullDoc)>(count);
@@ -136,9 +136,9 @@ internal static class BqDmlDdlScriptFormatter
             var st = (GoogleSqlSetStatement)statements[k];
             var isFinalTop = isTopLevel && k == statements.Count - 1;
             var setKwDoc = k == startIndex
-                ? (hoistLead || leadComments is EmptyDoc
+                ? (inlineLead is EmptyDoc
                     ? Doc.Concat(Doc.Text(BqTokenRules.FormatKeyword(ctx, st.SetKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, st.SetKeyword))
-                    : Doc.Concat(leadComments, Doc.Text(BqTokenRules.FormatKeyword(ctx, st.SetKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, st.SetKeyword)))
+                    : Doc.Concat(inlineLead, Doc.Text(BqTokenRules.FormatKeyword(ctx, st.SetKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, st.SetKeyword)))
                 : BqLayoutHelpers.EmitToken(ctx, st.SetKeyword, BqTokenRules.FormatKeyword(ctx, st.SetKeyword));
             var targetDoc = BqExpressionFormatter.FormatExpression(ctx, st.Target, ectx);
             var valueDoc = BqExpressionFormatter.FormatExpression(ctx, st.Value, ectx);
@@ -172,13 +172,13 @@ internal static class BqDmlDdlScriptFormatter
             foreach (var (rule, before, after) in pendingBlockEdits)
                 ctx.RecordEdit("normalize", rule, before, after);
             var aligned = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
-            result = hoistLead ? Doc.Concat(leadComments, aligned) : aligned;
+            result = hoistedLead is not EmptyDoc ? Doc.Concat(hoistedLead, aligned) : aligned;
             return true;
         }
 
         // Unaligned fallback reusing already-built FullDocs (zero duplicate edits, zero ToFullText!)
         var fallback = new List<Doc>(count * 2 + 1);
-        if (hoistLead) fallback.Add(leadComments);
+        if (hoistedLead is not EmptyDoc) fallback.Add(hoistedLead);
         for (var i = 0; i < built.Count; i++)
         {
             if (i > 0) fallback.Add(Doc.HardLine);
@@ -228,10 +228,10 @@ internal static class BqDmlDdlScriptFormatter
                 return false;
         }
 
-        // Pre-build each DECLARE statement ONCE (H5: zero duplicate edits, zero ToFullText! L4: only hoist multi-line/line comments!)
+        // Pre-build each DECLARE statement ONCE (H5: zero duplicate edits, zero ToFullText! L2: split at last forced break!)
         var firstDecl = (GoogleSqlDeclareStatement)statements[startIndex];
-        var leadComments = BqLayoutHelpers.EmitLeadingComments(ctx, firstDecl.DeclareKeyword);
-        var hoistLead = leadComments.HasForcedBreak;
+        var (hoistedLead, inlineLead) = BqLayoutHelpers.SplitLeadingCommentsAtLastBreak(
+            BqLayoutHelpers.EmitLeadingComments(ctx, firstDecl.DeclareKeyword));
 
         var ectx = new BqExpressionFormatter.ExprContext(AllowQualifyBareColumns: false);
         var built = new List<(Doc LhsDoc, string DefaultKw, Doc RhsDoc, Doc FullDoc)>(count);
@@ -240,9 +240,9 @@ internal static class BqDmlDdlScriptFormatter
             var decl = (GoogleSqlDeclareStatement)statements[k];
             var isFinalTop = isTopLevel && k == statements.Count - 1;
             var declKwDoc = k == startIndex
-                ? (hoistLead || leadComments is EmptyDoc
+                ? (inlineLead is EmptyDoc
                     ? Doc.Concat(Doc.Text(BqTokenRules.FormatKeyword(ctx, decl.DeclareKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, decl.DeclareKeyword))
-                    : Doc.Concat(leadComments, Doc.Text(BqTokenRules.FormatKeyword(ctx, decl.DeclareKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, decl.DeclareKeyword)))
+                    : Doc.Concat(inlineLead, Doc.Text(BqTokenRules.FormatKeyword(ctx, decl.DeclareKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, decl.DeclareKeyword)))
                 : BqLayoutHelpers.EmitToken(ctx, decl.DeclareKeyword, BqTokenRules.FormatKeyword(ctx, decl.DeclareKeyword));
             var leftParts = new List<Doc>(8) { declKwDoc, Doc.Text(" ") };
             for (var v = 0; v < decl.Variables.Count; v++)
@@ -287,12 +287,12 @@ internal static class BqDmlDdlScriptFormatter
             foreach (var (rule, before, after) in pendingBlockEdits)
                 ctx.RecordEdit("normalize", rule, before, after);
             var aligned = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
-            result = hoistLead ? Doc.Concat(leadComments, aligned) : aligned;
+            result = hoistedLead is not EmptyDoc ? Doc.Concat(hoistedLead, aligned) : aligned;
             return true;
         }
 
         var fallback = new List<Doc>(count * 2 + 1);
-        if (hoistLead) fallback.Add(leadComments);
+        if (hoistedLead is not EmptyDoc) fallback.Add(hoistedLead);
         for (var i = 0; i < built.Count; i++)
         {
             if (i > 0) fallback.Add(Doc.HardLine);
@@ -479,7 +479,7 @@ internal static class BqDmlDdlScriptFormatter
                     row.CloseParen,
                     row.TrailingComma));
             }
-            if (ins.ValuesRows.Count == 1 && !rowDocs[0].Content.HasForcedBreak)
+            if (ins.ValuesRows.Count == 1 && !BqLayoutHelpers.HasInternalForcedBreak(rowDocs[0].Content))
             {
                 parts.Add(Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, ins.ValuesKeyword, ins.ValuesRows[0].OpenParen)));
                 parts.Add(rowDocs[0].Content);
@@ -800,7 +800,7 @@ internal static class BqDmlDdlScriptFormatter
             wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.ThenKeyword, BqTokenRules.FormatKeyword(ctx, wc.ThenKeyword)));
 
             var actionDoc = FormatMergeAction(ctx, wc.Action, ectx);
-            if (compact && !actionDoc.HasForcedBreak)
+            if (compact && !BqLayoutHelpers.HasInternalForcedBreak(actionDoc))
             {
                 wParts.Add(Doc.Text(" "));
                 wParts.Add(actionDoc);

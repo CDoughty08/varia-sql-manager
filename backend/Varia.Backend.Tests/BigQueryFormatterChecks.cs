@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Varia.Backend.BigQuery;
 using Varia.Backend.Language.Formatting;
+using Varia.Backend.Language.Formatting.BigQueryFormatterRules;
 
 namespace Varia.Backend.Tests;
 
@@ -1244,6 +1245,74 @@ internal static class BigQueryFormatterChecks
                 && !r3l4.Aborted && r3l4.Report.Verified && r3l4.Report.Idempotent
                 && r3l4.FormattedSql.StartsWith("/* note */ SET a = 1;\nSET longer_var_b = 2;", StringComparison.Ordinal),
                 $"R3-L1/L2/L4: MERGE USING preserve, tabbed trail alignment, and inline /* note */ aligned SET all pass (l1={r3l1.AbortReason} | l2={r3l2.AbortReason} | l4=\n{r3l4.FormattedSql})");
+        }
+
+        // 19. Adversarial Review Round 4 Regressions (C1, H1-H3, M1, L1-L2)
+        {
+            // R4-C1: shortStatementInline=preserve + colLayout=preserve + clauseAlign=preserve NEVER drops QUALIFY/HAVING/WINDOW!
+            var r4c1Qual = Fmt("SELECT a FROM t QUALIFY rn = 1;",
+                options: new { shortStatementInline = "preserve", colLayout = "preserve", clauseAlign = "preserve" });
+            var r4c1Hav = Fmt("SELECT a, COUNT(*) FROM t GROUP BY a HAVING COUNT(*) > 1;",
+                options: new { shortStatementInline = "preserve", colLayout = "preserve", clauseAlign = "preserve" });
+            var r4c1Win = Fmt("SELECT a FROM t WINDOW w AS (ORDER BY a);",
+                options: new { shortStatementInline = "preserve", colLayout = "preserve", clauseAlign = "preserve" });
+            check(!r4c1Qual.Aborted && r4c1Qual.Report.Verified && r4c1Qual.Report.Idempotent && r4c1Qual.FormattedSql.Contains("QUALIFY", StringComparison.Ordinal)
+                && !r4c1Hav.Aborted && r4c1Hav.Report.Verified && r4c1Hav.Report.Idempotent && r4c1Hav.FormattedSql.Contains("HAVING", StringComparison.Ordinal)
+                && !r4c1Win.Aborted && r4c1Win.Report.Verified && r4c1Win.Report.Idempotent && r4c1Win.FormattedSql.Contains("WINDOW", StringComparison.Ordinal),
+                $"R4-C1: shortStatementInline=preserve never drops QUALIFY/HAVING/WINDOW (qual={r4c1Qual.FormattedSql} | hav={r4c1Hav.FormattedSql} | win={r4c1Win.FormattedSql})");
+
+            // R4-H1: River SELECT /* note */ DISTINCT a FROM t; preserves token order and is 2nd-pass idempotent under preserve & line!
+            var r4h1Pres = Fmt("SELECT /* note */ DISTINCT a FROM t;",
+                options: new { clauseAlign = "river", commentStyle = "preserve" });
+            var r4h1Line = Fmt("SELECT /* note */ DISTINCT a FROM t;",
+                options: new { clauseAlign = "river", commentStyle = "line" });
+            check(!r4h1Pres.Aborted && r4h1Pres.Report.Verified && r4h1Pres.Report.Idempotent
+                && r4h1Pres.FormattedSql.IndexOf("/* note */", StringComparison.Ordinal) < r4h1Pres.FormattedSql.IndexOf("DISTINCT", StringComparison.Ordinal)
+                && !r4h1Line.Aborted && r4h1Line.Report.Verified && r4h1Line.Report.Idempotent
+                && r4h1Line.FormattedSql.IndexOf("-- note", StringComparison.Ordinal) < r4h1Line.FormattedSql.IndexOf("DISTINCT", StringComparison.Ordinal),
+                $"R4-H1: River SELECT trailing comment before DISTINCT preserves order and idempotence (pres=\n{r4h1Pres.FormattedSql}\nline=\n{r4h1Line.FormattedSql})");
+
+            // R4-H2: fill layout (`inListLayout=fill` + open-ended fill guard) with trailing /* note */ under commentStyle=line is 2nd-pass idempotent
+            var r4h2In = Fmt("SELECT a FROM t WHERE id IN (1000, 2000, 3000, 4000 /* note */);",
+                options: new { inListLayout = "fill", commentStyle = "line", maxLineWidth = 42, colLayout = "inline", nlAfterSelect = false, shortStatementInline = "never" });
+            var r4h2TrailingBlk = new TrailingBlockCommentDoc("/* note */", "/* note */", "-- note", Gap: 2);
+            check(!r4h2In.Aborted && r4h2In.Report.Verified && r4h2In.Report.Idempotent
+                && BqLayoutHelpers.EndsWithTrailingBlockComment(Doc.Concat(Doc.Text("b"), r4h2TrailingBlk))
+                && !BqLayoutHelpers.EndsWithTrailingBlockComment(Doc.Concat(Doc.Text("a"), r4h2TrailingBlk, Doc.Text(" + 1"))),
+                $"R4-H2: fill layout & EndsWithTrailingBlockComment guard work cleanly under commentStyle=line (abort={r4h2In.AbortReason}, got:\n{r4h2In.FormattedSql})");
+
+            // R4-H3: MERGE compact, single-row INSERT VALUES, and pipe preserve with trailing /* note */ under commentStyle=line
+            var r4h3Merge = Fmt("MERGE INTO tgt USING src ON tgt.id = src.id WHEN MATCHED THEN DELETE /* note */\nWHEN NOT MATCHED THEN INSERT (id) VALUES (src.id);",
+                options: new { mergeLayout = "compact", commentStyle = "line" });
+            var r4h3Ins = Fmt("INSERT INTO t (a) VALUES (1) /* note */",
+                options: new { commentStyle = "line", semicolons = "preserve" });
+            var r4h3Pipe = Fmt("FROM t |> WHERE a > 1 /* note */\n|> SELECT a",
+                options: new { bqPipeLayout = "preserve", commentStyle = "line", semicolons = "preserve" });
+            check(!r4h3Merge.Aborted && r4h3Merge.Report.Verified && r4h3Merge.Report.Idempotent
+                && !r4h3Ins.Aborted && r4h3Ins.Report.Verified && r4h3Ins.Report.Idempotent
+                && !r4h3Pipe.Aborted && r4h3Pipe.Report.Verified && r4h3Pipe.Report.Idempotent,
+                $"R4-H3: MERGE compact, single-row INSERT VALUES, and pipe preserve are 2nd-pass idempotent (merge={r4h3Merge.AbortReason}, ins={r4h3Ins.AbortReason}, pipe={r4h3Pipe.AbortReason})");
+
+            // R4-M1: Group width probe measures TrailingBlockCommentDoc before HardLine identically to Pass 2 LineSuffixDoc
+            // `SELECT col_alpha_one, col_beta_two` (34) + `  -- c` (6) = 40 vs ` /* c */` (8) = 42!
+            var r4m1 = Fmt("SELECT col_alpha_one, col_beta_two /* c */\nFROM t;",
+                options: new { commentStyle = "line", colLayout = "inlineIfFits", nlAfterSelect = false, maxLineWidth = 40, shortStatementInline = "never" });
+            check(!r4m1.Aborted && r4m1.Report.Verified && r4m1.Report.Idempotent,
+                $"R4-M1: Boundary maxLineWidth with TrailingBlockCommentDoc is 2nd-pass idempotent (abort={r4m1.AbortReason}, got:\n{r4m1.FormattedSql})");
+
+            // R4-L1: ARRAY_AGG(a ORDER BY b -- note\nLIMIT 10) keeps -- note BEFORE LIMIT 10
+            var r4l1 = Fmt("SELECT ARRAY_AGG(a ORDER BY b -- note\nLIMIT 10) FROM t;",
+                options: new { colLayout = "inline", nlAfterSelect = false, shortStatementInline = "never" });
+            check(!r4l1.Aborted && r4l1.Report.Verified && r4l1.Report.Idempotent
+                && r4l1.FormattedSql.IndexOf("-- note", StringComparison.Ordinal) < r4l1.FormattedSql.IndexOf("LIMIT 10", StringComparison.Ordinal),
+                $"R4-L1: In-call ORDER BY trailing line comment stays before LIMIT 10 (got:\n{r4l1.FormattedSql})");
+
+            // R4-L2: `-- header\n/* note */ SET a = 1;\nSET longer_var_b = 2;` hoists `-- header` while aligning `/* note */ SET a` with row 1
+            var r4l2 = Fmt("-- header\n/* note */ SET a = 1;\nSET longer_var_b = 2;",
+                options: new { alignEquals = true });
+            check(!r4l2.Aborted && r4l2.Report.Verified && r4l2.Report.Idempotent
+                && r4l2.FormattedSql == "-- header\n/* note */ SET a = 1;\nSET longer_var_b = 2;",
+                $"R4-L2: Mixed standalone + inline leading comments split at last break and align row 0 accurately (got:\n{r4l2.FormattedSql})");
         }
 
         await Task.CompletedTask;

@@ -1580,6 +1580,24 @@ internal static class SqlFormatCoreChecks
             new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: true));
         check(bqGenericBreakAllowed.Verified,
             "M1: BigQuery verifier allows breaking nested generic `STRUCT<..., ARRAY<INT64>>` across lines");
+
+        // M1 (QOL-07c R4): SqlFormatCore.Fits measures TrailingBlockCommentDoc before HardLine identically to Pass-2 LineSuffixDoc
+        // `"a" + " " + "b" = 3; " /* c */" = 8 (total 11); "  -- c" = 6 (total 9). At MaxLineWidth = 10, BOTH must stay flat!
+        var m1Pass1Doc = Doc.Concat(
+            Doc.Group(Doc.Concat(Doc.Text("a"), Doc.Line, Doc.Text("b"))),
+            new TrailingBlockCommentDoc("/* c */", "/* c */", "-- c", Gap: 2),
+            Doc.HardLine,
+            Doc.Text("x"));
+        var m1Pass2Doc = Doc.Concat(
+            Doc.Group(Doc.Concat(Doc.Text("a"), Doc.Line, Doc.Text("b"))),
+            Doc.LineSuffix("-- c", minGap: 2, isLineComment: true),
+            Doc.HardLine,
+            Doc.Text("x"));
+        var m1Cfg = new DocPrintConfig(MaxLineWidth: 10);
+        var m1Out1 = SqlFormatCore.Print(m1Pass1Doc, m1Cfg);
+        var m1Out2 = SqlFormatCore.Print(m1Pass2Doc, m1Cfg);
+        check(m1Out1.Text == "a b  -- c\nx" && m1Out2.Text == "a b  -- c\nx",
+            $"M1 (R4): SqlFormatCore.Fits measures TrailingBlockCommentDoc before HardLine identically to LineSuffixDoc (p1={m1Out1.Text} | p2={m1Out2.Text})");
     }
 
     private sealed class RogueDialectFormatter(SqlFormatDialect dialect, Func<string, string> transform) : ISqlDialectFormatter

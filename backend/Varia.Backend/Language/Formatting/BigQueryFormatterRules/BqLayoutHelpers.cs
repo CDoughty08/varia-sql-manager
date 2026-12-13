@@ -247,6 +247,36 @@ internal static class BqLayoutHelpers
         return Doc.Concat(parts);
     }
 
+    /// <summary>
+    /// L2: Splits leading comments emitted by <see cref="EmitLeadingComments"/> at the last forced break so
+    /// standalone comments above a statement are hoisted before <see cref="Doc.AlignTable"/> while any same-line
+    /// inline block comment (`-- header\n/* note */ SET a = 1;`) remains inside row 0's left-hand side!
+    /// </summary>
+    public static (Doc Hoisted, Doc InlinePrefix) SplitLeadingCommentsAtLastBreak(Doc leadComments)
+    {
+        if (leadComments is EmptyDoc) return (Doc.Empty, Doc.Empty);
+        if (!leadComments.HasForcedBreak) return (Doc.Empty, leadComments);
+        if (leadComments is ConcatDoc c)
+        {
+            var lastBreakIdx = -1;
+            for (var i = c.Parts.Count - 1; i >= 0; i--)
+            {
+                if (c.Parts[i].HasForcedBreak)
+                {
+                    lastBreakIdx = i;
+                    break;
+                }
+            }
+            if (lastBreakIdx >= 0 && lastBreakIdx < c.Parts.Count - 1)
+            {
+                return (
+                    Doc.Concat(c.Parts.Take(lastBreakIdx + 1).ToList()),
+                    Doc.Concat(c.Parts.Skip(lastBreakIdx + 1).ToList()));
+            }
+        }
+        return (leadComments, Doc.Empty);
+    }
+
     private static bool HasNewlineBeforeNextNonWs(IReadOnlyList<GoogleSqlTrivia> trivia, int startIndex)
     {
         for (var i = startIndex; i < trivia.Count; i++)
@@ -840,7 +870,8 @@ internal static class BqLayoutHelpers
             return BuildPreserveList(ctx, items, commaPos, allowAddTrailingComma, preserveBlankLines, isSingleItemMultiLine);
         }
 
-        if (layoutMode == "fill" && !anyForcedBreak && !items[^1].Content.HasForcedBreak && commaPos != "leading")
+        if (layoutMode == "fill" && !anyForcedBreak && !items[^1].Content.HasForcedBreak
+            && !(isOpenEnded && EndsWithTrailingBlockComment(items[^1].Content)) && commaPos != "leading")
         {
             return BuildFillList(ctx, items);
         }
@@ -910,6 +941,45 @@ internal static class BqLayoutHelpers
             }
         }
         return Doc.Concat(inlineParts);
+    }
+
+    /// <summary>
+    /// H2: Returns <see langword="true"/> if the final non-empty leaf of <paramref name="doc"/> is a
+    /// <see cref="TrailingBlockCommentDoc"/> (so open-ended <c>fill</c> lists treat Pass 1 identically to Pass 2 <see cref="LineSuffixDoc"/>).
+    /// </summary>
+    public static bool EndsWithTrailingBlockComment(Doc doc)
+    {
+        var stack = new Stack<Doc>();
+        stack.Push(doc);
+        while (stack.Count > 0)
+        {
+            switch (stack.Pop())
+            {
+                case EmptyDoc:
+                    break;
+                case TextDoc t when string.IsNullOrWhiteSpace(t.Value):
+                    break;
+                case LineDoc { Soft: true, Hard: false }:
+                    break;
+                case ConcatDoc c:
+                    for (var i = 0; i < c.Parts.Count; i++) stack.Push(c.Parts[i]);
+                    break;
+                case IndentDoc ind:
+                    stack.Push(ind.Content);
+                    break;
+                case AlignDoc al:
+                    stack.Push(al.Content);
+                    break;
+                case GroupDoc grp:
+                    stack.Push(grp.Content);
+                    break;
+                case TrailingBlockCommentDoc:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        return false;
     }
 
     private static Doc BuildFillList(BqFormatContext ctx, IReadOnlyList<ListItemSpec> items)

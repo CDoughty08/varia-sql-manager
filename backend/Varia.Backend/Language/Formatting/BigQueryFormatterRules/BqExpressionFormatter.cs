@@ -935,40 +935,47 @@ internal static class BqExpressionFormatter
             innerParts.Add(argList);
         }
 
-        // L4: When args broke across lines, keep IGNORE NULLS / HAVING MAX / ORDER BY / LIMIT cleanly indented with no stray leading space!
-        Doc ClauseSep() => argsBroke ? Doc.HardLine : Doc.Text(" ");
+        // L1: Build optional in-call clause docs BEFORE choosing separator/enclosing break so any forced break
+        // (e.g. `ARRAY_AGG(a ORDER BY b -- note\nLIMIT 10)`) breaks cleanly and never displaces `-- note` past `LIMIT 10)`!
+        var clauseDocs = new List<Doc>(4);
 
         if (fn.NullsHandlingKeyword is not null && fn.NullsKeyword is not null)
         {
-            if (innerParts.Count > 0) innerParts.Add(ClauseSep());
-            innerParts.Add(BqLayoutHelpers.EmitToken(ctx, fn.NullsHandlingKeyword, BqTokenRules.FormatKeyword(ctx, fn.NullsHandlingKeyword)));
-            innerParts.Add(Doc.Text(" "));
-            innerParts.Add(BqLayoutHelpers.EmitToken(ctx, fn.NullsKeyword, BqTokenRules.FormatKeyword(ctx, fn.NullsKeyword)));
+            clauseDocs.Add(Doc.Concat(
+                BqLayoutHelpers.EmitToken(ctx, fn.NullsHandlingKeyword, BqTokenRules.FormatKeyword(ctx, fn.NullsHandlingKeyword)),
+                Doc.Text(" "),
+                BqLayoutHelpers.EmitToken(ctx, fn.NullsKeyword, BqTokenRules.FormatKeyword(ctx, fn.NullsKeyword))));
         }
 
         if (fn.HavingExtreme is { } he)
         {
-            if (innerParts.Count > 0) innerParts.Add(ClauseSep());
-            innerParts.Add(BqLayoutHelpers.EmitToken(ctx, he.HavingKeyword, BqTokenRules.FormatKeyword(ctx, he.HavingKeyword)));
-            innerParts.Add(Doc.Text(" "));
-            innerParts.Add(BqLayoutHelpers.EmitToken(ctx, he.ExtremeKeyword, BqTokenRules.FormatKeyword(ctx, he.ExtremeKeyword)));
-            innerParts.Add(Doc.Text(" "));
-            innerParts.Add(FormatExpression(ctx, he.Expression, innerCtx));
+            clauseDocs.Add(Doc.Concat(
+                BqLayoutHelpers.EmitToken(ctx, he.HavingKeyword, BqTokenRules.FormatKeyword(ctx, he.HavingKeyword)),
+                Doc.Text(" "),
+                BqLayoutHelpers.EmitToken(ctx, he.ExtremeKeyword, BqTokenRules.FormatKeyword(ctx, he.ExtremeKeyword)),
+                Doc.Text(" "),
+                FormatExpression(ctx, he.Expression, innerCtx)));
         }
 
         if (fn.InCallOrderBy is { } ord)
         {
-            if (innerParts.Count > 0) innerParts.Add(ClauseSep());
-            innerParts.Add(BqQueryFormatter.FormatOrderByInline(ctx, ord, innerCtx));
+            clauseDocs.Add(BqQueryFormatter.FormatOrderByInline(ctx, ord, innerCtx));
         }
 
         if (fn.InCallLimit is { } lim)
         {
-            if (innerParts.Count > 0) innerParts.Add(ClauseSep());
-            innerParts.Add(BqQueryFormatter.FormatLimitInline(ctx, lim, innerCtx));
+            clauseDocs.Add(BqQueryFormatter.FormatLimitInline(ctx, lim, innerCtx));
         }
 
-        if (argsBroke)
+        var anyInnerForced = argsBroke || clauseDocs.Any(d => d.HasForcedBreak);
+        var sep = anyInnerForced ? Doc.HardLine : Doc.Text(" ");
+        foreach (var cd in clauseDocs)
+        {
+            if (innerParts.Count > 0) innerParts.Add(sep);
+            innerParts.Add(cd);
+        }
+
+        if (anyInnerForced)
         {
             parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, Doc.Concat(innerParts))));
             parts.Add(Doc.HardLine);

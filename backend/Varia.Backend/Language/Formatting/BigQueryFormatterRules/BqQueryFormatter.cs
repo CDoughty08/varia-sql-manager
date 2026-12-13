@@ -531,6 +531,7 @@ internal static class BqQueryFormatter
     private static bool CanTryShortStatementInline(BqFormatContext ctx, GoogleSqlSelectExpression sel)
     {
         if (ctx.Options.ShortStatementInline == "never") return false;
+        if (sel.HavingClause is not null || sel.QualifyClause is not null || sel.WindowClause is not null) return false;
         if (HasInternalCommentWithNewline(sel)) return false;
 
         if (ctx.Options.ShortStatementInline == "preserve")
@@ -540,7 +541,6 @@ internal static class BqQueryFormatter
             var singleLineInSource = sel.Span.StartLine == sel.Span.EndLine;
             if (!singleLineInSource) return false;
             if (sel.FromClause is null && sel.WhereClause is null && sel.GroupByClause is null
-                && sel.HavingClause is null && sel.QualifyClause is null && sel.WindowClause is null
                 && sel.OrderByClause is null && sel.LimitClause is null)
                 return true;
             return ctx.Options.ColLayout == "preserve" && ctx.Options.ClauseAlign == "preserve";
@@ -548,7 +548,6 @@ internal static class BqQueryFormatter
 
         // inlineIfFits: allow simple single-table SELECTs (including `SELECT * EXCEPT (...) FROM t`)
         if (sel.FromClause?.Source is GoogleSqlJoinTableExpression or GoogleSqlSubqueryTableExpression) return false;
-        if (sel.HavingClause is not null || sel.QualifyClause is not null || sel.WindowClause is not null) return false;
         return true;
     }
 
@@ -563,6 +562,7 @@ internal static class BqQueryFormatter
         out Doc result)
     {
         result = Doc.Empty;
+        if (sel.HavingClause is not null || sel.QualifyClause is not null || sel.WindowClause is not null) return false;
         if (BqLayoutHelpers.HasTrailingComment(sel.SelectKeyword)) return false;
 
         // Check items can render flat without breaking
@@ -849,16 +849,25 @@ internal static class BqQueryFormatter
         Doc? overflowModDoc = null;
         if (modDoc is not EmptyDoc)
         {
-            var modBlockEdits = new List<(string Rule, string Before, string After)>();
-            if (BqLayoutHelpers.TryRenderDocFlat(modDoc, out var modFlat, modBlockEdits))
+            // H1: Only fold DISTINCT/ALL/AS STRUCT into selectLabel when SELECT itself has no trailing comment;
+            // otherwise place modDoc in selectBody after SELECT's trailing comment so token order stays 100% idempotent!
+            if (BqLayoutHelpers.HasTrailingComment(sel.SelectKeyword))
             {
-                foreach (var (rule, before, after) in modBlockEdits)
-                    ctx.RecordEdit("normalize", rule, before, after);
-                selectLabel = selectKwText + " " + modFlat;
+                overflowModDoc = modDoc;
             }
             else
             {
-                overflowModDoc = modDoc; // C3: Never drop DISTINCT / AS STRUCT when it carries comments!
+                var modBlockEdits = new List<(string Rule, string Before, string After)>();
+                if (BqLayoutHelpers.TryRenderDocFlat(modDoc, out var modFlat, modBlockEdits))
+                {
+                    foreach (var (rule, before, after) in modBlockEdits)
+                        ctx.RecordEdit("normalize", rule, before, after);
+                    selectLabel = selectKwText + " " + modFlat;
+                }
+                else
+                {
+                    overflowModDoc = modDoc; // C3: Never drop DISTINCT / AS STRUCT when it carries comments!
+                }
             }
         }
 
@@ -2161,10 +2170,9 @@ internal static class BqQueryFormatter
             for (var i = 0; i < stageDocs.Count; i++)
             {
                 var (sDoc, stage) = stageDocs[i];
-                var broke = prevLast is not null && BqLayoutHelpers.HasNewlineBetween(prevLast, stage.PipeToken);
-                var stageForced = i == stageDocs.Count - 1
-                    ? BqLayoutHelpers.HasInternalForcedBreak(sDoc)
-                    : sDoc.HasForcedBreak;
+                var broke = (prevLast is not null && BqLayoutHelpers.HasNewlineBetween(prevLast, stage.PipeToken))
+                    || (i > 0 && stageDocs[i - 1].StageDoc.HasForcedBreak);
+                var stageForced = BqLayoutHelpers.HasInternalForcedBreak(sDoc);
                 if (broke || stageForced)
                     preserveParts.Add(ctx.Options.BqPipeIndent ? Doc.Indent(Doc.Concat(Doc.HardLine, sDoc)) : Doc.Concat(Doc.HardLine, sDoc));
                 else
