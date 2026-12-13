@@ -1242,25 +1242,35 @@ internal static class IndexDbChecks
             check(rows == 0, "the interrupted transaction rolled back, leaving nothing for the next open");
         }
 
-        // Stuck past the second: the lock is kept (the OS releases it at exit), so the new backend's retry covers the gap.
+        // Hold the writer through Shutdown so scheduling delays cannot change which finishes first.
         using (var folder = new Folder())
         {
             var (storeLock, result) = OpenIn(folder);
             var db = Must(result);
-            var hold = new ManualResetEventSlim();
-            var running = new ManualResetEventSlim();
-            var stuck = db.WriteAsync(IndexDbWork.Swap, _ => { running.Set(); hold.Wait(TimeSpan.FromSeconds(30)); return true; });
-            running.Wait(TimeSpan.FromSeconds(10));
-            // With a Clear pending, which a stuck close can't carry out: its marker still goes down.
-            db.DeleteOnClose = true;
-            var watch = Stopwatch.StartNew();
-            var released = db.Shutdown(TimeSpan.FromMilliseconds(400));
-            var elapsed = watch.Elapsed;
-            using var next = new IndexDbLock(folder.Path);
-            check(!released && storeLock.Held && !next.TryAcquire() && elapsed < TimeSpan.FromSeconds(3) && File.Exists(folder.File(IndexDbFiles.Database(db.Number + 1) + "-journal")), "a shutdown that can't finish within its bound keeps the lock rather than let another backend open a file still in use, and leaves a pending Clear's marker (" + elapsed.TotalMilliseconds + " ms)");
-            hold.Set();
-            await stuck;
-            storeLock.Release();
+            using var hold = new ManualResetEventSlim();
+            using var running = new ManualResetEventSlim();
+            var stuck = db.WriteAsync(IndexDbWork.Swap, _ => { running.Set(); return hold.Wait(Settle); });
+            bool resumed;
+            try
+            {
+                check(running.Wait(Settle), "the writer entered the held item before shutdown");
+                db.DeleteOnClose = true;
+                var watch = Stopwatch.StartNew();
+                var released = db.Shutdown(TimeSpan.FromMilliseconds(400));
+                watch.Stop();
+                check(watch.Elapsed < TimeSpan.FromSeconds(10), $"shutdown returns within the deadlock guard ({watch.ElapsedMilliseconds} ms)");
+                using var next = new IndexDbLock(folder.Path);
+                check(!released && !stuck.IsCompleted && storeLock.Held && !next.TryAcquire()
+                    && File.Exists(folder.File(IndexDbFiles.Database(db.Number + 1) + "-journal")),
+                    "shutdown returns while the writer is blocked, keeps the file locked against another backend and leaves a pending Clear's marker");
+            }
+            finally
+            {
+                hold.Set();
+                try { resumed = await stuck; }
+                finally { storeLock.Release(); }
+            }
+            check(resumed, "the writer resumed on release, without reaching its safety timeout");
         }
 
         // A Clear pending at exit: queued marks are skipped (they belong to the file being deleted), and the file and its

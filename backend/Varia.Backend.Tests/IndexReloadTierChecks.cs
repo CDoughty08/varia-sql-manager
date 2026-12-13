@@ -1469,6 +1469,15 @@ internal static class IndexReloadTierChecks
             var wantFreeAboveReserve = 80 * 1024L;
             var holdA = Math.Max(0, service.Budget.Free - (limits.NamesReserveBytes + wantFreeAboveReserve));
             check(service.Budget.TryTake(holdA), "T-4.R3-1: positioned budget for partial availRoom");
+            // An oversized reservation reaches the queue head's eviction pass before waiting for room.
+            // Observe that path directly, without timing the reader or the scheduler.
+            var evict = service.AdmissionQueue.Evict;
+            long deficit = 0;
+            service.AdmissionQueue.Evict = (need, keepFree, priority, token) =>
+            {
+                Interlocked.Add(ref deficit, need);
+                return evict!(need, keepFree, priority, token);
+            };
             try
             {
                 long reservedInReader = -1;
@@ -1477,12 +1486,10 @@ internal static class IndexReloadTierChecks
                     reservedInReader = reader.LeaseForChecks?.ReservedRemaining ?? 0;
                     return Task.FromResult<DatabaseIndex?>(BuildRichSqlUnit(service.Budget, service.Pool, db, "stall2", tables: 4, columnsPerTable: 2, sync.ToBytes(), reader.Number));
                 };
-                var sw = System.Diagnostics.Stopwatch.StartNew();
                 var skipA = await service.ReadOnceForTestsAsync(c1, "StallDb", CancellationToken.None,
                     recoverReserveBytes: heldUnit.Bytes + 160 * 1024L, recoverKeepFree: limits.NamesReserveBytes);
-                sw.Stop();
-                check(skipA is null && sw.ElapsedMilliseconds < 1500 && reservedInReader > 0 && reservedInReader <= wantFreeAboveReserve,
-                    $"T-4.R3-1a: partial availRoom clamps reserveWant excluding pinned held without 5 s stall (ms={sw.ElapsedMilliseconds}, reserved={reservedInReader}, max={wantFreeAboveReserve})");
+                check(skipA is null && deficit == 0 && reservedInReader > 0 && reservedInReader <= wantFreeAboveReserve,
+                    $"T-4.R3-1a: partial availRoom clamps reserveWant excluding pinned held without queueing (deficit={deficit}, reserved={reservedInReader}, max={wantFreeAboveReserve})");
 
                 // Case B: availRoom == 0 (budget.Free < NamesReserveBytes with no evictable tiers) skips reserving and completes immediately.
                 var holdB = Math.Max(0, service.Budget.Free - limits.NamesReserveBytes + 16 * 1024L);
@@ -1490,12 +1497,10 @@ internal static class IndexReloadTierChecks
                 try
                 {
                     reservedInReader = -1;
-                    sw.Restart();
                     var skipB = await service.ReadOnceForTestsAsync(c1, "StallDb", CancellationToken.None,
                         recoverReserveBytes: 200 * 1024L, recoverKeepFree: limits.NamesReserveBytes);
-                    sw.Stop();
-                    check(skipB is null && sw.ElapsedMilliseconds < 1500 && reservedInReader == 0,
-                        $"T-4.R3-1b: zero availRoom skips recovery reservation without 5 s stall (ms={sw.ElapsedMilliseconds}, reserved={reservedInReader})");
+                    check(skipB is null && deficit == 0 && reservedInReader == 0,
+                        $"T-4.R3-1b: zero availRoom skips recovery reservation without queueing (deficit={deficit}, reserved={reservedInReader})");
                 }
                 finally
                 {
@@ -1504,6 +1509,7 @@ internal static class IndexReloadTierChecks
             }
             finally
             {
+                service.AdmissionQueue.Evict = evict;
                 service.Budget.Release(holdA);
             }
             service.Forget(c1);
