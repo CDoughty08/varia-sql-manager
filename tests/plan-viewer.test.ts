@@ -218,7 +218,7 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   vi.stubGlobal('Worker', class { constructor() { throw new Error('Worker creation refused') } })
   await render([input])
   await act(async () => mocks.observe?.(true))
-  expect(host.textContent).toContain('operator outline and XML source are available')
+  expect(host.textContent).toContain('Use the operator outline or open the XML source if available.')
   expect(host.querySelector('[role="treeitem"]')?.textContent).toContain('Scan')
 })
 
@@ -684,4 +684,61 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     localCache.dispose()
     localHost.remove()
   }
+})
+
+it.each([4, 16])('bounds layout workers across %i simultaneous viewers and ignores a cancelled reply', async viewers => {
+  const preparation = new PlanPreparationCache(), localHost = document.body.appendChild(document.createElement('div'))
+  const localRoot = createRoot(localHost), wb = { ...workbench, planPreparation: preparation } as Workbench
+  const replies: (() => void)[] = []
+  let alive = 0, peakWorkers = 0, peakPosted = 0
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    stopped = false
+    constructor() { peakWorkers = Math.max(peakWorkers, ++alive) }
+    postMessage(data: Parameters<typeof unpackWorker>[0]) {
+      const { id, statements } = unpackWorker(data), deliver = this.onmessage
+      // Even a callback already captured before cancellation must be harmless.
+      replies.push(() => deliver?.({ data: { id, ok: true, layout: layoutPlans(statements) } }))
+      peakPosted = Math.max(peakPosted, replies.length)
+    }
+    terminate() { if (!this.stopped) { this.stopped = true; alive-- } }
+  })
+  const show = async (first: number, count: number) => {
+    const plans = Array.from({ length: count }, (_, i) => {
+      const key = 'plan-' + (first + i), node = { ...model.statements[0].nodes[0], id: key + ':n' }
+      const prepared = { statements: [{ ...model.statements[0], id: key, sourceKey: key, nodes: [node] }], notices: [] }
+      return createElement(PlanViewer, { key, identity: key, sources: [], prepared })
+    })
+    // The intersection mock exposes the latest mount. Make each visible without answering any worker yet.
+    for (let n = 1; n <= count; n++) {
+      await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children: plans.slice(0, n) })))
+      await act(async () => mocks.observe?.(true))
+    }
+  }
+  mocks.canvas.mockClear()
+  try {
+    for (let first = 0; first < 16; first += viewers) {
+      await show(first, viewers)
+      for (let i = 0; i < viewers; i++) {
+        expect(replies.length).toBeGreaterThan(0)
+        await act(async () => replies.pop()!())
+      }
+      expect(replies).toHaveLength(0)
+    }
+    const drawn = mocks.canvas.mock.calls.map(([options]) => [options.statements[0].id, options.layout.nodes[0].id])
+    expect(drawn.sort()).toEqual(Array.from({ length: 16 }, (_, i) => ['plan-' + i, 'plan-' + i + ':n']).sort())
+
+    await show(16, 1)
+    expect(replies).toHaveLength(1)
+    await act(async () => localRoot.render(null))
+    const retained = preparation.stats.layouts.entries
+    await act(async () => replies.pop()!())
+    expect(preparation.stats.layouts.entries).toBe(retained)
+    expect(mocks.canvas).toHaveBeenCalledTimes(16)
+  } finally {
+    await act(async () => localRoot.unmount())
+    preparation.dispose()
+    localHost.remove()
+  }
+  expect({ peakWorkers, peakPosted, alive }).toEqual({ peakWorkers: 2, peakPosted: 2, alive: 0 })
 })

@@ -457,11 +457,14 @@ Deferral and caching:
 
 Layout and live updates:
 
-- The layout worker uses iterative threaded tidy-tree contours in O(operators + edges), keeping SQL Server's input order
+- Plan graphs across all windows, including both sides of Compare, share two layout workers. They take
+  turns in request order. Hiding a graph or changing its structure cancels obsolete work. Idle workers
+  close after 15 seconds. The 20-second layout deadline includes time spent waiting. If layout fails,
+  use **Retry plan viewer** to try again.
+- Each layout worker uses iterative threaded tidy-tree contours in O(operators + edges), keeping SQL Server's input order
   and orthogonal parent/input ports and compacting irregular subtrees. It supports forests and rejects duplicate IDs,
-  missing parents and cycles. A safety timeout, a layout worker that fails to start, or a GPU init or context failure falls back to the
-  outline and XML. `tests/bench/plans.bench.ts` measures
-  it against floors in `tests/bench/floors.json`.
+  missing parents and cycles. `tests/bench/plans.bench.ts` measures it against floors in `tests/bench/floors.json`.
+  After a timeout, worker failure or GPU error, use the operator outline or open the XML source if available.
 - Live counter updates are linear in retained operators and invalidate one frame without rebuilding spatial indexes,
   the scene or the layout. Selection and camera survive an output panel unmount.
 
