@@ -141,6 +141,8 @@ import { SsisExecutePackageService } from '../ssis/SsisExecutePackageService'
 import { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
 import { SsisWatchedService } from '../ssis/SsisWatchedService'
 import { JobActivityService } from '../agent/JobActivityService'
+import { FleetJobActivityService } from '../agent/FleetJobActivityService'
+import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
 import { JobDocumentService } from '../agent/JobDocumentService'
@@ -358,6 +360,10 @@ export interface Workbench extends Disposable {
   readonly jobHistory: JobHistoryService
   /** SQL Server Agent's Job Activity Monitors (AG-3): one per connection, each a live view of its jobs. */
   readonly jobActivity: JobActivityService
+  /** Multi-Server / Fleet SQL Server Agent Job Activity Monitor (QOL-19). */
+  readonly fleetJobActivity: FleetJobActivityService
+  /** Persisted Maintenance "Suspend & Restore" Snapshots for SQL Server Agent jobs (QOL-19). */
+  readonly suspendSnapshots: SuspendSnapshotService
   readonly logViewer: LogViewerService
   /** SQL Server Agent's overview and health checks (AG-15), one per connection. */
   readonly agentOverview: AgentOverviewService
@@ -799,11 +805,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, targetIdOf, focus: focusAgentObject('data-agent-proxy', 'data-agent-proxy-focus') })
   const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, targetIdOf, focus: focusAgentObject('data-credential', 'data-credential-focus') })
+  const suspendSnapshots = new SuspendSnapshotService(api, {
+    onWarning: message => notifications.notify({ severity: 'warning', key: 'agent.suspendSnapshots.warning', message })
+  })
   const jobActivity = new JobActivityService({
-    api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns,
+    api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
     focus: id => focusLater(() => findInWindows(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
+  })
+  const fleetJobActivity = new FleetJobActivityService({
+    api, documents, panes, groups: editorGroups, live, connections, suspendSnapshots,
+    started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
+    focus: id => focusLater(() => findInWindows(`[data-agent-fleet="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
   const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
   const logViewer = new LogViewerService({
@@ -1142,6 +1156,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisWatched,
     jobHistory,
     jobActivity,
+    fleetJobActivity,
+    suspendSnapshots,
     logViewer,
     agentOverview,
     agentJobs,
@@ -1229,6 +1245,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisWatched.dispose()
       jobHistory.dispose()
       jobActivity.dispose()
+      fleetJobActivity.dispose()
+      suspendSnapshots.dispose()
       logViewer.dispose()
       agentOverview.dispose()
       agentJobs.dispose()

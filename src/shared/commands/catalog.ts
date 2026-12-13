@@ -7,6 +7,7 @@ import { scriptCommandEntries, scriptUnavailableHint } from '../scripting/catalo
 import { operationsCommandEntries } from '../ssis/operations.ts'
 import { executionCommandEntries } from '../ssis/execution.ts'
 import { jobActivityCommandEntries } from '../agent/jobs.ts'
+import { fleetJobActivityCommandEntries } from '../agent/fleet.ts'
 import { jobCategoryCommandEntries } from '../agent/categories.ts'
 import { agentJobCommandEntries } from '../actions/agent-job.ts'
 import { agentAlertCommandEntries } from '../actions/agent-alert.ts'
@@ -649,6 +650,8 @@ export const commandCatalog = {
   ...executionCommandEntries(),
   // SQL Server Agent's Job Activity Monitor (AG-3): the monitor and its verbs, generated from src/shared/agent/jobs.ts.
   ...jobActivityCommandEntries(),
+  // SQL Server Agent's Fleet Job Activity Monitor and Maintenance Suspend (QOL-19), from src/shared/agent/fleet.ts.
+  ...fleetJobActivityCommandEntries(),
   // Job categories: Change Category… and Object Explorer's Filter by category, from src/shared/agent/categories.ts.
   ...jobCategoryCommandEntries(),
   // The SQL Server Agent job document (AG-6a): Open Job, New Job and the document's verbs, from src/shared/actions/agent-job.ts.

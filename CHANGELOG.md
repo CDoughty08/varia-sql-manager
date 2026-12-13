@@ -25,6 +25,11 @@
 
 - **Actionable missing-index scripts in Execution Plans:** Statements with Showplan missing-index suggestions now expose **Script Missing Index…** and **Copy Script** (plus **Copy All** and **Open All** for multiple suggestions) in both the **Missing indexes** Properties section and a zero-shift **Missing Index** toolbar chip popover. Generated `CREATE NONCLUSTERED INDEX` scripts unquote and re-escape identifiers safely, order `EQUALITY` before `INEQUALITY` and `INCLUDE` columns, avoid `USE [db];`, and open directly in a query tab bound to the plan's connection and database.
 
+#### SQL Server Agent
+
+- **Multi-Server Fleet Job Activity Monitor:** Open via **View › Fleet Job Activity Monitor**, the Command Palette, or Object Explorer server multi-select (**Open Fleet Job Activity…**) to monitor SQL Server Agent jobs across connected Agent-capable servers (strictly filtered via `agentPlatform()`, excluding Express, Azure SQL Database, Synapse, Fabric, and BigQuery) in one unified `GridView` with Fleet KPI tiles, server filter chips, a prepended `Server` column (`[ENV]` badge and color dot), budget-protecting concurrency caps (default 16 active servers, configurable up to 24, poll interval ≥ 15 s), and per-server bulk Start, Stop, Enable, and Disable actions with Production confirmation.
+- **Maintenance Suspend & Restore Snapshots:** **Suspend Jobs…** in Job Activity Monitor (and for single-server selections in Fleet Job Activity Monitor) disables only currently enabled jobs while recording a bounded, non-secret local snapshot (`agent-suspend-snapshots.json`) keyed by durable server target identity. A zero-shift amber **`Suspended (N)`** toolbar chip opens a floating popover to diff live server state and **Restore Jobs…** (enabling only still-disabled originally-enabled jobs with Production confirmation, never enabling already-disabled jobs), **Inspect Snapshot**, or **Dismiss**.
+
 ### Fixes
 
 #### Results and object search

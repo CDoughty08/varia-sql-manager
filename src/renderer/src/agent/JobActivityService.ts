@@ -11,6 +11,12 @@ import type { AgentSchedulesModel } from '../../../shared/actions/agent-schedule
 import { agentBulkText, attachPlan, ownerPlan, ownerUnavailable, type BulkJobPlan } from '../../../shared/agent/bulk'
 import { categoryPlan, categoryUnavailable, jobCategoriesDescribe, jobCategoryText, type AgentJobCategory } from '../../../shared/agent/categories'
 import { agentLimits } from '../../../shared/agent/catalog'
+import { environmentPreset } from '../../../shared/environments'
+import {
+  buildSuspendSnapshot, durableServerTargetId, planSuspendJobs, remainingSnapshotAfterRestore,
+  type SuspendCandidateJob, type SuspendRestoreDiff, type SuspendSnapshot
+} from '../../../shared/agent/suspend-snapshot'
+import type { SuspendSnapshotService } from './SuspendSnapshotService'
 import {
   agentAvailability, agentBanner, agentBulkTitles, agentJobFilterLimits, agentJobTextColumns, agentJobsProbe, agentJobsSource, agentServiceProbe, bulkCap, bulkUnavailable, jobActivityTabName,
   type AgentAvailability, type AgentBulkFormVerb, type AgentBulkVerb, type AgentJobColumnFilter, type AgentJobsArgs, type AgentJobView, type AgentServiceSample
@@ -51,7 +57,7 @@ async function readJobs(table: GridTable, rows: readonly number[]): Promise<Sele
     const window = await table.handle.getWindow(rows[at], end - at + 1, { colStart: 0, colEnd: readColumns, display: false })
     for (let row = 0; row < window.count; row++) {
       const cell = (column: string) => window.text[row * readColumns + columnIndex[column]] ?? ''
-      if (cell('jobId')) selected.push({ id: cell('jobId').toLowerCase(), name: cell('name'), status: cell('status'), lastRun: cell('lastRun'), owner: cell('owner'), category: cell('category') })
+      if (cell('jobId')) selected.push({ id: cell('jobId').toLowerCase(), name: cell('name'), enabled: cell('enabled') === 'Yes', status: cell('status'), lastRun: cell('lastRun'), owner: cell('owner'), category: cell('category') })
     }
     // A clamped window leaves the rest of its run for the next read; an empty one (rows gone) skips the run.
     at += window.count > 0 ? window.count : end - at + 1
@@ -63,6 +69,8 @@ async function readJobs(table: GridTable, rows: readonly number[]): Promise<Sele
 export interface SelectedJob {
   readonly id: string
   readonly name: string
+  /** Whether the job is currently enabled (`Yes` in `agent.jobs.list`). */
+  readonly enabled?: boolean
   readonly status: string
   /** Its last run's start as the grid shows it (yyyy-MM-dd HH:mm:ss, server time), or '' when it never ran. */
   readonly lastRun: string
@@ -87,6 +95,8 @@ export type BulkForm = OwnerForm | ScheduleForm | CategoryForm
 export interface JobActivityState {
   readonly id: string
   readonly connectionId?: string
+  /** Durable server target identity preserved across disconnects so offline Maintenance Suspend snapshots remain inspectable/dismissible. */
+  readonly targetId: string
   readonly server: string
   readonly label: string
   readonly linux: boolean
@@ -104,6 +114,8 @@ export interface JobActivityState {
   readonly selectionCount?: number
   readonly bulk?: BulkRun
   readonly form?: BulkForm
+  /** True when the Suspend Jobs confirmation dialog/popover is open for this monitor. */
+  readonly suspendOpen?: boolean
   /** The tiles' counts from the last list sample, in the probe's series order (null where none yet). */
   readonly counts?: readonly (number | null)[]
   readonly service?: AgentServiceSample
@@ -130,6 +142,9 @@ export interface JobActivityServiceOptions extends CustomDocumentTargetOptions {
   readonly focus?: (id: string) => void
   /** A Change category run that changed at least one job (or found it already there): its connection's listed categories are read again. */
   readonly categoriesChanged?: (connectionId: string) => void
+  /** Persisted Maintenance "Suspend & Restore" Snapshots store. */
+  readonly suspendSnapshots?: SuspendSnapshotService
+  readonly now?: () => Date
   readonly newId?: () => string
 }
 
@@ -205,6 +220,9 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
   private readonly watches = new Map<string, () => void>()
+  private readonly listSampleSeq = new Map<string, number>()
+  private readonly listFilteredPending = new Map<string, boolean>()
+  private readonly unfilteredWaiters = new Map<string, Set<{ readonly minSeq: number; readonly resolve: (ok: boolean) => void }>>()
   private readonly targetBindings: CustomDocumentTargets
   private disposed = false
 
@@ -282,10 +300,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const document = this.options.documents.openCustom('agentJobActivity', jobActivityTabName(label), connection.id, 'msdb')
     this.targetBindings.bind(document.id, connection.id)
     const state: JobActivityState = {
-      id: document.id, connectionId: connection.id, server: connection.server, label, linux: !!connection.linux, view: 'all', text: '', columnFilters: [], selected: [], overCap: false, facets: {}
+      id: document.id, connectionId: connection.id, targetId: durableServerTargetId(connection), server: connection.server, label, linux: !!connection.linux, view: 'all', text: '', columnFilters: [], selected: [], overCap: false, facets: {}
     }
     this.put(state)
     this.subscribeLive(state)
+    void this.options.suspendSnapshots?.ensureLoaded()
     return document.id
   }
 
@@ -305,6 +324,22 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
           if (sample.metrics) patch = { ...patch, counts: [...sample.metrics] }
           const facets = sample.tables?.find(table => table.table === 0)?.facets
           if (facets?.length) patch = { ...patch, facets: { ...this.get(state.id)?.facets, ...patch.facets, ...Object.fromEntries(facets.map(facet => [facet.column, facet])) } }
+          const nextSeq = (this.listSampleSeq.get(state.id) ?? 0) + 1
+          this.listSampleSeq.set(state.id, nextSeq)
+          const currentState = this.get(state.id)
+          if (currentState && activeFilters(currentState) === 0 && !sample.resorted) {
+            this.listFilteredPending.set(state.id, false)
+            const waiters = this.unfilteredWaiters.get(state.id)
+            if (waiters) {
+              for (const waiter of [...waiters]) {
+                if (nextSeq > waiter.minSeq) {
+                  waiters.delete(waiter)
+                  waiter.resolve(true)
+                }
+              }
+              if (waiters.size === 0) this.unfilteredWaiters.delete(state.id)
+            }
+          }
         }
         if (sample.probe === agentServiceProbe && sample.status) {
           // Every service sample carries what it read; a value left out is unknown, so the sample replaces the last whole.
@@ -325,7 +360,13 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   private following(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
       const connectionId = this.options.documents.get(state.id)?.connectionId
-      if (connectionId !== state.connectionId) this.patch(state.id, { connectionId, selected: [], overCap: false, form: undefined })
+      if (connectionId !== state.connectionId) {
+        const connection = connectionId ? this.options.connections.getSnapshot().find(item => item.id === connectionId) : undefined
+        // Preserve durable targetId across disconnects so offline snapshots stay accessible.
+        const targetId = connection ? durableServerTargetId(connection) : state.targetId
+        this.patch(state.id, { connectionId, targetId, selected: [], overCap: false, form: undefined })
+        if (!connectionId) this.cancelUnfilteredWaiters(state.id)
+      }
     }
   }
 
@@ -401,6 +442,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const hadText = state.text !== ''
     const hadColumns = state.columnFilters.length > 0
     if (!hadView && !hadText && !hadColumns) return
+    this.listFilteredPending.set(id, true)
     if (hadView || hadText) {
       this.patch(id, { view: 'all', text: '' })
       this.handles.get(id)?.setProbe(agentJobsProbe, {
@@ -720,6 +762,247 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.options.focus?.(id)
   }
 
+  /** Durable server target identifier for persisted Maintenance Suspend snapshots (retained across disconnects). */
+  serverTargetId(id: string): string | undefined {
+    const state = this.get(id)
+    if (!state) return undefined
+    const connection = state.connectionId ? this.options.connections.getSnapshot().find(item => item.id === state.connectionId) : undefined
+    return connection ? durableServerTargetId(connection) : state.targetId
+  }
+
+  /** Whether this monitor's connected server is tagged as Production. */
+  isProduction(id: string): boolean {
+    const state = this.get(id)
+    if (!state?.connectionId) return false
+    const connection = this.options.connections.getSnapshot().find(item => item.id === state.connectionId)
+    return environmentPreset(connection?.environment) === 'Production'
+  }
+
+  setSuspendOpen(id: string, open: boolean): void {
+    const state = this.get(id)
+    if (!state || !!state.suspendOpen === open) return
+    this.patch(id, { suspendOpen: open || undefined })
+  }
+
+  private cancelUnfilteredWaiters(id: string): void {
+    const waiters = this.unfilteredWaiters.get(id)
+    if (!waiters) return
+    this.unfilteredWaiters.delete(id)
+    for (const waiter of waiters) waiter.resolve(false)
+  }
+
+  /**
+   * Clears active filters, triggers a backend refresh, and deterministically awaits a fresh non-resorted
+   * `agent.jobs.list` sample arriving after the clear so Restore diffing never inspects stale filtered rows.
+   */
+  clearFiltersAndWaitUnfiltered(id: string, signal?: AbortSignal, timeoutMs = 15_000): Promise<boolean> {
+    const state = this.get(id), handle = this.handles.get(id)
+    if (!state || !handle || !this.live(id) || signal?.aborted) return Promise.resolve(false)
+    if (activeFilters(state) === 0 && !this.listFilteredPending.get(id)) return Promise.resolve(true)
+    const minSeq = this.listSampleSeq.get(id) ?? 0
+    this.listFilteredPending.set(id, true)
+    this.clearFilters(id)
+    handle.refresh()
+    return new Promise<boolean>(resolve => {
+      let settled = false
+      const done = (ok: boolean) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+        const set = this.unfilteredWaiters.get(id)
+        set?.delete(waiter)
+        if (set && set.size === 0) this.unfilteredWaiters.delete(id)
+        resolve(ok)
+      }
+      const onAbort = () => done(false)
+      const waiter = { minSeq, resolve: done }
+      let set = this.unfilteredWaiters.get(id)
+      if (!set) { set = new Set(); this.unfilteredWaiters.set(id, set) }
+      set.add(waiter)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      const timer = setTimeout(() => done(false), timeoutMs)
+    })
+  }
+
+  /** Reads every currently listed job in table 0 for live Restore diffing. */
+  async readAllLiveJobs(id: string): Promise<{ readonly jobs: readonly SuspendCandidateJob[]; readonly truncated: boolean; readonly filtered: boolean } | undefined> {
+    const state = this.get(id), handle = this.handles.get(id)
+    const table = handle?.table(agentJobsProbe, 0)
+    if (!state || !table) return undefined
+    const total = Math.min(table.descriptor.rowsAvailable, agentLimits.listRows)
+    const jobs: SuspendCandidateJob[] = []
+    for (let first = 0; first < total;) {
+      const window = await table.handle.getWindow(first, total - first, { colStart: 0, colEnd: readColumns, display: false })
+      if (window.count <= 0) break
+      for (let row = 0; row < window.count; row++) {
+        const cell = (column: string) => window.text[row * readColumns + columnIndex[column]] ?? ''
+        const jobId = cell('jobId').toLowerCase()
+        if (jobId) jobs.push({ id: jobId, name: cell('name'), enabled: cell('enabled') === 'Yes' })
+      }
+      first += window.count
+    }
+    return { jobs, truncated: !!table.descriptor.truncated, filtered: activeFilters(state) > 0 || !!this.listFilteredPending.get(id) }
+  }
+
+  /**
+   * Suspends selected jobs for maintenance: disables ONLY originally-enabled jobs via ActionService and persists
+   * a non-secret snapshot keyed by durable server target identity so already-disabled jobs are never enabled on restore.
+   */
+  async suspendSelected(id: string, input: { readonly label: string; readonly jobs?: readonly SelectedJob[] }): Promise<{
+    readonly snapshot?: SuspendSnapshot
+    readonly disabledCount: number
+    readonly uncertainCount: number
+    readonly alreadyDisabledCount: number
+    readonly failedCount: number
+    readonly skippedCount: number
+    readonly error?: string
+  }> {
+    const selection = input.jobs ?? await this.settledSelection(id)
+    const state = this.get(id)
+    if (!state?.connectionId || !this.live(id)) return { disabledCount: 0, uncertainCount: 0, alreadyDisabledCount: 0, failedCount: 0, skippedCount: 0, error: 'Connect to the server first.' }
+    if (state.bulk?.running) return { disabledCount: 0, uncertainCount: 0, alreadyDisabledCount: 0, failedCount: 0, skippedCount: 0, error: 'A bulk action is running in this monitor.' }
+    const candidates: SuspendCandidateJob[] = selection.map(job => ({ id: job.id, name: job.name, enabled: job.enabled !== false }))
+    const plan = planSuspendJobs(candidates)
+    if (plan.originallyEnabled.length === 0) {
+      return {
+        disabledCount: 0,
+        uncertainCount: 0,
+        alreadyDisabledCount: plan.alreadyDisabled.length,
+        failedCount: 0,
+        skippedCount: 0,
+        error: plan.alreadyDisabled.length > 0 ? 'All selected jobs are already disabled; no snapshot was created.' : 'Select one or more enabled jobs to suspend.'
+      }
+    }
+    const unavailable = bulkUnavailable(plan.originallyEnabled.length, 'disable')
+    if (unavailable) return { disabledCount: 0, uncertainCount: 0, alreadyDisabledCount: plan.alreadyDisabled.length, failedCount: 0, skippedCount: 0, error: unavailable }
+
+    const connectionId = state.connectionId
+    const serverTargetId = this.serverTargetId(id)!
+    const confirmedDisabled: { readonly id: string; readonly name: string }[] = []
+    const uncertainDisabled: { readonly id: string; readonly name: string }[] = []
+    const attemptedIds = new Set<string>()
+    let failedCount = 0
+    const enabledSelected: SelectedJob[] = plan.originallyEnabled.map(job => {
+      const existing = selection.find(item => item.id.toLowerCase() === job.id)
+      return existing ?? { id: job.id, name: job.name, enabled: true, status: '', lastRun: '' }
+    })
+
+    await this.runLines(id, 'disable', connectionId, enabledSelected, async job => {
+      attemptedIds.add(job.id.toLowerCase())
+      try {
+        const result = await this.options.api.executeObjectAction({
+          action: 'disable',
+          connectionId,
+          requestId: this.newId(),
+          target: { kind: 'agentJob', name: job.name },
+          agentIdentity: { jobId: job.id }
+        })
+        const outcome = bulkLine('disable', result)
+        if (outcome.state === 'done') {
+          confirmedDisabled.push({ id: job.id, name: job.name })
+        } else {
+          failedCount++
+          // If the connection dropped mid-flight the job may have been disabled server-side; recording it in the snapshot
+          // is safe because Restore diffs against live state and skips jobs that are still enabled. Never inflate disabledCount.
+          if (!result.ok && (result.code === 'CONNECTION_LOST' || result.code === 'BACKEND_LOST')) {
+            uncertainDisabled.push({ id: job.id, name: job.name })
+          }
+        }
+        return outcome
+      } catch (failure) {
+        failedCount++
+        return bulkLine('disable', undefined, failure)
+      }
+    })
+
+    const skippedCount = Math.max(0, enabledSelected.length - attemptedIds.size)
+    const recordedDisabled = [...confirmedDisabled, ...uncertainDisabled]
+    if (recordedDisabled.length === 0) {
+      return { disabledCount: 0, uncertainCount: 0, alreadyDisabledCount: plan.alreadyDisabled.length, failedCount, skippedCount, error: 'No jobs were disabled, so no snapshot was saved.' }
+    }
+
+    const snapshot = buildSuspendSnapshot({
+      id: this.newId(),
+      serverTargetId,
+      createdAt: (this.options.now?.() ?? new Date()).toISOString(),
+      label: input.label,
+      disabledJobs: recordedDisabled,
+      alreadyDisabledJobs: plan.alreadyDisabled
+    })
+    const saved = this.options.suspendSnapshots ? await this.options.suspendSnapshots.save(snapshot) : { ok: true as const, pruned: 0 }
+    if (!saved.ok) {
+      return { snapshot, disabledCount: confirmedDisabled.length, uncertainCount: uncertainDisabled.length, alreadyDisabledCount: plan.alreadyDisabled.length, failedCount, skippedCount, error: saved.error }
+    }
+    return { snapshot, disabledCount: confirmedDisabled.length, uncertainCount: uncertainDisabled.length, alreadyDisabledCount: plan.alreadyDisabled.length, failedCount, skippedCount }
+  }
+
+  /**
+   * Restores a persisted Maintenance Suspend snapshot: executes `enable` via ActionService ONLY on `diff.toRestore`
+   * (still-disabled originally-enabled jobs), never on `alreadyDisabledJobIds`. Removes or trims the snapshot afterwards.
+   * When `options.truncated` is true (server > 5,000 jobs), unlisted jobs in `diff.deleted` are NOT marked settled
+   * so they are never silently dropped from the snapshot.
+   */
+  async restoreSnapshot(id: string, snapshot: SuspendSnapshot, diff: SuspendRestoreDiff, options: { readonly truncated?: boolean } = {}): Promise<{
+    readonly restoredCount: number
+    readonly failedCount: number
+    readonly skippedCount: number
+    readonly remainingSnapshot?: SuspendSnapshot
+    readonly error?: string
+  }> {
+    const state = this.get(id)
+    if (!state?.connectionId || !this.live(id)) return { restoredCount: 0, failedCount: 0, skippedCount: 0, error: 'Connect to the server first.' }
+    if (state.bulk?.running) return { restoredCount: 0, failedCount: 0, skippedCount: 0, error: 'A bulk action is running in this monitor.' }
+    const connectionId = state.connectionId
+    const settled = new Set<string>([
+      ...diff.alreadyEnabled.map(item => item.id.toLowerCase()),
+      ...(!options.truncated ? diff.deleted.map(item => item.id.toLowerCase()) : [])
+    ])
+    const attemptedIds = new Set<string>()
+    let restoredCount = 0
+    let failedCount = 0
+
+    if (diff.toRestore.length > 0) {
+      const jobs: SelectedJob[] = diff.toRestore.map(entry => ({ id: entry.id, name: entry.name, enabled: false, status: '', lastRun: '' }))
+      await this.runLines(id, 'enable', connectionId, jobs, async job => {
+        attemptedIds.add(job.id.toLowerCase())
+        try {
+          const result = await this.options.api.executeObjectAction({
+            action: 'enable',
+            connectionId,
+            requestId: this.newId(),
+            target: { kind: 'agentJob', name: job.name },
+            agentIdentity: { jobId: job.id }
+          })
+          const outcome = bulkLine('enable', result)
+          if (outcome.state === 'done') {
+            restoredCount++
+            settled.add(job.id.toLowerCase())
+          } else {
+            failedCount++
+          }
+          return outcome
+        } catch (failure) {
+          failedCount++
+          return bulkLine('enable', undefined, failure)
+        }
+      })
+    }
+
+    const skippedCount = Math.max(0, diff.toRestore.length - attemptedIds.size)
+    const remaining = remainingSnapshotAfterRestore(snapshot, settled)
+    if (this.options.suspendSnapshots) {
+      if (!remaining) {
+        const removed = await this.options.suspendSnapshots.remove(snapshot.id)
+        if (!removed.ok) return { restoredCount, failedCount, skippedCount, error: removed.error }
+      } else {
+        const saved = await this.options.suspendSnapshots.save(remaining)
+        if (!saved.ok) return { restoredCount, failedCount, skippedCount, remainingSnapshot: remaining, error: saved.error }
+      }
+    }
+    return { restoredCount, failedCount, skippedCount, ...(remaining ? { remainingSnapshot: remaining } : {}) }
+  }
+
   refresh(id: string): void { if (this.live(id)) this.handles.get(id)?.refresh() }
 
   /** Reads the full untruncated message for a step row in the Last Run drawer when the grid preview was cut. */
@@ -761,6 +1044,9 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   /** A bulk run still going stops at the job on its way: closing the document is its Stop. */
   closed(id: string): void {
+    this.cancelUnfilteredWaiters(id)
+    this.listSampleSeq.delete(id)
+    this.listFilteredPending.delete(id)
     this.targetBindings.forget(id)
     this.attachGrid(id, undefined)
     this.watches.get(id)?.()

@@ -7,6 +7,7 @@ import ActivityMonitor from '../activity/ActivityMonitor'
 import AgentOverview from '../agent/AgentOverview'
 import AlertDocument from '../agent/AlertDocument'
 import CredentialDocument from '../agent/CredentialDocument'
+import FleetJobActivity from '../agent/FleetJobActivity'
 import JobActivityMonitor from '../agent/JobActivityMonitor'
 import JobDocument from '../agent/JobDocument'
 import LogFileViewer from '../agent/LogFileViewer'
@@ -135,6 +136,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'ssisOperations' && <SsisOperations documentId={id} />}
     {kind === 'ssisExecutePackage' && <SsisExecutePackage documentId={id} />}
     {kind === 'agentJobActivity' && <JobActivityMonitor documentId={id} />}
+    {kind === 'agentFleetJobActivity' && <FleetJobActivity documentId={id} />}
     {kind === 'agentJob' && <JobDocument documentId={id} />}
     {kind === 'agentAlert' && <AlertDocument documentId={id} />}
     {kind === 'agentOperator' && <OperatorDocument documentId={id} />}

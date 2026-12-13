@@ -94,6 +94,7 @@ export const contextKeys = {
   ssisCanGoBack: { type: 'boolean', scope: 'state', description: 'The active Integration Services document has a place to go Back to.' },
   ssisCanGoForward: { type: 'boolean', scope: 'state', description: 'The active Integration Services document has a place to go Forward to.' },
   activeDocumentIsJobActivity: { type: 'boolean', scope: 'state', description: "The active document is SQL Server Agent's Job Activity Monitor." },
+  activeDocumentIsFleetJobActivity: { type: 'boolean', scope: 'state', description: "The active document is SQL Server Agent's Fleet Job Activity Monitor." },
   activeDocumentIsAgentJob: { type: 'boolean', scope: 'state', description: 'The active document is a SQL Server Agent job (Job Properties, or New Job).' },
   activeDocumentIsAgentAlert: { type: 'boolean', scope: 'state', description: 'The active document is a SQL Server Agent alert (Alert Properties, or New Alert).' },
   activeDocumentIsAgentOperator: { type: 'boolean', scope: 'state', description: 'The active document is a SQL Server Agent operator (Operator Properties, or New Operator).' },

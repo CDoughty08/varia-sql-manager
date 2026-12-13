@@ -29,6 +29,7 @@ import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
 import { activeFilters, listProblems, pillNote, type BulkLine, type JobActivityService, type JobActivityState } from './JobActivityService'
 import JobBulkForm from './JobBulkForms'
+import { SuspendJobsDialog, SuspendSnapshotChip } from './SuspendSnapshotChip'
 
 declare const CloseWatcher: (new () => EventTarget & { destroy(): void }) | undefined
 
@@ -578,7 +579,12 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? agentBulkTitles.stopJob.dialog}
             onClick={() => void workbench.commands.execute(agentBulkCommands.stopJob, { tabId: documentId }, 'toolbar')}><Icon name="debug-stop" />{agentBulkTitles.stopJob.button}</button>
           <JamToolbarMenu label="Enable / Disable" disabled={!!bulkWhy} title={bulkWhy ?? 'Enable or disable selected jobs'} items={enableMenuItems} />
+          <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot'}
+            onClick={() => void workbench.commands.execute('agent.suspendJobs', { tabId: documentId }, 'toolbar')}>
+            <Icon name="circle-slash" />Suspend Jobs…
+          </button>
           <JamToolbarMenu label="More actions" disabled={!selected.length} title={selected.length ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={moreMenuItems} />
+          <SuspendSnapshotChip documentId={documentId} service={service} />
           <button type="button" className="activity-tool agent-chevron" aria-expanded={expandedHere} disabled={!one} title={one ? 'Show the last run of the selected job below the list' : 'Select one job to see its last run'}
             onClick={() => service.toggleExpanded(documentId, one)}><Icon name={expandedHere ? 'chevron-down' : 'chevron-right'} />Last run</button>
         </div>
@@ -617,6 +623,30 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
         />}
       </>}
       <BulkResults state={state} onStop={() => service.stopBulk(documentId)} onClose={() => service.closeBulk(documentId)} />
+      <SuspendJobsDialog
+        open={!!state.suspendOpen}
+        serverLabel={state.label}
+        isProduction={service.isProduction(documentId)}
+        selected={selected}
+        onCancel={() => { service.setSuspendOpen(documentId, false); service.focus(documentId) }}
+        onConfirm={async label => {
+          service.setSuspendOpen(documentId, false)
+          const outcome = await service.suspendSelected(documentId, { label, jobs: selected })
+          if (outcome.error) {
+            workbench.notifications.notify({ severity: outcome.disabledCount > 0 || outcome.uncertainCount > 0 ? 'warning' : 'error', message: outcome.error })
+          } else if (outcome.failedCount > 0 || outcome.skippedCount > 0 || outcome.uncertainCount > 0) {
+            const parts: string[] = [`Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} in snapshot "${label}"`]
+            if (outcome.uncertainCount > 0) parts.push(`${outcome.uncertainCount} uncertain (recorded for restore check)`)
+            if (outcome.failedCount > 0) parts.push(`${outcome.failedCount} failed`)
+            if (outcome.skippedCount > 0) parts.push(`${outcome.skippedCount} not sent`)
+            workbench.notifications.notify({ severity: 'warning', message: `${parts.join('; ')}.` })
+          } else {
+            const extra = outcome.alreadyDisabledCount > 0 ? ` (${outcome.alreadyDisabledCount} already disabled, untouched)` : ''
+            workbench.notifications.notify({ severity: 'info', message: `Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} in snapshot "${label}"${extra}.` })
+          }
+          service.focus(documentId)
+        }}
+      />
     </div>
   </DocumentFrame>
 }

@@ -10,6 +10,7 @@ import type { ConnectionAuthentication, ConnectionFailureReason } from './connec
 import type { ConnectionBindingsChanged } from './connection-bindings'
 import type { BigQueryLibraryView, BigQueryProfileInput, BigQueryStarProjectInput, BigQueryStarredProjectsView, PickedKeyFile } from './bigquery-connections'
 import type { StepScriptSubsystem } from './agent/step-file'
+import type { SuspendSnapshot, SuspendSnapshotLoad, SuspendSnapshotSaveResult } from './agent/suspend-snapshot'
 import type { BigQueryDryRunRequest, BigQueryDryRunResult } from './bigquery/dry-run'
 import type { ResultsRemoteQueryParams } from './bigquery/remote-view'
 import type { BigQueryPreviewTarget, BigQueryProperties, BigQueryPropertiesRequest } from './bigquery/objects'
@@ -1807,6 +1808,10 @@ export interface VariaApi {
   saveSsisLayouts(state: SsisLayoutState): Promise<ApiResult<void>>
   loadInspectorVitals(): Promise<ApiResult<InspectorVitalsLoad>>
   saveInspectorVitals(prefs: InspectorVitalsPrefs): Promise<ApiResult<InspectorVitalsPrefs>>
+  /** Maintenance "Suspend & Restore" Snapshots (`<userData>/agent-suspend-snapshots.json`, bounded to 20, zero secrets). */
+  loadAgentSuspendSnapshots(): Promise<ApiResult<SuspendSnapshotLoad>>
+  saveAgentSuspendSnapshot(snapshot: SuspendSnapshot): Promise<ApiResult<SuspendSnapshotSaveResult>>
+  removeAgentSuspendSnapshot(id: string): Promise<ApiResult<readonly SuspendSnapshot[]>>
   importLayout(): Promise<ApiResult<WorkspaceLayout | null>>
   exportLayout(layout: WorkspaceLayout): Promise<ApiResult<boolean>>
   importSsisLayout(): Promise<ApiResult<SsisWorkspaceLayout | null>>
