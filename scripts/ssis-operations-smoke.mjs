@@ -359,9 +359,9 @@ try {
   await expect(compareFrame).toContainText('Execution #102 vs #103')
   await expect(compareFrame.getByRole('toolbar', { name: 'Comparison actions', exact: true }).getByRole('button', { name: 'Refresh', exact: true })).toBeVisible()
   // Only execution 102 should be fetched (with summaryOnly: true), reusing the already-loaded finished execution 103.
-  const compareCalls = (await calls('ssis.execution')).slice(compareReadsBefore)
-  expect(compareCalls).toHaveLength(1)
-  expect(compareCalls[0]).toMatchObject({ executionId: 102, summaryOnly: true })
+  await expect.poll(async () => (await calls('ssis.execution')).slice(compareReadsBefore)).toEqual([
+    expect.objectContaining({ executionId: 102, summaryOnly: true })
+  ])
   await compareFrame.getByRole('button', { name: 'Swap Sides', exact: true }).click()
   const swappedFrame = documentFrame(page, 'Compare #103 vs #102')
   await expect(swappedFrame).toBeVisible()
@@ -390,9 +390,9 @@ try {
   const daily = documentFrame(page, 'Daily.dtsx')
   await expect(daily).toBeVisible()
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB', 'Finance', 'Loads', 'Daily.dtsx'])
-  expect((await calls('ssis.packageRuns')).at(-1)).toMatchObject({ folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' })
   const runs = localGrid(page, 'Runs')
   await expect(runs).toHaveAttribute('aria-label', /^Runs, 4 rows, /)
+  await expect.poll(async () => (await calls('ssis.packageRuns')).at(-1)).toMatchObject({ folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' })
   await runs.locator(gridPart.cell).filter({ hasText: /^48214$/ }).dblclick()
   await expect(documentFrame(page, 'Execution 48214')).toBeVisible()
   await expect(history()).toContainText('4 of 4')
