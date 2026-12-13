@@ -3185,6 +3185,15 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   frame intervals while 300 columns and 300 bit columns scroll 400 px a frame for 3 s (natively and past a lowered cap),
   DOM elements, the same over a transposed grid, random-row jumps, caches after a sweep, heap growth, and long tasks.
   `--live` copies 100,000 rows and saves a million as CSV from SQL Server, comparing the text with the query's rows.
+  The first warm-up doubles as `grid.output.firstRevealMs`. It starts at F5 with output hidden, before resizing,
+  and waits for the first value and two animation frames. `grid.firstPaintMs` still starts at `resultSet.opened`
+  on the five warm runs. After the original long-task samples, `grid.output.*` times 20 simultaneous jumps
+  in four split queries at a fixed 1600 × 1000 viewport, separates the active grid and its three peers,
+  then measures restoring the text in Messages and reaching the final cell in four stacks of 1,000 result sets.
+  With column profiles open it samples eight jumps across four queries and a fifth in a separate native window, twice.
+  The run verifies each viewport, checks that hidden grids stop reading and records peak reads (16 window reads plus four detail reads),
+  collected heap growth and both caches after returning to one grid. Use `npm run bench:grid -- --stress` to exercise 16 visible
+  queries before cleanup on a larger emulated desktop. Compare recovery figures only between runs with the same option.
 - **The startup run** (`scripts/startup-bench.mjs`) launches the built app six times on one profile and times the last
   five from main process creation to the query editor and to the status bar naming the backend, then samples the process
   tree's memory by role (idle, after 20 empty tabs, holding 500,000 W1 rows read once). Runs under `xvfb-run` in Linux CI

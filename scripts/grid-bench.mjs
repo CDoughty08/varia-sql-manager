@@ -10,6 +10,7 @@ import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 import { within } from './fixtures/smoke.mjs'
 import { backendReady, cellPreview, connectDialogWindow, documentTabs, gridCell, gridCellSelector, gridPart, jobNotice, matching, outputPane, outputStatus, part, resultGrid, resultGridSelector, statusBar, submitConnect, toolbarButton, transposedCell, transposedGridSelector, transposedName, editorTextbox } from './fixtures/ui.mjs'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
+import { firstReveal, measureOutputs } from './fixtures/output-bench.mjs'
 
 // End-to-end results grid benchmarks (npm run bench:grid): the built app in test mode at 1600 × 1000 (or the screen, if
 // smaller), its grids fed by the fake backend's synthetic sets (tests/fixtures/backend.mjs, `-- varia-fake:` scripts).
@@ -163,9 +164,9 @@ try {
   await dialog.getByLabel('Server Name', { exact: true }).fill('server-a')
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
   await submitConnect(connectWin, dialog)
-  // A first run compiles the grid's code paths; nothing is measured until the next one.
-  step = 'warm-up'
-  await run('-- varia-fake: sets=W1*100,N1*10')
+  // Measure the first reveal on the hidden, fresh query before resizing for the warm runs.
+  step = 'first reveal'
+  record('grid.output.firstRevealMs', await firstReveal(page, '-- varia-fake: sets=W1*100,N1*10'), 'ms', 'F5 to the first painted row in a fresh query')
   await expect(cell(0, 1)).toHaveText(shapes.W1.row(0)[1])
   await enlargeOutput(page)
   console.log(`Grid warm-up in ${view.width} × ${view.height}, output height ${(await outputPane(page).boundingBox()).height}px`)
@@ -595,6 +596,21 @@ try {
   const by = tasks.map(task => `${segmentOf(task)} ${task.ms} ms`)
   record('grid.longTasks', tasks.filter(task => task.ms > 50).length, 'tasks', `from the first paint to the 2 MB value: ${by.length ? by.join(', ') : 'none'}`)
   record('grid.longTaskMaxMs', Math.max(0, ...tasks.map(task => task.ms)), 'ms', `the longest of ${tasks.length} long tasks`)
+
+  // Additional scenarios run after the original long-task window so its thresholds remain comparable.
+  const group = await measureOutputs({ app, page, stats, resetStats, heapBytes, segment, stress: process.argv.includes('--stress') })
+  const active = group.jumps.map(samples => samples.at(-1))
+  record('grid.output.activeJumpP95Ms', percentile(active, 95), 'ms', `active query, ${active.length} jumps with three peers: ${round(active)}`)
+  record('grid.output.peerJumpP95Ms', percentile(group.jumps.flatMap(samples => samples.slice(0, -1)), 95), 'ms', 'three other grids during the same jumps')
+  record('grid.output.frameP95Ms', percentile(group.frames, 95), 'ms', `${group.frames.length} grid frames across four queries`)
+  record('grid.output.messagesMs', group.restoreMs, 'ms', 'close the covering tab to show Messages again')
+  record('grid.output.stackMs', group.stackMs, 'ms', 'four stacks of 1,000 results, scroll to the last row of each')
+  record('grid.output.twoWindowsP95Ms', percentile(group.profileSamples.flat(), 95), 'ms', 'four grids in main plus one in a query window, profiles open, two rounds')
+  record('grid.output.readPeak', group.meter.peak, 'requests', `${group.meter.reads} worker reads including prefetch and detail`)
+  record('grid.output.heapGrowthMb', group.growth, 'MB', 'after two rounds and closing all but one query, collected at both ends')
+  record('grid.output.uiWindows', group.cache.uiWindows, 'windows', 'one remaining grid after the split editors close')
+  record('grid.output.workerMiB', group.cache.workerBytes / 1048576, 'MiB', `${group.cache.workerPages} worker pages with one remaining grid`)
+  console.log(`Integrated output scenarios took ${(group.duration / 1000).toFixed(1)} s.`)
   await close()
 
   if (live) {
