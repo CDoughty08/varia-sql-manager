@@ -714,16 +714,16 @@ function collectRedactionSpans(sql: string, dialect: QueryHistoryDialect, depth:
       let j = i + 1
       while (j < tokens.length && posIndex < maxScannedProcArgs) {
         const firstTok = tokens[j]!
-        if (isStmtBoundary(sql, firstTok) || isStmtStartWord(firstTok)) break
+        if (isStmtBoundary(sql, firstTok) || isStmtStartWord(firstTok) || isPunctCode(sql, firstTok, CH_RPAREN)) break
         const isNamedHere = firstTok.kind === 'variable' && isPunctCode(sql, tokens[j + 1], CH_EQ)
         if (!namedSeen && !isNamedHere && posIndex > spec.maxPositional) break
 
-        // Parse one argument up to ',' or statement/line boundary; jump only across matched '(...)' so unclosed '(' cannot bypass boundaries.
+        // Parse one argument up to ',' or statement/line/enclosing-')' boundary; jump only across matched '(...)' so unclosed '(' cannot bypass boundaries.
         const argStart = j
         while (j < tokens.length) {
           const cur = tokens[j]!
           if (isStmtBoundary(sql, cur)) break
-          if (isPunctCode(sql, cur, CH_COMMA)) break
+          if (isPunctCode(sql, cur, CH_COMMA) || isPunctCode(sql, cur, CH_RPAREN)) break
           if (isStmtStartWord(cur)) break
           const spansEq = isPunctCode(sql, tokens[j - 1], CH_EQ)
             || (j === argStart + 1 && firstTok.kind === 'variable' && isPunctCode(sql, cur, CH_EQ))
@@ -795,12 +795,12 @@ function collectRedactionSpans(sql: string, dialect: QueryHistoryDialect, depth:
         let j = i + 1
         while (j < tokens.length && posIndex < maxScannedProcArgs) {
           const firstTok = tokens[j]!
-          if (isStmtBoundary(sql, firstTok) || isStmtStartWord(firstTok)) break
+          if (isStmtBoundary(sql, firstTok) || isStmtStartWord(firstTok) || isPunctCode(sql, firstTok, CH_RPAREN)) break
           const argStart = j
           while (j < tokens.length) {
             const cur = tokens[j]!
             if (isStmtBoundary(sql, cur)) break
-            if (isPunctCode(sql, cur, CH_COMMA)) break
+            if (isPunctCode(sql, cur, CH_COMMA) || isPunctCode(sql, cur, CH_RPAREN)) break
             if (isStmtStartWord(cur)) break
             const spansEq = isPunctCode(sql, tokens[j - 1], CH_EQ)
               || (j === argStart + 1 && firstTok.kind === 'variable' && isPunctCode(sql, cur, CH_EQ))
