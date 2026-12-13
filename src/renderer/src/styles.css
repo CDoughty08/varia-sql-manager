@@ -13950,8 +13950,8 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .qs-chart-title { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-foreground); white-space: nowrap; }
 .qs-chart-legend { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
 .qs-plan-legend-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 22px; padding: 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.qs-plan-legend-pill:hover { background: var(--varia-list-hoverBackground); }
-.qs-plan-legend-pill.is-selected { border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); }
+button.qs-plan-legend-pill:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
+button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:hover:not(:disabled) { border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
 .qs-legend-swatch { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .qs-forced-tag { font-weight: 600; color: var(--varia-statusPill-successForeground); }
 .qs-chart-stage { position: relative; flex: 1 1 auto; min-height: 0; width: 100%; }

@@ -325,12 +325,12 @@ internal static class ExplorerLiveChecks
         var grouped = await client.All(Object(db), grouped: true);
         var schemas = Rows(grouped.Nodes);
         var names = schemas.Select(node => node.Label).ToList();
-        check(grouped.Error is null && Folders(grouped.Nodes) == "externalResources,programmability,storage,databaseSecurity"
+        check(grouped.Error is null && Folders(grouped.Nodes) == "externalResources,programmability,queryStore,storage,databaseSecurity"
             && grouped.Nodes.SkipWhile(node => node.Ref.Type == "folder").All(node => node.Ref.Type == "object")
             && new[] { "dbo", "Sales", "Odd]Schema", "bulk", "sys", "INFORMATION_SCHEMA" }.All(names.Contains) && !names.Contains("db_owner") && !names.Contains("guest")
             && schemas.All(node => node is { HasChildren: true, Icon: "symbol-namespace", Ref.Object: { Kind: "schema" } } && node.Ref.Object.Database == dbName && node.Label == node.Ref.Object.Name)
             && grouped.Total == grouped.Nodes.Count,
-            "Group by Schema: the database keeps External Resources, Programmability, Storage and Security, then lists its schemas (not the fixed roles' or an empty guest): " + string.Join(", ", names));
+            "Group by Schema: the database keeps External Resources, Programmability, Query Store, Storage and Security, then lists its schemas (not the fixed roles' or an empty guest): " + string.Join(", ", names));
         ObjectRefDto Row(string name) => new("schema", dbName, Name: name);
         var sales = Row("Sales");
         var salesFolders = await client.All(Object(sales));
@@ -423,8 +423,11 @@ internal static class ExplorerLiveChecks
             check(snapshot is { Subtype: "snapshot", Icon: "device-camera", HasChildren: true } && (await Labels(Database(scratch.Snapshot), "tables", Schema("dbo"))).Contains("dbo.a"),
                 "the snapshot is under Database Snapshots and expands");
         }
-        var folders = await client.Labels(Object(db));
-        check(folders.SequenceEqual(["Tables", "Views", "External Resources", "Synonyms", "Programmability", "Storage", "Security"]), "the scratch database's folders: " + string.Join(", ", folders));
+        var folderNodes = (await client.All(Object(db))).Nodes;
+        var queryStoreFolder = folderNodes.SingleOrDefault(node => node.Ref.Folder == "queryStore");
+        check(folderNodes.Select(node => node.Label).SequenceEqual(["Tables", "Views", "External Resources", "Synonyms", "Programmability", "Query Store", "Storage", "Security"])
+            && queryStoreFolder?.Sublabel is null or "Off" or "Read Only" or "Read Write" or "Error",
+            "the scratch database's folders: " + string.Join(", ", folderNodes.Select(Show)));
 
         await GroupBySchemaAsync(check, client, db, Schema);
 

@@ -107,7 +107,7 @@ internal sealed partial class ActionService
         return Task.FromResult(new ActionScriptResult(script, target.Name!, []));
     }
 
-    private Task<ActionExecuteResult> ExecuteQueryStorePlanAsync(ActionArgs args, ObjectRefDto target, CancellationToken token)
+    private Task<ActionExecuteResult> RunQueryStorePlanAsync(ActionArgs args, ObjectRefDto target, CancellationToken token)
     {
         var watch = Stopwatch.StartNew();
         var profile = host.Profile(args.ConnectionId);
@@ -161,9 +161,9 @@ internal sealed partial class ActionService
                     await using var stateCmd = connection.CreateCommand();
                     stateCmd.CommandTimeout = 0;
                     stateCmd.CommandText = QueryStoreStateCheckSql;
-                    var scalar = await stateCmd.ExecuteScalarAsync(job);
-                    if (scalar is not null and not DBNull)
-                        actualState = Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
+                    await using var stateReader = await stateCmd.ExecuteReaderAsync(job);
+                    if (await stateReader.ReadAsync(job) && !stateReader.IsDBNull(0))
+                        actualState = Convert.ToInt32(stateReader.GetValue(0), CultureInfo.InvariantCulture);
                 }
                 catch (SqlException ex) when (!job.IsCancellationRequested && ex.Number is 229 or 297 or 300)
                 {
