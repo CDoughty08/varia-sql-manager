@@ -168,10 +168,11 @@ internal static class QueryStoreLiveChecks
             {
                 await service.DispatchAsync("query.execute", JsonSerializer.SerializeToElement(
                     new QueryArgs(info.Id, blockerSession, db, "BEGIN TRAN; UPDATE dbo.QsItems SET Payload = Payload WHERE Id = 1;", Guid.NewGuid().ToString(), 1000, 60, StopOnError: true), json), json);
-                var waitTask = Sql(
-                    "SELECT /* QsWaitProbe */ COUNT_BIG(*) FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= 250 AND b.Id <= 250 OPTION (MAXDOP 2);",
-                    db);
-                // Poll sys.dm_exec_requests until the probe genuinely shows a lock wait (bounded 5s), then hold briefly so Lock wait >= 30ms alongside CPU/IO waits.
+                var waitProbeSql =
+                    "SELECT /* QsWaitProbe */ SUM(CONVERT(bigint, DATALENGTH(HASHBYTES('SHA2_256', CONCAT(a.Payload, N':', b.Payload))))) "
+                    + "FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= 200 AND b.Id <= 200 OPTION (MAXDOP 2, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE'));";
+                var waitTask = Sql(waitProbeSql, db);
+                // Poll sys.dm_exec_requests until the probe genuinely shows a lock wait (bounded 5s), then hold briefly so Lock wait >= 50ms alongside CPU/Parallelism/IO waits.
                 var waitDeadline = Stopwatch.StartNew();
                 while (!waitTask.IsCompleted && waitDeadline.Elapsed < TimeSpan.FromSeconds(5))
                 {
@@ -181,7 +182,7 @@ internal static class QueryStoreLiveChecks
                         "master");
                     if (blocked.Error is null && int.TryParse(blocked.Scalar, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 0)
                     {
-                        await Task.Delay(50);
+                        await Task.Delay(60);
                         break;
                     }
                     await Task.Delay(25);
@@ -189,7 +190,7 @@ internal static class QueryStoreLiveChecks
                 await service.DispatchAsync("query.execute", JsonSerializer.SerializeToElement(
                     new QueryArgs(info.Id, blockerSession, db, "ROLLBACK TRAN;", Guid.NewGuid().ToString(), 1000, 60, StopOnError: true), json), json);
                 await waitTask;
-                await Sql("SELECT /* QsWaitProbe */ COUNT_BIG(*) FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= 250 AND b.Id <= 250 OPTION (MAXDOP 2);\nEXEC sys.sp_query_store_flush_db;", db);
+                await Sql(waitProbeSql + "\nEXEC sys.sp_query_store_flush_db;", db);
             }
             finally
             {
