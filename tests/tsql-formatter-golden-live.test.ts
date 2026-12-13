@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import { resolve } from 'node:path'
+import { heavyTimeout } from './fixtures/work-meter'
 import { BackendConnection } from '../src/main/backend/connection'
 import { deadlineFor } from '../src/shared/ipc/methods'
 import type { BackendMethods } from '../src/shared/contracts'
@@ -310,24 +311,71 @@ describe('T-SQL CST/Doc-IR formatter golden vectors over real backend (QOL-07b)'
     expect(preSemi.formattedSql.indexOf('-- pre')).toBeLessThan(preSemi.formattedSql.indexOf(';'))
   })
 
-  it('survives deeply nested T-SQL without crashing the backend sidecar, guards sub-statement ranges, and reports verified=false honestly', async () => {
+  it('survives deeply nested T-SQL and operator/join bombs without crashing the backend sidecar, guards sub-statement ranges, and reports verified=false honestly', async () => {
     const deepParens = `SELECT ${'('.repeat(2_000)}1${')'.repeat(2_000)};`
     const deepBegin = `${'BEGIN '.repeat(2_000)}SELECT 1;${' END'.repeat(2_000)}`
+    const opChain250k = `SELECT 1${'+1'.repeat(250_000)}`
+    const rightNestedJoin50k = `SELECT 1 FROM t0${Array.from({ length: 50_000 }, (_, i) => ` JOIN t${i + 1}`).join('')}${' ON 1=1'.repeat(50_000)}`
     const longAndChain = `SELECT 1 WHERE 1 = 1${' AND 1 = 1'.repeat(20_000)};`
 
     for (const [label, sql] of [
       ['2000 parens', deepParens],
       ['2000 BEGIN', deepBegin],
-      ['20k AND chain', longAndChain]
+      ['250k + chain', opChain250k],
+      ['50k right-nested JOIN', rightNestedJoin50k]
     ] as const) {
       const res = await formatTsql({ sql })
-      expect(res.formattedSql.length, label).toBeGreaterThan(0)
+      expect(res.aborted, label).toBe(false)
+      expect(res.report.skippedSpans.length, label).toBeGreaterThan(0)
+      expect(res.report.skippedSpans[0].kind, label).toBe('parseError')
     }
 
-    // Prove sidecar is still alive and responsive after all deep-nesting inputs
+    const andRes = await formatTsql({ sql: longAndChain })
+    expect(andRes.aborted, '20k AND chain').toBe(false)
+    expect(andRes.report.verified, '20k AND chain verified').toBe(true)
+    expect(andRes.report.idempotent, '20k AND chain idempotent').toBe(true)
+
+    // Prove sidecar is still alive and responsive after all deep-nesting and operator/join bomb inputs
     const alive = await formatTsql({ sql: 'select 1' })
     expect(alive.aborted).toBe(false)
     expect(alive.formattedSql).toBe('SELECT 1;')
+
+    // Live goldens for OPTION hints, commented clause lines, and module bodies (VIEW / FUNCTION)
+    const optionRes = await formatTsql({
+      sql: 'select 1 from dbo.t option (maxrecursion 0, maxdop 1, recompile, hash join);'
+    })
+    expect(optionRes.aborted, optionRes.abortReason ?? '').toBe(false)
+    expect(optionRes.report.verified).toBe(true)
+    expect(optionRes.report.idempotent).toBe(true)
+    expect(optionRes.formattedSql).toBe([
+      'SELECT',
+      '    1',
+      'FROM dbo.t',
+      'OPTION (MAXRECURSION 0, MAXDOP 1, RECOMPILE, HASH JOIN);'
+    ].join('\n'))
+
+    const commentLineRes = await formatTsql({
+      sql: 'select a, b\n-- source\nfrom dbo.t'
+    })
+    expect(commentLineRes.aborted, commentLineRes.abortReason ?? '').toBe(false)
+    expect(commentLineRes.report.verified).toBe(true)
+    expect(commentLineRes.report.idempotent).toBe(true)
+    expect(commentLineRes.formattedSql).toBe('SELECT a, b\n-- source\nFROM dbo.t;')
+
+    const viewRes = await formatTsql({
+      sql: 'create view dbo.v as select a, b from dbo.t;'
+    })
+    expect(viewRes.aborted, viewRes.abortReason ?? '').toBe(false)
+    expect(viewRes.report.verified).toBe(true)
+    expect(viewRes.report.idempotent).toBe(true)
+    expect(viewRes.formattedSql).toBe([
+      'CREATE VIEW dbo.v',
+      'AS',
+      'SELECT',
+      '    a,',
+      '    b',
+      'FROM dbo.t'
+    ].join('\n'))
 
     // Sub-statement range formatting must never inject a semicolon inside a SELECT list
     const rangeInput = 'SELECT\n    a,\n    b\nFROM t\nWHERE x = 1;'
@@ -349,5 +397,5 @@ describe('T-SQL CST/Doc-IR formatter golden vectors over real backend (QOL-07b)'
     expect(unverified.report.verified).toBe(false)
     expect(unverified.report.idempotent).toBe(false)
     expect(unverified.formattedSql).toBe('SELECT 1;')
-  })
+  }, heavyTimeout)
 })

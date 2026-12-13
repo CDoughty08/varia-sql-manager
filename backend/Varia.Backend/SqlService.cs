@@ -847,7 +847,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
         "language.classifySafety" => await ClassifySafetyAsync(Read<ClassifySafetyArgs>(parameters, json), Token(context)),
         "language.resolveStatement" => await ResolveStatementAsync(Read<ResolveStatementArgs>(parameters, json), Token(context)),
-        "language.formatSql" => FormatSql(Read<FormatSqlArgs>(parameters, json), Token(context)),
+        "language.formatSql" => await FormatSqlAsync(Read<FormatSqlArgs>(parameters, json), Token(context)),
         _ when method.StartsWith("ssisStudio.", StringComparison.Ordinal) => await ssisStudio.DispatchAsync(method, parameters, json, Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")

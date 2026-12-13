@@ -725,10 +725,13 @@ internal static class SqlFormatCore
     /// <summary>Inline safety invariant: O(1) lookup via precomputed <see cref="Doc.HasForcedBreak"/>.</summary>
     internal static bool ContainsForcedBreakOrLineComment(Doc doc) => doc.HasForcedBreak;
 
+    private readonly record struct ProbeFrame(Mode Mode, Doc Doc, int Index = 0);
+
     /// <summary>
     /// Zero-copy lookahead: reads the local probe first, then lazily peeks <paramref name="outerStack"/>
-    /// by index without calling <c>ToArray()</c>. Measures outer trailing <see cref="LineSuffixDoc"/>
-    /// width rather than falsely breaking the group.
+    /// by index without calling <c>ToArray()</c>, and walks <see cref="ConcatDoc"/> / <see cref="FillDoc"/> /
+    /// <see cref="FillSliceDoc"/> lazily one element at a time so probing a <see cref="GroupDoc"/> inside a
+    /// 10,000-part <c>UNION ALL</c> or <c>JOIN</c> chain is O(1) instead of O(N).
     /// </summary>
     private static bool Fits(int maxWidth, int currentCol, List<Command> outerStack, Command first, DocPrintConfig config)
     {
@@ -736,27 +739,28 @@ internal static class SqlFormatCore
         var remaining = maxWidth - currentCol;
         if (remaining < 0) return false;
 
-        var probe = new Stack<Command>();
-        probe.Push(first);
+        var probe = new Stack<ProbeFrame>();
+        probe.Push(new ProbeFrame(first.Mode, first.Doc));
         var outerIdx = outerStack.Count - 1;
 
         while (remaining >= 0)
         {
-            Command cmd;
+            ProbeFrame frame;
             if (probe.Count > 0)
             {
-                cmd = probe.Pop();
+                frame = probe.Pop();
             }
             else if (outerIdx >= 0)
             {
-                cmd = outerStack[outerIdx--];
+                var outerCmd = outerStack[outerIdx--];
+                frame = new ProbeFrame(outerCmd.Mode, outerCmd.Doc);
             }
             else
             {
                 break;
             }
 
-            switch (cmd.Doc)
+            switch (frame.Doc)
             {
                 case EmptyDoc:
                 case BlankLineMarkerDoc:
@@ -770,7 +774,7 @@ internal static class SqlFormatCore
                     remaining -= VisualWidthOf(verbatim.Value, config.TabWidth);
                     break;
                 case LineDoc line:
-                    if (line.Hard || cmd.Mode == Mode.Break) return true;
+                    if (line.Hard || frame.Mode == Mode.Break) return true;
                     if (!line.Soft) remaining -= 1;
                     break;
                 case BlankLinesDoc:
@@ -784,27 +788,42 @@ internal static class SqlFormatCore
                     remaining -= suffix.MinGap + VisualWidthOf(suffix.Value, config.TabWidth);
                     break;
                 case ConcatDoc concat:
-                    for (var i = concat.Parts.Count - 1; i >= 0; i--)
-                        probe.Push(cmd with { Doc = concat.Parts[i] });
+                    if (frame.Index < concat.Parts.Count)
+                    {
+                        if (frame.Index + 1 < concat.Parts.Count)
+                            probe.Push(frame with { Index = frame.Index + 1 });
+                        probe.Push(new ProbeFrame(frame.Mode, concat.Parts[frame.Index]));
+                    }
                     break;
                 case IndentDoc ind:
-                    probe.Push(cmd with { Doc = ind.Content });
+                    probe.Push(new ProbeFrame(frame.Mode, ind.Content));
                     break;
                 case AlignDoc align:
-                    probe.Push(cmd with { Doc = align.Content });
+                    probe.Push(new ProbeFrame(frame.Mode, align.Content));
                     break;
                 case GroupDoc group:
                     if (group.ForceBreak) return false;
-                    probe.Push(cmd with { Mode = Mode.Flat, Doc = group.Content });
+                    probe.Push(new ProbeFrame(Mode.Flat, group.Content));
                     break;
                 case FillDoc fill:
-                    for (var i = fill.Parts.Count - 1; i >= 0; i--)
-                        probe.Push(cmd with { Mode = Mode.Flat, Doc = fill.Parts[i] });
+                    if (frame.Index < fill.Parts.Count)
+                    {
+                        if (frame.Index + 1 < fill.Parts.Count)
+                            probe.Push(frame with { Mode = Mode.Flat, Index = frame.Index + 1 });
+                        probe.Push(new ProbeFrame(Mode.Flat, fill.Parts[frame.Index]));
+                    }
                     break;
                 case FillSliceDoc slice:
-                    for (var i = slice.Parts.Count - 1; i >= slice.Offset; i--)
-                        probe.Push(cmd with { Mode = Mode.Flat, Doc = slice.Parts[i] });
+                {
+                    var pos = frame.Index == 0 ? slice.Offset : frame.Index;
+                    if (pos < slice.Parts.Count)
+                    {
+                        if (pos + 1 < slice.Parts.Count)
+                            probe.Push(frame with { Mode = Mode.Flat, Index = pos + 1 });
+                        probe.Push(new ProbeFrame(Mode.Flat, slice.Parts[pos]));
+                    }
                     break;
+                }
             }
         }
         return remaining >= 0;

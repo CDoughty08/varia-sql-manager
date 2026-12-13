@@ -34,6 +34,9 @@ internal sealed class TsqlIdentifierRules
     private readonly List<DeclaredTokenEdit> declaredEdits;
     private readonly IList<TSqlParserToken>? tokens;
     private readonly Func<int, QuotedIdentifierState>? getQuotedIdentifierState;
+    private bool metadataSuppressed;
+
+    public void SuppressMetadata() => metadataSuppressed = true;
 
     public TsqlIdentifierRules(
         SqlFormatResolvedOptions options,
@@ -71,7 +74,8 @@ internal sealed class TsqlIdentifierRules
     }
 
     public bool IdentCaseActive =>
-        classes.Rewrite
+        !metadataSuppressed
+        && classes.Rewrite
         && !disabledRules.Contains("identCase")
         && options.IdentCase != "preserve"
         && metadata is not null

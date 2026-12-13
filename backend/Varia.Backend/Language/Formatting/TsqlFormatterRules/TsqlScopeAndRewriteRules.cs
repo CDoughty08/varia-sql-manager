@@ -70,6 +70,7 @@ internal sealed class TsqlScopeAndRewriteRules
     private readonly FormatEnabledClasses classes;
     private readonly IReadOnlySet<string> disabledRules;
     private readonly SqlFormatCatalogMetadata? metadata;
+    private readonly IList<TSqlParserToken>? tokenStream;
     private readonly Dictionary<string, TsqlLocalTableDef> batchLocalTables = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> ambiguousSeen = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> ambiguousOrdered = [];
@@ -85,6 +86,7 @@ internal sealed class TsqlScopeAndRewriteRules
         this.classes = classes;
         this.disabledRules = disabledRules;
         this.metadata = metadata;
+        this.tokenStream = batchRoot?.ScriptTokenStream;
         if (batchRoot is not null)
         {
             CollectBatchLocalTables(batchRoot);
@@ -94,6 +96,12 @@ internal sealed class TsqlScopeAndRewriteRules
     public IReadOnlyList<string> AmbiguousColumns => ambiguousOrdered;
 
     public bool QualifyDefaultSchemaUnresolved { get; private set; }
+
+    public bool QualifyColumnsPartialMetadata { get; private set; }
+
+    private bool metadataSuppressed;
+
+    public void SuppressMetadata() => metadataSuppressed = true;
 
     // Explicit aliases declared anywhere inside the current statement (including descendant subqueries),
     // populated only when CanAutoGenAliases is active so outer auto-generated aliases never collide with
@@ -242,25 +250,28 @@ internal sealed class TsqlScopeAndRewriteRules
             && LegacyTableHintNames.Contains(col.MultiPartIdentifier.Identifiers[0].Value));
 
     public bool CanQualifyDefaultSchema =>
-        classes.Rewrite
+        !metadataSuppressed
+        && classes.Rewrite
         && !disabledRules.Contains("qualifyDefaultSchema")
         && options.QualifyDefaultSchema == "connectionDefault"
         && metadata is not null
         && !string.IsNullOrEmpty(metadata.DefaultSchema);
 
     public bool CanAutoGenAliases =>
-        classes.Rewrite
+        !metadataSuppressed
+        && classes.Rewrite
         && !disabledRules.Contains("autoGenAliases")
         && options.AutoGenAliases != "preserve"
         && metadata is not null;
 
     public bool CanQualifyColumns =>
-        classes.Rewrite
+        !metadataSuppressed
+        && classes.Rewrite
         && !disabledRules.Contains("qualifyColumns")
         && options.QualifyColumns == "qualify"
         && metadata is not null;
 
-    public string? DefaultSchema => metadata?.DefaultSchema;
+    public string? DefaultSchema => metadataSuppressed ? null : metadata?.DefaultSchema;
 
     public void RecordAmbiguousColumn(string bareColumnName)
     {
@@ -349,6 +360,19 @@ internal sealed class TsqlScopeAndRewriteRules
                 usedAliases.Add(twa.Alias.Value);
         }
 
+        HashSet<string>? opaqueReferencedQualifiers = null;
+        if (CanAutoGenAliases && tokenStream is not null)
+        {
+            foreach (var tr in flatRefs)
+            {
+                if (IsOpaqueTableReference(tr))
+                {
+                    opaqueReferencedQualifiers ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    CollectDotQualifiersInRange(tokenStream, tr.FirstTokenIndex, tr.LastTokenIndex, opaqueReferencedQualifiers);
+                }
+            }
+        }
+
         foreach (var tr in flatRefs)
         {
             switch (tr)
@@ -357,27 +381,35 @@ internal sealed class TsqlScopeAndRewriteRules
                 {
                     var isDmlTarget = dmlTarget is not null && (ReferenceEquals(named, dmlTarget) || SameTableRef(named, dmlTarget));
                     var effectiveAlias = named.Alias?.Value ?? (isDmlTarget ? dmlTargetAlias : null);
+                    var referencedInOpaque = opaqueReferencedQualifiers is not null
+                        && named.SchemaObject.BaseIdentifier?.Value is { Length: > 0 } tblBare
+                        && opaqueReferencedQualifiers.Contains(tblBare);
                     AddSchemaObjectSource(
                         scope,
                         named,
                         named.SchemaObject,
                         effectiveAlias,
-                        skipAutoAlias: isDmlTarget,
+                        skipAutoAlias: isDmlTarget || referencedInOpaque,
                         usedAliases,
                         cteColumns);
                     break;
                 }
 
                 case SchemaObjectFunctionTableReference tvf when IsLegacyTableHintCall(tvf):
+                {
+                    var referencedInOpaque = opaqueReferencedQualifiers is not null
+                        && tvf.SchemaObject.BaseIdentifier?.Value is { Length: > 0 } tvfBare
+                        && opaqueReferencedQualifiers.Contains(tvfBare);
                     AddSchemaObjectSource(
                         scope,
                         tvf,
                         tvf.SchemaObject,
                         tvf.Alias?.Value,
-                        skipAutoAlias: dmlTarget is not null && SameSchemaObject(tvf.SchemaObject, dmlTarget.SchemaObject),
+                        skipAutoAlias: referencedInOpaque || (dmlTarget is not null && SameSchemaObject(tvf.SchemaObject, dmlTarget.SchemaObject)),
                         usedAliases,
                         cteColumns);
                     break;
+                }
 
                 case VariableTableReference varTbl:
                 {
@@ -540,7 +572,7 @@ internal sealed class TsqlScopeAndRewriteRules
                 complete = localDef.Columns.Count > 0;
             }
         }
-        else if (metadata is not null)
+        else if (metadata is not null && !metadataSuppressed)
         {
             var cat = metadata.FindTable(schemaName, bareName);
             if (cat is not null)
@@ -612,7 +644,7 @@ internal sealed class TsqlScopeAndRewriteRules
 
     public string? FindCatalogTableSpelling(SchemaObjectName schemaObject)
     {
-        if (metadata is null) return null;
+        if (metadata is null || metadataSuppressed) return null;
         var bare = schemaObject.BaseIdentifier?.Value;
         if (string.IsNullOrEmpty(bare)) return null;
         return metadata.FindTable(schemaObject.SchemaIdentifier?.Value, bare)?.Name;
@@ -622,7 +654,7 @@ internal sealed class TsqlScopeAndRewriteRules
 
     public string? FindCatalogSchemaSpelling(SchemaObjectName schemaObject)
     {
-        if (metadata is null) return null;
+        if (metadata is null || metadataSuppressed) return null;
         var bare = schemaObject.BaseIdentifier?.Value;
         var schema = schemaObject.SchemaIdentifier?.Value;
         if (string.IsNullOrEmpty(bare) || string.IsNullOrEmpty(schema)) return null;
@@ -753,9 +785,14 @@ internal sealed class TsqlScopeAndRewriteRules
                 // If another source has incomplete columns in a multi-table query, only qualify when all sources are known
                 if (scope.Sources.Count == 1 || !anyIncomplete)
                     insertQual = src.EffectiveQualifier;
+                else if (metadata?.IsPartialColumns == true)
+                    QualifyColumnsPartialMetadata = true;
             }
             return (insertQual, null, false, spelling);
         }
+
+        if (matches.Count == 0 && anyIncomplete && CanQualifyColumns && metadata?.IsPartialColumns == true)
+            QualifyColumnsPartialMetadata = true;
 
         return (null, null, false, null);
     }
@@ -1112,6 +1149,52 @@ internal sealed class TsqlScopeAndRewriteRules
                 .ToList() ?? [];
             batchLocalTables[name] = new TsqlLocalTableDef(name, cols);
         }
+    }
+
+    private static bool IsOpaqueTableReference(TableReference tr) => tr switch
+    {
+        NamedTableReference => false,
+        QueryDerivedTable => false,
+        VariableTableReference => false,
+        OpenJsonTableReference => false,
+        JoinParenthesisTableReference => false,
+        QualifiedJoin => false,
+        UnqualifiedJoin => false,
+        SchemaObjectFunctionTableReference tvf when IsLegacyTableHintCall(tvf) => false,
+        _ => true
+    };
+
+    private static void CollectDotQualifiersInRange(
+        IList<TSqlParserToken> stream,
+        int startIdx,
+        int endIdx,
+        HashSet<string> target)
+    {
+        if (startIdx < 0 || endIdx < startIdx) return;
+        var hi = Math.Min(endIdx, stream.Count - 1);
+        for (var i = startIdx; i <= hi; i++)
+        {
+            var tok = stream[i];
+            if (tok.TokenType is not (TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier))
+                continue;
+            // Check whether the next non-trivia/non-comment token is `.`
+            var next = i + 1;
+            while (next <= hi && (TsqlTokenStream.IsTrivia(stream[next].TokenType) || TsqlTokenStream.IsComment(stream[next].TokenType)))
+                next++;
+            if (next <= hi && stream[next].TokenType == TSqlTokenType.Dot && tok.Text is { Length: > 0 } raw)
+            {
+                target.Add(UnquoteIdentText(raw));
+            }
+        }
+    }
+
+    private static string UnquoteIdentText(string raw)
+    {
+        if (raw.Length >= 2 && raw[0] == '[' && raw[^1] == ']')
+            return raw[1..^1].Replace("]]", "]", StringComparison.Ordinal);
+        if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
+            return raw[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal);
+        return raw;
     }
 
     private static bool IsAliasShadowedBetween(TsqlQueryScope inner, TsqlQueryScope outer, string alias)

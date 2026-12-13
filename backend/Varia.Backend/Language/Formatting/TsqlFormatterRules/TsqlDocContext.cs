@@ -44,6 +44,15 @@ internal sealed class TsqlDocContext
 
     public int Depth { get; set; }
 
+    public bool CatalogInvalidatedByUse { get; private set; }
+
+    public void SuppressCatalogMetadataAfterUse()
+    {
+        CatalogInvalidatedByUse = true;
+        Scope.SuppressMetadata();
+        Identifiers.SuppressMetadata();
+    }
+
     public TsqlDocContext(
         TsqlTokenStream stream,
         SqlFormatResolvedOptions options,
@@ -599,23 +608,42 @@ internal sealed class TsqlDocContext
     /// Applies AST-role keyword/type/function/variable/number casing, <c>inequalityOp</c>,
     /// T-SQL synonym rules, and comment normalization without ever dropping a single token!
     /// </summary>
-    public Doc EmitFragmentTokensPreserving(TSqlFragment fragment, bool preserveOriginalLineBreaks = true)
+    public Doc EmitFragmentTokensPreserving(TSqlFragment fragment, bool preserveOriginalLineBreaks = true, bool preserveOriginalIndent = false)
     {
         if (fragment.FirstTokenIndex < 0 || fragment.LastTokenIndex < fragment.FirstTokenIndex)
             return Doc.Empty;
-        return EmitTokenRangePreserving(fragment.FirstTokenIndex, fragment.LastTokenIndex, preserveOriginalLineBreaks);
+        return EmitTokenRangePreserving(fragment.FirstTokenIndex, fragment.LastTokenIndex, preserveOriginalLineBreaks, preserveOriginalIndent);
     }
 
-    public Doc EmitTokenRangePreserving(int startIdx, int endIdx, bool preserveOriginalLineBreaks = true)
+    public Doc EmitTokenRangePreserving(
+        int startIdx,
+        int endIdx,
+        bool preserveOriginalLineBreaks = true,
+        bool preserveOriginalIndent = false,
+        bool caseOptionHintKeywords = false)
     {
         if (startIdx < 0 || endIdx < startIdx || startIdx >= Stream.Count)
             return Doc.Empty;
 
         var hi = Math.Min(endIdx, Stream.Count - 1);
         var parts = new List<Doc>();
-        var lastSignificantType = TSqlTokenType.None;
-        string? lastSignificantText = null;
+        var prevBeforeStart = startIdx > 0 ? Stream.FindPrevCodeToken(startIdx - 1) : -1;
+        var lastSignificantType = prevBeforeStart >= 0 ? Stream[prevBeforeStart].TokenType : TSqlTokenType.None;
+        string? lastSignificantText = prevBeforeStart >= 0 ? Stream[prevBeforeStart].Text : null;
         var pendingSpace = false;
+        var justEndedLineFromLineComment = false;
+        var atFreshLineStart = false;
+
+        var baseIndentLen = 0;
+        if (preserveOriginalIndent && startIdx > 0)
+        {
+            var prevTok = Stream[startIdx - 1];
+            if (prevTok.TokenType == TSqlTokenType.WhiteSpace && prevTok.Text is { Length: > 0 } prevWs)
+            {
+                var prevLf = prevWs.LastIndexOf('\n');
+                baseIndentLen = prevLf >= 0 ? prevWs.Length - prevLf - 1 : prevWs.Length;
+            }
+        }
 
         for (var i = startIdx; i <= hi; i++)
         {
@@ -626,14 +654,67 @@ internal sealed class TsqlDocContext
 
             if (tok.TokenType == TSqlTokenType.WhiteSpace)
             {
-                if (preserveOriginalLineBreaks && tok.Text is not null && tok.Text.IndexOf('\n') >= 0)
+                var wsText = tok.Text;
+                var newlineCount = 0;
+                var lastLf = -1;
+                if (wsText is not null)
                 {
-                    parts.Add(Doc.HardLine);
+                    for (var c = 0; c < wsText.Length; c++)
+                    {
+                        if (wsText[c] == '\n')
+                        {
+                            newlineCount++;
+                            lastLf = c;
+                        }
+                    }
+                }
+
+                if (preserveOriginalLineBreaks && newlineCount > 0)
+                {
+                    if (justEndedLineFromLineComment)
+                    {
+                        newlineCount--;
+                        justEndedLineFromLineComment = false;
+                        if (newlineCount > 0)
+                        {
+                            var extraBlanks = Math.Min(newlineCount, Options.MaxBlankLines);
+                            for (var b = 0; b < extraBlanks; b++)
+                                parts.Add(Doc.HardLine);
+                        }
+                    }
+                    else
+                    {
+                        var blanks = Math.Min(newlineCount - 1, Options.MaxBlankLines);
+                        parts.Add(blanks > 0 ? Doc.BlankLines(blanks) : Doc.HardLine);
+                    }
+
+                    if (preserveOriginalIndent && wsText is not null && lastLf >= 0 && lastLf + 1 < wsText.Length)
+                    {
+                        var indentSpan = wsText.AsSpan(lastLf + 1);
+                        var strip = Math.Min(baseIndentLen, indentSpan.Length);
+                        if (strip < indentSpan.Length)
+                            parts.Add(Doc.Text(indentSpan[strip..].ToString()));
+                        atFreshLineStart = false;
+                    }
+                    else
+                    {
+                        atFreshLineStart = true;
+                    }
+                    pendingSpace = false;
+                }
+                else if (preserveOriginalIndent && atFreshLineStart && wsText is { Length: > 0 })
+                {
+                    // ScriptDom often emits `\n` and the following line's leading spaces as two separate WhiteSpace tokens.
+                    var strip = Math.Min(baseIndentLen, wsText.Length);
+                    if (strip < wsText.Length)
+                        parts.Add(Doc.Text(wsText[strip..]));
+                    atFreshLineStart = false;
                     pendingSpace = false;
                 }
                 else
                 {
-                    pendingSpace = true;
+                    if (!justEndedLineFromLineComment && !atFreshLineStart)
+                        pendingSpace = true;
                 }
                 continue;
             }
@@ -651,22 +732,28 @@ internal sealed class TsqlDocContext
                 if (isLineComment && HasMoreVisibleTokens(i + 1, hi))
                 {
                     parts.Add(Doc.HardLine);
+                    justEndedLineFromLineComment = true;
+                    atFreshLineStart = true;
                     pendingSpace = false;
                 }
                 else
                 {
+                    justEndedLineFromLineComment = false;
+                    atFreshLineStart = false;
                     pendingSpace = true;
                 }
                 continue;
             }
 
+            justEndedLineFromLineComment = false;
+            atFreshLineStart = false;
             if (pendingSpace && parts.Count > 0 && NeedsSpaceBetween(lastSignificantType, tok.TokenType, lastSignificantText, tok.Text))
             {
                 parts.Add(Doc.Text(" "));
             }
             pendingSpace = false;
 
-            var rendered = RenderSingleFallbackToken(tok, i, lastSignificantType, lastSignificantText, hi);
+            var rendered = RenderSingleFallbackToken(tok, i, lastSignificantType, lastSignificantText, hi, caseOptionHintKeywords);
             parts.Add(rendered);
             lastSignificantType = tok.TokenType;
             lastSignificantText = tok.Text;
@@ -680,7 +767,8 @@ internal sealed class TsqlDocContext
         int idx,
         TSqlTokenType prevType,
         string? prevText,
-        int maxIdx)
+        int maxIdx,
+        bool caseOptionHintKeywords = false)
     {
         var text = tok.Text ?? string.Empty;
         if (Stream.IsSentinelToken(tok)) return Doc.Verbatim(text);
@@ -703,11 +791,7 @@ internal sealed class TsqlDocContext
             return Doc.Text(Casing.NumberLiteral(text));
 
         if (tok.TokenType == TSqlTokenType.Bang)
-        {
-            // ScriptDom tokenizes `!=` as `Bang` + `EqualsSign` or `ExclamationEquals`? Actually ScriptDom has no ExclamationEquals — check next token!
-            // Keep raw text here; `FormatComparisonOperator` handles AST comparison operators cleanly.
             return Doc.Text(text);
-        }
 
         if (tok.TokenType == TSqlTokenType.Null)
         {
@@ -719,14 +803,10 @@ internal sealed class TsqlDocContext
             return Doc.Text(Casing.AsKeyword(text));
 
         if (tok.TokenType == TSqlTokenType.Proc || tok.TokenType == TSqlTokenType.Procedure)
-        {
             return Doc.Text(NormalizeSynonym(text, Options.TsqlSynProc, "tsqlSynProc", "PROCEDURE", "PROC"));
-        }
 
         if (tok.TokenType == TSqlTokenType.Tran || tok.TokenType == TSqlTokenType.Transaction)
-        {
             return Doc.Text(NormalizeSynonym(text, Options.TsqlSynTran, "tsqlSynTran", "TRANSACTION", "TRAN"));
-        }
 
         if (tok.TokenType == TSqlTokenType.Exec || tok.TokenType == TSqlTokenType.Execute)
         {
@@ -739,6 +819,9 @@ internal sealed class TsqlDocContext
                 return Doc.Text(Casing.Keyword(text));
             return Doc.Text(NormalizeSynonym(text, Options.TsqlSynExec, "tsqlSynExec", "EXECUTE", "EXEC"));
         }
+
+        if (caseOptionHintKeywords && tok.TokenType == TSqlTokenType.Identifier && IsOptionHintKeyword(text))
+            return Doc.Text(Casing.Keyword(text));
 
         // Function-like keywords (`CAST`, `CONVERT`, `TRY_CAST`, `TRY_CONVERT`, `COALESCE`, `NULLIF`, `IIF`)
         // and `LEFT`/`RIGHT` followed by `(` must be checked BEFORE `IsScriptDomKeyword`!
@@ -755,7 +838,13 @@ internal sealed class TsqlDocContext
                     return Doc.Text(Casing.FunctionName(text));
             }
             if (tok.TokenType == TSqlTokenType.Identifier)
+            {
+                if (IsContextualTsqlKeyword(text, idx, prevType, prevText, nextCode, maxIdx))
+                    return Doc.Text(Casing.Keyword(text));
+                if (IsContextualBuiltInType(text, prevType, prevText))
+                    return Doc.Text(Casing.DataType(text, isQuoted: false));
                 return Doc.Text(text);
+            }
         }
 
         if (tok.TokenType != TSqlTokenType.Identifier && IsScriptDomKeyword(tok.TokenType))
@@ -764,6 +853,156 @@ internal sealed class TsqlDocContext
         }
 
         return Doc.Text(text);
+    }
+
+    private static readonly HashSet<string> OptionHintKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "MAXDOP", "MAXRECURSION", "RECOMPILE", "HASH", "LOOP", "MERGE", "CONCAT", "ORDER", "FORCE",
+        "EXTERNALPUSHDOWN", "DISABLE_EXTERNALPUSHDOWN", "KEEP", "KEEPFIXED", "PLAN", "ROBUST", "FAST",
+        "EXPAND", "VIEWS", "OPTIMIZE", "FOR", "UNKNOWN", "USE", "HINT", "QUERYTRACEON", "LABEL",
+        "MIN_GRANT_PERCENT", "MAX_GRANT_PERCENT", "NO_PERFORMANCE_SPOOL",
+        "IGNORE_NONCLUSTERED_COLUMNSTORE_INDEX", "SCALE", "OUT", "PARAMETERIZATION", "SIMPLE", "FORCED",
+        "TABLE", "JOIN", "GROUP", "UNION", "BY", "DISABLE", "OPTIMIZER", "ROWGOAL", "COMPATIBILITY_LEVEL"
+    };
+
+    private static readonly HashSet<string> CursorOptionKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "LOCAL", "GLOBAL", "FORWARD_ONLY", "SCROLL", "STATIC", "KEYSET", "DYNAMIC",
+        "FAST_FORWARD", "READ_ONLY", "SCROLL_LOCKS", "OPTIMISTIC", "TYPE_WARNING"
+    };
+
+    private static readonly HashSet<string> FetchDirectionKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NEXT", "PRIOR", "FIRST", "LAST", "ABSOLUTE", "RELATIVE"
+    };
+
+    private static readonly HashSet<string> SetSessionOptionKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "DATEFIRST", "DATEFORMAT", "DEADLOCK_PRIORITY", "LOCK_TIMEOUT", "QUERY_GOVERNOR_COST_LIMIT",
+        "CONTEXT_INFO", "LANGUAGE", "NOCOUNT", "XACT_ABORT", "ANSI_NULLS", "ANSI_PADDING",
+        "ANSI_WARNINGS", "ARITHABORT", "CONCAT_NULL_YIELDS_NULL", "QUOTED_IDENTIFIER",
+        "NUMERIC_ROUNDABORT", "IMPLICIT_TRANSACTIONS", "FMTONLY", "FORCEPLAN", "NOEXEC",
+        "PARSEONLY", "SHOWPLAN_ALL", "SHOWPLAN_TEXT", "SHOWPLAN_XML", "STATISTICS",
+        "ISOLATION", "LEVEL", "UNCOMMITTED", "COMMITTED", "REPEATABLE", "SNAPSHOT", "SERIALIZABLE"
+    };
+
+    private static readonly HashSet<string> ForXmlJsonKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "XML", "JSON", "RAW", "AUTO", "EXPLICIT", "PATH", "ROOT", "ELEMENTS", "XSINIL", "ABSENT",
+        "TYPE", "BINARY", "BASE64", "XMLDATA", "XMLSCHEMA", "INCLUDE_NULL_VALUES",
+        "WITHOUT_ARRAY_WRAPPER", "SYSTEM_TIME", "CONTAINED"
+    };
+
+    private static readonly HashSet<string> WithOptionKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NOWAIT", "SCHEMABINDING", "VIEW_METADATA", "ENCRYPTION", "RECOMPILE", "CALLER", "SELF",
+        "OWNER", "NATIVE_COMPILATION", "XMLNAMESPACES", "NOLOCK", "READUNCOMMITTED", "READCOMMITTED",
+        "READCOMMITTEDLOCK", "REPEATABLEREAD", "SERIALIZABLE", "UPDLOCK", "XLOCK", "HOLDLOCK",
+        "TABLOCK", "TABLOCKX", "PAGLOCK", "ROWLOCK", "READPAST", "PAST", "FORCESEEK", "FORCESCAN"
+    };
+
+    internal static bool IsOptionHintKeyword(string word) => OptionHintKeywords.Contains(word);
+
+    private bool IsContextualTsqlKeyword(
+        string text,
+        int idx,
+        TSqlTokenType prevType,
+        string? prevText,
+        int nextCodeIdx,
+        int maxIdx)
+    {
+        var nextTok = nextCodeIdx >= 0 && nextCodeIdx <= maxIdx ? Stream[nextCodeIdx] : null;
+        var nextType = nextTok?.TokenType ?? TSqlTokenType.None;
+        var nextText = nextTok?.Text;
+
+        // `RETURNS <type>`
+        if (text.Equals("RETURNS", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // `AFTER INSERT/UPDATE/DELETE`, `INSTEAD OF`
+        if (text.Equals("AFTER", StringComparison.OrdinalIgnoreCase)
+            && nextType is TSqlTokenType.Insert or TSqlTokenType.Update or TSqlTokenType.Delete)
+            return true;
+        if (text.Equals("INSTEAD", StringComparison.OrdinalIgnoreCase)
+            && nextType == TSqlTokenType.Of)
+            return true;
+
+        // `WAITFOR DELAY` / `WAITFOR TIME`
+        if ((text.Equals("DELAY", StringComparison.OrdinalIgnoreCase) || text.Equals("TIME", StringComparison.OrdinalIgnoreCase))
+            && prevType == TSqlTokenType.WaitFor)
+            return true;
+
+        // `NEXT VALUE FOR`
+        if (text.Equals("NEXT", StringComparison.OrdinalIgnoreCase)
+            && nextText is not null && nextText.Equals("VALUE", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (text.Equals("VALUE", StringComparison.OrdinalIgnoreCase)
+            && prevText is not null && prevText.Equals("NEXT", StringComparison.OrdinalIgnoreCase)
+            && nextType == TSqlTokenType.For)
+            return true;
+
+        // `WITHIN GROUP`
+        if (text.Equals("WITHIN", StringComparison.OrdinalIgnoreCase) && nextType == TSqlTokenType.Group)
+            return true;
+
+        // `GROUPING SETS`
+        if (text.Equals("GROUPING", StringComparison.OrdinalIgnoreCase)
+            && nextText is not null && nextText.Equals("SETS", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (text.Equals("SETS", StringComparison.OrdinalIgnoreCase)
+            && prevText is not null && prevText.Equals("GROUPING", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // `AT TIME ZONE`
+        if (text.Equals("AT", StringComparison.OrdinalIgnoreCase)
+            && nextText is not null && nextText.Equals("TIME", StringComparison.OrdinalIgnoreCase))
+        {
+            var third = Stream.FindNextCodeToken(nextCodeIdx + 1, maxIdx + 1);
+            if (third >= 0 && (Stream[third].Text?.Equals("ZONE", StringComparison.OrdinalIgnoreCase) ?? false))
+                return true;
+        }
+        if (text.Equals("TIME", StringComparison.OrdinalIgnoreCase)
+            && prevText is not null && prevText.Equals("AT", StringComparison.OrdinalIgnoreCase)
+            && nextText is not null && nextText.Equals("ZONE", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (text.Equals("ZONE", StringComparison.OrdinalIgnoreCase)
+            && prevText is not null && prevText.Equals("TIME", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // `FETCH NEXT/PRIOR/FIRST/LAST/ABSOLUTE/RELATIVE`
+        if (prevType == TSqlTokenType.Fetch && FetchDirectionKeywords.Contains(text))
+            return true;
+
+        // `CURSOR LOCAL FAST_FORWARD ...`
+        if (CursorOptionKeywords.Contains(text)
+            && (prevType == TSqlTokenType.Cursor || (prevText is not null && CursorOptionKeywords.Contains(prevText))))
+            return true;
+
+        // `SET DATEFIRST` / `SET TRANSACTION ISOLATION LEVEL ...`
+        if (SetSessionOptionKeywords.Contains(text)
+            && (prevType is TSqlTokenType.Set or TSqlTokenType.Transaction or TSqlTokenType.Read
+                || (prevText is not null && SetSessionOptionKeywords.Contains(prevText))))
+            return true;
+
+        // `FOR XML PATH` / `FOR JSON AUTO` / `FOR SYSTEM_TIME`
+        if (ForXmlJsonKeywords.Contains(text)
+            && (prevType is TSqlTokenType.For or TSqlTokenType.Comma
+                || (prevText is not null && ForXmlJsonKeywords.Contains(prevText))))
+            return true;
+
+        // `WITH NOWAIT` / `WITH XMLNAMESPACES` / `WITH SCHEMABINDING`
+        if (WithOptionKeywords.Contains(text)
+            && (prevType is TSqlTokenType.With or TSqlTokenType.Comma or TSqlTokenType.LeftParenthesis))
+            return true;
+
+        return false;
+    }
+
+    private static bool IsContextualBuiltInType(string text, TSqlTokenType prevType, string? prevText)
+    {
+        if (prevText is not null && prevText.Equals("RETURNS", StringComparison.OrdinalIgnoreCase))
+            return TsqlCasingRules.IsBuiltInDataType(text);
+        return false;
     }
 
     private bool HasMoreVisibleTokens(int startIdx, int endIdx)

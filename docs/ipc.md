@@ -3174,6 +3174,13 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   over `sys.messages` with one SELECT. Its `--room-pool-bench` mode (`RoomPoolBench.cs`) reads 200 random 128-row tiles
   of a scattered view of 400,000 packed W1 rows and reports the memory a tile allocates and the full collections
   (`node.roomPool.*`; about 0.2 MB and none with the room pool, 23 to 33 MB and one every tile or two without it).
+- **The T-SQL formatter** (`tests/bench/format-sql.bench.ts`) runs the .NET test program's `--tsql-format-bench` mode
+  (`backend/Varia.Backend.Tests/TsqlFormatBench.cs`) over synthetic T-SQL scripts and catalog snapshots: 1k-line,
+  10k-line, and near-limit (~900 KB) multi-batch scripts (median elapsed time and total Pass 1 + Verifier + Pass 2
+  managed allocations), a near-limit single-batch script with no `GO` separators, a 5,000-row `UNION ALL` seed script
+  (managed allocations), ~500 KB single-batch and 18,000-`GO` range formats, and cold `BuildTsqlFormatCatalog` builds
+  both below (8,192 × 8 columns) and above (8,192 × 30 = 245,760 columns) the 131,072-column cap (`node.formatSql.*`).
+  Latency floors stay below `language.formatSql`'s 10,000 ms IPC deadline.
 - **The e2e run** reads every row through `window.__variaResults` in the built app (four windows in flight), watching the
   UI thread for long tasks and frame gaps, measures main event-loop p99 delay during a ~64 MiB Copy (`ResultsJobHost.copy`
   decode, join, and clipboard write; report only), and times 500 live ticks of `debug.synthetic` through `ResultClient.live`;
@@ -3227,6 +3234,11 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | Plan ordered layout: 10,000 operators, four-way tree, p95 | ≤ 75 ms | ≤ 1,000 ms | 9.9 – 12 ms (Windows, 24 CPUs) | not measured |
 | Plan cached layout lookup: 10,000 operators, p95 | ≤ 5 ms | ≤ 50 ms | 0.92 – 1.08 ms (Windows, 24 CPUs) | not measured |
 | Plan comparison: two 10,000-operator inputs, unique/ambiguous, worst p95 (worker transport excluded) | ≤ 200 ms | ≤ 2,000 ms | 27–167 ms (Windows, 24 CPUs, varying concurrent load) | not measured |
+| T-SQL formatter: 1k / 10k / near-limit (~900 KB) multi-batch scripts, median | ≤ 250 / 1,000 / 1,500 ms | ≤ 1,000 / 4,000 / 6,000 ms | 157 / 688 / 1,039 ms (Windows) | not measured |
+| T-SQL formatter: near-limit (~880 KB) single batch (no `GO`), median | ≤ 2,000 ms | ≤ 8,000 ms | 1,493 ms (Windows) | not measured |
+| T-SQL formatter: near-limit (~900 KB) / 5k-row `UNION ALL` managed allocations, median | ≤ 1,100 / 300 MB | ≤ 1,500 / 800 MB | 955 / 243 MB (Windows) | not measured |
+| T-SQL formatter: ~500 KB single-batch / 18,000-`GO` range format, median | ≤ 250 / 1,000 ms | ≤ 1,500 / 4,000 ms | 143 / 821 ms (Windows) | not measured |
+| T-SQL formatter: cold `BuildTsqlFormatCatalog` (8k × 8 cols / 8k × 30 cols over 131k cap), median | ≤ 10 / 25 ms | ≤ 50 / 150 ms | 2.5 / 7.3 ms (Windows) | not measured |
 | Chart draw: 7,200 samples × 6 series bucketed and stroked at 1,600 px | ≥ 1,000 ops/s | ≥ 100 ops/s | 770 – 780 ops/s (Windows, 24 CPUs) | not measured |
 | Renderer invoke → backend → renderer, p50 / p99 | ≤ 1 / 5 ms | p50 ≤ 5 ms | 0.4 / 1.2 – 1.6 ms | 0.4 / 2 ms |
 | Live tick round trip in the app, acknowledgement → next tick at the page, p50 / p99 | ≤ 2 / 10 ms | p50 ≤ 10 ms | 0.7 / 2.8 – 4 ms (Windows, 24 CPUs) | not measured |

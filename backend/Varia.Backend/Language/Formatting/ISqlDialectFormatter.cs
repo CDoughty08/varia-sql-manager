@@ -21,7 +21,9 @@ internal enum QuotedIdentifierState
 internal sealed record SqlFormatCatalogMetadata(
     string DefaultSchema,
     bool IsCaseSensitiveOrBinary,
-    IReadOnlyList<SqlFormatCatalogTable> Tables)
+    IReadOnlyList<SqlFormatCatalogTable> Tables,
+    string? DatabaseName = null,
+    bool IsPartialColumns = false)
 {
     private Dictionary<(string Schema, string Name), SqlFormatCatalogTable?>? bySchemaAndName;
 

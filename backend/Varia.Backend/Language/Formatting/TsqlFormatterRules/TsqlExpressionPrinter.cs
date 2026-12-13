@@ -222,8 +222,15 @@ internal sealed class TsqlExpressionPrinter
     private Doc FormatStringLiteral(StringLiteral str)
     {
         ctx.CheckUnicodePrefixLint(str);
-        var raw = ctx.Stream.GetRawSlice(str.FirstTokenIndex, str.LastTokenIndex);
-        return raw.IndexOf('\n') >= 0 ? Doc.Verbatim(raw) : Doc.Text(raw);
+        var raw = LiteralTokenSlice(str);
+        var doc = raw.IndexOf('\n') >= 0 ? Doc.Verbatim(raw) : Doc.Text(raw);
+        if (str.Collation is not null)
+        {
+            var collateKw = ctx.Kw(TSqlTokenType.Collate, str.FirstTokenIndex, str.Collation.FirstTokenIndex - 1, "COLLATE");
+            var collationText = TsqlIdentifierRules.RawIdentifierText(str.Collation);
+            doc = Doc.Concat(doc, Doc.Text($" {collateKw} {collationText}"));
+        }
+        return doc;
     }
 
     private Doc FormatUnary(UnaryExpression unary, TsqlQueryScope? scope)
@@ -490,10 +497,19 @@ internal sealed class TsqlExpressionPrinter
             }
             parts.Add(Doc.Text("."));
         }
+        else if (fn.CallTarget is ExpressionCallTarget exprTarget)
+        {
+            parts.Add(FormatScalar(exprTarget.Expression, scope));
+            parts.Add(Doc.Text("."));
+        }
         else if (fn.CallTarget is not null)
         {
             parts.Add(ctx.EmitFragmentTokensPreserving(fn.CallTarget, preserveOriginalLineBreaks: false));
-            parts.Add(Doc.Text("."));
+            var sepTokIdx = ctx.Stream.FindNextCodeToken(fn.CallTarget.LastTokenIndex + 1, fn.FunctionName.FirstTokenIndex);
+            if (sepTokIdx >= 0 && ctx.Stream[sepTokIdx].TokenType == TSqlTokenType.DoubleColon)
+                parts.Add(Doc.Text("::"));
+            else if (sepTokIdx >= 0 && ctx.Stream[sepTokIdx].TokenType == TSqlTokenType.Dot)
+                parts.Add(Doc.Text("."));
         }
 
         var fnIdent = fn.FunctionName;

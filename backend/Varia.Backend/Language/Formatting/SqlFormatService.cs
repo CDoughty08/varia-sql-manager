@@ -31,6 +31,37 @@ internal sealed class SqlFormatService
 
     public FormatSqlResult Format(FormatSqlArgs args, CancellationToken cancellationToken = default, SqlFormatCatalogMetadata? catalog = null)
     {
+        var (dialectString, dialect) = ValidateAndResolveDialect(args, cancellationToken);
+
+        // Run the entire T-SQL format pipeline (including range statement check, pass 1, verifier, and pass 2)
+        // on the dedicated 32 MB format worker so ScriptDom never runs on a 512 KB / 1 MB ThreadPool stack
+        // and never blocks the foreground IntelliSense parse worker.
+        if (dialect == SqlFormatDialect.Tsql && dialectFormatters.TryGetValue(dialect, out var fmt) && fmt is TsqlFormatter)
+        {
+            return TsqlScopeReader.RunOnFormatThread(
+                () => FormatCore(args, dialectString, dialect, cancellationToken, catalog),
+                cancellationToken);
+        }
+
+        return FormatCore(args, dialectString, dialect, cancellationToken, catalog);
+    }
+
+    public Task<FormatSqlResult> FormatAsync(FormatSqlArgs args, CancellationToken cancellationToken = default, SqlFormatCatalogMetadata? catalog = null)
+    {
+        var (dialectString, dialect) = ValidateAndResolveDialect(args, cancellationToken);
+
+        if (dialect == SqlFormatDialect.Tsql && dialectFormatters.TryGetValue(dialect, out var fmt) && fmt is TsqlFormatter)
+        {
+            return TsqlScopeReader.RunOnFormatThreadAsync(
+                () => FormatCore(args, dialectString, dialect, cancellationToken, catalog),
+                cancellationToken);
+        }
+
+        return Task.FromResult(FormatCore(args, dialectString, dialect, cancellationToken, catalog));
+    }
+
+    private static (string DialectString, SqlFormatDialect Dialect) ValidateAndResolveDialect(FormatSqlArgs args, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
 
         if (args.Sql is null || args.Sql.Length > MaxScriptCharacters)
@@ -45,17 +76,7 @@ internal sealed class SqlFormatService
             Providers.BigQuery => SqlFormatDialect.BigQuery,
             _ => throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.")
         };
-
-        // Run the entire T-SQL format pipeline (including range statement check, pass 1, verifier, and pass 2)
-        // on the reusable 32 MB parse worker so ScriptDom never runs on a 512 KB / 1 MB ThreadPool stack.
-        if (dialect == SqlFormatDialect.Tsql && dialectFormatters.TryGetValue(dialect, out var fmt) && fmt is TsqlFormatter)
-        {
-            return TsqlScopeReader.RunOnParseThread(
-                () => FormatCore(args, dialectString, dialect, cancellationToken, catalog),
-                cancellationToken);
-        }
-
-        return FormatCore(args, dialectString, dialect, cancellationToken, catalog);
+        return (dialectString, dialect);
     }
 
     private FormatSqlResult FormatCore(
@@ -395,6 +416,7 @@ internal sealed class SqlFormatService
                 }
             }
 
+            var suppressFinalSemi = isRange && boundary.TrailingNextSig is { Kind: SqlTokenKind.Punctuation, Text: ";" };
             var astResult = astFormatter is TsqlFormatter tsqlFmt
                 ? tsqlFmt.Format(
                     mask.MaskedSql,
@@ -407,7 +429,8 @@ internal sealed class SqlFormatService
                     cancellationToken,
                     catalog,
                     boundary.InitialQuotedIdentifiers,
-                    sqlCmdIncludeSentinels)
+                    sqlCmdIncludeSentinels,
+                    suppressFinalSemi)
                 : astFormatter.Format(
                     mask.MaskedSql,
                     mask.Prefix,

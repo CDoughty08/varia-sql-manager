@@ -14,6 +14,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 {
     public const int MaxParseParenDepth = ResultNames.MaxParenDepth; // 128
     public const int MaxParseBlockDepth = 128;
+    public const int MaxParseElseIfChainDepth = 1_000;
+    public const int MaxParseOperatorChainLength = 50_000;
+    public const int MaxParsePendingJoinDepth = 128;
 
     public SqlFormatDialect Dialect => SqlFormatDialect.Tsql;
 
@@ -50,7 +53,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         CancellationToken cancellationToken,
         SqlFormatCatalogMetadata? metadata,
         QuotedIdentifierState initialQuotedIdentifiers,
-        IReadOnlySet<string>? sqlCmdIncludeSentinels = null)
+        IReadOnlySet<string>? sqlCmdIncludeSentinels = null,
+        bool suppressFinalSemicolon = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -60,8 +64,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         }
 
         // ScriptDom's recursive-descent parser can overflow 512 KB / 1 MB ThreadPool stacks on deeply
-        // nested expressions or long operator chains; always execute on the reusable 32 MB parse worker.
-        return TsqlScopeReader.RunOnParseThread(
+        // nested expressions or long operator chains; always execute on the dedicated 32 MB format worker.
+        return TsqlScopeReader.RunOnFormatThread(
             () => FormatCore(
                 maskedSql,
                 sentinelPrefix,
@@ -73,7 +77,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 cancellationToken,
                 metadata,
                 initialQuotedIdentifiers,
-                sqlCmdIncludeSentinels),
+                sqlCmdIncludeSentinels,
+                suppressFinalSemicolon),
             cancellationToken);
     }
 
@@ -88,7 +93,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         CancellationToken cancellationToken,
         SqlFormatCatalogMetadata? metadata,
         QuotedIdentifierState initialQuotedIdentifiers,
-        IReadOnlySet<string>? sqlCmdIncludeSentinels)
+        IReadOnlySet<string>? sqlCmdIncludeSentinels,
+        bool suppressFinalSemicolon)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -99,6 +105,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var ambiguousSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var extraInactive = new List<FormatSqlInactiveRule>();
         var qualifyDefaultSchemaUnresolved = false;
+        var qualifyColumnsPartialMetadata = false;
+        var catalogInvalidatedByUse = false;
 
         if (metadata is { IsCaseSensitiveOrBinary: true }
             && enabledClasses.Rewrite
@@ -117,8 +125,19 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var currentQiState = initialQuotedIdentifiers;
         var parsers = new ParserPair();
 
-        foreach (var seg in segments)
+        var lastNonEmptyBatchIdx = -1;
+        for (var idx = segments.Count - 1; idx >= 0; idx--)
         {
+            if (!segments[idx].IsGoLine && !string.IsNullOrWhiteSpace(segments[idx].Text))
+            {
+                lastNonEmptyBatchIdx = idx;
+                break;
+            }
+        }
+
+        for (var segIdx = 0; segIdx < segments.Count; segIdx++)
+        {
+            var seg = segments[segIdx];
             cancellationToken.ThrowIfCancellationRequested();
 
             if (seg.IsGoLine)
@@ -137,6 +156,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             if (string.IsNullOrWhiteSpace(seg.Text))
                 continue;
 
+            var effectiveBatchMetadata = catalogInvalidatedByUse ? null : metadata;
             var batchResult = FormatBatch(
                 seg.Text,
                 seg.StartLine,
@@ -146,7 +166,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 behavior,
                 disabledRules,
                 printConfig,
-                metadata,
+                effectiveBatchMetadata,
                 currentQiState,
                 sqlCmdIncludeSentinels,
                 parsers,
@@ -156,6 +176,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 ambiguous,
                 ambiguousSeen,
                 ref qualifyDefaultSchemaUnresolved,
+                ref qualifyColumnsPartialMetadata,
+                ref catalogInvalidatedByUse,
+                suppressFinalSemicolon: suppressFinalSemicolon && segIdx == lastNonEmptyBatchIdx,
                 cancellationToken);
 
             currentQiState = batchResult.NextQiState;
@@ -191,6 +214,26 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         if (qualifyDefaultSchemaUnresolved)
         {
             extraInactive.Add(new FormatSqlInactiveRule("qualifyDefaultSchema", "requiresMetadata"));
+        }
+
+        if (qualifyColumnsPartialMetadata)
+        {
+            extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+            conflicts.Add(new FormatSqlConflict(
+                "qualifyColumns",
+                "Catalog column metadata reached the 131,072-column cap; columns on truncated tables were left unqualified."));
+        }
+
+        if (catalogInvalidatedByUse && enabledClasses.Rewrite)
+        {
+            if (options.QualifyColumns == "qualify" && !disabledRules.Contains("qualifyColumns"))
+                extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+            if (options.AutoGenAliases != "preserve" && !disabledRules.Contains("autoGenAliases"))
+                extraInactive.Add(new FormatSqlInactiveRule("autoGenAliases", "requiresMetadata"));
+            if (options.QualifyDefaultSchema == "connectionDefault" && !disabledRules.Contains("qualifyDefaultSchema"))
+                extraInactive.Add(new FormatSqlInactiveRule("qualifyDefaultSchema", "requiresMetadata"));
+            if (options.IdentCase != "preserve" && !disabledRules.Contains("identCase"))
+                extraInactive.Add(new FormatSqlInactiveRule("identCase", "requiresMetadata"));
         }
 
         if (rootParts.Count == 0)
@@ -237,6 +280,9 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         List<string> ambiguous,
         HashSet<string> ambiguousSeen,
         ref bool qualifyDefaultSchemaUnresolved,
+        ref bool qualifyColumnsPartialMetadata,
+        ref bool catalogInvalidatedByUse,
+        bool suppressFinalSemicolon,
         CancellationToken cancellationToken)
     {
         var depthError = CheckNestingDepth(batchText, batchStartLine, cancellationToken);
@@ -369,7 +415,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             var allStatements = new List<TSqlStatement>();
             foreach (var b in script.Batches)
                 allStatements.AddRange(b.Statements);
-            batchDoc = printer.FormatBatchStatements(allStatements);
+            batchDoc = printer.FormatBatchStatements(allStatements, suppressFinalSemicolon);
         }
         else
         {
@@ -378,6 +424,10 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
         if (scopeRules.QualifyDefaultSchemaUnresolved)
             qualifyDefaultSchemaUnresolved = true;
+        if (scopeRules.QualifyColumnsPartialMetadata)
+            qualifyColumnsPartialMetadata = true;
+        if (ctx.CatalogInvalidatedByUse)
+            catalogInvalidatedByUse = true;
 
         foreach (var col in scopeRules.AmbiguousColumns)
         {
@@ -563,6 +613,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var blockDepth = 0;
         var consecutiveIfWhile = 0;
         var elseIfChainByBlock = new int[MaxParseBlockDepth + 2];
+        var opChainByParen = new int[MaxParseParenDepth + 2];
+        var pendingJoinByParen = new int[MaxParseParenDepth + 2];
 
         for (var i = 0; i < tokens.Count; i++)
         {
@@ -578,6 +630,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         var line = baseLine + Math.Max(0, t.Line - 1);
                         return $"Line {line}, column {t.Column}: SQL nests parentheses deeper than {MaxParseParenDepth}.";
                     }
+                    opChainByParen[parenDepth] = 0;
+                    pendingJoinByParen[parenDepth] = 0;
                 }
                 else if (t.Text == ")")
                 {
@@ -586,11 +640,70 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 else if (t.Text == ";")
                 {
                     consecutiveIfWhile = 0;
+                    opChainByParen[parenDepth] = 0;
+                    pendingJoinByParen[parenDepth] = 0;
+                }
+                else if (t.Text == ",")
+                {
+                    opChainByParen[parenDepth] = 0;
+                }
+                continue;
+            }
+
+            if (t.Kind == SqlTokenKind.Operator)
+            {
+                if (t.Text is "+" or "-" or "*" or "/" or "%" or "&" or "|" or "^")
+                {
+                    if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL chains binary operators deeper than {MaxParseOperatorChainLength}.";
+                    }
                 }
                 continue;
             }
 
             if (t.Kind != SqlTokenKind.Word) continue;
+
+            if (t.Text.Equals("AND", StringComparison.OrdinalIgnoreCase)
+                || t.Text.Equals("OR", StringComparison.OrdinalIgnoreCase))
+            {
+                if (++opChainByParen[parenDepth] > MaxParseOperatorChainLength)
+                {
+                    var line = baseLine + Math.Max(0, t.Line - 1);
+                    return $"Line {line}, column {t.Column}: SQL chains boolean operators deeper than {MaxParseOperatorChainLength}.";
+                }
+                continue;
+            }
+
+            if (t.Text.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
+            {
+                var prevWord = FindPrevWord(tokens, i - 1);
+                var isNoOnJoin = prevWord is not null
+                    && (prevWord.Equals("CROSS", StringComparison.OrdinalIgnoreCase)
+                        || prevWord.Equals("HASH", StringComparison.OrdinalIgnoreCase)
+                        || prevWord.Equals("LOOP", StringComparison.OrdinalIgnoreCase)
+                        || prevWord.Equals("MERGE", StringComparison.OrdinalIgnoreCase)
+                        || prevWord.Equals("REMOTE", StringComparison.OrdinalIgnoreCase));
+                if (!isNoOnJoin)
+                {
+                    if (++pendingJoinByParen[parenDepth] > MaxParsePendingJoinDepth)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL right-nests JOIN clauses deeper than {MaxParsePendingJoinDepth}.";
+                    }
+                }
+                opChainByParen[parenDepth] = 0;
+                continue;
+            }
+
+            if (t.Text.Equals("ON", StringComparison.OrdinalIgnoreCase))
+            {
+                if (pendingJoinByParen[parenDepth] > 0)
+                    pendingJoinByParen[parenDepth]--;
+                opChainByParen[parenDepth] = 0;
+                continue;
+            }
 
             if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
             {
@@ -610,6 +723,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     elseIfChainByBlock[blockDepth] = 0;
                 }
                 consecutiveIfWhile = 0;
+                opChainByParen[parenDepth] = 0;
             }
             else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase))
             {
@@ -636,11 +750,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 if (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
                     && prevWord is not null && prevWord.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
                 {
-                    // ScriptDom recurses on right-recursive `ELSE IF` ladders; bound chain depth per enclosing block.
-                    if (++elseIfChainByBlock[blockDepth] > MaxParseBlockDepth)
+                    // ScriptDom recurses on right-recursive `ELSE IF` ladders; bound chain depth per enclosing block
+                    // generously enough for large real-world ladders (e.g. 300 branches) while still stopping 2k+ bombs.
+                    if (++elseIfChainByBlock[blockDepth] > MaxParseElseIfChainDepth)
                     {
                         var line = baseLine + Math.Max(0, t.Line - 1);
-                        return $"Line {line}, column {t.Column}: SQL chains ELSE IF branches deeper than {MaxParseBlockDepth}.";
+                        return $"Line {line}, column {t.Column}: SQL chains ELSE IF branches deeper than {MaxParseElseIfChainDepth}.";
                     }
                 }
                 else
@@ -653,25 +768,97 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         return $"Line {line}, column {t.Column}: SQL nests IF/WHILE statements deeper than {MaxParseBlockDepth}.";
                     }
                 }
+                opChainByParen[parenDepth] = 0;
             }
-            else if (t.Text.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("DELETE", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("SET", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("PRINT", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("RETURN", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("BREAK", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("EXEC", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase)
-                || t.Text.Equals("DECLARE", StringComparison.OrdinalIgnoreCase))
+            else if (IsStatementStarterKeyword(t.Text))
             {
                 if (parenDepth == 0) consecutiveIfWhile = 0;
+                opChainByParen[parenDepth] = 0;
+                pendingJoinByParen[parenDepth] = 0;
+            }
+            else if (IsClauseBoundaryKeyword(t.Text))
+            {
+                opChainByParen[parenDepth] = 0;
+                if (t.Text.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
+                    || t.Text.Equals("GROUP", StringComparison.OrdinalIgnoreCase)
+                    || t.Text.Equals("HAVING", StringComparison.OrdinalIgnoreCase)
+                    || t.Text.Equals("ORDER", StringComparison.OrdinalIgnoreCase)
+                    || t.Text.Equals("UNION", StringComparison.OrdinalIgnoreCase)
+                    || t.Text.Equals("EXCEPT", StringComparison.OrdinalIgnoreCase)
+                    || t.Text.Equals("INTERSECT", StringComparison.OrdinalIgnoreCase)
+                    || t.Text.Equals("OPTION", StringComparison.OrdinalIgnoreCase))
+                {
+                    pendingJoinByParen[parenDepth] = 0;
+                }
             }
         }
 
         return null;
     }
+
+    private static bool IsStatementStarterKeyword(string word) =>
+        word.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("INSERT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("DELETE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("MERGE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("SET", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("PRINT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("RETURN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("BREAK", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("CONTINUE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("EXEC", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("DECLARE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("RAISERROR", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("THROW", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ROLLBACK", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("COMMIT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("SAVE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("GOTO", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("WAITFOR", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("TRUNCATE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("OPEN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("FETCH", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("CLOSE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("DEALLOCATE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("CREATE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ALTER", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("DROP", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("GRANT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("REVOKE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("DENY", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("USE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("DBCC", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("BACKUP", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("RESTORE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("CHECKPOINT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("KILL", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("RECONFIGURE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("SHUTDOWN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ENABLE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("DISABLE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("RECEIVE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("SEND", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("BULK", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("REVERT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("WITH", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsClauseBoundaryKeyword(string word) =>
+        word.Equals("FROM", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("WHERE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("GROUP", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("HAVING", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ORDER", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("UNION", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("EXCEPT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("INTERSECT", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("VALUES", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("INTO", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("WHEN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("THEN", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("ELSE", StringComparison.OrdinalIgnoreCase)
+        || word.Equals("OPTION", StringComparison.OrdinalIgnoreCase);
 
     private static string? FindPrevWord(IReadOnlyList<SqlFormatToken> tokens, int start)
     {
@@ -758,7 +945,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         int endOffset,
         QuotedIdentifierState initial,
         IReadOnlyList<int>? sqlCmdIncludeOffsets = null,
-        IReadOnlySet<string>? sqlCmdIncludeSentinels = null)
+        IReadOnlySet<string>? sqlCmdIncludeSentinels = null,
+        int startTokenIndex = 0)
     {
         var state = initial;
         var parenDepth = 0;
@@ -770,7 +958,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 incIdx++;
         }
 
-        for (var i = 0; i < n; i++)
+        for (var i = Math.Max(0, startTokenIndex); i < n; i++)
         {
             var t = tokens[i];
             if (t.Start + t.Length <= startOffset) continue;
@@ -908,68 +1096,179 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         if (codeStart < 0 || codeEnd <= codeStart)
             return true; // Comments/whitespace only
 
-        // Split on GO lines and locate all batches overlapping [codeStart, codeEnd).
+        // Split on GO lines and locate all batches overlapping [codeStart, codeEnd) using a single forward
+        // token cursor (O(tokens) total instead of O(batches × tokens)) and local statement-window slicing
+        // on large batches so single-line range checks never parse a 500 KB batch.
         var segments = SplitBatchesOnGo(fullSql, cancellationToken);
         var cursor = 0;
+        var tokCursor = 0;
         var qi = initialQi;
         var matchedAny = false;
+        var parsers = new ParserPair();
 
         foreach (var seg in segments)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var segStart = cursor;
             var segEnd = cursor + seg.Text.Length;
             cursor = segEnd;
 
+            // Advance shared forward token cursor to the start of this segment
+            while (tokCursor < fullTokens.Count && fullTokens[tokCursor].Start + fullTokens[tokCursor].Length <= segStart)
+                tokCursor++;
+
             if (seg.IsGoLine) continue;
             if (segEnd <= codeStart)
             {
-                qi = ScanQuotedIdentifierStateFromText(seg.Text, qi, null, cancellationToken);
+                qi = ScanQuotedIdentifierStateFromTokens(fullTokens, segStart, segEnd, qi, startTokenIndex: tokCursor);
                 continue;
             }
             if (segStart >= codeEnd) break;
 
             if (string.IsNullOrWhiteSpace(seg.Text)) continue;
-            if (CheckNestingDepth(seg.Text, seg.StartLine, cancellationToken) is not null)
+
+            var overlapAbsStart = Math.Max(codeStart, segStart);
+            var overlapAbsEnd = Math.Min(codeEnd, segEnd);
+
+            // Trim whitespace/comments inside this batch's overlapping slice via the forward cursor.
+            var relAbsStart = -1;
+            var relAbsEnd = -1;
+            var scanIdx = tokCursor;
+            while (scanIdx < fullTokens.Count && fullTokens[scanIdx].Start < overlapAbsEnd)
+            {
+                var t = fullTokens[scanIdx++];
+                if (t.Start + t.Length <= overlapAbsStart) continue;
+                if (t.IsTrivia || t.IsComment) continue;
+                if (relAbsStart < 0) relAbsStart = t.Start;
+                relAbsEnd = t.Start + t.Length;
+            }
+            if (relAbsStart < 0) continue;
+
+            // For large single batches, extract only the enclosing top-level `;`-bounded statement window
+            // around [relAbsStart, relAbsEnd) so one-line range checks parse ~100 bytes instead of 500 KB!
+            var parseAbsStart = segStart;
+            var parseAbsEnd = segEnd;
+            if (seg.Text.Length > 4_096 && (relAbsEnd - relAbsStart) < seg.Text.Length / 2)
+            {
+                TryNarrowToEnclosingStatementWindow(fullTokens, tokCursor, segStart, segEnd, relAbsStart, relAbsEnd, out parseAbsStart, out parseAbsEnd);
+            }
+
+            var parseSlice = parseAbsStart == segStart && parseAbsEnd == segEnd
+                ? seg.Text
+                : fullSql[parseAbsStart..parseAbsEnd];
+            if (CheckNestingDepth(parseSlice, seg.StartLine, cancellationToken) is not null)
                 return false;
 
-            var overlapStart = Math.Max(codeStart, segStart) - segStart;
-            var overlapEnd = Math.Min(codeEnd, segEnd) - segStart;
+            var sliceQi = parseAbsStart > segStart
+                ? ScanQuotedIdentifierStateFromTokens(fullTokens, segStart, parseAbsStart, qi, startTokenIndex: tokCursor)
+                : qi;
 
-            // Trim whitespace/comments inside this batch's overlapping slice.
-            var relStart = -1;
-            var relEnd = -1;
-            for (var i = 0; i < fullTokens.Count; i++)
-            {
-                var t = fullTokens[i];
-                if (t.Start < segStart + overlapStart) continue;
-                if (t.Start >= segStart + overlapEnd) break;
-                if (t.IsTrivia || t.IsComment) continue;
-                if (relStart < 0) relStart = t.Start - segStart;
-                relEnd = t.Start + t.Length - segStart;
-            }
-            if (relStart < 0) continue;
-
-            var parser = new TSql180Parser(initialQuotedIdentifiers: qi != QuotedIdentifierState.Off);
+            var parser = parsers.Get(sliceQi != QuotedIdentifierState.Off);
             TSqlFragment frag;
             IList<ParseError> errs;
-            using (var reader = new StringReader(seg.Text))
+            using (var reader = new StringReader(parseSlice))
                 frag = parser.Parse(reader, out errs);
 
-            qi = errs.Count == 0
-                ? (BuildQuotedIdentifierTimeline(frag, qi, null, out var nextQi) is not null ? nextQi : qi)
-                : ScanQuotedIdentifierStateFromText(seg.Text, qi, null, cancellationToken);
+            qi = ScanQuotedIdentifierStateFromTokens(fullTokens, segStart, segEnd, qi, startTokenIndex: tokCursor);
 
             if (errs.Count > 0 || frag is not TSqlScript script)
                 return false;
 
             var stream = frag.ScriptTokenStream ?? [];
-            if (!RangeMatchesStatementList(script, stream, relStart, relEnd))
+            if (!RangeMatchesStatementList(script, stream, relAbsStart - parseAbsStart, relAbsEnd - parseAbsStart))
                 return false;
 
             matchedAny = true;
         }
 
         return matchedAny;
+    }
+
+    private static void TryNarrowToEnclosingStatementWindow(
+        IReadOnlyList<SqlFormatToken> fullTokens,
+        int segTokStart,
+        int segStart,
+        int segEnd,
+        int relAbsStart,
+        int relAbsEnd,
+        out int windowStart,
+        out int windowEnd)
+    {
+        windowStart = segStart;
+        windowEnd = segEnd;
+
+        // Track paren and BEGIN/CASE..END depth across the segment so we ONLY cut at top-level `;`
+        // outside every compound block and never split `IF ...; ELSE ...`!
+        var parenDepth = 0;
+        var blockDepth = 0;
+        var lastTopLevelSemiEnd = segStart;
+        var foundEnd = false;
+
+        for (var i = segTokStart; i < fullTokens.Count; i++)
+        {
+            var t = fullTokens[i];
+            if (t.Start >= segEnd) break;
+            if (t.IsTrivia || t.IsComment) continue;
+
+            if (t.Kind == SqlTokenKind.Punctuation)
+            {
+                if (t.Text == "(") parenDepth++;
+                else if (t.Text == ")" && parenDepth > 0) parenDepth--;
+                else if (t.Text == ";" && parenDepth == 0 && blockDepth == 0)
+                {
+                    var nextWord = FindNextWord(fullTokens, i + 1);
+                    var followedByElse = nextWord is not null && nextWord.Equals("ELSE", StringComparison.OrdinalIgnoreCase);
+                    if (!followedByElse)
+                    {
+                        var semiEnd = t.Start + t.Length;
+                        if (semiEnd <= relAbsStart)
+                        {
+                            lastTopLevelSemiEnd = semiEnd;
+                        }
+                        else if (semiEnd >= relAbsEnd)
+                        {
+                            windowStart = lastTopLevelSemiEnd;
+                            windowEnd = semiEnd;
+                            foundEnd = true;
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (t.Kind != SqlTokenKind.Word) continue;
+            if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+            {
+                var nextWord = FindNextWord(fullTokens, i + 1);
+                if (nextWord is null
+                    || (!nextWord.Equals("TRAN", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("DISTRIBUTED", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase)
+                        && !nextWord.Equals("DIALOG", StringComparison.OrdinalIgnoreCase)))
+                {
+                    blockDepth++;
+                }
+            }
+            else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+            {
+                blockDepth++;
+            }
+            else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
+            {
+                var nextWord = FindNextWord(fullTokens, i + 1);
+                if (nextWord is null || !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (blockDepth > 0) blockDepth--;
+                }
+            }
+        }
+
+        if (!foundEnd && lastTopLevelSemiEnd > segStart)
+        {
+            windowStart = lastTopLevelSemiEnd;
+        }
     }
 
     private static bool RangeMatchesStatementList(
@@ -1004,6 +1303,20 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 var lastTok = stream[s.LastTokenIndex];
                 var stmtEnd = lastTok.Offset + (lastTok.Text?.Length ?? 0);
 
+                // Also allow ending immediately BEFORE the statement's own trailing semicolon
+                // (e.g. selecting `SELECT a, b FROM dbo.t` without its trailing `;`).
+                var stmtEndWithoutSemi = stmtEnd;
+                if (lastTok.TokenType == TSqlTokenType.Semicolon)
+                {
+                    for (var k = s.LastTokenIndex - 1; k >= s.FirstTokenIndex; k--)
+                    {
+                        var tt = stream[k].TokenType;
+                        if (TsqlTokenStream.IsTrivia(tt) || TsqlTokenStream.IsComment(tt)) continue;
+                        stmtEndWithoutSemi = stream[k].Offset + (stream[k].Text?.Length ?? 0);
+                        break;
+                    }
+                }
+
                 // Include an immediately following statement-terminating semicolon outside LastTokenIndex if present
                 var stmtEndWithSemi = stmtEnd;
                 for (var k = s.LastTokenIndex + 1; k < stream.Count; k++)
@@ -1033,7 +1346,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     continue;
 
                 var startOk = relStart == stmtStart || relStart == stmtStartWithLeadSemi;
-                var endOk = relEnd == stmtEnd || relEnd == stmtEndWithSemi;
+                var endOk = relEnd == stmtEnd || relEnd == stmtEndWithSemi || relEnd == stmtEndWithoutSemi;
 
                 // If the range is strictly inside this statement, enqueue its child statement lists!
                 if (relStart >= stmtStart && relEnd <= stmtEndWithSemi && !(startOk && endOk))

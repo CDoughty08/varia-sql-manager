@@ -20,7 +20,10 @@ internal sealed partial class SqlService
     // Keyed weakly by immutable ObjectTable snapshot so evicted/reloaded indexes remain immediately GC-eligible.
     private readonly ConditionalWeakTable<ObjectTable, CachedFormatCatalog> formatCatalogCache = new();
 
-    internal FormatSqlResult FormatSql(FormatSqlArgs args, CancellationToken token)
+    internal FormatSqlResult FormatSql(FormatSqlArgs args, CancellationToken token) =>
+        FormatSqlAsync(args, token).GetAwaiter().GetResult();
+
+    internal Task<FormatSqlResult> FormatSqlAsync(FormatSqlArgs args, CancellationToken token)
     {
         if (args.Sql is null || args.Sql.Length > SqlFormatService.MaxScriptCharacters)
             throw new RequestException("INVALID_PARAMS", "SQL script is null or exceeds the 1,000,000 character limit.");
@@ -55,7 +58,7 @@ internal sealed partial class SqlService
             ? TryBuildTsqlFormatCatalog(args.ConnectionId, token)
             : null;
 
-        return sqlFormatter.Format(args with { Dialect = dialect }, token, catalog);
+        return sqlFormatter.FormatAsync(args with { Dialect = dialect }, token, catalog);
     }
 
     private const int MaxFormatCatalogTables = 8_192;
@@ -115,7 +118,7 @@ internal sealed partial class SqlService
             return cached.Catalog;
         }
 
-        var built = BuildTsqlFormatCatalog(table, hasChildren, defaultSchema, isCs, token);
+        var built = BuildTsqlFormatCatalog(table, hasChildren, defaultSchema, isCs, token, databaseName: database);
         formatCatalogCache.AddOrUpdate(table, new CachedFormatCatalog(hasChildren, isCs, defaultSchema, built));
         return built;
     }
@@ -125,7 +128,8 @@ internal sealed partial class SqlService
         bool hasChildren,
         string defaultSchema,
         bool isCaseSensitiveOrBinary,
-        CancellationToken token)
+        CancellationToken token,
+        string? databaseName = null)
     {
         var indexToTable = new Dictionary<int, (string Schema, string Name, string Kind, List<string> Columns)>();
 
@@ -141,7 +145,9 @@ internal sealed partial class SqlService
             indexToTable[at] = (schema, name, kind, []);
         }
 
-        var truncatedColumns = false;
+        // Track column truncation PER TABLE so tables whose columns were fully collected before the
+        // 131,072-column cap retain ColumnsComplete = true while only truncated tables become incomplete.
+        HashSet<int>? truncatedParents = null;
         if (hasChildren && indexToTable.Count > 0)
         {
             var totalCols = 0;
@@ -153,26 +159,33 @@ internal sealed partial class SqlService
                 if (table.Kind(at) != "column") continue;
                 var colName = table.Name(at);
                 if (string.IsNullOrEmpty(colName)) continue;
-                if (++totalCols > MaxFormatCatalogColumns)
+                if (totalCols < MaxFormatCatalogColumns)
                 {
-                    truncatedColumns = true;
-                    break;
+                    totalCols++;
+                    entry.Columns.Add(colName);
                 }
-                entry.Columns.Add(colName);
+                else
+                {
+                    truncatedParents ??= [];
+                    truncatedParents.Add(parent);
+                }
             }
         }
 
         var catalogTables = new List<SqlFormatCatalogTable>(indexToTable.Count);
-        foreach (var (_, (schema, name, kind, cols)) in indexToTable)
+        foreach (var (parentIdx, (schema, name, kind, cols)) in indexToTable)
         {
-            var columnsComplete = hasChildren && !truncatedColumns && kind is "table" or "view";
+            var isTruncatedTable = truncatedParents is not null && truncatedParents.Contains(parentIdx);
+            var columnsComplete = hasChildren && !isTruncatedTable && kind is "table" or "view";
             catalogTables.Add(new SqlFormatCatalogTable(schema, name, cols, columnsComplete));
         }
 
         return new SqlFormatCatalogMetadata(
             DefaultSchema: defaultSchema,
             IsCaseSensitiveOrBinary: isCaseSensitiveOrBinary,
-            Tables: catalogTables);
+            Tables: catalogTables,
+            DatabaseName: databaseName,
+            IsPartialColumns: !hasChildren || truncatedParents is { Count: > 0 });
     }
 
     private LanguageStatus GetLanguageStatus(JsonElement parameters, JsonSerializerOptions json)
