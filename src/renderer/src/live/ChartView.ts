@@ -403,7 +403,6 @@ export class ChartView implements Disposable {
     this.invalidate()
   }
   setTitle(title: string): void {
-    if (title === this.title) return
     this.title = title
     this.configRevision++
     this.invalidate()
