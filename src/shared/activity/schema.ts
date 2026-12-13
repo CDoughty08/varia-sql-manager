@@ -225,5 +225,81 @@ export interface ActivityKillResult {
   readonly error?: ActivityError
 }
 
-/** varia:activity-cancel: closing Details cancels its read by the requestId it carried. */
+/** varia:activity-cancel: closing Details or cancelling a plan peek / buffer pool snapshot cancels its read by the requestId it carried. */
 export const activityCancelSchema = z.object({ requestIds: z.array(z.uuid()).min(1).max(activityLimits.cancelIds) }).strict()
+
+// --- Direct plan peek (activity.sessionPlan) and manual buffer pool snapshot (activity.bufferPoolSnapshot) ------------
+
+export const sessionPlanModes = ['live', 'cached'] as const
+export type SessionPlanMode = (typeof sessionPlanModes)[number]
+export type SessionPlanState = 'present' | 'ended' | 'changed' | 'noRequest' | 'unavailable' | 'tooLarge' | 'unknown'
+export type SessionPlanSource = 'liveStatisticsXml' | 'queryPlan' | 'textQueryPlan'
+
+export interface ActivitySessionPlanRequest {
+  readonly requestId: string
+  readonly connectionId: string
+  readonly mode: SessionPlanMode
+  readonly sessionId: number
+  readonly loginTime: string
+  /** Optional SQL Server request_id (0..2^31-1) to bind a specific request on MARS sessions or Active Expensive Queries. */
+  readonly sqlRequestId?: number
+  /** Optional request start_time (server local time) to guard against request reuse on the same session. */
+  readonly startTime?: string
+  /** Optional sys.dm_exec_connections.connection_id GUID to strictly bind (session_id, request_id, connection_id) against SPID reuse. */
+  readonly sqlConnectionId?: string
+}
+export const activitySessionPlanRequestSchema = z.object({
+  requestId: z.uuid(),
+  connectionId: z.uuid(),
+  mode: z.enum(sessionPlanModes),
+  sessionId,
+  loginTime,
+  sqlRequestId: z.number().int().min(0).max(2_147_483_647).optional(),
+  startTime: loginTime.optional(),
+  sqlConnectionId: z.uuid().optional()
+}).strict() satisfies z.ZodType<ActivitySessionPlanRequest>
+
+export interface ActivitySessionPlanResult {
+  readonly sessionId: number
+  readonly mode: SessionPlanMode
+  readonly state: SessionPlanState
+  readonly planXml?: string
+  readonly source?: SessionPlanSource
+  readonly requestId?: number
+  readonly database?: string
+  readonly xmlBytes?: number
+  readonly note?: string
+  readonly elapsedMs: number
+  readonly error?: ActivityError
+}
+
+export interface ActivityBufferPoolSnapshotRequest {
+  readonly requestId: string
+  readonly connectionId: string
+}
+export const activityBufferPoolSnapshotRequestSchema = z.object({
+  requestId: z.uuid(),
+  connectionId: z.uuid()
+}).strict() satisfies z.ZodType<ActivityBufferPoolSnapshotRequest>
+
+export interface ActivityBufferPoolDatabase {
+  readonly databaseId: number
+  readonly database: string
+  readonly cachedMb: number
+  readonly dirtyMb: number
+  readonly cleanMb: number
+  readonly freeSpaceMb: number
+  readonly sharePercent: number
+  readonly pageCount: number
+}
+export interface ActivityBufferPoolSnapshotResult {
+  readonly databases: readonly ActivityBufferPoolDatabase[]
+  readonly totalCachedMb: number
+  readonly totalDirtyMb: number
+  readonly totalFreeSpaceMb: number
+  readonly totalPages: number
+  readonly truncated: boolean
+  readonly capturedAt?: string
+  readonly elapsedMs: number
+  readonly error?: ActivityError
+}

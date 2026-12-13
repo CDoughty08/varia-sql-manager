@@ -2,7 +2,7 @@
 // from a row of Sessions, Blocking or Active Expensive Queries, whether Kill may be offered, and how each answer reads.
 // Pure functions: ActivityMonitorService runs the requests, and the flyout and the confirm draw these.
 import { activityLimits, detailsSections, killOutcomes, liveColumnId, tableSpecs, variaSessionKinds, type DetailsSection, type DetailsText, type KillOutcome } from '../../../shared/activity/catalog'
-import { loginTimePattern, type ActivityDetailsResult, type ActivityKillResult, type ActivityLock, type ActivitySessionDetails, type ActivitySessionWait, type ActivityText, type ActivityTransaction } from '../../../shared/activity/schema'
+import { loginTimePattern, type ActivityBufferPoolDatabase, type ActivityDetailsResult, type ActivityKillResult, type ActivityLock, type ActivitySessionDetails, type ActivitySessionWait, type ActivityText, type ActivityTransaction, type SessionPlanMode } from '../../../shared/activity/schema'
 import type { LocalTableData } from '../../../shared/results/local-table'
 import { formatCount, plural } from '../results/status'
 import { agentJobText, parseAgentProgram } from '../../../shared/activity/agent-program'
@@ -26,6 +26,13 @@ export interface SessionRef {
   readonly varia?: string
   /** The SQL Server Agent job step it runs (AG-16), from its row's Application and Agent Job cells. */
   readonly job?: SessionJob
+  /** The request id and start time when the row carries a running request (binds plan peeks against request reuse). */
+  readonly sqlRequestId?: number
+  readonly startTime?: string
+  /** sys.dm_exec_connections.connection_id GUID (hidden column, binds plan peeks against SPID reuse). */
+  readonly sqlConnectionId?: string
+  /** The session's or request's database name (passed to the Execution Plan tab). */
+  readonly database?: string
 }
 
 /** A session's Agent job step: the id and step its program name carries, the link's words, and the job's name where msdb gave it
@@ -37,8 +44,16 @@ export interface SessionJob {
   readonly name?: string
 }
 
-const rowColumns = ['sessionId', 'loginTime', 'hostProcessId', 'login', 'hostName', 'openTransactions', 'varia', 'application', 'job', 'jobName'] as const
+const rowColumns = ['sessionId', 'loginTime', 'hostProcessId', 'login', 'hostName', 'openTransactions', 'varia', 'application', 'job', 'jobName', 'requestId', 'startTime', 'connectionId', 'database'] as const
 type RowColumn = (typeof rowColumns)[number]
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** Parses either a plain request_id ("0") or Sessions' folded MARS format ("0 +1"). */
+const leadingRequestId = (text: string | null | undefined): number | undefined => {
+  const match = text?.trim().match(/^(\d+)/)
+  if (!match) return undefined
+  const value = Number(match[1])
+  return Number.isSafeInteger(value) && value >= 0 && value <= 2_147_483_647 ? value : undefined
+}
 /** The row cells a table has of those a session action reads, as the live layer's column ids. */
 export function sessionColumns(table: SessionTable): string[] {
   return rowColumns.filter(id => tableSpecs[table].columns.some(column => column.id === id)).map(id => liveColumnId(table, id))
@@ -65,10 +80,17 @@ export function sessionFromRow(table: SessionTable, cells: Readonly<Record<strin
   const text = (id: RowColumn) => { const value = cell(id); return value ? value : undefined }
   const hostProcessId = integer(cell('hostProcessId')), openTransactions = integer(cell('openTransactions'))
   const job = sessionJob(text('application'), text('job'), text('jobName'))
+  const sqlRequestId = leadingRequestId(cell('requestId'))
+  const startTime = loginTimeOf(cell('startTime'))
+  const rawConn = cell('connectionId')?.trim()
+  const sqlConnectionId = rawConn && uuidPattern.test(rawConn) ? rawConn : undefined
+  const database = text('database')
   return {
     sessionId, loginTime, hostProcessId: hostProcessId !== undefined && hostProcessId >= -2_147_483_648 && hostProcessId <= 2_147_483_647 ? hostProcessId : null,
     ...text('login') ? { login: text('login') } : {}, ...text('hostName') ? { hostName: text('hostName') } : {},
-    ...openTransactions !== undefined ? { openTransactions } : {}, ...text('varia') ? { varia: text('varia') } : {}, ...job ? { job } : {}
+    ...openTransactions !== undefined ? { openTransactions } : {}, ...text('varia') ? { varia: text('varia') } : {}, ...job ? { job } : {},
+    ...sqlRequestId !== undefined ? { sqlRequestId } : {}, ...startTime ? { startTime } : {},
+    ...sqlConnectionId ? { sqlConnectionId } : {}, ...database ? { database } : {}
   }
 }
 
@@ -246,4 +268,36 @@ export function detailsText(result: ActivityDetailsResult, job?: SessionJob): st
     for (const lock of result.locks) lines.push([lock.resourceType, lock.database ?? '', lock.mode, lock.status, lock.count].join('\t'))
   }
   return lines.join('\n')
+}
+
+/** Tab title when opening a session's Showplan XML in Varia's Execution Plan viewer. */
+export function planTabTitle(mode: SessionPlanMode, sessionId: number, requestId?: number): string {
+  const prefix = mode === 'live' ? 'Live Plan' : 'Cached Plan'
+  return requestId !== undefined && requestId > 0
+    ? `${prefix} - SPID ${sessionId} (Req ${requestId}).sqlplan`
+    : `${prefix} - SPID ${sessionId}.sqlplan`
+}
+
+/** Manual one-shot buffer pool snapshot rows as a LocalGrid table (zero React per row, copyable and sortable). */
+export function bufferPoolTable(databases: readonly ActivityBufferPoolDatabase[]): LocalTableData {
+  return {
+    columns: [
+      { name: 'Database' },
+      { name: 'Cached (MB)', kind: 'number' },
+      { name: 'Share (%)', kind: 'number' },
+      { name: 'Clean (MB)', kind: 'number' },
+      { name: 'Dirty (MB)', kind: 'number' },
+      { name: 'Free Space (MB)', kind: 'number' },
+      { name: 'Pages', kind: 'number' }
+    ],
+    rows: databases.map(db => [
+      db.database,
+      db.cachedMb.toFixed(2),
+      db.sharePercent.toFixed(1),
+      db.cleanMb.toFixed(2),
+      db.dirtyMb.toFixed(2),
+      db.freeSpaceMb.toFixed(2),
+      formatCount(db.pageCount)
+    ])
+  }
 }

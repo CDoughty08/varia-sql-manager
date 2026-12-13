@@ -144,6 +144,142 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
     // Add and Remove Reference: from the References list's menu, its rows' actions (the list knows its document); from the
     // palette or a button, the document whose header runs them (`tabId`), else the active one.
     ...(['addReference', 'removeReference'] as const).map(action => commands.register(action === 'addReference' ? 'ssis.addReference' : 'ssis.removeReference', referenceAction(action))),
+    commands.register('ssis.newFolder', {
+      when: args => {
+        const node = nodeOf(args)
+        if (node && !node.lost && (node.kind === 'ssisCatalog' || node.kind === 'ssisFolder') && connections.isLiveSqlServer(node.connectionId)) return true
+        if (args?.target) return false
+        const activeId = args?.tabId ?? documents.getSnapshot().activeId
+        const cat = ssisCatalogProperties.get(activeId)
+        if (cat && !cat.disconnected && connections.isLiveSqlServer(cat.connectionId)) return true
+        const prop = ssisProperties.get(activeId)
+        return !!prop && prop.kind === 'ssisFolder' && !prop.disconnected && !prop.gone && connections.isLiveSqlServer(prop.connectionId)
+      },
+      run: args => {
+        const node = nodeOf(args)
+        if (node && !node.lost && node.kind === 'ssisCatalog' && connections.isLiveSqlServer(node.connectionId)) {
+          ssisCatalogProperties.openNewFolder(node)
+          documents.focusActive()
+          return
+        }
+        if (node && !node.lost && node.kind === 'ssisFolder' && connections.isLiveSqlServer(node.connectionId)) {
+          ssisProperties.openWithPanel(node, 'newFolder')
+          documents.focusActive()
+          return
+        }
+        if (args?.target) return
+        const activeId = args?.tabId ?? documents.getSnapshot().activeId
+        const cat = ssisCatalogProperties.get(activeId)
+        if (cat && !cat.disconnected && connections.isLiveSqlServer(cat.connectionId)) {
+          ssisCatalogProperties.setCreatingFolder(cat.id, true)
+          documents.activate(cat.id)
+          documents.focusActive()
+          return
+        }
+        const prop = ssisProperties.get(activeId)
+        if (prop && prop.kind === 'ssisFolder' && !prop.disconnected && !prop.gone && connections.isLiveSqlServer(prop.connectionId)) {
+          ssisProperties.requestPanel(prop.id, 'newFolder')
+          documents.activate(prop.id)
+          documents.focusActive()
+        }
+      }
+    }),
+    commands.register('ssis.newEnvironment', {
+      when: args => {
+        const node = nodeOf(args)
+        if (node && !node.lost && connections.isLiveSqlServer(node.connectionId)) {
+          if (node.kind === 'ssisFolder' && node.ref.type === 'object') return true
+          if (node.kind === 'folder' && node.folder === 'ssisEnvironments' && node.ref.type === 'folder' && node.ref.owner.kind === 'ssisFolder' && node.ref.owner.name) return true
+        }
+        if (args?.target) return false
+        const activeId = args?.tabId ?? documents.getSnapshot().activeId
+        const prop = ssisProperties.get(activeId)
+        return !!prop && prop.kind === 'ssisFolder' && !prop.disconnected && !prop.gone && connections.isLiveSqlServer(prop.connectionId)
+      },
+      run: args => {
+        const node = nodeOf(args)
+        if (node && !node.lost && connections.isLiveSqlServer(node.connectionId)) {
+          if (node.kind === 'ssisFolder' && node.ref.type === 'object') {
+            ssisProperties.openWithPanel(node, 'newEnvironment')
+            documents.focusActive()
+            return
+          }
+          if (node.kind === 'folder' && node.folder === 'ssisEnvironments' && node.ref.type === 'folder' && node.ref.owner.kind === 'ssisFolder' && node.ref.owner.name) {
+            const folderNode: ExplorerMenuNode = {
+              id: node.id,
+              connectionId: node.connectionId,
+              lost: false,
+              kind: 'ssisFolder',
+              label: node.ref.owner.name,
+              ref: { type: 'object', object: node.ref.owner }
+            }
+            ssisProperties.openWithPanel(folderNode, 'newEnvironment')
+            documents.focusActive()
+            return
+          }
+        }
+        if (args?.target) return
+        const activeId = args?.tabId ?? documents.getSnapshot().activeId
+        const prop = ssisProperties.get(activeId)
+        if (prop && prop.kind === 'ssisFolder' && !prop.disconnected && !prop.gone && connections.isLiveSqlServer(prop.connectionId)) {
+          ssisProperties.requestPanel(prop.id, 'newEnvironment')
+          documents.activate(prop.id)
+          documents.focusActive()
+        }
+      }
+    }),
+    commands.register('ssis.cloneEnvironment', {
+      when: args => {
+        const node = nodeOf(args)
+        if (node && !node.lost && node.kind === 'ssisEnvironment' && node.ref.type === 'object' && connections.isLiveSqlServer(node.connectionId)) return true
+        if (args?.target) return false
+        const activeId = args?.tabId ?? documents.getSnapshot().activeId
+        const prop = ssisProperties.get(activeId)
+        return !!prop && prop.kind === 'ssisEnvironment' && !prop.disconnected && !prop.gone && connections.isLiveSqlServer(prop.connectionId)
+      },
+      run: args => {
+        const node = nodeOf(args)
+        if (node && !node.lost && node.kind === 'ssisEnvironment' && node.ref.type === 'object' && connections.isLiveSqlServer(node.connectionId)) {
+          ssisProperties.openWithPanel(node, 'cloneEnv')
+          documents.focusActive()
+          return
+        }
+        if (args?.target) return
+        const activeId = args?.tabId ?? documents.getSnapshot().activeId
+        const prop = ssisProperties.get(activeId)
+        if (prop && prop.kind === 'ssisEnvironment' && !prop.disconnected && !prop.gone && connections.isLiveSqlServer(prop.connectionId)) {
+          ssisProperties.requestPanel(prop.id, 'cloneEnv')
+          documents.activate(prop.id)
+          documents.focusActive()
+        }
+      }
+    }),
+    commands.register('ssis.editParameterBinding', {
+      when: args => {
+        const node = nodeOf(args)
+        if (node && !node.lost && (node.kind === 'ssisProject' || node.kind === 'ssisPackage') && node.ref.type === 'object' && connections.isLiveSqlServer(node.connectionId)) return true
+        if (args?.target) return false
+        const activeId = args?.tabId ?? documents.getSnapshot().activeId
+        const prop = ssisProperties.get(activeId)
+        return !!prop && (prop.kind === 'ssisProject' || prop.kind === 'ssisPackage') && !prop.disconnected && !prop.gone && connections.isLiveSqlServer(prop.connectionId)
+      },
+      run: args => {
+        const node = nodeOf(args)
+        if (node && !node.lost && (node.kind === 'ssisProject' || node.kind === 'ssisPackage') && node.ref.type === 'object' && connections.isLiveSqlServer(node.connectionId)) {
+          ssisProperties.openWithPanel(node, 'editBinding')
+          documents.focusActive()
+          return
+        }
+        if (args?.target) return
+        const activeId = args?.tabId ?? documents.getSnapshot().activeId
+        const prop = ssisProperties.get(activeId)
+        if (prop && (prop.kind === 'ssisProject' || prop.kind === 'ssisPackage') && !prop.disconnected && !prop.gone && connections.isLiveSqlServer(prop.connectionId)) {
+          ssisProperties.requestPanel(prop.id, 'editBinding')
+          documents.activate(prop.id)
+          documents.focusActive()
+        }
+      }
+    }),
     commands.register('ssis.refreshProperties', {
       when: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; return isSsisDocumentKind(documents.get(id)?.kind) && ssisProperties.canRefresh(id) },
       run: args => ssisProperties.refresh(args?.tabId ?? documents.getSnapshot().activeId)

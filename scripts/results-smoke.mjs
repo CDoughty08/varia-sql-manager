@@ -3453,6 +3453,10 @@ try {
 
   // 14h. Results with no column unique in both (repeated rows, NULLs) compare by whole rows: Compare counts each side's
   // rows as the grid does, and Compare makes the comparison instead of saying the results could not be compared.
+  // The stack can finish revealing Result 1 on the next frame. A real key supersedes that focus
+  // request, while a programmatic textbox.focus() alone could lose focus again before typing.
+  await page.keyboard.press('F6')
+  await expect(textbox()).toBeFocused()
   await run('SELECT high, name FROM Values -- DIFF_WHOLE_ROWS_FIXTURE')
   await expect(cell(3, 1, grid('Result 2'))).toHaveText('online')
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })

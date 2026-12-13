@@ -76,6 +76,7 @@ import { ExplorerService } from '../explorer/ExplorerService'
 import { ServerDropService } from '../editor-groups/server-drop'
 import { ExplorerStatusService } from '../explorer/ExplorerStatusService'
 import { DatabaseListService } from '../services/database-list'
+import { catalogFingerprints } from '../../../shared/ssis/catalog'
 import { SsisTreeProbe } from '../ssis/SsisTreeProbe'
 import { AgentTreeLive } from '../agent/AgentTreeLive'
 import { ResultSelectionService } from '../services/result-selection'
@@ -762,9 +763,20 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     root: id => findInWindows(`[data-ssis-document="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
     focusHeld, frame
   })
-  const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf, focus: id => ssisFocus.focus(id) })
+  const ssisProperties = new SsisPropertiesService({
+    api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
+    refreshExplorer: (connectionId, verb) => {
+      const fingerprints = catalogFingerprints.filter(fp => verb === 'createFolder' ? fp.id === 'folders' : fp.id === 'environments' || fp.id === 'variables')
+      ssisTree.reload(connectionId, fingerprints)
+    },
+    focus: id => ssisFocus.focus(id)
+  })
   const ssisCatalogProperties = new CatalogPropertiesService({
-    api, documents, files, connections, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
+    api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
+    refreshExplorer: connectionId => ssisTree.reload(connectionId, catalogFingerprints.filter(fp => fp.id === 'folders')),
+    focusEditor: () => focusLater(() => documents.focusActive()),
     focus: id => focusLater(() => findInWindows(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
   })
   const properties = new DatabasePropertiesService({
@@ -802,7 +814,17 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, connections, live, targetIdOf, owner: id => documentOwner(id, documents, panes, editorGroups), settings: () => settings.getSnapshot().values,
     focus: id => focusLater(() => findInWindows(`[data-activity-monitor="${CSS.escape(id)}"] [data-activity-focus]`)?.focus()),
     // AG-16: a session's Agent job link opens the job's document at its History (created below; called only later).
-    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') }
+    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') },
+    // QOL-16: View Live Plan / View Cached Plan opens Showplan XML directly in Varia's Pixi Execution Plan tab.
+    openPlan: (xml, title, connectionId, database) => {
+      documents.openText({ name: title, text: xml, kind: 'sqlplan', connectionId, database })
+      documents.focusActive()
+    },
+    notify: (kind, message) => {
+      if (kind === 'error') commands.reportError(message)
+      else if (kind === 'warning') commands.reportWarning(message)
+      else notifications.notify({ severity: 'info', message })
+    }
   })
   const ssisPlaces = new SsisPlacesService({ api })
   const operations = new SsisOperationsService({
@@ -812,6 +834,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
     api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
     onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
     focus: id => focusLater(() => findInWindows(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())

@@ -519,6 +519,9 @@ explorer.context, for a SQL Server Agent error log
   ---
   Re&fresh  F5  -+++
 explorer.context, for an SSIS Catalog folder
+  &New Folder…  -+++
+  New &Environment…  -+++
+  ---
   Re&fresh  F5  -+++
 output.context, for a results grid with selected cells
   &Copy  ⌘C  ++++

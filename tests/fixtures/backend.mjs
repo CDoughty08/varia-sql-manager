@@ -1561,9 +1561,9 @@ function explorerSample(live, probe) {
 const fakeSessions = [
   { sessionId: 12, status: 'background', login: 'sa', database: 'master', command: 'LAZY WRITER', application: null, hostName: null, system: true },
   { sessionId: 57, status: 'sleeping · 1 open tran', login: 'app_orders', database: 'SalesDb', command: null, application: 'Orders.Api', hostName: 'APP-01', headBlocker: '1', blocking: '1', openTransactions: '1', loginTime: '2026-11-09 08:00:00.000', hostProcessId: '4100', lastBatch: 'BEGIN TRAN; UPDATE dbo.Orders SET Status = 2 WHERE OrderId = 1' },
-  { sessionId: 61, status: 'suspended', login: 'svc_reporting', database: 'SalesDb', command: 'SELECT', application: 'Power BI', hostName: 'BI-01', waitType: 'LCK_M_S', waitTimeMs: '41200', blockedBy: '57', openTransactions: '0', loginTime: '2026-11-09 08:01:00.000', hostProcessId: '5200' },
-  { sessionId: 66, status: 'running', login: 'app_billing', database: 'BillingDb', command: 'SELECT', application: 'Billing.Worker', hostName: 'APP-07', cpuRate: '812.5', openTransactions: '0', loginTime: '2026-11-09 08:02:00.000', hostProcessId: '6300' },
-  { sessionId: 95, status: 'sleeping', login: 'tester', database: 'master', command: null, application: 'Varia SQL Manager - Object Explorer', hostName: 'WS-01', varia: 'Varia Object Explorer', pool: true, openTransactions: '0', loginTime: '2026-11-09 08:03:00.000', hostProcessId: '7400' }
+  { sessionId: 61, status: 'suspended', login: 'svc_reporting', database: 'SalesDb', command: 'SELECT', application: 'Power BI', hostName: 'BI-01', waitType: 'LCK_M_S', waitTimeMs: '41200', blockedBy: '57', openTransactions: '0', loginTime: '2026-11-09 08:01:00.000', hostProcessId: '5200', connectionId: '11111111-1111-4111-8111-111111111161' },
+  { sessionId: 66, status: 'running', login: 'app_billing', database: 'BillingDb', command: 'SELECT', application: 'Billing.Worker', hostName: 'APP-07', cpuRate: '812.5', openTransactions: '0', loginTime: '2026-11-09 08:02:00.000', hostProcessId: '6300', connectionId: '11111111-1111-4111-8111-111111111166' },
+  { sessionId: 95, status: 'sleeping', login: 'tester', database: 'master', command: null, application: 'Varia SQL Manager - Object Explorer', hostName: 'WS-01', varia: 'Varia Object Explorer', pool: true, openTransactions: '0', loginTime: '2026-11-09 08:03:00.000', hostProcessId: '7400', connectionId: '11111111-1111-4111-8111-111111111195' }
 ]
 /** Sessions the fake Kill Process ended: they leave Sessions. */
 const killedSessions = new Set()
@@ -1602,6 +1602,35 @@ function activityDetails(params) {
     // tempdb's DMV needs VIEW SERVER STATE on the fake server: the section says why while the others show.
     sectionErrors: [{ section: 'tempdb', code: 'PERMISSION_DENIED', message: 'tempdb usage needs VIEW SERVER STATE.' }],
     ...params.locks ? { locks: [{ resourceType: 'KEY', database: row.database, mode: 'X', status: 'GRANT', count: 1 }] } : {}
+  }
+}
+function activitySessionPlan(params) {
+  const row = fakeSessionOf(params.sessionId)
+  if (!row) return { sessionId: params.sessionId, mode: params.mode, state: 'ended', elapsedMs: 2, note: `Session ${params.sessionId} has ended.` }
+  if (!sameLoginTime(row, params.loginTime) || (params.sqlConnectionId && row.connectionId && params.sqlConnectionId.toLowerCase() !== row.connectionId.toLowerCase())) {
+    return { sessionId: params.sessionId, mode: params.mode, state: 'changed', elapsedMs: 2, note: `Session ${params.sessionId} was reused by another connection.` }
+  }
+  if (row.command === null) {
+    return { sessionId: params.sessionId, mode: params.mode, state: 'noRequest', elapsedMs: 2, note: `Session ${params.sessionId} has no matching active request running right now.` }
+  }
+  const large = !!controlDirectory && existsSync(join(controlDirectory, 'activity-large-plan'))
+  const pad = large ? `<!-- ${'x'.repeat(8_500_000)} -->` : ''
+  const xml = `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.564" Build="16.0.1000.6">${pad}<BatchSequence><Batch><Statements><StmtSimple StatementText="SELECT 1" StatementId="1" StatementCompId="1" StatementType="SELECT"><QueryPlan><RelOp NodeId="0" PhysicalOp="Constant Scan" LogicalOp="Constant Scan" EstimateRows="1" EstimatedTotalSubtreeCost="0.000001157" EstimateCPU="0.000001157" EstimateIO="0"><OutputList /><ConstantScan /></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+  return {
+    sessionId: row.sessionId, mode: params.mode, state: 'present', elapsedMs: large ? 24 : 3,
+    planXml: xml, source: params.mode === 'live' ? 'liveStatisticsXml' : 'queryPlan',
+    requestId: params.sqlRequestId ?? 0, database: row.database, xmlBytes: Buffer.byteLength(xml, 'utf8')
+  }
+}
+function activityBufferPoolSnapshot() {
+  const databases = [
+    { databaseId: 5, database: 'SalesDb', cachedMb: 256.5, dirtyMb: 12.25, cleanMb: 244.25, freeSpaceMb: 18.4, sharePercent: 64.1, pageCount: 32832 },
+    { databaseId: 6, database: 'BillingDb', cachedMb: 128.0, dirtyMb: 4.0, cleanMb: 124.0, freeSpaceMb: 9.2, sharePercent: 32.0, pageCount: 16384 },
+    { databaseId: 2, database: 'tempdb', cachedMb: 15.5, dirtyMb: 1.5, cleanMb: 14.0, freeSpaceMb: 2.1, sharePercent: 3.9, pageCount: 1984 }
+  ]
+  return {
+    databases, totalCachedMb: 400.0, totalDirtyMb: 17.75, totalFreeSpaceMb: 29.7, totalPages: 51200,
+    truncated: false, capturedAt: '2026-11-09T08:05:10.000+00:00', elapsedMs: 14
   }
 }
 function activityKill(params) {
@@ -1782,6 +1811,35 @@ function activityQueriesSample(live, probe, revision = revisionOf(probe)) {
   live.kept.set(probe.probe, kept)
   return { tables: [{ table: 0, descriptor: describe(result), revision, ...(retired ? { retired } : {}) }] }
 }
+const fakeTempdbSpace = [
+  { fileId: '1', fileName: 'tempdev', totalMb: '1024.00', allocatedMb: '384.00', userObjectsMb: '128.00', internalObjectsMb: '192.00', versionStoreMb: '64.00', freeMb: '640.00', usedPercent: '37.5' },
+  { fileId: '3', fileName: 'temp2', totalMb: '1024.00', allocatedMb: '256.00', userObjectsMb: '96.00', internalObjectsMb: '128.00', versionStoreMb: '32.00', freeMb: '768.00', usedPercent: '25.0' }
+]
+const fakeTempdbSessions = [
+  { sessionId: '66', login: 'app_billing', database: 'BillingDb', status: 'running', netMb: '144.00', userObjectsMb: '48.00', internalObjectsMb: '96.00', sessionAllocMb: '64.00', taskAllocMb: '96.00', hostName: 'APP-07', application: 'Billing.Worker' }
+]
+const fakeMemoryClerks = [
+  { type: 'MEMORYCLERK_SQLBUFFERPOOL', pagesMb: '400.00', sharePercent: '72.7', vmCommittedMb: '420.00', vmReservedMb: '1024.00', aweMb: '0.00', sharedCommittedMb: '0.00', nodes: '1' },
+  { type: 'CACHESTORE_SQLCP', pagesMb: '110.00', sharePercent: '20.0', vmCommittedMb: '110.00', vmReservedMb: '128.00', aweMb: '0.00', sharedCommittedMb: '0.00', nodes: '1' },
+  { type: 'MEMORYCLERK_SQLQUERYEXEC', pagesMb: '40.00', sharePercent: '7.3', vmCommittedMb: '40.00', vmReservedMb: '64.00', aweMb: '0.00', sharedCommittedMb: '0.00', nodes: '1' }
+]
+function activityMemorySample(live, probe, revision = revisionOf(probe)) {
+  const [spaceSpec, sessSpec, clerkSpec] = liveProbes['activity.memory'].tables
+  const results = [
+    sessionTableResult(spaceSpec, '', fakeTempdbSpace),
+    sessionTableResult(sessSpec, 'tdb', fakeTempdbSessions),
+    sessionTableResult(clerkSpec, 'clerk', fakeMemoryClerks)
+  ]
+  const tables = results.map((result, table) => {
+    const key = `${probe.probe}:${table}`, kept = live.kept.get(key) ?? []
+    kept.push(result.resultId)
+    const retired = kept.length > 2 ? [kept.shift()] : undefined
+    if (retired) stored.delete(retired[0])
+    live.kept.set(key, kept)
+    return { table, descriptor: describe(result), revision, ...(retired ? { retired } : {}) }
+  })
+  return { tables, status: [{ id: 'bufferPoolMb', value: 400 }] }
+}
 /** A sort update's re-sort, as LiveService.cs sends it: the probe's last sample again in its new sort (the fake rows are the
  *  same until the next sample), marked resorted, with only its tables; undefined for a probe without snapshot tables. */
 function resortSample(live, probe) {
@@ -1847,6 +1905,7 @@ function wakeLive(live) {
     else if (probe.probe === 'activity.sessions') samples.push({ ...sample, ...activitySessionsSample(live, probe) })
     else if (probe.probe === 'activity.resources') samples.push({ ...sample, ...activityResourcesSample(live, probe, sample.gap === 'baseline' || sample.gap === 'resumed') })
     else if (probe.probe === 'activity.queries') samples.push({ ...sample, ...activityQueriesSample(live, probe) })
+    else if (probe.probe === 'activity.memory') samples.push({ ...sample, ...activityMemorySample(live, probe) })
     else if (live.source === 'activity') samples.push(sample)
     else if (probe.probe === 'debug.synthetic.metrics') samples.push({ ...sample, metrics: [n, 50 + 50 * Math.sin(n / 4), sample.elapsedMs === undefined || sample.gap === 'resumed' ? null : (50 + 50 * Math.sin(n / 4)) * 1000 / Math.max(1, sample.elapsedMs)] })
     else if (probe.probe === ssisOperationsProbe && live.missing) errors.push({ probe: probe.probe, ...live.missing, retryInMs: 0, terminal: true })
@@ -3460,6 +3519,8 @@ GO
     case 'ssis.packageRuns': return ssisPackageRunsOf(id, params)
     case 'activity.details': return respond(id, activityDetails(params))
     case 'activity.kill': return respond(id, activityKill(params))
+    case 'activity.sessionPlan': return respond(id, activitySessionPlan(params))
+    case 'activity.bufferPoolSnapshot': return respond(id, activityBufferPoolSnapshot())
     // SQL Server Agent's capability read: a sysadmin on Windows with Agent XPs on, in no Agent role (sysadmin is dbo in msdb).
     case 'agent.historyMessage': return respond(id, agentHistoryMessage(params))
     case 'agent.errorLogs': {
