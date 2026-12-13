@@ -305,6 +305,10 @@ internal static class BqRewriteRules
         }
 
         var autoGenMode = ctx.CanRewrite("autoGenAliases") ? ctx.Options.AutoGenAliases : "preserve";
+        HashSet<string>? unsafeToAliasLeaves = null;
+        if (autoGenMode is "initials" or "firstLetter")
+            unsafeToAliasLeaves = CollectUnsafeAutoGenAliasLeaves(select, tableNodes);
+
         var leafCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var node in tableNodes)
         {
@@ -326,7 +330,11 @@ internal static class BqRewriteRules
                 HashSet<string>? knownCols = isCte && leaf is not null ? ctx.ActiveCteColumns[leaf] : null;
 
                 string? generated = null;
-                if (existing is null && autoGenMode is "initials" or "firstLetter" && leaf is not null && !ContainsSentinel(ctx, tr.Name))
+                if (existing is null
+                    && autoGenMode is "initials" or "firstLetter"
+                    && leaf is not null
+                    && !ContainsSentinel(ctx, tr.Name)
+                    && (unsafeToAliasLeaves is null || !unsafeToAliasLeaves.Contains(leaf)))
                 {
                     generated = GenerateSafeAlias(leaf, autoGenMode, usedAliases);
                     usedAliases.Add(generated);
@@ -417,6 +425,86 @@ internal static class BqRewriteRules
             }
         }
         return cols;
+    }
+
+    /// <summary>
+    /// Collects table leaf names that MUST NOT receive an auto-generated alias because doing so would
+    /// break BigQuery name resolution:
+    /// - bare / whole-row table references (e.g. <c>TO_JSON_STRING(orders)</c>),
+    /// - FROM-path heads (e.g. <c>FROM ds.orders, orders.items AS e</c> or <c>UNNEST(orders.items)</c>),
+    /// - references from any nested scope / correlated subquery (e.g. <c>WHERE EXISTS (... orders.id)</c>).
+    /// </summary>
+    private static HashSet<string> CollectUnsafeAutoGenAliasLeaves(
+        GoogleSqlSelectExpression select,
+        List<GoogleSqlTableExpression> tableNodes)
+    {
+        var unsafeLeaves = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 1. FROM-path heads (`FROM ds.orders, orders.items AS e`)
+        foreach (var node in tableNodes)
+        {
+            if (node is GoogleSqlTableReference tr && tr.Name.Segments.Count >= 2)
+            {
+                var head = BqTokenRules.UnquoteBacktickSingle(tr.Name.Segments[0].Text);
+                var dot = head.IndexOf('.');
+                if (dot > 0) head = head[..dot];
+                if (head.Length > 0) unsafeLeaves.Add(head);
+            }
+        }
+
+        // 2. Iterative walk of the SELECT subtree to detect bare table refs, UNNEST/FROM-expr refs, and nested-scope refs
+        var buf = new List<object>(16);
+        var stack = new Stack<(GoogleSqlNode Node, bool InNestedOrFromExpr, bool IsMemberTarget)>();
+        buf.Clear();
+        select.CollectChildren(buf);
+        for (var i = buf.Count - 1; i >= 0; i--)
+        {
+            if (buf[i] is GoogleSqlNode child)
+                stack.Push((child, false, false));
+        }
+
+        while (stack.Count > 0)
+        {
+            var (cur, inNestedOrFromExpr, isMemberTarget) = stack.Pop();
+
+            if (cur is GoogleSqlIdentifierExpression idExpr)
+            {
+                // Bare ref (`TO_JSON_STRING(orders)`) OR any identifier inside a nested scope / FROM expression (`orders.id` in EXISTS or `UNNEST(orders.items)`)
+                if (!isMemberTarget || inNestedOrFromExpr)
+                    unsafeLeaves.Add(BqTokenRules.UnquoteBacktickSingle(idExpr.Identifier.Text));
+                continue;
+            }
+
+            if (cur is GoogleSqlTableReference nestedTr && inNestedOrFromExpr && nestedTr.Name.Segments.Count >= 2)
+            {
+                var head = BqTokenRules.UnquoteBacktickSingle(nestedTr.Name.Segments[0].Text);
+                var dot = head.IndexOf('.');
+                if (dot > 0) head = head[..dot];
+                if (head.Length > 0) unsafeLeaves.Add(head);
+            }
+
+            if (cur is GoogleSqlMemberAccessExpression mem)
+            {
+                // Mark mem.Target as a member-access target (not bare) unless already in a nested/FROM-expr scope
+                stack.Push((mem.Target, inNestedOrFromExpr, true));
+                continue;
+            }
+
+            var childNested = inNestedOrFromExpr
+                || cur is GoogleSqlQueryExpression
+                || cur is GoogleSqlUnnestTableExpression
+                || cur is GoogleSqlTableFunctionExpression;
+
+            buf.Clear();
+            cur.CollectChildren(buf);
+            for (var i = buf.Count - 1; i >= 0; i--)
+            {
+                if (buf[i] is GoogleSqlNode child)
+                    stack.Push((child, childNested, false));
+            }
+        }
+
+        return unsafeLeaves;
     }
 
     private static void CollectTableSources(GoogleSqlTableExpression expr, List<GoogleSqlTableExpression> output)

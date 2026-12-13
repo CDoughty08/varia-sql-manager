@@ -130,10 +130,53 @@ internal static class BqLayoutHelpers
 
     public static GoogleSqlToken? LastToken(GoogleSqlNode node)
     {
-        GoogleSqlToken? last = null;
-        foreach (var tok in node.DescendantTokens())
-            if (tok.Kind != GoogleSqlTokenKind.EndOfFile) last = tok;
-        return last;
+        // Walk right-to-left iteratively so deep left-leaning spines find their rightmost token in O(right-edge depth)!
+        var stack = new Stack<object>();
+        var buf = new List<object>(8);
+        stack.Push(node);
+        while (stack.Count > 0)
+        {
+            var cur = stack.Pop();
+            if (cur is GoogleSqlToken tok)
+            {
+                if (tok.Kind != GoogleSqlTokenKind.EndOfFile)
+                    return tok;
+                continue;
+            }
+            if (cur is GoogleSqlNode n)
+            {
+                buf.Clear();
+                n.CollectChildren(buf);
+                for (var i = 0; i < buf.Count; i++)
+                    stack.Push(buf[i]);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>True when <paramref name="tok"/> is a <c>-- fmt: skip</c>/<c>-- fmt: off</c> sentinel or carries one in its trailing trivia.</summary>
+    public static bool EndsWithProtectedSpan(BqFormatContext ctx, GoogleSqlToken? tok)
+    {
+        if (tok is null) return false;
+        if (ctx.IsProtectedSpanSentinel(tok.Text)) return true;
+        for (var i = 0; i < tok.TrailingTrivia.Count; i++)
+        {
+            if (ctx.IsProtectedSpanSentinel(tok.TrailingTrivia[i].Text))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>True when <paramref name="tok"/> carries a <c>-- fmt: skip</c>/<c>-- fmt: off</c> sentinel in its leading trivia or is one itself.</summary>
+    public static bool StartsWithProtectedSpan(BqFormatContext ctx, GoogleSqlToken? tok)
+    {
+        if (tok is null) return false;
+        for (var i = 0; i < tok.LeadingTrivia.Count; i++)
+        {
+            if (ctx.IsProtectedSpanSentinel(tok.LeadingTrivia[i].Text))
+                return true;
+        }
+        return ctx.IsProtectedSpanSentinel(tok.Text);
     }
 
     /// <summary>True when any token inside <paramref name="node"/> carries a line comment or multi-line block comment.</summary>
@@ -583,54 +626,59 @@ internal static class BqLayoutHelpers
     /// <summary>
     /// C1: Returns <see langword="true"/> if <paramref name="doc"/> contains any forced break OTHER than
     /// a single trailing <see cref="LineSuffixDoc"/> at the very end of the doc.
-    /// Ensures open-ended lists, boolean chains, and clauses treat a final trailing <c>-- note</c> identically
-    /// to Pass-1 <c>/* note */</c> (<see cref="TrailingBlockCommentDoc"/>), guaranteeing 2nd-pass idempotence.
+    /// Runs in strict O(N) time with zero stack copying and ticks cancellation via <paramref name="ctx"/>.
     /// </summary>
-    public static bool HasInternalForcedBreak(Doc doc)
+    public static bool HasInternalForcedBreak(Doc doc, BqFormatContext? ctx = null)
     {
         if (!doc.HasForcedBreak) return false;
         var sawTrailingSuffix = false;
-        var stack = new Stack<Doc>();
-        stack.Push(doc);
+        var stack = new List<Doc>(16) { doc };
         while (stack.Count > 0)
         {
-            var cur = stack.Pop();
+            ctx?.Tick();
+            var lastIdx = stack.Count - 1;
+            var cur = stack[lastIdx];
+            stack.RemoveAt(lastIdx);
             switch (cur)
             {
                 case EmptyDoc:
+                    break;
                 case TrailingBlockCommentDoc:
+                    if (sawTrailingSuffix) return true;
                     break;
                 case TextDoc t:
                     if (t.IsLineComment || t.Value.Contains('\n')) return true;
+                    if (sawTrailingSuffix && !string.IsNullOrWhiteSpace(t.Value)) return true;
                     break;
                 case VerbatimDoc v:
-                    if (v.Value.Contains('\n')) return true;
+                    if (sawTrailingSuffix || v.Value.Contains('\n')) return true;
                     break;
                 case LineDoc l:
                     if (l.Hard) return true;
+                    if (sawTrailingSuffix && !l.Soft) return true;
                     break;
                 case LineSuffixDoc suf:
-                    if (sawTrailingSuffix || suf.Value.Contains('\n') || HasRemainingNonEmpty(stack))
+                    if (sawTrailingSuffix || suf.Value.Contains('\n'))
                         return true;
                     sawTrailingSuffix = true;
                     break;
                 case ConcatDoc c:
                     for (var i = c.Parts.Count - 1; i >= 0; i--)
-                        stack.Push(c.Parts[i]);
+                        stack.Add(c.Parts[i]);
                     break;
                 case FillDoc f:
                     for (var i = f.Parts.Count - 1; i >= 0; i--)
-                        stack.Push(f.Parts[i]);
+                        stack.Add(f.Parts[i]);
                     break;
                 case IndentDoc ind:
-                    stack.Push(ind.Content);
+                    stack.Add(ind.Content);
                     break;
                 case AlignDoc al:
-                    stack.Push(al.Content);
+                    stack.Add(al.Content);
                     break;
                 case GroupDoc grp:
                     if (grp.ForceBreak) return true;
-                    stack.Push(grp.Content);
+                    stack.Add(grp.Content);
                     break;
                 default:
                     return true;
@@ -642,14 +690,15 @@ internal static class BqLayoutHelpers
     /// <summary>
     /// Pure flat-line renderer over an already-built <see cref="Doc"/> (zero AST re-walk, zero duplicate edits).
     /// Returns <see langword="false"/> if the doc contains any forced break, line comment, or multi-line verbatim text.
-    /// When <paramref name="pendingBlockEdits"/> is non-null, appends any <c>normCommentSpace</c> edit from inline
-    /// <see cref="TrailingBlockCommentDoc"/> nodes so string-consuming callers never lose declared edits (H1).
+    /// Runs in strict O(N) time and ticks cancellation via <paramref name="ctx"/>.
     /// </summary>
     public static bool TryRenderDocFlat(
         Doc doc,
         out string flatText,
         List<(string Rule, string Before, string After)>? pendingBlockEdits = null,
-        bool allowFill = true)
+        bool allowFill = true,
+        BqFormatContext? ctx = null,
+        int maxLength = int.MaxValue)
     {
         if (doc.HasForcedBreak)
         {
@@ -657,11 +706,13 @@ internal static class BqLayoutHelpers
             return false;
         }
         var sb = new StringBuilder(64);
-        var stack = new Stack<Doc>();
-        stack.Push(doc);
+        var stack = new List<Doc>(16) { doc };
         while (stack.Count > 0)
         {
-            var cur = stack.Pop();
+            ctx?.Tick();
+            var lastIdx = stack.Count - 1;
+            var cur = stack[lastIdx];
+            stack.RemoveAt(lastIdx);
             switch (cur)
             {
                 case EmptyDoc:
@@ -669,38 +720,45 @@ internal static class BqLayoutHelpers
                 case TextDoc t:
                     if (t.IsLineComment || t.Value.Contains('\n')) { flatText = ""; return false; }
                     sb.Append(t.Value);
+                    if (sb.Length > maxLength) { flatText = ""; return false; }
                     break;
                 case TrailingBlockCommentDoc blk:
                     if (sb.Length > 0) sb.Append(' ');
                     sb.Append(blk.BlockText);
+                    if (sb.Length > maxLength) { flatText = ""; return false; }
                     if (!string.Equals(blk.OriginalText, blk.BlockText, StringComparison.Ordinal))
                         pendingBlockEdits?.Add(("normCommentSpace", blk.OriginalText, blk.BlockText));
                     break;
                 case VerbatimDoc v:
                     if (v.Value.Contains('\n')) { flatText = ""; return false; }
                     sb.Append(v.Value);
+                    if (sb.Length > maxLength) { flatText = ""; return false; }
                     break;
                 case LineDoc l:
                     if (l.Hard) { flatText = ""; return false; }
-                    if (!l.Soft) sb.Append(' ');
+                    if (!l.Soft)
+                    {
+                        sb.Append(' ');
+                        if (sb.Length > maxLength) { flatText = ""; return false; }
+                    }
                     break;
                 case ConcatDoc c:
                     for (var i = c.Parts.Count - 1; i >= 0; i--)
-                        stack.Push(c.Parts[i]);
+                        stack.Add(c.Parts[i]);
                     break;
                 case FillDoc f when allowFill:
                     for (var i = f.Parts.Count - 1; i >= 0; i--)
-                        stack.Push(f.Parts[i]);
+                        stack.Add(f.Parts[i]);
                     break;
                 case IndentDoc ind:
-                    stack.Push(ind.Content);
+                    stack.Add(ind.Content);
                     break;
                 case AlignDoc al:
-                    stack.Push(al.Content);
+                    stack.Add(al.Content);
                     break;
                 case GroupDoc grp:
                     if (grp.ForceBreak) { flatText = ""; return false; }
-                    stack.Push(grp.Content);
+                    stack.Add(grp.Content);
                     break;
                 default:
                     flatText = "";
@@ -714,8 +772,8 @@ internal static class BqLayoutHelpers
     /// <summary>
     /// Extracts an optional single trailing <see cref="LineSuffixDoc"/> (or end-of-row <see cref="TrailingBlockCommentDoc"/>
     /// when <paramref name="allowConvertEndBlock"/> is <see langword="true"/>) from a doc if the rest renders flat,
-    /// enabling alignment tables (<c>alignAs</c>, <c>alignEquals</c>, <c>alignDdl</c>, <c>alignTrailComments</c>)
-    /// to preserve trailing comments cleanly.
+    /// enabling alignment tables and inline-width checks to preserve trailing comments cleanly.
+    /// Runs in strict O(N) time with zero stack copying and ticks cancellation via <paramref name="ctx"/>.
     /// </summary>
     public static bool TryRenderDocFlatWithSuffix(
         Doc doc,
@@ -725,170 +783,191 @@ internal static class BqLayoutHelpers
         List<(string Rule, string Before, string After)>? pendingBlockEdits = null,
         bool allowConvertEndBlock = true,
         bool allowFill = true,
-        bool excludeEndBlockComment = false)
+        bool excludeEndBlockComment = false,
+        BqFormatContext? ctx = null,
+        int maxLength = int.MaxValue)
     {
         trailingComment = null;
         trailingGap = 2;
         var sb = new StringBuilder(64);
-        var stack = new Stack<Doc>();
-        stack.Push(doc);
+        var stack = new List<Doc>(16) { doc };
+        List<TrailingBlockCommentDoc>? pendingBlocks = null;
+
+        void FlushPendingBlocksToSb()
+        {
+            if (pendingBlocks is null || pendingBlocks.Count == 0) return;
+            for (var p = 0; p < pendingBlocks.Count; p++)
+            {
+                var b = pendingBlocks[p];
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(b.BlockText);
+                if (!string.Equals(b.OriginalText, b.BlockText, StringComparison.Ordinal))
+                    pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
+            }
+            pendingBlocks.Clear();
+        }
+
         while (stack.Count > 0)
         {
-            var cur = stack.Pop();
+            ctx?.Tick();
+            var lastIdx = stack.Count - 1;
+            var cur = stack[lastIdx];
+            stack.RemoveAt(lastIdx);
             switch (cur)
             {
                 case EmptyDoc:
                     break;
                 case TextDoc t:
                     if (t.IsLineComment || t.Value.Contains('\n')) { flatText = ""; return false; }
-                    sb.Append(t.Value);
-                    break;
-                case TrailingBlockCommentDoc blk:
-                {
-                    if (blk.CanConvertToLine && allowConvertEndBlock && !HasRemainingNonEmpty(stack))
+                    if (!string.IsNullOrWhiteSpace(t.Value))
                     {
                         if (trailingComment is not null) { flatText = ""; return false; }
-                        trailingComment = blk.LineText;
-                        trailingGap = blk.Gap;
-                        pendingBlockEdits?.Add(("commentStyle", blk.OriginalText, blk.LineText));
+                        FlushPendingBlocksToSb();
                     }
-                    else if (excludeEndBlockComment && OnlyTrailingCommentsRemain(stack))
+                    else if (pendingBlocks is { Count: > 0 })
                     {
-                        // R7-H1: Width/inline checks exclude trailing single-line block comments at the very end
-                        // so Pass 1 (before `;`) and Pass 2 (after `;` migration) compute identical widths!
-                        if (trailingComment is null && !HasRemainingNonEmpty(stack))
+                        // Trailing horizontal whitespace after a pending block comment doesn't disqualify it from being at end
+                        // unless non-whitespace code follows; defer whitespace only if nothing follows.
+                        if (trailingComment is null)
                         {
-                            trailingComment = blk.BlockText;
-                            trailingGap = 1;
+                            sb.Append(t.Value);
+                            if (sb.Length > maxLength) { flatText = ""; return false; }
                         }
-                        if (!string.Equals(blk.OriginalText, blk.BlockText, StringComparison.Ordinal))
-                            pendingBlockEdits?.Add(("normCommentSpace", blk.OriginalText, blk.BlockText));
+                        break;
                     }
-                    else
-                    {
-                        if (sb.Length > 0) sb.Append(' ');
-                        sb.Append(blk.BlockText);
-                        if (!string.Equals(blk.OriginalText, blk.BlockText, StringComparison.Ordinal))
-                            pendingBlockEdits?.Add(("normCommentSpace", blk.OriginalText, blk.BlockText));
-                    }
+                    sb.Append(t.Value);
+                    if (sb.Length > maxLength) { flatText = ""; return false; }
                     break;
-                }
+                case TrailingBlockCommentDoc blk:
+                    if (trailingComment is not null) { flatText = ""; return false; }
+                    pendingBlocks ??= new List<TrailingBlockCommentDoc>(2);
+                    pendingBlocks.Add(blk);
+                    break;
                 case VerbatimDoc v:
-                    if (v.Value.Contains('\n')) { flatText = ""; return false; }
+                    if (trailingComment is not null || v.Value.Contains('\n')) { flatText = ""; return false; }
+                    FlushPendingBlocksToSb();
                     sb.Append(v.Value);
+                    if (sb.Length > maxLength) { flatText = ""; return false; }
                     break;
                 case LineDoc l:
                     if (l.Hard) { flatText = ""; return false; }
-                    if (!l.Soft) sb.Append(' ');
+                    if (!l.Soft)
+                    {
+                        if (trailingComment is not null) { flatText = ""; return false; }
+                        FlushPendingBlocksToSb();
+                        sb.Append(' ');
+                        if (sb.Length > maxLength) { flatText = ""; return false; }
+                    }
                     break;
                 case LineSuffixDoc suf:
-                    // R7-M1: Reject interior LineSuffixDoc (matching TrailingBlockCommentDoc & HasInternalForcedBreak)
-                    if (trailingComment is not null || suf.Value.Contains('\n') || HasRemainingNonEmpty(stack))
+                    if (trailingComment is not null || suf.Value.Contains('\n'))
                     {
                         flatText = "";
                         return false;
+                    }
+                    if (pendingBlocks is { Count: > 0 })
+                    {
+                        if (excludeEndBlockComment)
+                        {
+                            for (var p = 0; p < pendingBlocks.Count; p++)
+                            {
+                                var b = pendingBlocks[p];
+                                if (!string.Equals(b.OriginalText, b.BlockText, StringComparison.Ordinal))
+                                    pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
+                            }
+                            pendingBlocks.Clear();
+                        }
+                        else
+                        {
+                            FlushPendingBlocksToSb();
+                            if (sb.Length > maxLength) { flatText = ""; return false; }
+                        }
                     }
                     trailingComment = suf.Value;
                     trailingGap = suf.MinGap;
                     break;
                 case ConcatDoc c:
                     for (var i = c.Parts.Count - 1; i >= 0; i--)
-                        stack.Push(c.Parts[i]);
+                        stack.Add(c.Parts[i]);
                     break;
                 case FillDoc f when allowFill:
                     for (var i = f.Parts.Count - 1; i >= 0; i--)
-                        stack.Push(f.Parts[i]);
+                        stack.Add(f.Parts[i]);
                     break;
                 case IndentDoc ind:
-                    stack.Push(ind.Content);
+                    stack.Add(ind.Content);
                     break;
                 case AlignDoc al:
-                    stack.Push(al.Content);
+                    stack.Add(al.Content);
                     break;
                 case GroupDoc grp:
                     if (grp.ForceBreak) { flatText = ""; return false; }
-                    stack.Push(grp.Content);
+                    stack.Add(grp.Content);
                     break;
                 default:
                     flatText = "";
                     return false;
             }
         }
+
+        // Resolve any block comments that sit strictly at the end of the doc (nothing followed them).
+        if (pendingBlocks is { Count: > 0 })
+        {
+            if (excludeEndBlockComment)
+            {
+                for (var p = 0; p < pendingBlocks.Count - 1; p++)
+                {
+                    var b = pendingBlocks[p];
+                    if (!string.Equals(b.OriginalText, b.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
+                }
+                var lastBlk = pendingBlocks[^1];
+                if (lastBlk.CanConvertToLine && allowConvertEndBlock && trailingComment is null)
+                {
+                    trailingComment = lastBlk.LineText;
+                    trailingGap = lastBlk.Gap;
+                    pendingBlockEdits?.Add(("commentStyle", lastBlk.OriginalText, lastBlk.LineText));
+                }
+                else
+                {
+                    if (trailingComment is null)
+                    {
+                        trailingComment = lastBlk.BlockText;
+                        trailingGap = 1;
+                    }
+                    if (!string.Equals(lastBlk.OriginalText, lastBlk.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", lastBlk.OriginalText, lastBlk.BlockText));
+                }
+            }
+            else
+            {
+                for (var p = 0; p < pendingBlocks.Count - 1; p++)
+                {
+                    var b = pendingBlocks[p];
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(b.BlockText);
+                    if (!string.Equals(b.OriginalText, b.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
+                }
+                var lastBlk = pendingBlocks[^1];
+                if (lastBlk.CanConvertToLine && allowConvertEndBlock && trailingComment is null)
+                {
+                    trailingComment = lastBlk.LineText;
+                    trailingGap = lastBlk.Gap;
+                    pendingBlockEdits?.Add(("commentStyle", lastBlk.OriginalText, lastBlk.LineText));
+                }
+                else
+                {
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(lastBlk.BlockText);
+                    if (!string.Equals(lastBlk.OriginalText, lastBlk.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", lastBlk.OriginalText, lastBlk.BlockText));
+                }
+                if (sb.Length > maxLength) { flatText = ""; return false; }
+            }
+        }
+
         flatText = sb.ToString();
-        return true;
-    }
-
-    private static bool HasRemainingNonEmpty(Stack<Doc> stack)
-    {
-        var probe = new Stack<Doc>();
-        foreach (var d in stack) probe.Push(d);
-        while (probe.Count > 0)
-        {
-            switch (probe.Pop())
-            {
-                case EmptyDoc:
-                    break;
-                case TextDoc t when string.IsNullOrWhiteSpace(t.Value):
-                    break;
-                case LineDoc { Soft: true, Hard: false }:
-                    break;
-                case ConcatDoc c:
-                    for (var i = 0; i < c.Parts.Count; i++) probe.Push(c.Parts[i]);
-                    break;
-                case FillDoc f:
-                    for (var i = 0; i < f.Parts.Count; i++) probe.Push(f.Parts[i]);
-                    break;
-                case IndentDoc ind:
-                    probe.Push(ind.Content);
-                    break;
-                case AlignDoc al:
-                    probe.Push(al.Content);
-                    break;
-                case GroupDoc grp:
-                    probe.Push(grp.Content);
-                    break;
-                default:
-                    return true;
-            }
-        }
-        return false;
-    }
-
-    private static bool OnlyTrailingCommentsRemain(Stack<Doc> stack)
-    {
-        var probe = new Stack<Doc>();
-        foreach (var d in stack) probe.Push(d);
-        while (probe.Count > 0)
-        {
-            switch (probe.Pop())
-            {
-                case EmptyDoc:
-                case TrailingBlockCommentDoc:
-                case LineSuffixDoc:
-                    break;
-                case TextDoc t when string.IsNullOrWhiteSpace(t.Value):
-                    break;
-                case LineDoc { Soft: true, Hard: false }:
-                    break;
-                case ConcatDoc c:
-                    for (var i = 0; i < c.Parts.Count; i++) probe.Push(c.Parts[i]);
-                    break;
-                case FillDoc f:
-                    for (var i = 0; i < f.Parts.Count; i++) probe.Push(f.Parts[i]);
-                    break;
-                case IndentDoc ind:
-                    probe.Push(ind.Content);
-                    break;
-                case AlignDoc al:
-                    probe.Push(al.Content);
-                    break;
-                case GroupDoc grp:
-                    probe.Push(grp.Content);
-                    break;
-                default:
-                    return false;
-            }
-        }
         return true;
     }
 
@@ -926,7 +1005,7 @@ internal static class BqLayoutHelpers
         for (var i = 0; i < items.Count; i++)
         {
             var isLastOpen = isOpenEnded && i == items.Count - 1;
-            var itemForced = isLastOpen ? HasInternalForcedBreak(items[i].Content) : items[i].Content.HasForcedBreak;
+            var itemForced = isLastOpen ? HasInternalForcedBreak(items[i].Content, ctx) : items[i].Content.HasForcedBreak;
             if (itemForced) { anyForcedBreak = true; break; }
             if (preserveBlankLines && i > 0 && items[i].HasLeadingBlankLine) { anyForcedBreak = true; break; }
             if (items[i].SourceComma is { } sc && HasAnyComment(sc)) { anyForcedBreak = true; break; }
@@ -978,7 +1057,7 @@ internal static class BqLayoutHelpers
                 {
                     if (isOpenEnded && i == items.Count - 1)
                     {
-                        if (!TryRenderDocFlatWithSuffix(items[i].Content, out var flatLast, out _, out _, excludeEndBlockComment: true))
+                        if (!TryRenderDocFlatWithSuffix(items[i].Content, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: maxW - flatLen))
                         {
                             canFlat = false;
                             break;
@@ -989,7 +1068,7 @@ internal static class BqLayoutHelpers
                     }
                     else
                     {
-                        if (!TryRenderDocFlat(items[i].Content, out var flat))
+                        if (!TryRenderDocFlat(items[i].Content, out var flat, ctx: ctx, maxLength: maxW - flatLen))
                         {
                             canFlat = false;
                             break;
@@ -1020,7 +1099,8 @@ internal static class BqLayoutHelpers
             }
             else
             {
-                inlineParts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: items.Count == 1 && isSingleItemMultiLine, commaPos, allowAddTrailingComma));
+                var safeAllowAdd = allowAddTrailingComma && !EndsWithProtectedSpan(ctx, item.LastToken);
+                inlineParts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: items.Count == 1 && isSingleItemMultiLine, commaPos, safeAllowAdd));
             }
         }
         return Doc.Concat(inlineParts);
@@ -1174,11 +1254,7 @@ internal static class BqLayoutHelpers
                     var useLeading = ResolveEffectiveCommaPosForPair(commaPos, item.LastToken, item.SourceComma);
                     if (!useLeading)
                     {
-                        if (item.SourceComma is not null)
-                            parts.Add(EmitLeadingComments(ctx, item.SourceComma));
-                        parts.Add(Doc.Text(","));
-                        if (item.SourceComma is not null)
-                            parts.Add(EmitTrailingComments(ctx, item.SourceComma));
+                        EmitTrailingCommaWithComments(ctx, item.SourceComma, parts);
                     }
                 }
                 else
@@ -1188,7 +1264,8 @@ internal static class BqLayoutHelpers
             }
             else
             {
-                parts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine, commaPos, allowAddTrailingComma));
+                var safeAllowAdd = allowAddTrailingComma && !EndsWithProtectedSpan(ctx, item.LastToken);
+                parts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine, commaPos, safeAllowAdd));
             }
         }
         return Doc.Concat(parts);
@@ -1231,19 +1308,61 @@ internal static class BqLayoutHelpers
                 var useLeading = ResolveEffectiveCommaPosForPair(commaPos, item.LastToken, item.SourceComma);
                 if (!useLeading)
                 {
-                    if (item.SourceComma is not null)
-                        parts.Add(EmitLeadingComments(ctx, item.SourceComma));
-                    parts.Add(Doc.Text(","));
-                    if (item.SourceComma is not null)
-                        parts.Add(EmitTrailingComments(ctx, item.SourceComma));
+                    EmitTrailingCommaWithComments(ctx, item.SourceComma, parts);
                 }
             }
             else
             {
-                parts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: finalIsMultiLine, commaPos, allowAddTrailingComma));
+                var safeAllowAdd = allowAddTrailingComma && !EndsWithProtectedSpan(ctx, item.LastToken);
+                parts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: finalIsMultiLine, commaPos, safeAllowAdd));
             }
         }
         return Doc.Concat(parts);
+    }
+
+    /// <summary>
+    /// Emits a trailing comma with its leading and trailing comments cleanly.
+    /// When a leading-comma source had standalone comments right before <c>,</c> (e.g. <c>a -- one\n -- two\n, b</c>)
+    /// and no trailing comment on the comma itself, emits <c>,</c> then <c>HardLine</c> then those comments (trimming
+    /// the duplicate final <c>HardLine</c>) so <c>-- one</c> flushes after <c>,</c> and <c>-- two</c> lands on its own line.
+    /// </summary>
+    public static void EmitTrailingCommaWithComments(BqFormatContext ctx, GoogleSqlToken? commaTok, List<Doc> parts)
+    {
+        if (commaTok is null)
+        {
+            parts.Add(Doc.Text(","));
+            return;
+        }
+        var lead = EmitLeadingComments(ctx, commaTok);
+        if (lead is not EmptyDoc && lead.HasForcedBreak && !HasTrailingComment(commaTok))
+        {
+            parts.Add(Doc.Text(","));
+            parts.Add(Doc.HardLine);
+            parts.Add(TrimTrailingHardLine(lead));
+            return;
+        }
+        if (lead is not EmptyDoc) parts.Add(lead);
+        parts.Add(Doc.Text(","));
+        var trail = EmitTrailingComments(ctx, commaTok);
+        if (trail is not EmptyDoc) parts.Add(trail);
+    }
+
+    private static Doc TrimTrailingHardLine(Doc doc)
+    {
+        if (doc is LineDoc { Hard: true }) return Doc.Empty;
+        if (doc is ConcatDoc c && c.Parts.Count > 0)
+        {
+            var lastIdx = c.Parts.Count - 1;
+            while (lastIdx >= 0 && c.Parts[lastIdx] is EmptyDoc) lastIdx--;
+            if (lastIdx >= 0 && c.Parts[lastIdx] is LineDoc { Hard: true })
+            {
+                if (lastIdx == 0) return Doc.Empty;
+                var trimmed = new List<Doc>(lastIdx);
+                for (var i = 0; i < lastIdx; i++) trimmed.Add(c.Parts[i]);
+                return Doc.Concat(trimmed);
+            }
+        }
+        return doc;
     }
 
     private static bool ResolveEffectiveCommaPosForPair(string commaPos, GoogleSqlToken? itemLast, GoogleSqlToken? sourceComma)

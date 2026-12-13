@@ -20,7 +20,8 @@ internal static class BqDmlDdlScriptFormatter
     public static Doc FormatStatementSequence(
         BqFormatContext ctx,
         IReadOnlyList<GoogleSqlStatementNode> statements,
-        bool isTopLevel)
+        bool isTopLevel,
+        GoogleSqlToken? nextTokenAfterSequence = null)
     {
         if (statements.Count == 0) return Doc.Empty;
 
@@ -56,7 +57,7 @@ internal static class BqDmlDdlScriptFormatter
 
             // Consecutive single-line SET statements aligned with `alignEquals`
             if (ctx.Options.AlignEquals && statements[i] is GoogleSqlSetStatement
-                && TryFormatAlignedSetRun(ctx, statements, i, isTopLevel, out var alignedSetDoc, out var consumedSets))
+                && TryFormatAlignedSetRun(ctx, statements, i, isTopLevel, nextTokenAfterSequence, out var alignedSetDoc, out var consumedSets))
             {
                 parts.Add(alignedSetDoc);
                 i += consumedSets;
@@ -65,15 +66,17 @@ internal static class BqDmlDdlScriptFormatter
 
             // Consecutive single-line DECLARE ... DEFAULT statements aligned with `alignEquals`
             if (ctx.Options.AlignEquals && statements[i] is GoogleSqlDeclareStatement { DefaultKeyword: not null }
-                && TryFormatAlignedDeclareRun(ctx, statements, i, isTopLevel, out var alignedDeclDoc, out var consumedDecls))
+                && TryFormatAlignedDeclareRun(ctx, statements, i, isTopLevel, nextTokenAfterSequence, out var alignedDeclDoc, out var consumedDecls))
             {
                 parts.Add(alignedDeclDoc);
                 i += consumedDecls;
                 continue;
             }
 
-            var isFinalTopLevel = isTopLevel && i == statements.Count - 1;
-            parts.Add(FormatStatement(ctx, statements[i], isFinalTopLevel));
+            var isLastInSequence = i == statements.Count - 1;
+            var isFinalTopLevel = isTopLevel && isLastInSequence;
+            var nextTok = isLastInSequence ? nextTokenAfterSequence : BqLayoutHelpers.FirstToken(statements[i + 1]);
+            parts.Add(FormatStatement(ctx, statements[i], isFinalTopLevel, nextTok));
             i++;
         }
 
@@ -88,6 +91,7 @@ internal static class BqDmlDdlScriptFormatter
         IReadOnlyList<GoogleSqlStatementNode> statements,
         int startIndex,
         bool isTopLevel,
+        GoogleSqlToken? nextTokenAfterSequence,
         out Doc result,
         out int count)
     {
@@ -135,7 +139,9 @@ internal static class BqDmlDdlScriptFormatter
         for (var k = startIndex; k < end; k++)
         {
             var st = (GoogleSqlSetStatement)statements[k];
-            var isFinalTop = isTopLevel && k == statements.Count - 1;
+            var isLastInSeq = k == statements.Count - 1;
+            var isFinalTop = isTopLevel && isLastInSeq;
+            var nextTok = isLastInSeq ? nextTokenAfterSequence : BqLayoutHelpers.FirstToken(statements[k + 1]);
             var setKwDoc = k == startIndex
                 ? (inlineLead is EmptyDoc
                     ? Doc.Concat(Doc.Text(BqTokenRules.FormatKeyword(ctx, st.SetKeyword)), BqLayoutHelpers.EmitTrailingComments(ctx, st.SetKeyword))
@@ -143,7 +149,7 @@ internal static class BqDmlDdlScriptFormatter
                 : BqLayoutHelpers.EmitToken(ctx, st.SetKeyword, BqTokenRules.FormatKeyword(ctx, st.SetKeyword));
             var targetDoc = BqExpressionFormatter.FormatExpression(ctx, st.Target, ectx);
             var valueDoc = BqExpressionFormatter.FormatExpression(ctx, st.Value, ectx);
-            var semiDoc = EmitStatementSemicolon(ctx, st.Semicolon, isFinalTop);
+            var semiDoc = EmitStatementSemicolon(ctx, st.Semicolon, isFinalTop, BqLayoutHelpers.LastToken(st.Value), nextTok);
             var lhsDoc = Doc.Concat(setKwDoc, Doc.Text(" "), targetDoc);
             var rhsDoc = BuildStatementRhsWithSemicolon(valueDoc, semiDoc);
             var (beforeEq, afterEq) = BqExpressionFormatter.OperatorPadding(
@@ -159,8 +165,8 @@ internal static class BqDmlDdlScriptFormatter
         {
             var (lhsDoc, rhsDoc, _) = built[i];
             var allowConvertEnd = i < built.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
-            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false))
+            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false, ctx: ctx)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx))
             {
                 allFlat = false;
                 break;
@@ -194,6 +200,7 @@ internal static class BqDmlDdlScriptFormatter
         IReadOnlyList<GoogleSqlStatementNode> statements,
         int startIndex,
         bool isTopLevel,
+        GoogleSqlToken? nextTokenAfterSequence,
         out Doc result,
         out int count)
     {
@@ -259,7 +266,9 @@ internal static class BqDmlDdlScriptFormatter
             var lhsDoc = Doc.Concat(leftParts);
             var defaultKw = BqTokenRules.FormatKeyword(ctx, decl.DefaultKeyword!);
             var defaultExprDoc = BqExpressionFormatter.FormatExpression(ctx, decl.DefaultExpression!, ectx);
-            var semiDoc = EmitStatementSemicolon(ctx, decl.Semicolon, isFinalTop);
+            var isLastInSeq = k == statements.Count - 1;
+            var nextTok = isLastInSeq ? nextTokenAfterSequence : BqLayoutHelpers.FirstToken(statements[k + 1]);
+            var semiDoc = EmitStatementSemicolon(ctx, decl.Semicolon, isFinalTop, BqLayoutHelpers.LastToken(decl.DefaultExpression!), nextTok);
             var rhsDoc = BuildStatementRhsWithSemicolon(defaultExprDoc, semiDoc);
             var fullDoc = Doc.Concat(lhsDoc, Doc.Text(" "), BqLayoutHelpers.EmitToken(ctx, decl.DefaultKeyword!, defaultKw), Doc.Text(" "), rhsDoc);
             built.Add((lhsDoc, defaultKw, rhsDoc, fullDoc));
@@ -272,8 +281,8 @@ internal static class BqDmlDdlScriptFormatter
         {
             var (lhsDoc, defaultKw, rhsDoc, _) = built[i];
             var allowConvertEnd = i < built.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
-            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false))
+            if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false, ctx: ctx)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx))
             {
                 allFlat = false;
                 break;
@@ -314,9 +323,14 @@ internal static class BqDmlDdlScriptFormatter
         return Doc.Concat(valueDoc, semiDoc);
     }
 
-    public static Doc FormatStatement(BqFormatContext ctx, GoogleSqlStatementNode stmt, bool isFinalTopLevel)
+    public static Doc FormatStatement(
+        BqFormatContext ctx,
+        GoogleSqlStatementNode stmt,
+        bool isFinalTopLevel,
+        GoogleSqlToken? nextToken = null)
     {
         ctx.Tick();
+        BqFormatContext.EnsureStack();
         if (stmt is GoogleSqlUnparsedStatement unparsed)
         {
             ctx.SkippedSpans.Add(new FormatSqlSkippedSpan(
@@ -359,7 +373,8 @@ internal static class BqDmlDdlScriptFormatter
             _ => Doc.Verbatim(stmt.ToFullText().Trim())
         };
 
-        var semi = EmitStatementSemicolon(ctx, stmt.Semicolon, isFinalTopLevel);
+        var bodyLastToken = stmt.Semicolon is null ? BqLayoutHelpers.LastToken(stmt) : null;
+        var semi = EmitStatementSemicolon(ctx, stmt.Semicolon, isFinalTopLevel, bodyLastToken, nextToken);
         return Doc.Concat(body, semi);
     }
 
@@ -396,24 +411,43 @@ internal static class BqDmlDdlScriptFormatter
     /// <summary>
     /// BigQuery semicolon discipline:
     /// - Inter-statement and block-statement semicolons are NEVER dropped!
-    /// - Under <c>finalOptional</c>, ONLY the final top-level statement's semicolon is omitted.
-    /// - Under <c>always</c>, any missing semicolon is appended (before trailing line comments via Doc-IR).
+    /// - Under <c>finalOptional</c>, ONLY the final top-level statement at the true end of the document
+    ///   (not followed by a range suffix or a <c>-- fmt: off</c>/<c>skip</c> span) omits its semicolon.
+    /// - Under <c>always</c>, any missing semicolon is appended UNLESS it sits directly adjacent to a
+    ///   <c>-- fmt: skip</c>/<c>off</c> protected span (which may already contain the statement's <c>;</c> or tail)
+    ///   OR sits at the end of a range slice that does not cleanly span to the end of the document.
     /// - Under <c>preserve</c> or <c>onlyWhereRequired</c> (T-SQL-only no-op), existing semicolons stay as-is.
     /// </summary>
-    public static Doc EmitStatementSemicolon(BqFormatContext ctx, GoogleSqlToken? sourceSemi, bool isFinalTopLevel)
+    public static Doc EmitStatementSemicolon(
+        BqFormatContext ctx,
+        GoogleSqlToken? sourceSemi,
+        bool isFinalTopLevel,
+        GoogleSqlToken? stmtLastToken = null,
+        GoogleSqlToken? nextToken = null)
     {
         var mode = ctx.CanNormalize("semicolons") ? ctx.Options.Semicolons : "preserve";
+        var adjacentProtectedSpan = BqLayoutHelpers.EndsWithProtectedSpan(ctx, stmtLastToken)
+            || BqLayoutHelpers.StartsWithProtectedSpan(ctx, nextToken);
+        var isTrueDocumentEnd = isFinalTopLevel
+            && (!ctx.PrintConfig.IsRange || ctx.PrintConfig.RangeReachesDocumentEnd)
+            && !BqLayoutHelpers.StartsWithProtectedSpan(ctx, nextToken);
+
         if (mode == "always")
         {
             if (sourceSemi is not null)
                 return BqLayoutHelpers.EmitToken(ctx, sourceSemi, ";");
+            if (adjacentProtectedSpan)
+                return Doc.Empty;
+            if (isFinalTopLevel && ctx.PrintConfig.IsRange
+                && (!ctx.PrintConfig.RangeReachesDocumentEnd || !ctx.PrintConfig.RangeStartsAtStatementBoundary))
+                return Doc.Empty;
             ctx.RecordEdit("normalize", "semicolons", null, ";");
             return Doc.Text(";");
         }
 
         if (mode == "finalOptional")
         {
-            if (isFinalTopLevel)
+            if (isTrueDocumentEnd)
             {
                 if (sourceSemi is not null)
                 {
@@ -422,7 +456,7 @@ internal static class BqDmlDdlScriptFormatter
                 }
                 return Doc.Empty;
             }
-            // Inter-statement or inside block: NEVER drop! Keep existing or insert if somehow absent.
+            // Inter-statement, inside block, or range ending before document end: NEVER drop!
             if (sourceSemi is not null)
                 return BqLayoutHelpers.EmitToken(ctx, sourceSemi, ";");
             return Doc.Empty;

@@ -237,7 +237,10 @@ internal sealed record DocPrintConfig(
     bool TrimTrailingWhitespace = true,
     bool InsertFinalNewline = false,
     string BaseIndent = "",
-    bool AllowEofLineComment = true);
+    bool AllowEofLineComment = true,
+    bool IsRange = false,
+    bool RangeStartsAtStatementBoundary = true,
+    bool RangeReachesDocumentEnd = true);
 
 internal sealed record DocPrintResult(
     string Text,
@@ -365,8 +368,21 @@ internal static class SqlFormatCore
                     break;
 
                 case TextDoc text:
-                    if (pendingBlock is not null && !string.IsNullOrWhiteSpace(text.Value))
+                    if (pendingSuffixes.Count > 0 && text.IsLineComment)
+                    {
                         CommitPendingBlockAsBlock();
+                        if (!atLineStart && !lastWasVerbatim)
+                        {
+                            TrimCurrentLineTrailingSpaces(sb, true);
+                        }
+                        FlushSuffixes(sb, pendingSuffixes, cmd.Indent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                        EmitNewLine(sb, cmd.Indent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
+                        lastWasVerbatim = false;
+                    }
+                    else if (pendingBlock is not null && !string.IsNullOrWhiteSpace(text.Value))
+                    {
+                        CommitPendingBlockAsBlock();
+                    }
                     EmitText(sb, text.Value, cmd.Indent, config, ref currentCol, ref atLineStart);
                     lastWasVerbatim = false;
                     break;
@@ -399,6 +415,13 @@ internal static class SqlFormatCore
 
                 case VerbatimDoc verbatim:
                     CommitPendingBlockAsBlock();
+                    if (pendingSuffixes.Count > 0 && (verbatim.Value.Contains('\n') || verbatim.Value.StartsWith("--", StringComparison.Ordinal) || verbatim.Value.StartsWith('#')))
+                    {
+                        if (!atLineStart && !lastWasVerbatim)
+                            TrimCurrentLineTrailingSpaces(sb, true);
+                        FlushSuffixes(sb, pendingSuffixes, cmd.Indent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                        EmitNewLine(sb, cmd.Indent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
+                    }
                     EmitVerbatim(sb, verbatim.Value, config.TabWidth, ref currentCol, ref atLineStart);
                     lastWasVerbatim = true;
                     break;
@@ -1095,7 +1118,7 @@ internal static class SqlFormatCore
             if (prevWasLineComment)
             {
                 // H7: Never collapse two trailing line comments onto the same line!
-                EmitNewLine(sb, indent, config, baseVisualWidth, trimLine: false, ref currentCol, ref atLineStart);
+                EmitNewLine(sb, indent, config, baseVisualWidth, trimLine: config.TrimTrailingWhitespace, ref currentCol, ref atLineStart);
             }
             if (!atLineStart)
             {

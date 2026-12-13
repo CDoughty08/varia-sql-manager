@@ -1598,6 +1598,32 @@ internal static class SqlFormatCoreChecks
         var m1Out2 = SqlFormatCore.Print(m1Pass2Doc, m1Cfg);
         check(m1Out1.Text == "a b  -- c\nx" && m1Out2.Text == "a b  -- c\nx",
             $"M1 (R4): SqlFormatCore.Fits measures TrailingBlockCommentDoc before HardLine identically to LineSuffixDoc (p1={m1Out1.Text} | p2={m1Out2.Text})");
+
+        // PR #987 Nit #1: BigQuery verifier lexer MUST NOT open generic depth on `r.range < 5`, `(range < 5)`, or `SELECT range < 5, a >> 2`,
+        // so mutating right-shift `>>` into `> >` is strictly rejected while genuine nested `ARRAY<STRUCT<...>>` still verifies.
+        var bqAllClasses = new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: true);
+        var badShiftMember = SqlFormatVerifier.Verify(
+            "SELECT r.range < 5 OR a >> 2 FROM t;",
+            "SELECT r.range < 5 OR a > > 2 FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var badShiftParen = SqlFormatVerifier.Verify(
+            "SELECT (range < 5) OR a >> 2 FROM t;",
+            "SELECT (range < 5) OR a > > 2 FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var badShiftComma = SqlFormatVerifier.Verify(
+            "SELECT range < 5, a >> 2 FROM t;",
+            "SELECT range < 5, a > > 2 FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var validNestedGeneric = SqlFormatVerifier.Verify(
+            "SELECT CAST(x AS ARRAY<STRUCT<a NUMERIC(10, 2), b ARRAY<INT64>>>) FROM t;",
+            "SELECT CAST(x AS ARRAY<STRUCT<a NUMERIC(10, 2), b ARRAY<INT64> >>) FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        check(!badShiftMember.Verified && !badShiftParen.Verified && !badShiftComma.Verified && validNestedGeneric.Verified,
+            $"PR987 Nit #1: BigQuery verifier rejects `>>` -> `> >` after `r.range < 5`, `(range < 5)`, and `range < 5,` while accepting nested `ARRAY<STRUCT<...>>` (mem={badShiftMember.Verified}, paren={badShiftParen.Verified}, comma={badShiftComma.Verified}, gen={validNestedGeneric.Verified})");
     }
 
     private sealed class RogueDialectFormatter(SqlFormatDialect dialect, Func<string, string> transform) : ISqlDialectFormatter
@@ -1611,7 +1637,8 @@ internal static class SqlFormatCoreChecks
             FormatBehaviorOptions behavior,
             IReadOnlySet<string> disabledRules,
             DocPrintConfig printConfig,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken,
+            SqlFormatCatalogMetadata? metadata = null) =>
             new(transform(maskedSql), [], [], [], [], HadParseErrors: false);
     }
 
@@ -1626,7 +1653,8 @@ internal static class SqlFormatCoreChecks
             FormatBehaviorOptions behavior,
             IReadOnlySet<string> disabledRules,
             DocPrintConfig printConfig,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            SqlFormatCatalogMetadata? metadata = null)
         {
             var lines = maskedSql.Replace("\r\n", "\n").Split('\n')
                 .Select(l => l.Trim()

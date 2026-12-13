@@ -25,7 +25,8 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         FormatBehaviorOptions behavior,
         IReadOnlySet<string> disabledRules,
         DocPrintConfig printConfig,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SqlFormatCatalogMetadata? metadata = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -56,7 +57,8 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             behavior,
             disabledRules,
             printConfig,
-            cancellationToken);
+            cancellationToken,
+            metadata);
 
         // Layout-OFF mode: AST-accurate in-place Casing / Normalize / Rewrite preserving EVERY whitespace & newline verbatim!
         if (!enabledClasses.Layout)
@@ -73,42 +75,59 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 ParseErrorMessage: firstErrorMessage);
         }
 
-        // Full Layout + CST/Doc-IR mode
-        var parts = new List<Doc>(4);
-        if (script.Statements.Count > 0)
+        // Full Layout + CST/Doc-IR mode (fail closed if pathological AST nesting exhausts execution stack)
+        try
         {
-            parts.Add(BqDmlDdlScriptFormatter.FormatStatementSequence(ctx, script.Statements, isTopLevel: true));
-        }
-
-        // Emit any trailing comments attached to EndOfFile
-        if (BqLayoutHelpers.HasLeadingComment(script.EndOfFile))
-        {
+            var parts = new List<Doc>(4);
             if (script.Statements.Count > 0)
             {
-                var eofBlank = BqLayoutHelpers.CountLeadingBlankLines(script.EndOfFile) >= 2 && options.MaxBlankLines > 0;
-                parts.Add(eofBlank ? Doc.BlankLines(1) : Doc.HardLine);
+                parts.Add(BqDmlDdlScriptFormatter.FormatStatementSequence(ctx, script.Statements, isTopLevel: true, nextTokenAfterSequence: script.EndOfFile));
             }
-            var eofComments = EmitEofComments(ctx, script.EndOfFile);
-            parts.Add(eofComments);
-        }
 
-        var rootDoc = Doc.Concat(parts);
-        var printed = SqlFormatCore.Print(rootDoc, printConfig, cancellationToken);
-        if (printed.CommentEdits is { Count: > 0 })
+            // Emit any trailing comments attached to EndOfFile
+            if (BqLayoutHelpers.HasLeadingComment(script.EndOfFile))
+            {
+                if (script.Statements.Count > 0)
+                {
+                    var eofBlank = BqLayoutHelpers.CountLeadingBlankLines(script.EndOfFile) >= 2 && options.MaxBlankLines > 0;
+                    parts.Add(eofBlank ? Doc.BlankLines(1) : Doc.HardLine);
+                }
+                var eofComments = EmitEofComments(ctx, script.EndOfFile);
+                parts.Add(eofComments);
+            }
+
+            var rootDoc = Doc.Concat(parts);
+            var printed = SqlFormatCore.Print(rootDoc, printConfig, cancellationToken);
+            if (printed.CommentEdits is { Count: > 0 })
+            {
+                foreach (var (rule, before, after) in printed.CommentEdits)
+                    ctx.RecordEdit("normalize", rule, before, after);
+            }
+            ctx.FlushMetrics();
+
+            return new DialectFormatOutput(
+                printed.Text,
+                ctx.DeclaredEdits,
+                ctx.Conflicts,
+                ctx.SkippedSpans,
+                ctx.AmbiguousColumns,
+                HadParseErrors: hadParseErrors,
+                ParseErrorMessage: firstErrorMessage);
+        }
+        catch (BqStackDepthExceededException ex)
         {
-            foreach (var (rule, before, after) in printed.CommentEdits)
-                ctx.RecordEdit("normalize", rule, before, after);
+            ctx.FlushMetrics();
+            return new DialectFormatOutput(
+                maskedSql,
+                [],
+                [],
+                [],
+                [],
+                HadParseErrors: hadParseErrors,
+                ParseErrorMessage: firstErrorMessage,
+                Aborted: true,
+                AbortReason: ex.Message);
         }
-        ctx.FlushMetrics();
-
-        return new DialectFormatOutput(
-            printed.Text,
-            ctx.DeclaredEdits,
-            ctx.Conflicts,
-            ctx.SkippedSpans,
-            ctx.AmbiguousColumns,
-            HadParseErrors: hadParseErrors,
-            ParseErrorMessage: firstErrorMessage);
     }
 
     private static Doc EmitEofComments(BqFormatContext ctx, GoogleSqlToken eof)
@@ -160,13 +179,14 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
     /// </summary>
     private static string FormatLayoutOffInPlace(BqFormatContext ctx, GoogleSqlScript script)
     {
-        // Collect sets of tokens that MUST be protected from identCase / varRef / typeCase
+        // Collect sets of tokens that MUST be protected from identCase / varRef / typeCase / fnCase
         var protectedIdentTokens = new HashSet<int>(); // keyed by token Start offset
         var noVarRefTokens = new HashSet<int>();
         var preserveExactTokens = new HashSet<int>();
+        var builtInCallableTokens = new HashSet<int>();
         var unparsedFirstTokens = new HashSet<int>();
         var tableNameNodes = new Dictionary<int, (GoogleSqlNameNode Node, bool IsCteRef)>();
-        CollectLayoutOffMetadata(ctx, script, protectedIdentTokens, noVarRefTokens, preserveExactTokens, unparsedFirstTokens, tableNameNodes);
+        CollectLayoutOffMetadata(ctx, script, protectedIdentTokens, noVarRefTokens, preserveExactTokens, builtInCallableTokens, unparsedFirstTokens, tableNameNodes);
 
         var allTokens = new List<GoogleSqlToken>();
         foreach (var t in script.DescendantTokens())
@@ -231,7 +251,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             }
 
             // Format single token by its AST role (never touching unparsed tokens or opaque JS UDF bodies!)
-            var formatted = FormatSingleTokenLayoutOff(ctx, tok, protectedIdentTokens, noVarRefTokens, preserveExactTokens);
+            var formatted = FormatSingleTokenLayoutOff(ctx, tok, protectedIdentTokens, noVarRefTokens, preserveExactTokens, builtInCallableTokens);
             sb.Append(formatted);
 
             // Emit trailing trivia verbatim (L2: never mutate trivia of unparsed tokens!)
@@ -253,7 +273,8 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         GoogleSqlToken tok,
         HashSet<int> protectedIdentTokens,
         HashSet<int> noVarRefTokens,
-        HashSet<int> preserveExactTokens)
+        HashSet<int> preserveExactTokens,
+        HashSet<int> builtInCallableTokens)
     {
         if (tok.Role is GoogleSqlTokenRole.Unparsed or GoogleSqlTokenRole.OpaqueBody
             || ctx.IsSentinelToken(tok)
@@ -264,8 +285,12 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         {
             GoogleSqlTokenRole.Keyword or GoogleSqlTokenRole.DatePart => BqTokenRules.FormatKeyword(ctx, tok),
             GoogleSqlTokenRole.FunctionLikeKeyword => BqTokenRules.FormatFunctionLikeKeyword(ctx, tok),
-            GoogleSqlTokenRole.FunctionName => BqTokenRules.FormatFunctionName(ctx, tok),
-            GoogleSqlTokenRole.FunctionPrefix => BqTokenRules.FormatFunctionPrefix(ctx, tok),
+            GoogleSqlTokenRole.FunctionName => builtInCallableTokens.Contains(tok.Start)
+                ? BqTokenRules.FormatBuiltInFunctionToken(ctx, tok)
+                : tok.Text,
+            GoogleSqlTokenRole.FunctionPrefix => builtInCallableTokens.Contains(tok.Start)
+                ? BqTokenRules.FormatBuiltInFunctionToken(ctx, tok)
+                : tok.Text,
             GoogleSqlTokenRole.TypeName => BqTokenRules.FormatTypeName(ctx, tok),
             GoogleSqlTokenRole.LiteralKeyword => BqTokenRules.FormatLiteralKeyword(ctx, tok),
             GoogleSqlTokenRole.Literal when tok.Kind == GoogleSqlTokenKind.StringLiteral => BqTokenRules.FormatStringLiteral(ctx, tok),
@@ -329,6 +354,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         HashSet<int> protectedIdentTokens,
         HashSet<int> noVarRefTokens,
         HashSet<int> preserveExactTokens,
+        HashSet<int> builtInCallableTokens,
         HashSet<int> unparsedFirstTokens,
         Dictionary<int, (GoogleSqlNameNode Node, bool IsCteRef)> tableNameNodes)
     {
@@ -388,6 +414,12 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     HashSet<string>? localAliases = null;
                     foreach (var item in sel.Items)
                     {
+                        if (sel.AsModifier is not null)
+                        {
+                            foreach (var t in item.DescendantTokens())
+                                if (t.Role == GoogleSqlTokenRole.ColumnIdentifier)
+                                    protectedIdentTokens.Add(t.Start);
+                        }
                         if (item is GoogleSqlExpressionSelectItem { Alias: { } al })
                         {
                             localAliases ??= selectAliases is not null
@@ -402,6 +434,33 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
 
                 switch (node)
                 {
+                    case GoogleSqlFunctionCallExpression fnCall:
+                        if (BqTokenRules.IsBuiltInCallableName(ctx, fnCall.Name))
+                        {
+                            foreach (var seg in fnCall.Name.Segments)
+                                foreach (var tok in seg.Tokens)
+                                    if (tok.Role is GoogleSqlTokenRole.FunctionName or GoogleSqlTokenRole.FunctionPrefix)
+                                        builtInCallableTokens.Add(tok.Start);
+                        }
+                        break;
+
+                    case GoogleSqlTableFunctionExpression tvf:
+                        if (BqTokenRules.IsBuiltInCallableName(ctx, tvf.Name))
+                        {
+                            foreach (var seg in tvf.Name.Segments)
+                                foreach (var tok in seg.Tokens)
+                                    if (tok.Role is GoogleSqlTokenRole.FunctionName or GoogleSqlTokenRole.FunctionPrefix)
+                                        builtInCallableTokens.Add(tok.Start);
+                        }
+                        break;
+
+                    case GoogleSqlStructConstructorExpression structCtor:
+                        foreach (var field in structCtor.Fields)
+                            foreach (var t in field.Expression.DescendantTokens())
+                                if (t.Role == GoogleSqlTokenRole.ColumnIdentifier)
+                                    protectedIdentTokens.Add(t.Start);
+                        break;
+
                     case GoogleSqlSelectAsModifier asMod:
                         if (!asMod.TargetKeyword.IsKeyword("STRUCT") && !asMod.TargetKeyword.IsKeyword("VALUE"))
                             preserveExactTokens.Add(asMod.TargetKeyword.Start);
@@ -415,12 +474,18 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         break;
 
                     case GoogleSqlIdentifierExpression idExpr:
+                        if (idExpr.Identifier.Role == GoogleSqlTokenRole.FunctionName
+                            && !ctx.DeclaredTempFunctions.Contains(idExpr.Identifier.Text)
+                            && BqTokenRules.IsBuiltInFunction(idExpr.Identifier.Text))
+                        {
+                            builtInCallableTokens.Add(idExpr.Identifier.Start);
+                        }
                         if (nextSelectAliases is not null && nextSelectAliases.Contains(BqTokenRules.UnquoteBacktickSingle(idExpr.Identifier.Text)))
                             noVarRefTokens.Add(idExpr.Identifier.Start);
                         break;
 
                     case GoogleSqlMemberAccessExpression mem:
-                        // Protect table alias on LHS of alias.col and never treat .member as a script variable ref (M4)
+                        // Protect table alias / struct root on LHS of a.b and never treat .member as a script variable ref (M4)
                         if (mem.Target is GoogleSqlIdentifierExpression lhsId)
                             protectedIdentTokens.Add(lhsId.Identifier.Start);
                         noVarRefTokens.Add(mem.Member.Start);

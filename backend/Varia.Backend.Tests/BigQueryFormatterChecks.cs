@@ -25,13 +25,23 @@ internal static class BigQueryFormatterChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         var service = new SqlFormatService();
+        var testCatalog = new SqlFormatCatalogMetadata(
+            DefaultSchema: "ds",
+            IsCaseSensitiveOrBinary: false,
+            Tables: [
+                new SqlFormatCatalogTable("MyDataset", "MyTable", ["UnaliasedCol", "AliasedCol", "FilterCol", "WhereCol"]),
+                new SqlFormatCatalogTable("ds", "orders", ["id", "order_id", "amount"]),
+                new SqlFormatCatalogTable("ds", "items", ["oid", "id"])
+            ]);
 
         FormatSqlResult Fmt(
             string sql,
             object? options = null,
             object? enabledClasses = null,
             object? behavior = null,
-            FormatSqlRange? range = null)
+            FormatSqlRange? range = null,
+            SqlFormatCatalogMetadata? metadata = null,
+            CancellationToken cancellationToken = default)
         {
             var defaultBehavior = behavior ?? new { insertFinalNewline = false, verifyFormattingOutput = true };
             return service.Format(new FormatSqlArgs(
@@ -40,7 +50,9 @@ internal static class BigQueryFormatterChecks
                 Range: range,
                 EnabledClasses: enabledClasses is null ? null : JsonSerializer.SerializeToElement(enabledClasses, WireJson),
                 Options: options is null ? null : JsonSerializer.SerializeToElement(options, WireJson),
-                Behavior: JsonSerializer.SerializeToElement(defaultBehavior, WireJson)));
+                Behavior: JsonSerializer.SerializeToElement(defaultBehavior, WireJson)),
+                metadata,
+                cancellationToken);
         }
 
         // 1. All-OFF byte-for-byte identity & Honest Layout-OFF AST pass
@@ -162,8 +174,18 @@ internal static class BigQueryFormatterChecks
                 CLUSTER BY ClusCol
                 OPTIONS (description = 'keep');
                 """;
-            var res = Fmt(sql, options: new { identCase = "lower", colLayout = "inline", nlAfterSelect = false, bqDdlOptionsLayout = "inline" });
+            // Without metadata, identCase is honestly reported inactive (requiresMetadata) and NEVER applied!
+            var noMetaRes = Fmt(sql, options: new { identCase = "lower", colLayout = "inline", nlAfterSelect = false, bqDdlOptionsLayout = "inline" });
+            check(!noMetaRes.Aborted && noMetaRes.Report.Verified && noMetaRes.Report.Idempotent
+                && noMetaRes.Report.InactiveRules.Any(r => r.Rule == "identCase" && r.Reason == "requiresMetadata")
+                && noMetaRes.FormattedSql.Contains("o.AliasedCol AS MyAlias,", StringComparison.Ordinal)
+                && noMetaRes.FormattedSql.Contains("WHERE o.FilterCol = 1", StringComparison.Ordinal),
+                $"identCase is inactive without metadata and does not rewrite identifiers (got:\n{noMetaRes.FormattedSql})");
+
+            // With metadata, identCase applies safely while skipping unaliased SELECT outputs, aliases, backticks, CTEs, DDL defs, and BQ table paths
+            var res = Fmt(sql, options: new { identCase = "lower", colLayout = "inline", nlAfterSelect = false, bqDdlOptionsLayout = "inline" }, metadata: testCatalog);
             check(!res.Aborted && res.Report.Verified && res.Report.Idempotent
+                && !res.Report.InactiveRules.Any(r => r.Rule == "identCase")
                 && res.FormattedSql.Contains("WITH MyCte AS", StringComparison.Ordinal)
                 && res.FormattedSql.Contains("o.UnaliasedCol,", StringComparison.Ordinal)
                 && res.FormattedSql.Contains("o.aliasedcol AS MyAlias,", StringComparison.Ordinal)
@@ -176,17 +198,18 @@ internal static class BigQueryFormatterChecks
                 && res.FormattedSql.Contains("ColOne INT64", StringComparison.Ordinal)
                 && res.FormattedSql.Contains("PARTITION BY DATE(PartCol)", StringComparison.Ordinal)
                 && res.FormattedSql.Contains("CLUSTER BY ClusCol", StringComparison.Ordinal),
-                $"identCase skips unaliased BQ SELECT outputs, aliases, backticks, CTEs, DDL definitions, and BQ table paths while casing column refs (abort={res.AbortReason}, got:\n{res.FormattedSql})");
+                $"identCase (with metadata) skips unaliased BQ SELECT outputs, aliases, backticks, CTEs, DDL definitions, and BQ table paths while casing column refs (abort={res.AbortReason}, got:\n{res.FormattedSql})");
 
-            // identCase with Casing OFF + Rewrite ON (tests declared rewrite edit path in verifier!)
+            // identCase with Casing OFF + Rewrite ON + metadata (tests declared rewrite edit path in verifier!)
             var casingOffIdent = Fmt(
                 "SELECT o.FilterCol AS f FROM MyProj.MyDs.MyTbl AS o WHERE o.WhereCol = 1;",
                 options: new { identCase = "lower", colLayout = "inline", nlAfterSelect = false },
-                enabledClasses: new { layout = true, casing = false, normalize = false, rewrite = true });
+                enabledClasses: new { layout = true, casing = false, normalize = false, rewrite = true },
+                metadata: testCatalog);
             check(!casingOffIdent.Aborted && casingOffIdent.Report.Verified && casingOffIdent.Report.Idempotent
                 && casingOffIdent.FormattedSql.Contains("o.filtercol AS f", StringComparison.Ordinal)
                 && casingOffIdent.FormattedSql.Contains("WHERE o.wherecol = 1;", StringComparison.Ordinal),
-                $"identCase verifies cleanly when Casing=false and Rewrite=true (got: {casingOffIdent.FormattedSql})");
+                $"identCase (with metadata) verifies cleanly when Casing=false and Rewrite=true (got: {casingOffIdent.FormattedSql})");
         }
 
         // 4. BigQuery Pipe Syntax (|>)
@@ -525,39 +548,51 @@ internal static class BigQueryFormatterChecks
                 && alignSetRes.FormattedSql == "SET a          = 1;\nSET longer_var = 2;",
                 $"alignEquals aligns consecutive SET statements (got:\n{alignSetRes.FormattedSql})");
 
-            // autoGenAliases (reserved-word guard: OrderNotes -> on is reserved -> on1; firstLetter: Orders -> o, OrderNotes -> o1) + qualifyColumns (CTE resolution + multi-table ambiguous leaveAndReport)
-            var autoAlias = Fmt(
+            // autoGenAliases & qualifyColumns require metadata: inactive when metadata is null, active with metadata
+            var autoAliasNoMeta = Fmt(
                 "SELECT OrderNotes.id FROM `p.d.OrderNotes` JOIN `p.d.Orders` ON OrderNotes.order_id = Orders.id;",
                 options: new { autoGenAliases = "initials", tableAliasAs = "always", colLayout = "inline", nlAfterSelect = false });
+            check(!autoAliasNoMeta.Aborted && autoAliasNoMeta.Report.Verified
+                && autoAliasNoMeta.Report.InactiveRules.Any(r => r.Rule == "autoGenAliases" && r.Reason == "requiresMetadata")
+                && !autoAliasNoMeta.FormattedSql.Contains("AS on1", StringComparison.Ordinal),
+                $"autoGenAliases is inactive without metadata (got:\n{autoAliasNoMeta.FormattedSql})");
+
+            var autoAlias = Fmt(
+                "SELECT OrderNotes.id FROM `p.d.OrderNotes` JOIN `p.d.Orders` ON OrderNotes.order_id = Orders.id;",
+                options: new { autoGenAliases = "initials", tableAliasAs = "always", colLayout = "inline", nlAfterSelect = false },
+                metadata: testCatalog);
             check(!autoAlias.Aborted && autoAlias.Report.Verified && autoAlias.Report.Idempotent
                 && autoAlias.FormattedSql.Contains("`p.d.OrderNotes` AS on1", StringComparison.Ordinal)
                 && autoAlias.FormattedSql.Contains("on1.id", StringComparison.Ordinal)
                 && autoAlias.FormattedSql.Contains("`p.d.Orders` AS o", StringComparison.Ordinal),
-                $"autoGenAliases=initials guards reserved 'on' -> 'on1' and rewrites table-qualified refs without touching bare columns (got:\n{autoAlias.FormattedSql})");
+                $"autoGenAliases=initials (with metadata) guards reserved 'on' -> 'on1' and rewrites table-qualified refs without touching bare columns (got:\n{autoAlias.FormattedSql})");
 
             var firstLetterAlias = Fmt(
                 "SELECT Orders.id, OrderNotes.note FROM `p.d.Orders` JOIN `p.d.OrderNotes` ON Orders.id = OrderNotes.order_id;",
-                options: new { autoGenAliases = "firstLetter", tableAliasAs = "omit", colLayout = "inline", nlAfterSelect = false });
+                options: new { autoGenAliases = "firstLetter", tableAliasAs = "omit", colLayout = "inline", nlAfterSelect = false },
+                metadata: testCatalog);
             check(!firstLetterAlias.Aborted && firstLetterAlias.Report.Verified && firstLetterAlias.Report.Idempotent
                 && firstLetterAlias.FormattedSql.Contains("`p.d.Orders` o", StringComparison.Ordinal)
                 && firstLetterAlias.FormattedSql.Contains("`p.d.OrderNotes` o1", StringComparison.Ordinal),
-                $"autoGenAliases=firstLetter numbers collisions Orders->o, OrderNotes->o1 (got:\n{firstLetterAlias.FormattedSql})");
+                $"autoGenAliases=firstLetter (with metadata) numbers collisions Orders->o, OrderNotes->o1 (got:\n{firstLetterAlias.FormattedSql})");
 
             var qualCte = Fmt(
                 "WITH a AS (SELECT id, name FROM t1), b AS (SELECT order_id, total FROM t2) SELECT id, total FROM a JOIN b ON a.id = b.order_id;",
-                options: new { qualifyColumns = "qualify", colLayout = "inline", nlAfterSelect = false });
+                options: new { qualifyColumns = "qualify", colLayout = "inline", nlAfterSelect = false },
+                metadata: testCatalog);
             check(!qualCte.Aborted && qualCte.Report.Verified && qualCte.Report.Idempotent
                 && qualCte.FormattedSql.Contains("SELECT a.id, b.total", StringComparison.Ordinal)
                 && qualCte.Report.AmbiguousColumns.Count == 0,
-                $"qualifyColumns resolves unambiguous CTE columns from AST (got:\n{qualCte.FormattedSql})");
+                $"qualifyColumns (with metadata) resolves unambiguous CTE columns from AST (got:\n{qualCte.FormattedSql})");
 
             var qualAmb = Fmt(
                 "SELECT id, id FROM t1 AS a JOIN t2 AS b ON a.k = b.k;",
-                options: new { qualifyColumns = "qualify", colLayout = "inline", nlAfterSelect = false });
+                options: new { qualifyColumns = "qualify", colLayout = "inline", nlAfterSelect = false },
+                metadata: testCatalog);
             check(!qualAmb.Aborted && qualAmb.Report.Verified && qualAmb.Report.Idempotent
                 && qualAmb.Report.AmbiguousColumns.Count == 1
                 && qualAmb.Report.AmbiguousColumns[0] == "id",
-                $"qualifyColumns leaves ambiguous multi-table columns untouched and deduplicates AmbiguousColumns (got: [{string.Join(",", qualAmb.Report.AmbiguousColumns)}])");
+                $"qualifyColumns (with metadata) leaves ambiguous multi-table columns untouched and deduplicates AmbiguousColumns (got: [{string.Join(",", qualAmb.Report.AmbiguousColumns)}])");
         }
 
         // 13. Parse-Failure Policies, Templates/Directives & Range Formatting
@@ -707,9 +742,10 @@ internal static class BigQueryFormatterChecks
                 && parenRes.FormattedSql.Contains("SUM (CAST (( x + 1 ) AS INT64))", StringComparison.Ordinal),
                 $"fnParenSpace=before applies to CAST and pipe SUM, and parenSpace=inside pads grouping parens (got:\n{parenRes.FormattedSql})");
 
-            // qualifyColumns + qualifyExpandStarPrefix + qualifySingleTableExempt=false
+            // qualifyColumns + qualifyExpandStarPrefix + qualifySingleTableExempt=false (with metadata)
             var qualStar = Fmt("SELECT *, id FROM `p.d.orders` AS o;",
-                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, qualifyExpandStarPrefix = true, colLayout = "inline", nlAfterSelect = false });
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, qualifyExpandStarPrefix = true, colLayout = "inline", nlAfterSelect = false },
+                metadata: testCatalog);
             check(!qualStar.Aborted && qualStar.Report.Verified && qualStar.Report.Idempotent
                 && qualStar.FormattedSql.Contains("SELECT o.*, o.id", StringComparison.Ordinal),
                 $"qualifyColumns with qualifySingleTableExempt=false and qualifyExpandStarPrefix=true qualifies star and bare columns (got:\n{qualStar.FormattedSql})");
@@ -755,7 +791,8 @@ internal static class BigQueryFormatterChecks
 
             // C2: qualifyColumns + qualifyExpandStarPrefix MUST NEVER turn COUNT(*) into COUNT(o.*)
             var c2 = Fmt("SELECT *, COUNT(*) FROM `p.d.orders` AS o;",
-                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, qualifyExpandStarPrefix = true, colLayout = "inline", nlAfterSelect = false });
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, qualifyExpandStarPrefix = true, colLayout = "inline", nlAfterSelect = false },
+                metadata: testCatalog);
             check(!c2.Aborted && c2.Report.Verified && c2.Report.Idempotent
                 && c2.FormattedSql.Contains("SELECT o.*, COUNT(*)", StringComparison.Ordinal)
                 && !c2.FormattedSql.Contains("COUNT(o.*)", StringComparison.Ordinal),
@@ -813,15 +850,19 @@ internal static class BigQueryFormatterChecks
                 && c6.FormattedSql.Contains("`CURRENT_DATE`, `CURRENT_DATETIME`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`", StringComparison.Ordinal),
                 $"C6: bqBackticks=strip preserves backticks on niladic functions (got: {c6.FormattedSql})");
 
-            // C7: qualifyColumns quotes reserved/hyphenated qualifiers & exempts scalar UNNEST + WITH OFFSET aliases
+            // C7: qualifyColumns (with metadata) quotes reserved/hyphenated qualifiers & exempts scalar UNNEST + WITH OFFSET aliases
             var c7Quoted = Fmt("SELECT id FROM `p.d.my-table`;",
-                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false });
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false },
+                metadata: testCatalog);
             var c7Reserved = Fmt("SELECT id FROM t AS `order`;",
-                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false });
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false },
+                metadata: testCatalog);
             var c7Unnest = Fmt("SELECT elem FROM UNNEST([1, 2, 3]) AS elem;",
-                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false });
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false },
+                metadata: testCatalog);
             var c7Offset = Fmt("SELECT id, pos FROM `p.d.orders` AS o WITH OFFSET AS pos;",
-                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false });
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false },
+                metadata: testCatalog);
             check(!c7Quoted.Aborted && c7Quoted.Report.Verified && c7Quoted.FormattedSql.Contains("`my-table`.id", StringComparison.Ordinal)
                 && !c7Reserved.Aborted && c7Reserved.Report.Verified && c7Reserved.FormattedSql.Contains("`order`.id", StringComparison.Ordinal)
                 && !c7Unnest.Aborted && c7Unnest.Report.Verified && c7Unnest.FormattedSql.Contains("SELECT elem\n", StringComparison.Ordinal) && !c7Unnest.FormattedSql.Contains("elem.elem", StringComparison.Ordinal)
@@ -1101,7 +1142,7 @@ internal static class BigQueryFormatterChecks
 
             // R2-H8: Deep 2,500-branch CTE UNION ALL formats cleanly with qualifyColumns without stack overflow
             var deepUnionCte = "WITH u AS (SELECT id FROM t" + string.Concat(Enumerable.Repeat(" UNION ALL SELECT id FROM t", 2000)) + ") SELECT id FROM u;";
-            var r2h8 = Fmt(deepUnionCte, options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false });
+            var r2h8 = Fmt(deepUnionCte, options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false }, metadata: testCatalog);
             check(!r2h8.Aborted && r2h8.Report.Verified,
                 $"R2-H8: 2,000-branch CTE UNION ALL unwraps iteratively without stack overflow (abort={r2h8.AbortReason})");
 
@@ -1463,6 +1504,219 @@ internal static class BigQueryFormatterChecks
                 && r9m1.FormattedSql.IndexOf("-- note", StringComparison.Ordinal) >= 0
                 && r9m1.FormattedSql.IndexOf("-- note", StringComparison.Ordinal) < r9m1.FormattedSql.IndexOf("-- semi_note", StringComparison.Ordinal),
                 $"R9-M1: SET value comment followed by semicolon comment preserves order without abort (abort={r9m1.AbortReason}, got:\n{r9m1.FormattedSql})");
+        }
+
+        // 24. PR #987 Review Regressions (Must fix 1-5, Should fix 6-10, Perf & Cancellation)
+        {
+            // PR987-MF1: `fnCase` cases ONLY built-in GoogleSQL functions (and SAFE./NET./KEYS./AEAD. built-in namespaces),
+            // leaving mixed-case temp UDFs, persistent UDFs, TVFs, qualified calls, backticked names, and unknown names untouched (Layout ON & OFF, upper & lower)
+            const string udfSql =
+                "create temp function AddOne(x int64) as (x + 1);\n" +
+                "select AddOne(1), ds.MyUdf(2), udfs.myFunc(3), ds.count(4), CustomFn(5), `sum`(6), sum(x), safe.parse_date('%F', s), net.host(u), keys.new_keyset('AEAD') from ds.MyTvf(1);";
+            foreach (var fnMode in new[] { "upper", "lower" })
+            {
+                foreach (var layoutOn in new[] { true, false })
+                {
+                    var udfRes = Fmt(
+                        udfSql,
+                        options: new { fnCase = fnMode, kwCase = "upper", colLayout = "inline", nlAfterSelect = false },
+                        enabledClasses: new { layout = layoutOn, casing = true, normalize = false, rewrite = false });
+                    var expectSum = fnMode == "upper" ? "SUM(x)" : "sum(x)";
+                    var expectSafe = fnMode == "upper" ? "SAFE.PARSE_DATE('%F', s)" : "safe.parse_date('%F', s)";
+                    var expectNet = fnMode == "upper" ? "NET.HOST(u)" : "net.host(u)";
+                    var expectKeys = fnMode == "upper" ? "KEYS.NEW_KEYSET('AEAD')" : "keys.new_keyset('AEAD')";
+                    check(!udfRes.Aborted && udfRes.Report.Verified && udfRes.Report.Idempotent
+                        && udfRes.FormattedSql.Contains("AddOne(x", StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains("AddOne(1)", StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains("ds.MyUdf(2)", StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains("udfs.myFunc(3)", StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains("ds.count(4)", StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains("CustomFn(5)", StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains("`sum`(6)", StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains("ds.MyTvf(1)", StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains(expectSum, StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains(expectSafe, StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains(expectNet, StringComparison.Ordinal)
+                        && udfRes.FormattedSql.Contains(expectKeys, StringComparison.Ordinal),
+                        $"PR987-MF1: fnCase={fnMode} layout={layoutOn} preserves temp/persistent UDFs, TVFs, qualified, backticked & unknown names while casing built-ins (got:\n{udfRes.FormattedSql})");
+                }
+            }
+
+            // PR987-MF2: 5,000-link left-deep postfix & predicate chains survive with Layout ON without stack overflow or quadratic allocation
+            var deepSubSql = "SELECT a" + string.Concat(Enumerable.Repeat("[0]", 5000)) + " FROM t;";
+            var deepMixedSql = "SELECT a" + string.Concat(Enumerable.Repeat(".f[0]", 2500)) + " FROM t;";
+            var deepIsSql = "SELECT a" + string.Concat(Enumerable.Repeat(" IS NULL", 5000)) + " FROM t;";
+            var deepInSql = "SELECT a" + string.Concat(Enumerable.Repeat(" IN (1)", 5000)) + " FROM t;";
+            var deepBetSql = "SELECT a" + string.Concat(Enumerable.Repeat(" BETWEEN 1 AND 2", 5000)) + " FROM t;";
+            var deepColSql = "SELECT a" + string.Concat(Enumerable.Repeat(" COLLATE 'und:ci'", 5000)) + " FROM t;";
+            var flatOpts = new { colLayout = "inline", nlAfterSelect = false, inListLayout = "inline" };
+            var subRes = Fmt(deepSubSql, options: flatOpts);
+            var mixRes = Fmt(deepMixedSql, options: flatOpts);
+            var isRes = Fmt(deepIsSql, options: flatOpts);
+            var inRes = Fmt(deepInSql, options: flatOpts);
+            var betRes = Fmt(deepBetSql, options: flatOpts);
+            var colRes = Fmt(deepColSql, options: flatOpts);
+            check(!subRes.Aborted && subRes.Report.Verified
+                && !mixRes.Aborted && mixRes.Report.Verified
+                && !isRes.Aborted && isRes.Report.Verified
+                && !inRes.Aborted && inRes.Report.Verified
+                && !betRes.Aborted && betRes.Report.Verified
+                && !colRes.Aborted && colRes.Report.Verified,
+                $"PR987-MF2: 5,000-link subscript/mixed-.f[0]/IS/IN/BETWEEN/COLLATE chains survive cleanly with Layout ON (sub={subRes.AbortReason}, mix={mixRes.AbortReason}, is={isRes.AbortReason}, in={inRes.AbortReason}, bet={betRes.AbortReason}, col={colRes.AbortReason})");
+
+            // PR987-MF3: `-- fmt: skip` / `-- fmt: off` swallowing `;` never produces `;;` or `;,`
+            const string fmtSkipTail = "select a,\n  b -- fmt: skip\nfrom t;";
+            var skipDefault = Fmt(fmtSkipTail, options: new { semicolons = "always", colLayout = "alwaysBreak" });
+            var skipBqStd = Fmt(fmtSkipTail, options: new { semicolons = "finalOptional", bqTrailingComma = "add", colLayout = "alwaysBreak", indentSize = 2 });
+            const string fmtOffSemi = "select a from t\n-- fmt: off\n;\n-- fmt: on";
+            var offSemiDefault = Fmt(fmtOffSemi, options: new { semicolons = "always" });
+            const string fmtOffSecondStmt = "select 1;\n-- fmt: off\nselect 2;\n-- fmt: on";
+            var offFinalOpt = Fmt(fmtOffSecondStmt, options: new { semicolons = "finalOptional" });
+            check(!skipDefault.Aborted && skipDefault.Report.Verified && skipDefault.Report.Idempotent
+                && !skipDefault.FormattedSql.Contains(";;", StringComparison.Ordinal)
+                && !skipBqStd.Aborted && skipBqStd.Report.Verified && skipBqStd.Report.Idempotent
+                && !skipBqStd.FormattedSql.Contains(";,", StringComparison.Ordinal)
+                && !offSemiDefault.Aborted && offSemiDefault.Report.Verified && offSemiDefault.Report.Idempotent
+                && !offSemiDefault.FormattedSql.Contains("FROM t;", StringComparison.Ordinal)
+                && !offFinalOpt.Aborted && offFinalOpt.Report.Verified && offFinalOpt.Report.Idempotent
+                && offFinalOpt.FormattedSql.Contains("SELECT 1;", StringComparison.Ordinal),
+                $"PR987-MF3: fmt:skip/fmt:off swallowing ';' never appends duplicate ';' or ','; finalOptional keeps ';' before fmt:off (def=\n{skipDefault.FormattedSql}\n| bq=\n{skipBqStd.FormattedSql}\n| off=\n{offSemiDefault.FormattedSql}\n| opt=\n{offFinalOpt.FormattedSql})");
+
+            // PR987-MF4 & PR987-SF8: Range formatting respects document/statement boundaries under default `semicolons` and `finalOptional`,
+            // and preserves trailing newline on whole-line selections (with and without trailing `-- note`).
+            var rngMidStmt = Fmt("select a,b from t where x=1", range: new FormatSqlRange(1, 1, 1, 11));
+            var rngBeforeSemi = Fmt("select 1;\nselect   c from u;\nselect 2;", range: new FormatSqlRange(2, 1, 2, 18));
+            var rngBeginBeforeSemi = Fmt("BEGIN\n  select   c from u;\nEND;", range: new FormatSqlRange(2, 1, 2, 20));
+            var rngFinalOptMid = Fmt("select 1;\nselect   c from u;\nselect 2;",
+                options: new { semicolons = "finalOptional" },
+                range: new FormatSqlRange(2, 1, 2, 19));
+            var rngSelectBeforeWhere = Fmt("select c /* x */ from u\nwhere a = 1;", range: new FormatSqlRange(1, 1, 2, 1));
+            var rngWholeLine = Fmt("select 1;\nselect   c from u;\nselect 2;", range: new FormatSqlRange(2, 1, 3, 1));
+            var rngWholeLineComment = Fmt("select 1;\nselect   c from u; -- note\nselect 2;", range: new FormatSqlRange(2, 1, 3, 1));
+            check(!rngMidStmt.Aborted && rngMidStmt.Report.Verified && rngMidStmt.Report.Idempotent
+                && !rngMidStmt.FormattedSql.Contains(';')
+                && !rngBeforeSemi.Aborted && rngBeforeSemi.Report.Verified && rngBeforeSemi.Report.Idempotent
+                && !rngBeforeSemi.FormattedSql.Contains(";;", StringComparison.Ordinal)
+                && !rngBeginBeforeSemi.Aborted && rngBeginBeforeSemi.Report.Verified && rngBeginBeforeSemi.Report.Idempotent
+                && !rngBeginBeforeSemi.FormattedSql.Contains(";;", StringComparison.Ordinal)
+                && !rngFinalOptMid.Aborted && rngFinalOptMid.Report.Verified && rngFinalOptMid.Report.Idempotent
+                && rngFinalOptMid.FormattedSql.Contains("FROM u;\nselect 2;", StringComparison.Ordinal)
+                && !rngSelectBeforeWhere.Aborted && rngSelectBeforeWhere.Report.Verified && rngSelectBeforeWhere.Report.Idempotent
+                && !rngSelectBeforeWhere.FormattedSql.Contains("u;", StringComparison.Ordinal)
+                && rngSelectBeforeWhere.FormattedSql.Contains("\nwhere a = 1;", StringComparison.Ordinal)
+                && !rngWholeLine.Aborted && rngWholeLine.Report.Verified && rngWholeLine.Report.Idempotent
+                && rngWholeLine.FormattedSql.Contains("FROM u;\nselect 2;", StringComparison.Ordinal)
+                && !rngWholeLineComment.Aborted && rngWholeLineComment.Report.Verified && rngWholeLineComment.Report.Idempotent
+                && rngWholeLineComment.FormattedSql.Contains("-- note\nselect 2;", StringComparison.Ordinal),
+                $"PR987-MF4/SF8: Range formatting respects statement/document boundaries and preserves whole-line trailing newline with/without comments (mid={rngMidStmt.FormattedSql} | semi={rngBeforeSemi.FormattedSql} | fopt={rngFinalOptMid.FormattedSql} | where={rngSelectBeforeWhere.FormattedSql} | whole={rngWholeLine.FormattedSql} | cmt={rngWholeLineComment.FormattedSql} abort={rngWholeLineComment.AbortReason})");
+
+            // PR987-MF5: `identCase` and `autoGenAliases` honour inactive set without metadata AND preserve semantics when enabled with metadata
+            const string structSql = "SELECT TO_JSON_STRING(STRUCT(UserId, t.OrderTotal)) FROM ds.orders AS t;";
+            const string asStructSql = "SELECT AS STRUCT UserId, t.OrderTotal AS TotalAmt FROM ds.orders AS t;";
+            const string payloadSql = "SELECT payload.UserId FROM ds.orders;";
+            const string corrExistsSql = "SELECT orders.id FROM ds.orders WHERE EXISTS (SELECT 1 FROM ds.items WHERE items.oid = orders.id);";
+            const string wholeRowSql = "SELECT TO_JSON_STRING(orders) FROM ds.orders;";
+            const string fromPathSql = "SELECT e FROM ds.orders, orders.items AS e;";
+
+            var structNoMeta = Fmt(structSql, options: new { identCase = "lower", colLayout = "inline", nlAfterSelect = false });
+            var structWithMeta = Fmt(structSql, options: new { identCase = "lower", colLayout = "inline", nlAfterSelect = false }, metadata: testCatalog);
+            var asStructWithMeta = Fmt(asStructSql, options: new { identCase = "lower", colLayout = "inline", nlAfterSelect = false }, metadata: testCatalog);
+            var payloadWithMeta = Fmt(payloadSql, options: new { identCase = "upper", colLayout = "inline", nlAfterSelect = false }, metadata: testCatalog);
+            var corrNoMeta = Fmt(corrExistsSql, options: new { autoGenAliases = "initials", colLayout = "inline", nlAfterSelect = false });
+            var corrWithMeta = Fmt(corrExistsSql, options: new { autoGenAliases = "initials", colLayout = "inline", nlAfterSelect = false }, metadata: testCatalog);
+            var wholeRowWithMeta = Fmt(wholeRowSql, options: new { autoGenAliases = "initials", colLayout = "inline", nlAfterSelect = false }, metadata: testCatalog);
+            var fromPathWithMeta = Fmt(fromPathSql, options: new { autoGenAliases = "initials", colLayout = "inline", nlAfterSelect = false }, metadata: testCatalog);
+            check(!structNoMeta.Aborted && structNoMeta.Report.InactiveRules.Any(r => r.Rule == "identCase" && r.Reason == "requiresMetadata")
+                && structNoMeta.FormattedSql.Contains("STRUCT(UserId, t.OrderTotal)", StringComparison.Ordinal)
+                && !structWithMeta.Aborted && structWithMeta.Report.Verified && structWithMeta.FormattedSql.Contains("STRUCT(UserId, t.OrderTotal)", StringComparison.Ordinal)
+                && !asStructWithMeta.Aborted && asStructWithMeta.Report.Verified && asStructWithMeta.FormattedSql.Contains("SELECT AS STRUCT UserId, t.OrderTotal AS TotalAmt", StringComparison.Ordinal)
+                && !payloadWithMeta.Aborted && payloadWithMeta.Report.Verified && payloadWithMeta.FormattedSql.Contains("payload.UserId", StringComparison.Ordinal)
+                && !corrNoMeta.Aborted && corrNoMeta.Report.InactiveRules.Any(r => r.Rule == "autoGenAliases" && r.Reason == "requiresMetadata")
+                && corrNoMeta.FormattedSql.Contains("FROM ds.orders\n", StringComparison.Ordinal)
+                && !corrWithMeta.Aborted && corrWithMeta.Report.Verified && corrWithMeta.FormattedSql.Contains("FROM ds.orders\n", StringComparison.Ordinal)
+                && !wholeRowWithMeta.Aborted && wholeRowWithMeta.Report.Verified && wholeRowWithMeta.FormattedSql.Contains("FROM ds.orders;", StringComparison.Ordinal)
+                && !fromPathWithMeta.Aborted && fromPathWithMeta.Report.Verified
+                && fromPathWithMeta.FormattedSql.Contains("FROM ds.orders,\norders.items AS e;", StringComparison.Ordinal),
+                $"PR987-MF5: identCase & autoGenAliases respect inactive set and guard STRUCT/AS STRUCT/payload.UserId/correlated/whole-row/FROM-path-head (struct={structWithMeta.FormattedSql} | asStruct={asStructWithMeta.FormattedSql} | payload={payloadWithMeta.FormattedSql} | corr={corrWithMeta.FormattedSql} | whole={wholeRowWithMeta.FormattedSql} | path={fromPathWithMeta.FormattedSql})");
+
+            // PR987-SF6: `bqBackticks` `perSegment` from unquoted `ds.t` and `strip` from `` `ds`.`t` `` verify cleanly via per-segment declared edits
+            var btPerSeg = Fmt("SELECT * FROM ds.t;", options: new { bqBackticks = "perSegment", colLayout = "inline", nlAfterSelect = false });
+            var btPerSeg3 = Fmt("SELECT * FROM proj.ds.t;", options: new { bqBackticks = "perSegment", colLayout = "inline", nlAfterSelect = false });
+            var btStripDotted = Fmt("SELECT * FROM `ds`.`t`;", options: new { bqBackticks = "strip", colLayout = "inline", nlAfterSelect = false });
+            var btStripMixed = Fmt("SELECT * FROM `my-proj`.`ds`.`t`;", options: new { bqBackticks = "strip", colLayout = "inline", nlAfterSelect = false });
+            check(!btPerSeg.Aborted && btPerSeg.Report.Verified && btPerSeg.Report.Idempotent
+                && btPerSeg.FormattedSql.Contains("FROM `ds`.`t`;", StringComparison.Ordinal)
+                && !btPerSeg3.Aborted && btPerSeg3.Report.Verified && btPerSeg3.Report.Idempotent
+                && btPerSeg3.FormattedSql.Contains("FROM `proj`.`ds`.`t`;", StringComparison.Ordinal)
+                && !btStripDotted.Aborted && btStripDotted.Report.Verified && btStripDotted.Report.Idempotent
+                && btStripDotted.FormattedSql.Contains("FROM ds.t;", StringComparison.Ordinal)
+                && !btStripMixed.Aborted && btStripMixed.Report.Verified && btStripMixed.Report.Idempotent
+                && btStripMixed.FormattedSql.Contains("FROM `my-proj`.ds.t;", StringComparison.Ordinal),
+                $"PR987-SF6: bqBackticks perSegment & strip verify on dotted paths via per-segment edits (p2={btPerSeg.AbortReason}/{btPerSeg.FormattedSql} | s2={btStripDotted.AbortReason}/{btStripDotted.FormattedSql})");
+
+            // PR987-SF7: Comment before a leading comma is preserved without aborting
+            var leadCommaCmt = Fmt("select a -- one\n -- two\n, b from t");
+            var leadCommaCmt3 = Fmt("select a -- one\n -- two\n, -- three\n b from t");
+            check(!leadCommaCmt.Aborted && leadCommaCmt.Report.Verified && leadCommaCmt.Report.Idempotent
+                && leadCommaCmt.FormattedSql.IndexOf("-- one", StringComparison.Ordinal) >= 0
+                && leadCommaCmt.FormattedSql.IndexOf("-- one", StringComparison.Ordinal) < leadCommaCmt.FormattedSql.IndexOf("-- two", StringComparison.Ordinal)
+                && !leadCommaCmt3.Aborted && leadCommaCmt3.Report.Verified && leadCommaCmt3.Report.Idempotent
+                && leadCommaCmt3.FormattedSql.IndexOf("-- one", StringComparison.Ordinal) < leadCommaCmt3.FormattedSql.IndexOf("-- two", StringComparison.Ordinal)
+                && leadCommaCmt3.FormattedSql.IndexOf("-- two", StringComparison.Ordinal) < leadCommaCmt3.FormattedSql.IndexOf("-- three", StringComparison.Ordinal),
+                $"PR987-SF7: Comments before leading comma survive in order and idempotently (abort={leadCommaCmt.AbortReason}, got:\n{leadCommaCmt.FormattedSql}\n| 3:\n{leadCommaCmt3.FormattedSql})");
+
+            // PR987-SF9: 4,000 commented CASE arms format linearly (no quadratic stack copy) AND fired cancellation is observed promptly during doc build / flat render
+            var sbCase = new System.Text.StringBuilder(200_000);
+            sbCase.Append("SELECT CASE");
+            for (var i = 0; i < 4000; i++)
+                sbCase.Append($" WHEN x = {i} THEN /* c{i} */ {i}");
+            sbCase.Append(" ELSE 0 END AS v FROM t;");
+            var caseSql = sbCase.ToString();
+            var swPerf = System.Diagnostics.Stopwatch.StartNew();
+            var caseRes = Fmt(caseSql, options: new { alignCaseThen = false });
+            swPerf.Stop();
+            check(!caseRes.Aborted && caseRes.Report.Verified && swPerf.ElapsedMilliseconds < 10_000,
+                $"PR987-SF9: 4,000 inline-commented CASE arms format cleanly in {swPerf.ElapsedMilliseconds} ms (abort={caseRes.AbortReason})");
+
+            // Cancellation check: fired CancellationToken during flat rendering is observed promptly (< 500 ms)
+            using var cts = new CancellationTokenSource();
+            var cancelDocParts = new List<Doc>(20_000);
+            for (var i = 0; i < 10_000; i++)
+            {
+                cancelDocParts.Add(Doc.Text("x"));
+                cancelDocParts.Add(new TrailingBlockCommentDoc("/* c */", "/* c */", "-- c", Gap: 1, CanConvertToLine: false));
+            }
+            var cancelDoc = Doc.Concat(cancelDocParts);
+            var cancelScript = GoogleSqlParser.Parse("SELECT 1;");
+            var cancelCtx = new BqFormatContext(
+                cancelScript,
+                "__TEST__",
+                SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.BigQuery, null, 1),
+                new FormatEnabledClasses(true, true, true, true),
+                new FormatBehaviorOptions(),
+                new HashSet<string>(),
+                new DocPrintConfig(),
+                cts.Token);
+            cts.Cancel();
+            var cancelledPromptly = false;
+            var swCancel = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                BqLayoutHelpers.TryRenderDocFlatWithSuffix(cancelDoc, out _, out _, out _, ctx: cancelCtx);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelledPromptly = true;
+            }
+            swCancel.Stop();
+            check(cancelledPromptly && swCancel.ElapsedMilliseconds < 500,
+                $"PR987-SF9: Fired CancellationToken is observed promptly inside TryRenderDocFlatWithSuffix ({swCancel.ElapsedMilliseconds} ms)");
+
+            // PR987-SF10: Default SqlFormatService() constructor resolves an AST formatter for BigQuery
+            var defaultSvcCheck = Fmt("select a, b from t", options: new { colLayout = "alwaysBreak" });
+            check(!defaultSvcCheck.Aborted && defaultSvcCheck.Report.Verified
+                && !defaultSvcCheck.Report.InactiveRules.Any(r => r.Rule == "colLayout"),
+                $"PR987-SF10: Default SqlFormatService() resolves BigQuery AST formatter (colLayout active)");
         }
 
         await Task.CompletedTask;

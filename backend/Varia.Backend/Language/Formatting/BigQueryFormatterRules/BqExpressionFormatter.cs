@@ -13,13 +13,15 @@ internal static class BqExpressionFormatter
         BqQueryScope? QueryScope = null,
         bool IsUnaliasedSelectOutput = false,
         bool IsDdlContext = false,
-        bool AllowQualifyBareColumns = true);
+        bool AllowQualifyBareColumns = true,
+        bool SuppressIdentCase = false);
 
     // ── Types ──
 
     public static Doc FormatType(BqFormatContext ctx, GoogleSqlTypeNode type)
     {
         ctx.Tick();
+        BqFormatContext.EnsureStack();
         return type switch
         {
             GoogleSqlSimpleTypeNode simple => FormatSimpleType(ctx, simple),
@@ -167,6 +169,10 @@ internal static class BqExpressionFormatter
     public static Doc FormatExpression(BqFormatContext ctx, GoogleSqlExpressionNode expr, ExprContext ectx = default)
     {
         ctx.Tick();
+        BqFormatContext.EnsureStack();
+        if (IsLeftSpineNode(expr))
+            return FormatLeftSpine(ctx, expr, ectx);
+
         return expr switch
         {
             GoogleSqlLiteralExpression lit => FormatLiteral(ctx, lit),
@@ -174,13 +180,7 @@ internal static class BqExpressionFormatter
             GoogleSqlIntervalExpression iv => FormatInterval(ctx, iv, ectx),
             GoogleSqlIdentifierExpression id => FormatIdentifierExpr(ctx, id, ectx),
             GoogleSqlStarExpression star => FormatStarExpr(ctx, star, ectx),
-            GoogleSqlMemberAccessExpression mem => FormatMemberAccess(ctx, mem, ectx),
-            GoogleSqlSubscriptExpression sub => FormatSubscript(ctx, sub, ectx),
             GoogleSqlUnaryExpression un => FormatUnary(ctx, un, ectx),
-            GoogleSqlBinaryExpression bin => FormatBinary(ctx, bin, ectx),
-            GoogleSqlIsExpression isExpr => FormatIs(ctx, isExpr, ectx),
-            GoogleSqlBetweenExpression bet => FormatBetween(ctx, bet, ectx),
-            GoogleSqlInExpression inExpr => FormatIn(ctx, inExpr, ectx),
             GoogleSqlUnnestExpression unnest => FormatUnnestExpr(ctx, unnest, ectx),
             GoogleSqlCaseExpression cs => FormatCase(ctx, cs, ectx),
             GoogleSqlCastExpression cast => FormatCast(ctx, cast, ectx),
@@ -193,13 +193,18 @@ internal static class BqExpressionFormatter
             GoogleSqlArraySubqueryExpression arrSub => FormatArraySubquery(ctx, arrSub),
             GoogleSqlParenthesizedExpression paren => FormatParenthesized(ctx, paren, ectx),
             GoogleSqlSubqueryExpression subq => FormatSubqueryExpr(ctx, subq),
-            GoogleSqlCollateExpression col => Doc.Concat(
-                FormatExpression(ctx, col.Expression, ectx with { IsUnaliasedSelectOutput = false }),
-                Doc.Text(" "),
-                FormatCollateClause(ctx, col.Collate)),
             _ => Doc.Text(expr.ToFullText())
         };
     }
+
+    private static bool IsLeftSpineNode(GoogleSqlExpressionNode node) => node is
+        GoogleSqlMemberAccessExpression
+        or GoogleSqlSubscriptExpression
+        or GoogleSqlCollateExpression
+        or GoogleSqlBinaryExpression
+        or GoogleSqlIsExpression
+        or GoogleSqlBetweenExpression
+        or GoogleSqlInExpression;
 
     private static Doc FormatLiteral(BqFormatContext ctx, GoogleSqlLiteralExpression lit)
     {
@@ -270,10 +275,11 @@ internal static class BqExpressionFormatter
             && !ectx.IsUnaliasedSelectOutput
             && ctx.DeclaredVariables.ContainsKey(tok.Text);
 
-        // `identCase` strictly skips unaliased BigQuery SELECT output items, DDL definitions, and backticked identifiers!
+        // `identCase` strictly skips unaliased BigQuery SELECT output items, STRUCT(...) args, SELECT AS STRUCT/VALUE items, DDL definitions, and backticked identifiers!
         var allowIdentCase = tok.Role == GoogleSqlTokenRole.ColumnIdentifier
             && !ectx.IsUnaliasedSelectOutput
             && !ectx.IsDdlContext
+            && !ectx.SuppressIdentCase
             && !isVarRef
             && !(ectx.QueryScope?.SelectAliases.Contains(tok.Text) ?? false);
 
@@ -308,175 +314,354 @@ internal static class BqExpressionFormatter
         return BqLayoutHelpers.EmitToken(ctx, star.StarToken, "*");
     }
 
-    private static Doc FormatMemberAccess(BqFormatContext ctx, GoogleSqlMemberAccessExpression mem, ExprContext ectx)
+    /// <summary>
+    /// Flattens ALL left-deep expression spines iteratively in one pass — covering pure and arbitrarily
+    /// interleaved chains of member access (<c>.f</c>), subscript (<c>[0]</c>), <c>COLLATE</c>, binary
+    /// operators, <c>IS</c>, <c>BETWEEN</c>, and <c>IN</c> — eliminating recursion depth risk and
+    /// quadratic nested-<c>Doc.Concat</c> allocations.
+    /// </summary>
+    private static Doc FormatLeftSpine(BqFormatContext ctx, GoogleSqlExpressionNode expr, ExprContext ectx)
     {
-        // C4: Flatten left-leaning member-access chains iteratively (`a.b.c.d...`) to avoid deep recursion.
-        var chain = new List<GoogleSqlMemberAccessExpression>();
-        GoogleSqlExpressionNode root = mem;
-        while (root is GoogleSqlMemberAccessExpression m)
+        var spine = new List<GoogleSqlExpressionNode>();
+        var root = expr;
+        while (true)
         {
-            chain.Add(m);
-            root = m.Target;
+            ctx.Tick();
+            if (root is GoogleSqlMemberAccessExpression m) { spine.Add(m); root = m.Target; }
+            else if (root is GoogleSqlSubscriptExpression s) { spine.Add(s); root = s.Target; }
+            else if (root is GoogleSqlCollateExpression c) { spine.Add(c); root = c.Expression; }
+            else if (root is GoogleSqlBinaryExpression b) { spine.Add(b); root = b.Left; }
+            else if (root is GoogleSqlIsExpression isE) { spine.Add(isE); root = isE.Expression; }
+            else if (root is GoogleSqlBetweenExpression bt) { spine.Add(bt); root = bt.Expression; }
+            else if (root is GoogleSqlInExpression inE) { spine.Add(inE); root = inE.Expression; }
+            else break;
         }
 
-        Doc targetDoc;
-        // Check `autoGenAliases`: if `Orders.col` references an unaliased table that just got a generated alias `o`, rewrite `Orders` -> `o`!
-        if (root is GoogleSqlIdentifierExpression idTarget
-            && ectx.QueryScope is not null
-            && ectx.QueryScope.TableNameToGeneratedAlias.TryGetValue(BqTokenRules.UnquoteBacktickSingle(idTarget.Identifier.Text), out var newAlias))
+        var innerCtx = ectx with { IsUnaliasedSelectOutput = false };
+        var rootIsTableQualifier = false;
+        Doc rootDoc;
+
+        if (spine[^1] is GoogleSqlMemberAccessExpression)
         {
-            ctx.RecordEdit("rewrite", "autoGenAliases", idTarget.Identifier.Text, newAlias);
-            targetDoc = BqLayoutHelpers.EmitToken(ctx, idTarget.Identifier, newAlias);
-        }
-        else if (root is GoogleSqlIdentifierExpression qualifierId
-            && ectx.QueryScope is not null
-            && ectx.QueryScope.TableQualifiersInScope.Contains(BqTokenRules.UnquoteBacktickSingle(qualifierId.Identifier.Text)))
-        {
-            // Table alias / qualifier: NEVER re-case or re-qualify!
-            var qualText = BqTokenRules.FormatIdentifierToken(ctx, qualifierId.Identifier, allowIdentCase: false);
-            targetDoc = BqLayoutHelpers.EmitToken(ctx, qualifierId.Identifier, qualText);
+            // Check `autoGenAliases`: if `Orders.col` references an unaliased table that just got a generated alias `o`, rewrite `Orders` -> `o`!
+            if (root is GoogleSqlIdentifierExpression idTarget
+                && ectx.QueryScope is not null
+                && ectx.QueryScope.TableNameToGeneratedAlias.TryGetValue(BqTokenRules.UnquoteBacktickSingle(idTarget.Identifier.Text), out var newAlias))
+            {
+                ctx.RecordEdit("rewrite", "autoGenAliases", idTarget.Identifier.Text, newAlias);
+                rootDoc = BqLayoutHelpers.EmitToken(ctx, idTarget.Identifier, newAlias);
+                rootIsTableQualifier = true;
+            }
+            else if (root is GoogleSqlIdentifierExpression qualifierId)
+            {
+                // Table alias / qualifier or struct root on LHS of `a.b`: NEVER re-case or re-qualify!
+                rootIsTableQualifier = ectx.QueryScope is not null
+                    && ectx.QueryScope.TableQualifiersInScope.Contains(BqTokenRules.UnquoteBacktickSingle(qualifierId.Identifier.Text));
+                var qualText = BqTokenRules.FormatIdentifierToken(ctx, qualifierId.Identifier, allowIdentCase: false);
+                rootDoc = BqLayoutHelpers.EmitToken(ctx, qualifierId.Identifier, qualText);
+            }
+            else
+            {
+                rootDoc = FormatExpression(ctx, root, innerCtx with { AllowQualifyBareColumns = false });
+            }
         }
         else
         {
-            targetDoc = FormatExpression(ctx, root, ectx with { IsUnaliasedSelectOutput = false, AllowQualifyBareColumns = false });
+            rootDoc = FormatExpression(ctx, root, innerCtx);
         }
 
-        var parts = new List<Doc>(chain.Count * 2 + 1) { targetDoc };
-        for (var i = chain.Count - 1; i >= 0; i--)
+        var parts = new List<Doc>(spine.Count * 4 + 1) { rootDoc };
+        var prevLast = BqLayoutHelpers.LastToken(root);
+
+        for (var i = spine.Count - 1; i >= 0; i--)
         {
-            var step = chain[i];
-            var isLeaf = i == 0;
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, step.DotToken, "."));
-            var memberText = step.Member.Kind == GoogleSqlTokenKind.Star
-                ? "*"
-                : BqTokenRules.FormatIdentifierToken(
-                    ctx,
-                    step.Member,
-                    allowIdentCase: !(isLeaf && ectx.IsUnaliasedSelectOutput) && !ectx.IsDdlContext);
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, step.Member, memberText));
+            ctx.Tick();
+            var isOutermost = i == 0;
+            switch (spine[i])
+            {
+                case GoogleSqlMemberAccessExpression step:
+                {
+                    var isFirstMemberAfterTableQualifier = i == spine.Count - 1 && rootIsTableQualifier;
+                    parts.Add(BqLayoutHelpers.EmitToken(ctx, step.DotToken, "."));
+                    var memberText = step.Member.Kind == GoogleSqlTokenKind.Star
+                        ? "*"
+                        : BqTokenRules.FormatIdentifierToken(
+                            ctx,
+                            step.Member,
+                            allowIdentCase: isFirstMemberAfterTableQualifier
+                                && !(isOutermost && ectx.IsUnaliasedSelectOutput)
+                                && !ectx.IsDdlContext
+                                && !ectx.SuppressIdentCase);
+                    parts.Add(BqLayoutHelpers.EmitToken(ctx, step.Member, memberText));
+                    prevLast = step.Member;
+                    break;
+                }
+
+                case GoogleSqlSubscriptExpression sub:
+                {
+                    parts.Add(BqLayoutHelpers.EmitToken(ctx, sub.OpenBracket, "["));
+                    parts.Add(FormatExpression(ctx, sub.Index, innerCtx));
+                    parts.Add(BqLayoutHelpers.EmitToken(ctx, sub.CloseBracket, "]"));
+                    prevLast = sub.CloseBracket;
+                    break;
+                }
+
+                case GoogleSqlCollateExpression col:
+                {
+                    parts.Add(Doc.Text(" "));
+                    parts.Add(FormatCollateClause(ctx, col.Collate));
+                    prevLast = col.Collate.CollationTokens.Count > 0
+                        ? col.Collate.CollationTokens[^1]
+                        : col.Collate.CollateKeyword;
+                    break;
+                }
+
+                case GoogleSqlBinaryExpression cur:
+                {
+                    var rightDoc = FormatExpression(ctx, cur.Right, innerCtx);
+                    var rightFirst = BqLayoutHelpers.FirstToken(cur.Right);
+
+                    // Multi-token keyword operators (`IS DISTINCT FROM`, `IS NOT DISTINCT FROM`, `NOT LIKE`, `LIKE ANY`, `<<`, `>>`, etc.)
+                    if (cur.Operators.Count > 1)
+                    {
+                        var isShift = cur.Operators.Count == 2
+                            && ((cur.Operators[0].Kind == GoogleSqlTokenKind.LessThan && cur.Operators[1].Kind == GoogleSqlTokenKind.LessThan)
+                                || (cur.Operators[0].Kind == GoogleSqlTokenKind.GreaterThan && cur.Operators[1].Kind == GoogleSqlTokenKind.GreaterThan));
+                        if (isShift)
+                        {
+                            var shiftSp = OperatorPadding(ctx, "arithmetic", prevLast, cur.Operators[0], cur.Operators[1], rightFirst);
+                            if (shiftSp.Before.Length > 0) parts.Add(Doc.Text(shiftSp.Before));
+                            parts.Add(BqLayoutHelpers.EmitToken(ctx, cur.Operators[0], cur.Operators[0].Text));
+                            parts.Add(BqLayoutHelpers.EmitToken(ctx, cur.Operators[1], cur.Operators[1].Text));
+                            if (shiftSp.After.Length > 0) parts.Add(Doc.Text(shiftSp.After));
+                            parts.Add(rightDoc);
+                        }
+                        else
+                        {
+                            foreach (var opTok in cur.Operators)
+                            {
+                                parts.Add(Doc.Text(" "));
+                                parts.Add(BqLayoutHelpers.EmitToken(ctx, opTok, BqTokenRules.FormatKeyword(ctx, opTok)));
+                            }
+                            parts.Add(Doc.Text(" "));
+                            parts.Add(rightDoc);
+                        }
+                    }
+                    else
+                    {
+                        var op = cur.Operators[0];
+                        if (op.Kind == GoogleSqlTokenKind.Word)
+                        {
+                            parts.Add(Doc.Text(" "));
+                            parts.Add(BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)));
+                            parts.Add(Doc.Text(" "));
+                            parts.Add(rightDoc);
+                        }
+                        else
+                        {
+                            var category = ClassifyBinaryOperator(op.Kind);
+                            var (before, after) = OperatorPadding(ctx, category, prevLast, op, op, rightFirst);
+
+                            // HARD INVARIANT (#9): Unary-minus guard (`a - -1` MUST NEVER become `a--1`, which turns `--1` into a line comment!)
+                            if (op.Kind == GoogleSqlTokenKind.Minus && after.Length == 0 && StartsWithUnaryMinus(cur.Right))
+                            {
+                                after = " ";
+                            }
+
+                            var opText = BqTokenRules.FormatOperator(ctx, op);
+                            if (before.Length > 0) parts.Add(Doc.Text(before));
+                            parts.Add(BqLayoutHelpers.EmitToken(ctx, op, opText));
+                            if (after.Length > 0) parts.Add(Doc.Text(after));
+                            parts.Add(rightDoc);
+                        }
+                    }
+
+                    prevLast = BqLayoutHelpers.LastToken(cur.Right);
+                    break;
+                }
+
+                case GoogleSqlIsExpression isExpr:
+                {
+                    parts.Add(Doc.Text(" "));
+                    parts.Add(BqLayoutHelpers.EmitToken(ctx, isExpr.IsKeyword, BqTokenRules.FormatKeyword(ctx, isExpr.IsKeyword)));
+                    if (isExpr.NotKeyword is not null)
+                    {
+                        parts.Add(Doc.Text(" "));
+                        parts.Add(BqLayoutHelpers.EmitToken(ctx, isExpr.NotKeyword, BqTokenRules.FormatKeyword(ctx, isExpr.NotKeyword)));
+                    }
+                    parts.Add(Doc.Text(" "));
+                    // IS NULL / IS NOT NULL / IS TRUE / IS FALSE / IS UNKNOWN follow kwCase!
+                    parts.Add(BqLayoutHelpers.EmitToken(ctx, isExpr.TargetKeyword, BqTokenRules.FormatKeyword(ctx, isExpr.TargetKeyword)));
+                    prevLast = isExpr.TargetKeyword;
+                    break;
+                }
+
+                case GoogleSqlBetweenExpression bet:
+                {
+                    if (bet.NotKeyword is not null)
+                    {
+                        parts.Add(Doc.Text(" "));
+                        parts.Add(BqLayoutHelpers.EmitToken(ctx, bet.NotKeyword, BqTokenRules.FormatKeyword(ctx, bet.NotKeyword)));
+                    }
+                    parts.Add(Doc.Text(" "));
+                    parts.Add(BqLayoutHelpers.EmitToken(ctx, bet.BetweenKeyword, BqTokenRules.FormatKeyword(ctx, bet.BetweenKeyword)));
+                    parts.Add(Doc.Text(" "));
+                    parts.Add(FormatExpression(ctx, bet.Lower, innerCtx));
+
+                    var shouldBreak = ctx.Options.BetweenInline switch
+                    {
+                        "breakAndIndent" => true,
+                        "preserve" => BqLayoutHelpers.LastToken(bet.Lower) is { } ll && BqLayoutHelpers.HasNewlineBetween(ll, bet.AndKeyword),
+                        _ => false
+                    };
+
+                    var andAndUpper = Doc.Concat(
+                        BqLayoutHelpers.EmitToken(ctx, bet.AndKeyword, BqTokenRules.FormatKeyword(ctx, bet.AndKeyword)),
+                        Doc.Text(" "),
+                        FormatExpression(ctx, bet.Upper, innerCtx));
+
+                    if (shouldBreak)
+                        parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, andAndUpper)));
+                    else
+                        parts.Add(Doc.Concat(Doc.Text(" "), andAndUpper));
+
+                    prevLast = BqLayoutHelpers.LastToken(bet.Upper);
+                    break;
+                }
+
+                case GoogleSqlInExpression inExpr:
+                {
+                    if (inExpr.NotKeyword is not null)
+                    {
+                        parts.Add(Doc.Text(" "));
+                        parts.Add(BqLayoutHelpers.EmitToken(ctx, inExpr.NotKeyword, BqTokenRules.FormatKeyword(ctx, inExpr.NotKeyword)));
+                    }
+                    parts.Add(Doc.Text(" "));
+                    parts.Add(BqLayoutHelpers.EmitToken(ctx, inExpr.InKeyword, BqTokenRules.FormatKeyword(ctx, inExpr.InKeyword)));
+
+                    switch (inExpr.Target)
+                    {
+                        case GoogleSqlInListTarget listTarget:
+                        {
+                            parts.Add(Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, inExpr.InKeyword, listTarget.OpenParen)));
+                            parts.Add(BqLayoutHelpers.EmitToken(ctx, listTarget.OpenParen, "("));
+
+                            var itemSpecs = new List<BqLayoutHelpers.ListItemSpec>(listTarget.Items.Count);
+                            foreach (var it in listTarget.Items)
+                            {
+                                itemSpecs.Add(new BqLayoutHelpers.ListItemSpec(
+                                    FormatExpression(ctx, it.Expression, innerCtx),
+                                    BqLayoutHelpers.FirstToken(it.Expression),
+                                    BqLayoutHelpers.LastToken(it.Expression),
+                                    it.TrailingComma));
+                            }
+
+                            var listDoc = BqLayoutHelpers.FormatDelimitedList(
+                                ctx,
+                                itemSpecs,
+                                ctx.Options.InListLayout,
+                                ctx.Options.InListBreakOverN,
+                                commaContext: "inList",
+                                openContainerToken: listTarget.OpenParen,
+                                allowAddTrailingComma: false,
+                                estimatedPrefixWidth: 16);
+
+                            if (listDoc is FillDoc)
+                            {
+                                parts.Add(Doc.Indent(listDoc));
+                                parts.Add(BqLayoutHelpers.EmitToken(ctx, listTarget.CloseParen, ")"));
+                            }
+                            else if (listDoc.HasForcedBreak
+                                || (itemSpecs.Count == 1 && BqLayoutHelpers.IsSingleItemContainerBroken(listTarget.OpenParen, itemSpecs[0].FirstToken, ctx.Options.InListLayout)))
+                            {
+                                parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, listDoc)));
+                                parts.Add(Doc.HardLine);
+                                parts.Add(BqLayoutHelpers.EmitToken(ctx, listTarget.CloseParen, ")"));
+                            }
+                            else
+                            {
+                                parts.Add(listDoc);
+                                parts.Add(BqLayoutHelpers.EmitToken(ctx, listTarget.CloseParen, ")"));
+                            }
+                            prevLast = listTarget.CloseParen;
+                            break;
+                        }
+                        case GoogleSqlInSubqueryTarget subTarget:
+                        {
+                            parts.Add(Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, inExpr.InKeyword, subTarget.OpenParen)));
+                            parts.Add(FormatParenthesizedSubquery(ctx, subTarget.OpenParen, subTarget.Query, subTarget.CloseParen, prevTok: inExpr.InKeyword));
+                            prevLast = subTarget.CloseParen;
+                            break;
+                        }
+                        case GoogleSqlInUnnestTarget unnestTarget:
+                        {
+                            parts.Add(Doc.Text(" "));
+                            parts.Add(BqLayoutHelpers.EmitToken(ctx, unnestTarget.UnnestKeyword, BqTokenRules.FormatKeyword(ctx, unnestTarget.UnnestKeyword)));
+                            parts.Add(Doc.Text(BqLayoutHelpers.FnParenSpace(ctx, unnestTarget.UnnestKeyword, unnestTarget.OpenParen)));
+                            parts.Add(BqLayoutHelpers.EmitToken(ctx, unnestTarget.OpenParen, "("));
+                            parts.Add(FormatExpression(ctx, unnestTarget.Expression, innerCtx));
+                            parts.Add(BqLayoutHelpers.EmitToken(ctx, unnestTarget.CloseParen, ")"));
+                            prevLast = unnestTarget.CloseParen;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
         }
+
         return Doc.Concat(parts);
     }
-
-    private static Doc FormatSubscript(BqFormatContext ctx, GoogleSqlSubscriptExpression sub, ExprContext ectx) =>
-        Doc.Concat(
-            FormatExpression(ctx, sub.Target, ectx with { IsUnaliasedSelectOutput = false }),
-            BqLayoutHelpers.EmitToken(ctx, sub.OpenBracket, "["),
-            FormatExpression(ctx, sub.Index, ectx with { IsUnaliasedSelectOutput = false }),
-            BqLayoutHelpers.EmitToken(ctx, sub.CloseBracket, "]"));
 
     private static Doc FormatUnary(BqFormatContext ctx, GoogleSqlUnaryExpression un, ExprContext ectx)
     {
         var innerCtx = ectx with { IsUnaliasedSelectOutput = false };
-        if (un.Operator.IsKeyword("NOT"))
+        var ops = new List<GoogleSqlUnaryExpression>();
+        GoogleSqlExpressionNode cur = un;
+        while (cur is GoogleSqlUnaryExpression u)
         {
-            return Doc.Concat(
-                BqLayoutHelpers.EmitToken(ctx, un.Operator, BqTokenRules.FormatKeyword(ctx, un.Operator)),
-                Doc.Text(" "),
-                FormatExpression(ctx, un.Operand, innerCtx));
+            ctx.Tick();
+            ops.Add(u);
+            cur = u.Operand;
         }
 
-        // Unary +/-/~: keep glued to operand unless double-minus `--` would form a comment!
-        var opDoc = BqLayoutHelpers.EmitToken(ctx, un.Operator, un.Operator.Text);
-        var needsSpace = un.Operator.Kind == GoogleSqlTokenKind.Minus
-            && un.Operand is GoogleSqlUnaryExpression { Operator.Kind: GoogleSqlTokenKind.Minus };
-        return Doc.Concat(
-            opDoc,
-            needsSpace ? Doc.Text(" ") : Doc.Empty,
-            FormatExpression(ctx, un.Operand, innerCtx));
-    }
-
-    private static Doc FormatBinary(BqFormatContext ctx, GoogleSqlBinaryExpression bin, ExprContext ectx)
-    {
-        var innerCtx = ectx with { IsUnaliasedSelectOutput = false };
-
-        // C4: Flatten left-leaning binary expression chains iteratively (`a + b + c + ...`) to avoid StackOverflowException.
-        var spine = new List<GoogleSqlBinaryExpression>();
-        GoogleSqlExpressionNode leftmost = bin;
-        while (leftmost is GoogleSqlBinaryExpression b)
+        var parts = new List<Doc>(ops.Count * 2 + 1);
+        for (var i = 0; i < ops.Count; i++)
         {
-            spine.Add(b);
-            leftmost = b.Left;
-        }
-
-        var parts = new List<Doc>(spine.Count * 4 + 1)
-        {
-            FormatExpression(ctx, leftmost, innerCtx)
-        };
-        var prevRightLast = BqLayoutHelpers.LastToken(leftmost);
-
-        for (var i = spine.Count - 1; i >= 0; i--)
-        {
-            var cur = spine[i];
-            var rightDoc = FormatExpression(ctx, cur.Right, innerCtx);
-            var rightFirst = BqLayoutHelpers.FirstToken(cur.Right);
-
-            // Multi-token keyword operators (`IS DISTINCT FROM`, `IS NOT DISTINCT FROM`, `NOT LIKE`, `LIKE ANY`, `<<`, `>>`, etc.)
-            if (cur.Operators.Count > 1)
+            var step = ops[i];
+            if (step.Operator.IsKeyword("NOT"))
             {
-                var isShift = cur.Operators.Count == 2
-                    && ((cur.Operators[0].Kind == GoogleSqlTokenKind.LessThan && cur.Operators[1].Kind == GoogleSqlTokenKind.LessThan)
-                        || (cur.Operators[0].Kind == GoogleSqlTokenKind.GreaterThan && cur.Operators[1].Kind == GoogleSqlTokenKind.GreaterThan));
-                if (isShift)
-                {
-                    var shiftSp = OperatorPadding(ctx, "arithmetic", prevRightLast, cur.Operators[0], cur.Operators[1], rightFirst);
-                    if (shiftSp.Before.Length > 0) parts.Add(Doc.Text(shiftSp.Before));
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, cur.Operators[0], cur.Operators[0].Text));
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, cur.Operators[1], cur.Operators[1].Text));
-                    if (shiftSp.After.Length > 0) parts.Add(Doc.Text(shiftSp.After));
-                    parts.Add(rightDoc);
-                }
-                else
-                {
-                    foreach (var opTok in cur.Operators)
-                    {
-                        parts.Add(Doc.Text(" "));
-                        parts.Add(BqLayoutHelpers.EmitToken(ctx, opTok, BqTokenRules.FormatKeyword(ctx, opTok)));
-                    }
-                    parts.Add(Doc.Text(" "));
-                    parts.Add(rightDoc);
-                }
+                parts.Add(BqLayoutHelpers.EmitToken(ctx, step.Operator, BqTokenRules.FormatKeyword(ctx, step.Operator)));
+                parts.Add(Doc.Text(" "));
             }
             else
             {
-                var op = cur.Operators[0];
-                if (op.Kind == GoogleSqlTokenKind.Word)
-                {
-                    parts.Add(Doc.Text(" "));
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)));
-                    parts.Add(Doc.Text(" "));
-                    parts.Add(rightDoc);
-                }
-                else
-                {
-                    var category = ClassifyBinaryOperator(op.Kind);
-                    var (before, after) = OperatorPadding(ctx, category, prevRightLast, op, op, rightFirst);
-
-                    // HARD INVARIANT (#9): Unary-minus guard (`a - -1` MUST NEVER become `a--1`, which turns `--1` into a line comment!)
-                    if (op.Kind == GoogleSqlTokenKind.Minus && after.Length == 0 && StartsWithUnaryMinus(cur.Right))
-                    {
-                        after = " ";
-                    }
-
-                    var opText = BqTokenRules.FormatOperator(ctx, op);
-                    if (before.Length > 0) parts.Add(Doc.Text(before));
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, op, opText));
-                    if (after.Length > 0) parts.Add(Doc.Text(after));
-                    parts.Add(rightDoc);
-                }
+                parts.Add(BqLayoutHelpers.EmitToken(ctx, step.Operator, step.Operator.Text));
+                // Unary +/-/~: keep glued to operand unless double-minus `--` would form a comment!
+                var needsSpace = step.Operator.Kind == GoogleSqlTokenKind.Minus
+                    && step.Operand is GoogleSqlUnaryExpression { Operator.Kind: GoogleSqlTokenKind.Minus };
+                if (needsSpace) parts.Add(Doc.Text(" "));
             }
-
-            prevRightLast = BqLayoutHelpers.LastToken(cur.Right);
         }
 
+        parts.Add(FormatExpression(ctx, cur, innerCtx));
         return Doc.Concat(parts);
     }
 
     private static bool StartsWithUnaryMinus(GoogleSqlExpressionNode expr)
     {
         var cur = expr;
-        while (cur is GoogleSqlBinaryExpression bin)
-            cur = bin.Left;
+        while (true)
+        {
+            if (cur is GoogleSqlBinaryExpression bin) cur = bin.Left;
+            else if (cur is GoogleSqlSubscriptExpression sub) cur = sub.Target;
+            else if (cur is GoogleSqlMemberAccessExpression mem) cur = mem.Target;
+            else if (cur is GoogleSqlCollateExpression col) cur = col.Expression;
+            else if (cur is GoogleSqlIsExpression isE) cur = isE.Expression;
+            else if (cur is GoogleSqlBetweenExpression bet) cur = bet.Expression;
+            else if (cur is GoogleSqlInExpression inE) cur = inE.Expression;
+            else break;
+        }
         return cur is GoogleSqlUnaryExpression { Operator.Kind: GoogleSqlTokenKind.Minus };
     }
 
@@ -509,144 +694,6 @@ internal static class BqExpressionFormatter
         };
     }
 
-    private static Doc FormatIs(BqFormatContext ctx, GoogleSqlIsExpression isExpr, ExprContext ectx)
-    {
-        var parts = new List<Doc>(8)
-        {
-            FormatExpression(ctx, isExpr.Expression, ectx with { IsUnaliasedSelectOutput = false }),
-            Doc.Text(" "),
-            BqLayoutHelpers.EmitToken(ctx, isExpr.IsKeyword, BqTokenRules.FormatKeyword(ctx, isExpr.IsKeyword))
-        };
-        if (isExpr.NotKeyword is not null)
-        {
-            parts.Add(Doc.Text(" "));
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, isExpr.NotKeyword, BqTokenRules.FormatKeyword(ctx, isExpr.NotKeyword)));
-        }
-        parts.Add(Doc.Text(" "));
-        // IS NULL / IS NOT NULL / IS TRUE / IS FALSE / IS UNKNOWN follow kwCase!
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, isExpr.TargetKeyword, BqTokenRules.FormatKeyword(ctx, isExpr.TargetKeyword)));
-        return Doc.Concat(parts);
-    }
-
-    private static Doc FormatBetween(BqFormatContext ctx, GoogleSqlBetweenExpression bet, ExprContext ectx)
-    {
-        var innerCtx = ectx with { IsUnaliasedSelectOutput = false };
-        var parts = new List<Doc>(10)
-        {
-            FormatExpression(ctx, bet.Expression, innerCtx)
-        };
-        if (bet.NotKeyword is not null)
-        {
-            parts.Add(Doc.Text(" "));
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, bet.NotKeyword, BqTokenRules.FormatKeyword(ctx, bet.NotKeyword)));
-        }
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, bet.BetweenKeyword, BqTokenRules.FormatKeyword(ctx, bet.BetweenKeyword)));
-        parts.Add(Doc.Text(" "));
-        parts.Add(FormatExpression(ctx, bet.Lower, innerCtx));
-
-        var shouldBreak = ctx.Options.BetweenInline switch
-        {
-            "breakAndIndent" => true,
-            "preserve" => BqLayoutHelpers.LastToken(bet.Lower) is { } ll && BqLayoutHelpers.HasNewlineBetween(ll, bet.AndKeyword),
-            _ => false
-        };
-
-        var andAndUpper = Doc.Concat(
-            BqLayoutHelpers.EmitToken(ctx, bet.AndKeyword, BqTokenRules.FormatKeyword(ctx, bet.AndKeyword)),
-            Doc.Text(" "),
-            FormatExpression(ctx, bet.Upper, innerCtx));
-
-        if (shouldBreak)
-            parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, andAndUpper)));
-        else
-            parts.Add(Doc.Concat(Doc.Text(" "), andAndUpper));
-
-        return Doc.Concat(parts);
-    }
-
-    private static Doc FormatIn(BqFormatContext ctx, GoogleSqlInExpression inExpr, ExprContext ectx)
-    {
-        var innerCtx = ectx with { IsUnaliasedSelectOutput = false };
-        var parts = new List<Doc>(8)
-        {
-            FormatExpression(ctx, inExpr.Expression, innerCtx)
-        };
-        if (inExpr.NotKeyword is not null)
-        {
-            parts.Add(Doc.Text(" "));
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, inExpr.NotKeyword, BqTokenRules.FormatKeyword(ctx, inExpr.NotKeyword)));
-        }
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, inExpr.InKeyword, BqTokenRules.FormatKeyword(ctx, inExpr.InKeyword)));
-
-        switch (inExpr.Target)
-        {
-            case GoogleSqlInListTarget listTarget:
-            {
-                parts.Add(Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, inExpr.InKeyword, listTarget.OpenParen)));
-                parts.Add(BqLayoutHelpers.EmitToken(ctx, listTarget.OpenParen, "("));
-
-                var itemSpecs = new List<BqLayoutHelpers.ListItemSpec>(listTarget.Items.Count);
-                foreach (var it in listTarget.Items)
-                {
-                    itemSpecs.Add(new BqLayoutHelpers.ListItemSpec(
-                        FormatExpression(ctx, it.Expression, innerCtx),
-                        BqLayoutHelpers.FirstToken(it.Expression),
-                        BqLayoutHelpers.LastToken(it.Expression),
-                        it.TrailingComma));
-                }
-
-                var listDoc = BqLayoutHelpers.FormatDelimitedList(
-                    ctx,
-                    itemSpecs,
-                    ctx.Options.InListLayout,
-                    ctx.Options.InListBreakOverN,
-                    commaContext: "inList",
-                    openContainerToken: listTarget.OpenParen,
-                    allowAddTrailingComma: false,
-                    estimatedPrefixWidth: 16);
-
-                if (listDoc is FillDoc)
-                {
-                    parts.Add(Doc.Indent(listDoc));
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, listTarget.CloseParen, ")"));
-                }
-                else if (listDoc.HasForcedBreak
-                    || (itemSpecs.Count == 1 && BqLayoutHelpers.IsSingleItemContainerBroken(listTarget.OpenParen, itemSpecs[0].FirstToken, ctx.Options.InListLayout)))
-                {
-                    parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, listDoc)));
-                    parts.Add(Doc.HardLine);
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, listTarget.CloseParen, ")"));
-                }
-                else
-                {
-                    parts.Add(listDoc);
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, listTarget.CloseParen, ")"));
-                }
-                break;
-            }
-            case GoogleSqlInSubqueryTarget subTarget:
-            {
-                parts.Add(Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, inExpr.InKeyword, subTarget.OpenParen)));
-                parts.Add(FormatParenthesizedSubquery(ctx, subTarget.OpenParen, subTarget.Query, subTarget.CloseParen, prevTok: inExpr.InKeyword));
-                break;
-            }
-            case GoogleSqlInUnnestTarget unnestTarget:
-            {
-                parts.Add(Doc.Text(" "));
-                parts.Add(BqLayoutHelpers.EmitToken(ctx, unnestTarget.UnnestKeyword, BqTokenRules.FormatKeyword(ctx, unnestTarget.UnnestKeyword)));
-                parts.Add(Doc.Text(BqLayoutHelpers.FnParenSpace(ctx, unnestTarget.UnnestKeyword, unnestTarget.OpenParen)));
-                parts.Add(BqLayoutHelpers.EmitToken(ctx, unnestTarget.OpenParen, "("));
-                parts.Add(FormatExpression(ctx, unnestTarget.Expression, innerCtx));
-                parts.Add(BqLayoutHelpers.EmitToken(ctx, unnestTarget.CloseParen, ")"));
-                break;
-            }
-        }
-
-        return Doc.Concat(parts);
-    }
-
     private static Doc FormatUnnestExpr(BqFormatContext ctx, GoogleSqlUnnestExpression unnest, ExprContext ectx) =>
         Doc.Concat(
             BqLayoutHelpers.EmitToken(ctx, unnest.UnnestKeyword, BqTokenRules.FormatKeyword(ctx, unnest.UnnestKeyword)),
@@ -660,11 +707,12 @@ internal static class BqExpressionFormatter
         var innerCtx = ectx with { IsUnaliasedSelectOutput = false };
         var caseDoc = BqLayoutHelpers.EmitToken(ctx, cs.CaseKeyword, BqTokenRules.FormatKeyword(ctx, cs.CaseKeyword));
         var inputDoc = cs.InputExpression is not null ? FormatExpression(ctx, cs.InputExpression, innerCtx) : null;
-        var hasNestedCase = ContainsNestedCase(cs);
+        var canTryInline = ctx.Options.InlineShortCase && cs.WhenClauses.Count <= 16 && !ContainsNestedCase(ctx, cs);
 
         var whenDocs = new List<(Doc WhenKw, Doc Cond, Doc ThenKw, Doc Res)>(cs.WhenClauses.Count);
         foreach (var w in cs.WhenClauses)
         {
+            ctx.Tick();
             whenDocs.Add((
                 BqLayoutHelpers.EmitToken(ctx, w.WhenKeyword, BqTokenRules.FormatKeyword(ctx, w.WhenKeyword)),
                 FormatExpression(ctx, w.Condition, innerCtx),
@@ -680,7 +728,7 @@ internal static class BqExpressionFormatter
         var endDoc = BqLayoutHelpers.EmitToken(ctx, cs.EndKeyword, BqTokenRules.FormatKeyword(ctx, cs.EndKeyword));
 
         // Check `inlineShortCase` (never inline nested CASE or CASE with comments/forced breaks)
-        if (ctx.Options.InlineShortCase && !hasNestedCase)
+        if (canTryInline)
         {
             var inlineParts = new List<Doc>(whenDocs.Count * 6 + 6) { caseDoc };
             if (inputDoc is not null) { inlineParts.Add(Doc.Text(" ")); inlineParts.Add(inputDoc); }
@@ -703,7 +751,7 @@ internal static class BqExpressionFormatter
                 ? Math.Min(ctx.Options.CaseInlineMaxChars, ctx.EffectiveMaxLineWidth)
                 : ctx.Options.CaseInlineMaxChars;
             // R7-H2: Allow a trailing comment on END (while R7-M1 still rejects any interior line comment!)
-            if (BqLayoutHelpers.TryRenderDocFlatWithSuffix(candidate, out var flat, out _, out _, excludeEndBlockComment: true) && flat.Length <= limit)
+            if (BqLayoutHelpers.TryRenderDocFlatWithSuffix(candidate, out var flat, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: limit) && flat.Length <= limit)
                 return candidate;
         }
 
@@ -750,10 +798,10 @@ internal static class BqExpressionFormatter
         var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
         foreach (var (wk, cond, tk, res) in whenDocs)
         {
-            if (!BqLayoutHelpers.TryRenderDocFlat(wk, out var wStr, pendingBlockEdits, allowFill: false)
-                || !BqLayoutHelpers.TryRenderDocFlat(cond, out var cStr, pendingBlockEdits, allowFill: false)
-                || !BqLayoutHelpers.TryRenderDocFlat(tk, out var tStr, pendingBlockEdits, allowFill: false)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap, pendingBlockEdits, allowFill: false))
+            if (!BqLayoutHelpers.TryRenderDocFlat(wk, out var wStr, pendingBlockEdits, allowFill: false, ctx: ctx)
+                || !BqLayoutHelpers.TryRenderDocFlat(cond, out var cStr, pendingBlockEdits, allowFill: false, ctx: ctx)
+                || !BqLayoutHelpers.TryRenderDocFlat(tk, out var tStr, pendingBlockEdits, allowFill: false, ctx: ctx)
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx))
             {
                 result = Doc.Empty;
                 return false;
@@ -772,7 +820,7 @@ internal static class BqExpressionFormatter
         return true;
     }
 
-    private static bool ContainsNestedCase(GoogleSqlCaseExpression cs)
+    private static bool ContainsNestedCase(BqFormatContext ctx, GoogleSqlCaseExpression cs)
     {
         var stack = new Stack<object>();
         var buf = new List<object>(8);
@@ -780,6 +828,7 @@ internal static class BqExpressionFormatter
         foreach (var child in buf) stack.Push(child);
         while (stack.Count > 0)
         {
+            ctx.Tick();
             var cur = stack.Pop();
             if (cur is GoogleSqlCaseExpression) return true;
             if (cur is GoogleSqlNode node)
@@ -999,6 +1048,7 @@ internal static class BqExpressionFormatter
 
     public static Doc FormatCallableName(BqFormatContext ctx, GoogleSqlNameNode name)
     {
+        var isBuiltIn = BqTokenRules.IsBuiltInCallableName(ctx, name);
         var parts = new List<Doc>(name.Segments.Count * 2);
         for (var i = 0; i < name.Segments.Count; i++)
         {
@@ -1008,9 +1058,9 @@ internal static class BqExpressionFormatter
             {
                 var formatted = tok.Role switch
                 {
-                    GoogleSqlTokenRole.FunctionLikeKeyword => BqTokenRules.FormatFunctionLikeKeyword(ctx, tok),
-                    GoogleSqlTokenRole.FunctionName => BqTokenRules.FormatFunctionName(ctx, tok),
-                    GoogleSqlTokenRole.FunctionPrefix => BqTokenRules.FormatFunctionPrefix(ctx, tok),
+                    GoogleSqlTokenRole.FunctionLikeKeyword when name.Segments.Count == 1 => BqTokenRules.FormatFunctionLikeKeyword(ctx, tok),
+                    GoogleSqlTokenRole.FunctionName when isBuiltIn => BqTokenRules.FormatBuiltInFunctionToken(ctx, tok),
+                    GoogleSqlTokenRole.FunctionPrefix when isBuiltIn => BqTokenRules.FormatBuiltInFunctionToken(ctx, tok),
                     _ => tok.Text
                 };
                 parts.Add(BqLayoutHelpers.EmitToken(ctx, tok, formatted));
@@ -1208,7 +1258,7 @@ internal static class BqExpressionFormatter
 
     private static Doc FormatStructConstructor(BqFormatContext ctx, GoogleSqlStructConstructorExpression st, ExprContext ectx)
     {
-        var innerCtx = ectx with { IsUnaliasedSelectOutput = false };
+        var innerCtx = ectx with { IsUnaliasedSelectOutput = false, SuppressIdentCase = true };
         var headParts = new List<Doc>(3);
         if (st.StructKeyword is not null)
             headParts.Add(BqLayoutHelpers.EmitToken(ctx, st.StructKeyword, BqTokenRules.FormatTypeName(ctx, st.StructKeyword)));
@@ -1699,13 +1749,13 @@ internal static class BqExpressionFormatter
             if (i > 0) len += 5;
             if (allowTrailingSuffix && i == segments.Count - 1)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out _, out _, excludeEndBlockComment: true))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: maxW - len))
                     return false;
                 len += flatLast.Length;
             }
             else
             {
-                if (!BqLayoutHelpers.TryRenderDocFlat(segments[i].OperandDoc, out var flat))
+                if (!BqLayoutHelpers.TryRenderDocFlat(segments[i].OperandDoc, out var flat, ctx: ctx, maxLength: maxW - len))
                     return false;
                 len += flat.Length;
             }

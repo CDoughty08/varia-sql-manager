@@ -12,7 +12,121 @@ internal static class BqTokenRules
     /// <summary>Built-in GoogleSQL function namespaces safe to case with <c>fnCase</c> (never user dataset names!).</summary>
     private static readonly HashSet<string> BuiltInFunctionNamespaces = new(StringComparer.OrdinalIgnoreCase)
     {
-        "SAFE", "NET", "KEYS", "AEAD", "HLL_COUNT", "KLL_QUANTILES", "MATH", "ST", "ML", "AI", "VECTOR", "GRAPH"
+        "SAFE", "NET", "KEYS", "AEAD", "HLL_COUNT", "KLL_QUANTILES", "ML", "AI", "VECTOR", "GRAPH"
+    };
+
+    /// <summary>
+    /// Built-in unqualified GoogleSQL / BigQuery functions (matching <c>src/shared/googlesql/catalog.ts</c>
+    /// plus standard BigQuery array subscript helpers and built-in TVFs). User-defined functions (UDFs) and
+    /// user TVFs are case-sensitive in BigQuery and must NEVER be re-cased by <c>fnCase</c>.
+    /// </summary>
+    private static readonly HashSet<string> BuiltInFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // Aggregate
+        "ANY_VALUE", "ARRAY_AGG", "ARRAY_CONCAT_AGG", "AVG", "BIT_AND", "BIT_OR", "BIT_XOR", "COUNT", "COUNTIF",
+        "GROUPING", "LOGICAL_AND", "LOGICAL_OR", "MAX", "MAX_BY", "MIN", "MIN_BY", "STRING_AGG", "SUM",
+        // Approximate aggregate
+        "APPROX_COUNT_DISTINCT", "APPROX_QUANTILES", "APPROX_TOP_COUNT", "APPROX_TOP_SUM",
+        // Array & subscript helpers
+        "ARRAY", "ARRAY_CONCAT", "ARRAY_FIRST", "ARRAY_LAST", "ARRAY_LENGTH", "ARRAY_REVERSE", "ARRAY_SLICE",
+        "ARRAY_TO_STRING", "ARRAY_TRANSFORM", "ARRAY_FILTER", "ARRAY_INCLUDES", "ARRAY_INCLUDES_ANY",
+        "ARRAY_INCLUDES_ALL", "GENERATE_ARRAY", "GENERATE_DATE_ARRAY", "GENERATE_TIMESTAMP_ARRAY",
+        "OFFSET", "ORDINAL", "SAFE_OFFSET", "SAFE_ORDINAL",
+        // Bit
+        "BIT_COUNT",
+        // Conditional & conversion
+        "COALESCE", "IF", "IFNULL", "NULLIF", "NULLIFZERO", "ZEROIFNULL", "CAST", "SAFE_CAST",
+        "PARSE_BIGNUMERIC", "PARSE_NUMERIC",
+        // Date / Datetime / Time / Timestamp / Interval
+        "CURRENT_DATE", "DATE", "DATE_ADD", "DATE_BUCKET", "DATE_DIFF", "DATE_FROM_UNIX_DATE", "DATE_SUB",
+        "DATE_TRUNC", "EXTRACT", "FORMAT_DATE", "LAST_DAY", "PARSE_DATE", "UNIX_DATE",
+        "CURRENT_DATETIME", "DATETIME", "DATETIME_ADD", "DATETIME_BUCKET", "DATETIME_DIFF", "DATETIME_SUB",
+        "DATETIME_TRUNC", "FORMAT_DATETIME", "PARSE_DATETIME",
+        "CURRENT_TIME", "FORMAT_TIME", "PARSE_TIME", "TIME", "TIME_ADD", "TIME_DIFF", "TIME_SUB", "TIME_TRUNC",
+        "CURRENT_TIMESTAMP", "FORMAT_TIMESTAMP", "PARSE_TIMESTAMP", "TIMESTAMP", "TIMESTAMP_ADD",
+        "TIMESTAMP_BUCKET", "TIMESTAMP_DIFF", "TIMESTAMP_MICROS", "TIMESTAMP_MILLIS", "TIMESTAMP_SECONDS",
+        "TIMESTAMP_SUB", "TIMESTAMP_TRUNC", "UNIX_MICROS", "UNIX_MILLIS", "UNIX_SECONDS",
+        "JUSTIFY_DAYS", "JUSTIFY_HOURS", "JUSTIFY_INTERVAL", "MAKE_INTERVAL",
+        // Debugging & encryption
+        "ERROR", "DETERMINISTIC_DECRYPT_BYTES", "DETERMINISTIC_DECRYPT_STRING", "DETERMINISTIC_ENCRYPT",
+        // Geography
+        "ST_ANGLE", "ST_AREA", "ST_ASBINARY", "ST_ASGEOJSON", "ST_ASTEXT", "ST_AZIMUTH", "ST_BOUNDARY",
+        "ST_BOUNDINGBOX", "ST_BUFFER", "ST_BUFFERWITHTOLERANCE", "ST_CENTROID", "ST_CENTROID_AGG",
+        "ST_CLOSESTPOINT", "ST_CLUSTERDBSCAN", "ST_CONTAINS", "ST_CONVEXHULL", "ST_COVEREDBY", "ST_COVERS",
+        "ST_DIFFERENCE", "ST_DIMENSION", "ST_DISJOINT", "ST_DISTANCE", "ST_DUMP", "ST_DWITHIN", "ST_ENDPOINT",
+        "ST_EQUALS", "ST_EXTENT", "ST_EXTERIORRING", "ST_GEOGFROM", "ST_GEOGFROMGEOJSON", "ST_GEOGFROMTEXT",
+        "ST_GEOGFROMWKB", "ST_GEOGPOINT", "ST_GEOGPOINTFROMGEOHASH", "ST_GEOHASH", "ST_GEOMETRYTYPE",
+        "ST_HAUSDORFFDISTANCE", "ST_INTERIORRINGS", "ST_INTERSECTION", "ST_INTERSECTS", "ST_INTERSECTSBOX",
+        "ST_ISCLOSED", "ST_ISCOLLECTION", "ST_ISEMPTY", "ST_ISRING", "ST_LENGTH", "ST_LINEINTERPOLATEPOINT",
+        "ST_LINELOCATEPOINT", "ST_LINESUBSTRING", "ST_MAKELINE", "ST_MAKEPOLYGON", "ST_MAKEPOLYGONORIENTED",
+        "ST_MAXDISTANCE", "ST_NPOINTS", "ST_NUMGEOMETRIES", "ST_NUMPOINTS", "ST_PERIMETER", "ST_POINTN",
+        "ST_REGIONSTATS", "ST_SIMPLIFY", "ST_SNAPTOGRID", "ST_STARTPOINT", "ST_TOUCHES", "ST_UNION",
+        "ST_UNION_AGG", "ST_WITHIN", "ST_X", "ST_Y",
+        // Hash
+        "FARM_FINGERPRINT", "MD5", "SHA1", "SHA256", "SHA512",
+        // JSON
+        "BOOL", "FLOAT64", "INT64", "JSON_ARRAY", "JSON_ARRAY_APPEND", "JSON_ARRAY_INSERT", "JSON_EXTRACT",
+        "JSON_EXTRACT_ARRAY", "JSON_EXTRACT_SCALAR", "JSON_EXTRACT_STRING_ARRAY", "JSON_KEYS", "JSON_OBJECT",
+        "JSON_QUERY", "JSON_QUERY_ARRAY", "JSON_REMOVE", "JSON_SET", "JSON_STRIP_NULLS", "JSON_TYPE",
+        "JSON_VALUE", "JSON_VALUE_ARRAY", "LAX_BOOL", "LAX_FLOAT64", "LAX_INT64", "LAX_STRING", "PARSE_JSON",
+        "STRING", "TO_JSON", "TO_JSON_STRING",
+        // Math
+        "ABS", "ACOS", "ACOSH", "ASIN", "ASINH", "ATAN", "ATAN2", "ATANH", "CBRT", "CEIL", "CEILING", "COS",
+        "COSH", "COSINE_DISTANCE", "COT", "COTH", "CSC", "CSCH", "DIV", "EUCLIDEAN_DISTANCE", "EXP", "FLOOR",
+        "GREATEST", "IEEE_DIVIDE", "IS_INF", "IS_NAN", "LEAST", "LN", "LOG", "LOG10", "MOD", "POW", "POWER",
+        "RAND", "RANGE_BUCKET", "ROUND", "SAFE_ADD", "SAFE_DIVIDE", "SAFE_MULTIPLY", "SAFE_NEGATE",
+        "SAFE_SUBTRACT", "SEC", "SECH", "SIGN", "SIN", "SINH", "SQRT", "TAN", "TANH", "TRUNC",
+        // Navigation & numbering
+        "FIRST_VALUE", "LAG", "LAST_VALUE", "LEAD", "NTH_VALUE", "PERCENTILE_CONT", "PERCENTILE_DISC",
+        "CUME_DIST", "DENSE_RANK", "NTILE", "PERCENT_RANK", "RANK", "ROW_NUMBER",
+        // Range
+        "GENERATE_RANGE_ARRAY", "RANGE", "RANGE_CONTAINS", "RANGE_END", "RANGE_INTERSECT", "RANGE_OVERLAPS",
+        "RANGE_SESSIONIZE", "RANGE_START",
+        // Search, security & statistical
+        "SEARCH", "TEXT_ANALYZE", "SESSION_USER", "CORR", "COVAR_POP", "COVAR_SAMP", "STDDEV", "STDDEV_POP",
+        "STDDEV_SAMP", "VAR_POP", "VAR_SAMP", "VARIANCE",
+        // String
+        "ASCII", "BYTE_LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH", "CHR", "CODE_POINTS_TO_BYTES",
+        "CODE_POINTS_TO_STRING", "COLLATE", "CONCAT", "CONTAINS_SUBSTR", "EDIT_DISTANCE", "ENDS_WITH",
+        "FORMAT", "FROM_BASE32", "FROM_BASE64", "FROM_HEX", "INITCAP", "INSTR", "LEFT", "LENGTH", "LOWER",
+        "LPAD", "LTRIM", "NORMALIZE", "NORMALIZE_AND_CASEFOLD", "OCTET_LENGTH", "REGEXP_CONTAINS",
+        "REGEXP_EXTRACT", "REGEXP_EXTRACT_ALL", "REGEXP_INSTR", "REGEXP_REPLACE", "REGEXP_SUBSTR", "REPEAT",
+        "REPLACE", "REVERSE", "RIGHT", "RPAD", "RTRIM", "SAFE_CONVERT_BYTES_TO_STRING", "SOUNDEX", "SPLIT",
+        "STARTS_WITH", "STRPOS", "SUBSTR", "SUBSTRING", "TO_BASE32", "TO_BASE64", "TO_CODE_POINTS", "TO_HEX",
+        "TRANSLATE", "TRIM", "UNICODE", "UPPER",
+        // Utility & built-in TVFs
+        "GENERATE_UUID", "APPENDS", "CHANGES", "EXTERNAL_QUERY", "EXTERNAL_OBJECT_TRANSFORM", "GAP_FILL",
+        "VECTOR_SEARCH", "OBJECT_REF"
+    };
+
+    /// <summary>Built-in namespaced GoogleSQL functions (<c>NET.*</c>, <c>KEYS.*</c>, <c>AEAD.*</c>, <c>HLL_COUNT.*</c>, etc.).</summary>
+    private static readonly HashSet<string> BuiltInNamespacedFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // NET.*
+        "NET.HOST", "NET.IP_FROM_STRING", "NET.IP_NET_MASK", "NET.IP_TO_STRING", "NET.IP_TRUNC",
+        "NET.IPV4_FROM_INT64", "NET.IPV4_TO_INT64", "NET.PUBLIC_SUFFIX", "NET.REG_DOMAIN", "NET.SAFE_IP_FROM_STRING",
+        // KEYS.*
+        "KEYS.ADD_KEY_FROM_RAW_BYTES", "KEYS.KEYSET_CHAIN", "KEYS.KEYSET_FROM_JSON", "KEYS.KEYSET_LENGTH",
+        "KEYS.KEYSET_TO_JSON", "KEYS.NEW_KEYSET", "KEYS.NEW_WRAPPED_KEYSET", "KEYS.REWRAP_KEYSET",
+        "KEYS.ROTATE_KEYSET", "KEYS.ROTATE_WRAPPED_KEYSET",
+        // AEAD.*
+        "AEAD.DECRYPT_BYTES", "AEAD.DECRYPT_STRING", "AEAD.ENCRYPT", "AEAD.ENVELOPE_DECRYPT_BYTES",
+        "AEAD.ENVELOPE_DECRYPT_STRING", "AEAD.ENVELOPE_ENCRYPT",
+        // HLL_COUNT.*
+        "HLL_COUNT.EXTRACT", "HLL_COUNT.INIT", "HLL_COUNT.MERGE", "HLL_COUNT.MERGE_PARTIAL",
+        // KLL_QUANTILES.*
+        "KLL_QUANTILES.EXTRACT_FLOAT64", "KLL_QUANTILES.EXTRACT_INT64", "KLL_QUANTILES.EXTRACT_POINT_FLOAT64",
+        "KLL_QUANTILES.EXTRACT_POINT_INT64", "KLL_QUANTILES.INIT_FLOAT64", "KLL_QUANTILES.INIT_INT64",
+        "KLL_QUANTILES.MERGE_FLOAT64", "KLL_QUANTILES.MERGE_INT64", "KLL_QUANTILES.MERGE_PARTIAL",
+        "KLL_QUANTILES.MERGE_POINT_FLOAT64", "KLL_QUANTILES.MERGE_POINT_INT64",
+        // ML.* / AI.*
+        "ML.PREDICT", "ML.EVALUATE", "ML.FORECAST", "ML.EXPLAIN_PREDICT", "ML.EXPLAIN_FORECAST",
+        "ML.GLOBAL_EXPLAIN", "ML.FEATURE_IMPORTANCE", "ML.FEATURE_INFO", "ML.WEIGHTS", "ML.TRAINING_INFO",
+        "ML.TRIAL_INFO", "ML.CONFUSION_MATRIX", "ML.ROC_CURVE", "ML.CENTROIDS", "ML.DISTANCE",
+        "ML.DETECT_ANOMALIES", "ML.GENERATE_TEXT", "ML.GENERATE_EMBEDDING", "ML.UNDERSTAND_TEXT",
+        "ML.TRANSLATE", "ML.TRANSCRIBE", "ML.ANNOTATE_IMAGE", "ML.PROCESS_DOCUMENT", "ML.TRANSFORM",
+        "AI.GENERATE", "AI.GENERATE_BOOL", "AI.GENERATE_DOUBLE", "AI.GENERATE_EMBEDDING", "AI.GENERATE_INT",
+        "AI.GENERATE_TABLE", "AI.GENERATE_TEXT", "AI.FORECAST"
     };
 
     private static readonly Dictionary<string, string> CanonicalTypeMap = new(StringComparer.OrdinalIgnoreCase)
@@ -104,9 +218,62 @@ internal static class BqTokenRules
         return ApplyCase4(tok.Text, mode);
     }
 
+    public static bool IsBuiltInFunction(string name) => BuiltInFunctions.Contains(name);
+
+    /// <summary>
+    /// Returns true strictly when <paramref name="name"/> refers to a built-in GoogleSQL function
+    /// (unqualified built-in, <c>SAFE.&lt;built-in&gt;</c>, or a known built-in namespace function like
+    /// <c>NET.HOST</c> / <c>KEYS.NEW_KEYSET</c> / <c>AEAD.ENCRYPT</c>). Leaves user UDFs, TVFs,
+    /// qualified dataset paths, backticked names, unknown names, and script <c>CREATE TEMP FUNCTION</c>s untouched.
+    /// </summary>
+    public static bool IsBuiltInCallableName(BqFormatContext ctx, GoogleSqlNameNode name)
+    {
+        if (name.Segments.Count is < 1 or > 3) return false;
+        for (var i = 0; i < name.Segments.Count; i++)
+        {
+            var seg = name.Segments[i];
+            if (seg.Tokens.Count != 1) return false;
+            var tok = seg.Tokens[0];
+            if (tok.Kind != GoogleSqlTokenKind.Word || ctx.IsSentinelToken(tok))
+                return false;
+        }
+
+        if (name.Segments.Count == 1)
+        {
+            var fn = name.Segments[0].Tokens[0].Text;
+            return !ctx.DeclaredTempFunctions.Contains(fn) && BuiltInFunctions.Contains(fn);
+        }
+
+        var p0 = name.Segments[0].Tokens[0].Text;
+        var p1 = name.Segments[1].Tokens[0].Text;
+        if (name.Segments.Count == 2)
+        {
+            if (p0.Equals("SAFE", StringComparison.OrdinalIgnoreCase))
+                return !ctx.DeclaredTempFunctions.Contains(p1) && BuiltInFunctions.Contains(p1);
+            return BuiltInFunctionNamespaces.Contains(p0)
+                && BuiltInNamespacedFunctions.Contains(p0 + "." + p1);
+        }
+
+        // 3 segments: only `SAFE.<NS>.<FN>` (e.g. `SAFE.NET.IP_FROM_STRING`)
+        var p2 = name.Segments[2].Tokens[0].Text;
+        return p0.Equals("SAFE", StringComparison.OrdinalIgnoreCase)
+            && BuiltInFunctionNamespaces.Contains(p1)
+            && BuiltInNamespacedFunctions.Contains(p1 + "." + p2);
+    }
+
+    public static string FormatBuiltInFunctionToken(BqFormatContext ctx, GoogleSqlToken tok)
+    {
+        if (tok.Kind != GoogleSqlTokenKind.Word || ctx.IsSentinelToken(tok))
+            return tok.Text;
+        if (!ctx.CanCase("fnCase")) return tok.Text;
+        return ApplyCase4(tok.Text, ctx.Options.FnCase);
+    }
+
     public static string FormatFunctionName(BqFormatContext ctx, GoogleSqlToken tok)
     {
         if (tok.Kind != GoogleSqlTokenKind.Word || ctx.IsSentinelToken(tok))
+            return tok.Text;
+        if (ctx.DeclaredTempFunctions.Contains(tok.Text) || !BuiltInFunctions.Contains(tok.Text))
             return tok.Text;
         if (!ctx.CanCase("fnCase")) return tok.Text;
         return ApplyCase4(tok.Text, ctx.Options.FnCase);
@@ -363,7 +530,6 @@ internal static class BqTokenRules
         if (mode == "strip")
         {
             var rebuilt = new StringBuilder(origText.Length);
-            var changed = false;
             for (var i = 0; i < name.Segments.Count; i++)
             {
                 if (i > 0) rebuilt.Append('.');
@@ -374,16 +540,14 @@ internal static class BqTokenRules
                     if (stripped is not null)
                     {
                         rebuilt.Append(stripped);
-                        changed = true;
+                        // Record per-segment edit so LCS diff in SqlFormatVerifier matches unchanged `.` separators!
+                        ctx.RecordEdit("normalize", "bqBackticks", seg.Tokens[0].Text, stripped);
                         continue;
                     }
                 }
                 rebuilt.Append(seg.Text);
             }
-            var result = rebuilt.ToString();
-            if (changed && !string.Equals(origText, result, StringComparison.Ordinal))
-                ctx.RecordEdit("normalize", "bqBackticks", origText, result);
-            return result;
+            return rebuilt.ToString();
         }
 
         // CTE references in FROM/JOIN stay clean unquoted unless already backticked
@@ -394,27 +558,60 @@ internal static class BqTokenRules
         if (logicalSegments is null || logicalSegments.Count == 0)
             return origText;
 
-        string target;
         // M4: Wildcard (`*`), partition (`$`), and snapshot (`@`) table decorators MUST stay whole-path quoted in BigQuery!
         var hasTableDecorator = logicalSegments[^1].AsSpan().IndexOfAny('*', '$', '@') >= 0;
         if (mode == "always" || (mode == "perSegment" && hasTableDecorator))
         {
             // Whole-path BigQuery backticks: `proj.ds.tbl` (never inventing missing prefixes!)
-            target = "`" + string.Join('.', logicalSegments) + "`";
-        }
-        else if (mode == "perSegment")
-        {
-            // Per-segment BigQuery backticks: `proj`.`ds`.`tbl`
-            target = string.Join('.', logicalSegments.Select(s => "`" + s + "`"));
-        }
-        else
-        {
-            return origText;
+            var wholeTarget = "`" + string.Join('.', logicalSegments) + "`";
+            if (!string.Equals(origText, wholeTarget, StringComparison.Ordinal))
+                ctx.RecordEdit("normalize", "bqBackticks", origText, wholeTarget);
+            return wholeTarget;
         }
 
-        if (!string.Equals(origText, target, StringComparison.Ordinal))
-            ctx.RecordEdit("normalize", "bqBackticks", origText, target);
-        return target;
+        if (mode == "perSegment")
+        {
+            // Per-segment BigQuery backticks: `proj`.`ds`.`tbl`, recording edits per source segment so
+            // unchanged `.` separators match SqlFormatVerifier's LCS token diff!
+            var rebuilt = new StringBuilder(origText.Length + name.Segments.Count * 2 + 4);
+            for (var i = 0; i < name.Segments.Count; i++)
+            {
+                if (i > 0) rebuilt.Append('.');
+                var seg = name.Segments[i];
+                var segParts = ExtractSegmentLogicalParts(seg);
+                if (segParts is null || segParts.Count == 0)
+                    return origText;
+                var segTarget = string.Join('.', segParts.Select(s => "`" + s + "`"));
+                rebuilt.Append(segTarget);
+                if (!string.Equals(seg.Text, segTarget, StringComparison.Ordinal))
+                    ctx.RecordEdit("normalize", "bqBackticks", seg.Text, segTarget);
+            }
+            return rebuilt.ToString();
+        }
+
+        return origText;
+    }
+
+    private static List<string>? ExtractSegmentLogicalParts(GoogleSqlNameSegment seg)
+    {
+        if (seg.Tokens.Count == 1 && seg.Tokens[0].Kind == GoogleSqlTokenKind.BacktickIdentifier)
+        {
+            var text = seg.Tokens[0].Text;
+            if (text.Length < 2 || text[0] != '`' || text[^1] != '`') return null;
+            var inner = text[1..^1];
+            if (inner.Contains('\\') || inner.Contains('`')) return null;
+            var parts = inner.Split('.');
+            var list = new List<string>(parts.Length);
+            foreach (var p in parts)
+            {
+                if (p.Length == 0) return null;
+                list.Add(p);
+            }
+            return list;
+        }
+        var raw = seg.Text;
+        if (raw.Length == 0 || raw.Contains('`')) return null;
+        return [raw];
     }
 
     public static string RenderNameRaw(GoogleSqlNameNode name)

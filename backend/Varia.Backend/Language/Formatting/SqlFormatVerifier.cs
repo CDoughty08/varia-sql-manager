@@ -59,7 +59,8 @@ internal static class SqlFormatLexer
         var line = 1;
         var col = 1;
         var iter = 0;
-        var genericDepth = 0;
+        var genericStack = new List<(int ParenDepth, bool AllowsComma)>();
+        var parenDepth = 0;
 
         while (i < sql.Length)
         {
@@ -270,7 +271,7 @@ internal static class SqlFormatLexer
                 var two = sql.Substring(i, 2);
                 var isMultiOp = two is "<>" or "!=" or "<=" or ">=" or "||" or "::" or "|>" or "=>"
                     or "+=" or "-=" or "*=" or "/=" or "%=" or "&=" or "|=" or "^=" or "<<" or "!<" or "!>"
-                    || (two == ">>" && (dialect != SqlFormatDialect.BigQuery || genericDepth == 0));
+                    || (two == ">>" && (dialect != SqlFormatDialect.BigQuery || genericStack.Count == 0));
                 if (isMultiOp)
                 {
                     i += 2; col += 2;
@@ -282,7 +283,30 @@ internal static class SqlFormatLexer
             // 10. Single-character punctuation vs operators
             if (ch is '(' or ')' or ',' or ';' or '.' or ':' or '{' or '}' or '[' or ']')
             {
-                if (ch == ';') genericDepth = 0;
+                if (dialect == SqlFormatDialect.BigQuery)
+                {
+                    if (ch == ';')
+                    {
+                        genericStack.Clear();
+                        parenDepth = 0;
+                    }
+                    else if (ch == '(')
+                    {
+                        parenDepth++;
+                    }
+                    else if (ch == ')')
+                    {
+                        if (parenDepth > 0) parenDepth--;
+                        while (genericStack.Count > 0 && genericStack[^1].ParenDepth > parenDepth)
+                            genericStack.RemoveAt(genericStack.Count - 1);
+                        if (parenDepth == 0) genericStack.Clear();
+                    }
+                    else if (ch == ',')
+                    {
+                        while (genericStack.Count > 0 && genericStack[^1].ParenDepth == parenDepth && !genericStack[^1].AllowsComma)
+                            genericStack.RemoveAt(genericStack.Count - 1);
+                    }
+                }
                 i++; col++;
                 tokens.Add(new SqlFormatToken(SqlTokenKind.Punctuation, ch.ToString(), start, 1, startLine, startCol));
                 continue;
@@ -291,10 +315,10 @@ internal static class SqlFormatLexer
             {
                 if (dialect == SqlFormatDialect.BigQuery)
                 {
-                    if (ch == '<' && IsPrecededByBqGenericType(tokens))
-                        genericDepth++;
-                    else if (ch == '>' && genericDepth > 0)
-                        genericDepth--;
+                    if (ch == '<' && IsPrecededByBqGenericType(tokens, out var allowsComma))
+                        genericStack.Add((parenDepth, allowsComma));
+                    else if (ch == '>' && genericStack.Count > 0)
+                        genericStack.RemoveAt(genericStack.Count - 1);
                 }
                 i++; col++;
                 tokens.Add(new SqlFormatToken(SqlTokenKind.Operator, ch.ToString(), start, 1, startLine, startCol));
@@ -309,8 +333,9 @@ internal static class SqlFormatLexer
         return tokens;
     }
 
-    private static bool IsPrecededByBqGenericType(List<SqlFormatToken> tokens)
+    private static bool IsPrecededByBqGenericType(List<SqlFormatToken> tokens, out bool allowsComma)
     {
+        allowsComma = false;
         for (var k = tokens.Count - 1; k >= 0; k--)
         {
             var kind = tokens[k].Kind;
@@ -318,10 +343,25 @@ internal static class SqlFormatLexer
                 continue;
             if (kind != SqlTokenKind.Word) return false;
             var t = tokens[k].Text;
-            return t.Equals("ARRAY", StringComparison.OrdinalIgnoreCase)
-                || t.Equals("STRUCT", StringComparison.OrdinalIgnoreCase)
-                || t.Equals("RANGE", StringComparison.OrdinalIgnoreCase)
+            var isArrayOrRange = t.Equals("ARRAY", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("RANGE", StringComparison.OrdinalIgnoreCase);
+            var isStructOrTable = t.Equals("STRUCT", StringComparison.OrdinalIgnoreCase)
                 || t.Equals("TABLE", StringComparison.OrdinalIgnoreCase);
+            if (!isArrayOrRange && !isStructOrTable) return false;
+
+            // Member access (`r.range < 5`, `t.array < 1`) is a column comparison, never a generic type!
+            for (var p = k - 1; p >= 0; p--)
+            {
+                var pKind = tokens[p].Kind;
+                if (pKind is SqlTokenKind.Whitespace or SqlTokenKind.Newline or SqlTokenKind.LineComment or SqlTokenKind.BlockComment)
+                    continue;
+                if (pKind == SqlTokenKind.Punctuation && tokens[p].Text == ".")
+                    return false;
+                break;
+            }
+
+            allowsComma = isStructOrTable;
+            return true;
         }
         return false;
     }

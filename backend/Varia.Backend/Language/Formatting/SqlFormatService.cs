@@ -34,7 +34,13 @@ internal sealed class SqlFormatService
         new BigQueryFormatter()
     ];
 
-    public FormatSqlResult Format(FormatSqlArgs args, CancellationToken cancellationToken = default)
+    public FormatSqlResult Format(FormatSqlArgs args, CancellationToken cancellationToken = default) =>
+        Format(args, metadata: null, cancellationToken);
+
+    internal FormatSqlResult Format(
+        FormatSqlArgs args,
+        SqlFormatCatalogMetadata? metadata,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -56,7 +62,16 @@ internal sealed class SqlFormatService
         var options = SqlFormatOptionsParser.ParseOptions(dialect, args.Options, args.BaseVersion);
 
         var hasDialectAst = dialectFormatters.TryGetValue(dialect, out var astFormatter);
-        var inactiveRules = CapList(SqlFormatOptionsParser.ComputeInactiveRules(options, classes, hasDialectAst, hasMetadata: false), MaxInactiveRules);
+        var inactiveRules = CapList(SqlFormatOptionsParser.ComputeInactiveRules(options, classes, hasDialectAst, hasMetadata: metadata is not null), MaxInactiveRules);
+        HashSet<string>? inactiveDisabledRules = null;
+        for (var rIdx = 0; rIdx < inactiveRules.Count; rIdx++)
+        {
+            if (inactiveRules[rIdx].Reason is "requiresMetadata" or "unsupportedDialect")
+            {
+                inactiveDisabledRules ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                inactiveDisabledRules.Add(inactiveRules[rIdx].Rule);
+            }
+        }
 
         // Validate range even when input is empty or all classes are OFF so bad ranges always fail deterministically.
         var rangeSlice = SliceRange(args.Sql, args.Range, dialect, cancellationToken);
@@ -92,7 +107,8 @@ internal sealed class SqlFormatService
         var suffix = rangeSlice.Suffix;
         var baseIndent = rangeSlice.BaseIndent;
         var existingLine1IndentLen = rangeSlice.ExistingLine1IndentLen;
-        var allowTrimEndOfSlice = !isRange || suffix.Length == 0 || suffix[0] is '\r' or '\n';
+        var sliceEndsWithLineBreak = targetSlice.Length > 0 && targetSlice[^1] is '\r' or '\n';
+        var allowTrimEndOfSlice = !isRange || sliceEndsWithLineBreak || suffix.Length == 0 || suffix[0] is '\r' or '\n';
 
         var run = RunSinglePass(
             targetSlice,
@@ -101,6 +117,8 @@ internal sealed class SqlFormatService
             classes,
             behavior,
             astFormatter,
+            metadata,
+            inactiveDisabledRules,
             baseIndent,
             isRange,
             existingLine1IndentLen,
@@ -149,6 +167,8 @@ internal sealed class SqlFormatService
                             classes,
                             behavior,
                             astFormatter,
+                            metadata,
+                            inactiveDisabledRules,
                             baseIndent: "",
                             isRange: false,
                             existingLine1IndentLen: 0,
@@ -169,6 +189,8 @@ internal sealed class SqlFormatService
                         classes,
                         behavior,
                         astFormatter,
+                        metadata,
+                        inactiveDisabledRules,
                         baseIndent,
                         isRange: true,
                         existingLine1IndentLen,
@@ -267,6 +289,8 @@ internal sealed class SqlFormatService
         FormatEnabledClasses classes,
         FormatBehaviorOptions behavior,
         ISqlDialectFormatter? astFormatter,
+        SqlFormatCatalogMetadata? metadata,
+        IReadOnlySet<string>? inactiveDisabledRules,
         string baseIndent,
         bool isRange,
         int existingLine1IndentLen,
@@ -279,7 +303,7 @@ internal sealed class SqlFormatService
     {
         cancellationToken.ThrowIfCancellationRequested();
         var mask = SqlFormatSentinels.Mask(slice, dialect, cancellationToken, boundary.StartsAfterCode, boundary.SliceStartsAtLineStart);
-        var effectiveDisabledRules = MergeDisabledRules(mask.DisabledRules, boundary.InheritedDisabledRules);
+        var effectiveDisabledRules = MergeDisabledRules(MergeDisabledRules(mask.DisabledRules, boundary.InheritedDisabledRules), inactiveDisabledRules);
         var conflicts = new List<FormatSqlConflict>();
         var skippedSpans = OffsetSkippedSpans(mask.SkippedSpans, boundary.LineOffset);
         var ambiguous = new List<string>();
@@ -304,6 +328,13 @@ internal sealed class SqlFormatService
 
         if (astFormatter is not null && (classes.Layout || astFormatter.SupportsLayoutOff))
         {
+            var trailingSliceLineBreaks = isRange && classes.Layout ? CountTrailingLineBreaks(slice) : 0;
+            var startsAtStatementBoundary = !isRange
+                || !boundary.StartsAfterCode
+                || boundary.LeadingPrevSig is { Kind: SqlTokenKind.Punctuation, Text: ";" };
+            var reachesDocumentEnd = !isRange
+                || (boundary.TrailingNextSig is null && !boundary.SuffixHasProtectedSpan);
+
             var printConfig = new DocPrintConfig(
                 MaxLineWidth: options.EffectiveMaxLineWidth(editorRulerColumn),
                 UseTabs: options.EffectiveUseTabs(editorInsertSpaces),
@@ -317,7 +348,10 @@ internal sealed class SqlFormatService
                 TrimTrailingWhitespace: behavior.TrimTrailingWhitespace,
                 InsertFinalNewline: !isRange && behavior.InsertFinalNewline,
                 BaseIndent: isRange ? baseIndent : "",
-                AllowEofLineComment: allowTrimEndOfSlice);
+                AllowEofLineComment: allowTrimEndOfSlice,
+                IsRange: isRange,
+                RangeStartsAtStatementBoundary: startsAtStatementBoundary,
+                RangeReachesDocumentEnd: reachesDocumentEnd);
 
             var astResult = astFormatter.Format(
                 mask.MaskedSql,
@@ -327,7 +361,8 @@ internal sealed class SqlFormatService
                 behavior,
                 effectiveDisabledRules,
                 printConfig,
-                cancellationToken);
+                cancellationToken,
+                metadata);
 
             conflicts.AddRange(astResult.Conflicts);
             if (boundary.LineOffset > 0)
@@ -340,6 +375,23 @@ internal sealed class SqlFormatService
                 skippedSpans.AddRange(astResult.SkippedSpans);
             }
             ambiguous.AddRange(astResult.AmbiguousColumns);
+
+            if (astResult.Aborted)
+            {
+                return new SinglePassOutput(
+                    slice,
+                    Aborted: true,
+                    AbortReason: astResult.AbortReason ?? "Formatting aborted.",
+                    declaredEdits,
+                    0,
+                    conflicts,
+                    skippedSpans,
+                    ambiguous,
+                    mask.DirectivesSeen,
+                    mask.ProfileOverrideDirective,
+                    mask.ProtectedSpans,
+                    mask.Entries.Count);
+            }
 
             if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "abort")
             {
@@ -391,6 +443,16 @@ internal sealed class SqlFormatService
                     {
                         formattedMasked = formattedMasked[existingLine1IndentLen..];
                     }
+                }
+                // Preserve whole-line range trailing newline(s) so selecting lines (2,1)-(3,1) keeps its line break
+                // and never merges line 3 onto the end of line 2 (or into a trailing `-- note` comment!).
+                if (trailingSliceLineBreaks > 0 && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
+                {
+                    var keepBreaks = Math.Min(trailingSliceLineBreaks, options.MaxBlankLines + 1);
+                    var nlBuilder = new StringBuilder(formattedMasked.Length + keepBreaks * defaultLineEnding.Length);
+                    nlBuilder.Append(formattedMasked);
+                    for (var b = 0; b < keepBreaks; b++) nlBuilder.Append(defaultLineEnding);
+                    formattedMasked = nlBuilder.ToString();
                 }
                 declaredEdits.AddRange(astResult.DeclaredEdits);
             }
@@ -1566,7 +1628,8 @@ internal sealed class SqlFormatService
         IReadOnlySet<string>? InheritedDisabledRules,
         ExecArgState InitialExecState = ExecArgState.None,
         bool StartsAtBatchStart = true,
-        bool AfterGoCountPending = false)
+        bool AfterGoCountPending = false,
+        bool SuffixHasProtectedSpan = false)
     {
         public static RangeBoundaryContext FullDocument => new(
             LineOffset: 0,
@@ -1582,7 +1645,8 @@ internal sealed class SqlFormatService
             InheritedDisabledRules: null,
             InitialExecState: ExecArgState.None,
             StartsAtBatchStart: true,
-            AfterGoCountPending: false);
+            AfterGoCountPending: false,
+            SuffixHasProtectedSpan: false);
     }
 
     internal sealed record RangeSlice(
@@ -1703,6 +1767,7 @@ internal sealed class SqlFormatService
         SqlFormatToken? trailingNextRaw = null;
         SqlFormatToken? trailingNextNextRaw = null;
         var startsAfterCode = false;
+        var suffixHasProtectedSpan = false;
         var leadingExecState = ExecArgState.None;
         var leadingParenDepth = 0;
         var leadingAtLineStart = true;
@@ -1886,6 +1951,10 @@ internal sealed class SqlFormatService
                             1);
                         break;
                     }
+                    if (entry.Kind is "OFF" or "SKIP")
+                    {
+                        suffixHasProtectedSpan = true;
+                    }
                     continue;
                 }
                 if (!tok.IsTrivia && !tok.IsComment)
@@ -1935,7 +2004,8 @@ internal sealed class SqlFormatService
             InheritedDisabledRules: inheritedDisabledRules,
             InitialExecState: leadingParenDepth == 0 ? leadingExecState : ExecArgState.None,
             StartsAtBatchStart: leadingParenDepth == 0 && leadingAtBatchStart,
-            AfterGoCountPending: leadingParenDepth == 0 && leadingAfterGoCountPending);
+            AfterGoCountPending: leadingParenDepth == 0 && leadingAfterGoCountPending,
+            SuffixHasProtectedSpan: suffixHasProtectedSpan);
 
         return new RangeSlice(
             sql[..startOffset],
@@ -1947,6 +2017,31 @@ internal sealed class SqlFormatService
             EntirelyInsideProtectedToken: false,
             EnclosingSkippedSpans: [],
             Boundary: boundary);
+    }
+
+    private static int CountTrailingLineBreaks(string text)
+    {
+        var count = 0;
+        var i = text.Length - 1;
+        while (i >= 0)
+        {
+            if (text[i] == '\n')
+            {
+                count++;
+                i--;
+                if (i >= 0 && text[i] == '\r') i--;
+            }
+            else if (text[i] == '\r')
+            {
+                count++;
+                i--;
+            }
+            else
+            {
+                break;
+            }
+        }
+        return count;
     }
 
     private static int OffsetToLine(string sql, int offset)

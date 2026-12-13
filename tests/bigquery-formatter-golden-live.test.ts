@@ -200,18 +200,19 @@ describe('BigQuery / GoogleSQL formatter golden suite (QOL-07c)', () => {
     expect(hashRes.aborted).toBe(false)
     expect(hashRes.formattedSql).toBe('#standardSQL\n# #Name="Sales"\n########\n-- normal note\nSELECT 1;')
 
-    // 5. identCase skips unaliased SELECT outputs, aliases, CTE names, DDL defs, and BigQuery table paths
+    // 5. identCase is reported inactive (requiresMetadata) without catalog metadata and leaves identifiers untouched
     const identRes = await formatBigQuery(
       'WITH MyCte AS (SELECT UnaliasedCol, InnerCol AS OutputAlias FROM `MyProj.MyDs.MyTbl` WHERE FilterCol = 1) SELECT UnaliasedCol, OtherCol AS FinalAlias FROM MyCte WHERE WhereCol = 2;',
       { overrides: { identCase: 'lower', colLayout: 'inline', cteColLayout: 'inline', nlAfterSelect: false } }
     )
     expect(identRes.aborted).toBe(false)
+    expect(identRes.report.inactiveRules).toContainEqual({ rule: 'identCase', reason: 'requiresMetadata' })
     expect(identRes.formattedSql).toContain('WITH MyCte AS (')
-    expect(identRes.formattedSql).toContain('SELECT UnaliasedCol, innercol AS OutputAlias')
+    expect(identRes.formattedSql).toContain('SELECT UnaliasedCol, InnerCol AS OutputAlias')
     expect(identRes.formattedSql).toContain('FROM `MyProj.MyDs.MyTbl`')
-    expect(identRes.formattedSql).toContain('WHERE filtercol = 1')
-    expect(identRes.formattedSql).toContain('SELECT UnaliasedCol, othercol AS FinalAlias')
-    expect(identRes.formattedSql).toContain('WHERE wherecol = 2;')
+    expect(identRes.formattedSql).toContain('WHERE FilterCol = 1')
+    expect(identRes.formattedSql).toContain('SELECT UnaliasedCol, OtherCol AS FinalAlias')
+    expect(identRes.formattedSql).toContain('WHERE WhereCol = 2;')
 
     // 6. JS UDF body untouched verbatim + DDL OPTIONS measured independently of PARTITION BY / CLUSTER BY
     const ddlUdf = [
@@ -284,5 +285,74 @@ describe('BigQuery / GoogleSQL formatter golden suite (QOL-07c)', () => {
     expect(res.formattedSql).toContain('\tLEFT JOIN u')
     expect(res.formattedSql).toContain('\t  QUALIFY ')
     expect(res.formattedSql).toContain('\t    LIMIT 5')
+  })
+
+  it('guards PR #987 review regressions over real IPC (UDF/TVF fnCase, fmt:skip last line, default range semicolons & newlines, dotted backticks, leading-comma comment, deep subscript chains)', async () => {
+    // 1. fnCase preserves mixed-case temp UDFs, persistent UDFs, and TVFs while casing built-ins
+    const udfRes = await formatBigQuery(
+      'create temp function AddOne(x int64) as (x + 1); select AddOne(1), ds.my_udf(2), sum(x) from ds.my_tvf(1);'
+    )
+    expect(udfRes.aborted).toBe(false)
+    expect(udfRes.report.verified).toBe(true)
+    expect(udfRes.formattedSql).toContain('AddOne(1)')
+    expect(udfRes.formattedSql).toContain('ds.my_udf(2)')
+    expect(udfRes.formattedSql).toContain('ds.my_tvf(1)')
+    expect(udfRes.formattedSql).toContain('SUM(x)')
+
+    // 2. -- fmt: skip on the last line of a statement under default and bigquery-standard profiles
+    const skipInput = 'select a,\n  b -- fmt: skip\nfrom t;'
+    const skipDef = await formatBigQuery(skipInput)
+    expect(skipDef.aborted).toBe(false)
+    expect(skipDef.report.verified).toBe(true)
+    expect(skipDef.report.idempotent).toBe(true)
+    expect(skipDef.formattedSql).not.toContain(';;')
+
+    const skipStd = await formatBigQuery(skipInput, { profileId: 'bigquery-standard' })
+    expect(skipStd.aborted).toBe(false)
+    expect(skipStd.report.verified).toBe(true)
+    expect(skipStd.report.idempotent).toBe(true)
+    expect(skipStd.formattedSql).not.toContain(';,')
+
+    // 3. Range formatting under default semicolons and whole-line selection with trailing comment
+    const wholeLineRes = await formatBigQuery(
+      'select 1;\nselect   c from u; -- note\nselect 2;',
+      { range: { startLine: 2, startColumn: 1, endLine: 3, endColumn: 1 } }
+    )
+    expect(wholeLineRes.aborted).toBe(false)
+    expect(wholeLineRes.report.verified).toBe(true)
+    expect(wholeLineRes.formattedSql).toContain('-- note\nselect 2;')
+
+    const midFinalOpt = await formatBigQuery(
+      'select 1;\nselect   c from u;\nselect 2;',
+      { profileId: 'bigquery-standard', range: { startLine: 2, startColumn: 1, endLine: 2, endColumn: 19 } }
+    )
+    expect(midFinalOpt.aborted).toBe(false)
+    expect(midFinalOpt.report.verified).toBe(true)
+    expect(midFinalOpt.formattedSql).toContain('FROM u;\nselect 2;')
+
+    // 4. Comment before a leading comma
+    const leadCmt = await formatBigQuery('select a -- one\n -- two\n, b from t')
+    expect(leadCmt.aborted).toBe(false)
+    expect(leadCmt.report.verified).toBe(true)
+    expect(leadCmt.report.idempotent).toBe(true)
+    expect(leadCmt.formattedSql).toContain('-- one')
+    expect(leadCmt.formattedSql).toContain('-- two')
+
+    // 5. Dotted path bqBackticks perSegment & strip
+    const perSeg = await formatBigQuery('select * from ds.t;', { overrides: { bqBackticks: 'perSegment' } })
+    expect(perSeg.aborted).toBe(false)
+    expect(perSeg.report.verified).toBe(true)
+    expect(perSeg.formattedSql).toContain('FROM `ds`.`t`;')
+
+    const stripDotted = await formatBigQuery('select * from `ds`.`t`;', { overrides: { bqBackticks: 'strip' } })
+    expect(stripDotted.aborted).toBe(false)
+    expect(stripDotted.report.verified).toBe(true)
+    expect(stripDotted.formattedSql).toContain('FROM ds.t;')
+
+    // 6. Deep 3,000-link subscript chain survives over live IPC without crashing the sidecar
+    const deepSub = `select a${'[0]'.repeat(3000)} from t;`
+    const deepRes = await formatBigQuery(deepSub, { overrides: { colLayout: 'inline', nlAfterSelect: false } })
+    expect(deepRes.aborted).toBe(false)
+    expect(deepRes.report.verified).toBe(true)
   })
 })

@@ -1,6 +1,9 @@
+using System.Runtime.CompilerServices;
 using Varia.Backend.BigQuery;
 
 namespace Varia.Backend.Language.Formatting.BigQueryFormatterRules;
+
+internal sealed class BqStackDepthExceededException() : Exception("Formatting aborted: SQL nesting exceeded safe stack depth.");
 
 /// <summary>
 /// Per-format-pass context shared across BigQuery CST/Doc-IR rule modules.
@@ -10,6 +13,11 @@ namespace Varia.Backend.Language.Formatting.BigQueryFormatterRules;
 /// </summary>
 internal sealed class BqFormatContext
 {
+    private static readonly HashSet<string> MetadataBackedRewriteRules = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "identCase", "autoGenAliases", "qualifyColumns", "qualifyDefaultSchema"
+    };
+
     public SqlFormatResolvedOptions Options { get; }
     public FormatEnabledClasses Classes { get; }
     public FormatBehaviorOptions Behavior { get; }
@@ -17,6 +25,8 @@ internal sealed class BqFormatContext
     public DocPrintConfig PrintConfig { get; }
     public string SentinelPrefix { get; }
     public CancellationToken CancellationToken { get; }
+    public SqlFormatCatalogMetadata? Metadata { get; }
+    public bool HasMetadata => Metadata is not null;
     public string PrevailingKeywordCase { get; }
 
     public List<DeclaredTokenEdit> DeclaredEdits { get; } = [];
@@ -27,6 +37,9 @@ internal sealed class BqFormatContext
 
     /// <summary>Declared script variables mapped case-insensitively to their declared casing (colliding declarations excluded).</summary>
     public Dictionary<string, string> DeclaredVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Unqualified user-defined function / TVF names declared in this script via <c>CREATE [TEMP] [TABLE] FUNCTION</c>.</summary>
+    public HashSet<string> DeclaredTempFunctions { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Known in-scope CTE names and their projected column sets (null columns = unknown / contains *).</summary>
     public Dictionary<string, HashSet<string>?> ActiveCteColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -42,7 +55,8 @@ internal sealed class BqFormatContext
         FormatBehaviorOptions behavior,
         IReadOnlySet<string> disabledRules,
         DocPrintConfig printConfig,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SqlFormatCatalogMetadata? metadata = null)
     {
         Options = options;
         Classes = classes;
@@ -51,8 +65,9 @@ internal sealed class BqFormatContext
         PrintConfig = printConfig;
         SentinelPrefix = sentinelPrefix;
         CancellationToken = cancellationToken;
+        Metadata = metadata;
         PrevailingKeywordCase = DetectPrevailingKeywordCase(script, sentinelPrefix, cancellationToken);
-        CollectDeclaredVariables(script, cancellationToken);
+        CollectDeclaredVariablesAndTempFunctions(script, cancellationToken);
     }
 
     public void Tick()
@@ -61,15 +76,31 @@ internal sealed class BqFormatContext
             CancellationToken.ThrowIfCancellationRequested();
     }
 
+    /// <summary>Fail-closed execution stack guard so pathological deep AST nesting can never crash the backend process.</summary>
+    public static void EnsureStack()
+    {
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new BqStackDepthExceededException();
+    }
+
     public void FlushMetrics() => SqlFormatMetrics.AddWork(_workCounter);
 
     public bool IsRuleEnabled(string ruleKey) => !DisabledRules.Contains(ruleKey);
     public bool CanCase(string ruleKey) => Classes.Casing && IsRuleEnabled(ruleKey);
     public bool CanNormalize(string ruleKey) => Classes.Normalize && IsRuleEnabled(ruleKey);
-    public bool CanRewrite(string ruleKey) => Classes.Rewrite && IsRuleEnabled(ruleKey);
+    public bool CanRewrite(string ruleKey) =>
+        Classes.Rewrite
+        && IsRuleEnabled(ruleKey)
+        && (!MetadataBackedRewriteRules.Contains(ruleKey) || HasMetadata);
 
     public bool IsSentinelText(string text) =>
         !string.IsNullOrEmpty(SentinelPrefix) && text.Contains(SentinelPrefix, StringComparison.Ordinal);
+
+    /// <summary>True when <paramref name="text"/> is a <c>-- fmt: skip</c> or <c>-- fmt: off</c> protected span sentinel.</summary>
+    public bool IsProtectedSpanSentinel(string text) =>
+        !string.IsNullOrEmpty(SentinelPrefix)
+        && text.Contains(SentinelPrefix, StringComparison.Ordinal)
+        && (text.Contains("_SKIP_", StringComparison.Ordinal) || text.Contains("_OFF_", StringComparison.Ordinal));
 
     public bool IsSentinelToken(GoogleSqlToken tok) =>
         tok.Kind == GoogleSqlTokenKind.Word
@@ -198,7 +229,7 @@ internal sealed class BqFormatContext
         return "upper";
     }
 
-    private void CollectDeclaredVariables(GoogleSqlScript script, CancellationToken ct)
+    private void CollectDeclaredVariablesAndTempFunctions(GoogleSqlScript script, CancellationToken ct)
     {
         HashSet<string>? colliding = null;
         var stack = new Stack<GoogleSqlStatementNode>();
@@ -267,8 +298,16 @@ internal sealed class BqFormatContext
                         for (var j = cs.WhenClauses[i].Statements.Count - 1; j >= 0; j--)
                             stack.Push(cs.WhenClauses[i].Statements[j]);
                     break;
-                case GoogleSqlCreateStatement create when create.ProcedureBody is not null:
-                    stack.Push(create.ProcedureBody);
+                case GoogleSqlCreateStatement create:
+                    if (create.ObjectKindKeywords.Any(k => k.IsKeyword("FUNCTION"))
+                        && create.Name.Segments.Count == 1
+                        && create.Name.Segments[0].Tokens.Count == 1
+                        && create.Name.Segments[0].Tokens[0].Kind == GoogleSqlTokenKind.Word)
+                    {
+                        DeclaredTempFunctions.Add(create.Name.Segments[0].Tokens[0].Text);
+                    }
+                    if (create.ProcedureBody is not null)
+                        stack.Push(create.ProcedureBody);
                     break;
             }
         }
