@@ -142,6 +142,16 @@ internal static class BqTokenRules
         ["BIGDECIMAL"] = "BIGNUMERIC"
     };
 
+    private static readonly HashSet<string> BuiltInTypeNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "INT64", "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "BYTEINT",
+        "FLOAT64", "FLOAT", "NUMERIC", "DECIMAL", "BIGNUMERIC", "BIGDECIMAL",
+        "BOOL", "BOOLEAN", "STRING", "BYTES", "DATE", "DATETIME", "TIME", "TIMESTAMP",
+        "INTERVAL", "JSON", "GEOGRAPHY", "ARRAY", "STRUCT", "RANGE", "ANY"
+    };
+
+    public static bool IsBuiltInTypeName(string name) => BuiltInTypeNames.Contains(name);
+
     /// <summary>Formats a keyword token according to <c>kwCase</c>, <c>asCase</c>, and <c>kwCaseOverrides</c>.</summary>
     public static string FormatKeyword(BqFormatContext ctx, GoogleSqlToken tok)
     {
@@ -513,7 +523,11 @@ internal static class BqTokenRules
     /// (<c>preserve | always | perSegment | strip</c>) purely as quoting without ever inventing prefixes
     /// or altering BigQuery project/dataset/table identifier casing.
     /// </summary>
-    public static string FormatTableName(BqFormatContext ctx, GoogleSqlNameNode name, bool isCteReference = false)
+    public static string FormatTableName(
+        BqFormatContext ctx,
+        GoogleSqlNameNode name,
+        bool isCteReference = false,
+        bool isCorrelatedRangeVarPath = false)
     {
         var origText = RenderNameRaw(name);
         if (!ctx.CanNormalize("bqBackticks") || ctx.Options.BqBackticks == "preserve")
@@ -552,6 +566,12 @@ internal static class BqTokenRules
 
         // CTE references in FROM/JOIN stay clean unquoted unless already backticked
         if (isCteReference) return origText;
+
+        // MF4: Never whole-path quote a correlated array/struct path whose first segment names a visible range variable
+        // (e.g. `FROM ds.orders o, o.line_items li` or `(SELECT SUM(x) FROM o.items)`), because `` `o.line_items` ``
+        // changes BigQuery resolution to dataset `o`, table `line_items`!
+        if (isCorrelatedRangeVarPath && mode == "always")
+            return origText;
 
         // Decompose into logical unquoted segments
         var logicalSegments = ExtractLogicalPathSegments(name);

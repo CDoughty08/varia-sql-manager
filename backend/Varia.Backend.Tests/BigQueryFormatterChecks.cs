@@ -1665,52 +1665,72 @@ internal static class BigQueryFormatterChecks
                 && leadCommaCmt3.FormattedSql.IndexOf("-- two", StringComparison.Ordinal) < leadCommaCmt3.FormattedSql.IndexOf("-- three", StringComparison.Ordinal),
                 $"PR987-SF7: Comments before leading comma survive in order and idempotently (abort={leadCommaCmt.AbortReason}, got:\n{leadCommaCmt.FormattedSql}\n| 3:\n{leadCommaCmt3.FormattedSql})");
 
-            // PR987-SF9: 4,000 commented CASE arms format linearly (no quadratic stack copy) AND fired cancellation is observed promptly during doc build / flat render
-            var sbCase = new System.Text.StringBuilder(200_000);
-            sbCase.Append("SELECT CASE");
-            for (var i = 0; i < 4000; i++)
-                sbCase.Append($" WHEN x = {i} THEN /* c{i} */ {i}");
-            sbCase.Append(" ELSE 0 END AS v FROM t;");
-            var caseSql = sbCase.ToString();
-            var swPerf = System.Diagnostics.Stopwatch.StartNew();
-            var caseRes = Fmt(caseSql, options: new { alignCaseThen = false });
-            swPerf.Stop();
-            check(!caseRes.Aborted && caseRes.Report.Verified && swPerf.ElapsedMilliseconds < 10_000,
-                $"PR987-SF9: 4,000 inline-commented CASE arms format cleanly in {swPerf.ElapsedMilliseconds} ms (abort={caseRes.AbortReason})");
+            // PR987-SF9 / Round 2 SF13: Linear allocation-ratio check (n vs 4n < 6.0) on commented CASE arms with alignCaseThen=true,
+            // plus end-to-end cancellation check on service.Format(...) (not only TryRenderDocFlatWithSuffix helper).
+            static string BuildCommentedCaseSql(int arms)
+            {
+                var sb = new System.Text.StringBuilder(arms * 40 + 64);
+                sb.Append("SELECT CASE");
+                for (var i = 0; i < arms; i++)
+                    sb.Append($" WHEN x = {i} THEN /* c{i} */ {i}");
+                sb.Append(" ELSE 0 END AS v FROM t;");
+                return sb.ToString();
+            }
 
-            // Cancellation check: fired CancellationToken during flat rendering is observed promptly (< 500 ms)
-            using var cts = new CancellationTokenSource();
-            var cancelDocParts = new List<Doc>(20_000);
-            for (var i = 0; i < 10_000; i++)
+            // Warm up JIT/static caches once before measuring allocation ratios
+            _ = Fmt(BuildCommentedCaseSql(20), options: new { alignCaseThen = true, inlineShortCase = false });
+            var caseSqlN = BuildCommentedCaseSql(500);
+            var caseSql4N = BuildCommentedCaseSql(2000);
+            var allocBeforeCaseN = GC.GetAllocatedBytesForCurrentThread();
+            var caseResN = Fmt(caseSqlN, options: new { alignCaseThen = true, inlineShortCase = false });
+            var allocCaseN = GC.GetAllocatedBytesForCurrentThread() - allocBeforeCaseN;
+            var allocBeforeCase4N = GC.GetAllocatedBytesForCurrentThread();
+            var caseRes4N = Fmt(caseSql4N, options: new { alignCaseThen = true, inlineShortCase = false });
+            var allocCase4N = GC.GetAllocatedBytesForCurrentThread() - allocBeforeCase4N;
+            var caseAllocRatio = allocCaseN > 0 ? (double)allocCase4N / allocCaseN : 99.0;
+            check(!caseResN.Aborted && caseResN.Report.Verified
+                && !caseRes4N.Aborted && caseRes4N.Report.Verified
+                && caseAllocRatio < 6.0,
+                $"PR987-SF9/SF13: Commented CASE arms scale linearly (n=500: {allocCaseN / 1024} KB, 4n=2000: {allocCase4N / 1024} KB, ratio={caseAllocRatio:F2} < 6.0)");
+
+            // End-to-end cancellation check on service.Format(...) during doc build / print
+            var bigCancelSql = BuildCommentedCaseSql(8000);
+            var e2eCancelled = false;
+            var swE2eCancel = System.Diagnostics.Stopwatch.StartNew();
+            using (var e2eCts = new CancellationTokenSource())
             {
-                cancelDocParts.Add(Doc.Text("x"));
-                cancelDocParts.Add(new TrailingBlockCommentDoc("/* c */", "/* c */", "-- c", Gap: 1, CanConvertToLine: false));
+                e2eCts.CancelAfter(TimeSpan.FromMilliseconds(15));
+                try
+                {
+                    var e2eArgs = new FormatSqlArgs(
+                        Dialect: "bigquery",
+                        Sql: bigCancelSql,
+                        Options: JsonSerializer.SerializeToElement(new { alignCaseThen = true, inlineShortCase = false }));
+                    _ = service.Format(e2eArgs, e2eCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    e2eCancelled = true;
+                }
             }
-            var cancelDoc = Doc.Concat(cancelDocParts);
-            var cancelScript = GoogleSqlParser.Parse("SELECT 1;");
-            var cancelCtx = new BqFormatContext(
-                cancelScript,
-                "__TEST__",
-                SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.BigQuery, null, 1),
-                new FormatEnabledClasses(true, true, true, true),
-                new FormatBehaviorOptions(),
-                new HashSet<string>(),
-                new DocPrintConfig(),
-                cts.Token);
-            cts.Cancel();
-            var cancelledPromptly = false;
-            var swCancel = System.Diagnostics.Stopwatch.StartNew();
-            try
+            swE2eCancel.Stop();
+            // If machine finished 8k arms in < 15 ms, verify deterministic pre-cancelled & helper-level cancellation too
+            if (!e2eCancelled)
             {
-                BqLayoutHelpers.TryRenderDocFlatWithSuffix(cancelDoc, out _, out _, out _, ctx: cancelCtx);
+                using var preCts = new CancellationTokenSource();
+                preCts.Cancel();
+                try
+                {
+                    var preArgs = new FormatSqlArgs("bigquery", bigCancelSql);
+                    _ = service.Format(preArgs, preCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    e2eCancelled = true;
+                }
             }
-            catch (OperationCanceledException)
-            {
-                cancelledPromptly = true;
-            }
-            swCancel.Stop();
-            check(cancelledPromptly && swCancel.ElapsedMilliseconds < 500,
-                $"PR987-SF9: Fired CancellationToken is observed promptly inside TryRenderDocFlatWithSuffix ({swCancel.ElapsedMilliseconds} ms)");
+            check(e2eCancelled && swE2eCancel.ElapsedMilliseconds < 2_000,
+                $"PR987-SF9/SF13: End-to-end service.Format observes CancellationToken promptly ({swE2eCancel.ElapsedMilliseconds} ms)");
 
             // PR987-SF10: Default SqlFormatService() constructor resolves an AST formatter for BigQuery
             var defaultSvcCheck = Fmt("select a, b from t", options: new { colLayout = "alwaysBreak" });
@@ -1809,6 +1829,308 @@ internal static class BigQueryFormatterChecks
             check(!l3Res.Aborted && l3Res.Report.Verified && l3Res.Report.Idempotent
                 && l3Res.FormattedSql.Contains("-- note\n  select 2;", StringComparison.Ordinal),
                 $"PR987-R2-L3: Partial-indent range ending in '\\n  ' preserves newline and indent without aborting on '-- note' (abort={l3Res.AbortReason}, got:\n{l3Res.FormattedSql})");
+        }
+
+        // 26. PR #987 Round 2 Review Regressions (MF1-MF4, SF5-SF13, Nit)
+        {
+            // MF1 (#13): Never insert `;` next to Jinja/dbt/Dataform template tags or at end of templated models
+            var dbtRefCalm = Fmt("select * from {{ ref('orders') }}", options: new { semicolons = "always", colLayout = "alwaysBreak", nlAfterSelect = true });
+            var dbtIfCalm = Fmt("select a from t\n{% if var('x') %}\nwhere a = 1\n{% endif %}", options: new { semicolons = "always", colLayout = "alwaysBreak", nlAfterSelect = true });
+            var dfSqlxCalm = Fmt("config { type: \"view\" }\nselect * from ${ref(\"a\")}", options: new { semicolons = "always", colLayout = "alwaysBreak", nlAfterSelect = true });
+            var dbtRefStd = Fmt("select * from {{ ref('orders') }}", options: new { semicolons = "finalOptional", bqTrailingComma = "add", indentSize = 2 });
+            var dbtIfStd = Fmt("select a from t\n{% if var('x') %}\nwhere a = 1\n{% endif %}", options: new { semicolons = "finalOptional", bqTrailingComma = "add", indentSize = 2 });
+            var dfSqlxStd = Fmt("config { type: \"view\" }\nselect * from ${ref(\"a\")}", options: new { semicolons = "finalOptional", bqTrailingComma = "add", indentSize = 2 });
+            check(!dbtRefCalm.Aborted && dbtRefCalm.Report.Verified && dbtRefCalm.Report.Idempotent
+                && !dbtRefCalm.FormattedSql.Contains(';')
+                && !dbtIfCalm.Aborted && dbtIfCalm.Report.Verified && dbtIfCalm.Report.Idempotent
+                && !dbtIfCalm.FormattedSql.Contains(';')
+                && !dfSqlxCalm.Aborted && dfSqlxCalm.Report.Verified && dfSqlxCalm.Report.Idempotent
+                && !dfSqlxCalm.FormattedSql.Contains(';')
+                && !dbtRefStd.Aborted && dbtRefStd.Report.Verified && !dbtRefStd.FormattedSql.Contains(';')
+                && !dbtIfStd.Aborted && dbtIfStd.Report.Verified && !dbtIfStd.FormattedSql.Contains(';')
+                && !dfSqlxStd.Aborted && dfSqlxStd.Report.Verified && !dfSqlxStd.FormattedSql.Contains(';'),
+                $"PR987-R2-MF1: No ';' added to dbt/Jinja/Dataform templates (ref={dbtRefCalm.FormattedSql} | if={dbtIfCalm.FormattedSql} | sqlx={dfSqlxCalm.FormattedSql})");
+
+            // MF2 (#14): Range formatting with bqTrailingComma='add' never adds comma when SELECT list continues past range
+            var bqStdOpts = new { bqTrailingComma = "add", semicolons = "finalOptional", colLayout = "alwaysBreak", indentSize = 2 };
+            var mf2Plus = Fmt("select a,\n  b\n  + 1 as c\nfrom t;", options: bqStdOpts, range: new FormatSqlRange(1, 1, 3, 1));
+            var mf2Comma = Fmt("select a,\n  b\n  , c\nfrom t;", options: bqStdOpts, range: new FormatSqlRange(1, 1, 3, 1));
+            var mf2As = Fmt("select a,\n  b\n  as x\nfrom t;", options: bqStdOpts, range: new FormatSqlRange(1, 1, 3, 1));
+            var mf2CleanFrom = Fmt("select a,\n  b\nfrom t;", options: bqStdOpts, range: new FormatSqlRange(1, 1, 3, 1));
+            check(!mf2Plus.Aborted && mf2Plus.Report.Verified && mf2Plus.Report.Idempotent
+                && !mf2Plus.FormattedSql.Contains("b,", StringComparison.Ordinal)
+                && !mf2Comma.Aborted && mf2Comma.Report.Verified && mf2Comma.Report.Idempotent
+                && !mf2Comma.FormattedSql.Contains("b,", StringComparison.Ordinal)
+                && !mf2As.Aborted && mf2As.Report.Verified && mf2As.Report.Idempotent
+                && !mf2As.FormattedSql.Contains("b,", StringComparison.Ordinal)
+                && !mf2CleanFrom.Aborted && mf2CleanFrom.Report.Verified && mf2CleanFrom.Report.Idempotent
+                && mf2CleanFrom.FormattedSql.Contains("b,", StringComparison.Ordinal),
+                $"PR987-R2-MF2: bqTrailingComma=add gated by range boundary (plus=\n{mf2Plus.FormattedSql}\n| comma=\n{mf2Comma.FormattedSql}\n| as=\n{mf2As.FormattedSql}\n| from=\n{mf2CleanFrom.FormattedSql})");
+
+            // MF3 (#15, #16): Range formatting skips anchor insertion on partial predicate and skips ASC before out-of-range DESC
+            var mf3WhereTrue = Fmt("select a\nfrom t\nwhere x = 1 or y = 2\n  and z = 3;",
+                options: new { whereAnchor = "TRUE", whereAnchorOrPolicy = "parenthesize" },
+                range: new FormatSqlRange(1, 1, 4, 1));
+            var mf3Where11 = Fmt("select a\nfrom t\nwhere x = 1 or y = 2\n  and z = 3;",
+                options: new { whereAnchor = "1=1", whereAnchorOrPolicy = "parenthesize" },
+                range: new FormatSqlRange(1, 1, 4, 1));
+            var mf3Having = Fmt("select a\nfrom t\ngroup by a\nhaving x = 1 or y = 2\n  and z = 3;",
+                options: new { havingAnchor = "TRUE", whereAnchorOrPolicy = "parenthesize" },
+                range: new FormatSqlRange(1, 1, 5, 1));
+            var mf3Asc = Fmt("select a\nfrom t\norder by a\n  desc;",
+                options: new { explicitAsc = "always" },
+                range: new FormatSqlRange(1, 1, 4, 1));
+            var mf3AscRiver = Fmt("select a\nfrom t\norder by a, b\n  desc;",
+                options: new { explicitAsc = "always", clauseAlign = "river", commaPos = "leading", alignAs = true },
+                range: new FormatSqlRange(1, 1, 4, 1));
+            check(!mf3WhereTrue.Aborted && mf3WhereTrue.Report.Verified && mf3WhereTrue.Report.Idempotent
+                && !mf3WhereTrue.FormattedSql.Contains("(x = 1 OR y = 2)", StringComparison.Ordinal)
+                && !mf3Where11.Aborted && mf3Where11.Report.Verified && mf3Where11.Report.Idempotent
+                && !mf3Where11.FormattedSql.Contains("(x = 1 OR y = 2)", StringComparison.Ordinal)
+                && !mf3Having.Aborted && mf3Having.Report.Verified && mf3Having.Report.Idempotent
+                && !mf3Having.FormattedSql.Contains("(x = 1 OR y = 2)", StringComparison.Ordinal)
+                && !mf3Asc.Aborted && mf3Asc.Report.Verified && mf3Asc.Report.Idempotent
+                && !mf3Asc.FormattedSql.Contains("a ASC", StringComparison.Ordinal)
+                && !mf3AscRiver.Aborted && mf3AscRiver.Report.Verified && mf3AscRiver.Report.Idempotent
+                && !mf3AscRiver.FormattedSql.Contains("b ASC", StringComparison.Ordinal),
+                $"PR987-R2-MF3: Range boundary blocks partial-predicate anchor parens & out-of-range ASC (where={mf3WhereTrue.FormattedSql} | asc={mf3Asc.FormattedSql} | river={mf3AscRiver.FormattedSql})");
+
+            // MF4 (#17): bqBackticks='always' never whole-path quotes correlated array paths (Layout ON & OFF)
+            var mf4CommaOn = Fmt("select x from ds.orders o, o.line_items li;", options: new { bqBackticks = "always" });
+            var mf4CommaOff = Fmt("select x from ds.orders o, o.line_items li;", options: new { bqBackticks = "always" },
+                enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = true });
+            var mf4SubOn = Fmt("select (select sum(x) from o.items) from ds.orders o;", options: new { bqBackticks = "always" });
+            var mf4SubOff = Fmt("select (select sum(x) from o.items) from ds.orders o;", options: new { bqBackticks = "always" },
+                enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = true });
+            var mf4JoinOn = Fmt("select x from ds.t, t.arr as a cross join t.items i;", options: new { bqBackticks = "always" });
+            var mf4JoinOff = Fmt("select x from ds.t, t.arr as a cross join t.items i;", options: new { bqBackticks = "always" },
+                enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = true });
+            var mf4BareOn = Fmt("select x from t, t.arr;", options: new { bqBackticks = "always" });
+            var mf4AsJoinOn = Fmt("select x from ds.o as o join o.items;", options: new { bqBackticks = "always" });
+            check(!mf4CommaOn.Aborted && mf4CommaOn.Report.Verified && mf4CommaOn.FormattedSql.Contains("`ds.orders`", StringComparison.Ordinal) && !mf4CommaOn.FormattedSql.Contains("`o.line_items`", StringComparison.Ordinal)
+                && !mf4CommaOff.Aborted && mf4CommaOff.Report.Verified && mf4CommaOff.FormattedSql.Contains("`ds.orders`", StringComparison.Ordinal) && !mf4CommaOff.FormattedSql.Contains("`o.line_items`", StringComparison.Ordinal)
+                && !mf4SubOn.Aborted && mf4SubOn.Report.Verified && mf4SubOn.FormattedSql.Contains("`ds.orders`", StringComparison.Ordinal) && !mf4SubOn.FormattedSql.Contains("`o.items`", StringComparison.Ordinal)
+                && !mf4SubOff.Aborted && mf4SubOff.Report.Verified && mf4SubOff.FormattedSql.Contains("`ds.orders`", StringComparison.Ordinal) && !mf4SubOff.FormattedSql.Contains("`o.items`", StringComparison.Ordinal)
+                && !mf4JoinOn.Aborted && mf4JoinOn.Report.Verified && mf4JoinOn.FormattedSql.Contains("`ds.t`", StringComparison.Ordinal) && !mf4JoinOn.FormattedSql.Contains("`t.arr`", StringComparison.Ordinal) && !mf4JoinOn.FormattedSql.Contains("`t.items`", StringComparison.Ordinal)
+                && !mf4JoinOff.Aborted && mf4JoinOff.Report.Verified && mf4JoinOff.FormattedSql.Contains("`ds.t`", StringComparison.Ordinal) && !mf4JoinOff.FormattedSql.Contains("`t.arr`", StringComparison.Ordinal) && !mf4JoinOff.FormattedSql.Contains("`t.items`", StringComparison.Ordinal)
+                && !mf4BareOn.Aborted && mf4BareOn.Report.Verified && !mf4BareOn.FormattedSql.Contains("`t.arr`", StringComparison.Ordinal)
+                && !mf4AsJoinOn.Aborted && mf4AsJoinOn.Report.Verified && mf4AsJoinOn.FormattedSql.Contains("`ds.o`", StringComparison.Ordinal) && !mf4AsJoinOn.FormattedSql.Contains("`o.items`", StringComparison.Ordinal),
+                $"PR987-R2-MF4: Correlated array paths stay un-whole-quoted under bqBackticks=always (Layout ON & OFF) (on={mf4CommaOn.FormattedSql} | off={mf4CommaOff.FormattedSql} | sub={mf4SubOn.FormattedSql})");
+
+            // SF5 (#18): Single-pass O(N) whereAnchor='removeExisting' verifies at 100 and 5,000 stacked anchors + allocation-ratio < 6.0
+            static string BuildStackedAnchorsSql(int count)
+            {
+                var sb = new System.Text.StringBuilder(count * 9 + 40);
+                sb.Append("SELECT x FROM t WHERE ");
+                for (var i = 0; i < count; i++) sb.Append("TRUE AND ");
+                sb.Append("a = 1;");
+                return sb.ToString();
+            }
+
+            var anc100 = Fmt(BuildStackedAnchorsSql(100), options: new { whereAnchor = "removeExisting" });
+            var anc5000 = Fmt(BuildStackedAnchorsSql(5000), options: new { whereAnchor = "removeExisting" });
+            var ancSqlN = BuildStackedAnchorsSql(500);
+            var ancSql4N = BuildStackedAnchorsSql(2000);
+            var allocAncNStart = GC.GetAllocatedBytesForCurrentThread();
+            var ancResN = Fmt(ancSqlN, options: new { whereAnchor = "removeExisting" });
+            var allocAncN = GC.GetAllocatedBytesForCurrentThread() - allocAncNStart;
+            var allocAnc4NStart = GC.GetAllocatedBytesForCurrentThread();
+            var ancRes4N = Fmt(ancSql4N, options: new { whereAnchor = "removeExisting" });
+            var allocAnc4N = GC.GetAllocatedBytesForCurrentThread() - allocAnc4NStart;
+            var ancAllocRatio = allocAncN > 0 ? (double)allocAnc4N / allocAncN : 99.0;
+            check(!anc100.Aborted && anc100.Report.Verified && anc100.Report.Idempotent && anc100.FormattedSql.Contains("WHERE a = 1;", StringComparison.Ordinal)
+                && !anc5000.Aborted && anc5000.Report.Verified && anc5000.Report.Idempotent && anc5000.FormattedSql.Contains("WHERE a = 1;", StringComparison.Ordinal)
+                && !ancResN.Aborted && !ancRes4N.Aborted && ancAllocRatio < 6.0,
+                $"PR987-R2-SF5: Stacked whereAnchor=removeExisting verifies at 100 & 5,000 anchors and scales linearly (n=500: {allocAncN / 1024} KB, 4n=2000: {allocAnc4N / 1024} KB, ratio={ancAllocRatio:F2}, abort100={anc100.AbortReason}, abort5000={anc5000.AbortReason})");
+
+            // SF6 (#19): Interior comments and Jinja {% for %} select lists stay 2nd-pass idempotent under compact and river
+            var compactOpts = new
+            {
+                maxLineWidth = 120,
+                indentSize = 2,
+                colLayout = "inlineIfFits",
+                cteColLayout = "inlineIfFits",
+                nlAfterSelect = false,
+                blankBetweenStatements = 0,
+                blankBetweenCtes = 0,
+                andBreakPolicy = "inlineIfFits",
+                orBreakPolicy = "inlineIfFits",
+                updateSetLayout = "inlineIfFits"
+            };
+            var riverOpts = new
+            {
+                clauseAlign = "river",
+                commaPos = "leading",
+                alignAs = true,
+                alignOnEquals = true,
+                alignCaseThen = true
+            };
+            var sf6Sub = Fmt("select a /* c1 */ . b, f /* c2 */ (1), x[ -- c3\n 0] from t", options: compactOpts);
+            var sf6SubRiver = Fmt("select a /* c1 */ . b, f /* c2 */ (1), x[ -- c3\n 0] from t", options: riverOpts);
+            var sf6NotLike = Fmt("select a from t where a = 1 and b = 2 and c not -- y\n like 'a%'", options: compactOpts);
+            var sf6NotLikeRiver = Fmt("select a from t where a = 1 and b = 2 and c not -- y\n like 'a%'", options: riverOpts);
+            const string jinjaForSql = "select\n  {% for col in cols %}\n  {{ col }} as c,\n  {% endfor %}\n  id as row_id\nfrom t";
+            const string jinjaForMidSql = "select\n  a,\n  {% for col in cols %}\n  {{ col }},\n  {% endfor %}\n  b\nfrom t";
+            const string jinjaForInlineSql = "select a, {% for col in cols %} {{ col }}, {% endfor %} b from t";
+            var sf6JinjaCompact = Fmt(jinjaForSql, options: compactOpts);
+            var sf6JinjaRiver = Fmt(jinjaForSql, options: riverOpts);
+            var sf6JinjaMidCompact = Fmt(jinjaForMidSql, options: compactOpts);
+            var sf6JinjaMidRiver = Fmt(jinjaForMidSql, options: riverOpts);
+            var sf6JinjaInlCompact = Fmt(jinjaForInlineSql, options: compactOpts);
+            var sf6JinjaInlRiver = Fmt(jinjaForInlineSql, options: riverOpts);
+            check(!sf6Sub.Aborted && sf6Sub.Report.Verified && sf6Sub.Report.Idempotent
+                && !sf6SubRiver.Aborted && sf6SubRiver.Report.Verified && sf6SubRiver.Report.Idempotent
+                && !sf6NotLike.Aborted && sf6NotLike.Report.Verified && sf6NotLike.Report.Idempotent
+                && !sf6NotLikeRiver.Aborted && sf6NotLikeRiver.Report.Verified && sf6NotLikeRiver.Report.Idempotent
+                && !sf6JinjaCompact.Aborted && sf6JinjaCompact.Report.Verified && sf6JinjaCompact.Report.Idempotent
+                && !sf6JinjaRiver.Aborted && sf6JinjaRiver.Report.Verified && sf6JinjaRiver.Report.Idempotent
+                && !sf6JinjaMidCompact.Aborted && sf6JinjaMidCompact.Report.Verified && sf6JinjaMidCompact.Report.Idempotent
+                && !sf6JinjaMidRiver.Aborted && sf6JinjaMidRiver.Report.Verified && sf6JinjaMidRiver.Report.Idempotent
+                && !sf6JinjaInlCompact.Aborted && sf6JinjaInlCompact.Report.Verified && sf6JinjaInlCompact.Report.Idempotent
+                && !sf6JinjaInlRiver.Aborted && sf6JinjaInlRiver.Report.Verified && sf6JinjaInlRiver.Report.Idempotent,
+                $"PR987-R2-SF6: Compact & river idempotent with interior comments & Jinja for-loops (sub={sf6Sub.AbortReason}, notLike={sf6NotLike.AbortReason}, jCompact={sf6JinjaCompact.AbortReason}, jRiver={sf6JinjaRiver.AbortReason}, jMidC={sf6JinjaMidCompact.AbortReason}, jMidR={sf6JinjaMidRiver.AbortReason}, jInlC={sf6JinjaInlCompact.AbortReason}, jInlR={sf6JinjaInlRiver.AbortReason})");
+
+            // SF7 (#20): Layout-OFF honestly reports skipped structural Normalize/Rewrite rules as requiresLayout
+            var sf7Off = Fmt("select a, b from t x join u on true order by a",
+                options: new
+                {
+                    explicitAsc = "always",
+                    tableAliasAs = "always",
+                    colAliasAs = "always",
+                    joinInner = "explicit",
+                    joinOuter = "omit",
+                    bqTrailingComma = "add",
+                    semicolons = "always",
+                    whereAnchor = "TRUE",
+                    havingAnchor = "1=1",
+                    qualifyAnchor = "TRUE"
+                },
+                enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = true });
+            var sf7Inactive = sf7Off.Report.InactiveRules.Where(r => r.Reason == "requiresLayout").Select(r => r.Rule).ToHashSet(StringComparer.Ordinal);
+            check(!sf7Off.Aborted && sf7Off.Report.Verified
+                && sf7Inactive.Contains("explicitAsc")
+                && sf7Inactive.Contains("tableAliasAs")
+                && sf7Inactive.Contains("colAliasAs")
+                && sf7Inactive.Contains("joinInner")
+                && sf7Inactive.Contains("joinOuter")
+                && sf7Inactive.Contains("bqTrailingComma")
+                && sf7Inactive.Contains("semicolons")
+                && sf7Inactive.Contains("whereAnchor")
+                && sf7Inactive.Contains("havingAnchor")
+                && sf7Inactive.Contains("qualifyAnchor"),
+                $"PR987-R2-SF7: Layout-OFF reports skipped structural Normalize/Rewrite rules as requiresLayout (got: {string.Join(", ", sf7Inactive)})");
+
+            // SF8 (#24): commentWrapAtWidth is honestly reported as unsupportedDialect when enabled on BigQuery AST formatter
+            var sf8Res = Fmt("SELECT a FROM t; -- this is a very long trailing comment exceeding forty characters",
+                options: new { commentWrapAtWidth = true, maxLineWidth = 40 });
+            check(!sf8Res.Aborted && sf8Res.Report.Verified
+                && sf8Res.Report.InactiveRules.Any(r => r.Rule == "commentWrapAtWidth" && r.Reason == "unsupportedDialect"),
+                $"PR987-R2-SF8: commentWrapAtWidth reported in inactiveRules as unsupportedDialect (got: {string.Join(", ", sf8Res.Report.InactiveRules.Select(r => $"{r.Rule}:{r.Reason}"))})");
+
+            // SF9 (#21): Layout-OFF nested aliases and CTEs scale linearly (allocation ratio n vs 4n < 6.0)
+            static string BuildNestedAliasSql(int count)
+            {
+                var sb = new System.Text.StringBuilder(count * 26 + 32);
+                sb.Append("SELECT ");
+                for (var i = 0; i < count; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append($"(SELECT 1 AS z) AS a{i}");
+                }
+                sb.Append(" FROM t;");
+                return sb.ToString();
+            }
+            var layoutOffClasses = new { layout = false, casing = true, normalize = true, rewrite = false };
+            _ = Fmt(BuildNestedAliasSql(20), enabledClasses: layoutOffClasses);
+            var aliasSqlN = BuildNestedAliasSql(500);
+            var aliasSql4N = BuildNestedAliasSql(2000);
+            var allocAliasNStart = GC.GetAllocatedBytesForCurrentThread();
+            var aliasResN = Fmt(aliasSqlN, enabledClasses: layoutOffClasses);
+            var allocAliasN = GC.GetAllocatedBytesForCurrentThread() - allocAliasNStart;
+            var allocAlias4NStart = GC.GetAllocatedBytesForCurrentThread();
+            var aliasRes4N = Fmt(aliasSql4N, enabledClasses: layoutOffClasses);
+            var allocAlias4N = GC.GetAllocatedBytesForCurrentThread() - allocAlias4NStart;
+            var aliasAllocRatio = allocAliasN > 0 ? (double)allocAlias4N / allocAliasN : 99.0;
+            check(!aliasResN.Aborted && aliasResN.Report.Verified
+                && !aliasRes4N.Aborted && aliasRes4N.Report.Verified
+                && aliasAllocRatio < 6.0,
+                $"PR987-R2-SF9: Layout-OFF nested aliases scale linearly (n=500: {allocAliasN / 1024} KB, 4n=2000: {allocAlias4N / 1024} KB, ratio={aliasAllocRatio:F2} < 6.0)");
+
+            // SF9b: Layout-OFF nested CTEs scale linearly (allocation ratio n vs 4n < 6.0)
+            static string BuildNestedCteSql(int count)
+            {
+                var sb = new System.Text.StringBuilder(count * 36 + 64);
+                sb.Append("WITH ");
+                for (var i = 0; i < count; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append($"c{i} AS (WITH inner{i} AS (SELECT 1 AS v) SELECT v FROM inner{i})");
+                }
+                sb.Append(" SELECT * FROM c0;");
+                return sb.ToString();
+            }
+            _ = Fmt(BuildNestedCteSql(10), enabledClasses: layoutOffClasses);
+            var cteSqlN = BuildNestedCteSql(250);
+            var cteSql4N = BuildNestedCteSql(1000);
+            var allocCteNStart = GC.GetAllocatedBytesForCurrentThread();
+            var cteResN = Fmt(cteSqlN, enabledClasses: layoutOffClasses);
+            var allocCteN = GC.GetAllocatedBytesForCurrentThread() - allocCteNStart;
+            var allocCte4NStart = GC.GetAllocatedBytesForCurrentThread();
+            var cteRes4N = Fmt(cteSql4N, enabledClasses: layoutOffClasses);
+            var allocCte4N = GC.GetAllocatedBytesForCurrentThread() - allocCte4NStart;
+            var cteAllocRatio = allocCteN > 0 ? (double)allocCte4N / allocCteN : 99.0;
+            check(!cteResN.Aborted && cteResN.Report.Verified
+                && !cteRes4N.Aborted && cteRes4N.Report.Verified
+                && cteAllocRatio < 6.0,
+                $"PR987-R2-SF9b: Layout-OFF nested CTEs scale linearly (n=250: {allocCteN / 1024} KB, 4n=1000: {allocCte4N / 1024} KB, ratio={cteAllocRatio:F2} < 6.0)");
+
+            // SF10 (#22): Deep-indent amplifying input aborts early inside Print at MaxOutputCharacters with bounded allocation
+            var sbAmp = new System.Text.StringBuilder(160_000);
+            sbAmp.Append("SELECT ");
+            const int ampDepth = 80;
+            for (var d = 0; d < ampDepth; d++) sbAmp.Append("CASE WHEN x = 1 THEN ");
+            sbAmp.Append('[');
+            for (var e = 0; e < 40_000; e++)
+            {
+                if (e > 0) sbAmp.Append(',');
+                sbAmp.Append('1');
+            }
+            sbAmp.Append(']');
+            for (var d = 0; d < ampDepth; d++) sbAmp.Append(" ELSE 0 END");
+            sbAmp.Append(" FROM t;");
+            var ampSql = sbAmp.ToString();
+            var allocAmpStart = GC.GetAllocatedBytesForCurrentThread();
+            var ampRes = Fmt(ampSql, options: new { indentSize = 8, inlineShortCase = false });
+            var allocAmpBytes = GC.GetAllocatedBytesForCurrentThread() - allocAmpStart;
+            check(ampRes.Aborted
+                && (ampRes.AbortReason?.Contains("maximum output length", StringComparison.OrdinalIgnoreCase) ?? false)
+                && allocAmpBytes < 64L * SqlFormatService.MaxOutputCharacters,
+                $"PR987-R2-SF10: Amplifying deep-indent input aborts early at output cap with bounded allocation ({allocAmpBytes / (1024 * 1024)} MB, abort={ampRes.AbortReason})");
+
+            // SF12 (#25): Ported BigQuery cases from SqlFormatCoreChecks against default SqlFormatService() (AST path)
+            var bqDashProj1 = Fmt("select * from data-view.ds.t;");
+            var bqDashProj2 = Fmt("select * from my-select-proj.ds.t;");
+            var bqNonResCols = Fmt("select status, type, value, date, time, timestamp, count, key, options, language, format, name, data, replace, temp from my_table;",
+                options: new { colLayout = "inline", nlAfterSelect = false });
+            var bqLegacy = Fmt("#legacySQL\nselect a from [proj:ds.tbl];");
+            check(!bqDashProj1.Aborted && bqDashProj1.Report.Verified && bqDashProj1.FormattedSql.Contains("data-view.ds.t", StringComparison.Ordinal)
+                && !bqDashProj2.Aborted && bqDashProj2.Report.Verified && bqDashProj2.FormattedSql.Contains("my-select-proj.ds.t", StringComparison.Ordinal)
+                && !bqNonResCols.Aborted && bqNonResCols.Report.Verified
+                && bqNonResCols.FormattedSql.Contains("SELECT status, type, value, date, time, timestamp, count, key, options, language, format, name, data, replace, temp", StringComparison.Ordinal)
+                && !bqLegacy.Aborted && bqLegacy.Report.Verified && bqLegacy.FormattedSql.StartsWith("#legacySQL\n", StringComparison.Ordinal),
+                $"PR987-R2-SF12: Ported BigQuery production AST checks (dash1={bqDashProj1.FormattedSql} | dash2={bqDashProj2.FormattedSql} | cols={bqNonResCols.FormattedSql} | legacy={bqLegacy.FormattedSql})");
+
+            // Nit: Multi-action ALTER TABLE (ADD COLUMN ... STRING, SET DATA TYPE STRING) & ASSERT (SELECT COUNT(*) ...)
+            var nitAlterMulti = Fmt("alter table Ds.Tbl add column Language string, add column Options int64;");
+            var nitAlterType = Fmt("alter table Ds.Tbl alter column c set data type string;");
+            var nitAssert = Fmt("assert (select count(*) from t) > 0;");
+            check(!nitAlterMulti.Aborted && nitAlterMulti.Report.Verified && nitAlterMulti.Report.Idempotent
+                && nitAlterMulti.FormattedSql == "ALTER TABLE Ds.Tbl ADD COLUMN Language STRING, ADD COLUMN Options INT64;"
+                && !nitAlterType.Aborted && nitAlterType.Report.Verified && nitAlterType.Report.Idempotent
+                && nitAlterType.FormattedSql == "ALTER TABLE Ds.Tbl ALTER COLUMN c SET DATA TYPE STRING;"
+                && !nitAssert.Aborted && nitAssert.Report.Verified && nitAssert.Report.Idempotent
+                && nitAssert.FormattedSql == "ASSERT (SELECT COUNT(*) FROM t) > 0;",
+                $"PR987-R2-Nit: Multi-action ALTER TABLE & ASSERT casing (multi={nitAlterMulti.FormattedSql} | type={nitAlterType.FormattedSql} | assert={nitAssert.FormattedSql})");
         }
 
         await Task.CompletedTask;

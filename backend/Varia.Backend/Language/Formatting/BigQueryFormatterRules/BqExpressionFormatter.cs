@@ -1597,7 +1597,7 @@ internal static class BqExpressionFormatter
             var s = segments[i];
             var isLastOpen = !isInsideParens && i == segments.Count - 1;
             var opForced = isLastOpen
-                ? BqLayoutHelpers.HasInternalForcedBreak(s.OperandDoc)
+                ? BqLayoutHelpers.HasInternalForcedBreak(s.OperandDoc, ctx, allowInteriorSuffix: true)
                 : s.OperandDoc.HasForcedBreak;
             if (opForced || (s.LeadingOp is not null && BqLayoutHelpers.HasAnyComment(s.LeadingOp)))
             {
@@ -1749,7 +1749,7 @@ internal static class BqExpressionFormatter
             if (i > 0) len += 5;
             if (allowTrailingSuffix && i == segments.Count - 1)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: maxW - len))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: maxW - len, allowInteriorSuffix: true))
                     return false;
                 len += flatLast.Length;
             }

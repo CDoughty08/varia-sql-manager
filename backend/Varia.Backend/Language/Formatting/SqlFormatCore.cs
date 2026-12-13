@@ -224,6 +224,9 @@ internal sealed record TrailingBlockCommentDoc(
     public override bool HasForcedBreak => false;
 }
 
+internal sealed class SqlFormatOutputLimitException(int maxChars)
+    : Exception($"Formatted SQL exceeds maximum output length of {maxChars:N0} characters.");
+
 internal sealed record DocPrintConfig(
     int MaxLineWidth = 100,
     bool UseTabs = false,
@@ -240,7 +243,9 @@ internal sealed record DocPrintConfig(
     bool AllowEofLineComment = true,
     bool IsRange = false,
     bool RangeStartsAtStatementBoundary = true,
-    bool RangeReachesDocumentEnd = true);
+    bool RangeReachesDocumentEnd = true,
+    bool RangeEndsAtClauseOrStatementBoundary = true,
+    int MaxOutputCharacters = 0);
 
 internal sealed record DocPrintResult(
     string Text,
@@ -356,7 +361,14 @@ internal static class SqlFormatCore
 
         while (stack.Count > 0)
         {
-            if ((++steps & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if ((++steps & CancelCheckMask) == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            if (config.MaxOutputCharacters > 0 && sb.Length > config.MaxOutputCharacters)
+            {
+                throw new SqlFormatOutputLimitException(config.MaxOutputCharacters);
+            }
 
             var topIndex = stack.Count - 1;
             var cmd = stack[topIndex];
@@ -516,7 +528,7 @@ internal static class SqlFormatCore
 
                 case AlignTableDoc table:
                     CommitPendingBlockAsBlock();
-                    RenderAlignTable(table, cmd.Indent, sb, pendingSuffixes, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                    RenderAlignTable(table, cmd.Indent, sb, pendingSuffixes, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim, cancellationToken);
                     break;
             }
         }
@@ -527,6 +539,9 @@ internal static class SqlFormatCore
 
         if (!lastWasVerbatim)
             TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
+
+        if (config.MaxOutputCharacters > 0 && sb.Length > config.MaxOutputCharacters)
+            throw new SqlFormatOutputLimitException(config.MaxOutputCharacters);
 
         var finalText = sb.ToString();
         if (finalText.Length > 0 && config.InsertFinalNewline && !finalText.EndsWith(config.LineEnding, StringComparison.Ordinal))
@@ -663,7 +678,8 @@ internal static class SqlFormatCore
         int baseVisualWidth,
         ref int currentCol,
         ref bool atLineStart,
-        ref bool lastWasVerbatim)
+        ref bool lastWasVerbatim,
+        CancellationToken cancellationToken)
     {
         var cap = Math.Clamp(table.MaxPaddingOverride ?? config.MaxAlignmentPadding, 8, 60);
         var policy = table.OutlierPolicyOverride ?? config.AlignOutlierPolicy;
@@ -717,6 +733,9 @@ internal static class SqlFormatCore
 
             for (var i = 0; i < group.Count; i++)
             {
+                if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+                if (config.MaxOutputCharacters > 0 && sb.Length > config.MaxOutputCharacters)
+                    throw new SqlFormatOutputLimitException(config.MaxOutputCharacters);
                 if (emittedAny)
                 {
                     FlushSuffixes(sb, pendingSuffixes, baseIndent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
@@ -1115,6 +1134,8 @@ internal static class SqlFormatCore
         var prevWasLineComment = false;
         foreach (var suffix in suffixes)
         {
+            if (config.MaxOutputCharacters > 0 && sb.Length > config.MaxOutputCharacters)
+                throw new SqlFormatOutputLimitException(config.MaxOutputCharacters);
             if (prevWasLineComment)
             {
                 // H7: Never collapse two trailing line comments onto the same line!

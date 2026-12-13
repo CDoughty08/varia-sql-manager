@@ -1,6 +1,16 @@
 namespace Varia.Backend.Language.Formatting;
 
 /// <summary>
+/// Tracks T-SQL <c>SET QUOTED_IDENTIFIER</c> state across batches and range boundaries (shared with PR #986).
+/// </summary>
+internal enum QuotedIdentifierState
+{
+    On,
+    Off,
+    Unknown
+}
+
+/// <summary>
 /// Optional catalog table metadata supplied by a connected session (or test fixture) to
 /// metadata-backed Rewrite rules (<c>qualifyColumns</c>, <c>autoGenAliases</c>,
 /// <c>qualifyDefaultSchema</c>, <c>identCase</c>).
@@ -17,19 +27,21 @@ internal sealed record SqlFormatCatalogMetadata(
     IReadOnlyList<SqlFormatCatalogTable> Tables)
 {
     private Dictionary<(string Schema, string Name), SqlFormatCatalogTable>? bySchemaAndName;
-    private Dictionary<string, SqlFormatCatalogTable?>? uniqueByName;
+    private Dictionary<string, SqlFormatCatalogTable?>? uniqueInDefaultSchema;
 
     public SqlFormatCatalogTable? FindTable(string? schema, string name)
     {
         EnsureIndex();
         var effectiveSchema = string.IsNullOrEmpty(schema) ? DefaultSchema : schema;
-        if (bySchemaAndName!.TryGetValue((effectiveSchema, name), out var exact))
-            return exact;
+        if (string.IsNullOrEmpty(effectiveSchema)) return null;
+        return bySchemaAndName!.TryGetValue((effectiveSchema, name), out var exact) ? exact : null;
+    }
 
-        if (string.IsNullOrEmpty(schema) && uniqueByName!.TryGetValue(name, out var fallback))
-            return fallback; // null sentinel indicates ambiguity across schemas
-
-        return null;
+    public SqlFormatCatalogTable? FindUniqueTableInDefaultSchema(string name)
+    {
+        EnsureIndex();
+        if (string.IsNullOrEmpty(DefaultSchema)) return null;
+        return uniqueInDefaultSchema!.TryGetValue(name, out var found) ? found : null;
     }
 
     private void EnsureIndex()
@@ -38,17 +50,20 @@ internal sealed record SqlFormatCatalogMetadata(
         var strCmp = IsCaseSensitiveOrBinary ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
         var pairCmp = new SchemaNameComparer(strCmp);
         var byPair = new Dictionary<(string Schema, string Name), SqlFormatCatalogTable>(Tables.Count, pairCmp);
-        var byName = new Dictionary<string, SqlFormatCatalogTable?>(Tables.Count, strCmp);
+        var byDefault = new Dictionary<string, SqlFormatCatalogTable?>(Tables.Count, strCmp);
 
         for (var i = 0; i < Tables.Count; i++)
         {
             var t = Tables[i];
             byPair.TryAdd((t.Schema, t.Name), t);
-            if (!byName.TryAdd(t.Name, t))
-                byName[t.Name] = null; // mark ambiguous across schemas
+            if (!string.IsNullOrEmpty(DefaultSchema) && strCmp.Equals(t.Schema, DefaultSchema))
+            {
+                if (!byDefault.TryAdd(t.Name, t))
+                    byDefault[t.Name] = null; // mark ambiguous within default schema
+            }
         }
 
-        uniqueByName = byName;
+        uniqueInDefaultSchema = byDefault;
         bySchemaAndName = byPair;
     }
 
@@ -70,6 +85,7 @@ internal sealed record DialectFormatOutput(
     IReadOnlyList<string> AmbiguousColumns,
     bool HadParseErrors,
     string? ParseErrorMessage = null,
+    IReadOnlyList<FormatSqlInactiveRule>? InactiveRules = null,
     bool Aborted = false,
     string? AbortReason = null);
 
@@ -79,10 +95,15 @@ internal sealed record DialectFormatOutput(
 /// </summary>
 internal interface ISqlDialectFormatter
 {
+    private static readonly IReadOnlySet<string> EmptyRuleSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
     SqlFormatDialect Dialect { get; }
 
     /// <summary>When true, <see cref="SqlFormatService"/> also delegates Layout-OFF calls to this formatter for AST-accurate in-place Casing/Normalize without modifying whitespace.</summary>
     bool SupportsLayoutOff => false;
+
+    /// <summary>Optional rule keys not supported by this dialect formatter (reported honestly as <c>unsupportedDialect</c> when active).</summary>
+    IReadOnlySet<string> UnsupportedRules => EmptyRuleSet;
 
     DialectFormatOutput Format(
         string maskedSql,

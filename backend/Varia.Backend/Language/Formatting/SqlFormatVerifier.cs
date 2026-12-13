@@ -785,6 +785,8 @@ internal static class SqlFormatVerifier
         var j = 0;
         var iter = 0;
         int[,]? dp = null;
+        Dictionary<(SqlTokenKind Kind, string Key), List<int>>? origPositions = null;
+        Dictionary<(SqlTokenKind Kind, string Key), List<int>>? fmtPositions = null;
 
         while (i < orig.Count && j < fmt.Count)
         {
@@ -829,7 +831,71 @@ internal static class SqlFormatVerifier
 
             if (dp[0, 0] == 0)
             {
-                // No common token inside the window: skip the whole window instead of one token per DP.
+                // Large contiguous deletion or insertion (> ResyncLookahead tokens, e.g. stripping 40..5000 stacked
+                // WHERE anchors): lazily index token positions once in O(N) and find the nearest resync point in O(log N)
+                // instead of blindly consuming both sides of the window!
+                if (i + m < orig.Count || j + n < fmt.Count)
+                {
+                    origPositions ??= BuildTokenPositionIndex(orig, allowCaseDiff, cancellationToken);
+                    fmtPositions ??= BuildTokenPositionIndex(fmt, allowCaseDiff, cancellationToken);
+
+                    var bestCost = int.MaxValue;
+                    var bestK = -1;
+                    var bestL = -1;
+
+                    if (i + m < orig.Count)
+                    {
+                        for (var b = 0; b < n; b++)
+                        {
+                            var k = FindNextPosition(origPositions, fmt[j + b], i + m, allowCaseDiff);
+                            if (k >= 0)
+                            {
+                                var cost = (k - i) + b;
+                                if (cost < bestCost)
+                                {
+                                    bestCost = cost;
+                                    bestK = k;
+                                    bestL = j + b;
+                                }
+                            }
+                        }
+                    }
+
+                    if (j + n < fmt.Count)
+                    {
+                        for (var a = 0; a < m; a++)
+                        {
+                            var l = FindNextPosition(fmtPositions, orig[i + a], j + n, allowCaseDiff);
+                            if (l >= 0)
+                            {
+                                var cost = a + (l - j);
+                                if (cost < bestCost)
+                                {
+                                    bestCost = cost;
+                                    bestK = i + a;
+                                    bestL = l;
+                                }
+                            }
+                        }
+                    }
+
+                    if (bestK >= 0 && bestL >= 0)
+                    {
+                        while (i < bestK)
+                        {
+                            if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+                            removed.Add(orig[i++]);
+                        }
+                        while (j < bestL)
+                        {
+                            if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+                            inserted.Add(fmt[j++]);
+                        }
+                        continue;
+                    }
+                }
+
+                // No common token inside the window or further ahead: skip the whole window instead of one token per DP.
                 for (var a = 0; a < m; a++) removed.Add(orig[i + a]);
                 for (var b = 0; b < n; b++) inserted.Add(fmt[j + b]);
                 i += m;
@@ -868,6 +934,40 @@ internal static class SqlFormatVerifier
         while (i < orig.Count) removed.Add(orig[i++]);
         while (j < fmt.Count) inserted.Add(fmt[j++]);
         return (casing, removed, inserted);
+    }
+
+    private static Dictionary<(SqlTokenKind Kind, string Key), List<int>> BuildTokenPositionIndex(
+        List<SqlFormatToken> tokens,
+        bool allowCaseDiff,
+        CancellationToken cancellationToken)
+    {
+        var map = new Dictionary<(SqlTokenKind Kind, string Key), List<int>>(Math.Min(tokens.Count, 4096));
+        for (var idx = 0; idx < tokens.Count; idx++)
+        {
+            if ((idx & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var tok = tokens[idx];
+            var key = (tok.Kind, allowCaseDiff && IsCaseable(tok.Kind) ? tok.Text.ToUpperInvariant() : tok.Text);
+            if (!map.TryGetValue(key, out var list))
+            {
+                list = new List<int>(2);
+                map[key] = list;
+            }
+            list.Add(idx);
+        }
+        return map;
+    }
+
+    private static int FindNextPosition(
+        Dictionary<(SqlTokenKind Kind, string Key), List<int>> index,
+        SqlFormatToken tok,
+        int minPos,
+        bool allowCaseDiff)
+    {
+        var key = (tok.Kind, allowCaseDiff && IsCaseable(tok.Kind) ? tok.Text.ToUpperInvariant() : tok.Text);
+        if (!index.TryGetValue(key, out var positions)) return -1;
+        var posIdx = positions.BinarySearch(minPos);
+        if (posIdx < 0) posIdx = ~posIdx;
+        return posIdx < positions.Count ? positions[posIdx] : -1;
     }
 
     private static bool TokenBagsMatch(

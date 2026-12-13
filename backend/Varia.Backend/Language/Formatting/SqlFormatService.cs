@@ -62,7 +62,14 @@ internal sealed class SqlFormatService
         var options = SqlFormatOptionsParser.ParseOptions(dialect, args.Options, args.BaseVersion);
 
         var hasDialectAst = dialectFormatters.TryGetValue(dialect, out var astFormatter);
-        var inactiveRules = CapList(SqlFormatOptionsParser.ComputeInactiveRules(options, classes, hasDialectAst, hasMetadata: metadata is not null), MaxInactiveRules);
+        var computedInactive = SqlFormatOptionsParser.ComputeInactiveRules(options, classes, hasDialectAst, hasMetadata: metadata is not null);
+        if (classes.Layout && hasDialectAst && options.CommentWrapAtWidth
+            && astFormatter!.UnsupportedRules.Contains("commentWrapAtWidth")
+            && !computedInactive.Any(r => r.Rule == "commentWrapAtWidth"))
+        {
+            computedInactive.Add(new FormatSqlInactiveRule("commentWrapAtWidth", "unsupportedDialect"));
+        }
+        var inactiveRules = CapList(computedInactive, MaxInactiveRules);
         HashSet<string>? inactiveDisabledRules = null;
         for (var rIdx = 0; rIdx < inactiveRules.Count; rIdx++)
         {
@@ -129,9 +136,11 @@ internal sealed class SqlFormatService
             args.EditorRulerColumn,
             cancellationToken);
 
+        var mergedInactiveRules = MergeInactiveRules(inactiveRules, run.ExtraInactiveRules);
+
         if (run.Aborted)
         {
-            return BuildAbortedResult(dialectString, args.Sql, options, behavior, inactiveRules, run, args.EditorRulerColumn);
+            return BuildAbortedResult(dialectString, args.Sql, options, behavior, mergedInactiveRules, run, args.EditorRulerColumn);
         }
 
         var candidateFull = isRange ? string.Concat(prefix, run.FormattedSlice, suffix) : run.FormattedSlice;
@@ -140,7 +149,7 @@ internal sealed class SqlFormatService
         if (candidateFull.Length > MaxOutputCharacters)
         {
             var oversizedRun = run with { Aborted = true, AbortReason = $"Formatted SQL exceeds maximum output length of {MaxOutputCharacters:N0} characters." };
-            return BuildAbortedResult(dialectString, args.Sql, options, behavior, inactiveRules, oversizedRun, args.EditorRulerColumn);
+            return BuildAbortedResult(dialectString, args.Sql, options, behavior, mergedInactiveRules, oversizedRun, args.EditorRulerColumn);
         }
 
         // Verification & 2nd-pass idempotence check — ALWAYS verify the reassembled full document against the original document!
@@ -227,7 +236,7 @@ internal sealed class SqlFormatService
                 abortReason: verification.AbortReason ?? "Formatting verification failed.",
                 linesOverWidth: SqlFormatCore.CountLinesOverWidth(args.Sql, options.EffectiveMaxLineWidth(args.EditorRulerColumn), options.TabWidth),
                 counts: verification.ChangedTokensByClass,
-                inactiveRules,
+                mergedInactiveRules,
                 run);
 
             return new FormatSqlResult(
@@ -255,7 +264,7 @@ internal sealed class SqlFormatService
             abortReason: null,
             linesOverWidth: overWidth,
             counts: verification.ChangedTokensByClass,
-            inactiveRules,
+            mergedInactiveRules,
             run);
 
         return new FormatSqlResult(
@@ -280,7 +289,8 @@ internal sealed class SqlFormatService
         IReadOnlyList<string> DirectivesSeen,
         string? ProfileOverrideDirective,
         IReadOnlyList<string> ProtectedSpans,
-        int SentinelsMasked);
+        int SentinelsMasked,
+        IReadOnlyList<FormatSqlInactiveRule>? ExtraInactiveRules = null);
 
     private static SinglePassOutput RunSinglePass(
         string slice,
@@ -318,6 +328,7 @@ internal sealed class SqlFormatService
         }
 
         string formattedMasked;
+        IReadOnlyList<FormatSqlInactiveRule>? extraInactiveRules = null;
         var forcedLineEnding = behavior.LineEndings switch
         {
             "lf" => "\n",
@@ -335,6 +346,8 @@ internal sealed class SqlFormatService
                 || boundary.LeadingPrevSig is { Kind: SqlTokenKind.Punctuation, Text: ";" };
             var reachesDocumentEnd = !isRange
                 || (boundary.TrailingNextSig is null && !boundary.SuffixHasProtectedSpan);
+            var endsAtClauseOrStatementBoundary = !isRange
+                || (!boundary.SuffixHasProtectedSpan && IsClauseOrStatementBoundaryToken(boundary.TrailingNextSig, dialect));
 
             var printConfig = new DocPrintConfig(
                 MaxLineWidth: options.EffectiveMaxLineWidth(editorRulerColumn),
@@ -352,7 +365,9 @@ internal sealed class SqlFormatService
                 AllowEofLineComment: allowTrimEndOfSlice,
                 IsRange: isRange,
                 RangeStartsAtStatementBoundary: startsAtStatementBoundary,
-                RangeReachesDocumentEnd: reachesDocumentEnd);
+                RangeReachesDocumentEnd: reachesDocumentEnd,
+                RangeEndsAtClauseOrStatementBoundary: endsAtClauseOrStatementBoundary,
+                MaxOutputCharacters: MaxOutputCharacters);
 
             var astResult = astFormatter.Format(
                 mask.MaskedSql,
@@ -365,6 +380,7 @@ internal sealed class SqlFormatService
                 cancellationToken,
                 metadata);
 
+            extraInactiveRules = astResult.InactiveRules;
             conflicts.AddRange(astResult.Conflicts);
             if (boundary.LineOffset > 0)
             {
@@ -512,7 +528,44 @@ internal sealed class SqlFormatService
             mask.DirectivesSeen,
             mask.ProfileOverrideDirective,
             mask.ProtectedSpans,
-            mask.Entries.Count);
+            mask.Entries.Count,
+            extraInactiveRules);
+    }
+
+    private static IReadOnlyList<FormatSqlInactiveRule> MergeInactiveRules(
+        IReadOnlyList<FormatSqlInactiveRule> baseRules,
+        IReadOnlyList<FormatSqlInactiveRule>? extraRules)
+    {
+        if (extraRules is null || extraRules.Count == 0) return baseRules;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var merged = new List<FormatSqlInactiveRule>(baseRules.Count + extraRules.Count);
+        for (var i = 0; i < baseRules.Count; i++)
+        {
+            if (seen.Add(baseRules[i].Rule)) merged.Add(baseRules[i]);
+        }
+        for (var i = 0; i < extraRules.Count; i++)
+        {
+            if (seen.Add(extraRules[i].Rule)) merged.Add(extraRules[i]);
+        }
+        return CapList(merged, MaxInactiveRules);
+    }
+
+    private static readonly HashSet<string> ClauseOrStatementBoundaryKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "FROM", "WHERE", "GROUP", "HAVING", "WINDOW", "QUALIFY", "ORDER", "LIMIT", "OFFSET", "FETCH",
+        "UNION", "INTERSECT", "EXCEPT", "INTO", "END", "ELSE", "ELSEIF", "WHEN", "UNTIL", "EXCEPTION",
+        "SELECT", "WITH", "DECLARE", "SET", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER",
+        "DROP", "BEGIN", "IF", "LOOP", "WHILE", "FOR", "REPEAT", "RETURN", "CALL", "RAISE", "ASSERT",
+        "EXPORT", "LOAD", "TRUNCATE", "GRANT", "REVOKE", "GO"
+    };
+
+    private static bool IsClauseOrStatementBoundaryToken(SqlFormatToken? nextSig, SqlFormatDialect dialect)
+    {
+        _ = dialect;
+        if (nextSig is not { } tok) return true;
+        if (tok.Kind == SqlTokenKind.Punctuation && tok.Text is ";" or ")") return true;
+        if (tok.Kind == SqlTokenKind.Operator && tok.Text == "|>") return true;
+        return tok.Kind == SqlTokenKind.Word && ClauseOrStatementBoundaryKeywords.Contains(tok.Text);
     }
 
     private static IReadOnlySet<string> MergeDisabledRules(IReadOnlySet<string> sliceRules, IReadOnlySet<string>? inheritedRules)
@@ -1954,7 +2007,7 @@ internal sealed class SqlFormatService
                             1);
                         break;
                     }
-                    if (entry.Kind is "OFF" or "SKIP")
+                    if (entry.Kind is "OFF" or "SKIP" or "JB" or "JC" or "DFB")
                     {
                         suffixHasProtectedSpan = true;
                     }

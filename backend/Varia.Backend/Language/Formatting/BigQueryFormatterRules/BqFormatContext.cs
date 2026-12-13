@@ -6,6 +6,34 @@ namespace Varia.Backend.Language.Formatting.BigQueryFormatterRules;
 internal sealed class BqStackDepthExceededException() : Exception("Formatting aborted: SQL nesting exceeded safe stack depth.");
 
 /// <summary>
+/// O(1)-push parent-linked case-insensitive name set used for scoped aliases, CTEs,
+/// and visible FROM range variables without copying parent hash sets (prevents quadratic allocation).
+/// </summary>
+internal sealed class ScopedNameSet
+{
+    private readonly ScopedNameSet? _parent;
+    private readonly HashSet<string> _local = new(StringComparer.OrdinalIgnoreCase);
+
+    public ScopedNameSet(ScopedNameSet? parent = null) => _parent = parent;
+
+    public void Add(string name)
+    {
+        if (!string.IsNullOrEmpty(name))
+            _local.Add(name);
+    }
+
+    public bool Contains(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        for (var cur = this; cur is not null; cur = cur._parent)
+        {
+            if (cur._local.Contains(name)) return true;
+        }
+        return false;
+    }
+}
+
+/// <summary>
 /// Per-format-pass context shared across BigQuery CST/Doc-IR rule modules.
 /// Tracks resolved options, enabled classes, prevailing source keyword casing,
 /// declared variables, CTE/table scopes, and exact <see cref="DeclaredTokenEdit"/>s
@@ -44,8 +72,17 @@ internal sealed class BqFormatContext
     /// <summary>Known in-scope CTE names and their projected column sets (null columns = unknown / contains *).</summary>
     public Dictionary<string, HashSet<string>?> ActiveCteColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Token Start offsets immediately followed (in the next token's leading trivia) by a <c>-- fmt: skip</c>/<c>off</c> sentinel.</summary>
+    /// <summary>Token Start offsets immediately followed (in the next token's leading trivia) by a protected span or template block sentinel.</summary>
     private readonly HashSet<int>? _tokensFollowedByProtectedSpan;
+
+    /// <summary>True when the masked document contains any Jinja/dbt (<c>{{ }}</c>, <c>{% %}</c>, <c>{# #}</c>) or Dataform (<c>config { }</c>, <c>${ }</c>) template sentinel.</summary>
+    public bool HasTemplateSentinels { get; }
+
+    /// <summary>Start offset of the final non-EOF code token in the parsed script (or -1 if empty), used to detect unclosed range-end constructs.</summary>
+    public int LastCodeTokenStart { get; }
+
+    /// <summary>Parent-linked stack of visible FROM/JOIN range variables (aliases, unaliased table leaves, UNNEST/subquery/TVF aliases) across enclosing scopes.</summary>
+    public ScopedNameSet? VisibleRangeVariables { get; private set; }
 
     private readonly HashSet<string> _reportedConflicts = new(StringComparer.Ordinal);
     private int _workCounter;
@@ -69,9 +106,40 @@ internal sealed class BqFormatContext
         SentinelPrefix = sentinelPrefix;
         CancellationToken = cancellationToken;
         Metadata = metadata;
-        PrevailingKeywordCase = AnalyzeTokensAndPrevailingCase(script, sentinelPrefix, cancellationToken, out _tokensFollowedByProtectedSpan);
+        PrevailingKeywordCase = AnalyzeTokensAndPrevailingCase(
+            script,
+            sentinelPrefix,
+            cancellationToken,
+            out _tokensFollowedByProtectedSpan,
+            out var hasTemplates,
+            out var lastCodeStart);
+        HasTemplateSentinels = hasTemplates;
+        LastCodeTokenStart = lastCodeStart;
         CollectDeclaredVariablesAndTempFunctions(script, cancellationToken);
     }
+
+    public ScopedNameSet? PushRangeVariables(ScopedNameSet? next)
+    {
+        var prev = VisibleRangeVariables;
+        VisibleRangeVariables = next;
+        return prev;
+    }
+
+    public void RestoreRangeVariables(ScopedNameSet? previous) => VisibleRangeVariables = previous;
+
+    public bool IsVisibleRangeVariable(string name) =>
+        VisibleRangeVariables is not null && VisibleRangeVariables.Contains(name);
+
+    /// <summary>
+    /// True when <paramref name="tok"/> is the final token of a range slice whose suffix does NOT begin
+    /// at a clause or statement boundary (e.g. mid-expression `+ 1`, `, c`, `AS x`, `AND z = 3`, `DESC`).
+    /// Structural insertions at such a boundary (trailing commas, anchor parentheses, <c>ASC</c>) must fail closed.
+    /// </summary>
+    public bool IsAtUnclosedRangeEnd(GoogleSqlToken? tok) =>
+        PrintConfig.IsRange
+        && !PrintConfig.RangeEndsAtClauseOrStatementBoundary
+        && tok is not null
+        && tok.Start == LastCodeTokenStart;
 
     public void Tick()
     {
@@ -99,13 +167,26 @@ internal sealed class BqFormatContext
     public bool IsSentinelText(string text) =>
         !string.IsNullOrEmpty(SentinelPrefix) && text.Contains(SentinelPrefix, StringComparison.Ordinal);
 
-    /// <summary>True when <paramref name="text"/> is a <c>-- fmt: skip</c> or <c>-- fmt: off</c> protected span sentinel.</summary>
+    /// <summary>True when <paramref name="text"/> is a <c>-- fmt: skip</c>, <c>-- fmt: off</c>, or template block (<c>{% %}</c>, <c>{# #}</c>, Dataform block) sentinel.</summary>
     public bool IsProtectedSpanSentinel(string text) => IsProtectedSpanSentinelText(text, SentinelPrefix);
 
     private static bool IsProtectedSpanSentinelText(string text, string sentinelPrefix) =>
         !string.IsNullOrEmpty(sentinelPrefix)
         && text.Contains(sentinelPrefix, StringComparison.Ordinal)
-        && (text.Contains("_SKIP_", StringComparison.Ordinal) || text.Contains("_OFF_", StringComparison.Ordinal));
+        && (text.Contains("_SKIP_", StringComparison.Ordinal)
+            || text.Contains("_OFF_", StringComparison.Ordinal)
+            || text.Contains("_JB_", StringComparison.Ordinal)
+            || text.Contains("_JC_", StringComparison.Ordinal)
+            || text.Contains("_DFB_", StringComparison.Ordinal));
+
+    private static bool IsTemplateSentinelText(string text, string sentinelPrefix) =>
+        !string.IsNullOrEmpty(sentinelPrefix)
+        && text.Contains(sentinelPrefix, StringComparison.Ordinal)
+        && (text.Contains("_JE_", StringComparison.Ordinal)
+            || text.Contains("_JB_", StringComparison.Ordinal)
+            || text.Contains("_JC_", StringComparison.Ordinal)
+            || text.Contains("_DFB_", StringComparison.Ordinal)
+            || text.Contains("_DFE_", StringComparison.Ordinal));
 
     /// <summary>True when <paramref name="tok"/> is immediately followed by a <c>-- fmt: skip</c>/<c>off</c> span (either in its own trailing trivia or the next token's leading trivia).</summary>
     public bool IsImmediatelyFollowedByProtectedSpan(GoogleSqlToken? tok) =>
@@ -210,33 +291,41 @@ internal sealed class BqFormatContext
         GoogleSqlScript script,
         string sentinelPrefix,
         CancellationToken ct,
-        out HashSet<int>? tokensFollowedByProtectedSpan)
+        out HashSet<int>? tokensFollowedByProtectedSpan,
+        out bool hasTemplateSentinels,
+        out int lastCodeTokenStart)
     {
         int upper = 0, lower = 0, cap = 0, count = 0;
         HashSet<int>? followedByProtected = null;
         GoogleSqlToken? prevTok = null;
         var checkSentinels = !string.IsNullOrEmpty(sentinelPrefix);
+        var sawTemplate = false;
+        var lastStart = -1;
 
         foreach (var tok in script.DescendantTokens())
         {
             if ((++count & 255) == 0) ct.ThrowIfCancellationRequested();
 
+            if (tok.Kind != GoogleSqlTokenKind.EndOfFile)
+                lastStart = tok.Start;
+
             if (checkSentinels)
             {
-                if (prevTok is not null)
+                for (var li = 0; li < tok.LeadingTrivia.Count; li++)
                 {
-                    for (var li = 0; li < tok.LeadingTrivia.Count; li++)
+                    var trText = tok.LeadingTrivia[li].Text;
+                    if (!sawTemplate && IsTemplateSentinelText(trText, sentinelPrefix))
+                        sawTemplate = true;
+                    if (prevTok is not null && IsProtectedSpanSentinelText(trText, sentinelPrefix))
                     {
-                        if (IsProtectedSpanSentinelText(tok.LeadingTrivia[li].Text, sentinelPrefix))
-                        {
-                            followedByProtected ??= new HashSet<int>();
-                            followedByProtected.Add(prevTok.Start);
-                            break;
-                        }
+                        followedByProtected ??= new HashSet<int>();
+                        followedByProtected.Add(prevTok.Start);
                     }
                 }
                 if (tok.Kind != GoogleSqlTokenKind.EndOfFile)
                 {
+                    if (!sawTemplate && IsTemplateSentinelText(tok.Text, sentinelPrefix))
+                        sawTemplate = true;
                     if (IsProtectedSpanSentinelText(tok.Text, sentinelPrefix))
                     {
                         followedByProtected ??= new HashSet<int>();
@@ -246,11 +335,13 @@ internal sealed class BqFormatContext
                     {
                         for (var ti = 0; ti < tok.TrailingTrivia.Count; ti++)
                         {
-                            if (IsProtectedSpanSentinelText(tok.TrailingTrivia[ti].Text, sentinelPrefix))
+                            var trText = tok.TrailingTrivia[ti].Text;
+                            if (!sawTemplate && IsTemplateSentinelText(trText, sentinelPrefix))
+                                sawTemplate = true;
+                            if (IsProtectedSpanSentinelText(trText, sentinelPrefix))
                             {
                                 followedByProtected ??= new HashSet<int>();
                                 followedByProtected.Add(tok.Start);
-                                break;
                             }
                         }
                     }
@@ -280,6 +371,8 @@ internal sealed class BqFormatContext
         }
 
         tokensFollowedByProtectedSpan = followedByProtected;
+        hasTemplateSentinels = sawTemplate;
+        lastCodeTokenStart = lastStart;
         if (lower > upper && lower >= cap) return "lower";
         if (cap > upper && cap > lower) return "capitalize";
         return "upper";

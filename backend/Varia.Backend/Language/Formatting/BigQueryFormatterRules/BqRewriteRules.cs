@@ -1,3 +1,4 @@
+using System.Text;
 using Varia.Backend.BigQuery;
 
 namespace Varia.Backend.Language.Formatting.BigQueryFormatterRules;
@@ -155,6 +156,11 @@ internal static class BqRewriteRules
             return empty with { ForceLeadingBool = true };
         }
 
+        // Range safety (MF3): never insert an anchor or wrap a partial predicate in parens when
+        // the range cuts off mid-predicate (e.g. `where x = 1 or y = 2\n  and z = 3;`).
+        if (ctx.IsAtUnclosedRangeEnd(BqLayoutHelpers.LastToken(predicate)))
+            return empty;
+
         // Top-level OR safety check:
         var isTopLevelOr = predicate is GoogleSqlBinaryExpression { Operators: [var op] } && op.IsKeyword("OR");
         if (isTopLevelOr && ctx.Options.WhereAnchorOrPolicy == "skip")
@@ -183,47 +189,53 @@ internal static class BqRewriteRules
     private static AnchorPlan TryPlanRemoveExistingAnchor(BqFormatContext ctx, string ruleName, GoogleSqlExpressionNode predicate)
     {
         // NEVER remove bare `WHERE TRUE` / `WHERE 1 = 1`, NEVER remove `OR`, NEVER remove `FALSE` / `1 = 0`.
-        // Loop iteratively so stacked anchors (`WHERE TRUE AND TRUE AND a = 1`) strip completely in pass 1 (H4).
-        var cur = predicate;
-        var allRemoved = new List<GoogleSqlToken>();
-
-        while (TryStripLeftmostAndAnchor(cur, out var stripped, out var stepRemoved))
-        {
-            var removedText = string.Join(' ', stepRemoved.Select(t => t.Text));
-            ctx.RecordEdit("rewrite", ruleName, removedText, null);
-            allRemoved.AddRange(stepRemoved);
-            cur = stripped;
-        }
-
-        return new AnchorPlan(null, false, cur, false, allRemoved);
-    }
-
-    private static bool TryStripLeftmostAndAnchor(
-        GoogleSqlExpressionNode expr,
-        out GoogleSqlExpressionNode result,
-        out List<GoogleSqlToken> removedTokens)
-    {
-        // Iterative left-spine walk (C4: zero recursion depth risk on deep AND chains!)
+        // Single-pass O(N) left-spine walk with ctx.Tick() so 5,000+ stacked anchors strip in linear time & memory
+        // and emit a single combined declared edit.
         var spine = new List<GoogleSqlBinaryExpression>();
-        var cur = expr;
+        var cur = predicate;
         while (cur is GoogleSqlBinaryExpression { Operators: [var op] } bin && op.IsKeyword("AND"))
         {
-            if (IsAnchorExpression(bin.Left, out var anchorTokens))
-            {
-                removedTokens = [.. anchorTokens, op];
-                GoogleSqlExpressionNode rebuilt = bin.Right;
-                for (var i = spine.Count - 1; i >= 0; i--)
-                    rebuilt = spine[i] with { Left = rebuilt };
-                result = rebuilt;
-                return true;
-            }
+            ctx.Tick();
             spine.Add(bin);
             cur = bin.Left;
         }
 
-        result = expr;
-        removedTokens = [];
-        return false;
+        if (spine.Count == 0)
+            return new AnchorPlan(null, false, predicate, false, []);
+
+        var allRemoved = new List<GoogleSqlToken>();
+        var idx = spine.Count - 1;
+        GoogleSqlExpressionNode currentLeft = cur;
+
+        while (idx >= 0 && IsAnchorExpression(currentLeft, out var anchorTokens))
+        {
+            ctx.Tick();
+            var node = spine[idx];
+            allRemoved.AddRange(anchorTokens);
+            allRemoved.Add(node.Operators[0]);
+            currentLeft = node.Right;
+            idx--;
+        }
+
+        if (allRemoved.Count == 0)
+            return new AnchorPlan(null, false, predicate, false, []);
+
+        var rebuilt = currentLeft;
+        for (var i = idx; i >= 0; i--)
+        {
+            ctx.Tick();
+            rebuilt = spine[i] with { Left = rebuilt };
+        }
+
+        var sb = new StringBuilder(allRemoved.Count * 5);
+        for (var i = 0; i < allRemoved.Count; i++)
+        {
+            if (i > 0) sb.Append(' ');
+            sb.Append(allRemoved[i].Text);
+        }
+        ctx.RecordEdit("rewrite", ruleName, sb.ToString(), null);
+
+        return new AnchorPlan(null, false, rebuilt, false, allRemoved);
     }
 
     private static bool StartsWithAndAnchor(GoogleSqlExpressionNode expr, out string kind)

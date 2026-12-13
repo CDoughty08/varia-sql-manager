@@ -440,6 +440,9 @@ internal static class BqDmlDdlScriptFormatter
                 return BqLayoutHelpers.EmitToken(ctx, sourceSemi, ";");
             if (adjacentProtectedSpan)
                 return Doc.Empty;
+            // MF1: Never append a final `;` to a dbt/Jinja/Dataform templated model (wrapped in CREATE ... AS (...)).
+            if (isFinalTopLevel && ctx.HasTemplateSentinels)
+                return Doc.Empty;
             if (isFinalTopLevel && ctx.PrintConfig.IsRange
                 && (!ctx.PrintConfig.RangeReachesDocumentEnd || !ctx.PrintConfig.RangeStartsAtStatementBoundary))
                 return Doc.Empty;
@@ -586,30 +589,45 @@ internal static class BqDmlDdlScriptFormatter
         if (upd.Alias is not null)
             parts.Add(FormatTableAlias(ctx, upd.Alias));
 
-        parts.Add(Doc.HardLine);
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, upd.SetKeyword, BqTokenRules.FormatKeyword(ctx, upd.SetKeyword)));
+        var dmlRangeVars = new ScopedNameSet(ctx.VisibleRangeVariables);
+        if (upd.Alias is not null)
+            dmlRangeVars.Add(BqTokenRules.UnquoteBacktickSingle(upd.Alias.Alias.Text));
+        else if (BqRewriteRules.ExtractTableLeafName(upd.Target) is { } updLeaf)
+            dmlRangeVars.Add(updLeaf);
 
-        var ectx = new BqExpressionFormatter.ExprContext(AllowQualifyBareColumns: false);
-        var assignsDoc = FormatAssignmentList(ctx, upd.Assignments, ectx, upd.SetKeyword);
-        var singleBroken = upd.Assignments.Count == 1
-            && ctx.Options.UpdateSetLayout == "preserve"
-            && BqLayoutHelpers.IsSingleItemContainerBroken(upd.SetKeyword, BqLayoutHelpers.FirstToken(upd.Assignments[0].Target), "preserve");
-        if (BqLayoutHelpers.HasInternalForcedBreak(assignsDoc) || ctx.Options.UpdateSetLayout == "onePerLine" || singleBroken)
-            parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, assignsDoc)));
-        else
-            parts.Add(Doc.Concat(Doc.Text(" "), assignsDoc));
-
-        if (upd.FromClause is { } fromC)
+        var prevRangeVars = ctx.PushRangeVariables(dmlRangeVars);
+        try
         {
             parts.Add(Doc.HardLine);
-            parts.Add(BqQueryFormatter.FormatFromClause(ctx, fromC, scope: null, isRiver: false));
+            parts.Add(BqLayoutHelpers.EmitToken(ctx, upd.SetKeyword, BqTokenRules.FormatKeyword(ctx, upd.SetKeyword)));
+
+            var ectx = new BqExpressionFormatter.ExprContext(AllowQualifyBareColumns: false);
+            var assignsDoc = FormatAssignmentList(ctx, upd.Assignments, ectx, upd.SetKeyword);
+            var singleBroken = upd.Assignments.Count == 1
+                && ctx.Options.UpdateSetLayout == "preserve"
+                && BqLayoutHelpers.IsSingleItemContainerBroken(upd.SetKeyword, BqLayoutHelpers.FirstToken(upd.Assignments[0].Target), "preserve");
+            if (BqLayoutHelpers.HasInternalForcedBreak(assignsDoc) || ctx.Options.UpdateSetLayout == "onePerLine" || singleBroken)
+                parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, assignsDoc)));
+            else
+                parts.Add(Doc.Concat(Doc.Text(" "), assignsDoc));
+
+            if (upd.FromClause is { } fromC)
+            {
+                parts.Add(Doc.HardLine);
+                parts.Add(BqQueryFormatter.FormatFromClause(ctx, fromC, scope: null, isRiver: false, dmlRangeVars));
+                BqQueryFormatter.CollectTableRangeVariables(fromC.Source, dmlRangeVars);
+            }
+            if (upd.WhereClause is { } whereC)
+            {
+                parts.Add(Doc.HardLine);
+                parts.Add(BqQueryFormatter.FormatPredicateClauseLeft(ctx, whereC.WhereKeyword, whereC.Predicate, ectx, "whereAnchor", ctx.Options.WhereAnchor, isDmlWhere: true));
+            }
+            return Doc.Concat(parts);
         }
-        if (upd.WhereClause is { } whereC)
+        finally
         {
-            parts.Add(Doc.HardLine);
-            parts.Add(BqQueryFormatter.FormatPredicateClauseLeft(ctx, whereC.WhereKeyword, whereC.Predicate, ectx, "whereAnchor", ctx.Options.WhereAnchor, isDmlWhere: true));
+            ctx.RestoreRangeVariables(prevRangeVars);
         }
-        return Doc.Concat(parts);
     }
 
     public static Doc FormatAssignmentList(
@@ -781,10 +799,23 @@ internal static class BqDmlDdlScriptFormatter
 
         if (del.WhereClause is { } whereC)
         {
-            parts.Add(Doc.HardLine);
-            parts.Add(BqQueryFormatter.FormatPredicateClauseLeft(
-                ctx, whereC.WhereKeyword, whereC.Predicate, new BqExpressionFormatter.ExprContext(AllowQualifyBareColumns: false),
-                "whereAnchor", ctx.Options.WhereAnchor, isDmlWhere: true));
+            var dmlRangeVars = new ScopedNameSet(ctx.VisibleRangeVariables);
+            if (del.Alias is not null)
+                dmlRangeVars.Add(BqTokenRules.UnquoteBacktickSingle(del.Alias.Alias.Text));
+            else if (BqRewriteRules.ExtractTableLeafName(del.Target) is { } delLeaf)
+                dmlRangeVars.Add(delLeaf);
+            var prevRangeVars = ctx.PushRangeVariables(dmlRangeVars);
+            try
+            {
+                parts.Add(Doc.HardLine);
+                parts.Add(BqQueryFormatter.FormatPredicateClauseLeft(
+                    ctx, whereC.WhereKeyword, whereC.Predicate, new BqExpressionFormatter.ExprContext(AllowQualifyBareColumns: false),
+                    "whereAnchor", ctx.Options.WhereAnchor, isDmlWhere: true));
+            }
+            finally
+            {
+                ctx.RestoreRangeVariables(prevRangeVars);
+            }
         }
         return Doc.Concat(parts);
     }
@@ -806,62 +837,77 @@ internal static class BqDmlDdlScriptFormatter
         if (merge.TargetAlias is not null)
             parts.Add(FormatTableAlias(ctx, merge.TargetAlias));
 
-        parts.Add(Doc.HardLine);
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, merge.UsingKeyword, BqTokenRules.FormatKeyword(ctx, merge.UsingKeyword)));
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqQueryFormatter.FormatTablePrimary(ctx, merge.Source, scope: null, prevTok: merge.UsingKeyword));
+        var dmlRangeVars = new ScopedNameSet(ctx.VisibleRangeVariables);
+        if (merge.TargetAlias is not null)
+            dmlRangeVars.Add(BqTokenRules.UnquoteBacktickSingle(merge.TargetAlias.Alias.Text));
+        else if (BqRewriteRules.ExtractTableLeafName(merge.Target) is { } mergeLeaf)
+            dmlRangeVars.Add(mergeLeaf);
 
-        parts.Add(Doc.HardLine);
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, merge.OnKeyword, BqTokenRules.FormatKeyword(ctx, merge.OnKeyword)));
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqExpressionFormatter.FormatBooleanChain(ctx, merge.JoinCondition, ectx, layoutOverride: ctx.Options.OnPredicateLayout));
-
-        var compact = ctx.Options.MergeLayout == "compact";
-        foreach (var wc in merge.WhenClauses)
+        var prevRangeVars = ctx.PushRangeVariables(dmlRangeVars);
+        try
         {
             parts.Add(Doc.HardLine);
-            var wParts = new List<Doc>(12)
-            {
-                BqLayoutHelpers.EmitToken(ctx, wc.WhenKeyword, BqTokenRules.FormatKeyword(ctx, wc.WhenKeyword))
-            };
-            if (wc.NotKeyword is not null)
-            {
-                wParts.Add(Doc.Text(" "));
-                wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.NotKeyword, BqTokenRules.FormatKeyword(ctx, wc.NotKeyword)));
-            }
-            wParts.Add(Doc.Text(" "));
-            wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.MatchedKeyword, BqTokenRules.FormatKeyword(ctx, wc.MatchedKeyword)));
-            if (wc.ByKeyword is not null && wc.ByScopeKeyword is not null)
-            {
-                wParts.Add(Doc.Text(" "));
-                wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.ByKeyword, BqTokenRules.FormatKeyword(ctx, wc.ByKeyword)));
-                wParts.Add(Doc.Text(" "));
-                wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.ByScopeKeyword, BqTokenRules.FormatKeyword(ctx, wc.ByScopeKeyword)));
-            }
-            if (wc.AndKeyword is not null && wc.Condition is not null)
-            {
-                wParts.Add(Doc.Text(" "));
-                wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.AndKeyword, BqTokenRules.FormatKeyword(ctx, wc.AndKeyword)));
-                wParts.Add(Doc.Text(" "));
-                wParts.Add(BqExpressionFormatter.FormatExpression(ctx, wc.Condition, ectx));
-            }
-            wParts.Add(Doc.Text(" "));
-            wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.ThenKeyword, BqTokenRules.FormatKeyword(ctx, wc.ThenKeyword)));
+            parts.Add(BqLayoutHelpers.EmitToken(ctx, merge.UsingKeyword, BqTokenRules.FormatKeyword(ctx, merge.UsingKeyword)));
+            parts.Add(Doc.Text(" "));
+            parts.Add(BqQueryFormatter.FormatTablePrimary(ctx, merge.Source, scope: null, prevTok: merge.UsingKeyword));
+            BqQueryFormatter.RegisterSingleTableRangeVariable(merge.Source, dmlRangeVars);
 
-            var actionDoc = FormatMergeAction(ctx, wc.Action, ectx);
-            if (compact && !BqLayoutHelpers.HasInternalForcedBreak(actionDoc))
+            parts.Add(Doc.HardLine);
+            parts.Add(BqLayoutHelpers.EmitToken(ctx, merge.OnKeyword, BqTokenRules.FormatKeyword(ctx, merge.OnKeyword)));
+            parts.Add(Doc.Text(" "));
+            parts.Add(BqExpressionFormatter.FormatBooleanChain(ctx, merge.JoinCondition, ectx, layoutOverride: ctx.Options.OnPredicateLayout));
+
+            var compact = ctx.Options.MergeLayout == "compact";
+            foreach (var wc in merge.WhenClauses)
             {
+                parts.Add(Doc.HardLine);
+                var wParts = new List<Doc>(12)
+                {
+                    BqLayoutHelpers.EmitToken(ctx, wc.WhenKeyword, BqTokenRules.FormatKeyword(ctx, wc.WhenKeyword))
+                };
+                if (wc.NotKeyword is not null)
+                {
+                    wParts.Add(Doc.Text(" "));
+                    wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.NotKeyword, BqTokenRules.FormatKeyword(ctx, wc.NotKeyword)));
+                }
                 wParts.Add(Doc.Text(" "));
-                wParts.Add(actionDoc);
+                wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.MatchedKeyword, BqTokenRules.FormatKeyword(ctx, wc.MatchedKeyword)));
+                if (wc.ByKeyword is not null && wc.ByScopeKeyword is not null)
+                {
+                    wParts.Add(Doc.Text(" "));
+                    wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.ByKeyword, BqTokenRules.FormatKeyword(ctx, wc.ByKeyword)));
+                    wParts.Add(Doc.Text(" "));
+                    wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.ByScopeKeyword, BqTokenRules.FormatKeyword(ctx, wc.ByScopeKeyword)));
+                }
+                if (wc.AndKeyword is not null && wc.Condition is not null)
+                {
+                    wParts.Add(Doc.Text(" "));
+                    wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.AndKeyword, BqTokenRules.FormatKeyword(ctx, wc.AndKeyword)));
+                    wParts.Add(Doc.Text(" "));
+                    wParts.Add(BqExpressionFormatter.FormatExpression(ctx, wc.Condition, ectx));
+                }
+                wParts.Add(Doc.Text(" "));
+                wParts.Add(BqLayoutHelpers.EmitToken(ctx, wc.ThenKeyword, BqTokenRules.FormatKeyword(ctx, wc.ThenKeyword)));
+
+                var actionDoc = FormatMergeAction(ctx, wc.Action, ectx);
+                if (compact && !BqLayoutHelpers.HasInternalForcedBreak(actionDoc))
+                {
+                    wParts.Add(Doc.Text(" "));
+                    wParts.Add(actionDoc);
+                }
+                else
+                {
+                    wParts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, actionDoc)));
+                }
+                parts.Add(Doc.Concat(wParts));
             }
-            else
-            {
-                wParts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, actionDoc)));
-            }
-            parts.Add(Doc.Concat(wParts));
+
+            return Doc.Concat(parts);
         }
-
-        return Doc.Concat(parts);
+        finally
+        {
+            ctx.RestoreRangeVariables(prevRangeVars);
+        }
     }
 
     private static Doc FormatMergeAction(BqFormatContext ctx, GoogleSqlMergeActionNode action, BqExpressionFormatter.ExprContext ectx)
@@ -1942,6 +1988,14 @@ internal static class BqDmlDdlScriptFormatter
             || cur.IsKeyword("DATASET") || cur.IsKeyword("MODEL") || cur.IsKeyword("ROUTINE")
             || cur.IsKeyword("EXTERNAL") || cur.IsKeyword("FUNCTION") || cur.IsKeyword("PROCEDURE")));
 
+    private static bool IsCommaSeparatedDdlActionKeyword(GoogleSqlToken cur, GoogleSqlToken? next) =>
+        next is { Kind: GoogleSqlTokenKind.Word }
+        && ((cur.IsKeyword("ADD") && (next.IsKeyword("COLUMN") || next.IsKeyword("CONSTRAINT") || next.IsKeyword("PRIMARY") || next.IsKeyword("FOREIGN")))
+            || (cur.IsKeyword("DROP") && (next.IsKeyword("COLUMN") || next.IsKeyword("CONSTRAINT") || next.IsKeyword("PRIMARY") || next.IsKeyword("FOREIGN")))
+            || (cur.IsKeyword("ALTER") && next.IsKeyword("COLUMN"))
+            || (cur.IsKeyword("RENAME") && (next.IsKeyword("COLUMN") || next.IsKeyword("TO")))
+            || (cur.IsKeyword("SET") && (next.IsKeyword("OPTIONS") || next.IsKeyword("DEFAULT") || next.IsKeyword("DATA"))));
+
     public static Doc FormatRawTokenSpan(BqFormatContext ctx, IReadOnlyList<GoogleSqlToken> tokens, bool leadingSpace)
     {
         if (tokens.Count == 0) return Doc.Empty;
@@ -1950,6 +2004,7 @@ internal static class BqDmlDdlScriptFormatter
         for (var i = 0; i < tokens.Count; i++)
         {
             var tok = tokens[i];
+            var nextTok = i + 1 < tokens.Count ? tokens[i + 1] : null;
             if (i == 0)
             {
                 if (leadingSpace) parts.Add(Doc.Text(" "));
@@ -1962,10 +2017,12 @@ internal static class BqDmlDdlScriptFormatter
             }
 
             // H1 & M2: Guard ReservedKeywords only against dot-adjacent member/qualifier positions,
-            // and guard NonReservedDdlUtilityKeywords against both dot-adjacent and IdentifierIntroKeywords positions!
-            var followedByDot = i + 1 < tokens.Count && tokens[i + 1].Kind == GoogleSqlTokenKind.Dot;
+            // and guard NonReservedDdlUtilityKeywords against both dot-adjacent and IdentifierIntroKeywords positions
+            // (allowing comma-separated ALTER TABLE actions like `, ADD COLUMN ...` and built-in types/functions).
+            var followedByDot = nextTok is { Kind: GoogleSqlTokenKind.Dot };
             var precededByDot = i > 0 && tokens[i - 1].Kind == GoogleSqlTokenKind.Dot;
-            var precededByIdentPos = i > 0 && (tokens[i - 1].Kind is GoogleSqlTokenKind.Dot or GoogleSqlTokenKind.OpenParen or GoogleSqlTokenKind.Comma
+            var precededByCommaAction = i > 0 && tokens[i - 1].Kind == GoogleSqlTokenKind.Comma && IsCommaSeparatedDdlActionKeyword(tok, nextTok);
+            var precededByIdentPos = i > 0 && !precededByCommaAction && (tokens[i - 1].Kind is GoogleSqlTokenKind.Dot or GoogleSqlTokenKind.OpenParen or GoogleSqlTokenKind.Comma
                 || (prevWasKeyword && IdentifierIntroKeywords.Contains(tokens[i - 1].Text) && !IsKnownKeywordPair(tokens[i - 1], tok)));
             var isKw = false;
             string formatted;
@@ -1979,6 +2036,13 @@ internal static class BqDmlDdlScriptFormatter
                 formatted = BqTokenRules.FormatTypeName(ctx, tok);
             }
             else if (tok.Kind == GoogleSqlTokenKind.Word && !followedByDot && !precededByDot
+                && nextTok is { Kind: GoogleSqlTokenKind.OpenParen }
+                && !ctx.DeclaredTempFunctions.Contains(tok.Text)
+                && BqTokenRules.IsBuiltInFunction(tok.Text))
+            {
+                formatted = BqTokenRules.FormatBuiltInFunctionToken(ctx, tok);
+            }
+            else if (tok.Kind == GoogleSqlTokenKind.Word && !followedByDot && !precededByDot
                 && GoogleSqlParser.ReservedKeywords.Contains(tok.Text))
             {
                 formatted = BqTokenRules.FormatKeyword(ctx, tok);
@@ -1989,6 +2053,11 @@ internal static class BqDmlDdlScriptFormatter
             {
                 formatted = BqTokenRules.FormatKeyword(ctx, tok);
                 isKw = true;
+            }
+            else if (tok.Kind == GoogleSqlTokenKind.Word && !followedByDot && !precededByIdentPos
+                && BqTokenRules.IsBuiltInTypeName(tok.Text))
+            {
+                formatted = BqTokenRules.FormatTypeName(ctx, tok);
             }
             else if (tok.Kind == GoogleSqlTokenKind.StringLiteral)
             {

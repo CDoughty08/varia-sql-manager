@@ -355,4 +355,72 @@ describe('BigQuery / GoogleSQL formatter golden suite (QOL-07c)', () => {
     expect(deepRes.aborted).toBe(false)
     expect(deepRes.report.verified).toBe(true)
   })
+
+  it('preserves dbt/Jinja/Dataform templates without trailing semicolons and guards PR #987 Round 2 regressions over live IPC', async () => {
+    // 1. dbt model, trailing {% if %}, and Dataform SQLX under varia-calm and bigquery-standard
+    const dbtRef = "select * from {{ ref('orders') }}"
+    const dbtIf = "select a from t\n{% if var('x') %}\nwhere a = 1\n{% endif %}"
+    const dfSqlx = 'config { type: "view" }\nselect * from ${ref("a")}'
+
+    for (const profileId of ['varia-calm', 'bigquery-standard'] as const) {
+      for (const sql of [dbtRef, dbtIf, dfSqlx]) {
+        const res = await formatBigQuery(sql, { profileId })
+        expect(res.aborted).toBe(false)
+        expect(res.report.verified).toBe(true)
+        expect(res.report.idempotent).toBe(true)
+        expect(res.formattedSql).not.toContain(';')
+      }
+    }
+
+    // 2. Range formatting with bigquery-standard (bqTrailingComma='add') never inserts comma when SELECT list continues
+    for (const sql of [
+      'select a,\n  b\n  + 1 as c\nfrom t;',
+      'select a,\n  b\n  , c\nfrom t;',
+      'select a,\n  b\n  as x\nfrom t;'
+    ]) {
+      const res = await formatBigQuery(sql, {
+        profileId: 'bigquery-standard',
+        range: { startLine: 1, startColumn: 1, endLine: 3, endColumn: 1 }
+      })
+      expect(res.aborted).toBe(false)
+      expect(res.report.verified).toBe(true)
+      expect(res.report.idempotent).toBe(true)
+      expect(res.formattedSql).not.toContain('b,')
+    }
+
+    // 3. Correlated array paths stay valid under bqBackticks='always'
+    const corrRes = await formatBigQuery('select x from ds.orders o, o.line_items li;', {
+      overrides: { bqBackticks: 'always' }
+    })
+    expect(corrRes.aborted).toBe(false)
+    expect(corrRes.report.verified).toBe(true)
+    expect(corrRes.formattedSql).toContain('`ds.orders`')
+    expect(corrRes.formattedSql).not.toContain('`o.line_items`')
+
+    // 4. Compact & River profiles stay idempotent with interior comments & Jinja {% for %}
+    const compactSub = await formatBigQuery('select a /* c1 */ . b, f /* c2 */ (1), x[ -- c3\n 0] from t', {
+      profileId: 'compact'
+    })
+    expect(compactSub.aborted).toBe(false)
+    expect(compactSub.report.verified).toBe(true)
+    expect(compactSub.report.idempotent).toBe(true)
+
+    const jinjaFor = 'select\n  {% for col in cols %}\n  {{ col }} as c,\n  {% endfor %}\n  id as row_id\nfrom t'
+    for (const profileId of ['compact', 'river'] as const) {
+      const res = await formatBigQuery(jinjaFor, { profileId })
+      expect(res.aborted).toBe(false)
+      expect(res.report.verified).toBe(true)
+      expect(res.report.idempotent).toBe(true)
+    }
+
+    // 5. commentWrapAtWidth reported honestly in inactiveRules
+    const wrapRes = await formatBigQuery('SELECT a FROM t; -- very long comment past forty characters wide', {
+      overrides: { commentWrapAtWidth: true, maxLineWidth: 40 }
+    })
+    expect(wrapRes.aborted).toBe(false)
+    expect(wrapRes.report.inactiveRules).toContainEqual({
+      rule: 'commentWrapAtWidth',
+      reason: 'unsupportedDialect'
+    })
+  })
 })

@@ -13,9 +13,16 @@ namespace Varia.Backend.Language.Formatting;
 /// </summary>
 internal sealed class BigQueryFormatter : ISqlDialectFormatter
 {
+    private static readonly HashSet<string> BigQueryUnsupportedRules = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "commentWrapAtWidth"
+    };
+
     public SqlFormatDialect Dialect => SqlFormatDialect.BigQuery;
 
     public bool SupportsLayoutOff => true;
+
+    public IReadOnlySet<string> UnsupportedRules => BigQueryUnsupportedRules;
 
     public DialectFormatOutput Format(
         string maskedSql,
@@ -63,16 +70,33 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         // Layout-OFF mode: AST-accurate in-place Casing / Normalize / Rewrite preserving EVERY whitespace & newline verbatim!
         if (!enabledClasses.Layout)
         {
-            var inPlace = FormatLayoutOffInPlace(ctx, script);
-            ctx.FlushMetrics();
-            return new DialectFormatOutput(
-                inPlace,
-                ctx.DeclaredEdits,
-                ctx.Conflicts,
-                ctx.SkippedSpans,
-                ctx.AmbiguousColumns,
-                HadParseErrors: hadParseErrors,
-                ParseErrorMessage: firstErrorMessage);
+            try
+            {
+                var inPlace = FormatLayoutOffInPlace(ctx, script);
+                ctx.FlushMetrics();
+                return new DialectFormatOutput(
+                    inPlace,
+                    ctx.DeclaredEdits,
+                    ctx.Conflicts,
+                    ctx.SkippedSpans,
+                    ctx.AmbiguousColumns,
+                    HadParseErrors: hadParseErrors,
+                    ParseErrorMessage: firstErrorMessage);
+            }
+            catch (SqlFormatOutputLimitException ex)
+            {
+                ctx.FlushMetrics();
+                return new DialectFormatOutput(
+                    maskedSql,
+                    [],
+                    [],
+                    [],
+                    [],
+                    HadParseErrors: hadParseErrors,
+                    ParseErrorMessage: firstErrorMessage,
+                    Aborted: true,
+                    AbortReason: ex.Message);
+            }
         }
 
         // Full Layout + CST/Doc-IR mode (fail closed if pathological AST nesting exhausts execution stack)
@@ -114,7 +138,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 HadParseErrors: hadParseErrors,
                 ParseErrorMessage: firstErrorMessage);
         }
-        catch (BqStackDepthExceededException ex)
+        catch (Exception ex) when (ex is BqStackDepthExceededException or SqlFormatOutputLimitException)
         {
             ctx.FlushMetrics();
             return new DialectFormatOutput(
@@ -185,7 +209,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         var preserveExactTokens = new HashSet<int>();
         var builtInCallableTokens = new HashSet<int>();
         var unparsedFirstTokens = new HashSet<int>();
-        var tableNameNodes = new Dictionary<int, (GoogleSqlNameNode Node, bool IsCteRef)>();
+        var tableNameNodes = new Dictionary<int, (GoogleSqlNameNode Node, bool IsCteRef, bool IsCorrelatedPath)>();
         CollectLayoutOffMetadata(ctx, script, protectedIdentTokens, noVarRefTokens, preserveExactTokens, builtInCallableTokens, unparsedFirstTokens, tableNameNodes);
 
         var allTokens = new List<GoogleSqlToken>();
@@ -193,11 +217,14 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             allTokens.Add(t);
 
         var sb = new StringBuilder(script.Span.Length + 32);
+        var maxOut = ctx.PrintConfig.MaxOutputCharacters;
         var skipUntilOffset = -1;
 
         for (var idx = 0; idx < allTokens.Count; idx++)
         {
             ctx.Tick();
+            if (maxOut > 0 && sb.Length > maxOut)
+                throw new SqlFormatOutputLimitException(maxOut);
             var tok = allTokens[idx];
 
             if (tok.Start < skipUntilOffset)
@@ -241,7 +268,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 }
                 if (!hasInternalTrivia)
                 {
-                    var formattedPath = BqTokenRules.FormatTableName(ctx, tblInfo.Node, tblInfo.IsCteRef);
+                    var formattedPath = BqTokenRules.FormatTableName(ctx, tblInfo.Node, tblInfo.IsCteRef, tblInfo.IsCorrelatedPath);
                     sb.Append(formattedPath);
                     var lastIsBeforeEof = lastIdx + 1 < allTokens.Count && allTokens[lastIdx + 1].Kind == GoogleSqlTokenKind.EndOfFile;
                     EmitTriviaLayoutOff(ctx, lastTok.TrailingTrivia, sb, isTrailing: true, isLastBeforeEof: lastIsBeforeEof, isEofLeading: false);
@@ -356,11 +383,11 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         HashSet<int> preserveExactTokens,
         HashSet<int> builtInCallableTokens,
         HashSet<int> unparsedFirstTokens,
-        Dictionary<int, (GoogleSqlNameNode Node, bool IsCteRef)> tableNameNodes)
+        Dictionary<int, (GoogleSqlNameNode Node, bool IsCteRef, bool IsCorrelatedPath)> tableNameNodes)
     {
         var buf = new List<object>(16);
 
-        // Process each top-level statement; scope CTE sets per GoogleSqlWithQueryExpression (L2/L5)!
+        // Process each top-level statement using O(1) parent-linked ScopedNameSet chains (SF9: zero HashSet copying!).
         foreach (var stmt in script.Statements)
         {
             if (stmt is GoogleSqlUnparsedStatement unparsed)
@@ -375,13 +402,13 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 continue;
             }
 
-            var stack = new Stack<(GoogleSqlNode Node, HashSet<string>? SelectAliases, HashSet<string>? CteNames, HashSet<string>? TableQualifiers)>();
-            stack.Push((stmt, null, null, null));
+            var stack = new Stack<(GoogleSqlNode Node, ScopedNameSet? SelectAliases, ScopedNameSet? CteNames, HashSet<string>? TableQualifiers, ScopedNameSet? VisibleRangeVars)>();
+            stack.Push((stmt, null, null, null, null));
 
             while (stack.Count > 0)
             {
                 ctx.Tick();
-                var (node, selectAliases, cteNames, tableQualifiers) = stack.Pop();
+                var (node, selectAliases, cteNames, tableQualifiers, visibleRangeVars) = stack.Pop();
 
                 if (node is GoogleSqlUnparsedStatement nestedUnparsed)
                 {
@@ -395,24 +422,23 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     continue;
                 }
 
-                // L2: Scope CTE names strictly per GoogleSqlWithQueryExpression (never leaking to sibling subqueries!)
+                // L2 / SF9: Scope CTE names via O(1) parent-linked ScopedNameSet (never copying parent set or leaking to siblings!)
                 var nextCteNames = cteNames;
                 if (node is GoogleSqlWithQueryExpression withQ)
                 {
-                    var scopedCtes = cteNames is not null
-                        ? new HashSet<string>(cteNames, StringComparer.OrdinalIgnoreCase)
-                        : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var scopedCtes = new ScopedNameSet(cteNames);
                     foreach (var cte in withQ.WithClause.Ctes)
                         scopedCtes.Add(BqTokenRules.UnquoteBacktickSingle(cte.Name.Text));
                     nextCteNames = scopedCtes;
                 }
 
-                // Collect SELECT aliases and FROM table qualifiers for this SELECT (M4 + L2)
+                // Collect SELECT aliases, FROM table qualifiers, and visible FROM range variables (M4 + L2 + MF4 + SF9)
                 var nextSelectAliases = selectAliases;
                 var nextTableQualifiers = tableQualifiers;
+                var nextVisibleRangeVars = visibleRangeVars;
                 if (node is GoogleSqlSelectExpression sel)
                 {
-                    HashSet<string>? localAliases = null;
+                    ScopedNameSet? localAliases = null;
                     foreach (var item in sel.Items)
                     {
                         if (sel.AsModifier is not null)
@@ -423,9 +449,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         }
                         if (item is GoogleSqlExpressionSelectItem { Alias: { } al })
                         {
-                            localAliases ??= selectAliases is not null
-                                ? new HashSet<string>(selectAliases, StringComparer.OrdinalIgnoreCase)
-                                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            localAliases ??= new ScopedNameSet(selectAliases);
                             localAliases.Add(BqTokenRules.UnquoteBacktickSingle(al.Alias.Text));
                         }
                     }
@@ -433,9 +457,43 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         nextSelectAliases = localAliases;
 
                     if (sel.FromClause is not null)
+                    {
                         nextTableQualifiers = CollectSelectTableQualifiers(sel.FromClause.Source);
+                        var selectRangeVars = new ScopedNameSet(visibleRangeVars);
+                        BqQueryFormatter.CollectTableRangeVariables(sel.FromClause.Source, selectRangeVars);
+                        nextVisibleRangeVars = selectRangeVars;
+                    }
                     else
+                    {
                         nextTableQualifiers = null;
+                    }
+
+                    // Push FROM clause with outer `visibleRangeVars` (CollectFromClauseLayoutOff handles left-to-right accumulation!)
+                    // and all other children with full `nextVisibleRangeVars` (so correlated subqueries in SELECT/WHERE see FROM aliases).
+                    buf.Clear();
+                    sel.CollectChildren(buf);
+                    for (var i = buf.Count - 1; i >= 0; i--)
+                    {
+                        if (buf[i] is GoogleSqlNode child)
+                        {
+                            var childRangeVars = ReferenceEquals(child, sel.FromClause) ? visibleRangeVars : nextVisibleRangeVars;
+                            stack.Push((child, nextSelectAliases, nextCteNames, nextTableQualifiers, childRangeVars));
+                        }
+                    }
+                    continue;
+                }
+
+                if (node is GoogleSqlFromClause fromClause)
+                {
+                    CollectFromClauseLayoutOff(
+                        fromClause.Source,
+                        visibleRangeVars,
+                        nextSelectAliases,
+                        nextCteNames,
+                        nextTableQualifiers,
+                        tableNameNodes,
+                        stack);
+                    continue;
                 }
 
                 switch (node)
@@ -521,33 +579,59 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     {
                         var leaf = BqRewriteRules.ExtractTableLeafName(tr.Name);
                         var isCte = tr.Name.Segments.Count == 1 && leaf is not null && nextCteNames is not null && nextCteNames.Contains(leaf);
+                        var isCorrelated = BqQueryFormatter.IsCorrelatedRangeVarPath(nextVisibleRangeVars, tr.Name);
                         if (BqLayoutHelpers.FirstToken(tr.Name) is { } first)
-                            tableNameNodes[first.Start] = (tr.Name, isCte);
+                            tableNameNodes[first.Start] = (tr.Name, isCte, isCorrelated);
                         break;
                     }
                     case GoogleSqlInsertStatement ins:
                         if (BqLayoutHelpers.FirstToken(ins.Target) is { } insFirst)
-                            tableNameNodes[insFirst.Start] = (ins.Target, false);
+                            tableNameNodes[insFirst.Start] = (ins.Target, false, false);
                         break;
                     case GoogleSqlUpdateStatement upd:
+                    {
                         if (BqLayoutHelpers.FirstToken(upd.Target) is { } updFirst)
-                            tableNameNodes[updFirst.Start] = (upd.Target, false);
+                            tableNameNodes[updFirst.Start] = (upd.Target, false, false);
+                        var dmlRangeVars = new ScopedNameSet(nextVisibleRangeVars);
+                        if (upd.Alias is not null)
+                            dmlRangeVars.Add(BqTokenRules.UnquoteBacktickSingle(upd.Alias.Alias.Text));
+                        else if (BqRewriteRules.ExtractTableLeafName(upd.Target) is { } updLeaf)
+                            dmlRangeVars.Add(updLeaf);
+                        nextVisibleRangeVars = dmlRangeVars;
                         break;
+                    }
                     case GoogleSqlDeleteStatement del:
+                    {
                         if (BqLayoutHelpers.FirstToken(del.Target) is { } delFirst)
-                            tableNameNodes[delFirst.Start] = (del.Target, false);
+                            tableNameNodes[delFirst.Start] = (del.Target, false, false);
+                        var dmlRangeVars = new ScopedNameSet(nextVisibleRangeVars);
+                        if (del.Alias is not null)
+                            dmlRangeVars.Add(BqTokenRules.UnquoteBacktickSingle(del.Alias.Alias.Text));
+                        else if (BqRewriteRules.ExtractTableLeafName(del.Target) is { } delLeaf)
+                            dmlRangeVars.Add(delLeaf);
+                        nextVisibleRangeVars = dmlRangeVars;
                         break;
+                    }
                     case GoogleSqlMergeStatement merge:
+                    {
                         if (BqLayoutHelpers.FirstToken(merge.Target) is { } mFirst)
-                            tableNameNodes[mFirst.Start] = (merge.Target, false);
+                            tableNameNodes[mFirst.Start] = (merge.Target, false, false);
+                        var dmlRangeVars = new ScopedNameSet(nextVisibleRangeVars);
+                        if (merge.TargetAlias is not null)
+                            dmlRangeVars.Add(BqTokenRules.UnquoteBacktickSingle(merge.TargetAlias.Alias.Text));
+                        else if (BqRewriteRules.ExtractTableLeafName(merge.Target) is { } mLeaf)
+                            dmlRangeVars.Add(mLeaf);
+                        BqQueryFormatter.RegisterSingleTableRangeVariable(merge.Source, dmlRangeVars);
+                        nextVisibleRangeVars = dmlRangeVars;
                         break;
+                    }
                     case GoogleSqlCallStatement call:
                         if (BqLayoutHelpers.FirstToken(call.ProcedureName) is { } callFirst)
-                            tableNameNodes[callFirst.Start] = (call.ProcedureName, false);
+                            tableNameNodes[callFirst.Start] = (call.ProcedureName, false, false);
                         break;
                     case GoogleSqlCreateStatement create:
                         if (BqLayoutHelpers.FirstToken(create.Name) is { } cFirst)
-                            tableNameNodes[cFirst.Start] = (create.Name, false);
+                            tableNameNodes[cFirst.Start] = (create.Name, false, false);
                         // Protect DDL definition clauses (columns, partition/cluster/options/params),
                         // while descending into AsQuery / ProcedureBody so inner queries get full Layout-OFF handling (M4)!
                         for (var cIdx = create.Clauses.Count - 1; cIdx >= 0; cIdx--)
@@ -555,7 +639,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                             var clause = create.Clauses[cIdx];
                             if (clause is GoogleSqlAsQueryClause or GoogleSqlBeginEndStatement or GoogleSqlAsExpressionClause)
                             {
-                                stack.Push((clause, null, nextCteNames, null));
+                                stack.Push((clause, null, nextCteNames, null, nextVisibleRangeVars));
                             }
                             else
                             {
@@ -571,8 +655,73 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 node.CollectChildren(buf);
                 for (var i = buf.Count - 1; i >= 0; i--)
                     if (buf[i] is GoogleSqlNode child)
-                        stack.Push((child, nextSelectAliases, nextCteNames, nextTableQualifiers));
+                        stack.Push((child, nextSelectAliases, nextCteNames, nextTableQualifiers, nextVisibleRangeVars));
             }
+        }
+    }
+
+    private static void CollectFromClauseLayoutOff(
+        GoogleSqlTableExpression root,
+        ScopedNameSet? outerRangeVars,
+        ScopedNameSet? selectAliases,
+        ScopedNameSet? cteNames,
+        HashSet<string>? tableQualifiers,
+        Dictionary<int, (GoogleSqlNameNode Node, bool IsCteRef, bool IsCorrelatedPath)> tableNameNodes,
+        Stack<(GoogleSqlNode Node, ScopedNameSet? SelectAliases, ScopedNameSet? CteNames, HashSet<string>? TableQualifiers, ScopedNameSet? VisibleRangeVars)> stack)
+    {
+        // Flatten left-leaning JOIN chain and accumulate range variables strictly left-to-right (MF4).
+        var chain = new List<(GoogleSqlJoinTableExpression? Join, GoogleSqlTableExpression Table)>();
+        var reversed = new List<(GoogleSqlJoinTableExpression Join, GoogleSqlTableExpression Right)>();
+        var cur = root;
+        while (cur is GoogleSqlJoinTableExpression j)
+        {
+            reversed.Add((j, j.Right));
+            cur = j.Left;
+        }
+        chain.Add((null, cur));
+        for (var i = reversed.Count - 1; i >= 0; i--)
+            chain.Add((reversed[i].Join, reversed[i].Right));
+
+        var currentRangeVars = outerRangeVars;
+        var childBuf = new List<object>(8);
+        for (var i = 0; i < chain.Count; i++)
+        {
+            var table = chain[i].Table;
+            if (table is GoogleSqlTableReference tr)
+            {
+                var leaf = BqRewriteRules.ExtractTableLeafName(tr.Name);
+                var isCte = tr.Name.Segments.Count == 1 && leaf is not null && cteNames is not null && cteNames.Contains(leaf);
+                var isCorrelated = BqQueryFormatter.IsCorrelatedRangeVarPath(currentRangeVars, tr.Name);
+                if (BqLayoutHelpers.FirstToken(tr.Name) is { } first)
+                    tableNameNodes[first.Start] = (tr.Name, isCte, isCorrelated);
+                if (tr.ForSystemTime is not null)
+                    stack.Push((tr.ForSystemTime, selectAliases, cteNames, tableQualifiers, currentRangeVars));
+                if (tr.TableSample is not null)
+                    stack.Push((tr.TableSample, selectAliases, cteNames, tableQualifiers, currentRangeVars));
+            }
+            else if (table is GoogleSqlParenthesizedTableExpression par)
+            {
+                CollectFromClauseLayoutOff(par.Inner, currentRangeVars, selectAliases, cteNames, tableQualifiers, tableNameNodes, stack);
+            }
+            else if (table is GoogleSqlTableFunctionExpression)
+            {
+                stack.Push((table, selectAliases, cteNames, tableQualifiers, currentRangeVars));
+            }
+            else
+            {
+                childBuf.Clear();
+                table.CollectChildren(childBuf);
+                for (var c = childBuf.Count - 1; c >= 0; c--)
+                    if (childBuf[c] is GoogleSqlNode child)
+                        stack.Push((child, selectAliases, cteNames, tableQualifiers, currentRangeVars));
+            }
+
+            var nextRangeVars = new ScopedNameSet(currentRangeVars);
+            BqQueryFormatter.RegisterSingleTableRangeVariable(table, nextRangeVars);
+            currentRangeVars = nextRangeVars;
+
+            if (chain[i].Join?.Condition is { } cond)
+                stack.Push((cond, selectAliases, cteNames, tableQualifiers, currentRangeVars));
         }
     }
 
