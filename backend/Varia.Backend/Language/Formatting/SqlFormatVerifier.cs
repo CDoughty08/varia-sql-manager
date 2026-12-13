@@ -50,7 +50,7 @@ internal sealed record SqlVerificationResult(
 /// </summary>
 internal static class SqlFormatLexer
 {
-    private const int CancelCheckMask = 4095;
+    private const int CancelCheckMask = 255;
 
     public static List<SqlFormatToken> Tokenize(string sql, SqlFormatDialect dialect, CancellationToken cancellationToken = default)
     {
@@ -295,6 +295,7 @@ internal static class SqlFormatLexer
             tokens.Add(new SqlFormatToken(SqlTokenKind.Unknown, ch.ToString(), start, 1, startLine, startCol));
         }
 
+        SqlFormatMetrics.AddWork(iter);
         return tokens;
     }
 
@@ -396,7 +397,7 @@ internal static class SqlFormatVerifier
 {
     private static readonly FormatSqlClassCounts ZeroCounts = new(0, 0, 0, 0);
     private const int ResyncLookahead = 64;
-    private const int CancelCheckMask = 4095;
+    private const int CancelCheckMask = 255;
 
     public static SqlVerificationResult Verify(
         string originalSql,
@@ -406,7 +407,8 @@ internal static class SqlFormatVerifier
         IReadOnlyList<string>? protectedSpans = null,
         IReadOnlyList<DeclaredTokenEdit>? declaredEdits = null,
         Func<string, SecondPassOutcome>? formatAgain = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool verifySentinelProtectedSpans = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -420,24 +422,34 @@ internal static class SqlFormatVerifier
             return new SqlVerificationResult(true, true, null, ZeroCounts);
         }
 
-        // 2. Protected spans (`-- fmt: off`, `-- fmt: skip`, Varia `#Name`/`#Dialect`) must survive verbatim.
-        if (protectedSpans is { Count: > 0 })
+        var edits = declaredEdits ?? [];
+
+        // Fast path: exact byte-for-byte identity with no declared edits satisfies every invariant and protected span.
+        if (edits.Count == 0 && string.Equals(originalSql, formattedSql, StringComparison.Ordinal))
         {
-            foreach (var span in protectedSpans)
+            return FinishWithIdempotence(formattedSql, ZeroCounts, formatAgain, cancellationToken);
+        }
+
+        // 2. Protected spans (`-- fmt: off`, `-- fmt: skip`, Varia `#Name`/`#Dialect`, `#standardSQL`/`#legacySQL`, SQLCMD/Jinja/Dataform) must survive verbatim (and no new ones may be introduced).
+        if (verifySentinelProtectedSpans)
+        {
+            var origProtected = protectedSpans ?? SqlFormatSentinels.Mask(originalSql, dialect, cancellationToken).ProtectedSpans;
+            var fmtProtected = SqlFormatSentinels.Mask(formattedSql, dialect, cancellationToken).ProtectedSpans;
+            if (!VerifyProtectedMultiset(origProtected, fmtProtected, cancellationToken))
             {
-                if (string.IsNullOrEmpty(span)) continue;
-                var origCount = CountOccurrences(originalSql, span);
-                var fmtCount = CountOccurrences(formattedSql, span);
-                if (fmtCount < origCount)
-                {
-                    return new SqlVerificationResult(false, true, "A protected verbatim span (fmt: off, fmt: skip, or Varia magic comment) was modified or lost.", ZeroCounts);
-                }
+                return new SqlVerificationResult(false, true, "A protected verbatim span (fmt: off, fmt: skip, dialect prefix, template, or Varia magic comment) was modified, added, or lost.", ZeroCounts);
+            }
+        }
+        else if (protectedSpans is { Count: > 0 })
+        {
+            if (!VerifyExplicitProtectedSpans(originalSql, formattedSql, protectedSpans, cancellationToken))
+            {
+                return new SqlVerificationResult(false, true, "A protected verbatim span (fmt: off, fmt: skip, or Varia magic comment) was modified or lost.", ZeroCounts);
             }
         }
 
         var origTokens = SqlFormatLexer.Tokenize(originalSql, dialect, cancellationToken);
         var fmtTokens = SqlFormatLexer.Tokenize(formattedSql, dialect, cancellationToken);
-        var edits = declaredEdits ?? [];
 
         // Validate declared edit classes against enabled classes
         var declaredNormalize = 0;
@@ -699,6 +711,7 @@ internal static class SqlFormatVerifier
         var i = 0;
         var j = 0;
         var iter = 0;
+        int[,]? dp = null;
 
         while (i < orig.Count && j < fmt.Count)
         {
@@ -712,10 +725,23 @@ internal static class SqlFormatVerifier
                 continue;
             }
 
-            // Compute exact LCS over bounded lookahead window [i..i+m) x [j..j+n) and consume up to the first matched anchor.
+            // O(1) fast path for equal-length 1-to-1 operator normalization (e.g. `!=` -> `<>`) without running the DP window.
+            if (orig.Count - i == fmt.Count - j
+                && orig[i].Kind == SqlTokenKind.Operator && fmt[j].Kind == SqlTokenKind.Operator
+                && i + 1 < orig.Count && j + 1 < fmt.Count
+                && SingleTokenMatches(orig[i + 1], fmt[j + 1], allowCaseDiff))
+            {
+                removed.Add(orig[i++]);
+                inserted.Add(fmt[j++]);
+                continue;
+            }
+
+            // Compute exact LCS over bounded lookahead window [i..i+m) x [j..j+n) using a single reused DP buffer.
             var m = Math.Min(ResyncLookahead, orig.Count - i);
             var n = Math.Min(ResyncLookahead, fmt.Count - j);
-            var dp = new int[m + 1, n + 1];
+            dp ??= new int[ResyncLookahead + 1, ResyncLookahead + 1];
+            for (var b = 0; b <= n; b++) dp[m, b] = 0;
+            for (var a = 0; a < m; a++) dp[a, n] = 0;
 
             for (var a = m - 1; a >= 0; a--)
             {
@@ -730,9 +756,11 @@ internal static class SqlFormatVerifier
 
             if (dp[0, 0] == 0)
             {
-                // No common token inside window: consume one from each side and continue.
-                removed.Add(orig[i++]);
-                inserted.Add(fmt[j++]);
+                // No common token inside the window: skip the whole window instead of one token per DP.
+                for (var a = 0; a < m; a++) removed.Add(orig[i + a]);
+                for (var b = 0; b < n; b++) inserted.Add(fmt[j + b]);
+                i += m;
+                j += n;
                 continue;
             }
 
@@ -763,6 +791,7 @@ internal static class SqlFormatVerifier
             j += pb;
         }
 
+        SqlFormatMetrics.AddWork(iter);
         while (i < orig.Count) removed.Add(orig[i++]);
         while (j < fmt.Count) inserted.Add(fmt[j++]);
         return (casing, removed, inserted);
@@ -905,13 +934,137 @@ internal static class SqlFormatVerifier
         return changes;
     }
 
-    private static int CountOccurrences(string haystack, string needle)
+    private static bool VerifyProtectedMultiset(
+        IReadOnlyList<string> origSpans,
+        IReadOnlyList<string> fmtSpans,
+        CancellationToken cancellationToken)
+    {
+        var origCounts = new Dictionary<string, int>(origSpans.Count, StringComparer.Ordinal);
+        for (var i = 0; i < origSpans.Count; i++)
+        {
+            if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var span = origSpans[i];
+            if (string.IsNullOrEmpty(span)) continue;
+            origCounts[span] = origCounts.TryGetValue(span, out var c) ? c + 1 : 1;
+        }
+
+        var fmtCounts = new Dictionary<string, int>(fmtSpans.Count, StringComparer.Ordinal);
+        for (var i = 0; i < fmtSpans.Count; i++)
+        {
+            if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var span = fmtSpans[i];
+            if (string.IsNullOrEmpty(span)) continue;
+            fmtCounts[span] = fmtCounts.TryGetValue(span, out var c) ? c + 1 : 1;
+        }
+
+        if (origCounts.Count != fmtCounts.Count)
+            return false;
+
+        var checkedEntries = 0;
+        foreach (var (span, needed) in origCounts)
+        {
+            if ((++checkedEntries & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (!fmtCounts.TryGetValue(span, out var actual) || actual != needed)
+                return false;
+        }
+        SqlFormatMetrics.AddWork(origSpans.Count + fmtSpans.Count + checkedEntries);
+        return true;
+    }
+
+    private static bool VerifyExplicitProtectedSpans(
+        string originalSql,
+        string formattedSql,
+        IReadOnlyList<string> protectedSpans,
+        CancellationToken cancellationToken)
+    {
+        var unique = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < protectedSpans.Count; i++)
+        {
+            if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var span = protectedSpans[i];
+            if (!string.IsNullOrEmpty(span) && seen.Add(span)) unique.Add(span);
+        }
+        if (unique.Count == 0) return true;
+
+        if (unique.Count <= 32)
+        {
+            for (var idx = 0; idx < unique.Count; idx++)
+            {
+                if ((idx & 3) == 0) cancellationToken.ThrowIfCancellationRequested();
+                var span = unique[idx];
+                var origCount = CountOccurrences(originalSql, span, cancellationToken);
+                var fmtCount = CountOccurrences(formattedSql, span, cancellationToken);
+                if (fmtCount < origCount) return false;
+            }
+            return true;
+        }
+
+        // Length-bucketed non-overlapping single-pass scan using ReadOnlySpan alternate lookup:
+        // O(N * distinctLengths) even when all patterns share the same first character, matching CountOccurrences semantics.
+        var byLengthMap = new Dictionary<int, Dictionary<string, int>>();
+        var firstChars = new HashSet<char>();
+        for (var id = 0; id < unique.Count; id++)
+        {
+            var span = unique[id];
+            firstChars.Add(span[0]);
+            if (!byLengthMap.TryGetValue(span.Length, out var bucket))
+            {
+                bucket = new Dictionary<string, int>(StringComparer.Ordinal);
+                byLengthMap[span.Length] = bucket;
+            }
+            bucket[span] = id;
+        }
+        var lengthBuckets = new (int Length, Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> Lookup)[byLengthMap.Count];
+        var bi = 0;
+        foreach (var (len, dict) in byLengthMap)
+        {
+            lengthBuckets[bi++] = (len, dict.GetAlternateLookup<ReadOnlySpan<char>>());
+        }
+
+        var origCounts = CountLengthBucketedNonOverlapping(originalSql, unique.Count, firstChars, lengthBuckets, cancellationToken);
+        var fmtCounts = CountLengthBucketedNonOverlapping(formattedSql, unique.Count, firstChars, lengthBuckets, cancellationToken);
+        for (var id = 0; id < unique.Count; id++)
+        {
+            if (fmtCounts[id] < origCounts[id]) return false;
+        }
+        return true;
+    }
+
+    private static int[] CountLengthBucketedNonOverlapping(
+        string haystack,
+        int patternCount,
+        HashSet<char> firstChars,
+        (int Length, Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> Lookup)[] lengthBuckets,
+        CancellationToken cancellationToken)
+    {
+        var counts = new int[patternCount];
+        var nextAllowed = new int[patternCount];
+        var hs = haystack.AsSpan();
+        for (var i = 0; i < hs.Length; i++)
+        {
+            if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (!firstChars.Contains(hs[i])) continue;
+            for (var b = 0; b < lengthBuckets.Length; b++)
+            {
+                var (len, lookup) = lengthBuckets[b];
+                if (i + len <= hs.Length && lookup.TryGetValue(hs.Slice(i, len), out var patId) && i >= nextAllowed[patId])
+                {
+                    counts[patId]++;
+                    nextAllowed[patId] = i + len;
+                }
+            }
+        }
+        return counts;
+    }
+
+    private static int CountOccurrences(string haystack, string needle, CancellationToken cancellationToken)
     {
         var count = 0;
         var pos = 0;
         while ((pos = haystack.IndexOf(needle, pos, StringComparison.Ordinal)) >= 0)
         {
-            count++;
+            if ((++count & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
             pos += needle.Length;
         }
         return count;

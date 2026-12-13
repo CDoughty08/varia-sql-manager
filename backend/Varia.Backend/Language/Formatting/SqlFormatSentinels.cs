@@ -8,6 +8,8 @@ internal sealed record SentinelEntry(
     string Kind,
     int StartLine,
     int EndLine,
+    int OriginalStart,
+    int OriginalEnd,
     bool IsProtectedSpan);
 
 internal sealed record SentinelMaskResult(
@@ -17,6 +19,7 @@ internal sealed record SentinelMaskResult(
     IReadOnlyList<FormatSqlSkippedSpan> SkippedSpans,
     IReadOnlyList<string> DirectivesSeen,
     IReadOnlySet<string> DisabledRules,
+    IReadOnlyList<(string Rule, int Offset)> DisabledRuleDirectives,
     string? ProfileOverrideDirective,
     IReadOnlyList<string> ProtectedSpans);
 
@@ -33,9 +36,14 @@ internal sealed record SentinelRestoreResult(
 /// </summary>
 internal static class SqlFormatSentinels
 {
-    private const int CancelCheckMask = 4095;
+    private const int CancelCheckMask = 255;
 
-    public static SentinelMaskResult Mask(string sql, SqlFormatDialect dialect, CancellationToken cancellationToken = default)
+    public static SentinelMaskResult Mask(
+        string sql,
+        SqlFormatDialect dialect,
+        CancellationToken cancellationToken = default,
+        bool startsAfterCode = false,
+        bool startsAtLineStart = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var prefix = ChooseCollisionFreePrefix(sql);
@@ -43,23 +51,25 @@ internal static class SqlFormatSentinels
         var skippedSpans = new List<FormatSqlSkippedSpan>();
         var directivesSeen = new List<string>();
         var disabledRules = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var disabledRuleDirectives = new List<(string Rule, int Offset)>();
         var protectedSpans = new List<string>();
         string? profileOverride = null;
 
         var sb = new StringBuilder(sql.Length + 64);
         var i = 0;
         var line = 1;
-        var atLineStart = true;
+        var atLineStart = startsAtLineStart;
+        var seenCode = startsAfterCode;
         var iter = 0;
 
-        string AddEntry(string kind, string original, int startLine, int endLine, bool isCommentWrapped, bool isBlockWrapped, bool isProtected)
+        string AddEntry(string kind, string original, int startLine, int endLine, int origStart, int origEnd, bool isCommentWrapped, bool isBlockWrapped, bool isProtected)
         {
             var id = entries.Count;
             var core = $"{prefix}{kind}_{id}__";
             var token = isBlockWrapped ? $"/* {core} */"
                 : isCommentWrapped ? $"-- {core}"
                 : core;
-            entries.Add(new SentinelEntry(token, original, kind, startLine, endLine, isProtected));
+            entries.Add(new SentinelEntry(token, original, kind, startLine, endLine, origStart, origEnd, isProtected));
             if (isProtected) protectedSpans.Add(original);
             return token;
         }
@@ -106,20 +116,22 @@ internal static class SqlFormatSentinels
             {
                 var lineEnd = FindLineEnd(sql, i);
                 var original = sql[i..lineEnd];
-                sb.Append(AddEntry("CMD", original, line, line, isCommentWrapped: true, isBlockWrapped: false, isProtected: true));
+                sb.Append(AddEntry("CMD", original, line, line, i, lineEnd, isCommentWrapped: true, isBlockWrapped: false, isProtected: true));
                 i = lineEnd;
                 atLineStart = false;
+                seenCode = true;
                 continue;
             }
 
             // 2. Dataform top-level blocks: `config { ... }`, `js { ... }`, `pre_operations { ... }`, `post_operations { ... }`
-            if (atLineStart && TryMatchDataformBlock(sql, i, out var dfEnd, out var dfLines))
+            if (atLineStart && TryMatchDataformBlock(sql, i, out var dfEnd, out var dfLines, cancellationToken))
             {
                 var original = sql[i..dfEnd];
-                sb.Append(AddEntry("DFB", original, line, line + dfLines, isCommentWrapped: false, isBlockWrapped: true, isProtected: true));
+                sb.Append(AddEntry("DFB", original, line, line + dfLines, i, dfEnd, isCommentWrapped: false, isBlockWrapped: true, isProtected: true));
                 line += dfLines;
                 i = dfEnd;
                 atLineStart = false;
+                seenCode = true;
                 continue;
             }
 
@@ -136,10 +148,11 @@ internal static class SqlFormatSentinels
                     var spanLines = CountNewlines(original);
                     var kind = kindChar == '#' ? "JC" : kindChar == '%' ? "JB" : "JE";
                     var isBlock = kindChar is '#' or '%';
-                    sb.Append(AddEntry(kind, original, line, line + spanLines, isCommentWrapped: false, isBlockWrapped: isBlock, isProtected: true));
+                    sb.Append(AddEntry(kind, original, line, line + spanLines, i, end, isCommentWrapped: false, isBlockWrapped: isBlock, isProtected: true));
                     line += spanLines;
                     i = end;
                     atLineStart = false;
+                    seenCode = true;
                     continue;
                 }
             }
@@ -150,10 +163,12 @@ internal static class SqlFormatSentinels
                 var closeIdx = FindSimpleCloseParen(sql, i + 2);
                 if (closeIdx > i + 2)
                 {
-                    var original = sql[i..(closeIdx + 1)];
-                    sb.Append(AddEntry("VAR", original, line, line, isCommentWrapped: false, isBlockWrapped: false, isProtected: true));
-                    i = closeIdx + 1;
+                    var end = closeIdx + 1;
+                    var original = sql[i..end];
+                    sb.Append(AddEntry("VAR", original, line, line, i, end, isCommentWrapped: false, isBlockWrapped: false, isProtected: true));
+                    i = end;
                     atLineStart = false;
+                    seenCode = true;
                     continue;
                 }
             }
@@ -161,15 +176,17 @@ internal static class SqlFormatSentinels
             // 5. Dataform `${ ... }` interpolation
             if (ch == '$' && i + 1 < sql.Length && sql[i + 1] == '{')
             {
-                var closeIdx = FindBalancedBrace(sql, i + 1);
+                var closeIdx = FindBalancedBrace(sql, i + 1, cancellationToken);
                 if (closeIdx > i + 1)
                 {
-                    var original = sql[i..(closeIdx + 1)];
+                    var end = closeIdx + 1;
+                    var original = sql[i..end];
                     var spanLines = CountNewlines(original);
-                    sb.Append(AddEntry("DFE", original, line, line + spanLines, isCommentWrapped: false, isBlockWrapped: false, isProtected: true));
+                    sb.Append(AddEntry("DFE", original, line, line + spanLines, i, end, isCommentWrapped: false, isBlockWrapped: false, isProtected: true));
                     line += spanLines;
-                    i = closeIdx + 1;
+                    i = end;
                     atLineStart = false;
+                    seenCode = true;
                     continue;
                 }
             }
@@ -183,16 +200,25 @@ internal static class SqlFormatSentinels
                 var commentText = sql[i..lineEnd];
                 var body = commentText[markerLen..].Trim();
 
-                // 6a. Varia magic comments `#Name` / `#Dialect` — unconditionally protected verbatim.
-                if (IsVariaMagicCommentBody(body))
+                // 6a. BigQuery leading dialect prefixes `#standardSQL` / `#legacySQL` before any SQL statement.
+                if (dialect == SqlFormatDialect.BigQuery && !seenCode && ch == '#' && IsBigQueryDialectPrefix(commentText))
                 {
-                    sb.Append(AddEntry("VM", commentText, line, line, isCommentWrapped: true, isBlockWrapped: false, isProtected: true));
+                    sb.Append(AddEntry("BQD", commentText, line, line, i, lineEnd, isCommentWrapped: true, isBlockWrapped: false, isProtected: true));
                     i = lineEnd;
                     atLineStart = false;
                     continue;
                 }
 
-                // 6b. Formatting directives: `fmt: off`, `fmt: on`, `fmt: skip`, `fmt: off=<rule>`, `fmt: profile=<Name>`
+                // 6b. Varia magic comments `#Name` / `#Dialect` — unconditionally protected verbatim.
+                if (IsVariaMagicCommentBody(body))
+                {
+                    sb.Append(AddEntry("VM", commentText, line, line, i, lineEnd, isCommentWrapped: true, isBlockWrapped: false, isProtected: true));
+                    i = lineEnd;
+                    atLineStart = false;
+                    continue;
+                }
+
+                // 6c. Formatting directives: `fmt: off`, `fmt: on`, `fmt: skip`, `fmt: off=<rule>`, `fmt: profile=<Name>`
                 if (TryParseFmtDirective(body, out var directiveKind, out var directiveArg))
                 {
                     if (directiveKind == "off")
@@ -201,7 +227,7 @@ internal static class SqlFormatSentinels
                         var (offEnd, offEndLine) = FindFmtOnEnd(sql, lineEnd, line, dialect, cancellationToken);
                         var original = sql[i..offEnd];
                         // Emit as block comment so trailing SQL on the closing line is never swallowed.
-                        sb.Append(AddEntry("OFF", original, line, offEndLine, isCommentWrapped: false, isBlockWrapped: true, isProtected: true));
+                        sb.Append(AddEntry("OFF", original, line, offEndLine, i, offEnd, isCommentWrapped: false, isBlockWrapped: true, isProtected: true));
                         skippedSpans.Add(new FormatSqlSkippedSpan("fmtOff", line, offEndLine, "Disabled by -- fmt: off directive."));
                         line = offEndLine;
                         i = offEnd;
@@ -214,7 +240,7 @@ internal static class SqlFormatSentinels
                         var (skipEnd, skipEndLine) = FindFmtSkipEnd(sql, lineEnd, line, dialect, cancellationToken);
                         var original = sql[i..skipEnd];
                         // Emit as block comment so `-- fmt: skip\nSELECT 1; SELECT 2;` never comments out `SELECT 2;`.
-                        sb.Append(AddEntry("SKIP", original, line, skipEndLine, isCommentWrapped: false, isBlockWrapped: true, isProtected: true));
+                        sb.Append(AddEntry("SKIP", original, line, skipEndLine, i, skipEnd, isCommentWrapped: false, isBlockWrapped: true, isProtected: true));
                         skippedSpans.Add(new FormatSqlSkippedSpan("fmtSkip", line, skipEndLine, "Skipped by -- fmt: skip directive."));
                         line = skipEndLine;
                         i = skipEnd;
@@ -225,6 +251,7 @@ internal static class SqlFormatSentinels
                     {
                         directivesSeen.Add($"fmt: off={directiveArg}");
                         disabledRules.Add(directiveArg);
+                        disabledRuleDirectives.Add((directiveArg, i));
                     }
                     else if (directiveKind == "profile" && !string.IsNullOrEmpty(directiveArg))
                     {
@@ -252,7 +279,7 @@ internal static class SqlFormatSentinels
                 var inner = commentText.Length >= 4 ? commentText[2..^2].Trim() : string.Empty;
                 if (IsVariaMagicCommentBody(inner))
                 {
-                    sb.Append(AddEntry("VM", commentText, line, line + spanLines, isCommentWrapped: false, isBlockWrapped: true, isProtected: true));
+                    sb.Append(AddEntry("VM", commentText, line, line + spanLines, i, end, isCommentWrapped: false, isBlockWrapped: true, isProtected: true));
                 }
                 else
                 {
@@ -272,13 +299,17 @@ internal static class SqlFormatSentinels
                 line += CountNewlines(literal);
                 i = literalEnd;
                 atLineStart = false;
+                seenCode = true;
                 continue;
             }
 
             sb.Append(ch);
             i++;
             atLineStart = false;
+            seenCode = true;
         }
+
+        SqlFormatMetrics.AddWork(iter);
 
         return new SentinelMaskResult(
             sb.ToString(),
@@ -287,6 +318,7 @@ internal static class SqlFormatSentinels
             skippedSpans,
             directivesSeen,
             disabledRules,
+            disabledRuleDirectives,
             profileOverride,
             protectedSpans);
     }
@@ -296,63 +328,121 @@ internal static class SqlFormatSentinels
         if (mask.Entries.Count == 0)
             return new SentinelRestoreResult(formattedSql, AllRestored: true, MissingCount: 0);
 
-        var result = formattedSql;
-        var missing = 0;
+        cancellationToken.ThrowIfCancellationRequested();
+        var entries = mask.Entries;
+        var prefix = mask.Prefix;
 
-        for (var idx = mask.Entries.Count - 1; idx >= 0; idx--)
+        long estimatedCapacity = formattedSql.Length;
+        for (var k = 0; k < entries.Count; k++)
         {
-            if ((idx & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if ((k & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+            estimatedCapacity += entries[k].OriginalText.Length - entries[k].Token.Length;
+        }
+        var sb = new StringBuilder((int)Math.Clamp(estimatedCapacity, 16, 4_000_000));
+        var seen = new bool[entries.Count];
+        var cursor = 0;
+        var foundCount = 0;
+        var invalidCount = 0;
+        var iter = 0;
 
-            var entry = mask.Entries[idx];
-            var pos = result.IndexOf(entry.Token, StringComparison.Ordinal);
-            if (pos < 0)
+        while (cursor < formattedSql.Length)
+        {
+            if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+
+            var coreStart = formattedSql.IndexOf(prefix, cursor, StringComparison.Ordinal);
+            if (coreStart < 0)
             {
-                var core = $"{mask.Prefix}{entry.Kind}_{idx}__";
-                if (!TryReplaceSentinelByCore(ref result, core, entry.OriginalText, entry.Token.StartsWith("--", StringComparison.Ordinal), entry.Token.StartsWith("/*", StringComparison.Ordinal)))
+                sb.Append(formattedSql.AsSpan(cursor));
+                break;
+            }
+
+            var p = coreStart + prefix.Length;
+            var kindStart = p;
+            while (p < formattedSql.Length && formattedSql[p] is >= 'A' and <= 'Z') p++;
+            var kindEnd = p;
+
+            var valid = kindEnd > kindStart && p < formattedSql.Length && formattedSql[p] == '_';
+            var id = -1;
+            var coreEnd = p;
+            if (valid)
+            {
+                p++; // skip '_'
+                var idStart = p;
+                long parsedId = 0;
+                while (p < formattedSql.Length && char.IsAsciiDigit(formattedSql[p]))
                 {
-                    missing++;
+                    parsedId = parsedId * 10 + (formattedSql[p] - '0');
+                    if (parsedId >= entries.Count) { valid = false; break; }
+                    p++;
                 }
-                continue;
+                if (valid && p > idStart && p + 1 < formattedSql.Length && formattedSql[p] == '_' && formattedSql[p + 1] == '_')
+                {
+                    id = (int)parsedId;
+                    coreEnd = p + 2;
+                }
+                else
+                {
+                    valid = false;
+                }
             }
-            var second = result.IndexOf(entry.Token, pos + entry.Token.Length, StringComparison.Ordinal);
-            if (second >= 0)
+
+            var replaceStart = coreStart;
+            var replaceEnd = coreEnd;
+            if (valid)
             {
-                missing++;
-                continue;
+                var entry = entries[id];
+                if (!formattedSql.AsSpan(kindStart, kindEnd - kindStart).Equals(entry.Kind, StringComparison.Ordinal) || seen[id])
+                {
+                    valid = false;
+                }
+                else if (entry.Token.StartsWith("/*", StringComparison.Ordinal))
+                {
+                    var wsStart = coreStart;
+                    while (wsStart > cursor && formattedSql[wsStart - 1] is ' ' or '\t') wsStart--;
+                    if (wsStart - 2 >= cursor && formattedSql[wsStart - 2] == '/' && formattedSql[wsStart - 1] == '*')
+                        replaceStart = wsStart - 2;
+                    else
+                        valid = false;
+
+                    var wsEnd = coreEnd;
+                    while (wsEnd < formattedSql.Length && formattedSql[wsEnd] is ' ' or '\t') wsEnd++;
+                    if (wsEnd + 2 <= formattedSql.Length && formattedSql[wsEnd] == '*' && formattedSql[wsEnd + 1] == '/')
+                        replaceEnd = wsEnd + 2;
+                    else
+                        valid = false;
+                }
+                else if (entry.Token.StartsWith("--", StringComparison.Ordinal))
+                {
+                    var wsStart = coreStart;
+                    while (wsStart > cursor && formattedSql[wsStart - 1] is ' ' or '\t') wsStart--;
+                    if (wsStart - 2 >= cursor && formattedSql[wsStart - 2] == '-' && formattedSql[wsStart - 1] == '-')
+                        replaceStart = wsStart - 2;
+                    else if (wsStart - 1 >= cursor && formattedSql[wsStart - 1] == '#')
+                        replaceStart = wsStart - 1;
+                    else
+                        valid = false;
+                }
+
+                if (valid)
+                {
+                    seen[id] = true;
+                    foundCount++;
+                    sb.Append(formattedSql.AsSpan(cursor, replaceStart - cursor));
+                    sb.Append(entry.OriginalText);
+                    cursor = replaceEnd;
+                    continue;
+                }
             }
-            result = string.Concat(result.AsSpan(0, pos), entry.OriginalText, result.AsSpan(pos + entry.Token.Length));
+
+            invalidCount++;
+            var advanceTo = coreStart + prefix.Length;
+            sb.Append(formattedSql.AsSpan(cursor, advanceTo - cursor));
+            cursor = advanceTo;
         }
 
-        var leftover = result.Contains(mask.Prefix, StringComparison.Ordinal);
-        return new SentinelRestoreResult(result, AllRestored: missing == 0 && !leftover, MissingCount: missing + (leftover ? 1 : 0));
-    }
-
-    private static bool TryReplaceSentinelByCore(ref string text, string core, string replacement, bool isLineComment, bool isBlockComment)
-    {
-        var idx = text.IndexOf(core, StringComparison.Ordinal);
-        if (idx < 0) return false;
-        if (text.IndexOf(core, idx + core.Length, StringComparison.Ordinal) >= 0) return false;
-
-        var start = idx;
-        var end = idx + core.Length;
-        if (isLineComment)
-        {
-            while (start > 0 && text[start - 1] is ' ' or '\t') start--;
-            if (start >= 2 && text[start - 2] == '-' && text[start - 1] == '-') start -= 2;
-            else if (start >= 1 && text[start - 1] == '#') start -= 1;
-            else return false;
-        }
-        else if (isBlockComment)
-        {
-            while (start > 0 && text[start - 1] is ' ' or '\t') start--;
-            if (start >= 2 && text[start - 2] == '/' && text[start - 1] == '*') start -= 2;
-            else return false;
-            while (end < text.Length && text[end] is ' ' or '\t') end++;
-            if (end + 2 <= text.Length && text[end] == '*' && text[end + 1] == '/') end += 2;
-            else return false;
-        }
-        text = string.Concat(text.AsSpan(0, start), replacement, text.AsSpan(end));
-        return true;
+        SqlFormatMetrics.AddWork(iter + entries.Count);
+        var missingCount = (entries.Count - foundCount) + invalidCount;
+        return new SentinelRestoreResult(sb.ToString(), AllRestored: missingCount == 0, MissingCount: missingCount);
     }
 
     private static string ChooseCollisionFreePrefix(string sql)
@@ -360,10 +450,19 @@ internal static class SqlFormatSentinels
         for (var n = 0; ; n++)
         {
             var candidate = $"__VARIA_FMT_S{n}_";
-            if (!sql.Contains(candidate, StringComparison.Ordinal))
+            if (!sql.Contains(candidate, StringComparison.OrdinalIgnoreCase))
                 return candidate;
         }
     }
+
+    internal static bool IsBigQueryDialectPrefix(string commentText) =>
+        MatchesDialectPrefix(commentText, "#standardsql")
+        || MatchesDialectPrefix(commentText, "#legacysql");
+
+    private static bool MatchesDialectPrefix(string text, string prefix) =>
+        text.Length >= prefix.Length
+        && text.AsSpan(0, prefix.Length).Equals(prefix, StringComparison.OrdinalIgnoreCase)
+        && (text.Length == prefix.Length || (!char.IsLetterOrDigit(text[prefix.Length]) && text[prefix.Length] != '_'));
 
     private static bool IsVariaMagicCommentBody(string trimmedBody) =>
         trimmedBody.StartsWith("#Name", StringComparison.OrdinalIgnoreCase)
@@ -450,7 +549,7 @@ internal static class SqlFormatSentinels
             // Skip strings & quoted identifiers so `-- fmt: on` inside a literal never closes the span.
             if (TryScanQuotedLiteral(sql, pos, dialect, out var litEnd))
             {
-                line += CountNewlines(sql[pos..litEnd]);
+                line += CountNewlines(sql.AsSpan(pos, litEnd - pos));
                 pos = litEnd;
                 continue;
             }
@@ -459,7 +558,7 @@ internal static class SqlFormatSentinels
             if (ch == '/' && pos + 1 < sql.Length && sql[pos + 1] == '*')
             {
                 var blockEnd = ScanBlockComment(sql, pos, nested: dialect == SqlFormatDialect.Tsql);
-                line += CountNewlines(sql[pos..blockEnd]);
+                line += CountNewlines(sql.AsSpan(pos, blockEnd - pos));
                 pos = blockEnd;
                 continue;
             }
@@ -535,7 +634,7 @@ internal static class SqlFormatSentinels
             }
             if (TryScanQuotedLiteral(sql, pos, dialect, out var litEnd))
             {
-                line += CountNewlines(sql[pos..litEnd]);
+                line += CountNewlines(sql.AsSpan(pos, litEnd - pos));
                 pos = litEnd;
                 sawContent = true;
                 continue;
@@ -553,7 +652,7 @@ internal static class SqlFormatSentinels
             if (ch == '/' && pos + 1 < sql.Length && sql[pos + 1] == '*')
             {
                 var end = ScanBlockComment(sql, pos, dialect == SqlFormatDialect.Tsql);
-                line += CountNewlines(sql[pos..end]);
+                line += CountNewlines(sql.AsSpan(pos, end - pos));
                 pos = end;
                 continue;
             }
@@ -570,7 +669,7 @@ internal static class SqlFormatSentinels
         return (sql.Length, line);
     }
 
-    private static bool TryMatchDataformBlock(string sql, int start, out int endOffset, out int lineCount)
+    private static bool TryMatchDataformBlock(string sql, int start, out int endOffset, out int lineCount, CancellationToken cancellationToken)
     {
         endOffset = start;
         lineCount = 0;
@@ -592,10 +691,10 @@ internal static class SqlFormatSentinels
         while (pos < sql.Length && sql[pos] is ' ' or '\t' or '\r' or '\n') pos++;
         if (pos >= sql.Length || sql[pos] != '{') return false;
 
-        var close = FindBalancedBrace(sql, pos);
+        var close = FindBalancedBrace(sql, pos, cancellationToken);
         if (close < 0) return false;
         endOffset = close + 1;
-        lineCount = CountNewlines(sql[start..endOffset]);
+        lineCount = CountNewlines(sql.AsSpan(start, endOffset - start));
         return true;
     }
 
@@ -610,12 +709,14 @@ internal static class SqlFormatSentinels
         return -1;
     }
 
-    private static int FindBalancedBrace(string sql, int openBraceIdx)
+    private static int FindBalancedBrace(string sql, int openBraceIdx, CancellationToken cancellationToken)
     {
         var depth = 0;
         var i = openBraceIdx;
+        var iter = 0;
         while (i < sql.Length)
         {
+            if ((++iter & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
             var ch = sql[i];
             if (ch is '\'' or '"' or '`')
             {
@@ -783,7 +884,7 @@ internal static class SqlFormatSentinels
         return i;
     }
 
-    private static int CountNewlines(string text)
+    private static int CountNewlines(ReadOnlySpan<char> text)
     {
         var count = 0;
         for (var i = 0; i < text.Length; i++)
@@ -802,4 +903,14 @@ internal static class SqlFormatSentinels
     }
 
     private static bool IsIdentChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+}
+
+internal static class SqlFormatMetrics
+{
+    [ThreadStatic]
+    private static long workUnits;
+
+    public static void Reset() => workUnits = 0;
+    public static void AddWork(long units) => workUnits += units;
+    public static long CurrentWorkUnits => workUnits;
 }

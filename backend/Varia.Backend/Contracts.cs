@@ -928,6 +928,7 @@ internal sealed record FormatSqlReport(
     bool Verified,
     bool Idempotent,
     bool Changed,
+    bool WouldChange,
     bool LintOnly,
     bool Aborted,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AbortReason,
@@ -944,6 +945,7 @@ internal sealed record FormatSqlResult(
     string Dialect,
     string FormattedSql,
     bool Changed,
+    bool WouldChange,
     bool Aborted,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AbortReason,
     FormatSqlReport Report);

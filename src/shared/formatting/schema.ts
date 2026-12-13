@@ -852,6 +852,7 @@ export const formatSqlReportSchema = z.object({
   verified: z.boolean(),
   idempotent: z.boolean(),
   changed: z.boolean(),
+  wouldChange: z.boolean(),
   lintOnly: z.boolean(),
   aborted: z.boolean(),
   abortReason: z.string().max(512).optional(),
@@ -870,6 +871,7 @@ export const formatSqlResultSchema = z.object({
   dialect: z.enum(['sqlserver', 'bigquery']),
   formattedSql: z.string().max(2_000_000),
   changed: z.boolean(),
+  wouldChange: z.boolean(),
   aborted: z.boolean(),
   abortReason: z.string().max(512).optional(),
   report: formatSqlReportSchema

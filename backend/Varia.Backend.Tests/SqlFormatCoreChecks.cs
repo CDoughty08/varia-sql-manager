@@ -1,4 +1,6 @@
+using System.Text;
 using System.Text.Json;
+using Varia.Backend.BigQuery;
 using Varia.Backend.Language.Formatting;
 
 namespace Varia.Backend.Tests;
@@ -15,6 +17,8 @@ internal static class SqlFormatCoreChecks
         SentinelChecks(check);
         LexerChecks(check);
         VerifierAndServiceChecks(check);
+        TsCsharpParityGoldenChecks(check);
+        ScalingChecks(check);
         await RpcDispatchChecksAsync(check);
     }
 
@@ -505,14 +509,25 @@ internal static class SqlFormatCoreChecks
             && !abortedIdem.Report.Idempotent && !abortedIdem.Report.Verified,
             "Hard abort reverts formattedSql when 2nd-pass idempotence fails");
 
-        // 7. Lint-only mode reports changes without mutating formattedSql
+        // 7. Lint-only mode reports changed=false, wouldChange=true without mutating formattedSql
         var lintOnly = service.Format(new FormatSqlArgs(
             "select 1",
             Dialect: Providers.SqlServer,
             EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = true, normalize = false, rewrite = false }, WireJson),
             Behavior: JsonSerializer.SerializeToElement(new { lintOnlyMode = true }, WireJson)));
-        check(!lintOnly.Aborted && lintOnly.Changed && lintOnly.Report.LintOnly && lintOnly.FormattedSql == "select 1",
-            "Lint-only mode reports changed=true and lintOnly=true while keeping formattedSql unchanged");
+        check(!lintOnly.Aborted && !lintOnly.Changed && lintOnly.WouldChange
+            && !lintOnly.Report.Changed && lintOnly.Report.WouldChange && lintOnly.Report.LintOnly
+            && lintOnly.FormattedSql == "select 1",
+            "Lint-only mode reports changed=false, wouldChange=true, and lintOnly=true while keeping formattedSql unchanged");
+
+        var lintClean = service.Format(new FormatSqlArgs(
+            "SELECT 1",
+            Dialect: Providers.SqlServer,
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = true, normalize = false, rewrite = false }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { lintOnlyMode = true }, WireJson)));
+        check(!lintClean.Aborted && !lintClean.Changed && !lintClean.WouldChange
+            && !lintClean.Report.Changed && !lintClean.Report.WouldChange && lintClean.Report.LintOnly,
+            "Lint-only mode on already-formatted SQL reports changed=false and wouldChange=false");
 
         // 8. Range formatting preserves surrounding SQL and base indentation (both startCol=1 and mid-line)
         var rangeAstService = new SqlFormatService([new SimpleIndentDialectFormatter(SqlFormatDialect.Tsql)]);
@@ -671,6 +686,575 @@ internal static class SqlFormatCoreChecks
         try { service.Format(new FormatSqlArgs("SELECT 1;", Dialect: Providers.SqlServer), cts.Token); }
         catch (OperationCanceledException) { cancelled = true; }
         check(cancelled, "M15: Cancelled CancellationToken throws OperationCanceledException");
+
+        // 17. Review Must Fix #1: Safe range formatting (all 4 repros + whole-doc verification + offset skippedSpans)
+        var rangeRepro1 = service.Format(new FormatSqlArgs(
+            "SELECT a FROM t",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 1, 1, 10)));
+        check(!rangeRepro1.Aborted && rangeRepro1.Report.Verified && !rangeRepro1.Changed
+            && rangeRepro1.FormattedSql == "SELECT a FROM t",
+            "Range repro 1: SELECT a FROM t (1,1)-(1,10) preserves separator space before suffix instead of producing SELECT aFROM t");
+
+        var rangeRepro1Lower = service.Format(new FormatSqlArgs(
+            "select a from t",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 1, 1, 10)));
+        check(!rangeRepro1Lower.Aborted && rangeRepro1Lower.Report.Verified && rangeRepro1Lower.Changed
+            && rangeRepro1Lower.FormattedSql == "SELECT a from t",
+            "Range repro 1b: select a from t (1,1)-(1,10) formats SELECT while preserving trailing space before suffix");
+
+        var rangeRepro2 = service.Format(new FormatSqlArgs(
+            "SELECT fromage FROM t",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 1, 1, 12)));
+        check(!rangeRepro2.Aborted && rangeRepro2.Report.Verified && !rangeRepro2.Changed
+            && rangeRepro2.FormattedSql == "SELECT fromage FROM t",
+            "Range repro 2: SELECT fromage FROM t (1,1)-(1,12) snaps word boundary and never produces SELECT FROMage FROM t");
+
+        var rangeRepro3 = service.Format(new FormatSqlArgs(
+            "select 'hello from where' as x",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 15, 1, 30)));
+        check(!rangeRepro3.Aborted && rangeRepro3.Report.Verified
+            && rangeRepro3.FormattedSql.Contains("'hello from where'", StringComparison.Ordinal)
+            && rangeRepro3.FormattedSql == "select 'hello from where' AS x",
+            "Range repro 3: range starting inside string literal never mutates inside 'hello from where'");
+
+        var rangeRepro4 = service.Format(new FormatSqlArgs(
+            "/* select from where\n */ select 1",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 4, 1, 21)));
+        check(!rangeRepro4.Aborted && rangeRepro4.Report.Verified && !rangeRepro4.Changed
+            && rangeRepro4.FormattedSql == "/* select from where\n */ select 1",
+            "Range repro 4: range inside block comment never mutates inside /* select from where */");
+
+        // Whole-document verification catches range boundary token-merging corruption
+        var rogueRangeService = new SqlFormatService([new RogueDialectFormatter(SqlFormatDialect.Tsql, s => s.TrimEnd())]);
+        var rogueRangeRes = rogueRangeService.Format(new FormatSqlArgs(
+            "SELECT a FROM t",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 1, 1, 10)));
+        check(rogueRangeRes.Aborted && !rogueRangeRes.Report.Verified && rogueRangeRes.FormattedSql == "SELECT a FROM t",
+            "Range whole-document verification aborts when slice formatter drops separator space and merges tokens across boundary");
+
+        // Offset skippedSpans line numbers in range mode by sliceStartLine - 1
+        const string rangeFmtOffDoc = "SELECT 1;\nselect 2;\n-- fmt: off\nselect   3;\n-- fmt: on\nselect 4;";
+        var rangeFmtOffRes = service.Format(new FormatSqlArgs(
+            rangeFmtOffDoc,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(2, 1, 5, 11)));
+        check(!rangeFmtOffRes.Aborted && rangeFmtOffRes.Report.Verified
+            && rangeFmtOffRes.Report.SkippedSpans.Count == 1
+            && rangeFmtOffRes.Report.SkippedSpans[0].Kind == "fmtOff"
+            && rangeFmtOffRes.Report.SkippedSpans[0].StartLine == 3
+            && rangeFmtOffRes.Report.SkippedSpans[0].EndLine == 5
+            && rangeFmtOffRes.FormattedSql.Contains("SELECT 2;\n-- fmt: off\nselect   3;\n-- fmt: on\nselect 4;", StringComparison.Ordinal),
+            "Range mode offsets skippedSpans line numbers by rangeStartLine - 1 (reports document lines 3-5, not 2-4)");
+
+        // 18. Review Must Fix #2: Per-dialect reserved keywords + skip alias/qualified/dashed paths
+        const string tsqlNonReservedCols = "SELECT q.Id, Limit, Matched, Qualify, Catch FROM dbo.Quota AS q";
+        var tsqlColsRes = service.Format(new FormatSqlArgs(tsqlNonReservedCols, Dialect: Providers.SqlServer,
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!tsqlColsRes.Aborted && tsqlColsRes.Report.Verified && tsqlColsRes.FormattedSql == tsqlNonReservedCols,
+            "T-SQL default options preserve Limit, Matched, Qualify, Catch column names and q.Id");
+
+        const string tsqlAliasMatched = "SELECT COUNT(*) AS Matched FROM dbo.T";
+        var tsqlAliasRes = service.Format(new FormatSqlArgs(tsqlAliasMatched, Dialect: Providers.SqlServer,
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!tsqlAliasRes.Aborted && tsqlAliasRes.Report.Verified && tsqlAliasRes.FormattedSql == tsqlAliasMatched,
+            "T-SQL default options preserve AS Matched result column alias case");
+
+        var tsqlLimitCol = service.Format(new FormatSqlArgs("select limit from dbo.t", Dialect: Providers.SqlServer,
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!tsqlLimitCol.Aborted && tsqlLimitCol.Report.Verified && tsqlLimitCol.FormattedSql == "SELECT limit FROM dbo.t",
+            "T-SQL default options keep unquoted limit column name lowercase (safe on _CS collations)");
+
+        var tsqlSoftWords = service.Format(new FormatSqlArgs("select try, catch, throw, top, unnest, qualify, matched, using from dbo.t", Dialect: Providers.SqlServer,
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!tsqlSoftWords.Aborted && tsqlSoftWords.FormattedSql == "SELECT try, catch, throw, top, unnest, qualify, matched, using FROM dbo.t",
+            "T-SQL reserved keyword set excludes try, catch, throw, top, unnest, qualify, matched, using");
+
+        var bqDashedPath = service.Format(new FormatSqlArgs("SELECT * FROM data-view.ds.t", Dialect: Providers.BigQuery,
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!bqDashedPath.Aborted && bqDashedPath.Report.Verified && bqDashedPath.FormattedSql == "SELECT * FROM data-view.ds.t",
+            "BigQuery preserves dashed project path data-view.ds.t (never rewrites to data-VIEW.ds.t)");
+
+        var bqDashedReserved = service.Format(new FormatSqlArgs("SELECT * FROM my-select-proj.ds.t", Dialect: Providers.BigQuery,
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!bqDashedReserved.Aborted && bqDashedReserved.Report.Verified && bqDashedReserved.FormattedSql == "SELECT * FROM my-select-proj.ds.t",
+            "BigQuery dashed identifier path protects even reserved words adjacent to '-' (my-select-proj.ds.t)");
+
+        var bqNonReserved = service.Format(new FormatSqlArgs("select index, view, table, function from ds.t qualify row_number() over () = 1 limit 10", Dialect: Providers.BigQuery,
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!bqNonReserved.Aborted && bqNonReserved.FormattedSql == "SELECT index, view, table, function FROM ds.t QUALIFY ROW_NUMBER() OVER () = 1 LIMIT 10",
+            "BigQuery reserved keyword set preserves non-reserved index/view/table/function while casing QUALIFY and LIMIT");
+
+        // 19. Review Should Fix #5: Protect BigQuery #standardSQL / #legacySQL prefixes
+        const string bqLegacy = "#legacySQL\nselect 1";
+        var bqLegacyDefault = service.Format(new FormatSqlArgs(bqLegacy, Dialect: Providers.BigQuery,
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!bqLegacyDefault.Aborted && bqLegacyDefault.Report.Verified
+            && bqLegacyDefault.FormattedSql == "#legacySQL\nSELECT 1"
+            && BigQueryErrors.IsLegacySql(bqLegacyDefault.FormattedSql),
+            "BigQuery default options protect #legacySQL verbatim so BigQueryErrors.IsLegacySql still matches");
+
+        var bqLegacyProfile = service.Format(new FormatSqlArgs(bqLegacy, Dialect: Providers.BigQuery,
+            Options: JsonSerializer.SerializeToElement(new { bqHashComments = "toDash", normCommentSpace = true }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!bqLegacyProfile.Aborted && bqLegacyProfile.Report.Verified
+            && bqLegacyProfile.FormattedSql == "#legacySQL\nSELECT 1"
+            && BigQueryErrors.IsLegacySql(bqLegacyProfile.FormattedSql),
+            "BigQuery bigquery-standard profile (bqHashComments: toDash) protects #legacySQL verbatim");
+
+        var bqStandardProfile = service.Format(new FormatSqlArgs("-- header\n#standardSQL\n#regular\nselect 1", Dialect: Providers.BigQuery,
+            Options: JsonSerializer.SerializeToElement(new { bqHashComments = "toDash", normCommentSpace = true }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!bqStandardProfile.Aborted && bqStandardProfile.Report.Verified
+            && bqStandardProfile.FormattedSql == "-- header\n#standardSQL\n-- regular\nSELECT 1",
+            "BigQuery protects leading #standardSQL after header comments while still converting normal # comments");
+
+        // 20. Review Should Fix #6: lineEndings: 'preserve' keeps mixed LF/CRLF line endings
+        const string mixedEol = "SELECT 1\nFROM t\r\nWHERE 1 = 1\n";
+        var preserveEol = service.Format(new FormatSqlArgs(mixedEol, Dialect: Providers.SqlServer));
+        check(!preserveEol.Aborted && preserveEol.Report.Verified && !preserveEol.Changed && preserveEol.FormattedSql == mixedEol,
+            "lineEndings: 'preserve' keeps mixed LF and CRLF line endings untouched");
+
+        var lfEol = service.Format(new FormatSqlArgs(mixedEol, Dialect: Providers.SqlServer,
+            Behavior: JsonSerializer.SerializeToElement(new { lineEndings = "lf" }, WireJson)));
+        check(!lfEol.Aborted && lfEol.FormattedSql == "SELECT 1\nFROM t\nWHERE 1 = 1\n",
+            "lineEndings: 'lf' normalizes mixed endings to LF");
+
+        var crlfEol = service.Format(new FormatSqlArgs(mixedEol, Dialect: Providers.SqlServer,
+            Behavior: JsonSerializer.SerializeToElement(new { lineEndings = "crlf" }, WireJson)));
+        check(!crlfEol.Aborted && crlfEol.FormattedSql == "SELECT 1\r\nFROM t\r\nWHERE 1 = 1\r\n",
+            "lineEndings: 'crlf' normalizes mixed endings to CRLF");
+
+        // 21. Review Should Fix #7: varCase: matchDeclaration skips case-insensitive declaration collisions
+        const string collidingVars = "declare @x int, @X int; select @X";
+        var collidingVarsRes = service.Format(new FormatSqlArgs(collidingVars, Dialect: Providers.SqlServer,
+            EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = true, normalize = false, rewrite = false }, WireJson),
+            Options: JsonSerializer.SerializeToElement(new { kwCase = "upper", typeCase = "lower", varCase = "matchDeclaration" }, WireJson)));
+        check(!collidingVarsRes.Aborted && collidingVarsRes.Report.Verified
+            && collidingVarsRes.FormattedSql == "DECLARE @x int, @X int; SELECT @X",
+            "varCase: matchDeclaration leaves variables unchanged when two declarations collide case-insensitively");
+
+        // 22. Review Nit #1: ProfileName capped at 64 characters in C#
+        var longProfileThrew = false;
+        try { service.Format(new FormatSqlArgs("SELECT 1", Dialect: Providers.SqlServer, ProfileName: new string('a', 65))); }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { longProfileThrew = true; }
+        check(longProfileThrew, "Format rejects ProfileName exceeding 64 characters with INVALID_PARAMS");
+
+        var okProfile = service.Format(new FormatSqlArgs("SELECT 1", Dialect: Providers.SqlServer, ProfileName: new string('a', 64)));
+        check(!okProfile.Aborted, "Format accepts ProfileName up to 64 characters");
+
+        // 23. Round 1 H1: T-SQL StandaloneLiterals must NOT uppercase true/false (only NULL); BigQuery uppercases TRUE/FALSE/NULL
+        var tsqlFlags = service.Format(new FormatSqlArgs(
+            "SELECT true, false, null FROM dbo.Flags",
+            Dialect: Providers.SqlServer,
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!tsqlFlags.Aborted && tsqlFlags.Report.Verified
+            && tsqlFlags.FormattedSql == "SELECT true, false, NULL FROM dbo.Flags",
+            "H1: T-SQL preserves unquoted true/false column names while uppercasing NULL");
+
+        var bqBools = service.Format(new FormatSqlArgs(
+            "SELECT true, false",
+            Dialect: Providers.BigQuery,
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!bqBools.Aborted && bqBools.Report.Verified
+            && bqBools.FormattedSql == "SELECT TRUE, FALSE",
+            "H1: BigQuery uppercases standalone TRUE and FALSE boolean literals");
+
+        // 24. Round 1 H2: Range mode atLineStart & same-line suffix for GO (mid-line go and same-line trailing tokens)
+        var midLineGo = service.Format(new FormatSqlArgs(
+            "SELECT 1, go FROM dbo.t",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 11, 1, 13)));
+        check(!midLineGo.Aborted && midLineGo.Report.Verified && !midLineGo.Changed
+            && midLineGo.FormattedSql == "SELECT 1, go FROM dbo.t",
+            "H2: Mid-line range on 'go' does not treat it as line-start GO batch separator");
+
+        var sameLineSuffixGo = service.Format(new FormatSqlArgs(
+            "SELECT\n    go, name\nFROM dbo.t",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(2, 5, 2, 7)));
+        check(!sameLineSuffixGo.Aborted && sameLineSuffixGo.Report.Verified && !sameLineSuffixGo.Changed
+            && sameLineSuffixGo.FormattedSql == "SELECT\n    go, name\nFROM dbo.t",
+            "H2: Indented 'go' followed on same line by ', name' outside range does not uppercase to GO");
+
+        // 25. Round 1 M3: IsInDashedIdentifier range boundaries at i == 1, i == tokens.Count - 2, and (-null) non-dashed check
+        var dashedRangeLeading = service.Format(new FormatSqlArgs(
+            "SELECT * FROM data-select.ds.t",
+            Dialect: Providers.BigQuery,
+            Range: new FormatSqlRange(1, 19, 1, 26)));
+        check(!dashedRangeLeading.Aborted && dashedRangeLeading.Report.Verified && !dashedRangeLeading.Changed
+            && dashedRangeLeading.FormattedSql == "SELECT * FROM data-select.ds.t",
+            "M3: Range starting at '-select' in data-select.ds.t preserves lowercase select");
+
+        var dashedRangeTrailing = service.Format(new FormatSqlArgs(
+            "SELECT * FROM select-data.ds.t",
+            Dialect: Providers.BigQuery,
+            Range: new FormatSqlRange(1, 15, 1, 22)));
+        check(!dashedRangeTrailing.Aborted && dashedRangeTrailing.Report.Verified && !dashedRangeTrailing.Changed
+            && dashedRangeTrailing.FormattedSql == "SELECT * FROM select-data.ds.t",
+            "M3: Range ending at 'select-' in select-data.ds.t preserves lowercase select");
+
+        var unaryMinusNull = service.Format(new FormatSqlArgs(
+            "SELECT (-null)",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(1, 10, 1, 14)));
+        check(!unaryMinusNull.Aborted && unaryMinusNull.Report.Verified && unaryMinusNull.Changed
+            && unaryMinusNull.FormattedSql == "SELECT (-NULL)",
+            "M3: Range on 'null' in SELECT (-null) is not misclassified as dashed identifier and cases to NULL");
+
+        // 26. Round 1 M4: File-scoped `-- fmt: off=<rule>` before range is preserved
+        var fileScopedOffRange = service.Format(new FormatSqlArgs(
+            "-- fmt: off=kwCase\nselect 1;",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(2, 1, 2, 10)));
+        check(!fileScopedOffRange.Aborted && fileScopedOffRange.Report.Verified && !fileScopedOffRange.Changed
+            && fileScopedOffRange.FormattedSql == "-- fmt: off=kwCase\nselect 1;",
+            "M4: Range formatting honors file-scoped -- fmt: off=kwCase declared before the range");
+
+        // 27. Round 1 M5: bqHashComments: 'toHash' never turns --legacySQL into active #legacySQL, and verifier rejects newly introduced protected spans
+        var dashLegacyToHash = service.Format(new FormatSqlArgs(
+            "--legacySQL\nselect 1",
+            Dialect: Providers.BigQuery,
+            Options: JsonSerializer.SerializeToElement(new { bqHashComments = "toHash", normCommentSpace = false }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!dashLegacyToHash.Aborted && dashLegacyToHash.Report.Verified
+            && dashLegacyToHash.FormattedSql == "--legacySQL\nSELECT 1"
+            && !BigQueryErrors.IsLegacySql(dashLegacyToHash.FormattedSql),
+            "M5: bqHashComments: toHash refuses to turn --legacySQL into an active #legacySQL prefix");
+
+        var rogueInjectLegacy = new SqlFormatService([new RogueDialectFormatter(SqlFormatDialect.BigQuery, s => s.Replace("--legacySQL", "#legacySQL", StringComparison.Ordinal))]);
+        var injectedRes = rogueInjectLegacy.Format(new FormatSqlArgs("--legacySQL\nSELECT 1", Dialect: Providers.BigQuery));
+        check(injectedRes.Aborted && !injectedRes.Report.Verified && injectedRes.FormattedSql == "--legacySQL\nSELECT 1",
+            "M5: Verifier rejects newly introduced protected span (#legacySQL) via exact multiset equality");
+
+        // 28. Round 1 L6/L7/L8: Case-insensitive sentinel prefix collision, >32 explicit spans sharing first char, range inside fmt: off reports SkippedSpans
+        var ciPrefixMask = SqlFormatSentinels.Mask(":setvar A 1\nSELECT '__varia_fmt_s0_cmd_0__', $(A);", SqlFormatDialect.Tsql);
+        check(ciPrefixMask.Prefix == "__VARIA_FMT_S1_",
+            "L6: ChooseCollisionFreePrefix checks case-insensitively against lowercase __varia_fmt_s0_");
+
+        var manySpans = Enumerable.Range(0, 40).Select(i => $"{{{{ tok_{i:D2} }}}}").ToArray();
+        var manyOrig = string.Join(" + ", manySpans) + " /* a */";
+        var manyOk = SqlFormatVerifier.Verify(manyOrig, manyOrig.Replace(" /* a */", "  /* a */", StringComparison.Ordinal),
+            SqlFormatDialect.BigQuery, new FormatEnabledClasses(Layout: true, Casing: false, Normalize: false, Rewrite: false),
+            protectedSpans: manySpans);
+        var manyDropped = SqlFormatVerifier.Verify(manyOrig, manyOrig.Replace("{{ tok_25 }}", "{{ tok_XX }}", StringComparison.Ordinal),
+            SqlFormatDialect.BigQuery, new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: false),
+            protectedSpans: manySpans);
+        check(manyOk.Verified && !manyDropped.Verified,
+            "L7: Length-bucketed VerifyExplicitProtectedSpans verifies >32 shared-first-char patterns accurately");
+
+        var insideFmtOffRange = service.Format(new FormatSqlArgs(
+            "SELECT 1;\n-- fmt: off\nselect   2;\n-- fmt: on\nSELECT 3;",
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(3, 1, 3, 12)));
+        check(!insideFmtOffRange.Aborted && !insideFmtOffRange.Changed && insideFmtOffRange.Report.Verified
+            && insideFmtOffRange.Report.SkippedSpans.Count == 1
+            && insideFmtOffRange.Report.SkippedSpans[0].Kind == "fmtOff"
+            && insideFmtOffRange.Report.SkippedSpans[0].StartLine == 2
+            && insideFmtOffRange.Report.SkippedSpans[0].EndLine == 4,
+            "L8: Range entirely inside -- fmt: off reports the enclosing fmtOff SkippedSpan");
+
+        // 29. Round 2 M1: Multi-line fmt: off sentinel before trailing 'go' in range still uses SliceEndLine against same-line suffix
+        const string multiLineSentinelGo = "SELECT 1;\n-- fmt: off\nSELECT 2;\n-- fmt: on\ngo, name";
+        var multiLineSentinelGoRes = service.Format(new FormatSqlArgs(
+            multiLineSentinelGo,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(2, 1, 5, 3)));
+        check(!multiLineSentinelGoRes.Aborted && multiLineSentinelGoRes.Report.Verified && !multiLineSentinelGoRes.Changed
+            && multiLineSentinelGoRes.FormattedSql == multiLineSentinelGo,
+            "Round 2 M1: Multi-line fmt: off sentinel before trailing 'go' in range preserves lowercase go when ', name' is on same line");
+
+        // 30. Round 2 M2: bqHashComments: 'toHash' + normCommentSpace: true stays idempotent on --legacySQL
+        var dashLegacyNorm = service.Format(new FormatSqlArgs(
+            "--legacySQL\nselect 1",
+            Dialect: Providers.BigQuery,
+            Options: JsonSerializer.SerializeToElement(new { bqHashComments = "toHash", normCommentSpace = true }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false }, WireJson)));
+        check(!dashLegacyNorm.Aborted && dashLegacyNorm.Report.Verified && dashLegacyNorm.Report.Idempotent
+            && dashLegacyNorm.FormattedSql == "-- legacySQL\nSELECT 1"
+            && !BigQueryErrors.IsLegacySql(dashLegacyNorm.FormattedSql),
+            "Round 2 M2: bqHashComments: toHash + normCommentSpace: true keeps -- legacySQL idempotent across passes");
+    }
+
+    private static void TsCsharpParityGoldenChecks(Action<bool, string> check)
+    {
+        var goldenPath = Fixtures.Path("tests/fixtures/sql-format-rules.golden.json");
+        using var doc = JsonDocument.Parse(File.ReadAllText(goldenPath));
+        var root = doc.RootElement;
+
+        var schemaVersion = root.GetProperty("schemaVersion").GetInt32();
+        check(schemaVersion == SqlFormatResolvedOptions.CurrentSchemaVersion,
+            "TS<->C# golden schemaVersion matches SqlFormatResolvedOptions.CurrentSchemaVersion");
+
+        // 1. Compare behavior keys, enum/bool validation, and defaults
+        var behaviorObj = root.GetProperty("behavior");
+        var defaultBehaviorJson = JsonSerializer.SerializeToElement(new FormatBehaviorOptions(), WireJson);
+        var goldenBehaviorDefaults = behaviorObj.GetProperty("defaults");
+        var behaviorMismatches = new List<string>();
+        var goldenBehaviorKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in goldenBehaviorDefaults.EnumerateObject())
+        {
+            goldenBehaviorKeys.Add(prop.Name);
+            if (!defaultBehaviorJson.TryGetProperty(prop.Name, out var csVal) || csVal.GetRawText() != prop.Value.GetRawText())
+                behaviorMismatches.Add($"behavior.defaults.{prop.Name}: golden={prop.Value.GetRawText()} cs={(defaultBehaviorJson.TryGetProperty(prop.Name, out var v) ? v.GetRawText() : "<missing>")}");
+        }
+        foreach (var csProp in defaultBehaviorJson.EnumerateObject())
+        {
+            if (!goldenBehaviorKeys.Contains(csProp.Name))
+                behaviorMismatches.Add($"C# FormatBehaviorOptions has extra property '{csProp.Name}' missing from TS golden");
+        }
+        foreach (var rule in behaviorObj.GetProperty("rules").EnumerateArray())
+        {
+            var key = rule.GetProperty("key").GetString()!;
+            var kind = rule.GetProperty("kind").GetString()!;
+            if (kind == "enum")
+            {
+                foreach (var val in rule.GetProperty("values").EnumerateArray())
+                {
+                    var elem = JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = val.GetString() }, WireJson);
+                    SqlFormatOptionsParser.ParseBehavior(elem);
+                }
+                if (!ThrowsInvalidParams(() => SqlFormatOptionsParser.ParseBehavior(JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = "__INVALID__" }, WireJson))))
+                    behaviorMismatches.Add($"behavior.{key} did not reject invalid enum");
+            }
+            else if (kind == "bool")
+            {
+                SqlFormatOptionsParser.ParseBehavior(JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = true }, WireJson));
+                SqlFormatOptionsParser.ParseBehavior(JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = false }, WireJson));
+                if (!ThrowsInvalidParams(() => SqlFormatOptionsParser.ParseBehavior(JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = "not_bool" }, WireJson))))
+                    behaviorMismatches.Add($"behavior.{key} did not reject non-bool");
+            }
+        }
+        check(behaviorMismatches.Count == 0,
+            $"TS<->C# golden behavior keys, types, enums, and defaults match ({string.Join("; ", behaviorMismatches.Take(5))})");
+
+        // 2. Compare all style option keys, defaults (T-SQL & BigQuery), enum members, numeric ranges, and dialect-split support
+        var csTsqlDefaults = JsonSerializer.SerializeToElement(SqlFormatResolvedOptions.Defaults(SqlFormatDialect.Tsql), WireJson);
+        var csBqDefaults = JsonSerializer.SerializeToElement(SqlFormatResolvedOptions.Defaults(SqlFormatDialect.BigQuery), WireJson);
+        var goldenTsqlDefaults = root.GetProperty("defaults").GetProperty("tsql");
+        var goldenBqDefaults = root.GetProperty("defaults").GetProperty("bigquery");
+
+        var goldenRuleKeys = new HashSet<string>(StringComparer.Ordinal);
+        var styleMismatches = new List<string>();
+
+        foreach (var rule in root.GetProperty("rules").EnumerateArray())
+        {
+            var key = rule.GetProperty("key").GetString()!;
+            var allowSplit = rule.GetProperty("allowDialectSplit").GetBoolean();
+            var kind = rule.GetProperty("kind").GetString()!;
+            goldenRuleKeys.Add(key);
+
+            var hasCsT = csTsqlDefaults.TryGetProperty(key, out var csT);
+            var hasGT = goldenTsqlDefaults.TryGetProperty(key, out var gT);
+            if (!hasCsT || !hasGT || !JsonDeepEquals(csT, gT))
+                styleMismatches.Add($"tsql default {key}: golden={(hasGT ? gT.GetRawText() : "<missing>")} cs={(hasCsT ? csT.GetRawText() : "<missing>")}");
+            var hasCsB = csBqDefaults.TryGetProperty(key, out var csB);
+            var hasGB = goldenBqDefaults.TryGetProperty(key, out var gB);
+            if (!hasCsB || !hasGB || !JsonDeepEquals(csB, gB))
+                styleMismatches.Add($"bq default {key}: golden={(hasGB ? gB.GetRawText() : "<missing>")} cs={(hasCsB ? csB.GetRawText() : "<missing>")}");
+
+            object? validSample = null;
+            if (kind == "enum")
+            {
+                foreach (var val in rule.GetProperty("values").EnumerateArray())
+                {
+                    var s = val.GetString()!;
+                    validSample ??= s;
+                    SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = s }, WireJson));
+                }
+                if (!ThrowsInvalidParams(() => SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = "__INVALID_GOLDEN__" }, WireJson))))
+                    styleMismatches.Add($"{key} failed to reject invalid enum");
+            }
+            else if (kind == "int")
+            {
+                var min = rule.GetProperty("min").GetInt32();
+                var max = rule.GetProperty("max").GetInt32();
+                validSample = min;
+                SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = min }, WireJson));
+                SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = max }, WireJson));
+                if (!ThrowsInvalidParams(() => SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = min - 1 }, WireJson))))
+                    styleMismatches.Add($"{key} failed to reject min-1 ({min - 1})");
+                if (!ThrowsInvalidParams(() => SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = max + 1 }, WireJson))))
+                    styleMismatches.Add($"{key} failed to reject max+1 ({max + 1})");
+            }
+            else if (kind == "bool")
+            {
+                validSample = true;
+                SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = true }, WireJson));
+                SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = false }, WireJson));
+                if (!ThrowsInvalidParams(() => SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = "not_bool" }, WireJson))))
+                    styleMismatches.Add($"{key} failed to reject non-bool");
+            }
+            else if (kind == "object")
+            {
+                var fieldsObj = new Dictionary<string, object?>();
+                foreach (var field in rule.GetProperty("fields").EnumerateObject())
+                {
+                    var fk = field.Value.GetProperty("kind").GetString()!;
+                    if (fk == "enum")
+                    {
+                        foreach (var v in field.Value.GetProperty("values").EnumerateArray())
+                        {
+                            fieldsObj[field.Name] = v.GetString()!;
+                            SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = new Dictionary<string, object?> { [field.Name] = v.GetString()! } }, WireJson));
+                        }
+                        if (!ThrowsInvalidParams(() => SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = new Dictionary<string, object?> { [field.Name] = "__INVALID_GOLDEN__" } }, WireJson))))
+                            styleMismatches.Add($"{key}.{field.Name} failed to reject invalid enum");
+                    }
+                    else if (fk == "bool")
+                    {
+                        fieldsObj[field.Name] = true;
+                        SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = new Dictionary<string, object?> { [field.Name] = true } }, WireJson));
+                        if (!ThrowsInvalidParams(() => SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = new Dictionary<string, object?> { [field.Name] = "not_bool" } }, WireJson))))
+                            styleMismatches.Add($"{key}.{field.Name} failed to reject non-bool");
+                    }
+                }
+                SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = fieldsObj }, WireJson));
+            }
+            else if (kind == "kwCaseOverrides")
+            {
+                SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, JsonSerializer.SerializeToElement(new Dictionary<string, object?> { [key] = new Dictionary<string, string> { ["select"] = "lower" } }, WireJson));
+            }
+
+            if (validSample is not null)
+            {
+                var splitPayload = JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+                {
+                    [key] = new Dictionary<string, object?> { ["tsql"] = validSample, ["bq"] = validSample }
+                }, WireJson);
+                if (allowSplit)
+                {
+                    SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, splitPayload);
+                    SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.BigQuery, splitPayload);
+                }
+                else
+                {
+                    if (!ThrowsInvalidParams(() => SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, splitPayload)))
+                        styleMismatches.Add($"{key} accepted {{tsql, bq}} split despite allowDialectSplit=false");
+                }
+            }
+        }
+
+        // Verify C# SqlFormatResolvedOptions has no extra undocumented option properties beyond the golden
+        foreach (var prop in csTsqlDefaults.EnumerateObject())
+        {
+            if (prop.Name is "dialect" or "baseVersion") continue;
+            if (!goldenRuleKeys.Contains(prop.Name))
+                styleMismatches.Add($"C# SqlFormatResolvedOptions has extra property '{prop.Name}' missing from TS golden");
+        }
+
+        check(styleMismatches.Count == 0 && goldenRuleKeys.Count >= 140,
+            $"TS<->C# parity golden verified all {goldenRuleKeys.Count} style rules (keys, types, enum values, bounds, splits, and T-SQL/BigQuery defaults) ({string.Join("; ", styleMismatches.Take(5))})");
+    }
+
+    private static bool ThrowsInvalidParams(Action action)
+    {
+        try { action(); return false; }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { return true; }
+    }
+
+    private static bool JsonDeepEquals(JsonElement a, JsonElement b)
+    {
+        if (a.ValueKind != b.ValueKind) return false;
+        if (a.ValueKind == JsonValueKind.String) return string.Equals(a.GetString(), b.GetString(), StringComparison.Ordinal);
+        if (a.ValueKind == JsonValueKind.Object)
+        {
+            var aProps = a.EnumerateObject().ToDictionary(p => p.Name, p => p.Value, StringComparer.Ordinal);
+            var bProps = b.EnumerateObject().ToDictionary(p => p.Name, p => p.Value, StringComparer.Ordinal);
+            if (aProps.Count != bProps.Count) return false;
+            foreach (var (k, v) in aProps)
+                if (!bProps.TryGetValue(k, out var bv) || !JsonDeepEquals(v, bv)) return false;
+            return true;
+        }
+        return a.GetRawText() == b.GetRawText();
+    }
+
+    private static void ScalingChecks(Action<bool, string> check)
+    {
+        var service = new SqlFormatService();
+        // Warm up JIT once before measuring allocations/work
+        _ = service.Format(new FormatSqlArgs("select a as date from $(Db).dbo.t where a != 1\n", Dialect: Providers.SqlServer));
+
+        static (long WorkUnits, long AllocatedBytes, FormatSqlResult Result) Measure(SqlFormatService svc, string sql, string dialect)
+        {
+            SqlFormatMetrics.Reset();
+            var beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
+            var res = svc.Format(new FormatSqlArgs(sql, Dialect: dialect));
+            var alloc = GC.GetAllocatedBytesForCurrentThread() - beforeAlloc;
+            var work = SqlFormatMetrics.CurrentWorkUnits;
+            return (work, alloc, res);
+        }
+
+        static string BuildRepeated(int targetChars, Func<int, string> lineFactory)
+        {
+            var sb = new StringBuilder(targetChars + 128);
+            var i = 0;
+            while (sb.Length < targetChars) sb.Append(lineFactory(i++));
+            return sb.ToString();
+        }
+
+        // 1. Plain T-SQL scaling (50k vs 200k = 4x input)
+        var plain50 = BuildRepeated(50_000, i => $"select a, b, c from dbo.t_{i % 50} where id = {i} and active = 1;\n");
+        var plain200 = BuildRepeated(200_000, i => $"select a, b, c from dbo.t_{i % 50} where id = {i} and active = 1;\n");
+        var p50 = Measure(service, plain50, Providers.SqlServer);
+        var p200 = Measure(service, plain200, Providers.SqlServer);
+        var plainWorkRatio = (double)p200.WorkUnits / Math.Max(1, p50.WorkUnits);
+        var plainAllocRatio = (double)p200.AllocatedBytes / Math.Max(1, p50.AllocatedBytes);
+        check(!p200.Result.Aborted && p200.Result.Report.Verified && p200.Result.Report.Idempotent
+            && plainWorkRatio < 5.5 && plainAllocRatio < 6.0 && p200.AllocatedBytes / (double)plain200.Length < 2048,
+            $"Scaling (Plain T-SQL 50k->200k): workRatio={plainWorkRatio:F2}x allocRatio={plainAllocRatio:F2}x bytes/char={p200.AllocatedBytes / (double)plain200.Length:F0}");
+
+        // 2. SQLCMD $(var) sentinel-heavy scaling (50k vs 200k; thousands of sentinels)
+        var sqlcmd50 = BuildRepeated(50_000, i => $"select $(Col_{i}) from $(Db).dbo.t where id = {i}\n");
+        var sqlcmd200 = BuildRepeated(200_000, i => $"select $(Col_{i}) from $(Db).dbo.t where id = {i}\n");
+        var s50 = Measure(service, sqlcmd50, Providers.SqlServer);
+        var s200 = Measure(service, sqlcmd200, Providers.SqlServer);
+        var sqlcmdWorkRatio = (double)s200.WorkUnits / Math.Max(1, s50.WorkUnits);
+        var sqlcmdAllocRatio = (double)s200.AllocatedBytes / Math.Max(1, s50.AllocatedBytes);
+        check(!s200.Result.Aborted && s200.Result.Report.Verified && s200.Result.Report.Idempotent
+            && s200.Result.Report.SentinelsMasked > 6_000
+            && sqlcmdWorkRatio < 5.5 && sqlcmdAllocRatio < 6.0 && s200.AllocatedBytes / (double)sqlcmd200.Length < 2048,
+            $"Scaling (SQLCMD sentinels 50k->200k, {s200.Result.Report.SentinelsMasked} sentinels): workRatio={sqlcmdWorkRatio:F2}x allocRatio={sqlcmdAllocRatio:F2}x bytes/char={s200.AllocatedBytes / (double)sqlcmd200.Length:F0}");
+
+        // 3. Jinja/dbt distinct {{ ref(...) }} sentinel-heavy scaling (50k vs 200k)
+        var jinja50 = BuildRepeated(50_000, i => $"select {{{{ col_{i} }}}} from {{{{ ref('tbl_{i}') }}}}\n");
+        var jinja200 = BuildRepeated(200_000, i => $"select {{{{ col_{i} }}}} from {{{{ ref('tbl_{i}') }}}}\n");
+        var j50 = Measure(service, jinja50, Providers.BigQuery);
+        var j200 = Measure(service, jinja200, Providers.BigQuery);
+        var jinjaWorkRatio = (double)j200.WorkUnits / Math.Max(1, j50.WorkUnits);
+        var jinjaAllocRatio = (double)j200.AllocatedBytes / Math.Max(1, j50.AllocatedBytes);
+        check(!j200.Result.Aborted && j200.Result.Report.Verified && j200.Result.Report.Idempotent
+            && j200.Result.Report.SentinelsMasked > 6_000
+            && jinjaWorkRatio < 5.5 && jinjaAllocRatio < 6.0 && j200.AllocatedBytes / (double)jinja200.Length < 2048,
+            $"Scaling (Jinja distinct sentinels 50k->200k, {j200.Result.Report.SentinelsMasked} sentinels): workRatio={jinjaWorkRatio:F2}x allocRatio={jinjaAllocRatio:F2}x bytes/char={j200.AllocatedBytes / (double)jinja200.Length:F0}");
+
+        // 4. Semicolon-free `AS <type>` alias-heavy scaling (50k vs 200k — catches quadratic FindEnclosingOpenParen!)
+        var alias50 = BuildRepeated(50_000, _ => "select col as date, other as time, z as int\n");
+        var alias200 = BuildRepeated(200_000, _ => "select col as date, other as time, z as int\n");
+        var a50 = Measure(service, alias50, Providers.SqlServer);
+        var a200 = Measure(service, alias200, Providers.SqlServer);
+        var aliasWorkRatio = (double)a200.WorkUnits / Math.Max(1, a50.WorkUnits);
+        var aliasAllocRatio = (double)a200.AllocatedBytes / Math.Max(1, a50.AllocatedBytes);
+        check(!a200.Result.Aborted && a200.Result.Report.Verified && a200.Result.Report.Idempotent
+            && a200.Result.FormattedSql.StartsWith("SELECT col AS date, other AS time, z AS int\n", StringComparison.Ordinal)
+            && aliasWorkRatio < 5.5 && aliasAllocRatio < 6.0 && a200.AllocatedBytes / (double)alias200.Length < 2048,
+            $"Scaling (AS <type> aliases 50k->200k): workRatio={aliasWorkRatio:F2}x allocRatio={aliasAllocRatio:F2}x bytes/char={a200.AllocatedBytes / (double)alias200.Length:F0}");
+
+        // 5. `!=` -> `<>` normalize-heavy scaling (50k vs 200k — exercises DiffCodeTokens buffer reuse & fast path)
+        var neq50 = BuildRepeated(50_000, i => $"select a from dbo.t where a != {i} and b != {i + 1}\n");
+        var neq200 = BuildRepeated(200_000, i => $"select a from dbo.t where a != {i} and b != {i + 1}\n");
+        var n50 = Measure(service, neq50, Providers.SqlServer);
+        var n200 = Measure(service, neq200, Providers.SqlServer);
+        var neqWorkRatio = (double)n200.WorkUnits / Math.Max(1, n50.WorkUnits);
+        var neqAllocRatio = (double)n200.AllocatedBytes / Math.Max(1, n50.AllocatedBytes);
+        check(!n200.Result.Aborted && n200.Result.Report.Verified && n200.Result.Report.Idempotent
+            && neqWorkRatio < 5.5 && neqAllocRatio < 6.0 && n200.AllocatedBytes / (double)neq200.Length < 2048,
+            $"Scaling (!= normalize 50k->200k): workRatio={neqWorkRatio:F2}x allocRatio={neqAllocRatio:F2}x bytes/char={n200.AllocatedBytes / (double)neq200.Length:F0}");
     }
 
     private static async Task RpcDispatchChecksAsync(Action<bool, string> check)
@@ -741,6 +1325,26 @@ internal static class SqlFormatCoreChecks
             unknownConnThrew = true;
         }
         check(unknownConnThrew, "H9: language.formatSql throws NOT_CONNECTED for unknown or closed connectionId");
+
+        // Nit #1: Overlong profileName (> 64 chars) rejected at RPC boundary with INVALID_PARAMS
+        var overlongProfileThrew = false;
+        try
+        {
+            await service.DispatchAsync(
+                "language.formatSql",
+                JsonSerializer.SerializeToElement(new
+                {
+                    sql = "SELECT 1",
+                    dialect = Providers.SqlServer,
+                    profileName = new string('p', 65)
+                }, WireJson),
+                WireJson);
+        }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+        {
+            overlongProfileThrew = true;
+        }
+        check(overlongProfileThrew, "language.formatSql RPC rejects profileName exceeding 64 characters with INVALID_PARAMS");
     }
 
     private sealed class RogueDialectFormatter(SqlFormatDialect dialect, Func<string, string> transform) : ISqlDialectFormatter

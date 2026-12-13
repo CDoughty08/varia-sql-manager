@@ -13,6 +13,8 @@ internal sealed partial class SqlService
     {
         if (args.Sql is null || args.Sql.Length > SqlFormatService.MaxScriptCharacters)
             throw new RequestException("INVALID_PARAMS", "SQL script is null or exceeds the 1,000,000 character limit.");
+        if (args.ProfileName is { Length: > SqlFormatService.MaxProfileNameLength })
+            throw new RequestException("INVALID_PARAMS", "profileName exceeds the 64 character limit.");
 
         string dialect;
         if (!string.IsNullOrEmpty(args.ConnectionId))

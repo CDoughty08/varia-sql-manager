@@ -210,11 +210,13 @@ describe('SQL formatting canonical schema & profiles (QOL-07a1)', () => {
       dialect: 'sqlserver' as const,
       formattedSql: 'SELECT 1;',
       changed: false,
+      wouldChange: false,
       aborted: false,
       report: {
         verified: true,
         idempotent: true,
         changed: false,
+        wouldChange: false,
         lintOnly: false,
         aborted: false,
         linesOverWidth: 0,
@@ -229,5 +231,62 @@ describe('SQL formatting canonical schema & profiles (QOL-07a1)', () => {
     }
     expect(formatSqlResultSchema.parse(validResult)).toEqual(validResult)
     expect(validateResult('language.formatSql', validResult)).toEqual(validResult)
+  })
+
+  it('keeps tests/fixtures/sql-format-rules.golden.json in sync for TS <-> C# parity', async () => {
+    const describeZodLeaf = (schema: unknown): Record<string, unknown> => {
+      const s = schema as {
+        def?: { type?: string; options?: unknown[]; shape?: Record<string, unknown> }
+        options?: readonly string[]
+        minValue?: number
+        maxValue?: number
+      }
+      const kind = s.def?.type
+      if (kind === 'enum') return { kind: 'enum', values: [...(s.options ?? [])] }
+      if (kind === 'boolean') return { kind: 'bool' }
+      if (kind === 'number') return { kind: 'int', min: s.minValue, max: s.maxValue }
+      if (kind === 'pipe') return { kind: 'kwCaseOverrides', maxEntries: 64 }
+      if (kind === 'object' && s.def?.shape) {
+        const fields: Record<string, unknown> = {}
+        for (const [fieldKey, fieldSchema] of Object.entries(s.def.shape)) {
+          fields[fieldKey] = describeZodLeaf(fieldSchema)
+        }
+        return { kind: 'object', fields }
+      }
+      throw new Error(`Unsupported Zod schema type in formatting golden: ${String(kind)}`)
+    }
+
+    const rules = FORMAT_RULES.map(rule => {
+      const raw = sqlFormatStyleOptionsShape[rule.key] as { def?: { type?: string; options?: unknown[] } }
+      const allowDialectSplit = raw.def?.type === 'union'
+      const inner = allowDialectSplit ? raw.def!.options![0] : raw
+      return {
+        key: rule.key,
+        allowDialectSplit,
+        ...describeZodLeaf(inner)
+      }
+    })
+
+    const behaviorShape = sqlFormatBehaviorSchema.shape as Record<string, unknown>
+    const behaviorRules = Object.entries(behaviorShape).map(([key, fieldSchema]) => ({
+      key,
+      ...describeZodLeaf(fieldSchema)
+    }))
+
+    const golden = {
+      schemaVersion: CURRENT_FORMAT_SCHEMA_VERSION,
+      behavior: {
+        defaults: defaultSqlFormatBehavior,
+        rules: behaviorRules
+      },
+      defaults: {
+        tsql: resolveOptionsForDialect(defaultSqlFormatStyleOptions, 'tsql'),
+        bigquery: resolveOptionsForDialect(defaultSqlFormatStyleOptions, 'bigquery')
+      },
+      rules
+    }
+
+    const json = JSON.stringify(golden, null, 2) + '\n'
+    await expect(json).toMatchFileSnapshot('fixtures/sql-format-rules.golden.json')
   })
 })
