@@ -129,6 +129,43 @@ export interface SsisPackageNavigationRequest {
   readonly openTimeline?: boolean
 }
 
+/** Floating, dismissible SSISDB telemetry overlay chip rendered over the Control Flow stage (zero layout shift). */
+export function SsisDbOverlayChip({
+  executionId,
+  statusLabel,
+  onOpenTimeline,
+  onDismiss
+}: {
+  readonly executionId: number
+  readonly statusLabel: string
+  readonly onOpenTimeline: () => void
+  readonly onDismiss: () => void
+}) {
+  return <div className="ssis-ssisdb-overlay-chip" role="region" aria-label={`SSISDB execution ${executionId} telemetry overlay`}>
+    <Icon name="graph-line" />
+    <span className="ssis-ssisdb-overlay-label">
+      SSISDB #{executionId} · {statusLabel}
+    </span>
+    <button
+      type="button"
+      className="ssis-ssisdb-overlay-action"
+      title="Show Execution Gantt Timeline"
+      onClick={onOpenTimeline}
+    >
+      Timeline
+    </button>
+    <button
+      type="button"
+      className="ssis-ssisdb-overlay-dismiss"
+      aria-label={`Dismiss SSISDB execution ${executionId} overlay`}
+      title="Dismiss SSISDB telemetry overlay"
+      onClick={onDismiss}
+    >
+      <Icon name="close" />
+    </button>
+  </div>
+}
+
 export interface PackageDesignerTabProps {
   readonly packageId: string
   readonly packageName: string
@@ -3473,29 +3510,12 @@ export default function PackageDesignerTab({
 
       <div className="ssis-designer-stage">
         {subTab === 'controlFlow' && perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled && (
-          <div className="ssis-ssisdb-overlay-chip" role="region" aria-label={`SSISDB execution ${perfSnapshot.executionId} telemetry overlay`}>
-            <Icon name="graph-line" />
-            <span className="ssis-ssisdb-overlay-label">
-              SSISDB #{perfSnapshot.executionId} · {perfSnapshot.statusLabel}
-            </span>
-            <button
-              type="button"
-              className="ssis-ssisdb-overlay-action"
-              title="Show Execution Gantt Timeline"
-              onClick={() => { setActiveDockTab('timeline'); setOutputOpen(true) }}
-            >
-              Timeline
-            </button>
-            <button
-              type="button"
-              className="ssis-ssisdb-overlay-dismiss"
-              aria-label={`Dismiss SSISDB execution ${perfSnapshot.executionId} overlay`}
-              title="Dismiss SSISDB telemetry overlay"
-              onClick={() => ssisStudio.setPerfSnapshot(packageId, null)}
-            >
-              <Icon name="close" />
-            </button>
-          </div>
+          <SsisDbOverlayChip
+            executionId={perfSnapshot.executionId}
+            statusLabel={perfSnapshot.statusLabel}
+            onOpenTimeline={() => { setActiveDockTab('timeline'); setOutputOpen(true) }}
+            onDismiss={() => ssisStudio.setPerfSnapshot(packageId, null)}
+          />
         )}
         {/* M-02: Keep ControlFlowCanvasView mounted across sub-tab switches so WebGL is never torn down & recreated */}
         <div

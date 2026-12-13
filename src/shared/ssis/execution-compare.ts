@@ -13,8 +13,8 @@ import type {
   SsisPackageRun
 } from './schema.ts'
 
-/** Canonical parameter value source classification. */
-export type ParameterSourceKind = 'Design Default' | 'Literal' | 'Environment' | 'Runtime Override'
+/** Canonical parameter value source classification (honest labels backed by `catalog.execution_parameter_values`). */
+export type ParameterSourceKind = 'Default' | 'Configured' | 'Set for this run'
 
 export type CompareChangeKind = 'changed' | 'unchanged' | 'added' | 'removed'
 export type TaskOutcome = 'succeeded' | 'failed' | 'running' | 'notRun' | 'missing'
@@ -22,15 +22,14 @@ export type TaskDeltaClassification = 'regression' | 'improvement' | 'unchanged'
 export type TaskCompareSort = 'absDelta' | 'executionOrder' | 'regressionFirst' | 'name'
 export type DataFlowDeltaKind = 'increased' | 'decreased' | 'unchanged' | 'added' | 'removed'
 
+/** Minimum absolute (ms) and relative (%) change required to flag a duration regression or improvement (avoids ms jitter). */
+export const DURATION_DELTA_MIN_MS = 100
+export const DURATION_DELTA_MIN_PERCENT = 5
+export const DURATION_DELTA_ZERO_BASELINE_MIN_MS = 500
+
 /** Strict non-sensitive labels for `sensitive = 1` parameters (NEVER displays plaintext values). */
 export const SENSITIVE_SOURCE_CHANGED_LABEL = 'Sensitive · source changed' as const
 export const SENSITIVE_SOURCE_UNCHANGED_LABEL = 'Sensitive · source unchanged' as const
-
-/** Optional task identifier extension when callers attach DTSID/GUID metadata alongside package_path. */
-export interface SsisExecutionTaskWithId extends SsisExecutionTask {
-  readonly executableId?: string
-  readonly dtsId?: string
-}
 
 export interface ExecutionSideSummary {
   readonly id: number
@@ -138,6 +137,9 @@ export interface SsisExecutionComparison {
   readonly changedParameterCount: number
   readonly sensitiveParameterCount: number
   readonly tasks: readonly TaskCompareRow[]
+  readonly leftTasksTruncated: boolean
+  readonly rightTasksTruncated: boolean
+  readonly tasksTruncated: boolean
   readonly maxTaskDurationMs: number
   readonly regressionTaskCount: number
   readonly improvementTaskCount: number
@@ -146,6 +148,25 @@ export interface SsisExecutionComparison {
 }
 
 const completedStatus = 9
+
+/**
+ * Classifies a signed duration delta using both a relative threshold (>= 5%) and an absolute floor (>= 100 ms),
+ * preventing sub-100 ms jitter (e.g. 10 -> 11 ms or 1 -> 2 ms) from firing as a regression or improvement.
+ */
+export function classifyDurationDelta(
+  deltaMs: number | undefined,
+  deltaPercent: number | undefined
+): 'regression' | 'improvement' | 'same' | 'unknown' {
+  if (deltaMs === undefined || !Number.isFinite(deltaMs)) return 'unknown'
+  if (deltaPercent !== undefined && Number.isFinite(deltaPercent)) {
+    if (deltaMs >= DURATION_DELTA_MIN_MS && deltaPercent >= DURATION_DELTA_MIN_PERCENT) return 'regression'
+    if (deltaMs <= -DURATION_DELTA_MIN_MS && deltaPercent <= -DURATION_DELTA_MIN_PERCENT) return 'improvement'
+    return 'same'
+  }
+  if (deltaMs >= DURATION_DELTA_ZERO_BASELINE_MIN_MS) return 'regression'
+  if (deltaMs <= -DURATION_DELTA_ZERO_BASELINE_MIN_MS) return 'improvement'
+  return 'same'
+}
 
 function parseIsoMs(iso: string | undefined): number | undefined {
   if (!iso) return undefined
@@ -249,24 +270,17 @@ function summarizeSide(model: SsisExecutionModel): ExecutionSideSummary {
   }
 }
 
-/** Classifies where an execution parameter's value came from. */
+/** Classifies where an execution parameter's value came from using the exact flags `catalog.execution_parameter_values` records. */
 export function classifyParameterSource(
-  param: SsisExecutionParameter,
-  overview: Pick<SsisExecutionOverview, 'environment' | 'environmentFolder'>
+  param: SsisExecutionParameter
 ): { readonly kind: ParameterSourceKind; readonly detail: string; readonly key: string } {
   if (param.runtimeOverride) {
-    return { kind: 'Runtime Override', detail: 'Runtime Override', key: 'runtimeOverride' }
+    return { kind: 'Set for this run', detail: 'Set for this run', key: 'runtimeOverride' }
   }
-  if (!param.valueSet) {
-    return { kind: 'Design Default', detail: 'Design Default', key: 'designDefault' }
+  if (param.valueSet) {
+    return { kind: 'Configured', detail: 'Configured', key: 'configured' }
   }
-  const env = overview.environment
-    ? (overview.environmentFolder ? `${overview.environmentFolder}\\${overview.environment}` : overview.environment)
-    : undefined
-  if (env && param.objectType !== 50) {
-    return { kind: 'Environment', detail: `Configured / Env (${env})`, key: `environment:${env.toLowerCase()}` }
-  }
-  return { kind: 'Literal', detail: 'Literal', key: 'literal' }
+  return { kind: 'Default', detail: 'Default', key: 'default' }
 }
 
 function parameterScopeLabel(objectType: number): string {
@@ -311,8 +325,8 @@ export function compareExecutionParameters(
       || isSensitiveOverrideName(sample.name)
       || containsSecretToken(left?.value ?? '')
       || containsSecretToken(right?.value ?? '')
-    const leftSrc = left ? classifyParameterSource(left, leftModel.overview) : undefined
-    const rightSrc = right ? classifyParameterSource(right, rightModel.overview) : undefined
+    const leftSrc = left ? classifyParameterSource(left) : undefined
+    const rightSrc = right ? classifyParameterSource(right) : undefined
     const rawSourceChanged = (leftSrc?.key ?? '') !== (rightSrc?.key ?? '')
 
     if (sensitive) {
@@ -344,12 +358,7 @@ export function compareExecutionParameters(
     const leftVal = left?.value
     const rightVal = right?.value
     const valueChanged = (leftVal ?? '') !== (rightVal ?? '') || (leftVal === undefined) !== (rightVal === undefined)
-    // When both sides are non-sensitive configured values under different execution environments and the value itself
-    // is identical, avoid flagging a spurious source change solely from the execution-level environment name.
-    const onlyEnvLabelDiffers = !valueChanged
-      && leftSrc?.kind === 'Environment'
-      && rightSrc?.kind === 'Environment'
-    const sourceChanged = rawSourceChanged && !onlyEnvLabelDiffers
+    const sourceChanged = rawSourceChanged
     const status: CompareChangeKind = !left
       ? 'added'
       : !right
@@ -405,18 +414,23 @@ function taskOutcomeOf(task: SsisExecutionTask | undefined, runOpen: boolean): T
   return 'succeeded'
 }
 
-/** Matches executables/tasks between two runs by DTSID/executableId, then normalized package_path, then unambiguous name. */
+/** Matches executables/tasks between two runs by `executableGuid` (DTSID), then normalized `package_path`, then unambiguous name. */
 export function compareExecutionTasks(
-  leftModel: Pick<SsisExecutionModel, 'overview' | 'tasks'>,
-  rightModel: Pick<SsisExecutionModel, 'overview' | 'tasks'>
+  leftModel: Pick<SsisExecutionModel, 'overview' | 'tasks'> & { readonly tasksTruncated?: boolean },
+  rightModel: Pick<SsisExecutionModel, 'overview' | 'tasks'> & { readonly tasksTruncated?: boolean }
 ): {
   readonly rows: readonly TaskCompareRow[]
+  readonly leftTasksTruncated: boolean
+  readonly rightTasksTruncated: boolean
+  readonly tasksTruncated: boolean
   readonly maxDurationMs: number
   readonly regressionCount: number
   readonly improvementCount: number
 } {
-  const leftTasks = leftModel.tasks as readonly SsisExecutionTaskWithId[]
-  const rightTasks = rightModel.tasks as readonly SsisExecutionTaskWithId[]
+  const leftTasks = leftModel.tasks
+  const rightTasks = rightModel.tasks
+  const leftTruncated = Boolean(leftModel.tasksTruncated)
+  const rightTruncated = Boolean(rightModel.tasksTruncated)
   const leftOpen = executionRunning(leftModel.overview.status)
   const rightOpen = executionRunning(rightModel.overview.status)
 
@@ -443,11 +457,11 @@ export function compareExecutionTasks(
     return undefined
   }
 
-  // Pass 1: Exact normalized GUID (dtsId ?? executableId).
+  // Pass 1: Exact normalized GUID (`catalog.executables.executable_guid`).
   const rightByGuid = new Map<string, number[]>()
-  rightTasks.forEach((task, idx) => pushBucket(rightByGuid, normalizeId(task.dtsId ?? task.executableId), idx))
+  rightTasks.forEach((task, idx) => pushBucket(rightByGuid, normalizeId(task.executableGuid), idx))
   leftTasks.forEach((leftTask, leftIdx) => {
-    const guid = normalizeId(leftTask.dtsId ?? leftTask.executableId)
+    const guid = normalizeId(leftTask.executableGuid)
     const rightIdx = takeFirstUnmatched(rightByGuid, guid)
     if (rightIdx !== undefined) matchedLeftToRight.set(leftIdx, rightIdx)
   })
@@ -483,7 +497,7 @@ export function compareExecutionTasks(
     matchedRightIndices.add(rightIdx)
   }
 
-  const pairs: { readonly left?: SsisExecutionTaskWithId; readonly leftOrder: number; readonly right?: SsisExecutionTaskWithId; readonly rightOrder: number }[] = []
+  const pairs: { readonly left?: SsisExecutionTask; readonly leftOrder: number; readonly right?: SsisExecutionTask; readonly rightOrder: number }[] = []
   leftTasks.forEach((leftTask, leftIdx) => {
     const rightIdx = matchedLeftToRight.get(leftIdx)
     if (rightIdx !== undefined) {
@@ -512,7 +526,8 @@ export function compareExecutionTasks(
 
     const leftStatus = taskOutcomeOf(pair.left, leftOpen)
     const rightStatus = taskOutcomeOf(pair.right, rightOpen)
-    const statusChanged = leftStatus !== rightStatus
+    const unmatchedDueToTruncation = (!pair.left && leftTruncated) || (!pair.right && rightTruncated)
+    const statusChanged = !unmatchedDueToTruncation && leftStatus !== rightStatus
 
     const deltaMs = leftMs !== undefined && rightMs !== undefined ? rightMs - leftMs : undefined
     const deltaPercent = deltaMs !== undefined && leftMs !== undefined && leftMs > 0
@@ -520,19 +535,25 @@ export function compareExecutionTasks(
       : undefined
 
     let classification: TaskDeltaClassification
-    if (!pair.left) classification = 'added'
-    else if (!pair.right) classification = 'removed'
+    if (!pair.left) classification = leftTruncated ? 'unchanged' : 'added'
+    else if (!pair.right) classification = rightTruncated ? 'unchanged' : 'removed'
     else if (rightStatus === 'failed' && leftStatus !== 'failed') classification = 'regression'
     else if (leftStatus === 'failed' && rightStatus === 'succeeded') classification = 'improvement'
-    else if (deltaMs !== undefined && deltaMs > 0 && (deltaPercent !== undefined ? (deltaPercent >= 5 || deltaMs >= 500) : deltaMs >= 500)) classification = 'regression'
-    else if (deltaMs !== undefined && deltaMs < 0 && (deltaPercent !== undefined ? (deltaPercent <= -5 || deltaMs <= -500) : deltaMs <= -500)) classification = 'improvement'
-    else classification = 'unchanged'
+    else {
+      const dir = classifyDurationDelta(deltaMs, deltaPercent)
+      classification = dir === 'regression' ? 'regression' : dir === 'improvement' ? 'improvement' : 'unchanged'
+    }
 
     if (classification === 'regression') regressionCount++
     else if (classification === 'improvement') improvementCount++
 
     const depth = Math.max(0, sample.path.split('\\').filter(Boolean).length - 1)
-    const executableId = pair.right?.dtsId ?? pair.right?.executableId ?? pair.left?.dtsId ?? pair.left?.executableId
+    const executableId = pair.right?.executableGuid ?? pair.left?.executableGuid
+    const deltaText = !pair.left
+      ? (leftTruncated ? 'Unmatched (baseline truncated)' : 'Only in Right')
+      : !pair.right
+        ? (rightTruncated ? 'Unmatched (target truncated)' : 'Only in Left')
+        : formatSignedDurationDelta(deltaMs, deltaPercent)
     return {
       key: `${normalizeId(executableId) || normalizePath(sample.path) || normalizeName(sample.name)}:${idx}`,
       name: sample.name,
@@ -543,7 +564,7 @@ export function compareExecutionTasks(
       ...(rightMs !== undefined ? { rightDurationMs: rightMs } : {}),
       ...(deltaMs !== undefined ? { deltaMs } : {}),
       ...(deltaPercent !== undefined ? { deltaPercent } : {}),
-      deltaText: !pair.left ? 'Only in Right' : !pair.right ? 'Only in Left' : formatSignedDurationDelta(deltaMs, deltaPercent),
+      deltaText,
       leftRuns: pair.left?.runs ?? 0,
       rightRuns: pair.right?.runs ?? 0,
       leftStatus,
@@ -555,7 +576,15 @@ export function compareExecutionTasks(
     }
   })
 
-  return { rows, maxDurationMs, regressionCount, improvementCount }
+  return {
+    rows,
+    leftTasksTruncated: leftTruncated,
+    rightTasksTruncated: rightTruncated,
+    tasksTruncated: leftTruncated || rightTruncated,
+    maxDurationMs,
+    regressionCount,
+    improvementCount
+  }
 }
 
 /** Sorts task delta rows according to the chosen mode without mutating the input array. */
@@ -684,13 +713,7 @@ export function compareSsisExecutions(leftModel: SsisExecutionModel, rightModel:
   const durationDeltaPercent = durationDeltaMs !== undefined && left.durationMs !== undefined && left.durationMs > 0
     ? Math.round((durationDeltaMs / left.durationMs) * 1000) / 10
     : undefined
-  const durationDirection: ExecutionCompareHeader['durationDirection'] = durationDeltaMs === undefined
-    ? 'unknown'
-    : durationDeltaMs > 0
-      ? 'regression'
-      : durationDeltaMs < 0
-        ? 'improvement'
-        : 'same'
+  const durationDirection: ExecutionCompareHeader['durationDirection'] = classifyDurationDelta(durationDeltaMs, durationDeltaPercent)
 
   const rowDelta = right.totalRows - left.totalRows
   const rowDeltaPercent = left.totalRows > 0
@@ -716,7 +739,15 @@ export function compareSsisExecutions(leftModel: SsisExecutionModel, rightModel:
   }
 
   const parameters = compareExecutionParameters(leftModel, rightModel)
-  const { rows: tasks, maxDurationMs: maxTaskDurationMs, regressionCount: regressionTaskCount, improvementCount: improvementTaskCount } = compareExecutionTasks(leftModel, rightModel)
+  const {
+    rows: tasks,
+    leftTasksTruncated,
+    rightTasksTruncated,
+    tasksTruncated,
+    maxDurationMs: maxTaskDurationMs,
+    regressionCount: regressionTaskCount,
+    improvementCount: improvementTaskCount
+  } = compareExecutionTasks(leftModel, rightModel)
   const dataFlows = compareExecutionDataFlows(leftModel.dataFlows, rightModel.dataFlows)
 
   return {
@@ -725,6 +756,9 @@ export function compareSsisExecutions(leftModel: SsisExecutionModel, rightModel:
     changedParameterCount: parameters.filter(p => p.status !== 'unchanged').length,
     sensitiveParameterCount: parameters.filter(p => p.sensitive).length,
     tasks,
+    leftTasksTruncated,
+    rightTasksTruncated,
+    tasksTruncated,
     maxTaskDurationMs,
     regressionTaskCount,
     improvementTaskCount,
@@ -755,24 +789,41 @@ export function findPreviousSucceededRun(
  */
 export function formatComparisonSummaryMarkdown(comparison: SsisExecutionComparison): string {
   const { header, parameters, tasks, dataFlows } = comparison
-  const esc = (v: string | undefined) => (v ?? '—').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
+  const flatten = (v: string) => v.replace(/\r?\n/g, ' ')
+  const inlineCode = (v: string): string => {
+    const clean = flatten(v)
+    let longestRun = 0
+    for (const match of clean.matchAll(/`+/g)) {
+      if (match[0].length > longestRun) longestRun = match[0].length
+    }
+    const fence = '`'.repeat(longestRun + 1)
+    const needsPad = clean.startsWith('`') || clean.endsWith('`') || (clean.startsWith(' ') && clean.endsWith(' ') && clean.trim().length > 0)
+    return needsPad ? `${fence} ${clean} ${fence}` : `${fence}${clean}${fence}`
+  }
+  const escInline = (v: string | undefined): string =>
+    flatten(v ?? '—').replace(/([\\`*_[\]<>|~])/g, '\\$1')
+  const esc = (v: string | undefined): string =>
+    flatten(v ?? '—').replace(/\|/g, '\\|').replace(/`/g, '\\`')
   const lines: string[] = []
   lines.push(`# SSISDB Execution Comparison: #${header.left.id} vs #${header.right.id}`)
   lines.push('')
   if (header.samePackage) {
-    lines.push(`- **Package:** \`${header.right.folder}\\${header.right.project}\\${header.right.package}\``)
+    lines.push(`- **Package:** ${inlineCode(`${header.right.folder}\\${header.right.project}\\${header.right.package}`)}`)
   } else {
-    lines.push(`- **Baseline Package:** \`${header.left.folder}\\${header.left.project}\\${header.left.package}\``)
-    lines.push(`- **Target Package:** \`${header.right.folder}\\${header.right.project}\\${header.right.package}\``)
+    lines.push(`- **Baseline Package:** ${inlineCode(`${header.left.folder}\\${header.left.project}\\${header.left.package}`)}`)
+    lines.push(`- **Target Package:** ${inlineCode(`${header.right.folder}\\${header.right.project}\\${header.right.package}`)}`)
   }
   if (header.right.server || header.left.server) {
-    lines.push(`- **Server:** ${header.right.server ?? header.left.server}`)
+    lines.push(`- **Server:** ${escInline(header.right.server ?? header.left.server)}`)
   }
-  lines.push(`- **Baseline (#${header.left.id}):** ${header.left.statusLabel} · ${formatCompareDuration(header.left.durationMs)}${header.left.environment ? ` · Env: ${header.left.environment}` : ''}`)
-  lines.push(`- **Target (#${header.right.id}):** ${header.right.statusLabel} · ${formatCompareDuration(header.right.durationMs)}${header.right.environment ? ` · Env: ${header.right.environment}` : ''}`)
+  lines.push(`- **Baseline (#${header.left.id}):** ${escInline(header.left.statusLabel)} · ${formatCompareDuration(header.left.durationMs)}${header.left.environment ? ` · Env: ${escInline(header.left.environment)}` : ''}`)
+  lines.push(`- **Target (#${header.right.id}):** ${escInline(header.right.statusLabel)} · ${formatCompareDuration(header.right.durationMs)}${header.right.environment ? ` · Env: ${escInline(header.right.environment)}` : ''}`)
   lines.push(`- **Duration Delta:** ${header.durationDeltaText}`)
   if (header.left.totalRows > 0 || header.right.totalRows > 0) {
     lines.push(`- **Total Rows:** ${header.left.totalRows.toLocaleString('en-US')} -> ${header.right.totalRows.toLocaleString('en-US')} (${formatSignedRowDelta(header.rowDelta, header.rowDeltaPercent)})`)
+  }
+  if (comparison.tasksTruncated) {
+    lines.push('- **Note:** Task lists were truncated at the catalog cap; unmatched tasks are not classified as added or removed.')
   }
   lines.push('')
 

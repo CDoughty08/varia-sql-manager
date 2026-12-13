@@ -88,7 +88,22 @@ export default function SsisStudioLinkDialog() {
             Locate its local project or import its <code>.ispac</code> from SSISDB — Varia will automatically navigate to{' '}
             {target.taskName ? <strong>{target.taskName}</strong> : 'the package'} and overlay Execution <strong>#{target.executionId}</strong> onto the Performance Heat Map &amp; Gantt Timeline.
           </p>
+          {prompt.candidate && <p className="field-note">
+            A package named <strong>{prompt.candidate.packageName}</strong> is open in{' '}
+            <code>{prompt.candidate.projectName ?? 'a standalone workspace'}</code>, which does not match project{' '}
+            <code>{target.project}</code>.
+          </p>}
           <div className="ssis-studio-link-actions">
+            {prompt.candidate && <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              disabled={busy}
+              onClick={() => { returnFocusRef.current = null; void ssisDbBridge.useCandidateForPrompt() }}
+            >
+              <Icon name="ssis-package" />
+              <span>Use {prompt.candidate.packageName} ({prompt.candidate.projectName ?? 'open'}) anyway</span>
+            </button>}
             <button
               type="button"
               className="ui-button primary"

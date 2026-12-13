@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { liveProbes } from '../../../shared/live/catalog'
 import type { LocalTableData } from '../../../shared/results/local-table.ts'
@@ -662,7 +662,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     documents.focusActive()
   }
   const prevSucceeded = findPreviousSucceededRun(effectiveModel.runs, overview.id)
-  const openInStudio = (extra?: { readonly taskPath?: string; readonly taskName?: string }) => {
+  const openInStudio = (extra?: { readonly taskDtsId?: string; readonly taskPath?: string; readonly taskName?: string }) => {
     void ssisDbBridge.openInStudio({
       folder: overview.folder,
       project: overview.project,
@@ -738,7 +738,9 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
         onClick={() => {
           const firstFailed = taskRows.find(row => row.failed && row.depth > 0) ?? taskRows.find(row => row.failed)
           openInStudio({
-            ...(firstFailed ? { taskPath: firstFailed.path, taskName: firstFailed.name } : pinned?.source ? { taskName: pinned.source } : {})
+            ...(firstFailed
+              ? { ...(firstFailed.executableGuid ? { taskDtsId: firstFailed.executableGuid } : {}), taskPath: firstFailed.path, taskName: firstFailed.name }
+              : pinned?.source ? { taskName: pinned.source } : {})
           })
         }}>
         <Icon name="ssis-package" />Open in SSIS Studio
@@ -768,7 +770,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
         folded={tasksFolded}>
         <Timeline all={taskRows} source={place.source}
           onTask={name => { operations.setRunView(documentId, undefined); set({ source: place.source === name ? null : name }) }}
-          onOpenInStudio={row => openInStudio({ taskPath: row.path, taskName: row.name })} />
+          onOpenInStudio={row => openInStudio({ ...(row.executableGuid ? { taskDtsId: row.executableGuid } : {}), taskPath: row.path, taskName: row.name })} />
         {effectiveModel.tasksTruncated && <p className="ssis-properties-note">Showing the first {effectiveModel.tasks.length.toLocaleString('en-US')} tasks.</p>}
       </RunSection>
     </div>
@@ -810,7 +812,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     </> : view === 'dataFlows' ? <div className="ssis-run-dataflows">
       <div className="ssis-fill-grid">
         <LocalGrid table={dataFlows!} label="Data flows" preset="page" filterable
-          empty="No data flow statistics were recorded for this run. Row counts appear at Basic, Performance and Verbose logging levels."
+          empty="No data flow statistics were recorded for this run. Row counts appear at Verbose logging level (or a custom logging level that captures data statistics)."
           suggestedName={`Execution ${overview.id}-DataFlows`} state={read!.grids.dataFlows} />
       </div>
     </div> : <div className="ssis-run-details">
@@ -836,7 +838,12 @@ function ComparePage({ documentId, state, place }: { readonly documentId: string
   const read = ssisPlaces.compare(place.key)
   const connected = operations.connected(documentId)
   const models = read?.model
-  const verbs: Verb[] = [{ command: 'ssis.refreshOperations', args: { tabId: documentId }, label: 'Refresh' }]
+  const verbs: Verb[] = useMemo(() => [{ command: 'ssis.refreshOperations', args: { tabId: documentId }, label: 'Refresh' }], [documentId])
+  const handleRefresh = useCallback(() => { operations.refreshPlace(documentId) }, [operations, documentId])
+  const handleSwap = useCallback(() => { operations.swapCompare(documentId) }, [operations, documentId])
+  const handleOpenExecution = useCallback((id: number) => { operations.go(documentId, { kind: 'execution', executionId: id }) }, [operations, documentId])
+  const handleOpenInStudio = useCallback((target: Parameters<typeof ssisDbBridge.openInStudio>[0]) => { void ssisDbBridge.openInStudio(target) }, [ssisDbBridge])
+  const handleBack = useMemo(() => canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined, [state.trail, operations, documentId])
 
   if (!models) {
     const body = <div className="ssis-page ssis-compare-page" data-ssis-page="compare">
@@ -846,8 +853,8 @@ function ComparePage({ documentId, state, place }: { readonly documentId: string
         connected={connected}
         server={state.label}
         context={`Comparing executions ${place.leftExecutionId} and ${place.rightExecutionId} on ${state.label}`}
-        onRetry={() => operations.refreshPlace(documentId)}
-        onBack={canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined}
+        onRetry={handleRefresh}
+        onBack={handleBack}
       />
       {!read?.gone && connected && (!read || read.loading || !read.error) && <Skeleton rows={8} label={`Comparing execution ${place.leftExecutionId} and execution ${place.rightExecutionId}`} />}
     </div>
@@ -868,8 +875,8 @@ function ComparePage({ documentId, state, place }: { readonly documentId: string
       connected={connected}
       server={state.label}
       context={`Comparing executions ${place.leftExecutionId} and ${place.rightExecutionId} on ${state.label}`}
-      onRetry={() => operations.refreshPlace(documentId)}
-      onBack={canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined}
+      onRetry={handleRefresh}
+      onBack={handleBack}
     />
     <SsisExecutionCompare
       leftModel={models.left}
@@ -878,9 +885,11 @@ function ComparePage({ documentId, state, place }: { readonly documentId: string
       serverLabel={state.label}
       refreshing={read?.loading}
       refreshDisabled={!connected}
-      onSwap={() => operations.swapCompare(documentId)}
-      onOpenExecution={id => operations.go(documentId, { kind: 'execution', executionId: id })}
-      onOpenInStudio={target => { void ssisDbBridge.openInStudio(target) }}
+      grids={read?.grids}
+      onSwap={handleSwap}
+      onRefresh={handleRefresh}
+      onOpenExecution={handleOpenExecution}
+      onOpenInStudio={handleOpenInStudio}
     />
   </div>
 

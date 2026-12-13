@@ -166,11 +166,11 @@ describe('Integration Services Operations documents', () => {
     service.attachGrid(id, grid as unknown as LiveGrid)
     grid.select('42', ['42', 'Create and start execution', 'Running', 'Finance', 'Loads', 'Daily.dtsx', ''])
     await settled()
-    expect(service.get(id)?.selected).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx' })
+    expect(service.get(id)?.selected).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx', folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' })
     expect(context.getState().ssisOperationStoppable).toBe(true)
     expect(evaluateWhen(compileWhen(commandDescriptor('ssis.stopOperation').precondition!), context.getState())).toBe(true)
     await commands.execute('ssis.stopOperation', undefined, 'api')
-    expect(service.get(id)?.confirm).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx' })
+    expect(service.get(id)?.confirm).toEqual({ id: 42, type: 200, status: 2, name: 'Daily.dtsx', folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' })
     expect(operationsText.stopQuestion('Daily.dtsx')).toBe('Stop Daily.dtsx? It stops after its current work.')
     // Keep running: nothing is sent.
     service.answerStop(id, false)

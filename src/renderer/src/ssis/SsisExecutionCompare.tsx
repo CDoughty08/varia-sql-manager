@@ -1,8 +1,11 @@
 // In-place side-by-side comparison of two SSISDB executions (QOL-22):
-// Header Delta Strip, Parameters & Overrides Diff (strictly redacting sensitive = 1 values),
-// Task Duration Delta Table & Bars, and Data Flow Row-Count Deltas, with Open in SSIS Studio deep links.
-import { useEffect, useMemo, useState } from 'react'
+// Header Delta Strip, Parameters & Overrides Diff (LocalGrid, strictly redacting sensitive = 1 values),
+// Task Duration Delta Table & Bars (capped like Timeline, memoized rows), and Data Flow Row-Count Deltas
+// (LocalGrid), with Open in SSIS Studio deep links.
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
+import type { LiveTone } from '../../../shared/live/catalog.ts'
+import type { LocalTableData } from '../../../shared/results/local-table.ts'
 import {
   compareSsisExecutions,
   formatCompareDuration,
@@ -18,11 +21,19 @@ import {
 } from '../../../shared/ssis/execution-compare.ts'
 import type { SsisExecutionModel } from '../../../shared/ssis/schema.ts'
 import type { StatusTone } from '../../../shared/theme/tones'
+import { useWorkbench } from '../core/WorkbenchContext'
+import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import Segmented from '../kit/Segmented'
 import StatusPill from '../kit/StatusPill'
+import type { GridViewState } from '../results/ResultsService'
 import { ssisTime } from './properties-view'
 import type { SsisStudioDeepLinkTarget } from '../ssis-studio/services/ssisdb-bridge'
+
+/** Task rows rendered by default before "Show all N tasks" (matches Timeline's bounded-DOM pattern). */
+export const compareTaskRows = 25
+/** Transient reset interval for the "Copied Summary" button label (ms). */
+export const COPY_SUMMARY_RESET_MS = 2500
 
 export interface SsisExecutionCompareProps {
   readonly leftModel: SsisExecutionModel
@@ -31,6 +42,7 @@ export interface SsisExecutionCompareProps {
   readonly serverLabel?: string
   readonly refreshing?: boolean
   readonly refreshDisabled?: boolean
+  readonly grids?: { readonly parameters: GridViewState; readonly dataFlows: GridViewState }
   readonly onSwap?: () => void
   readonly onRefresh?: () => void
   readonly onOpenExecution?: (executionId: number) => void
@@ -60,41 +72,94 @@ const taskOutcomeTone = (outcome: TaskCompareRow['leftStatus']): 'error' | 'warn
   }
 }
 
-function ParamDiffRow({ row }: { readonly row: ParameterCompareRow }) {
-  return <tr className="ssis-cmp-param-row" data-status={row.status} data-sensitive={row.sensitive ? '' : undefined}>
-    <td className="ssis-cmp-scope-cell"><span className="ssis-cmp-badge">{row.scope}</span></td>
-    <td className="ssis-cmp-name-cell">
-      <span className="ssis-cmp-param-name">{displayText(row.name)}</span>
-      <span className="ssis-cmp-param-type">{row.dataType}</span>
-    </td>
-    {row.sensitive ? <>
-      <td className="ssis-cmp-value-cell ssis-cmp-sensitive-cell" colSpan={2}>
-        <span className="ssis-cmp-sensitive-pill" data-changed={row.sourceChanged ? '' : undefined}>
-          <Icon name="lock" />
-          <span>{row.sensitiveStatusLabel ?? (row.sourceChanged ? SENSITIVE_SOURCE_CHANGED_LABEL : SENSITIVE_SOURCE_UNCHANGED_LABEL)}</span>
-        </span>
-      </td>
-    </> : <>
-      <td className="ssis-cmp-value-cell" title={row.leftValue ?? ''}>
-        <span className="ssis-cmp-val-text">{row.leftValue !== undefined ? displayText(row.leftValue) : '—'}</span>
-      </td>
-      <td className="ssis-cmp-value-cell" title={row.rightValue ?? ''}>
-        <span className="ssis-cmp-val-text">{row.rightValue !== undefined ? displayText(row.rightValue) : '—'}</span>
-      </td>
-    </>}
-    <td className="ssis-cmp-source-cell">
-      <span className="ssis-cmp-source-pair" data-changed={row.sourceChanged ? '' : undefined}>
-        <span className="ssis-cmp-source-tag">{row.leftSourceDetail ?? '—'}</span>
-        {row.sourceChanged && <>
-          <Icon name="arrow-right" />
-          <span className="ssis-cmp-source-tag is-target">{row.rightSourceDetail ?? '—'}</span>
-        </>}
-      </span>
-    </td>
-  </tr>
+const parameterStatusLabel = (status: ParameterCompareRow['status']): string => {
+  switch (status) {
+    case 'changed': return 'Changed'
+    case 'added': return 'Added'
+    case 'removed': return 'Removed'
+    case 'unchanged': return 'Unchanged'
+  }
 }
 
-function TaskDeltaRow({
+const parameterToneLabel = (tone: LiveTone): string | undefined =>
+  tone === 'warning' ? 'Changed parameter' : undefined
+
+const dataFlowToneLabel = (tone: LiveTone): string | undefined =>
+  tone === 'warning' ? 'Decreased or removed data flow path' : undefined
+
+/** LocalGrid table model for Parameters & Overrides Diff (sensitive values strictly redacted). */
+export function compareParametersTable(
+  rows: readonly ParameterCompareRow[],
+  leftId: number,
+  rightId: number
+): LocalTableData {
+  return {
+    columns: [
+      { name: 'Scope' },
+      { name: 'Parameter' },
+      { name: 'Type' },
+      { name: 'Status' },
+      { name: `Baseline (#${leftId})` },
+      { name: `Target (#${rightId})` },
+      { name: 'Source' },
+      { name: 'Tone', role: 'tone' }
+    ],
+    rows: rows.map(row => {
+      const sensitiveLabel = row.sensitiveStatusLabel
+        ?? (row.sourceChanged ? SENSITIVE_SOURCE_CHANGED_LABEL : SENSITIVE_SOURCE_UNCHANGED_LABEL)
+      const leftCell = row.sensitive
+        ? sensitiveLabel
+        : row.leftValue !== undefined ? displayText(row.leftValue) : null
+      const rightCell = row.sensitive
+        ? sensitiveLabel
+        : row.rightValue !== undefined ? displayText(row.rightValue) : null
+      const sourceCell = row.sourceChanged
+        ? `${row.leftSourceDetail ?? '—'} -> ${row.rightSourceDetail ?? '—'}`
+        : (row.rightSourceDetail ?? row.leftSourceDetail ?? '—')
+      const tone = row.status === 'unchanged' ? '' : 'warning'
+      return [
+        row.scope,
+        displayText(row.name),
+        row.dataType,
+        parameterStatusLabel(row.status),
+        leftCell,
+        rightCell,
+        sourceCell,
+        tone
+      ]
+    })
+  }
+}
+
+/** LocalGrid table model for Data Flow Row-Count Deltas. */
+export function compareDataFlowsTable(
+  rows: readonly DataFlowCompareRow[],
+  leftId: number,
+  rightId: number
+): LocalTableData {
+  return {
+    columns: [
+      { name: 'Data Flow Task' },
+      { name: 'Source / Destination Path' },
+      { name: `Baseline (#${leftId}) Rows`, kind: 'number' },
+      { name: `Target (#${rightId}) Rows`, kind: 'number' },
+      { name: 'Row Delta' },
+      { name: 'Buffers' },
+      { name: 'Tone', role: 'tone' }
+    ],
+    rows: rows.map(row => [
+      displayText(row.task),
+      `${displayText(row.sourceComponent)} -> ${displayText(row.destinationComponent)}`,
+      row.leftRows !== undefined ? String(row.leftRows) : null,
+      row.rightRows !== undefined ? String(row.rightRows) : null,
+      row.deltaText,
+      `${row.leftBuffers ?? '—'} / ${row.rightBuffers ?? '—'}`,
+      row.status === 'decreased' || row.status === 'removed' ? 'warning' : ''
+    ])
+  }
+}
+
+const TaskDeltaRow = memo(function TaskDeltaRow({
   row,
   maxDurationMs,
   onOpenTaskInStudio
@@ -148,67 +213,59 @@ function TaskDeltaRow({
       </button>
     </td>}
   </tr>
-}
+})
 
-function DataFlowDeltaRow({
-  row,
-  onOpenDataFlowInStudio
-}: {
-  readonly row: DataFlowCompareRow
-  readonly onOpenDataFlowInStudio?: (row: DataFlowCompareRow) => void
-}) {
-  return <tr className="ssis-cmp-df-row" data-status={row.status}>
-    <td className="ssis-cmp-df-task" title={row.path}>{displayText(row.task)}</td>
-    <td className="ssis-cmp-df-path" title={`${row.sourceComponent} -> ${row.destinationComponent}`}>
-      <span>{displayText(row.sourceComponent)}</span>
-      <Icon name="arrow-right" />
-      <span>{displayText(row.destinationComponent)}</span>
-    </td>
-    <td className="ssis-cmp-num">{row.leftRows !== undefined ? row.leftRows.toLocaleString('en-US') : '—'}</td>
-    <td className="ssis-cmp-num">{row.rightRows !== undefined ? row.rightRows.toLocaleString('en-US') : '—'}</td>
-    <td className="ssis-cmp-num ssis-cmp-delta" data-df-status={row.status}>{row.deltaText}</td>
-    <td className="ssis-cmp-num">{row.leftBuffers ?? '—'} / {row.rightBuffers ?? '—'}</td>
-    {onOpenDataFlowInStudio && <td className="ssis-cmp-action-cell">
-      <button
-        type="button"
-        className="ssis-tool ssis-cmp-studio-btn"
-        title={`Open ${row.task} Data Flow in SSIS Studio`}
-        aria-label={`Open ${row.task} Data Flow in SSIS Studio`}
-        onClick={() => onOpenDataFlowInStudio(row)}
-      >
-        <Icon name="ssis-dataflow" />
-      </button>
-    </td>}
-  </tr>
-}
-
-export default function SsisExecutionCompare({
+function SsisExecutionCompareInner({
   leftModel,
   rightModel,
   connectionId,
   serverLabel,
   refreshing = false,
   refreshDisabled = false,
+  grids,
   onSwap,
   onRefresh,
   onOpenExecution,
   onOpenInStudio,
   onCopySummary
 }: SsisExecutionCompareProps) {
+  const { notifications } = useWorkbench()
   const comparison = useMemo(() => compareSsisExecutions(leftModel, rightModel), [leftModel, rightModel])
   const { header } = comparison
 
   const [paramsChangedOnly, setParamsChangedOnly] = useState(false)
   const [tasksSort, setTasksSort] = useState<TaskCompareSort>('absDelta')
   const [tasksChangedOnly, setTasksChangedOnly] = useState(false)
+  const [tasksExpanded, setTasksExpanded] = useState(false)
+  const [activeDataFlowRow, setActiveDataFlowRow] = useState<number | undefined>(undefined)
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  useEffect(() => { setCopied(false) }, [leftModel.overview.id, rightModel.overview.id])
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    clearCopyTimer()
+    setCopied(false)
+    setTasksExpanded(false)
+    setActiveDataFlowRow(undefined)
+  }, [leftModel.overview.id, rightModel.overview.id, clearCopyTimer])
+
+  useEffect(() => clearCopyTimer, [clearCopyTimer])
 
   const visibleParams = useMemo(
     () => paramsChangedOnly ? comparison.parameters.filter(p => p.status !== 'unchanged') : comparison.parameters,
     [comparison.parameters, paramsChangedOnly]
   )
+  const paramsTable = useMemo(
+    () => compareParametersTable(visibleParams, header.left.id, header.right.id),
+    [visibleParams, header.left.id, header.right.id]
+  )
+  const paramRowKeys = useMemo(() => visibleParams.map(row => row.key), [visibleParams])
 
   const visibleTasks = useMemo(() => {
     const filtered = tasksChangedOnly
@@ -217,20 +274,61 @@ export default function SsisExecutionCompare({
     return sortTaskCompareRows(filtered, tasksSort)
   }, [comparison.tasks, tasksChangedOnly, tasksSort])
 
-  const handleCopy = async () => {
+  const displayedTasks = useMemo(
+    () => tasksExpanded || visibleTasks.length <= compareTaskRows ? visibleTasks : visibleTasks.slice(0, compareTaskRows),
+    [visibleTasks, tasksExpanded]
+  )
+
+  const dataFlowsTable = useMemo(
+    () => compareDataFlowsTable(comparison.dataFlows, header.left.id, header.right.id),
+    [comparison.dataFlows, header.left.id, header.right.id]
+  )
+  const dataFlowRowKeys = useMemo(() => comparison.dataFlows.map(row => row.key), [comparison.dataFlows])
+
+  const reportCopyError = useCallback((detail?: string) => {
+    clearCopyTimer()
+    setCopied(false)
+    notifications.notify({
+      severity: 'error',
+      message: detail ? `Could not copy comparison summary: ${detail}` : 'Could not copy comparison summary to the clipboard.'
+    })
+  }, [clearCopyTimer, notifications])
+
+  const markCopied = useCallback(() => {
+    clearCopyTimer()
+    setCopied(true)
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null
+      setCopied(false)
+    }, COPY_SUMMARY_RESET_MS)
+  }, [clearCopyTimer])
+
+  const handleCopy = useCallback(async () => {
     const markdown = formatComparisonSummaryMarkdown(comparison)
     if (onCopySummary) {
-      const ok = await onCopySummary(markdown)
-      setCopied(Boolean(ok))
+      try {
+        const ok = await onCopySummary(markdown)
+        if (ok) markCopied()
+        else reportCopyError()
+      } catch (failure) {
+        reportCopyError(failure instanceof Error ? failure.message : String(failure))
+      }
       return
     }
     if (typeof window !== 'undefined' && window.varia?.writeClipboardText) {
-      const res = await window.varia.writeClipboardText(markdown).catch(() => ({ ok: false as const }))
-      setCopied(res.ok)
+      try {
+        const res = await window.varia.writeClipboardText(markdown)
+        if (res.ok) markCopied()
+        else reportCopyError(res.error)
+      } catch (failure) {
+        reportCopyError(failure instanceof Error ? failure.message : String(failure))
+      }
+      return
     }
-  }
+    reportCopyError('clipboard is not available.')
+  }, [comparison, onCopySummary, markCopied, reportCopyError])
 
-  const buildStudioTarget = (extra?: Partial<SsisStudioDeepLinkTarget>): SsisStudioDeepLinkTarget => ({
+  const buildStudioTarget = useCallback((extra?: Partial<SsisStudioDeepLinkTarget>): SsisStudioDeepLinkTarget => ({
     folder: rightModel.overview.folder,
     project: rightModel.overview.project,
     package: rightModel.overview.package,
@@ -239,34 +337,61 @@ export default function SsisExecutionCompare({
     ...(serverLabel ?? rightModel.overview.server ? { serverLabel: serverLabel ?? rightModel.overview.server } : {}),
     execution: rightModel,
     ...extra
-  })
+  }), [rightModel, connectionId, serverLabel])
 
-  const openOverallInStudio = onOpenInStudio
-    ? () => onOpenInStudio(buildStudioTarget({ openTimeline: true }))
-    : undefined
+  const openOverallInStudio = useMemo(
+    () => onOpenInStudio ? () => onOpenInStudio(buildStudioTarget({ openTimeline: true })) : undefined,
+    [onOpenInStudio, buildStudioTarget]
+  )
 
-  const openTaskInStudio = onOpenInStudio
-    ? (row: TaskCompareRow) => onOpenInStudio(buildStudioTarget({
-        ...(row.executableId ? { taskDtsId: row.executableId } : {}),
-        taskPath: row.path,
-        taskName: row.name,
-        surface: 'controlFlow',
-        openTimeline: true
-      }))
-    : undefined
+  const openTaskInStudio = useMemo(
+    () => onOpenInStudio
+      ? (row: TaskCompareRow) => onOpenInStudio(buildStudioTarget({
+          ...(row.executableId ? { taskDtsId: row.executableId } : {}),
+          taskPath: row.path,
+          taskName: row.name,
+          surface: 'controlFlow',
+          openTimeline: true
+        }))
+      : undefined,
+    [onOpenInStudio, buildStudioTarget]
+  )
 
-  const openDataFlowInStudio = onOpenInStudio
-    ? (row: DataFlowCompareRow) => onOpenInStudio(buildStudioTarget({
-        dataFlowTaskName: row.task,
-        dataFlowComponent: row.destinationComponent || row.sourceComponent,
-        taskName: row.task,
-        surface: 'dataFlow',
-        openTimeline: true
-      }))
-    : undefined
+  const openDataFlowInStudio = useMemo(
+    () => onOpenInStudio
+      ? (row: DataFlowCompareRow) => onOpenInStudio(buildStudioTarget({
+          dataFlowTaskName: row.task,
+          dataFlowComponent: row.destinationComponent || row.sourceComponent,
+          taskName: row.task,
+          surface: 'dataFlow',
+          openTimeline: true
+        }))
+      : undefined,
+    [onOpenInStudio, buildStudioTarget]
+  )
+
+  const handleActivateDataFlow = useCallback((rowIndex: number) => {
+    if (!openDataFlowInStudio) return false
+    const row = comparison.dataFlows[rowIndex]
+    if (!row) return false
+    openDataFlowInStudio(row)
+    return true
+  }, [openDataFlowInStudio, comparison.dataFlows])
+
+  const selectedDataFlow = activeDataFlowRow !== undefined
+    ? comparison.dataFlows[activeDataFlowRow]
+    : comparison.dataFlows[0]
 
   const pathSummary = `${displayText(header.right.folder)} \\ ${displayText(header.right.project)} \\ ${displayText(header.right.package)}`
   const serverDisplay = serverLabel ?? header.right.server ?? header.left.server
+
+  const truncationNote = comparison.leftTasksTruncated && comparison.rightTasksTruncated
+    ? `Showing the first ${leftModel.tasks.length.toLocaleString('en-US')} baseline tasks and ${rightModel.tasks.length.toLocaleString('en-US')} target tasks; unmatched tasks may fall past the catalog cap.`
+    : comparison.leftTasksTruncated
+      ? `Showing the first ${leftModel.tasks.length.toLocaleString('en-US')} baseline tasks; tasks only in target may fall past the baseline cap.`
+      : comparison.rightTasksTruncated
+        ? `Showing the first ${rightModel.tasks.length.toLocaleString('en-US')} target tasks; tasks only in baseline may fall past the target cap.`
+        : undefined
 
   return <div className="ssis-compare-doc" data-ssis-compare={`${header.left.id}:${header.right.id}`}>
     {/* Header Delta Strip */}
@@ -361,7 +486,7 @@ export default function SsisExecutionCompare({
       </div>
     </section>
 
-    {/* Parameters & Overrides Diff */}
+    {/* Parameters & Overrides Diff (LocalGrid) */}
     <section className="ssis-cmp-section" aria-label="Parameters and overrides diff">
       <div className="ssis-cmp-section-head">
         <div className="ssis-cmp-section-title-group">
@@ -386,26 +511,22 @@ export default function SsisExecutionCompare({
             : 'All recorded parameters and override sources match between both executions.'}
         </p>
       ) : (
-        <div className="ssis-cmp-table-wrap">
-          <table className="ssis-cmp-table">
-            <thead>
-              <tr>
-                <th>Scope</th>
-                <th>Parameter</th>
-                <th>Baseline (#{header.left.id})</th>
-                <th>Target (#{header.right.id})</th>
-                <th>Source</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleParams.map(row => <ParamDiffRow key={row.key} row={row} />)}
-            </tbody>
-          </table>
-        </div>
+        <LocalGrid
+          table={paramsTable}
+          label="Parameters and overrides diff"
+          preset="page"
+          fit
+          maxRows={12}
+          filterable
+          suggestedName={`Compare-${header.left.id}-${header.right.id}-Parameters`}
+          state={grids?.parameters}
+          rowKeys={paramRowKeys}
+          toneLabel={parameterToneLabel}
+        />
       )}
     </section>
 
-    {/* Task Duration Delta Table & Bars */}
+    {/* Task Duration Delta Table & Bars (bounded + memoized) */}
     <section className="ssis-cmp-section" aria-label="Task duration deltas">
       <div className="ssis-cmp-section-head">
         <div className="ssis-cmp-section-title-group">
@@ -441,35 +562,48 @@ export default function SsisExecutionCompare({
             : 'No task duration regressions, improvements, or status changes matched the current filter.'}
         </p>
       ) : (
-        <div className="ssis-cmp-table-wrap">
-          <table className="ssis-cmp-table ssis-cmp-tasks-table">
-            <thead>
-              <tr>
-                <th>Executable / Task</th>
-                <th>Baseline vs Target</th>
-                <th className="ssis-cmp-num">Baseline</th>
-                <th className="ssis-cmp-num">Target</th>
-                <th className="ssis-cmp-num">Delta</th>
-                <th>Status</th>
-                {openTaskInStudio && <th className="ssis-cmp-action-col">Studio</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {visibleTasks.map(row => (
-                <TaskDeltaRow
-                  key={row.key}
-                  row={row}
-                  maxDurationMs={comparison.maxTaskDurationMs}
-                  onOpenTaskInStudio={openTaskInStudio}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="ssis-cmp-table-wrap">
+            <table className="ssis-cmp-table ssis-cmp-tasks-table">
+              <thead>
+                <tr>
+                  <th>Executable / Task</th>
+                  <th>Baseline vs Target</th>
+                  <th className="ssis-cmp-num">Baseline</th>
+                  <th className="ssis-cmp-num">Target</th>
+                  <th className="ssis-cmp-num">Delta</th>
+                  <th>Status</th>
+                  {openTaskInStudio && <th className="ssis-cmp-action-col">Studio</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {displayedTasks.map(row => (
+                  <TaskDeltaRow
+                    key={row.key}
+                    row={row}
+                    maxDurationMs={comparison.maxTaskDurationMs}
+                    onOpenTaskInStudio={openTaskInStudio}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {visibleTasks.length > compareTaskRows && (
+            <button
+              type="button"
+              className="link-button ssis-timeline-more"
+              aria-expanded={tasksExpanded}
+              onClick={() => setTasksExpanded(prev => !prev)}
+            >
+              {tasksExpanded ? 'Show fewer tasks' : `Show all ${visibleTasks.length.toLocaleString('en-US')} tasks`}
+            </button>
+          )}
+        </>
       )}
+      {truncationNote && <p className="ssis-properties-note" role="status">{truncationNote}</p>}
     </section>
 
-    {/* Data Flow Row-Count Deltas */}
+    {/* Data Flow Row-Count Deltas (LocalGrid) */}
     <section className="ssis-cmp-section" aria-label="Data flow row-count deltas">
       <div className="ssis-cmp-section-head">
         <div className="ssis-cmp-section-title-group">
@@ -478,34 +612,43 @@ export default function SsisExecutionCompare({
             {comparison.dataFlows.length} paths · {comparison.changedDataFlowCount} changed
           </span>
         </div>
+        {openDataFlowInStudio && selectedDataFlow && (
+          <div className="ssis-cmp-section-controls">
+            <button
+              type="button"
+              className="ssis-tool"
+              title={`Open ${selectedDataFlow.task} Data Flow in SSIS Studio`}
+              onClick={() => openDataFlowInStudio(selectedDataFlow)}
+            >
+              <Icon name="ssis-dataflow" />Open Data Flow in SSIS Studio
+            </button>
+          </div>
+        )}
       </div>
 
       {comparison.dataFlows.length === 0 ? (
         <p className="ssis-properties-note">
-          No Data Flow statistics (<code>catalog.execution_data_statistics</code>) were recorded for either run. Row counts appear at Basic, Performance, and Verbose logging levels.
+          No Data Flow statistics (<code>catalog.execution_data_statistics</code>) were recorded for either run. Row counts appear at Verbose logging level (or a custom logging level that captures data statistics).
         </p>
       ) : (
-        <div className="ssis-cmp-table-wrap">
-          <table className="ssis-cmp-table">
-            <thead>
-              <tr>
-                <th>Data Flow Task</th>
-                <th>Source / Destination Path</th>
-                <th className="ssis-cmp-num">Baseline Rows</th>
-                <th className="ssis-cmp-num">Target Rows</th>
-                <th className="ssis-cmp-num">Row Delta</th>
-                <th className="ssis-cmp-num">Buffers</th>
-                {openDataFlowInStudio && <th className="ssis-cmp-action-col">Studio</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {comparison.dataFlows.map(row => (
-                <DataFlowDeltaRow key={row.key} row={row} onOpenDataFlowInStudio={openDataFlowInStudio} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <LocalGrid
+          table={dataFlowsTable}
+          label="Data flow row-count deltas"
+          preset="page"
+          fit
+          maxRows={12}
+          filterable
+          suggestedName={`Compare-${header.left.id}-${header.right.id}-DataFlows`}
+          state={grids?.dataFlows}
+          rowKeys={dataFlowRowKeys}
+          toneLabel={dataFlowToneLabel}
+          onActiveRow={setActiveDataFlowRow}
+          onActivateRow={openDataFlowInStudio ? handleActivateDataFlow : undefined}
+        />
       )}
     </section>
   </div>
 }
+
+const SsisExecutionCompare = memo(SsisExecutionCompareInner)
+export default SsisExecutionCompare

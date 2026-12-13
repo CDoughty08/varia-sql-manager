@@ -348,13 +348,36 @@ try {
   await page.screenshot({ path: 'artifacts/ssis-execution-dark.png' })
   console.log('Run page passed: Open drills down to the run, the event chips and a task filter its messages, the selected message shows whole, Details swaps in place, the page scrolls as one only when the messages would be cramped, and a card under the chart draws over the grid.')
 
+  step = 'compare'
+  // Compare with Previous Succeeded opens in place using the already-loaded run + one lean summaryOnly read,
+  // shows the Header Delta Strip (with Refresh and Swap Sides), swaps offline in memory, and Back returns to Execution 103.
+  const compareReadsBefore = (await calls('ssis.execution')).length
+  await execution.getByRole('button', { name: 'Compare with Previous Succeeded', exact: true }).click()
+  const compareFrame = documentFrame(page, 'Compare #102 vs #103')
+  await expect(compareFrame).toBeVisible()
+  await expect(crumbs()).toHaveText(['server-a', 'SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Compare #102 vs #103'])
+  await expect(compareFrame).toContainText('Execution #102 vs #103')
+  await expect(compareFrame.getByRole('button', { name: 'Refresh', exact: true }).first()).toBeVisible()
+  // Only execution 102 should be fetched (with summaryOnly: true), reusing the already-loaded finished execution 103.
+  const compareCalls = (await calls('ssis.execution')).slice(compareReadsBefore)
+  expect(compareCalls).toHaveLength(1)
+  expect(compareCalls[0]).toMatchObject({ executionId: 102, summaryOnly: true })
+  await compareFrame.getByRole('button', { name: 'Swap Sides', exact: true }).click()
+  const swappedFrame = documentFrame(page, 'Compare #103 vs #102')
+  await expect(swappedFrame).toBeVisible()
+  await expect(swappedFrame).toContainText('Execution #103 vs #102')
+  expect((await calls('ssis.execution')).length).toBe(compareReadsBefore + 1)
+  await history().getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(documentFrame(page, 'Execution 103')).toBeVisible()
+  console.log('Compare passed: Compare with Previous Succeeded reuses loaded run with one lean read, renders strip + Refresh, swaps in place, and Back returns.')
+
   step = 'history'
   // Back returns to the list as it was, Forward to the run without reading it again; the mouse's back button steps too.
   const reads = (await calls('ssis.execution')).length
   await execution.getByRole('region', { name: 'Tasks', exact: true }).click({ position: { x: 2, y: 2 } })
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+BracketLeft' : 'Alt+ArrowLeft')
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB'])
-  await expect(history()).toContainText('1 of 2')
+  await expect(history()).toContainText('1 of 3')
   await history().getByRole('button', { name: 'Forward', exact: true }).click()
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Execution 103'])
   await expect(events.getByRole('button', { name: 'Task: Load facts' })).toBeVisible()

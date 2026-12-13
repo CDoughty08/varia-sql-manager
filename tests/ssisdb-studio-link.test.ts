@@ -1,11 +1,20 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import type { SsisExecutionModel } from '../src/shared/ssis/schema'
+import type { SsisExecutionModel, SsisExecutionTask } from '../src/shared/ssis/schema'
 import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
+import { ssisPerfLimits } from '../src/shared/ssis-studio/perf'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import SsisStudioLinkDialog from '../src/renderer/src/ssis-studio/SsisStudioLinkDialog'
+import { SsisDbOverlayChip } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerTab'
 import { initialSsisStudioSnapshot, type SsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
 import {
   buildPerfSnapshotFromSsisExecution,
   findControlFlowExecutableMatch,
   findMatchingStudioPackage,
+  findNameOnlyStudioCandidate,
   resolveStudioJumpTarget,
   SsisDbStudioBridge,
   type SsisDbBridgeStudioHost,
@@ -13,6 +22,9 @@ import {
 } from '../src/renderer/src/ssis-studio/services/ssisdb-bridge'
 import { ssisContribution } from '../src/renderer/src/contributions/ssis'
 import { CommandService } from '../src/renderer/src/core/commands'
+import { workbenchFixture } from './fixtures/workbench'
+
+;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 function makeWorkspace(options: {
   readonly solutionId: string
@@ -200,9 +212,78 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
       score: 100
     })
 
-    // Also matches when .dtsx suffix is omitted or casing differs.
-    const matchNoExt = findMatchingStudioPackage([wsOther], { project: 'Unrelated', package: 'loadfacts' })
+    // Matches when .dtsx suffix is omitted or casing differs AND project matches.
+    const matchNoExt = findMatchingStudioPackage([wsOther], { project: 'ArchiveETL', package: 'loadfacts' })
     expect(matchNoExt?.packageId).toBe('pkg-archive-load')
+
+    // Project mismatch (e.g. generic Package.dtsx open in Unrelated.dtproj) MUST NOT auto-match!
+    const wsUnrelatedDefault = makeWorkspace({
+      solutionId: 'sol-3',
+      name: 'UnrelatedSol',
+      projectName: 'Unrelated',
+      projectId: 'proj-unrelated',
+      packages: [{ id: 'pkg-unrelated-default', name: 'Package.dtsx' }]
+    })
+    expect(findMatchingStudioPackage([wsUnrelatedDefault], { project: 'Sales ETL', package: 'Package' })).toBeUndefined()
+    // Name-only candidate helper surfaces it strictly for explicit user confirmation.
+    expect(findNameOnlyStudioCandidate([wsUnrelatedDefault], { project: 'Sales ETL', package: 'Package' })).toMatchObject({
+      packageId: 'pkg-unrelated-default',
+      projectName: 'Unrelated'
+    })
+  })
+
+  it('treats a name-only match in an unrelated project as not-open prompt with explicit "use anyway" confirmation', async () => {
+    const wsUnrelated = makeWorkspace({
+      solutionId: 'sol-unrelated',
+      name: 'UnrelatedSol',
+      projectName: 'Unrelated',
+      projectId: 'proj-unrelated',
+      packages: [{ id: 'pkg-unrelated-default', name: 'Package.dtsx' }]
+    })
+    const { host } = createFakeStudioHost([wsUnrelated])
+    const switchTo = vi.fn()
+    const bridge = new SsisDbStudioBridge({
+      ssisStudio: host,
+      workspace: { switchTo, ssisEnabled: true }
+    })
+
+    const res = await bridge.openInStudio({
+      folder: 'Sales',
+      project: 'Sales ETL',
+      package: 'Package.dtsx',
+      executionId: 48213,
+      execution: makeExecutionModel()
+    })
+
+    // Must NOT silently apply telemetry or navigate to Unrelated\Package.dtsx!
+    expect(res.status).toBe('prompt')
+    if (res.status === 'prompt') {
+      expect(res.reason).toBe('not-open')
+      expect(res.candidate?.packageId).toBe('pkg-unrelated-default')
+    }
+    expect(host.setPerfSnapshot).not.toHaveBeenCalled()
+    expect(host.navigateToSearchTarget).not.toHaveBeenCalled()
+
+    // SsisStudioLinkDialog surfaces the explicit "Use Package.dtsx (Unrelated) anyway" button.
+    const fixture = workbenchFixture()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: { ...fixture, ssisDbBridge: bridge } as unknown as Workbench,
+        children: createElement(SsisStudioLinkDialog)
+      }))
+    })
+    const useAnywayBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Use Package.dtsx (Unrelated) anyway'))
+    expect(useAnywayBtn).toBeTruthy()
+    await act(async () => { useAnywayBtn!.click() })
+    expect(host.setPerfSnapshot).toHaveBeenCalledWith('pkg-unrelated-default', expect.objectContaining({ executionId: 48213 }), true)
+    expect(host.navigateToSearchTarget).toHaveBeenCalledWith(expect.objectContaining({ packageId: 'pkg-unrelated-default' }), undefined, { openTimeline: true })
+    act(() => root.unmount())
+    container.remove()
+    fixture.dispose()
+    bridge.dispose()
   })
 
   it('resolves target node prioritizing DTSID, then path, then task name, then first failed task', () => {
@@ -373,8 +454,8 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
           usualMs: 22_000,
           runs: 1,
           failed: true,
-          dtsId: '{12345678-1234-1234-1234-1234567890AB}'
-        } as SsisExecutionModel['tasks'][number],
+          executableGuid: '{12345678-1234-1234-1234-1234567890AB}'
+        },
         {
           path: '\\Package\\FactSales',
           name: 'FactSales',
@@ -619,5 +700,126 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     expect(quickShow).not.toHaveBeenCalled()
 
     disposable.dispose()
+  })
+
+  it('caps nodeMetrics at ssisPerfLimits.maxNodeMetrics (2,000) and records a truncation warning at the caps', () => {
+    const tasks: SsisExecutionTask[] = Array.from({ length: 1000 }, (_, i) => ({
+      path: `\\Package\\Task_${i}`,
+      name: `Task_${i}`,
+      started: '2026-12-11T02:00:00.000Z',
+      ended: '2026-12-11T02:00:01.000Z',
+      durationMs: 1000 + i,
+      runs: 1,
+      failed: false
+    }))
+    const dataFlows = Array.from({ length: 1000 }, (_, i) => ({
+      task: `Task_${i}`,
+      path: `Path_${i}`,
+      sourceComponent: `Src_${i}`,
+      destinationComponent: `Dst_${i}`,
+      rowsSent: 1000 + i,
+      buffers: 2
+    }))
+    const exec: SsisExecutionModel = {
+      ...makeExecutionModel(),
+      tasks,
+      dataFlows
+    }
+
+    const perf = buildPerfSnapshotFromSsisExecution('pkg-cap', exec)
+    expect(perf.nodeMetrics.length).toBeLessThanOrEqual(ssisPerfLimits.maxNodeMetrics)
+    expect(perf.nodeMetrics.length).toBe(ssisPerfLimits.maxNodeMetrics)
+    expect(perf.warnings.some(w => w.includes('truncated node metrics'))).toBe(true)
+  })
+
+  it('populates QuickPick candidates from the selected row package runs when Compare With... runs from the Operations list', async () => {
+    const commands = new CommandService()
+    const quickShow = vi.fn()
+    const docId = 'ops-doc-list'
+    const connId = '11111111-1111-1111-1111-111111111111'
+    const fetchPackageRuns = vi.fn(async () => [
+      { id: 48213, status: 4, started: '2026-12-11T02:00:00Z', ended: '2026-12-11T02:00:45Z' },
+      { id: 48210, status: 7, started: '2026-12-10T02:00:00Z', ended: '2026-12-10T02:00:30Z' },
+      { id: 48209, status: 7, started: '2026-12-09T02:00:00Z', ended: '2026-12-09T02:00:28Z' }
+    ])
+
+    const disposable = ssisContribution({
+      commands,
+      explorer: { menuNode: () => undefined, getSnapshot: () => ({ selected: undefined }) } as never,
+      ssisProperties: { get: () => undefined, canRefresh: () => false, canEditReferences: () => false, canRemoveReference: () => false } as never,
+      ssisCatalogProperties: {} as never,
+      ssisExecute: { canExecute: () => false, canStop: () => false, canRefresh: () => false } as never,
+      ssisExplorer: { runningExecutionId: () => undefined } as never,
+      ssisPlaces: { run: () => undefined, package: () => undefined, fetchPackageRuns } as never,
+      operations: {
+        get: (id?: string) => (id === docId ? { id: docId, connectionId: connId } : undefined),
+        place: () => ({ kind: 'list', key: 'list-1' }),
+        executionSelected: () => true,
+        selectedExecution: vi.fn(async () => ({ connectionId: connId, executionId: 48213, folder: 'Finance', project: 'DailyETL', package: 'LoadFacts.dtsx' })),
+        openCompare: vi.fn(),
+        stoppable: () => false,
+        placeRefreshable: () => false,
+        pausable: () => false,
+        canGoBack: () => false,
+        canGoForward: () => false
+      } as never,
+      documents: { getSnapshot: () => ({ activeId: docId }), active: { connectionId: connId }, get: () => undefined, focusActive: vi.fn() } as never,
+      connections: { isLiveSqlServer: () => true, liveSqlServer: () => [{ id: connId }] } as never,
+      settings: { getSnapshot: () => ({ values: { 'queryResults.grid.copyColumnHeaders': true } }) } as never,
+      quickInput: { show: quickShow, setAnswer: vi.fn() } as never
+    })
+
+    await commands.run('ssis.compareExecutions', { tabId: docId, target: { kind: 'output' } } as never)
+    expect(fetchPackageRuns).toHaveBeenCalledWith(connId, 'Finance', 'DailyETL', 'LoadFacts.dtsx')
+    expect(quickShow).toHaveBeenCalledTimes(1)
+    const shownItems = quickShow.mock.calls[0]?.[0]?.items as readonly { readonly id: string }[]
+    // Excludes the selected target #48213 and offers the remaining candidate runs #48210 and #48209.
+    expect(shownItems.map(item => item.id)).toEqual(['48210', '48209'])
+    disposable.dispose()
+  })
+
+  it('wires openTimeline navigation, SSISDB overlay chip + dismiss, and Heat Map snapshot state on SsisStudioService', () => {
+    const fixture = workbenchFixture()
+    const snapshot = buildPerfSnapshotFromSsisExecution('pkg-daily-load', makeExecutionModel())
+    fixture.ssisStudio.setPerfSnapshot('pkg-daily-load', snapshot, true)
+    expect(fixture.ssisStudio.getSnapshot().perfByPackage['pkg-daily-load']?.executionId).toBe(48213)
+    expect(fixture.ssisStudio.getSnapshot().heatMapEnabledByPackage['pkg-daily-load']).toBe(true)
+
+    fixture.ssisStudio.navigateToSearchTarget(
+      { packageId: 'pkg-daily-load', surface: 'controlFlow', nodeId: '\\Package\\DFT Load Sales' },
+      undefined,
+      { openTimeline: true }
+    )
+    expect(fixture.ssisStudio.getSnapshot().pendingNavigationTarget).toMatchObject({
+      target: { packageId: 'pkg-daily-load', surface: 'controlFlow', nodeId: '\\Package\\DFT Load Sales' },
+      openTimeline: true
+    })
+
+    // Render the real floating SSISDB overlay chip and test both Timeline and Dismiss buttons.
+    const onOpenTimeline = vi.fn()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    act(() => {
+      root.render(createElement(SsisDbOverlayChip, {
+        executionId: snapshot.executionId!,
+        statusLabel: snapshot.statusLabel,
+        onOpenTimeline,
+        onDismiss: () => fixture.ssisStudio.setPerfSnapshot('pkg-daily-load', null)
+      }))
+    })
+    expect(container.textContent).toContain('SSISDB #48213')
+    expect(container.textContent).toContain('Failed')
+    const timelineBtn = container.querySelector<HTMLButtonElement>('.ssis-ssisdb-overlay-action')!
+    act(() => timelineBtn.click())
+    expect(onOpenTimeline).toHaveBeenCalledTimes(1)
+
+    const dismissBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss SSISDB execution 48213 overlay"]')!
+    act(() => dismissBtn.click())
+    expect(fixture.ssisStudio.getSnapshot().perfByPackage['pkg-daily-load']).toBeUndefined()
+
+    act(() => root.unmount())
+    container.remove()
+    fixture.dispose()
   })
 })

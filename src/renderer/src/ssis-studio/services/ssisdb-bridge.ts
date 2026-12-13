@@ -62,11 +62,13 @@ export interface MatchedStudioPackage {
 
 export type SsisStudioLinkResult =
   | { readonly status: 'opened'; readonly match: MatchedStudioPackage; readonly appliedTelemetry: boolean }
-  | { readonly status: 'prompt'; readonly reason: 'not-open' | 'studio-disabled' }
+  | { readonly status: 'prompt'; readonly reason: 'not-open' | 'studio-disabled'; readonly candidate?: MatchedStudioPackage }
 
 export interface SsisDbMissingPackagePrompt {
   readonly target: SsisStudioDeepLinkTarget
   readonly reason: 'not-open' | 'studio-disabled'
+  /** Optional same-package-name open package from a different project or standalone window (never auto-applied without confirmation). */
+  readonly candidate?: MatchedStudioPackage
 }
 
 export interface SsisDbBridgeSnapshot {
@@ -107,15 +109,84 @@ const basenameOf = (path: string): string => {
 const normalizeGuid = (raw: string | undefined): string => raw ? raw.trim().replace(/^\{|\}$/g, '').toLowerCase() : ''
 
 /**
- * Searches all open SSIS Studio workspaces (multi-project solutions and standalone packages) for the best
- * match to an SSISDB package (`folder`, `project`, `package`).
+ * Searches all open SSIS Studio workspaces (multi-project solutions and standalone packages) for an authoritative
+ * match to an SSISDB package (`folder`, `project`, `package`). Requires a project match whenever `target.project`
+ * is specified so generic names like `Package.dtsx` never silently bind to an unrelated project.
  */
 export function findMatchingStudioPackage(
+  workspaces: readonly SsisWorkspaceSnapshot[],
+  target: Pick<SsisStudioDeepLinkTarget, 'project' | 'package'> & { readonly folder?: string }
+): MatchedStudioPackage | undefined {
+  const wantedPkg = stripDtsx(target.package)
+  const wantedProj = stripDtproj(target.project)
+  const wantedFolder = target.folder?.trim().toLowerCase() ?? ''
+  if (!wantedPkg) return undefined
+
+  let best: MatchedStudioPackage | undefined
+  const consider = (candidate: MatchedStudioPackage) => {
+    if (!best || candidate.score > best.score) best = candidate
+  }
+
+  for (const ws of workspaces) {
+    if (ws.kind === 'none') continue
+    const folderBoost = wantedFolder && ws.name.trim().toLowerCase() === wantedFolder ? 5 : 0
+    if (ws.standalonePackage) {
+      const standName = stripDtsx(ws.standalonePackage.name)
+      const standBase = stripDtsx(basenameOf(ws.standalonePackage.relativePath))
+      const projMatches = !wantedProj || stripDtproj(ws.name) === wantedProj
+      if (projMatches && (standName === wantedPkg || standBase === wantedPkg)) {
+        consider({
+          ...(ws.solutionId ? { solutionId: ws.solutionId } : {}),
+          packageId: ws.standalonePackage.id,
+          packageName: ws.standalonePackage.name,
+          projectName: ws.name,
+          score: 90 + folderBoost
+        })
+      }
+    }
+    for (const proj of ws.projects) {
+      if (proj.state !== 'loaded') continue
+      const projName = stripDtproj(proj.name)
+      const projMatches = !wantedProj || projName === wantedProj
+      if (!projMatches) continue
+      for (const pkg of proj.packages) {
+        const pkgName = stripDtsx(pkg.name)
+        const pkgBase = stripDtsx(basenameOf(pkg.relativePath))
+        if (pkgName === wantedPkg) {
+          consider({
+            ...(ws.solutionId ? { solutionId: ws.solutionId } : {}),
+            projectId: proj.id,
+            packageId: pkg.id,
+            packageName: pkg.name,
+            projectName: proj.name,
+            score: 100 + folderBoost
+          })
+        } else if (pkgBase === wantedPkg) {
+          consider({
+            ...(ws.solutionId ? { solutionId: ws.solutionId } : {}),
+            projectId: proj.id,
+            packageId: pkg.id,
+            packageName: pkg.name,
+            projectName: proj.name,
+            score: 95 + folderBoost
+          })
+        }
+      }
+    }
+  }
+
+  return best
+}
+
+/**
+ * Finds a package-name-only candidate in a different project or standalone window so the not-open prompt can
+ * explicitly offer "Use this package anyway" without ever silently applying telemetry to the wrong project.
+ */
+export function findNameOnlyStudioCandidate(
   workspaces: readonly SsisWorkspaceSnapshot[],
   target: Pick<SsisStudioDeepLinkTarget, 'project' | 'package'>
 ): MatchedStudioPackage | undefined {
   const wantedPkg = stripDtsx(target.package)
-  const wantedProj = stripDtproj(target.project)
   if (!wantedPkg) return undefined
 
   let best: MatchedStudioPackage | undefined
@@ -129,20 +200,17 @@ export function findMatchingStudioPackage(
       const standName = stripDtsx(ws.standalonePackage.name)
       const standBase = stripDtsx(basenameOf(ws.standalonePackage.relativePath))
       if (standName === wantedPkg || standBase === wantedPkg) {
-        const projMatches = Boolean(wantedProj && stripDtproj(ws.name) === wantedProj)
         consider({
           ...(ws.solutionId ? { solutionId: ws.solutionId } : {}),
           packageId: ws.standalonePackage.id,
           packageName: ws.standalonePackage.name,
           projectName: ws.name,
-          score: projMatches ? 90 : 60
+          score: 60
         })
       }
     }
     for (const proj of ws.projects) {
       if (proj.state !== 'loaded') continue
-      const projName = stripDtproj(proj.name)
-      const projMatches = Boolean(wantedProj && projName === wantedProj)
       for (const pkg of proj.packages) {
         const pkgName = stripDtsx(pkg.name)
         const pkgBase = stripDtsx(basenameOf(pkg.relativePath))
@@ -153,7 +221,7 @@ export function findMatchingStudioPackage(
             packageId: pkg.id,
             packageName: pkg.name,
             projectName: proj.name,
-            score: projMatches ? 100 : 75
+            score: 75
           })
         } else if (pkgBase === wantedPkg) {
           consider({
@@ -162,7 +230,7 @@ export function findMatchingStudioPackage(
             packageId: pkg.id,
             packageName: pkg.name,
             projectName: proj.name,
-            score: projMatches ? 95 : 70
+            score: 70
           })
         }
       }
@@ -269,8 +337,7 @@ export function resolveStudioJumpTarget(
       const firstFailedTask = target.execution.tasks.find(task => task.failed && task.path.split('\\').filter(Boolean).length > 1)
         ?? target.execution.tasks.find(task => task.failed)
       if (firstFailedTask) {
-        const withId = firstFailedTask as SsisExecutionTask & { readonly dtsId?: string; readonly executableId?: string }
-        nodeId = withId.dtsId ?? withId.executableId ?? firstFailedTask.path ?? firstFailedTask.name
+        nodeId = firstFailedTask.executableGuid ?? firstFailedTask.path ?? firstFailedTask.name
       } else if (target.execution.firstError?.source) {
         nodeId = target.execution.firstError.source
       }
@@ -320,8 +387,7 @@ export function buildPerfSnapshotFromSsisExecution(
   const stripSlashes = (raw: string): string => raw.trim().replace(/^\\+|\\+$/g, '')
   const pathToNodeId = new Map<string, string>()
   const canonicalIdOf = (task: SsisExecutionTask): string => {
-    const withId = task as SsisExecutionTask & { readonly dtsId?: string; readonly executableId?: string }
-    const guid = normalizeGuid(withId.dtsId ?? withId.executableId)
+    const guid = normalizeGuid(task.executableGuid)
     return guid || stripSlashes(task.path) || task.name.trim()
   }
   for (const task of tasks) {
@@ -455,7 +521,9 @@ export function buildPerfSnapshotFromSsisExecution(
     })
   }
 
-  const nodeMetrics: SsisPerfNodeMetricView[] = rawSpans.map(s => {
+  const maxMetrics = ssisPerfLimits.maxNodeMetrics
+  let nodeMetricsTruncated = rawSpans.length > maxMetrics
+  const nodeMetrics: SsisPerfNodeMetricView[] = rawSpans.slice(0, maxMetrics).map(s => {
     const isCrit = critical.criticalNodeIds.has(s.nodeId)
     const { intensity, heatTier } = computeHeatScore(s.durationMs, maxNodeDuration, s.status, isCrit)
     const delta = computeBaselineDelta(s.durationMs, s.baselineDurationMs)
@@ -493,7 +561,8 @@ export function buildPerfSnapshotFromSsisExecution(
     }
   })
 
-  // Also synthesize Data Flow component metrics from `dataFlows` so Data Flow canvas heat map lights up.
+  // Also synthesize Data Flow component metrics from `dataFlows` so Data Flow canvas heat map lights up,
+  // strictly capped against `ssisPerfLimits.maxNodeMetrics`.
   if (dataFlowPaths.length > 0) {
     const compRows = new Map<string, { readonly name: string; readonly task?: typeof rawSpans[number]; rows: number }>()
     for (const p of dataFlowPaths) {
@@ -509,6 +578,10 @@ export function buildPerfSnapshotFromSsisExecution(
     }
     const maxCompRows = Math.max(1, ...[...compRows.values()].map(v => v.rows))
     for (const entry of compRows.values()) {
+      if (nodeMetrics.length >= maxMetrics) {
+        nodeMetricsTruncated = true
+        break
+      }
       const compDurationMs = entry.task && entry.task.durationMs > 0 ? entry.task.durationMs : totalDurationMs
       const { intensity, heatTier } = computeHeatScore(entry.rows, maxCompRows, entry.task?.status ?? 'succeeded', false)
       const rps = compDurationMs > 0 ? Math.round((entry.rows * 1000 / compDurationMs) * 100) / 100 : null
@@ -546,6 +619,9 @@ export function buildPerfSnapshotFromSsisExecution(
   const warnings: string[] = []
   if (model.tasksTruncated || tasks.length > ssisPerfLimits.maxSpans) {
     warnings.push(`SSISDB execution #${overview.id} truncated tasks at ${cappedTasks.length.toLocaleString('en-US')} spans.`)
+  }
+  if (nodeMetricsTruncated) {
+    warnings.push(`SSISDB execution #${overview.id} truncated node metrics at ${maxMetrics.toLocaleString('en-US')} entries.`)
   }
 
   return {
@@ -652,12 +728,28 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
     const workspaces = activeWorkspacesFromSnapshot(this.options.ssisStudio.getSnapshot())
     const match = findMatchingStudioPackage(workspaces, target)
     if (!match) {
-      this.publish({ prompt: { target, reason: 'not-open' }, deferredTarget: null, busy: false })
-      return { status: 'prompt', reason: 'not-open' }
+      const candidate = findNameOnlyStudioCandidate(workspaces, target)
+      this.publish({
+        prompt: { target, reason: 'not-open', ...(candidate ? { candidate } : {}) },
+        deferredTarget: null,
+        busy: false
+      })
+      return { status: 'prompt', reason: 'not-open', ...(candidate ? { candidate } : {}) }
     }
     this.publish({ prompt: null, deferredTarget: null, busy: false })
     const appliedTelemetry = await this.applyMatchedLink(match, target)
     return { status: 'opened', match, appliedTelemetry }
+  }
+
+  /** User explicitly confirmed using a same-name open package from another project or standalone window. */
+  async useCandidateForPrompt(): Promise<SsisStudioLinkResult | undefined> {
+    const prompt = this.getSnapshot().prompt
+    if (!prompt?.candidate || this.disposed) return undefined
+    const { target, candidate } = prompt
+    this.clearDeferredTimer()
+    this.publish({ prompt: null, deferredTarget: null, busy: false })
+    const appliedTelemetry = await this.applyMatchedLink(candidate, target)
+    return { status: 'opened', match: candidate, appliedTelemetry }
   }
 
   /** User chose "Open Solution / Project…" from the missing-package prompt. */
@@ -694,11 +786,12 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
     this.armDeferredTarget(target, true)
     this.options.workspace.switchTo('ssis')
     try {
-      await this.options.ssisStudio.openStandalone('add')
+      const opened = await this.options.ssisStudio.openStandalone('add')
       if (this.disposed) return
       if (this.getSnapshot().deferredTarget === target) {
         const workspaces = activeWorkspacesFromSnapshot(this.options.ssisStudio.getSnapshot())
         const match = findMatchingStudioPackage(workspaces, target)
+          ?? (opened?.standalonePackage ? findNameOnlyStudioCandidate([opened], target) : undefined)
         this.clearDeferredTimer()
         this.publish({ prompt: null, deferredTarget: null, busy: false })
         if (match) void this.applyMatchedLink(match, target)
@@ -748,7 +841,8 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
         const res = await this.options.api.executionSsis({
           connectionId: target.connectionId,
           requestId: this.newId(),
-          executionId: target.executionId
+          executionId: target.executionId,
+          summaryOnly: true
         })
         if (this.disposed || this.linkSeq !== seq) return false
         if (res.ok && res.value.model) execution = res.value.model

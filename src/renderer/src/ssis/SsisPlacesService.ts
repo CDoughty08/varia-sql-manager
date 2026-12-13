@@ -2,10 +2,11 @@
 // (ssis.execution), each held under its history entry's key, so Back and Forward show a page as it was left without reading it
 // again. The document (SsisOperationsService) owns the history and says which keys to keep; this service reads, refreshes,
 // cancels and forgets. Failures are values in the snapshot (a purged execution, no catalog, no access); nothing throws into React.
-import type { ErrorDetails, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, ErrorDetails, VariaApi } from '../../../shared/contracts'
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import { ssisLimits } from '../../../shared/ssis/catalog.ts'
-import type { SsisExecutionModel, SsisPackageRunsModel } from '../../../shared/ssis/schema.ts'
+import { executionRunning } from '../../../shared/ssis/execution.ts'
+import type { SsisExecutionModel, SsisExecutionResult, SsisPackageRun, SsisPackageRunsModel } from '../../../shared/ssis/schema.ts'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -54,6 +55,8 @@ export interface SsisCompareState extends PlaceRead<SsisCompareModels> {
   readonly kind: 'compare'
   readonly leftExecutionId: number
   readonly rightExecutionId: number
+  /** Grid views (scroll, widths, selection, sort) for the compare page's Parameters and Data Flows LocalGrids. */
+  readonly grids: { readonly parameters: GridViewState; readonly dataFlows: GridViewState }
 }
 export type SsisPlaceState = SsisRunState | SsisPackageState | SsisCompareState
 export interface SsisPlacesSnapshot { readonly places: Readonly<Record<string, SsisPlaceState>> }
@@ -104,12 +107,56 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   }
 
 
-  /** A compare page shown: read both executions in parallel unless kept on this connection. */
+  /** Finds an already-loaded finished execution model on this connection so compare can reuse it without re-reading. */
+  private findLoadedExecution(connectionId: string, executionId: number): SsisExecutionModel | undefined {
+    for (const place of Object.values(this.getSnapshot().places)) {
+      if (place.connectionId !== connectionId || place.gone || !place.model) continue
+      if (place.kind === 'execution' && place.executionId === executionId && !executionRunning(place.model.overview.status)) {
+        return place.model
+      }
+      if (place.kind === 'compare') {
+        if (place.model.left.overview.id === executionId && !executionRunning(place.model.left.overview.status)) return place.model.left
+        if (place.model.right.overview.id === executionId && !executionRunning(place.model.right.overview.status)) return place.model.right
+      }
+    }
+    return undefined
+  }
+
+  /** Fetches a package's recent runs for one-shot candidate pickers (e.g. Operations list "Compare With…"). Never throws. */
+  async fetchPackageRuns(connectionId: string, folder: string, project: string, pkg: string): Promise<readonly SsisPackageRun[]> {
+    if (this.disposed) return []
+    try {
+      const res = await this.options.api.packageRunsSsis({ connectionId, requestId: this.newId(), folder, project, package: pkg })
+      return res.ok && res.value.model ? res.value.model.runs : []
+    } catch {
+      return []
+    }
+  }
+
+  /** A compare page shown: reuses any already-loaded finished side and reads missing side(s) in lean summaryOnly mode. */
   showCompare(key: string, connectionId: string, leftExecutionId: number, rightExecutionId: number): void {
     const state = this.compare(key)
     if (state && state.connectionId === connectionId && state.leftExecutionId === leftExecutionId && state.rightExecutionId === rightExecutionId) return
-    this.put({ kind: 'compare', key, connectionId, leftExecutionId, rightExecutionId, loading: false, gone: false })
-    void this.read(key)
+    const seededLeft = this.findLoadedExecution(connectionId, leftExecutionId)
+    const seededRight = this.findLoadedExecution(connectionId, rightExecutionId)
+    const grids = { parameters: emptyGrid(), dataFlows: emptyGrid() }
+    if (seededLeft && seededRight) {
+      this.put({
+        kind: 'compare',
+        key,
+        connectionId,
+        leftExecutionId,
+        rightExecutionId,
+        loading: false,
+        gone: false,
+        model: { left: seededLeft, right: seededRight },
+        loadedAt: this.now(),
+        grids
+      })
+      return
+    }
+    this.put({ kind: 'compare', key, connectionId, leftExecutionId, rightExecutionId, loading: false, gone: false, grids })
+    void this.read(key, undefined, undefined, { ...(seededLeft ? { left: seededLeft } : {}), ...(seededRight ? { right: seededRight } : {}) })
   }
 
   /**
@@ -158,27 +205,36 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
     this.publish({ places: Object.fromEntries(Object.entries(this.getSnapshot().places).filter(([key]) => !drop.includes(key))) })
   }
 
-  private async read(key: string, types?: readonly number[], source?: string): Promise<void> {
+  private async read(
+    key: string,
+    types?: readonly number[],
+    source?: string,
+    seededCompare?: { readonly left?: SsisExecutionModel; readonly right?: SsisExecutionModel }
+  ): Promise<void> {
     const state = this.get(key)
     if (!state || this.disposed) return
     const previous = this.requests.get(key)
     if (previous?.length) this.cancel(previous)
     if (state.kind === 'compare') {
-      const leftReqId = this.newId()
-      const rightReqId = this.newId()
-      const pair = [leftReqId, rightReqId] as const
+      const seededLeft = seededCompare?.left?.overview.id === state.leftExecutionId ? seededCompare.left : undefined
+      const seededRight = seededCompare?.right?.overview.id === state.rightExecutionId ? seededCompare.right : undefined
+      const leftReqId = seededLeft ? undefined : this.newId()
+      const rightReqId = seededRight ? undefined : this.newId()
+      const pair = [leftReqId, rightReqId].filter((id): id is string => id !== undefined)
       this.requests.set(key, pair)
       this.patch(key, { loading: true })
-      const fetchOne = async (executionId: number, requestId: string) => {
+      const fetchOne = async (executionId: number, requestId: string): Promise<ApiResult<SsisExecutionResult>> => {
         try {
-          return await this.options.api.executionSsis({ connectionId: state.connectionId, requestId, executionId })
+          return await this.options.api.executionSsis({ connectionId: state.connectionId, requestId, executionId, summaryOnly: true })
         } catch (failure) {
           return { ok: false as const, error: failure instanceof Error ? failure.message : 'The request failed.' }
         }
       }
+      const seededResult = (model: SsisExecutionModel): Promise<ApiResult<SsisExecutionResult>> =>
+        Promise.resolve({ ok: true, value: { model, elapsedMs: 0 } })
       const [leftRes, rightRes] = await Promise.all([
-        fetchOne(state.leftExecutionId, leftReqId),
-        fetchOne(state.rightExecutionId, rightReqId)
+        seededLeft ? seededResult(seededLeft) : fetchOne(state.leftExecutionId, leftReqId!),
+        seededRight ? seededResult(seededRight) : fetchOne(state.rightExecutionId, rightReqId!)
       ])
       if (this.disposed || this.requests.get(key) !== pair) return
       this.requests.delete(key)

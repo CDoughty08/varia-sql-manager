@@ -33,6 +33,7 @@ import { WorkspaceService } from '../../src/renderer/src/services/workspace'
 import { workspaceContribution } from '../../src/renderer/src/contributions/workspace'
 import { SsisDocumentService } from '../../src/renderer/src/ssis-studio/SsisDocumentService'
 import { SsisStudioService } from '../../src/renderer/src/ssis-studio/SsisStudioService'
+import { SsisDbStudioBridge } from '../../src/renderer/src/ssis-studio/services/ssisdb-bridge'
 import { ssisStudioContribution } from '../../src/renderer/src/contributions/ssis-studio'
 import { ExplorerService } from '../../src/renderer/src/explorer/ExplorerService'
 import { ExplorerPinsService } from '../../src/renderer/src/services/explorer-pins'
@@ -582,6 +583,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const safetyPrompts = new SafetyPromptService()
   const ssisStudio = new SsisStudioService(api, workspace)
+  const ssisDbBridge = new SsisDbStudioBridge({ ssisStudio, workspace, api })
   const ssisDocuments = new SsisDocumentService({ ssisStudio, monaco: monaco as never })
   const ssisEditorGroups = new EditorGroupService(ssisDocuments)
   const ssisCloseSuccessor = ssisDocuments.useCloseSuccessor(id => ssisEditorGroups.successor(id))
@@ -737,6 +739,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisProperties,
     ssisCatalogProperties,
     ssisPlaces,
+    ssisDbBridge,
     ssisExecute,
     ssisExplorer,
     ssisWatched,
@@ -876,6 +879,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     restore.dispose()
     operations.dispose()
     ssisPlaces.dispose()
+    ssisDbBridge.dispose()
     jobHistory.dispose()
     jobActivity.dispose()
     fleetJobActivity.dispose()
@@ -959,6 +963,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisProperties,
     ssisCatalogProperties,
     ssisPlaces,
+    ssisDbBridge,
     ssisExecute,
     ssisExplorer,
     ssisWatched,

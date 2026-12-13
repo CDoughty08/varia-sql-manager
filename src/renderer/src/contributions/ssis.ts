@@ -334,15 +334,24 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
           } else if (place?.kind === 'package') {
             const pkgModel = ssisPlaces.package(place.key)?.model
             if (pkgModel) knownRuns = pkgModel.runs
-          } else if (place?.kind === 'list' && fixedRightId === undefined) {
-            if (args?.target) {
-              const selected = await operations.selectedExecution(docId)
-              if (!selected) return
-              fixedRightId = selected.executionId
+          } else if (place?.kind === 'list') {
+            let selected: Awaited<ReturnType<typeof operations.selectedExecution>> | undefined
+            if (fixedRightId === undefined) {
+              if (args?.target) {
+                selected = await operations.selectedExecution(docId)
+                if (!selected) return
+                fixedRightId = selected.executionId
+              } else if (operations.executionSelected(docId)) {
+                selected = await operations.selectedExecution(docId)
+                if (!selected) return
+                fixedRightId = selected.executionId
+              }
             } else if (operations.executionSelected(docId)) {
-              const selected = await operations.selectedExecution(docId)
-              if (!selected) return
-              fixedRightId = selected.executionId
+              const maybe = await operations.selectedExecution(docId)
+              if (maybe && maybe.executionId === fixedRightId) selected = maybe
+            }
+            if (selected?.folder && selected.project && selected.package && typeof ssisPlaces.fetchPackageRuns === 'function') {
+              knownRuns = await ssisPlaces.fetchPackageRuns(connectionId, selected.folder, selected.project, selected.package)
             }
           }
         }

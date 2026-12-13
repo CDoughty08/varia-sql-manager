@@ -71,7 +71,7 @@ export interface SsisOperationsFilters {
 }
 /** The operation the grid's active row shows, read from its cells (the grid holds display text): its id, codes and name;
  *  `pending` until the cells are read. */
-export interface SelectedOperation { readonly id: number; readonly type?: number; readonly status?: number; readonly name: string; readonly pending?: true }
+export interface SelectedOperation { readonly id: number; readonly type?: number; readonly status?: number; readonly name: string; readonly folder?: string; readonly project?: string; readonly package?: string; readonly pending?: true }
 export interface SsisOperationsNotice { readonly tone: 'info' | 'error'; readonly text: string; readonly code?: string }
 export interface SsisOperationsState {
   readonly id: string
@@ -939,10 +939,19 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const read = ++entry.read
     entry.reading = table.handle.getWindow(row, 1, { colStart: 0, colEnd: 7, display: false }).then(window => {
       if (this.grids.get(id) !== entry || entry.read !== read || window.count < 1 || window.text[0] !== key) return
-      const [, type, status, , , name, object] = window.text
-      const selected: SelectedOperation = { id: operation, type: operationTypeByLabel.get(type), status: operationStatusByLabel.get(status), name: name || object || `operation ${operation}` }
+      const [, type, status, folder, project, name, object] = window.text
+      const selected: SelectedOperation = {
+        id: operation,
+        type: operationTypeByLabel.get(type),
+        status: operationStatusByLabel.get(status),
+        name: name || object || `operation ${operation}`,
+        ...folder ? { folder } : {},
+        ...project ? { project } : {},
+        ...name ? { package: name } : {}
+      }
       const before = this.get(id)?.selected
-      if (before?.id !== selected.id || before.pending || before.status !== selected.status || before.type !== selected.type || before.name !== selected.name) this.patch(id, { selected })
+      if (before?.id !== selected.id || before.pending || before.status !== selected.status || before.type !== selected.type || before.name !== selected.name
+        || before.folder !== selected.folder || before.project !== selected.project || before.package !== selected.package) this.patch(id, { selected })
     }, onUnexpectedError)
   }
 
@@ -974,12 +983,18 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   }
   /** The selected execution once its cells are read, with the connection to read it on; an operation of another type says why
    *  in the document's notice instead. */
-  async selectedExecution(id: string): Promise<{ readonly connectionId: string; readonly executionId: number } | undefined> {
+  async selectedExecution(id: string): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
     await this.grids.get(id)?.reading
     const state = this.get(id), selected = state?.selected
     if (!selected || selected.pending || !state.connectionId || !this.live(id)) return undefined
     if (selected.type !== executionOperationType) { this.patch(id, { notice: { tone: 'info', text: executionText.notExecution(selected.id) } }); return undefined }
-    return { connectionId: state.connectionId, executionId: selected.id }
+    return {
+      connectionId: state.connectionId,
+      executionId: selected.id,
+      ...selected.folder ? { folder: selected.folder } : {},
+      ...selected.project ? { project: selected.project } : {},
+      ...selected.package ? { package: selected.package } : {}
+    }
   }
 
   /** Stop Operation on the selected operation (list) or shown execution (run page): asks first unless Tools › Options says not to. */
