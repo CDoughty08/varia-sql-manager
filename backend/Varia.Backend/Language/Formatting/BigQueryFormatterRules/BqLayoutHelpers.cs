@@ -336,8 +336,17 @@ internal static class BqLayoutHelpers
             else
             {
                 // Inline block comment `/* ... */`
-                parts.Add(Doc.Text(" "));
-                parts.Add(formatted.Contains('\n') ? Doc.Verbatim(formatted) : Doc.Text(formatted));
+                // R7-H1: Emit single-line trailing block comments via TrailingBlockCommentDoc(CanConvertToLine: false)
+                // so open-ended fill lists and inline width checks recognize them identically across `;` migration!
+                if (formatted.Contains('\n'))
+                {
+                    parts.Add(Doc.Text(" "));
+                    parts.Add(Doc.Verbatim(formatted));
+                }
+                else
+                {
+                    parts.Add(new TrailingBlockCommentDoc(formatted, formatted, formatted, Gap: 1, CanConvertToLine: false));
+                }
             }
         }
         return Doc.Concat(parts);
@@ -715,7 +724,8 @@ internal static class BqLayoutHelpers
         out int trailingGap,
         List<(string Rule, string Before, string After)>? pendingBlockEdits = null,
         bool allowConvertEndBlock = true,
-        bool allowFill = true)
+        bool allowFill = true,
+        bool excludeEndBlockComment = false)
     {
         trailingComment = null;
         trailingGap = 2;
@@ -735,12 +745,24 @@ internal static class BqLayoutHelpers
                     break;
                 case TrailingBlockCommentDoc blk:
                 {
-                    if (allowConvertEndBlock && !HasRemainingNonEmpty(stack))
+                    if (blk.CanConvertToLine && allowConvertEndBlock && !HasRemainingNonEmpty(stack))
                     {
                         if (trailingComment is not null) { flatText = ""; return false; }
                         trailingComment = blk.LineText;
                         trailingGap = blk.Gap;
                         pendingBlockEdits?.Add(("commentStyle", blk.OriginalText, blk.LineText));
+                    }
+                    else if (excludeEndBlockComment && OnlyTrailingCommentsRemain(stack))
+                    {
+                        // R7-H1: Width/inline checks exclude trailing single-line block comments at the very end
+                        // so Pass 1 (before `;`) and Pass 2 (after `;` migration) compute identical widths!
+                        if (trailingComment is null && !HasRemainingNonEmpty(stack))
+                        {
+                            trailingComment = blk.BlockText;
+                            trailingGap = 1;
+                        }
+                        if (!string.Equals(blk.OriginalText, blk.BlockText, StringComparison.Ordinal))
+                            pendingBlockEdits?.Add(("normCommentSpace", blk.OriginalText, blk.BlockText));
                     }
                     else
                     {
@@ -760,7 +782,12 @@ internal static class BqLayoutHelpers
                     if (!l.Soft) sb.Append(' ');
                     break;
                 case LineSuffixDoc suf:
-                    if (trailingComment is not null || suf.Value.Contains('\n')) { flatText = ""; return false; }
+                    // R7-M1: Reject interior LineSuffixDoc (matching TrailingBlockCommentDoc & HasInternalForcedBreak)
+                    if (trailingComment is not null || suf.Value.Contains('\n') || HasRemainingNonEmpty(stack))
+                    {
+                        flatText = "";
+                        return false;
+                    }
                     trailingComment = suf.Value;
                     trailingGap = suf.MinGap;
                     break;
@@ -827,6 +854,44 @@ internal static class BqLayoutHelpers
         return false;
     }
 
+    private static bool OnlyTrailingCommentsRemain(Stack<Doc> stack)
+    {
+        var probe = new Stack<Doc>();
+        foreach (var d in stack) probe.Push(d);
+        while (probe.Count > 0)
+        {
+            switch (probe.Pop())
+            {
+                case EmptyDoc:
+                case TrailingBlockCommentDoc:
+                case LineSuffixDoc:
+                    break;
+                case TextDoc t when string.IsNullOrWhiteSpace(t.Value):
+                    break;
+                case LineDoc { Soft: true, Hard: false }:
+                    break;
+                case ConcatDoc c:
+                    for (var i = 0; i < c.Parts.Count; i++) probe.Push(c.Parts[i]);
+                    break;
+                case FillDoc f:
+                    for (var i = 0; i < f.Parts.Count; i++) probe.Push(f.Parts[i]);
+                    break;
+                case IndentDoc ind:
+                    probe.Push(ind.Content);
+                    break;
+                case AlignDoc al:
+                    probe.Push(al.Content);
+                    break;
+                case GroupDoc grp:
+                    probe.Push(grp.Content);
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return true;
+    }
+
     /// <summary>Item descriptor for the unified 6-way / fill comma-separated list formatter.</summary>
     public sealed record ListItemSpec(
         Doc Content,
@@ -887,9 +952,7 @@ internal static class BqLayoutHelpers
             return BuildPreserveList(ctx, items, commaPos, allowAddTrailingComma, preserveBlankLines, isSingleItemMultiLine);
         }
 
-        if (layoutMode == "fill" && !anyForcedBreak
-            && (isOpenEnded ? !HasInternalForcedBreak(items[^1].Content) : !items[^1].Content.HasForcedBreak)
-            && commaPos != "leading")
+        if (layoutMode == "fill" && !anyForcedBreak && commaPos != "leading")
         {
             return BuildFillList(ctx, items, isOpenEnded);
         }
@@ -915,12 +978,12 @@ internal static class BqLayoutHelpers
                 {
                     if (isOpenEnded && i == items.Count - 1)
                     {
-                        if (!TryRenderDocFlatWithSuffix(items[i].Content, out var flatLast, out _, out _))
+                        if (!TryRenderDocFlatWithSuffix(items[i].Content, out var flatLast, out _, out _, excludeEndBlockComment: true))
                         {
                             canFlat = false;
                             break;
                         }
-                        // H1: Exclude trailing line-comment width from inline-break threshold so Pass 1 (before `;`)
+                        // H1: Exclude trailing line/block-comment width from inline-break threshold so Pass 1 (before `;`)
                         // and Pass 2 (after `;` migration) compute identical widths!
                         flatLen += flatLast.Length;
                     }
@@ -963,49 +1026,7 @@ internal static class BqLayoutHelpers
         return Doc.Concat(inlineParts);
     }
 
-    /// <summary>
-    /// H2: Returns <see langword="true"/> if the final non-empty leaf of <paramref name="doc"/> is a
-    /// <see cref="TrailingBlockCommentDoc"/> (so open-ended <c>fill</c> lists treat Pass 1 identically to Pass 2 <see cref="LineSuffixDoc"/>).
-    /// </summary>
-    public static bool EndsWithTrailingBlockComment(Doc doc)
-    {
-        var stack = new Stack<Doc>();
-        stack.Push(doc);
-        while (stack.Count > 0)
-        {
-            switch (stack.Pop())
-            {
-                case EmptyDoc:
-                    break;
-                case TextDoc t when string.IsNullOrWhiteSpace(t.Value):
-                    break;
-                case LineDoc { Soft: true, Hard: false }:
-                    break;
-                case ConcatDoc c:
-                    for (var i = 0; i < c.Parts.Count; i++) stack.Push(c.Parts[i]);
-                    break;
-                case FillDoc f:
-                    for (var i = 0; i < f.Parts.Count; i++) stack.Push(f.Parts[i]);
-                    break;
-                case IndentDoc ind:
-                    stack.Push(ind.Content);
-                    break;
-                case AlignDoc al:
-                    stack.Push(al.Content);
-                    break;
-                case GroupDoc grp:
-                    stack.Push(grp.Content);
-                    break;
-                case TrailingBlockCommentDoc:
-                    return true;
-                default:
-                    return false;
-            }
-        }
-        return false;
-    }
-
-    private static (Doc Core, Doc TrailingComment) SplitTrailingCommentDoc(Doc doc)
+    internal static (Doc Core, Doc TrailingComment) SplitTrailingCommentDoc(Doc doc)
     {
         switch (doc)
         {
@@ -1039,17 +1060,17 @@ internal static class BqLayoutHelpers
             case IndentDoc ind:
             {
                 var (subCore, subTrail) = SplitTrailingCommentDoc(ind.Content);
-                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : ind with { Content = subCore }, subTrail);
+                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : new IndentDoc(subCore, ind.Steps, ind.IsContinuation), subTrail);
             }
             case AlignDoc al:
             {
                 var (subCore, subTrail) = SplitTrailingCommentDoc(al.Content);
-                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : al with { Content = subCore }, subTrail);
+                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : new AlignDoc(al.Spaces, subCore), subTrail);
             }
             case GroupDoc grp:
             {
                 var (subCore, subTrail) = SplitTrailingCommentDoc(grp.Content);
-                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : grp with { Content = subCore }, subTrail);
+                return subTrail is EmptyDoc ? (doc, Doc.Empty) : (subCore is EmptyDoc ? Doc.Empty : new GroupDoc(subCore, grp.ForceBreak), subTrail);
             }
             default:
                 return (doc, Doc.Empty);
@@ -1071,11 +1092,25 @@ internal static class BqLayoutHelpers
             }
             else
             {
-                // H1: For open-ended fill lists (e.g. multi-row INSERT VALUES), hoist any trailing LineSuffixDoc /
-                // TrailingBlockCommentDoc outside Doc.Fill(...) so Pass 1 and Pass 2 pack identically across `;` migration!
+                // R7-H1: For open-ended fill lists (e.g. multi-row INSERT VALUES), hoist ALL trailing LineSuffixDoc /
+                // TrailingBlockCommentDoc nodes outside Doc.Fill(...) so Pass 1 and Pass 2 pack identically across `;` migration!
                 var lastContent = item.Content;
                 if (isOpenEnded)
-                    (lastContent, hoistedTrail) = SplitTrailingCommentDoc(lastContent);
+                {
+                    var hoistedParts = new List<Doc>();
+                    while (true)
+                    {
+                        var (nextCore, nextTrail) = SplitTrailingCommentDoc(lastContent);
+                        if (nextTrail is EmptyDoc) break;
+                        lastContent = nextCore;
+                        hoistedParts.Add(nextTrail);
+                    }
+                    if (hoistedParts.Count > 0)
+                    {
+                        hoistedParts.Reverse();
+                        hoistedTrail = Doc.Concat(hoistedParts);
+                    }
+                }
                 var trailing = EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: false, "trailing", allowAdd: false);
                 fillParts.Add(Doc.Concat(lastContent, trailing));
             }

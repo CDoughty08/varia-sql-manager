@@ -702,7 +702,8 @@ internal static class BqExpressionFormatter
             var limit = ctx.EffectiveMaxLineWidth > 0
                 ? Math.Min(ctx.Options.CaseInlineMaxChars, ctx.EffectiveMaxLineWidth)
                 : ctx.Options.CaseInlineMaxChars;
-            if (BqLayoutHelpers.TryRenderDocFlat(candidate, out var flat) && flat.Length <= limit)
+            // R7-H2: Allow a trailing comment on END (while R7-M1 still rejects any interior line comment!)
+            if (BqLayoutHelpers.TryRenderDocFlatWithSuffix(candidate, out var flat, out _, out _, excludeEndBlockComment: true) && flat.Length <= limit)
                 return candidate;
         }
 
@@ -1698,7 +1699,7 @@ internal static class BqExpressionFormatter
             if (i > 0) len += 5;
             if (allowTrailingSuffix && i == segments.Count - 1)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out _, out _))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out _, out _, excludeEndBlockComment: true))
                     return false;
                 len += flatLast.Length;
             }

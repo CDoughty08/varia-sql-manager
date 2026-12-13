@@ -606,9 +606,9 @@ internal static class BqQueryFormatter
         var headerAndItems = Doc.Concat(flatParts);
         if (noFollowingClauses)
         {
-            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(headerAndItems, out var headFlat, out _, out _, allowConvertEndBlock: ctx.PrintConfig.AllowEofLineComment))
+            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(headerAndItems, out var headFlat, out _, out _, allowConvertEndBlock: ctx.PrintConfig.AllowEofLineComment, excludeEndBlockComment: true))
                 return false;
-            // H1: Exclude trailing line-comment width so Pass 1 (before `;`) and Pass 2 (after `;` migration) compute identical widths!
+            // H1: Exclude trailing line/block-comment width so Pass 1 (before `;`) and Pass 2 (after `;` migration) compute identical widths!
             if (headFlat.Length > limit) return false;
         }
         else
@@ -651,7 +651,7 @@ internal static class BqQueryFormatter
         if (limDoc is not null) { inlineParts.Add(Doc.Text(" ")); inlineParts.Add(limDoc); }
 
         var candidate = Doc.Concat(inlineParts);
-        if (BqLayoutHelpers.TryRenderDocFlatWithSuffix(candidate, out var fullFlat, out _, out _, allowConvertEndBlock: ctx.PrintConfig.AllowEofLineComment))
+        if (BqLayoutHelpers.TryRenderDocFlatWithSuffix(candidate, out var fullFlat, out _, out _, allowConvertEndBlock: ctx.PrintConfig.AllowEofLineComment, excludeEndBlockComment: true))
         {
             if (fullFlat.Length <= limit)
             {
@@ -977,7 +977,7 @@ internal static class BqQueryFormatter
             {
                 if (i == builtItems.Count - 1)
                 {
-                    if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(builtItems[i].FullDoc, out var flatLast, out _, out _))
+                    if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(builtItems[i].FullDoc, out var flatLast, out _, out _, excludeEndBlockComment: true))
                     {
                         widthOverflow = true;
                         break;
@@ -2207,7 +2207,7 @@ internal static class BqQueryFormatter
                         var sDoc = stageDocs[i].StageDoc;
                         if (i == stageDocs.Count - 1)
                         {
-                            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(sDoc, out var sFlat, out _, out _)) { forceBreak = true; break; }
+                            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(sDoc, out var sFlat, out _, out _, excludeEndBlockComment: true)) { forceBreak = true; break; }
                             total += 1 + sFlat.Length;
                         }
                         else

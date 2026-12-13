@@ -621,7 +621,7 @@ internal static class BqDmlDdlScriptFormatter
             {
                 if (i == built.Count - 1)
                 {
-                    if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(built[i].FullDoc, out var flatLast, out _, out _)) { widthOverflow = true; break; }
+                    if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(built[i].FullDoc, out var flatLast, out _, out _, excludeEndBlockComment: true)) { widthOverflow = true; break; }
                     len += flatLast.Length;
                 }
                 else

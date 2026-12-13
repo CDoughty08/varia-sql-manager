@@ -208,15 +208,18 @@ internal sealed record BlankLineMarkerDoc : Doc
 }
 
 /// <summary>
-/// Trailing single-line block comment eligible for <c>commentStyle: 'line'</c> conversion.
-/// Deferred to the printer so conversion depends strictly on whether the rendered output places
-/// a line break (or allowed EOF) immediately after the comment, guaranteeing 2nd-pass idempotence (C4).
+/// Trailing single-line block comment attached to a token. When <see cref="CanConvertToLine"/> is <see langword="true"/>,
+/// conversion to <c>--</c> / <c>#</c> is deferred to the printer so it depends strictly on whether the rendered output
+/// places a line break (or allowed EOF) immediately after the comment, guaranteeing 2nd-pass idempotence (C4).
+/// When <see cref="CanConvertToLine"/> is <see langword="false"/>, it always prints as <see cref="BlockText"/> while
+/// still letting open-ended fill lists and inline width checks recognize it as a trailing comment across <c>;</c> migration (R7-H1).
 /// </summary>
 internal sealed record TrailingBlockCommentDoc(
     string OriginalText,
     string BlockText,
     string LineText,
-    int Gap) : Doc
+    int Gap,
+    bool CanConvertToLine = true) : Doc
 {
     public override bool HasForcedBreak => false;
 }
@@ -382,7 +385,15 @@ internal static class SqlFormatCore
                     currentCol = AdvanceVisualColumn(currentCol, blk.BlockText, config.TabWidth);
                     atLineStart = false;
                     lastWasVerbatim = false;
-                    pendingBlock = new PendingBlockComment(blk, sbStart, sb.Length, wasAtStart);
+                    if (blk.CanConvertToLine)
+                    {
+                        pendingBlock = new PendingBlockComment(blk, sbStart, sb.Length, wasAtStart);
+                    }
+                    else if (!string.Equals(blk.OriginalText, blk.BlockText, StringComparison.Ordinal))
+                    {
+                        commentEdits ??= [];
+                        commentEdits.Add(("normCommentSpace", blk.OriginalText, blk.BlockText));
+                    }
                     break;
                 }
 
@@ -846,7 +857,7 @@ internal static class SqlFormatCore
                     break;
                 case TrailingBlockCommentDoc blk:
                 {
-                    var convertsToLine = TrailingBlockConvertsToLineInFits(probe, outerStack, outerIdx, config);
+                    var convertsToLine = blk.CanConvertToLine && TrailingBlockConvertsToLineInFits(probe, outerStack, outerIdx, config);
                     remaining -= convertsToLine
                         ? blk.Gap + VisualWidthOf(blk.LineText, config.TabWidth)
                         : 1 + VisualWidthOf(blk.BlockText, config.TabWidth);

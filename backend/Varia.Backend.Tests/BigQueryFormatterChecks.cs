@@ -1277,9 +1277,9 @@ internal static class BigQueryFormatterChecks
                 options: new { inListLayout = "fill", commentStyle = "line", maxLineWidth = 42, colLayout = "inline", nlAfterSelect = false, shortStatementInline = "never" });
             var r4h2TrailingBlk = new TrailingBlockCommentDoc("/* note */", "/* note */", "-- note", Gap: 2);
             check(!r4h2In.Aborted && r4h2In.Report.Verified && r4h2In.Report.Idempotent
-                && BqLayoutHelpers.EndsWithTrailingBlockComment(Doc.Concat(Doc.Text("b"), r4h2TrailingBlk))
-                && !BqLayoutHelpers.EndsWithTrailingBlockComment(Doc.Concat(Doc.Text("a"), r4h2TrailingBlk, Doc.Text(" + 1"))),
-                $"R4-H2: fill layout & EndsWithTrailingBlockComment guard work cleanly under commentStyle=line (abort={r4h2In.AbortReason}, got:\n{r4h2In.FormattedSql})");
+                && BqLayoutHelpers.SplitTrailingCommentDoc(Doc.Concat(Doc.Text("b"), r4h2TrailingBlk)).TrailingComment is not EmptyDoc
+                && BqLayoutHelpers.SplitTrailingCommentDoc(Doc.Concat(Doc.Text("a"), r4h2TrailingBlk, Doc.Text(" + 1"))).TrailingComment is EmptyDoc,
+                $"R4-H2: fill layout & SplitTrailingCommentDoc guard work cleanly under commentStyle=line (abort={r4h2In.AbortReason}, got:\n{r4h2In.FormattedSql})");
 
             // R4-H3: MERGE compact, single-row INSERT VALUES, and pipe preserve with trailing /* note */ under commentStyle=line
             var r4h3Merge = Fmt("MERGE INTO tgt USING src ON tgt.id = src.id WHEN MATCHED THEN DELETE /* note */\nWHEN NOT MATCHED THEN INSERT (id) VALUES (src.id);",
@@ -1322,9 +1322,8 @@ internal static class BigQueryFormatterChecks
                 options: new { commentStyle = "line", andBreakPolicy = "inlineIfFits", inListLayout = "fill", colLayout = "inline", nlAfterSelect = false, shortStatementInline = "never" });
             var r5h1FillDoc = Doc.Fill([Doc.Text("1,"), Doc.Line, Doc.Text("2")]);
             check(!r5h1In.Aborted && r5h1In.Report.Verified && r5h1In.Report.Idempotent
-                && !BqLayoutHelpers.HasInternalForcedBreak(Doc.Concat(r5h1FillDoc, Doc.LineSuffix("-- note", 2, true)))
-                && BqLayoutHelpers.EndsWithTrailingBlockComment(Doc.Fill([Doc.Text("1,"), Doc.Line, new TrailingBlockCommentDoc("/* c */", "/* c */", "-- c", 2)])),
-                $"R5-H1: FillDoc handled in HasInternalForcedBreak / HasRemainingNonEmpty / EndsWithTrailingBlockComment (abort={r5h1In.AbortReason}, got:\n{r5h1In.FormattedSql})");
+                && !BqLayoutHelpers.HasInternalForcedBreak(Doc.Concat(r5h1FillDoc, Doc.LineSuffix("-- note", 2, true))),
+                $"R5-H1: FillDoc handled in HasInternalForcedBreak / HasRemainingNonEmpty (abort={r5h1In.AbortReason}, got:\n{r5h1In.FormattedSql})");
 
             // R5-H2: Multi-row INSERT ... VALUES with trailing `/* note */` under `commentStyle=line` (both inlineIfFits & fill!)
             var r5h2a = Fmt("INSERT INTO t (a) VALUES (1), (2) /* note */",
@@ -1369,6 +1368,60 @@ internal static class BigQueryFormatterChecks
                 && !r6m1LongAlign.Aborted && r6m1LongAlign.Report.Verified && r6m1LongAlign.Report.Idempotent
                 && r6m1LongAlign.FormattedSql.Split('\n').Any(l => l.Contains("100,", StringComparison.Ordinal) && !l.Contains("1000", StringComparison.Ordinal)),
                 $"R6-M1: FillDoc flattens for inline width checks and preserves wrapping under alignment tables (whr=\n{r6m1Where.FormattedSql}\ncase=\n{r6m1Case.FormattedSql}\nlong=\n{r6m1LongAlign.FormattedSql})");
+        }
+
+        // 22. Adversarial Review Round 7 Regressions (H1: trailing block comment across omitted ';', H2: inlineShortCase, M1: interior LineSuffixDoc, L1: SplitTrailingCommentDoc HasForcedBreak)
+        {
+            // R7-H1: Long trailing non-convertible block comment (or commentStyle=block) migrating across omitted `;` under semicolons=finalOptional
+            var r7h1InsBlk = Fmt("INSERT INTO t (a) VALUES (1), (2); /* a long trailing block comment that pushes the total line length well past 100 characters */",
+                options: new { insertValuesLayout = "fill", semicolons = "finalOptional" });
+            var r7h1GrpBlk = Fmt("SELECT a FROM t GROUP BY col_one, col_two; /* a long trailing block comment that pushes the total line length well past 100 characters */",
+                options: new { semicolons = "finalOptional" });
+            var r7h1InsToBlk = Fmt("INSERT INTO t (a) VALUES (1), (2); -- a long trailing line comment that pushes the total line length well past 100 characters",
+                options: new { insertValuesLayout = "fill", semicolons = "finalOptional", commentStyle = "block" });
+            var r7h1GrpToBlk = Fmt("SELECT a FROM t GROUP BY col_one, col_two; -- a long trailing line comment that pushes the total line length well past 100 characters",
+                options: new { semicolons = "finalOptional", commentStyle = "block" });
+            check(!r7h1InsBlk.Aborted && r7h1InsBlk.Report.Verified && r7h1InsBlk.Report.Idempotent
+                && !r7h1GrpBlk.Aborted && r7h1GrpBlk.Report.Verified && r7h1GrpBlk.Report.Idempotent
+                && !r7h1InsToBlk.Aborted && r7h1InsToBlk.Report.Verified && r7h1InsToBlk.Report.Idempotent
+                && !r7h1GrpToBlk.Aborted && r7h1GrpToBlk.Report.Verified && r7h1GrpToBlk.Report.Idempotent,
+                $"R7-H1: Trailing block comments migrating across omitted ';' are 100% idempotent in fill and open-ended inlineIfFits (insB={r7h1InsBlk.AbortReason}, grpB={r7h1GrpBlk.AbortReason}, insToB={r7h1InsToBlk.AbortReason}, grpToB={r7h1GrpToBlk.AbortReason})");
+
+            // R7-H2: inlineShortCase (ON by default) handles trailing line/block comments on END identically across Pass 1 & Pass 2!
+            var r7h2SetDefault = Fmt("SET v = CASE WHEN a = 1 THEN 1 ELSE 2 END -- note");
+            var r7h2WhereDefault = Fmt("SELECT a FROM t WHERE x = CASE WHEN a = 1 THEN 1 ELSE 2 END -- note");
+            var r7h2FinalOptLine = Fmt("SET v = CASE WHEN a = 1 THEN 1 ELSE 2 END; -- note",
+                options: new { semicolons = "finalOptional" });
+            var r7h2FinalOptBlk = Fmt("SET v = CASE WHEN a = 1 THEN 1 ELSE 2 END; /* a long trailing block comment that pushes total length well past 100 characters */",
+                options: new { semicolons = "finalOptional" });
+            check(!r7h2SetDefault.Aborted && r7h2SetDefault.Report.Verified && r7h2SetDefault.Report.Idempotent
+                && r7h2SetDefault.FormattedSql.Contains("SET v = CASE WHEN a = 1 THEN 1 ELSE 2 END;  -- note", StringComparison.Ordinal)
+                && !r7h2WhereDefault.Aborted && r7h2WhereDefault.Report.Verified && r7h2WhereDefault.Report.Idempotent
+                && r7h2WhereDefault.FormattedSql.Contains("WHERE x = CASE WHEN a = 1 THEN 1 ELSE 2 END;  -- note", StringComparison.Ordinal)
+                && !r7h2FinalOptLine.Aborted && r7h2FinalOptLine.Report.Verified && r7h2FinalOptLine.Report.Idempotent
+                && !r7h2FinalOptBlk.Aborted && r7h2FinalOptBlk.Report.Verified && r7h2FinalOptBlk.Report.Idempotent,
+                $"R7-H2: inlineShortCase handles trailing line/block comments idempotently under default & finalOptional (set={r7h2SetDefault.AbortReason}, whr={r7h2WhereDefault.AbortReason}, optL={r7h2FinalOptLine.AbortReason}, optB={r7h2FinalOptBlk.AbortReason})");
+
+            // R7-M1: TryRenderDocFlatWithSuffix rejects interior LineSuffixDoc (both direct check and CASE WHEN -- mid)
+            var r7m1Interior = BqLayoutHelpers.TryRenderDocFlatWithSuffix(
+                Doc.Concat(Doc.Text("a"), Doc.LineSuffix("-- mid", 2, true), Doc.Text(" b")),
+                out _, out _, out _);
+            var r7m1Case = Fmt("SET v = CASE WHEN a = 1 -- mid\nTHEN 1 ELSE 2 END;");
+            check(!r7m1Interior
+                && !r7m1Case.Aborted && r7m1Case.Report.Verified && r7m1Case.Report.Idempotent
+                && r7m1Case.FormattedSql.Contains("CASE\n    WHEN a = 1", StringComparison.Ordinal)
+                && r7m1Case.FormattedSql.Contains("-- mid", StringComparison.Ordinal),
+                $"R7-M1: Interior LineSuffixDoc rejected in TryRenderDocFlatWithSuffix and forces multi-line CASE (interior={r7m1Interior}, got:\n{r7m1Case.FormattedSql})");
+
+            // R7-L1: SplitTrailingCommentDoc recomputes HasForcedBreak accurately on IndentDoc / AlignDoc / GroupDoc
+            var innerWithSuffix = Doc.Concat(Doc.Text("x"), Doc.LineSuffix("-- c", 2, true));
+            var (indCore, indTrail) = BqLayoutHelpers.SplitTrailingCommentDoc(Doc.Indent(innerWithSuffix));
+            var (alCore, alTrail) = BqLayoutHelpers.SplitTrailingCommentDoc(Doc.Align(4, innerWithSuffix));
+            var (grpCore, grpTrail) = BqLayoutHelpers.SplitTrailingCommentDoc(Doc.Group(innerWithSuffix));
+            check(!indCore.HasForcedBreak && indTrail is LineSuffixDoc
+                && !alCore.HasForcedBreak && alTrail is LineSuffixDoc
+                && !grpCore.HasForcedBreak && grpTrail is LineSuffixDoc,
+                $"R7-L1: SplitTrailingCommentDoc recomputes HasForcedBreak=false on IndentDoc/AlignDoc/GroupDoc (ind={indCore.HasForcedBreak}, al={alCore.HasForcedBreak}, grp={grpCore.HasForcedBreak})");
         }
 
         await Task.CompletedTask;
