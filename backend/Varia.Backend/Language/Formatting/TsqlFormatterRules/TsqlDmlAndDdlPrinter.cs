@@ -811,7 +811,15 @@ internal sealed class TsqlDmlAndDdlPrinter
         {
             ctx.CancellationToken.ThrowIfCancellationRequested();
             parts.Add(Doc.Text(ctx.KwAt(current.FirstTokenIndex, "IF") + " "));
-            parts.Add(expr.FormatBoolean(current.Predicate, scope: null, allowMultiline: true));
+            var prevPredAliases = ctx.Scope.PushStatementExplicitAliases(current.Predicate);
+            try
+            {
+                parts.Add(expr.FormatBoolean(current.Predicate, scope: null, allowMultiline: true));
+            }
+            finally
+            {
+                ctx.Scope.PopStatementExplicitAliases(prevPredAliases);
+            }
 
             var predTrail = ctx.Stream.TryTakeTrailingLineComment(current.Predicate.LastTokenIndex, current.ThenStatement.FirstTokenIndex);
             if (predTrail is not null)
@@ -884,9 +892,17 @@ internal sealed class TsqlDmlAndDdlPrinter
     {
         var parts = new List<Doc>
         {
-            Doc.Text(ctx.KwAt(whileStmt.FirstTokenIndex, "WHILE") + " "),
-            expr.FormatBoolean(whileStmt.Predicate, scope: null, allowMultiline: true)
+            Doc.Text(ctx.KwAt(whileStmt.FirstTokenIndex, "WHILE") + " ")
         };
+        var prevWhileAliases = ctx.Scope.PushStatementExplicitAliases(whileStmt.Predicate);
+        try
+        {
+            parts.Add(expr.FormatBoolean(whileStmt.Predicate, scope: null, allowMultiline: true));
+        }
+        finally
+        {
+            ctx.Scope.PopStatementExplicitAliases(prevWhileAliases);
+        }
         var predTrail = ctx.Stream.TryTakeTrailingLineComment(whileStmt.Predicate.LastTokenIndex, whileStmt.Statement.FirstTokenIndex);
         if (predTrail is not null)
             parts.Add(ctx.TrailingCommentDoc(predTrail));

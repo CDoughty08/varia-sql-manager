@@ -137,6 +137,85 @@ internal sealed class TsqlScopeAndRewriteRules
                 Aliases.Add(alias.Value);
             base.Visit(node);
         }
+
+        public override void ExplicitVisit(BooleanBinaryExpression node)
+        {
+            var stack = new Stack<TSqlFragment>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                var cur = stack.Pop();
+                if (cur is BooleanBinaryExpression bin)
+                {
+                    if (bin.SecondExpression is not null) stack.Push(bin.SecondExpression);
+                    if (bin.FirstExpression is not null) stack.Push(bin.FirstExpression);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(BinaryExpression node)
+        {
+            var stack = new Stack<TSqlFragment>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                var cur = stack.Pop();
+                if (cur is BinaryExpression bin)
+                {
+                    if (bin.SecondExpression is not null) stack.Push(bin.SecondExpression);
+                    if (bin.FirstExpression is not null) stack.Push(bin.FirstExpression);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(BinaryQueryExpression node)
+        {
+            var stack = new Stack<TSqlFragment>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                var cur = stack.Pop();
+                if (cur is BinaryQueryExpression bin)
+                {
+                    if (bin.OrderByClause is not null) stack.Push(bin.OrderByClause);
+                    if (bin.OffsetClause is not null) stack.Push(bin.OffsetClause);
+                    if (bin.SecondQueryExpression is not null) stack.Push(bin.SecondQueryExpression);
+                    if (bin.FirstQueryExpression is not null) stack.Push(bin.FirstQueryExpression);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(QualifiedJoin node)
+        {
+            var stack = new Stack<TSqlFragment>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                var cur = stack.Pop();
+                if (cur is QualifiedJoin qj)
+                {
+                    if (qj.SearchCondition is not null) stack.Push(qj.SearchCondition);
+                    if (qj.SecondTableReference is not null) stack.Push(qj.SecondTableReference);
+                    if (qj.FirstTableReference is not null) stack.Push(qj.FirstTableReference);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
     }
 
     public void RollbackAmbiguousTo(int count)

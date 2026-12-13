@@ -2253,6 +2253,46 @@ internal static class TsqlFormatterChecks
         check(!l2RangeRes.Aborted && l2RangeRes.Report.Verified && l2RangeRes.Report.Idempotent
             && l2RangeRes.FormattedSql.Contains("[admin]", StringComparison.Ordinal),
             $"L2b: Explicit SET QUOTED_IDENTIFIER ON after `:r` overrides Unknown QI in SliceRange: {l2RangeRes.AbortReason ?? l2RangeRes.FormattedSql}");
+
+        // ── Round 2 M1: ExplicitAliasCollector handles 20,000-term AND chain iteratively on 1 MB stack ──
+        var sb20kAndAutoAlias = new StringBuilder("SELECT Id FROM dbo.Orders WHERE 1 = 1");
+        for (var k = 0; k < 20_000; k++)
+            sb20kAndAutoAlias.Append(" AND 1 = 1");
+        var and20kAutoSql = sb20kAndAutoAlias.Append(';').ToString();
+        Exception? and20kErr = null;
+        FormatSqlResult? and20kRes = null;
+        var and20kThread = new Thread(() =>
+        {
+            try { and20kRes = Fmt(service, and20kAutoSql, options: new { autoGenAliases = "initials" }, catalog: CiCatalog); }
+            catch (Exception ex) { and20kErr = ex; }
+        }, maxStackSize: 1024 * 1024);
+        and20kThread.Start();
+        and20kThread.Join();
+        check(and20kErr is null && and20kRes is not null && !and20kRes.Aborted
+            && and20kRes.Report.Verified && and20kRes.Report.Idempotent
+            && and20kRes.FormattedSql.Contains("FROM dbo.Orders o", StringComparison.Ordinal),
+            $"R2-M1: 20,000-term AND chain with autoGenAliases:initials formats cleanly on 1 MB stack without visitor recursion: {and20kErr?.Message ?? and20kRes?.AbortReason ?? "ok"}");
+
+        // ── Round 2 L1: IF / WHILE predicates avoid shadowing inner explicit aliases under autoGenAliases ──
+        var r2IfPred = Fmt(service,
+            "IF EXISTS (SELECT Orders.Id FROM dbo.Orders WHERE EXISTS (SELECT 1 FROM dbo.Customers AS o WHERE o.ParentId = Orders.Id)) PRINT 1;",
+            options: new { autoGenAliases = "initials" },
+            catalog: CiCatalog);
+        check(!r2IfPred.Aborted && r2IfPred.Report.Verified && r2IfPred.Report.Idempotent
+            && r2IfPred.FormattedSql.Contains("FROM dbo.Orders o1", StringComparison.Ordinal)
+            && r2IfPred.FormattedSql.Contains("WHERE o.ParentId = o1.Id", StringComparison.Ordinal)
+            && !r2IfPred.FormattedSql.Contains("WHERE o.ParentId = o.Id", StringComparison.Ordinal),
+            $"R2-L1a: IF predicate subquery autoGenAliases avoids shadowing inner explicit alias `o`: {r2IfPred.AbortReason ?? r2IfPred.FormattedSql}");
+
+        var r2WhilePred = Fmt(service,
+            "WHILE EXISTS (SELECT Orders.Id FROM dbo.Orders WHERE EXISTS (SELECT 1 FROM dbo.Customers AS o WHERE o.ParentId = Orders.Id)) BREAK;",
+            options: new { autoGenAliases = "initials" },
+            catalog: CiCatalog);
+        check(!r2WhilePred.Aborted && r2WhilePred.Report.Verified && r2WhilePred.Report.Idempotent
+            && r2WhilePred.FormattedSql.Contains("FROM dbo.Orders o1", StringComparison.Ordinal)
+            && r2WhilePred.FormattedSql.Contains("WHERE o.ParentId = o1.Id", StringComparison.Ordinal)
+            && !r2WhilePred.FormattedSql.Contains("WHERE o.ParentId = o.Id", StringComparison.Ordinal),
+            $"R2-L1b: WHILE predicate subquery autoGenAliases avoids shadowing inner explicit alias `o`: {r2WhilePred.AbortReason ?? r2WhilePred.FormattedSql}");
     }
 
     private static void AdversarialCorpusPropertyChecks(SqlFormatService service, Action<bool, string> check)
