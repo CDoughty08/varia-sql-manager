@@ -380,8 +380,8 @@ from start to exit:
   (for parts with no role; `tests/smoke-selectors.test.ts`), so markup changes update ui.mjs and keep roles and names
   stable. Capture `documentTabId(tab)` before switching queries. Use `editorGroupForDocument(window, { id })` to find the
   group showing it, even with duplicate tab names. Pass `outputPane(window, { panel: 'results', documentId: id })` to
-  `resultGrid`, `outputStatus` and the sizing helpers in `scripts/fixtures/results-pane.mjs`. The shared output dock can
-  live in a different window from the query. Find read-only output editors inside `cellPreview` or `messages`.
+  `resultGrid`, `outputStatus` and the sizing helpers in `scripts/fixtures/results-pane.mjs`. Run once to reveal output before sizing it. Use the query window and group for its output,
+  including when moving back from a popout. Find read-only output editors inside `cellPreview` or `messages`.
   The connections suite's `scripts/fixtures/connection-lifecycle.mjs` drives main's real request and credential
   owners against an isolated fake backend and test cipher, with sample secrets that are never real credentials.
 - **Performance:** `tests/bench/*.bench.ts`, `scripts/ipc-bench.mjs`, `scripts/grid-bench.mjs` and

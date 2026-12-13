@@ -214,7 +214,7 @@ function usePreviewEditor(enabled: boolean) {
   const fillCancelRef = useRef<(() => void) | undefined>(undefined)
   const fillDoneRef = useRef(true)
 
-  // Track the document owning this panel so popping Results out / docking back recreates Monaco in the new window.
+  // Track the document owning this panel so moving the query to another window or docking it back recreates Monaco in the new window.
   const [ownerDoc, setOwnerDoc] = useState<Document | null>(null)
   useLayoutEffect(() => {
     const syncDoc = () => {

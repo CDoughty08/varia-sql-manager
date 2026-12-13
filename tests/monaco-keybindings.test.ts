@@ -393,10 +393,12 @@ describe('Monaco runtime keybinding rules', () => {
       expect(press(KeyCode.Tab, { ...suggesting, [suggestKeepsWordContextKey]: true })).toBe('acceptSelectedSuggestion')
     } finally { registration.dispose() }
     expect(press(KeyCode.Enter, { ...suggesting, [suggestKeepsWordContextKey]: true })).toBe('acceptSelectedSuggestion')
-    // The command closes the list and types a new line in the editor with text focus.
-    const trigger = vi.fn(), focused = { hasTextFocus: () => true, trigger }
-    const added = registerSuggestEnter({ editor: { registerCommand: api.registerCommand, addKeybindingRules: api.addKeybindingRules, getEditors: () => [{ hasTextFocus: () => false, trigger: vi.fn() }, focused] as never } })
+    // The first registered editor still reports focus in another window. Enter belongs to this window.
+    const other = { getContainerDomNode: () => ({ ownerDocument: {} }), hasTextFocus: () => true, trigger: vi.fn() }
+    const trigger = vi.fn(), focused = { getContainerDomNode: () => document.body, hasTextFocus: () => true, trigger }
+    const added = registerSuggestEnter({ editor: { registerCommand: api.registerCommand, addKeybindingRules: api.addKeybindingRules, getEditors: () => [other, focused] as never } })
     try { loaded.services.keybinding._commandService.executeCommand(suggestEnterNewLineCommand) } finally { added.dispose() }
+    expect(other.trigger).not.toHaveBeenCalled()
     expect(trigger.mock.calls).toEqual([['keyboard', 'hideSuggestWidget', undefined], ['keyboard', 'type', { text: '\n' }]])
   })
 

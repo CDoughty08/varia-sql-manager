@@ -616,6 +616,7 @@ describe('the Tabs layout in a short pane', () => {
       expect((document.activeElement as HTMLElement).dataset.grid).toBe(two)
       // Asked for again while open, Escape still gives the focus back to where it was first opened from.
       const editor = document.createElement('textarea')
+      editor.dataset.documentId = 't1'
       document.body.append(editor)
       editor.focus()
       act(() => { pickerRequests.request('t1') })
@@ -800,6 +801,7 @@ describe('moving through the results as tabs', () => {
     expect(picker()).toBeNull()
     // Go to Result… asks for it, from the editor say; Escape gives the focus back there.
     const editor = document.createElement('textarea')
+    editor.dataset.documentId = 't1'
     document.body.append(editor)
     editor.focus()
     act(() => { pickerRequests.request('t1') })
@@ -821,11 +823,12 @@ describe('moving through the results as tabs', () => {
     expect(pickerRequests.take('t9', 1000)).toBe(true)
   })
 
-  it('give the focus back, on Escape, to where Go to Result… ran in another window (the pane popped out)', () => {
+  it('keep picker focus in the query window on Escape when a different window opened Go to Result…', () => {
     const { draw } = fixture()
     draw()
     const other = document.implementation.createHTMLDocument('main')
     const editor = other.createElement('textarea')
+    editor.dataset.documentId = 't1'
     other.body.append(editor)
     const focus = vi.spyOn(editor, 'focus')
     const active = vi.spyOn(windows, 'activeElement').mockReturnValue(editor)
@@ -834,7 +837,8 @@ describe('moving through the results as tabs', () => {
       active.mockReturnValue(document.querySelector('.rt-picker input'))
       act(() => { document.querySelector('.rt-picker input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
       expect(document.querySelector('.rt-picker')).toBeNull()
-      expect(focus).toHaveBeenCalled()
+      expect(focus).not.toHaveBeenCalled()
+      expect(document.activeElement?.closest('.rt-root')).toBeTruthy()
     } finally { active.mockRestore() }
   })
 
@@ -846,6 +850,7 @@ describe('moving through the results as tabs', () => {
       const { draw } = fixture()
       draw()
       const editor = document.createElement('textarea')
+      editor.dataset.documentId = 't1'
       document.body.append(editor)
       editor.focus()
       act(() => { pickerRequests.request('t1') })
@@ -960,37 +965,21 @@ describe('the results tabs commands', () => {
       expect(shown()).toBe(one)
       // Two results and a comparison: the browser tab keys in the results pane are the results'.
       expect(f.results.steppable.getSnapshot()[tab.id]).toBe(true)
-      // Every output panel closed (the fixture's panels all start closed, as after Ctrl+R): a step brings back what Ctrl+R
-      // hid, with Results' tab selected, without moving the focus.
-      const select = vi.spyOn(f.panes, 'select')
-      const locations = (results: 'grid' | 'closed' | 'window') => ({ ...Object.fromEntries(['explorer', 'editor', 'results', 'messages', 'plan', 'statistics'].map(id => [id, 'closed'])), results }) as never
-      const visible = (results: boolean) => ({ ...f.panes.getSnapshot(), results })
+      f.output.hide(tab.id)
       await commands.execute('output.nextResult', undefined, 'keybinding')
-      expect(f.host.toggleOutput).toHaveBeenCalledTimes(1)
-      expect(select).toHaveBeenLastCalledWith('results')
-      expect(f.host.reveal).not.toHaveBeenCalled()
-      // Open but not showing (behind a maximized group, its group hidden, tabbed with the editor): the dock's reveal.
-      f.panes.set(visible(false), locations('grid'))
-      select.mockClear()
+      expect(f.output.get(tab.id)).toMatchObject({ shown: true, view: 'results' })
+      expect(shown()).toBe(two)
+      f.output.show(tab.id, 'messages')
       await commands.execute('output.previousResult', undefined, 'keybinding')
-      expect(f.host.reveal).toHaveBeenLastCalledWith('results', { raise: true })
-      expect(select).not.toHaveBeenCalled()
-      // In a popout: its tab there. Showing already: nothing to do.
-      f.panes.set(visible(false), locations('window'))
-      vi.mocked(f.host.reveal).mockClear()
-      await commands.execute('output.nextResult', undefined, 'keybinding')
-      expect(select).toHaveBeenLastCalledWith('results')
-      f.panes.set(visible(true), locations('grid'))
-      select.mockClear()
-      await commands.execute('output.previousResult', undefined, 'keybinding')
-      expect(select).not.toHaveBeenCalled()
-      expect(f.host.reveal).not.toHaveBeenCalled()
-      expect(f.host.toggleOutput).toHaveBeenCalledTimes(1)
+      expect(f.output.get(tab.id)).toMatchObject({ shown: true, view: 'results' })
+      expect(shown()).toBe(one)
       expect(commands.isEnabled('output.nextResultView')).toBe(true)
-      // From a Peek card's grid (bare, not a query's): the active query's results.
+      // A stale explicit target never falls through to a different query.
       const peek = { kind: 'output', tabId: 'peek-run', view: 'grid', entry: 'peek-run:1', bare: true, selectedText: '', element: document.createElement('div') } as const
-      expect(commands.isEnabled('output.nextResult', { target: peek })).toBe(true)
+      expect(commands.isEnabled('output.nextResult', { target: peek })).toBe(false)
       await commands.execute('output.nextResult', { target: peek }, 'keybinding')
+      expect(shown()).toBe(one)
+      await commands.execute('output.nextResult', undefined, 'keybinding')
       expect(shown()).toBe(two)
       await commands.execute('output.previousResult', undefined, 'keybinding')
       expect(shown()).toBe(one)

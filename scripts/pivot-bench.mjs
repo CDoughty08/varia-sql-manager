@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { lowMemoryStop, lowMemoryText, stopIfLowMemory } from './fixtures/memory-load.mjs'
 import { pinStackedResults, sizeResultStack } from './fixtures/results-pane.mjs'
 import { within } from './fixtures/smoke.mjs'
-import { backendReady, outputStatus, part, pivotPanel, resultsToolbar, editorTextbox } from './fixtures/ui.mjs'
+import { anyResultGrid, backendReady, outputStatus, part, pivotPanel, resultsToolbar, editorTextbox } from './fixtures/ui.mjs'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
 
 // End-to-end Pivot timings (hand-run: node scripts/pivot-bench.mjs [--rows N] [--runs N]; not part of check or CI): the built
@@ -46,7 +46,7 @@ const wide = (top, groups) => `SELECT TOP (${top}) CASE WHEN n % 7 = 0 THEN NULL
 
 const textbox = () => editorTextbox(page)
 // Grids in stack order: a pivot is appended, so the one a build adds is the last.
-const grid = index => page.locator('[data-result-grid]').nth(index)
+const grid = index => anyResultGrid(page).nth(index)
 const show = name => resultsToolbar(page).getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name, exact: true })
 const percentile = (values, p) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.max(0, Math.ceil(p / 100 * values.length) - 1))]
 const taskSeconds = async () => (await client.send('Performance.getMetrics')).metrics.find(item => item.name === 'TaskDuration').value

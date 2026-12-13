@@ -95,7 +95,7 @@ export interface MultiResultsSink {
     options?: BeginRunOptions
   ): void
   finish(tabId: string, queryId: string, end: MultiRunEnd): void | Promise<void>
-  addMessage?(tabId: string, text: string, kind?: 'info' | 'error'): void
+  addMessage?(tabId: string, text: string, kind?: 'info' | 'error', direct?: boolean): void
   updateMultiTargetState?(tabId: string, queryId: string, event: Extract<QueryEvent, { type: 'multiQuery.targetState' }>): void
   updateResultMeta?(tabId: string, queryId: string, event: Extract<QueryEvent, { type: 'resultSet.meta' }>): void
 }

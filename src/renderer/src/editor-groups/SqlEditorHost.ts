@@ -3,6 +3,7 @@ import type { DockviewApi } from 'dockview-react'
 import { windowGroupId } from '../../../shared/editor-groups'
 import { focusWindowOf } from '../core/focus'
 import type { Disposable } from '../core/types'
+import { isQueryDocument } from '../documents'
 import type { Workbench } from '../core/workbench'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
 import type { EditorStatusService } from '../services/editor-status'
@@ -210,7 +211,7 @@ export class SqlEditorHost {
   /** SQL-specific focus routing: focuses an execution plan's `.plan-canvas` when shown, else its Monaco editor. */
   focusText(id: string): boolean {
     const editor = this.workbench.documents.editorOf(id), element = editor?.getContainerDomNode()
-    const graph = element?.closest('.document-view')?.querySelector<HTMLElement>('.plan-canvas')
+    const graph = isQueryDocument(this.workbench.documents.get(id)) ? undefined : element?.closest('.document-view')?.querySelector<HTMLElement>('.plan-canvas')
     if (graph?.checkVisibility()) { focusWindowOf(graph); graph.focus(); return true }
     if (!editor || !element?.checkVisibility()) return false
     focusWindowOf(element)

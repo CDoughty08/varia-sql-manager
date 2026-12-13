@@ -163,11 +163,11 @@ try {
   await dialog.getByLabel('Server Name', { exact: true }).fill('server-a')
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
   await submitConnect(connectWin, dialog)
-  await enlargeOutput(page)
   // A first run compiles the grid's code paths; nothing is measured until the next one.
   step = 'warm-up'
   await run('-- varia-fake: sets=W1*100,N1*10')
   await expect(cell(0, 1)).toHaveText(shapes.W1.row(0)[1])
+  await enlargeOutput(page)
   console.log(`Grid warm-up in ${view.width} × ${view.height}, output height ${(await outputPane(page).boundingBox()).height}px`)
   await page.evaluate(() => {
     window.__benchLongTasks = []
@@ -303,9 +303,9 @@ try {
   const filtering = performance.now()
   await funnel.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(funnel).toHaveCount(0)
-  await expect(page.locator(part.resultCaption)).toContainText('1,111 of 1,000,000 rows', { timeout: 60000 })
+  await expect(outputPane(page).locator(part.resultCaption)).toContainText('1,111 of 1,000,000 rows', { timeout: 60000 })
   await outputPane(page).getByRole('group', { name: 'Filters of Result 1', exact: true }).getByRole('button', { name: /^Remove filter name/ }).click()
-  await expect(page.locator(part.resultCaption)).not.toContainText(' of ')
+  await expect(outputPane(page).locator(part.resultCaption)).not.toContainText(' of ')
   record('grid.funnel.filterMs', performance.now() - filtering, 'ms', 'OK → the grid filtered to the 1,111 values ticked of 1,000,000')
 
   /**
@@ -564,9 +564,9 @@ try {
 
   await segment('stacked sets')
   await run('-- varia-fake: sets=M1*1000')
-  const lastGrid = page.getByRole('grid', { name: 'Result 1000 of 1000, 1 row, 1 column', exact: true })
+  const lastGrid = outputPane(page).getByRole('grid', { name: 'Result 1000 of 1000, 1 row, 1 column', exact: true })
   for (let index = 0; index < 400 && !(await lastGrid.count()); index++) {
-    await page.locator(part.resultStack).evaluate(stack => { stack.scrollTop += stack.clientHeight * 4 })
+    await outputPane(page).locator(part.resultStack).evaluate(stack => { stack.scrollTop += stack.clientHeight * 4 })
     await page.waitForTimeout(25)
   }
   await expect(lastGrid).toBeVisible()

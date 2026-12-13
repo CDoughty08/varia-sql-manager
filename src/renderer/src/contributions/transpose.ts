@@ -1,7 +1,7 @@
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { columnTitle } from '../grid/selection'
-import { toolGrid } from './output-target'
+import { captureTool, toolGrid } from './output-target'
 import { isHiddenColumn } from '../grid/hidden-columns'
 
 /** The picker's row for "Row N" headers; a column's row has its index as id. */
@@ -15,6 +15,7 @@ const rowNumbers = 'rows'
  * Column as Headers takes the menu's column, else the active cell's.
  */
 export function transposeContribution({ commands, results, documents, menuTargets, quickInput }: Pick<Workbench, 'commands' | 'results' | 'documents' | 'menuTargets' | 'quickInput'>): Disposable {
+  const capture = (args?: CommandArgs) => captureTool({ results, documents, menuTargets }, args, 'first')
   const targetOf = (args?: CommandArgs) => {
     const target = toolGrid({ results, documents, menuTargets }, args)
     return target && results.canTranspose(target.tabId, target.key) ? target : undefined
@@ -27,6 +28,7 @@ export function transposeContribution({ commands, results, documents, menuTarget
   }
   const registrations = [
     commands.register('output.transpose', {
+      capture,
       when: (args?: CommandArgs) => !!targetOf(args),
       run: (args?: CommandArgs) => {
         const target = targetOf(args)
@@ -34,6 +36,7 @@ export function transposeContribution({ commands, results, documents, menuTarget
       }
     }),
     commands.register('output.transposeSelectedRows', {
+      capture,
       when: (args?: CommandArgs) => { const target = targetOf(args); return !!target && results.canKeepSelectedRows(target.tabId, target.key) },
       run: (args?: CommandArgs) => {
         const target = targetOf(args)
@@ -48,6 +51,7 @@ export function transposeContribution({ commands, results, documents, menuTarget
       }
     }),
     commands.register('output.transposeWithHeaders', {
+      capture,
       when: (args?: CommandArgs) => { const target = targetOf(args); return !!target && headerOf(target) !== undefined },
       run: (args?: CommandArgs) => {
         const target = targetOf(args), headerColumn = target && headerOf(target)
@@ -55,6 +59,7 @@ export function transposeContribution({ commands, results, documents, menuTarget
       }
     }),
     commands.register('output.transposeChooseHeaders', {
+      capture,
       when: (args?: CommandArgs) => !!targetOf(args),
       run: (args?: CommandArgs) => {
         const target = targetOf(args)

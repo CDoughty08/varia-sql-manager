@@ -1,4 +1,4 @@
-import { activeDocumentName, closeDocumentButton, documentTab, gridCell, gridPart, localGrid, menuItemNames, outputPane, outputView, queryBarButton, paneMenuButton, toolbarButton } from './ui.mjs'
+import { activeDocumentName, closeDocumentButton, documentTab, gridCell, gridPart, localGrid, menuItemNames, outputPane, outputView, queryBarButton, toolbarButton } from './ui.mjs'
 import { sizeOutput } from './results-pane.mjs'
 
 /**
@@ -9,9 +9,10 @@ export async function checkClientStatistics(page, expect, run, live, app) {
   const toggle = queryBarButton(page, 'Include Client Statistics')
   await expect(toggle).toHaveAttribute('aria-pressed', 'false')
   await toggle.click()
+  await expect(outputView(page, 'Client Statistics')).toHaveCount(0)
   const sql = live ? 'SET NOCOUNT OFF; SELECT n FROM (VALUES(1),(2),(3)) v(n);' : '-- varia-fake: sets=W1*3'
   const show = () => outputView(page, 'Client Statistics').click()
-  const table = localGrid(page, 'Client statistics comparison')
+  const table = localGrid(outputPane(page), 'Client statistics comparison')
   const header = name => table.getByRole('columnheader', { name, exact: true })
   const eol = process.platform === 'win32' ? '\r\n' : '\n'
   /** Ctrl+A, Ctrl+Shift+C: the header line, then each measurement's cells by its label (Run, Previous, Change, Average, Definition). */
@@ -56,7 +57,7 @@ export async function checkClientStatistics(page, expect, run, live, app) {
   expect(copied.header.slice(1, 5)).toEqual(['Run 2', 'Previous (run 1)', 'Change', `Average (${live ? 2 : 0} runs)`])
   if (live) expect(copied.row('Server round trips')[2]).toBe('0')
   if (!live) {
-    // An older run's report stays the same grid while another run comes and goes: its selection and drawn cells stay.
+    // Switching to new results unmounts the report. An older sample keeps its selection across remounts.
     await page.getByLabel('Statistics execution').selectOption({ index: 0 })
     await expect(header('Run 1')).toBeVisible()
     await gridCell(table, 2, 1).click()
@@ -64,7 +65,8 @@ export async function checkClientStatistics(page, expect, run, live, app) {
     await run(sql); await show()
     await expect(page.getByLabel('Statistics execution').getByRole('option')).toHaveCount(3)
     await expect(header('Run 1')).toBeVisible()
-    expect(await kept.evaluate(element => element.isConnected), 'the same grid after another run').toBe(true)
+    expect(await kept.evaluate(element => element.isConnected)).toBe(false)
+    await expect(gridCell(table, 2, 1)).toHaveAttribute('aria-selected', 'true')
 
     // Leave space to scroll even on a large monitor. The selection is above the last row so revealing it alone
     // would not restore the original scroll position.
@@ -88,7 +90,7 @@ export async function checkClientStatistics(page, expect, run, live, app) {
     await expect(table).toHaveCount(0)
     await closeDocumentButton(page, await activeDocumentName(page)).click()
     await expect(documentTab(page, original)).toHaveAttribute('aria-selected', 'true')
-    await show()
+    await expect(outputView(page, 'Client Statistics')).toHaveAttribute('aria-selected', 'true')
     await expect(execution).toHaveValue(choice)
     await expect(header('Run 1')).toBeVisible()
     await expect.poll(scrolled).toBe(top)
@@ -113,11 +115,9 @@ export async function checkClientStatistics(page, expect, run, live, app) {
   }
   await page.getByRole('button', { name: 'Reset Statistics', exact: true }).click()
   await expect(table).toHaveCount(0)
-  await expect(page.getByLabel('Statistics execution')).toBeDisabled()
+  await expect(outputView(page, 'Client Statistics')).toHaveCount(0)
+  await expect(outputView(page, /^Results|^Messages/).and(page.getByRole('tab', { selected: true }))).toHaveCount(1)
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-pressed', 'false')
-  // Return the host suite to its existing three output panels.
-  await paneMenuButton(page, 'statistics').click()
-  await page.getByRole('menuitem', { name: 'Close', exact: true }).click()
   console.log(`Client statistics Electron checks passed (${live ? 'SQL Server' : 'optional-summary fallback'}).`)
 }

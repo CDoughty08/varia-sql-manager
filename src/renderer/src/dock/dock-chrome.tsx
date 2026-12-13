@@ -46,14 +46,7 @@ export interface WorkspaceShellHandle<TPaneId extends string> {
   tabWith(id: TPaneId, other: TPaneId): void
   flush(closing?: boolean): Promise<void>
   closeCancelled(): void
-  /** Internal escape hatches for workspace-specific wrappers (e.g. SQL output yield / toggle). */
   getApi(): DockviewApi | null
-  isReady(): boolean
-  isShowing(id: TPaneId): boolean
-  popoutRecordOf(id: string): DockPopoutRecord<string> | undefined
-  selectInPopout(windowId: string, pane: string): void
-  publishVisibility(): void
-  notifyChanged(source?: 'grid' | 'popout'): void
 }
 
 export interface DockShellProps<
@@ -86,9 +79,6 @@ export interface DockShellProps<
   readonly importLayout: () => Promise<ApiResult<TLayout | null>>
   readonly exportLayout: (layout: TLayout) => Promise<ApiResult<boolean>>
   readonly panelDefaults: (id: TPaneId, api: DockviewApi, previous?: ReturnLocation<TPaneId>) => PanelPlacementDefaults
-  readonly tabIndexFor?: (id: TPaneId, targetPanels: readonly string[]) => number | undefined
-  readonly onTabClick?: (id: TPaneId) => void
-  readonly onPopoutSelect?: (id: TPopoutPaneId) => void
   readonly onPublishVisibility: (
     api: DockviewApi,
     helpers: {
@@ -99,12 +89,7 @@ export interface DockShellProps<
     }
   ) => void
   readonly beforeClose?: (id: TPaneId) => boolean | Promise<boolean>
-  readonly beforeApply?: (api: DockviewApi) => void
-  readonly afterApply?: (api: DockviewApi) => void
-  readonly onSnapshot?: (layout: TLayout) => TLayout
   readonly onLayoutChange?: (api: DockviewApi) => void
-  readonly onRevealPanel?: (panel: IDockviewPanel) => void
-  readonly onRestored?: (api: DockviewApi) => void
 }
 
 export interface PaneHosts {
@@ -119,7 +104,6 @@ export interface PaneShellContextValue {
   readonly emptyActionPane: string
   close(id: string): void
   reveal(id: string): void
-  onTabClick?(id: string): void
 }
 
 export const PaneContext = createContext<PaneHosts | null>(null)
@@ -169,8 +153,7 @@ export function PaneTab(props: IDockviewPanelHeaderProps) {
   const ref = useCallback((node: HTMLDivElement | null) => { element.current = node; menuTarget(node) }, [menuTarget])
   const label = shell.paneTitles[props.api.id] ?? props.api.id
   useEffect(() => { element.current?.querySelector('button')?.setAttribute('aria-label', 'Close ' + label) }, [label])
-  return <div ref={ref} className="pane-tab" data-pane-tab={props.api.id} data-pane-workspace={shell.workspace}
-    onClick={event => { if (!(event.target as HTMLElement).closest('button')) shell.onTabClick?.(props.api.id) }}>
+  return <div ref={ref} className="pane-tab" data-pane-tab={props.api.id} data-pane-workspace={shell.workspace}>
     <DockviewDefaultTab {...props} closeActionOverride={() => shell.close(props.api.id)} title={paneTabTitle()} />
   </div>
 }

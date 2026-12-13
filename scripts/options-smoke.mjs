@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, documentTabId, gridCell, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
+  activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
   shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -579,7 +579,6 @@ try {
   // shortcuts file is refused without changing anything; Reset All brings Ctrl+N back.
   const newKey = mac ? '⌘N' : 'Ctrl+N'
   const shortcutsFile = () => readFile(join(profile, 'shortcuts.json'), 'utf8').then(JSON.parse, () => null)
-  const queryTabs = () => documentTabSlots(page).count()
   const fileMenuKeys = async () => {
     await menubar(page).getByRole('menuitem', { name: 'File', exact: true }).click()
     const item = page.getByRole('menu', { name: 'File', exact: true }).getByRole('menuitem', { name: 'New Query', exact: true })
@@ -591,6 +590,7 @@ try {
   const editor = () => textbox().filter({ visible: true })
   /** Presses a key after `focus` in `target`'s window, and checks how many query tabs it opened (0 or 1). */
   const opens = async (target, focus, key, count) => {
+    const queryTabs = async () => await documentTabSlots(page).count() + (target === page ? 0 : await documentTabSlots(target).count())
     const before = await queryTabs()
     await focus()
     await target.keyboard.press(key)
@@ -644,15 +644,14 @@ try {
     await page.keyboard.press('F5')
     const rows = target => resultGrid(outputPane(target, { panel: 'results', documentId }))
     await expect(gridCell(rows(page), 0, 0)).toBeVisible()
-    const [results] = await Promise.all([application.waitForEvent('window', { timeout: 30000 }), movePane(page, 'results', 'window')])
+    const results = await moveQueryToWindow(application, activeDocument(page))
     results.on('pageerror', error => failures.push(error.message))
-    await expect(popoutTab(results, 'results')).toHaveAttribute('aria-selected', 'true')
     await opens(results, async () => {
       await results.bringToFront()
       await gridCell(rows(results), 0, 0).click()
       await expect(rows(results)).toBeFocused()
     }, 'Shift+F9', 1)
-    await dockPopoutBack(results)
+    await dockQueryPopoutBack(results)
     await expect(explorerTree(page)).toBeVisible()
     const popped = application.waitForEvent('window', { timeout: 30000 })
     await movePane(page, 'explorer', 'window')

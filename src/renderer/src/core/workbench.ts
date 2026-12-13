@@ -104,7 +104,9 @@ import { windowContribution } from '../contributions/window'
 import { bindMainChannel, windowCloseContribution, type LayoutCloseHost } from '../contributions/shell'
 import { menusContribution } from '../contributions/menus'
 import { explorerContribution } from '../contributions/explorer'
-import { outputContribution } from '../contributions/output'
+import { QueryOutputService } from '../services/query-output'
+import { outputContribution, revealFinishedOutput } from '../contributions/output'
+import { queryOwnsFocus } from '../contributions/output-focus'
 import { messagesContribution } from '../contributions/messages'
 import { highlightsContribution } from '../contributions/highlights'
 import { pivotContribution } from '../contributions/pivot'
@@ -295,6 +297,7 @@ export interface Workbench extends Disposable {
   readonly editorGroups: EditorGroupService
   /** SSIS Studio's document editor groups (shared `WorkbenchEditorArea` engine). */
   readonly ssisEditorGroups: EditorGroupService
+  readonly output: QueryOutputService
   readonly panes: PaneService
   /** Outer dock pane visibility and locations for SSIS Studio (`solutionExplorer`, `editor`, `variables`, `search`). */
   readonly ssisPanes: SsisPaneService
@@ -580,7 +583,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     jobs: derivedJobs, adding: tabId => pivot.adding(tabId), layout: () => settings.get('queryResults.compare.layout'), rows: () => settings.get('queryResults.compare.rows'), carry: (tabId, key, o) => highlights.carry(tabId, key, o)
   })
   // A shown Pivot rebuilds by itself when its Table's filters change; what is shown depends on the results' layout.
-  const follow = pivotFollowHost({ settings, panes, documents, page: live.page })
+  const output = new QueryOutputService()
+  const follow = pivotFollowHost({ settings, output })
   const pivot: PivotService = new PivotService(results, {
     jobs: derivedJobs, adding: tabId => compare.adding(tabId), follow
   })
@@ -602,14 +606,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const queries = new QueryService(documents, api, id => connections.get(id), events, results, undefined, undefined, () => settings.getSnapshot().values, retainedPlans,
     (tabId, requestId) => panes.planOnScreen(tabId, 'estimate', requestId))
   // A BigQuery close's note shows in the query's Messages while it stays, else as a notification (docs/bigquery.md, Sessions).
+  queries.ownsFocus = id => queryOwnsFocus(documents, id)
   queries.notify = text => { notifications.notify({ severity: 'warning', message: text }) }
   const txnWarningSettingsSub = settings.subscribe(() => { queries.reconcileTransactionWarnings() })
   // A BigQuery job left running is no tab's any more: its id can be copied to find it in BigQuery's job history.
   queries.notifyJobs = (text, jobIds) => { notifications.notify({ severity: 'info', message: text, actions: [{ label: jobIds.length === 1 ? 'Copy Job ID' : 'Copy Job IDs', run: () => { void api.writeClipboardText(jobIds.join('\n')) } }] }) }
   const failedAbortsSubscription = api.onFailedAborts?.(count => { queries.failedAborts(count, false) })
   documents.sessionHooks = {
-    message: (id, text, kind) => { queries.addSessionMessage(id, text, kind) },
-    note: (id, note) => { queries.sessionNote(id, note) },
+    message: (id, text, kind, direct) => { queries.addSessionMessage(id, text, kind, direct) },
+    note: (id, note, direct) => { queries.sessionNote(id, note, undefined, direct) },
     ended: (id, entry) => { queries.sessionClosed(id, entry) },
     bigQuery: id => { const connectionId = documents.get(id)?.connectionId; return !!connectionId && connections.get(connectionId)?.providerId === 'bigquery' }
   }
@@ -631,6 +636,16 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
   queries.setSafetyGate((tabId, sql, origin, signal, lineMap) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap))
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
+  const unbindOutput = output.bind({
+    documents, queries, results, queryPlans, editorGroups, panes, events, workspace, page: mainPage,
+    navigate: id => {
+      if (!editorGroups.isPoppedOut(id)) workspace.switchTo('sql')
+      documents.activate(id)
+      output.raise(id)
+    },
+    finish: (id, queryId, show, revision) => revealFinishedOutput({ queries, results, documents }, id, queryId, show, revision)
+  })
+  panes.bindOutput(output)
   const planPreparation = new PlanPreparationCache()
   const planReleases = resultClient.onRelease(keys => planPreparation.release(keys))
   const planGenerations = resultClient.onGeneration(() => planPreparation.clear())
@@ -825,6 +840,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     focus: id => focusLater(() => findInWindows(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())
   })
   const jobHistory = new JobHistoryService({
+    output, notifications, results,
     api, documents, panes, groups: editorGroups, live, connections, settings, queries, targetIdOf,
     focus: id => focusLater(() => findInWindows(`[data-bq-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
@@ -999,7 +1015,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     connections,
     backend,
     editorOptions,
-    panes,
+    output,
     workspace,
     ssisStudio: ssisStudio.context,
     ssisDocuments,
@@ -1220,6 +1236,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editorGroups,
     ssisEditorGroups,
     panes,
+    output,
     ssisPanes,
     workspace,
     ssisStudio,
@@ -1298,7 +1315,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     },
     attachWindow: (target, scope = 'sql', popoutKind) => {
       const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
-      if (scope === 'sql' && popoutKind === 'panel') attached.push(follow.watchPanel(target))
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {
@@ -1325,6 +1341,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       context.dispose()
       files.dispose()
       recentFiles.dispose()
+      unbindOutput()
       queryPlans.dispose()
       planHistory.dispose()
       retainedPlans.dispose()
@@ -1525,7 +1542,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   void inspector.load()
   // The tabs the last close kept (hot exit), else the welcome query; what an earlier run or page left unsaved is offered
   // once the workbench is up.
-  const welcome = () => { if (!disposed) documents.create('SQLQuery1.sql', welcomeQueryText, 'master') }
+  const welcome = () => { if (!disposed) documents.restorePassively(() => documents.create('SQLQuery1.sql', welcomeQueryText, 'master')) }
   // Show in Job History (docs/bigquery.md, Job History): a connected project opens at once; another connects the saved
   // connection that started its jobs, with no Connect dialog, and opens once connected; one without says why.
   const showJobsWithoutTab = (projects: NonNullable<JobsWithoutTabReview['show']>) => {

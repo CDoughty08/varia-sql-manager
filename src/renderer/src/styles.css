@@ -1317,6 +1317,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .query-connection { --query-connection-start: 0px; gap: 0; }
   .query-bar-environment .status-pill.small { padding: 0 var(--varia-space-0); }
   .query-connection-divider, .query-connection .connection-swatch { display: none; }
+  /* In a three-way split the two lists can have less than 128px between them. Keep both arrows reachable. */
+  .query-connection select.ui-field { min-width: min(64px, 50%); }
+}
+@container (max-width: 240px) {
+  .query-bar-action.cancel { padding: 0; }
+  .query-bar-action .plan-menu-chevron { display: none; }
 }
 @container (min-width: 300px) {
   .query-bar-environment:has(.environment-tag:not([data-custom])) { flex-shrink: 0; }
@@ -1389,7 +1395,26 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .editor-container { flex: 1; min-width: 0; min-height: 0; overflow: clip; }
 .editor-loading { padding: 30px; color: var(--varia-emptyState-foreground); }
 .output-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--varia-panel-background); }
-.output-panel[data-output-panel="results"] { container: results-panel / inline-size; }
+.document-view.query-document { overflow: clip; }
+.query-split-host { position: relative; flex: 1; min-height: 0; min-width: 0; container: query-document / inline-size; }
+.query-split { display: flex; flex-direction: column; height: 100%; width: 100%; --sash: 5px; --output-min: var(--varia-bar); }
+.query-split > :is(.editor-container, .cross-engine-editor) { flex: 1 1 0; min-width: 0; min-height: 0; }
+.query-output-slot { min-width: 0; min-height: var(--output-min); overflow: clip;
+  flex: 0 1 clamp(min(100px, 100% - var(--sash) - 120px), calc((100% - var(--sash)) * var(--below)), max(var(--output-min), 100% - var(--sash) - 120px)); }
+.output-sash { flex: 0 0 var(--sash); cursor: row-resize; touch-action: none; user-select: none; background: linear-gradient(var(--varia-panel-border), var(--varia-panel-border)) center / 100% 1px no-repeat; }
+.output-sash:is(:focus-visible, :hover, :active) { background-color: var(--varia-sash-hoverBorder); background-image: none; outline: none; }
+.output-sash[aria-disabled="true"] { cursor: default; }
+@container query-document (width < 400px) { .query-split { --output-min: calc(2 * var(--varia-bar)); } }
+@container query-document (width >= 485px) {
+  .query-split[data-position="right"] { flex-direction: row; }
+  .query-split[data-position="right"] > .query-output-slot { flex-basis: clamp(240px, calc((100% - var(--sash)) * var(--right)), calc(100% - var(--sash) - 240px)); }
+  .query-split[data-position="right"] > .output-sash:not([aria-disabled="true"]) { cursor: col-resize; background-size: 1px 100%; }
+}
+.output-indicator { position: relative; }
+.output-indicator[data-unread]::after { content: ''; position: absolute; border-radius: 50%; width: 6px; height: 6px; right: 1px; top: 1px; background: var(--varia-focusBorder); }
+.output-indicator[data-error] { color: var(--varia-errorForeground); }
+@container (width < 1050px) { .output-indicator .query-bar-label { display: none; } }
+.output-panel { container: results-panel / inline-size; }
 /* The results head: the segmented views, the run summary, the copy and save strips and the panel menu. */
 .output-toolbar { display: flex; flex-shrink: 0; align-items: center; gap: 8px; height: var(--varia-bar); box-sizing: border-box; padding: 0 6px 0 8px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 /* Results, Messages and Execution plan: calm borderless tabs with a raised pill for the selected view. */
@@ -1499,16 +1524,42 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* A long name gives way before the progress beside it; past that the progress is cut too, never Cancel. */
 .job-strip > span:first-child { flex-shrink: 1000; }
 .output-toolbar .job-strip button, .output-toolbar .op-strip button { padding: 2px 8px; border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
-/* Give Results its own row of tools when the summary and view tabs leave too little room in the header. */
+.output-panel .output-toolbar { gap: 4px; padding-inline: 4px; }
+.output-views { min-width: 0; }
+.output-content { position: relative; }
+/* Keep size and scroll offsets for the return to Results. The grid's inherited visibility drives
+   backend reporting and hides its controls. Opacity also covers widgets with their own visibility. */
+.output-results[inert] { position: absolute; inset: 0; visibility: hidden; opacity: 0; pointer-events: none; }
+.output-position[data-axis="right"] .codicon { transform: rotate(90deg); }
+.output-tools { display: inline-flex; align-items: center; flex: none; margin-inline-start: auto; }
+/* Size independently of the anchor so moving the box away from the left edge does not resize it. */
+.output-progress { position: fixed; inset: auto; margin: 0; color: var(--varia-foreground); display: grid; gap: 6px; width: max-content; max-height: 50vh; max-width: min(480px, calc(100vw - 16px)); overflow: auto; padding: 8px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); }
+.output-progress .job-strip, .output-progress .op-strip { flex-wrap: wrap; }
+.output-progress .job-strip:not(:has(.job-done)), .output-progress .op-notice { white-space: normal; overflow-wrap: anywhere; }
+.output-panel .output-status { min-width: 0; }
+/* Keep the outcome icon whole when only a sliver of the summary fits beside the tools. */
+.output-toolbar:has(.results-toolbar) > .output-status { min-width: var(--varia-glyph-sm); container: output-summary / inline-size; }
+@container output-summary (width < 92px) {
+  .output-status > .codicon { margin-right: 0; }
+  .output-status > :not(.codicon) { position: absolute; width: 1px; height: 1px; overflow: clip; clip-path: inset(50%); }
+}
+@container results-panel (width < 800px) {
+  .output-views .badge { display: none; }
+  .output-toolbar > .output-views button { padding-inline: 4px; }
+  .output-toolbar > .job-notice { display: none; }
+}
+@container results-panel (width < 600px) {
+  .output-toolbar > .output-views > button { min-width: 0; gap: 0; padding-inline: 4px; }
+  .output-tab-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .output-views { max-width: 43%; }
+}
 @container results-panel (width < 400px) {
-  .output-panel > .output-toolbar { display: grid; grid-template-columns: minmax(0, max-content) minmax(var(--varia-glyph-sm), 1fr) auto; height: auto; min-height: var(--varia-bar); gap: var(--varia-space-1); padding-block: var(--varia-space-1); }
-  .output-toolbar > .output-views { grid-area: 1 / 1; min-width: 0; }
-  .output-toolbar > .output-views > button { min-width: 0; gap: var(--varia-space-0); padding-inline: var(--varia-space-1); }
-  .output-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .output-toolbar > :is(.output-status, .output-spacer) { grid-area: 1 / 2; min-width: 0; }
-  .output-toolbar > .pane-menu { grid-area: 1 / 3; }
+  .output-panel > .output-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: repeat(2, minmax(0, 1fr)); height: calc(2 * var(--varia-bar)); gap: 0; }
+  .output-toolbar > .output-views { grid-area: 1 / 1; max-width: none; }
+  .output-toolbar > .output-tools { grid-area: 1 / 2; }
+  .output-toolbar > :is(.output-status, .output-spacer) { grid-area: 2 / 1 / auto / -1; }
+  .output-toolbar:has(.results-toolbar) > :is(.output-status, .output-spacer) { display: none; }
   .output-toolbar > .results-toolbar { grid-area: 2 / 1 / auto / -1; padding-inline: 0; border: 0; }
-  .output-toolbar > :is(.job-strip, .op-strip) { grid-column: 1 / -1; }
   .results-search-count { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .results-toolbar[data-fold~="show"] .results-search { min-width: 0; }
   .results-toolbar[data-fold~="show"] .results-search-field { min-width: var(--varia-control); }
@@ -1530,7 +1581,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @keyframes op-pulse-b { 30% { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); } }
 .rg-op-bar { position: absolute; top: 0; left: 0; right: 0; z-index: 5; height: var(--varia-progressThin); background: var(--varia-badge-background); overflow: hidden; pointer-events: none; }
 .rg-op-bar > span { display: block; height: 100%; background: var(--varia-focusBorder); }
-.rg-cs.busy { visibility: visible; color: var(--varia-resultsGrid-headerForeground); }
+.rg-cs.busy { visibility: inherit; color: var(--varia-resultsGrid-headerForeground); }
 .rg-cs.busy > .codicon { border-radius: 50%; background: conic-gradient(var(--varia-focusBorder) var(--rg-busy, 0deg), var(--varia-badge-background) 0); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - var(--varia-progressThin)), currentColor 0); mask: radial-gradient(farthest-side, transparent calc(100% - var(--varia-progressThin)), currentColor 0); }
 .rg-cs.busy.indeterminate > .codicon { background: conic-gradient(var(--varia-focusBorder) 90deg, var(--varia-badge-background) 0); animation: oe-spin var(--varia-motion-spin) linear infinite; }
 .rg-cb { font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
@@ -1748,6 +1799,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .rg::after { content: ''; position: absolute; inset: 0; z-index: 5; pointer-events: none; }
 .rg:focus-visible::after { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .rg-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; contain: strict; outline: none; }
+/* Let each visible editor scroll independently without promoting every grid in a tall stack. */
+.output-panel :is(.rt-panel, .rs-item:only-child) [data-result-grid] > .rg-scroll,
+.output-panel .rg:focus-within > .rg-scroll { will-change: scroll-position; }
 .rg-spacer { position: relative; }
 .rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
 .rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
@@ -1765,11 +1819,18 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .rg-ct { margin-left: 6px; unicode-bidi: isolate; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 400; color: var(--varia-resultsGrid-headerDescriptionForeground); }
 .rg-ch.sel .rg-ct { color: inherit; }
 .rg-ch.rg-ch-num { text-align: right; }
-.rg-ch.rg-ch-num:has(> .rg-cf.on), .rg-ch.rg-ch-num:not(.fb):has(> .rg-cs.on) { padding-right: 22px; }
-.rg-ch.rg-ch-num.fb:has(> .rg-cs.on) { padding-right: 38px; }
+.rg-ch.rg-ch-num:where(:has(> .rg-cf.on), :not(.fb):has(> .rg-cs.on)) { padding-right: 22px; }
+.rg-ch.rg-ch-num:where(.fb:has(> .rg-cs.on)) { padding-right: 38px; }
+/* A busy sort includes the percentage. Keep its actual width clear of the label and SQL type,
+   even on a right-aligned column. The controls stay reachable when the type is clipped. */
+.rg-ch:has(> .rg-cs.busy) { display: flex; padding-right: 0; }
+.rg-ch:has(> .rg-cs.busy) > :is(.rg-cn, .rg-ct) { overflow: hidden; text-overflow: ellipsis; }
+.rg-ch:has(> .rg-cs.busy) > .rg-ct { flex-shrink: 6; }
+.rg-ch > .rg-cs.busy, .rg-ch > .rg-cs.busy + .rg-cf { position: static; flex: none; }
+.rg-ch:not(.rg-ch-num) > .rg-cs.busy, .rg-ch-num:has(> .rg-cs.busy) > .rg-cn { margin-left: auto; }
 /* A header's sort button, over the header's right end on the header's own background; unsorted, only while hovered. */
 .rg-cs { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 1px; height: 21px; padding: 0 3px; background: inherit; color: var(--varia-resultsGrid-headerDescriptionForeground); visibility: hidden; cursor: pointer; }
-.rg-ch:hover .rg-cs, .rg-cs.on { visibility: visible; }
+.rg-ch:hover .rg-cs, .rg-cs.on { visibility: inherit; }
 /* A narrow header (gridLimits.sortButtonMinWidth) keeps every click for selecting its column: only a sorted column's arrow shows. */
 .rg-ch.narrow .rg-cs { pointer-events: none; }
 .rg-ch.narrow:hover .rg-cs:not(.on):not(.busy) { visibility: hidden; }
@@ -1780,10 +1841,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .rg-cf { position: absolute; top: 0; right: 0; display: flex; align-items: center; justify-content: center; width: 18px; height: 21px; background: inherit; color: var(--varia-resultsGrid-headerDescriptionForeground); visibility: hidden; cursor: pointer; }
 .rg-ch.fb .rg-cs { right: 18px; }
 .rg-ch:not(.fb) .rg-cf { display: none; }
-.rg-ch:hover .rg-cf, .rg-cf.on { visibility: visible; }
+.rg-ch:hover .rg-cf, .rg-cf.on { visibility: inherit; }
 .rg-cf.on { color: var(--varia-resultsGrid-headerForeground); }
 /* A sorted column's idle funnel still covers the header text beside the sort button, without its glyph. */
-.rg-cs.on + .rg-cf, .rg-ch.narrow:hover .rg-cs.on + .rg-cf { visibility: visible; }
+.rg-cs.on + .rg-cf, .rg-ch.narrow:hover .rg-cs.on + .rg-cf { visibility: inherit; }
 .rg-ch:not(:hover) .rg-cs.on + .rg-cf:not(.on) > span, .rg-ch.narrow .rg-cs.on + .rg-cf:not(.on) > span { visibility: hidden; }
 .rg-ch.narrow .rg-cf { pointer-events: none; }
 .rg-ch.narrow:hover .rg-cf:not(.on) { visibility: hidden; }
@@ -2003,7 +2064,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .rg[data-orientation='transposed'] .rg-rn .rg-cs, .rg[data-orientation='transposed'] .rg-rn .rg-cf { height: 19px; }
 .rg-rn.fb .rg-cs { right: 18px; }
 .rg-rn:not(.fb) .rg-cf { display: none; }
-.rg-rn:hover .rg-cs, .rg-rn:hover .rg-cf { visibility: visible; }
+.rg-rn:hover .rg-cs, .rg-rn:hover .rg-cf { visibility: inherit; }
 .rg-rn:not(:hover) .rg-cs.on + .rg-cf:not(.on) > span { visibility: hidden; }
 .rg-rn.sel .rg-ct, .rg-rn.sel .rg-cs, .rg-rn.sel .rg-cf { color: inherit; }
 .rg-rn.hit:not(.sel), .rg-rn.cur:not(.sel) { background: var(--varia-banner-warningBackground); }
@@ -2354,7 +2415,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .retained-plan-metadata dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 8px; }
 .retained-plan-metadata dd { margin: 0; }
 .retained-plan-metadata pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.estimated-plan-context { flex: 0 0 auto; padding: 6px 8px; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
 .plan-document-tools, .plan-tools { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); }
 .plan-tools button, .plan-document-tools button { padding: 4px 8px; font-size: var(--varia-size-xs); }
 .plan-tools label { display: flex; align-items: center; gap: 4px; }
@@ -2365,6 +2425,21 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .plan-tools .plan-filter-pill-clear { display: inline-flex; align-items: center; justify-content: center; padding: 2px 6px 2px 4px; border: 0; border-left: 1px solid var(--varia-panel-border); border-radius: 0; background: transparent; color: inherit; }
 .plan-tools .plan-filter-pill-open:hover, .plan-tools .plan-filter-pill-clear:hover { background: var(--varia-list-hoverBackground); }
 .plan-document-tools button[aria-pressed="true"], .plan-tools button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+/* Wrapped controls must leave a visible graph in short query splits. Keep the estimate action next to its context. */
+.estimated-plan-context { display: flex; align-items: flex-start; gap: 8px; flex: 0 0 auto; padding: 2px 8px; max-height: 30%; overflow: auto; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
+.estimated-plan-context > span { min-width: 0; overflow-wrap: anywhere; }
+.estimated-plan-context > button { flex-shrink: 0; max-width: 40%; white-space: normal; }
+.plan-notices { display: contents; }
+.output-panel .plan-viewer { container: output-plan / size; }
+.output-panel .plan-tools { max-height: 40%; overflow: auto; }
+@container output-plan (height < 160px) {
+  .output-panel .plan-tools { max-height: min(35px, 45%); }
+}
+.output-panel .plan-body { overflow-x: auto; }
+.output-panel .plan-canvas-shell { min-width: min(36%, 160px); }
+.output-panel .plan-outline { overflow: auto; }
+.output-panel .plan-operator-tree { min-height: 48px; }
+.output-panel .plan-notices { display: block; max-height: 20%; overflow: auto; }
 .plan-body { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .plan-body > [hidden] { display: none; }
 .plan-canvas[hidden] { display: none; }
@@ -5748,7 +5823,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .multi-target-popover-hint { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 
 /* Cross-Engine Dual-Dialect Split Editor. */
-.cross-engine-editor { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: var(--varia-editor-background); }
+.cross-engine-editor { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-editor-background); }
 .cross-engine-bar { display: flex; flex: none; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-editorGroup-border); font-size: var(--varia-size-xs); }
 .cross-engine-view-toggle { display: inline-flex; align-items: center; gap: var(--varia-space-0); }
 .cross-engine-view-btn, .cross-engine-stack-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 22px; min-height: 0; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }

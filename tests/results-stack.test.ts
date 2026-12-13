@@ -367,6 +367,11 @@ describe('the stacked results', () => {
       draw()
       const stack = container!.querySelector<HTMLElement>('.rs-stack')!
       act(() => { container!.querySelector<HTMLElement>(`[data-grid="${one}"]`)!.focus() })
+      // A new user action between consuming the command and rendering must leave the old grid alone.
+      let current = true
+      act(() => { stackReveals.request('t1', pivot, undefined, () => current); current = false })
+      expect(view.collapsed.has(pivot)).toBe(true)
+      expect((document.activeElement as HTMLElement).dataset.grid).toBe(one)
       // From Result 1's grid to the Pivot of Result 3: it opens, the stack scrolls down to it, and its grid takes the focus.
       act(() => { results.focusEntry('t1', pivot); stackReveals.request('t1', pivot) })
       act(() => { stack.dispatchEvent(new Event('scroll')) })
