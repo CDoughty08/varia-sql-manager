@@ -25,6 +25,7 @@ internal sealed partial class ServerLogReader(AgentErrorLogLiveArgs? args = null
     private Read? last;
     private long generation;
     private bool managedInstance;
+    private bool enumUnsupported;
 
     /// <summary>The reader the probe runs its statements through (offline checks give one with a TestRun).</summary>
     internal AgentReader Reader { get; init; } = new();
@@ -38,16 +39,25 @@ internal sealed partial class ServerLogReader(AgentErrorLogLiveArgs? args = null
     private sealed record Read(string Key, List<Entry> Entries, bool Truncated, DateTime? ServerNow);
     private sealed record Entry(int Archive, int Place, string Key, DateTime? When, string? ProcessInfo, string? Message);
 
-    [GeneratedRegex(@"\b(?:Error:\s*\d+|Severity:\s*(?:1[6-9]|2[0-5])\b|Login failed\b|deadlock victim\b|failed with error\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\bSeverity:\s*(\d+)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SeverityPattern();
+
+    [GeneratedRegex(@"\b(?:Error:\s*\d+|Login failed\b|deadlock victim\b|failed with error\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ErrorPattern();
 
-    [GeneratedRegex(@"\b(?:Warning\b|Severity:\s*1[1-5]\b|taking longer than\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:Warning\b|taking longer than\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WarningPattern();
 
-    /// <summary>Infers a row tone from a SQL Server error log line's text (SQL Server log rows carry ProcessInfo rather than numeric ErrorLevel).</summary>
+    /// <summary>Infers a row tone from a SQL Server error log line's text (SQL Server log rows carry ProcessInfo rather than numeric ErrorLevel).
+    /// When the line carries a parsed Severity, that decides the tone (>=16 error, 11-15 warning, <=10 none); keywords apply only when no Severity is present.</summary>
     internal static string? ToneOf(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
+        if (SeverityPattern().Match(text) is { Success: true } match
+            && int.TryParse(match.Groups[1].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var severity))
+        {
+            return severity >= 16 ? "error" : severity >= 11 ? "warning" : null;
+        }
         if (ErrorPattern().IsMatch(text)) return "error";
         if (WarningPattern().IsMatch(text)) return "warning";
         return null;
@@ -105,7 +115,7 @@ internal sealed partial class ServerLogReader(AgentErrorLogLiveArgs? args = null
 
     public void Reset()
     {
-        lock (gate) { last = null; generation++; }
+        lock (gate) { last = null; generation++; enumUnsupported = false; }
     }
 
     public LiveReaderSample? Recompute(LiveDue item)
@@ -156,16 +166,50 @@ internal sealed partial class ServerLogReader(AgentErrorLogLiveArgs? args = null
                     : Failed(new AgentReadError(AgentSql.ServerClock.Id, "SQL_ERROR", 0, "The server's clock could not be read for the window."));
             }
         }
+        var checkedLogs = (now.Logs ?? []).Order().ToArray();
+        // On box SQL Server, when a date window is active and rotated archives (> 0) are checked, best-effort inspect
+        // xp_enumerrorlogs 1 so archives whose last-write timestamp predates the window are skipped without scanning them.
+        // Disabled on Managed Instance (instance timezone can differ from UTC by up to ±14h), and skipped once Linux reports NOT_SUPPORTED.
+        Dictionary<int, DateTime>? archiveDates = null;
+        bool skipEnum;
+        lock (gate) skipEnum = enumUnsupported;
+        if (since is not null && !managedInstance && !skipEnum && checkedLogs.Any(log => log > 0))
+        {
+            var (listed, listErrors) = await Reader.ReadAsync(connection, prologue, [AgentSql.ServerErrorLogs], (_, _) => null, token).ConfigureAwait(false);
+            if (listErrors is [{ Code: "NOT_SUPPORTED" }])
+            {
+                lock (gate) if (generation == readGeneration) enumUnsupported = true;
+            }
+            else if (listed.TryGetValue(AgentSql.ServerErrorLogs.Id, out var enumResult) && enumResult.Rows.Count > 0)
+            {
+                archiveDates = new Dictionary<int, DateTime>();
+                foreach (var row in enumResult.Rows)
+                {
+                    if (enumResult.Value(row, "Archive #") is { } num && Actions.ActionService.ErrorLogTime(enumResult.Value(row, "Date")) is { } date)
+                        archiveDates[Convert.ToInt32(num, CultureInfo.InvariantCulture)] = date;
+                }
+            }
+        }
         var rows = new List<Entry>();
         var allEntries = new List<Entry>();
+        var fetched = 0;
         var truncated = false;
         var allRead = true;
-        foreach (var log in (now.Logs ?? []).Order())
+        foreach (var log in checkedLogs)
         {
-            if (rows.Count >= cap) { truncated = true; allRead = false; allEntries.Clear(); break; }
+            // Allow 2 hours of slack to cover DST fall-back and xp_enumerrorlogs minute-level truncation before skipping a rotated archive.
+            if (since is { } cutoff && log > 0 && archiveDates is not null && archiveDates.TryGetValue(log, out var lastWrite) && lastWrite.AddHours(2) < cutoff)
+            {
+                allRead = false;
+                allEntries.Clear();
+                continue;
+            }
+            var remaining = cap - fetched;
+            if (remaining <= 0) { truncated = true; allRead = false; allEntries.Clear(); break; }
             var (results, refused) = await Reader.ReadAsync(connection, prologue, [statement],
-                (_, parameter) => parameter.Name switch { "@log" => log, "@search1" => now.Text, _ => null }, token).ConfigureAwait(false);
+                (_, parameter) => parameter.Name switch { "@log" => log, "@search1" => now.Text, _ => null }, token, maxRows: remaining).ConfigureAwait(false);
             if (!results.TryGetValue(statement.Id, out var result)) return Failed(refused[0]);
+            fetched += result.Rows.Count;
             truncated |= result.Truncated;
             if (result.Truncated) { allRead = false; allEntries.Clear(); }
             var count = result.Rows.Count;

@@ -3,14 +3,16 @@
 // run's rows and the details pane with the whole message, and Delete History's confirmation. Both grids are LiveGridPane (the
 // results grid's GridView, no React per row). LogViewerService keeps every state; this only draws it. AG-5b adds the SQL Server Agent
 // error logs to Select logs, their rows' grid with the selected row's message, and Recycle's confirmation.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type RefObject } from 'react'
 import { agentHistoryProbe, historyMaxStep, historyOutcomeLabels, historyOutcomes, historyRunKeyText, historyUnitLabels, historyWindows, logViewerTitle, type AgentPurgeUnit, type HistoryOutcome } from '../../../shared/agent/history'
 import { agentBanner } from '../../../shared/agent/jobs'
 import { agentLimits } from '../../../shared/agent/catalog'
 import { agentErrorLogProbe, errorLogLabel, recycleText, serverErrorLogProbe, serverRecycleText } from '../../../shared/agent/error-log'
 import { liveProbes, type LiveTone } from '../../../shared/live/catalog'
+import { localTableLimits, type LocalCell, type LocalTableData } from '../../../shared/results/local-table'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
+import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
@@ -20,13 +22,94 @@ import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import { LiveGridPane } from '../live/LiveGridPane'
-import type { LiveSnapshot } from '../live/LiveService'
+import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
 import { removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
 
 const historySpec = liveProbes[agentHistoryProbe]
 const serverLogSpec = liveProbes[serverErrorLogProbe]
+const agentLogSpec = liveProbes[agentErrorLogProbe]
+const serverLogCols = serverLogSpec.tables![0].columns
+const agentLogCols = agentLogSpec.tables![0].columns
+const serverColIndex = Object.fromEntries(serverLogCols.map((col, index) => [col.id, index])) as Record<string, number>
+const agentColIndex = Object.fromEntries(agentLogCols.map((col, index) => [col.id, index])) as Record<string, number>
+const mergedLogColumns = [{ name: 'Date' }, { name: 'Log' }, { name: 'Source' }, { name: 'Message' }, { name: 'Tone', role: 'tone' as const }] as const
+const emptyMergedTable: LocalTableData = { columns: mergedLogColumns, rows: [] }
+
+export interface MergedLogEntry {
+  readonly key: string
+  readonly date: string
+  readonly log: string
+  readonly source: string
+  readonly message: string
+  readonly tone?: string
+  readonly origin: 'server' | 'agent'
+  readonly order: number
+}
+
+function dateSortKey(date: string): { readonly ms: number; readonly text: string } {
+  const text = date.trim().replace('T', ' ')
+  const ms = Date.parse(text.includes(' ') ? text.replace(' ', 'T') : text)
+  return { ms: Number.isFinite(ms) ? ms : Number.NaN, text }
+}
+
+/** Merges SQL Server and SQL Server Agent error log rows newest-first by normalized date into one table (preserving tones
+ *  in a trailing hidden tone column, honoring Managed Instance oldestFirst truncation, and enforcing localTableLimits.textChars). */
+export function mergeErrorLogRows(
+  serverRows: readonly Omit<MergedLogEntry, 'origin' | 'order'>[],
+  agentRows: readonly Omit<MergedLogEntry, 'origin' | 'order'>[],
+  cap: number = agentLimits.logRows,
+  oldestFirst = false
+): { readonly entries: readonly MergedLogEntry[]; readonly keys: readonly string[]; readonly table: LocalTableData; readonly truncated: boolean } {
+  const combined = [
+    ...serverRows.map((row, order) => ({ entry: { ...row, origin: 'server' as const, order }, sort: dateSortKey(row.date) })),
+    ...agentRows.map((row, order) => ({ entry: { ...row, origin: 'agent' as const, order }, sort: dateSortKey(row.date) }))
+  ]
+  combined.sort((a, b) => {
+    if (Number.isFinite(a.sort.ms) && Number.isFinite(b.sort.ms) && a.sort.ms !== b.sort.ms) return b.sort.ms - a.sort.ms
+    if (b.sort.text !== a.sort.text) return b.sort.text > a.sort.text ? 1 : -1
+    return a.entry.origin === b.entry.origin ? a.entry.order - b.entry.order : a.entry.origin === 'server' ? -1 : 1
+  })
+  const rowCap = Math.min(cap, localTableLimits.rows)
+  let truncated = combined.length > rowCap
+  const sliced = truncated
+    ? (oldestFirst ? combined.slice(-rowCap) : combined.slice(0, rowCap))
+    : combined
+  // Enforce localTableLimits.textChars here so boundTable never silently drops rows without surfacing truncation.
+  const kept: MergedLogEntry[] = []
+  const rows: LocalCell[][] = []
+  let chars = 0
+  const maxCell = localTableLimits.cellChars
+  const rowCharsOf = (entry: MergedLogEntry): number =>
+    Math.min(entry.date.length, maxCell) + Math.min(entry.log.length, maxCell) + Math.min(entry.source.length, maxCell)
+    + Math.min(entry.message.length, maxCell) + (entry.tone ? Math.min(entry.tone.length, maxCell) : 0)
+  if (oldestFirst) {
+    for (let i = sliced.length - 1; i >= 0; i--) {
+      const entry = sliced[i].entry
+      const size = rowCharsOf(entry)
+      if (chars + size > localTableLimits.textChars) { truncated = true; break }
+      chars += size
+      kept.push(entry)
+    }
+    kept.reverse()
+  } else {
+    for (let i = 0; i < sliced.length; i++) {
+      const entry = sliced[i].entry
+      const size = rowCharsOf(entry)
+      if (chars + size > localTableLimits.textChars) { truncated = true; break }
+      chars += size
+      kept.push(entry)
+    }
+  }
+  for (const entry of kept) rows.push([entry.date, entry.log, entry.source, entry.message, entry.tone ?? null])
+  return {
+    entries: kept,
+    keys: kept.map(entry => entry.key),
+    table: { columns: mergedLogColumns, rows },
+    truncated
+  }
+}
 const noSubscribe = () => () => {}
 const noLive: LiveSnapshot = { status: 'connecting', probes: {}, connectionId: '' }
 const noLiveSnapshot = () => noLive
@@ -419,6 +502,164 @@ function ErrorLogPane({ documentId, state }: { readonly documentId: string; read
   </section>
 }
 
+/** Unified date-ordered grid when both SQL Server and SQL Server Agent error logs are checked (QOL-15). */
+function MergedLogPane({ documentId, state }: { readonly documentId: string; readonly state: LogViewerState }) {
+  const service = useWorkbench().logViewer
+  const serverHandle = service.serverErrorLogHandle(documentId)
+  const agentHandle = service.errorLogHandle(documentId)
+  useSyncExternalStore(serverHandle?.subscribe ?? noSubscribe, serverHandle?.getSnapshot ?? noLiveSnapshot, serverHandle?.getSnapshot ?? noLiveSnapshot)
+  useSyncExternalStore(agentHandle?.subscribe ?? noSubscribe, agentHandle?.getSnapshot ?? noLiveSnapshot, agentHandle?.getSnapshot ?? noLiveSnapshot)
+  const serverTable = serverHandle?.table(serverErrorLogProbe, 0)
+  const agentTable = agentHandle?.table(agentErrorLogProbe, 0)
+  const serverFailed = service.serverErrorLogFailure(documentId)
+  const agentFailed = service.errorLogFailure(documentId)
+  const serverHasFailure = Boolean(serverFailed)
+  const agentHasFailure = Boolean(agentFailed)
+  const bothFailed = serverHasFailure && agentHasFailure
+  const oldestFirst = state.engine === 'managedInstance' || (state.profile.status === 'ready' && state.profile.profile.platform === 'managedInstance')
+  const [merged, setMerged] = useState<{
+    readonly entries: readonly MergedLogEntry[]
+    readonly keys: readonly string[]
+    readonly table: LocalTableData
+    readonly truncated: boolean
+    readonly loaded: boolean
+  }>({
+    entries: [], keys: [], table: emptyMergedTable, truncated: false, loaded: false
+  })
+  const [selectedKey, setSelectedKey] = useState<string | undefined>()
+  const [copied, setCopied] = useState(false)
+  const seqRef = useRef(0)
+  const entriesRef = useRef(merged.entries)
+  entriesRef.current = merged.entries
+  const serverCacheRef = useRef<{ table?: LiveTable; rows: readonly Omit<MergedLogEntry, 'origin' | 'order'>[] }>({ rows: [] })
+  const agentCacheRef = useRef<{ table?: LiveTable; rows: readonly Omit<MergedLogEntry, 'origin' | 'order'>[] }>({ rows: [] })
+  useEffect(() => {
+    const seq = ++seqRef.current
+    const readServer = async (): Promise<readonly Omit<MergedLogEntry, 'origin' | 'order'>[]> => {
+      if (serverHasFailure || !serverTable || serverTable.descriptor.rowsAvailable <= 0) {
+        serverCacheRef.current = { table: serverHasFailure ? undefined : serverTable, rows: [] }
+        return []
+      }
+      if (serverCacheRef.current.table === serverTable) return serverCacheRef.current.rows
+      try {
+        const count = Math.min(serverTable.descriptor.rowsAvailable, agentLimits.logRows)
+        const cols = serverLogCols.length
+        const win = await serverTable.handle.getWindow(0, count, { colStart: 0, colEnd: cols, display: true })
+        const out: Omit<MergedLogEntry, 'origin' | 'order'>[] = []
+        for (let r = 0; r < win.count; r++) {
+          const at = (id: string) => win.text[r * cols + serverColIndex[id]] ?? ''
+          const tone = at('logTone')
+          out.push({
+            key: 'server:' + at('logKey'), date: at('logDate'), log: `SQL Server · ${at('logSource') || 'Current'}`,
+            source: at('logProcessInfo') || 'Server', message: at('logMessage'), ...tone ? { tone } : {}
+          })
+        }
+        serverCacheRef.current = { table: serverTable, rows: out }
+        return out
+      } catch {
+        // Transient table release between samples; keep the healthy source rendering and wait for next sample.
+        return serverCacheRef.current.rows
+      }
+    }
+    const readAgent = async (): Promise<readonly Omit<MergedLogEntry, 'origin' | 'order'>[]> => {
+      if (agentHasFailure || !agentTable || agentTable.descriptor.rowsAvailable <= 0) {
+        agentCacheRef.current = { table: agentHasFailure ? undefined : agentTable, rows: [] }
+        return []
+      }
+      if (agentCacheRef.current.table === agentTable) return agentCacheRef.current.rows
+      try {
+        const count = Math.min(agentTable.descriptor.rowsAvailable, agentLimits.logRows)
+        const cols = agentLogCols.length
+        const win = await agentTable.handle.getWindow(0, count, { colStart: 0, colEnd: cols, display: true })
+        const out: Omit<MergedLogEntry, 'origin' | 'order'>[] = []
+        for (let r = 0; r < win.count; r++) {
+          const at = (id: string) => win.text[r * cols + agentColIndex[id]] ?? ''
+          const tone = at('logTone')
+          out.push({
+            key: 'agent:' + at('logKey'), date: at('logDate'), log: `Agent · ${at('logSource') || 'Current'}`,
+            source: at('logType') || 'Message', message: at('logMessage'), ...tone ? { tone } : {}
+          })
+        }
+        agentCacheRef.current = { table: agentTable, rows: out }
+        return out
+      } catch {
+        return agentCacheRef.current.rows
+      }
+    }
+    void Promise.all([readServer(), readAgent()]).then(([serverRows, agentRows]) => {
+      if (seqRef.current !== seq) return
+      const next = mergeErrorLogRows(serverRows, agentRows, agentLimits.logRows, oldestFirst)
+      const serverReady = serverHasFailure || Boolean(serverTable)
+      const agentReady = agentHasFailure || Boolean(agentTable)
+      setMerged({ ...next, loaded: serverReady && agentReady })
+    })
+  }, [serverTable, agentTable, serverHasFailure, agentHasFailure, oldestFirst])
+  const handleActiveRow = useCallback((row: number | undefined) => {
+    const list = entriesRef.current
+    setSelectedKey(row !== undefined && row >= 0 && row < list.length ? list[row].key : undefined)
+  }, [])
+  const entry = !bothFailed && selectedKey !== undefined ? merged.entries.find(item => item.key === selectedKey) : undefined
+  const entryKey = entry?.key
+  const activeEntryKeyRef = useRef(entryKey)
+  useEffect(() => {
+    activeEntryKeyRef.current = entryKey
+    return () => { activeEntryKeyRef.current = undefined }
+  }, [entryKey])
+  useEffect(() => setCopied(false), [entryKey])
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1500)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+  if (!serverHandle && !agentHandle) return null
+  const bothFailedMessage = serverFailed && agentFailed
+    ? (serverFailed.message === agentFailed.message
+      ? serverFailed.message
+      : `SQL Server error log: ${serverFailed.message} SQL Server Agent error log: ${agentFailed.message}`)
+    : undefined
+  const partialFailure = !bothFailed
+    ? (serverFailed ? { label: 'SQL Server error log', message: serverFailed.message }
+      : agentFailed ? { label: 'SQL Server Agent error log', message: agentFailed.message } : undefined)
+    : undefined
+  const truncated = Boolean((!serverHasFailure && serverTable?.descriptor.truncated) || (!agentHasFailure && agentTable?.descriptor.truncated) || merged.truncated)
+  const copy = () => {
+    if (!entry) return
+    const keyAtCopy = entry.key
+    void window.varia.writeClipboardText(entry.message).then(
+      result => { if (activeEntryKeyRef.current === keyAtCopy) setCopied(result.ok) },
+      () => { if (activeEntryKeyRef.current === keyAtCopy) setCopied(false) }
+    )
+  }
+  return <section className="lfv-errorlog lfv-mergedlog" aria-label="SQL Server and Agent error logs">
+    <div className="lfv-grid">
+      {bothFailed && bothFailedMessage ? <InlineError role="status" message={bothFailedMessage} code={serverFailed?.code ?? agentFailed?.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
+        : <>
+          <LocalGrid table={merged.table} label="Error logs" preset="page" state={service.gridState(documentId, 'mergedLog')}
+            toneLabel={toneLabel} rowKeys={merged.keys} onActiveRow={handleActiveRow} empty="" />
+          {merged.loaded && merged.entries.length === 0 && <EmptyState className="lfv-empty" icon="output" title={state.text.trim() ? 'No log rows match the filters' : 'No log rows'}
+            detail={state.text.trim() || state.days !== undefined ? 'Widen the window or clear the message text to see more of the log.' : 'The checked error logs are empty.'} />}
+        </>}
+    </div>
+    {partialFailure && <div className="lfv-note" role="status">
+      <span>{`${partialFailure.label}: ${partialFailure.message}`}</span>{' '}
+      <button type="button" className="lfv-removed-action" onClick={() => service.refresh(documentId)}>Retry</button>
+    </div>}
+    {!bothFailed && truncated && <p className="lfv-note" role="note">{oldestFirst
+      ? `Only the oldest ${formatCount(agentLimits.logRows)} merged log rows were kept (Managed Instance reads its logs oldest first): narrow the window or the message text to see newer rows.`
+      : `Only the newest ${formatCount(agentLimits.logRows)} merged log rows were kept: narrow the window or the message text, or check fewer logs, to see older rows.`}</p>}
+    {!bothFailed && entry && <div className="lfv-details" role="region" aria-label="Log row details">
+      <div className="lfv-details-head">
+        <strong>{entry.source || 'Message'}</strong>
+        <span className="lfv-details-meta agent-mono">{[entry.log, entry.date].filter(Boolean).join(' · ')}</span>
+        <button type="button" className="lfv-copy-btn" data-copied={copied || undefined} onClick={copy} aria-label="Copy the log message" title="Copy the log message">
+          <Icon name={copied ? 'check' : 'copy'} />{copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre className="lfv-message" tabIndex={0}>{entry.message || '(No message)'}</pre>
+    </div>}
+  </section>
+}
+
 /** Delete History's confirmation: the jobs, all or only older rows, and that it cannot be undone. Cancel takes focus. */
 function DeleteDialog({ documentId, state }: { readonly documentId: string; readonly state: LogViewerState }) {
   const service = useWorkbench().logViewer
@@ -459,8 +700,10 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const state = documents[documentId]
   const handle = service.handle(documentId)
   const serverHandle = service.serverErrorLogHandle(documentId)
+  const agentLogHandle = service.errorLogHandle(documentId)
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const serverLive = useSyncExternalStore(serverHandle?.subscribe ?? noSubscribe, serverHandle?.getSnapshot ?? noLiveSnapshot, serverHandle?.getSnapshot ?? noLiveSnapshot)
+  const agentLogLive = useSyncExternalStore(agentLogHandle?.subscribe ?? noSubscribe, agentLogHandle?.getSnapshot ?? noLiveSnapshot, agentLogHandle?.getSnapshot ?? noLiveSnapshot)
   const [copied, setCopied] = useState(false)
   const [sourcesOpen, setSourcesOpen] = useState(true)
   const [textDrafting, setTextDrafting] = useState(false)
@@ -562,12 +805,27 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
     : !state.hasAgent ? 'SQL Server error log'
     : 'Job history'
   const usingServerProbe = !state.hasAgent || (none && serverLogs && !logs)
-  const activeProbe = usingServerProbe ? serverLive.probes[serverErrorLogProbe] : probe
-  const activeEnded = usingServerProbe ? false : !!end
-  const stale = !activeEnded && (activeProbe?.state === 'stale' || (activeProbe?.state === 'failing' && !activeProbe.error?.tables)) ? { since: activeProbe?.lastSampleAt ?? Date.now() } : undefined
+  const usingAgentLogProbe = state.hasAgent && none && logs && !serverLogs
+  const usingMergedLogProbes = state.hasAgent && none && serverLogs && logs
+  const serverProbeState = serverLive.probes[serverErrorLogProbe]
+  const agentLogProbeState = agentLogLive.probes[agentErrorLogProbe]
+  const isProbeDegraded = (p: typeof serverProbeState) => p?.state === 'stale' || (p?.state === 'failing' && !p.error?.tables)
+  const mergedUseAgent = usingMergedLogProbes && !isProbeDegraded(serverProbeState) && (isProbeDegraded(agentLogProbeState) || !serverHandle)
+  const activeProbe = usingServerProbe ? serverProbeState
+    : usingAgentLogProbe ? agentLogProbeState
+    : usingMergedLogProbes ? (mergedUseAgent ? agentLogProbeState : serverProbeState)
+    : probe
+  const activeEnded = (usingServerProbe || usingAgentLogProbe || usingMergedLogProbes) ? false : !!end
+  const stale = !activeEnded && isProbeDegraded(activeProbe) ? { since: activeProbe?.lastSampleAt ?? Date.now() } : undefined
   const pill = usingServerProbe
     ? (serverHandle ? probePillStatus(serverLive, serverErrorLogProbe, serverLogSpec.intervalMs.default) : { state: 'paused' as const, intervalMs: serverLogSpec.intervalMs.default })
-    : probePillStatus(live, agentHistoryProbe, historySpec.intervalMs.default)
+    : usingAgentLogProbe
+      ? (agentLogHandle ? probePillStatus(agentLogLive, agentErrorLogProbe, agentLogSpec.intervalMs.default) : { state: 'paused' as const, intervalMs: agentLogSpec.intervalMs.default })
+      : usingMergedLogProbes
+        ? (mergedUseAgent
+          ? (agentLogHandle ? probePillStatus(agentLogLive, agentErrorLogProbe, agentLogSpec.intervalMs.default) : { state: 'paused' as const, intervalMs: agentLogSpec.intervalMs.default })
+          : (serverHandle ? probePillStatus(serverLive, serverErrorLogProbe, serverLogSpec.intervalMs.default) : { state: 'paused' as const, intervalMs: serverLogSpec.intervalMs.default }))
+        : probePillStatus(live, agentHistoryProbe, historySpec.intervalMs.default)
   const crumbArea = usingServerProbe ? 'Management' : 'SQL Server Agent'
   const tools = <>
     <button ref={sourcesToggleRef} type="button" className="document-verb lfv-sources-toggle" aria-pressed={sourcesOpen}
@@ -588,10 +846,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
         <button type="button" aria-label="Close the Delete History result" onClick={() => service.closeDeleted(documentId)}><Icon name="close" /></button>
       </div>}
     </div>}
-    {end && state.engine === 'cloud' ? <div className="lfv-ended">
-      {end.denied ? <div role="status"><EmptyState icon="lock" title="No access to SQL Server Agent" detail={end.message} /></div>
-        : <InlineError role="status" message={end.message} code={end.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
-    </div> : <ResizableSplit className="lfv-body" side="left" storageKey="agent.lfv.sources" defaultWidth={236} minWidth={188} maxWidth={380} minOtherWidth={460}
+    <ResizableSplit className="lfv-body" side="left" storageKey="agent.lfv.sources" defaultWidth={236} minWidth={188} maxWidth={380} minOtherWidth={460}
       railOpen={sourcesOpen} label="Resize Select logs" railLabel="Select logs" railClassName="lfv-sources" mainClassName="lfv-main"
       rail={<Sources documentId={documentId} state={state} railRef={railRef} onFocusCapture={handleRailFocus} onBlurCapture={handleRailBlur} />}>
       {failure && <InlineError role="status" message={failure.message} code={failure.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
@@ -637,8 +892,10 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
               actions={filtersOn ? [{ label: 'Clear filters', run: () => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }, primary: true }] : []} />}
           </>}
       </div>}
-      {serverLogs && <ServerLogPane documentId={documentId} state={state} />}
-      {logs && <ErrorLogPane documentId={documentId} state={state} />}
+      {serverLogs && logs ? <MergedLogPane documentId={documentId} state={state} />
+        : serverLogs ? <ServerLogPane documentId={documentId} state={state} />
+        : logs ? <ErrorLogPane documentId={documentId} state={state} />
+        : null}
       {!none && runs?.descriptor.truncated && <p className="lfv-note" role="note">{state.skipped
         ? `The checked jobs read first filled the ${formatCount(agentLimits.historyRows)}-row limit, so ${formatCount(state.skipped)} checked ${state.skipped === 1 ? 'job was' : 'jobs were'} not read: check fewer jobs or narrow the window.`
         : `Only the newest ${formatCount(agentLimits.historyRows)} history rows were read: narrow the window or check fewer jobs to see older runs.`}</p>}
@@ -676,7 +933,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
             : <LiveGridPane key={runKey} live={handle!} probe={agentHistoryProbe} table={1} label="Run steps" toneLabel={toneLabel} state={service.gridState(documentId, 1)} onGrid={grid => service.attachSteps(documentId, grid)} />}
         </ResizableSplit>
       </section>}
-    </ResizableSplit>}
+    </ResizableSplit>
     <DeleteDialog documentId={documentId} state={state} />
     <RecycleDialog documentId={documentId} state={state} />
     <ServerRecycleDialog documentId={documentId} state={state} />

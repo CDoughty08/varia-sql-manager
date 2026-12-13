@@ -222,7 +222,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   private readonly errorHandles = new Map<string, { readonly handle: LiveHandle; args: string; sqlKey: string; hadDays: boolean }>()
   private readonly entryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly logReads = new Map<string, number>()
-  private readonly serverErrorHandles = new Map<string, { readonly handle: LiveHandle; args: string; sqlKey: string; hadDays: boolean }>()
+  private readonly serverErrorHandles = new Map<string, { readonly handle: LiveHandle; args: string; sqlKey: string; days: number | undefined }>()
   private readonly serverEntryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly serverLogReads = new Map<string, number>()
   private readonly targetBindings: CustomDocumentTargets
@@ -240,7 +240,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
 
   get(id: string | undefined): LogViewerState | undefined { return id === undefined ? undefined : this.getSnapshot().documents[id] }
   handle(id: string): LiveHandle | undefined { return this.handles.get(id) }
-  gridState(id: string, table: number | 'log' | 'serverLog'): LiveGridState {
+  gridState(id: string, table: number | 'log' | 'serverLog' | 'mergedLog'): LiveGridState {
     const key = `${id}:${table}`
     let state = this.gridStates.get(key)
     if (!state) this.gridStates.set(key, state = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false })
@@ -991,7 +991,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (probe?.error && probe.state !== 'fresh' && probe.state !== 'limited') return { code: probe.error.code, message: probe.error.message }
     if (snapshot.status === 'ended' && (snapshot.ended ? snapshot.ended.ended === 'failed' : !!snapshot.error)) {
       const code = snapshot.ended?.code ?? snapshot.error?.code
-      return { ...code ? { code } : {}, message: snapshot.ended?.message ?? snapshot.error?.message ?? logViewerText.failed }
+      return { ...code ? { code } : {}, message: snapshot.ended?.message ?? snapshot.error?.message ?? 'The Log File Viewer stopped reading the SQL Server error log.' }
     }
     return undefined
   }
@@ -1052,6 +1052,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.errorHandles.get(id)?.handle.dispose()
     this.errorHandles.delete(id)
     this.gridStates.delete(`${id}:log`)
+    this.gridStates.delete(`${id}:mergedLog`)
   }
 
   /** agent.errorLogs: the logs Select logs lists (sysadmin; Current alone where the server lists none). */
@@ -1166,7 +1167,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (probe?.error && probe.state !== 'fresh' && probe.state !== 'limited') return { code: probe.error.code, message: probe.error.message }
     if (snapshot.status === 'ended' && (snapshot.ended ? snapshot.ended.ended === 'failed' : !!snapshot.error)) {
       const code = snapshot.ended?.code ?? snapshot.error?.code
-      return { ...code ? { code } : {}, message: snapshot.ended?.message ?? snapshot.error?.message ?? logViewerText.failed }
+      return { ...code ? { code } : {}, message: snapshot.ended?.message ?? snapshot.error?.message ?? 'The Log File Viewer stopped reading the SQL Server error log.' }
     }
     return undefined
   }
@@ -1228,13 +1229,15 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (!state.connectionId) return
     const text = JSON.stringify(args)
     const sqlKey = JSON.stringify({ logs: args.logs, text: args.text })
-    const hadDays = args.days !== undefined
+    const days = args.days
     if (entry) {
       if (entry.args === text) return
-      const sqlChanged = entry.sqlKey !== sqlKey || (!entry.hadDays && hadDays) || !!entry.handle.table(serverErrorLogProbe, 0)?.descriptor.truncated
+      const hasRotatedArchive = args.logs.some(log => log > 0)
+      const windowWidened = days === undefined ? entry.days !== undefined : entry.days !== undefined && days > entry.days
+      const sqlChanged = entry.sqlKey !== sqlKey || (entry.days === undefined && days !== undefined) || (hasRotatedArchive && windowWidened) || !!entry.handle.table(serverErrorLogProbe, 0)?.descriptor.truncated
       entry.args = text
       entry.sqlKey = sqlKey
-      entry.hadDays = hadDays
+      entry.days = days
       entry.handle.setArgs(args, sqlChanged && this.live(id) ? { refresh: true } : undefined)
       if (this.live(id)) {
         const status = entry.handle.getSnapshot().status
@@ -1247,13 +1250,14 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const handle = this.options.live.open({
       connectionId: state.connectionId, source: serverErrorLogSource, args, probes: [{ probe: serverErrorLogProbe, intervalMs: serverLogSpec.intervalMs.default }]
     }, { ...owner, connectionId })
-    this.serverErrorHandles.set(id, { handle, args: text, sqlKey, hadDays })
+    this.serverErrorHandles.set(id, { handle, args: text, sqlKey, days })
   }
   private closeServerErrorLog(id: string): void {
     this.attachServerEntries(id, undefined)
     this.serverErrorHandles.get(id)?.handle.dispose()
     this.serverErrorHandles.delete(id)
     this.gridStates.delete(`${id}:serverLog`)
+    this.gridStates.delete(`${id}:mergedLog`)
   }
 
   /** agent.errorLogs (source: 'server'): the SQL Server error logs Select logs lists (Current alone where the server lists none). */
@@ -1397,6 +1401,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.gridStates.delete(`${id}:1`)
     this.gridStates.delete(`${id}:log`)
     this.gridStates.delete(`${id}:serverLog`)
+    this.gridStates.delete(`${id}:mergedLog`)
     this.publish({ documents: Object.fromEntries(Object.entries(this.getSnapshot().documents).filter(([key]) => key !== id)) })
   }
 

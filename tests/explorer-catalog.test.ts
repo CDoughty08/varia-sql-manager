@@ -357,7 +357,13 @@ describe('Object Explorer catalogue', () => {
     const label = (item: { readonly folder: FolderId } | { readonly singleton: NodeKind }) => 'folder' in item ? folderSpecs[item.folder].label : kindSpecs[item.singleton].title
     // The server's Agent node follows its folders (SSMS: after Integration Services Catalogs), only where Agent runs.
     expect(childrenFor('server', undefined, windows).map(label)).toEqual(['Databases', 'Security', 'Server Objects', 'Management', 'Integration Services Catalogs', 'SQL Server Agent'])
-    expect(childrenFor('server', undefined, managed).map(label).at(-1)).toBe('SQL Server Agent')
+    expect(childrenFor('server', undefined, managed).map(label)).toEqual(['Databases', 'Security', 'Server Objects', 'Management', 'Integration Services Catalogs', 'SQL Server Agent'])
+    expect(folderServed('management', managed)).toBe(true)
+    expect(folderServed('sqlServerLogs', managed)).toBe(true)
+    expect(folderServed('management', express)).toBe(true)
+    expect(folderServed('sqlServerLogs', express)).toBe(true)
+    expect(folderServed('management', azure)).toBe(false)
+    expect(folderServed('sqlServerLogs', azure)).toBe(false)
     for (const profile of [express, azure]) expect(childrenFor('server', undefined, profile).map(label), String(profile.edition)).not.toContain('SQL Server Agent')
     // Job Activity Monitor sits between Jobs and Alerts; Linux has no alerts, Managed Instance no alerts or proxies.
     expect(childrenFor('agent', undefined, windows).map(label)).toEqual(['Jobs', 'Job Activity Monitor', 'Alerts', 'Operators', 'Proxies', 'Error Logs'])

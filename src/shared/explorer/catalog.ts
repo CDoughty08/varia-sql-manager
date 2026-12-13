@@ -289,6 +289,8 @@ const folderData: { readonly [F in FolderId]: Omit<FolderSpec, 'id'> } = {
   backupDevices: { label: 'Backup Devices', owner: 'server', parent: 'serverObjects', order: 1, list: 'backupDevices', rows: ['backupDevice'] },
   linkedServers: { label: 'Linked Servers', owner: 'server', parent: 'serverObjects', order: 3, list: 'linkedServers', rows: ['linkedServer'], filter: named },
   serverTriggers: { label: 'Triggers', owner: 'server', parent: 'serverObjects', order: 4, list: 'serverTriggers', rows: ['serverTrigger'] },
+  // Explorer `serverOnly` (`['box']`) includes box SQL Server, Express, and Azure SQL Managed Instance (engineOf(8) === 'box');
+  // Recycle SQL Server Error Log is gated separately via `explorerServerEngine == 'box'` (ServerEngine excludes managedInstance).
   management: { label: 'Management', owner: 'server', order: 7, engines: serverOnly },
   sqlServerLogs: { label: 'SQL Server Logs', owner: 'server', parent: 'management', order: 6, engines: serverOnly, list: 'serverErrorLogs', rows: ['serverErrorLog'] },
 

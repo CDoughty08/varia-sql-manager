@@ -520,14 +520,19 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   sysadmin and SQLAgentOperatorRole it is offered only with EXECUTE on `sp_purge_jobhistory`, and msdb lets such a login delete only
   its own jobs' history; msdb's 14392 is `PERMISSION_DENIED` and Agent XPs off `AGENT_STOPPED`. Agent stopped is the same banner as Job Activity
   Monitor's.
-- **SQL Server & Agent error logs** (`server.errorLog`, `agent.errorLog`, `agent.errorLogs`). The unified Log File Viewer
-  offers a **Log sources** checkboxes rail (`SQL Server`, `SQL Server Agent`, `Job History`) so you can inspect and filter SQL
-  Server Error Logs, SQL Server Agent Error Logs, and Job History together using the shared window and message text filters.
+- **SQL Server & Agent error logs** (`server.errorLog`, `agent.errorLog`, `agent.errorLogs`). The Log File Viewer
+  offers a **Log sources** checkboxes rail (`SQL Server`, `SQL Server Agent`, `Job History`) sharing the window and message
+  text filters. When both SQL Server and Agent error logs are checked, their rows merge newest first by date into one error
+  log grid (`Date`, `Log`, `Source`, `Message`) with one **Log row details** pane; Job History runs stay in their own grid
+  because their columns differ (duration, steps, outcome).
   - **SQL Server Error Logs** (`server.errorLog`, `agent.errorLogs` with `source: 'server'`, `xp_enumerrorlogs 1` / `xp_readerrorlog <log>, 1`):
     Available under **Management › SQL Server Logs** in Object Explorer and inside the Log File Viewer on SQL Server box editions
     (including **SQL Server Express**, where SQL Server Agent sources are disabled) and Azure SQL Managed Instance (gated off Azure
-    SQL Database). Rows map `(LogDate, ProcessInfo, Text)` newest first across checked archives (with Managed Instance oldest-first
-    truncation notice via `sp_readmierrorlog`, and Linux `xp_enumerrorlogs` fallback to Current alone). **Recycle SQL Server Error Log…**
+    SQL Database). Rows map `(LogDate, ProcessInfo, Text)` newest first across checked archives under one shared `logRows` read
+    budget (skipping rotated archives whose `xp_enumerrorlogs 1` last-write date predates the active date window; with Managed
+    Instance oldest-first truncation notice via `sp_readmierrorlog`, and Linux `xp_enumerrorlogs` fallback to Current alone). Row
+    tones classify parsed `Severity:` first (`>= 16` error, `11–15` warning, `<= 10` none) and fall back to keyword heuristics only
+    when no severity is present. **Recycle SQL Server Error Log…**
     runs `master.dbo.sp_cycle_errorlog` via `ActionService` (`recycleServerErrorLog`, target `server`) behind a destructive Cancel-focused
     confirmation on box SQL Server only (refused on Managed Instance and Azure SQL Database), then reloads Management › SQL Server Logs.
   - **Agent error logs** (`agent.errorLog`, `agent.errorLogs`). For sysadmin, Select logs lists SQL Server Agent's error logs
@@ -677,7 +682,7 @@ docs/agent-plan.md (AG-10 to AG-16) or to its Later row.
 | An SSIS execution messages view for the job history's SSIS link (a query window today) | AG-13 |
 | Schedules timeline; schedule occurrences across midnight and for every N months; an Agent live suite for schedules | AG-14 |
 | Activity Monitor sessions that link to the job they run | AG-16 |
-| Manage Job Categories; multi-server targets (MSX/TSX); Script Action to Job; output file and table log viewers; SQL Server Logs and Database Mail in the Log File Viewer; Agent Properties' Advanced, Alert System, Job System and Connection pages and the fail-safe operator; the operator's History page; Error Logs' Configure; WMI alert editing; Copy to another server; New Job templates; Elastic Jobs | Later |
+| Manage Job Categories; multi-server targets (MSX/TSX); Script Action to Job; output file and table log viewers; Database Mail in the Log File Viewer; Agent Properties' Advanced, Alert System, Job System and Connection pages and the fail-safe operator; the operator's History page; Error Logs' Configure; WMI alert editing; Copy to another server; New Job templates; Elastic Jobs | Later |
 | SSMS's Start PowerShell, Reports and Policies items on Agent nodes | Not planned (Varia has none of them on any node) |
 
 AG-4's Script As output still waits for SSMS goldens from an SSMS run (the owner's); it is compared with SMO's own
