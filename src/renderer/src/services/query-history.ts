@@ -12,7 +12,7 @@ import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
-import { isQueryDocument } from '../documents'
+import { isQueryDocument, type QueryDocument } from '../documents'
 import type { DocumentService } from './documents'
 
 export interface QueryHistoryFilters {
@@ -73,7 +73,7 @@ export interface QueryHistoryConnectionsAdapter {
 
 export interface QueryHistoryServiceOptions {
   readonly api: Partial<Pick<VariaApi, 'queryHistory' | 'writeClipboardText'>>
-  readonly documents: Pick<DocumentService, 'registerProvider' | 'openCustom' | 'get' | 'activate' | 'create' | 'newQuery' | 'update' | 'getSnapshot' | 'subscribe' | 'getText' | 'insertAtCaret' | 'focusActive'>
+  readonly documents: Pick<DocumentService, 'registerProvider' | 'openCustom' | 'get' | 'activate' | 'create' | 'newQuery' | 'update' | 'getSnapshot' | 'subscribe' | 'getText' | 'revision' | 'insertAtCaret' | 'focusActive'>
   readonly connections: QueryHistoryConnectionsAdapter
   readonly settings: QueryHistorySettingsAdapter
   readonly notifications?: Pick<NotificationService, 'notify'>
@@ -85,9 +85,17 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
   private readonly docSub: () => void
   private readonly settingsSub: () => void
   private readonly focusFn: (id: string) => void
+  private insertTarget?: {
+    readonly activeId: string
+    readonly id: string | undefined
+    readonly activePane: QueryDocument['activePane']
+    readonly crossView: QueryDocument['crossView']
+  }
   private disposed = false
   private listSeq = 0
   private detailSeq = 0
+  private readonly pendingReads = new Map<string, ReturnType<QueryHistoryApi['get']>>()
+  private readonly inserts = new Map<string, { target: QueryHistoryService['insertTarget']; revision: number | undefined; promise: Promise<boolean> }>()
   private hasLoaded = false
   private visibleCount = 0
   private dirtyWhileHidden = false
@@ -159,24 +167,24 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     const snap = this.options.documents.getSnapshot()
     const active = snap.documents.find(doc => doc.id === snap.activeId)
     const current = this.getSnapshot()
-    if (active && isQueryDocument(active)) {
-      if (current.lastSqlDocumentId !== active.id) {
-        this.publish({ ...current, lastSqlDocumentId: active.id })
-      }
-      return
+    const preferred = current.lastSqlDocumentId
+    const target = active && isQueryDocument(active) ? active
+      : (preferred ? snap.documents.find(doc => doc.id === preferred && isQueryDocument(doc)) : undefined)
+        ?? snap.documents.find(doc => isQueryDocument(doc))
+    // Replacing the token on every destination change also detects a switch away and back during a read.
+    const previous = this.insertTarget
+    // With no query open, moving among tools doesn't change the destination of the new-tab fallback.
+    if (!previous || (target && previous.activeId !== snap.activeId) || previous.id !== target?.id ||
+      previous.activePane !== target?.activePane || previous.crossView !== target?.crossView) {
+      this.insertTarget = { activeId: snap.activeId, id: target?.id, activePane: target?.activePane, crossView: target?.crossView }
     }
-    if (current.lastSqlDocumentId && !snap.documents.some(doc => doc.id === current.lastSqlDocumentId && isQueryDocument(doc))) {
-      const fallback = snap.documents.find(doc => isQueryDocument(doc))?.id
-      this.publish({ ...current, lastSqlDocumentId: fallback })
-    }
+    if (preferred !== target?.id) this.publish({ ...current, lastSqlDocumentId: target?.id })
   }
 
   /** Resolves the most recently active open SQL query document for Insert at Caret and Diff with Active Tab. */
   targetSqlDocument(): { readonly id: string; readonly name: string; readonly text: string } | undefined {
-    const snap = this.options.documents.getSnapshot()
-    const preferredId = this.getSnapshot().lastSqlDocumentId
-    const doc = (preferredId ? snap.documents.find(item => item.id === preferredId && isQueryDocument(item)) : undefined)
-      ?? snap.documents.find(item => isQueryDocument(item))
+    const id = this.insertTarget?.id
+    const doc = id && this.options.documents.get(id)
     if (!doc) return undefined
     return { id: doc.id, name: doc.name, text: this.options.documents.getText(doc.id) }
   }
@@ -409,13 +417,22 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     if (entryId) void this.loadSelectedSql(entryId)
   }
 
+  /** Share the selected entry's read with immediate actions. Never retain a settled SQL payload here. */
+  private readEntry(api: QueryHistoryApi, entryId: string): ReturnType<QueryHistoryApi['get']> {
+    const pending = this.pendingReads.get(entryId)
+    if (pending) return pending
+    const promise = api.get(entryId).finally(() => this.pendingReads.delete(entryId))
+    this.pendingReads.set(entryId, promise)
+    return promise
+  }
+
   private async loadSelectedSql(entryId: string): Promise<void> {
     const api = this.historyApi
     if (!api || this.disposed) return
     const seq = ++this.detailSeq
     this.publish({ ...this.getSnapshot(), selectedSqlLoading: true, selectedSqlError: undefined })
     try {
-      const response = await api.get(entryId)
+      const response = await this.readEntry(api, entryId)
       if (this.disposed || seq !== this.detailSeq || this.getSnapshot().selectedId !== entryId) return
       if (!response.ok) {
         this.publish({ ...this.getSnapshot(), selectedSqlLoading: false, selectedSqlError: response.error })
@@ -521,15 +538,34 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     }
     const api = this.historyApi
     if (!api) return { entry }
-    const response = await api.get(entryId)
-    if (!response.ok || !response.value) return { entry }
-    return { entry: response.value, sql: response.value.sqlText }
+    const seq = this.detailSeq
+    try {
+      const response = await this.readEntry(api, entryId)
+      if (response.ok && response.value) {
+        const snapshot = this.getSnapshot()
+        if (!this.disposed && seq === this.detailSeq && snapshot.selectedId === entryId && snapshot.selectedSqlError) {
+          this.publish({ ...snapshot, selectedSql: response.value.sqlText, selectedSqlLoading: false, selectedSqlError: undefined })
+        }
+        return { entry: response.value, sql: response.value.sqlText }
+      }
+    } catch { /* Each action checks ownership before reporting a failed read. */ }
+    return { entry }
+  }
+
+  private readFailed(): false {
+    this.options.notifications?.notify({ severity: 'error', message: 'Could not load the SQL for this history entry.' })
+    return false
   }
 
   async openInNewTab(entryId: string): Promise<boolean> {
     if (this.disposed) return false
     const { entry, sql } = await this.resolveSql(entryId)
-    if (this.disposed || sql === undefined) return false
+    if (this.disposed) return false
+    if (sql === undefined) return this.readFailed()
+    return this.openSql(entry, sql)
+  }
+
+  private openSql(entry: QueryHistoryEntry | undefined, sql: string): boolean {
     const dialect = entry?.dialect ?? 'sqlserver'
     const matchingConn = entry
       ? this.options.connections.getSnapshot().find(conn =>
@@ -551,20 +587,36 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     return true
   }
 
-  async insertAtCaret(entryId: string): Promise<boolean> {
-    if (this.disposed) return false
-    const { sql } = await this.resolveSql(entryId)
-    if (this.disposed || sql === undefined) return false
-    const target = this.targetSqlDocument()
-    if (!target) return this.openInNewTab(entryId)
-    return this.options.documents.insertAtCaret(target.id, sql)
+  insertAtCaret(entryId: string): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false)
+    // One edit per pending entry and destination. A deliberate request after changing targets supersedes
+    // the stale one, which must neither insert nor show a cancellation notice for the new request.
+    const { documents, notifications } = this.options
+    const target = this.insertTarget
+    const revision = target?.id ? documents.revision(target.id) : undefined
+    const pending = this.inserts.get(entryId)
+    if (pending && pending.target === target && pending.revision === revision) return pending.promise
+    const ownsRequest = () => this.inserts.get(entryId)?.promise === promise
+    const promise: Promise<boolean> = this.resolveSql(entryId).then(({ entry, sql }) => {
+      if (!ownsRequest()) return false
+      if (sql === undefined) return this.readFailed()
+      if (target !== this.insertTarget || (target?.id && documents.revision(target.id) !== revision)) {
+        notifications?.notify({ severity: 'info', message: 'Insert at Caret was cancelled because the destination changed while the history entry was loading.' })
+        return false
+      }
+      return target?.id ? documents.insertAtCaret(target.id, sql) : this.openSql(entry, sql)
+    }).finally(() => { if (ownsRequest()) this.inserts.delete(entryId) })
+    this.inserts.set(entryId, { target, revision, promise })
+    return promise
   }
 
   async copySql(entryId: string): Promise<boolean> {
     if (this.disposed || !this.options.api.writeClipboardText) return false
     const { sql } = await this.resolveSql(entryId)
-    if (this.disposed || sql === undefined) return false
+    if (this.disposed) return false
+    if (sql === undefined) return this.readFailed()
     const result = await this.options.api.writeClipboardText(sql)
+    if (this.disposed) return false
     if (!result.ok) {
       this.options.notifications?.notify({ severity: 'error', message: result.error })
       return false
@@ -576,6 +628,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.inserts.clear()
+    this.pendingReads.clear()
     this.registration.dispose()
     this.docSub()
     this.settingsSub()

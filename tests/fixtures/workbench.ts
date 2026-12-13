@@ -137,6 +137,9 @@ import { NotificationService } from '../../src/renderer/src/core/notifications'
 import { SafetyPromptService } from '../../src/renderer/src/services/safety-prompts'
 import { providerSwitchToast } from '../../src/renderer/src/languages/query-language'
 import { UpdateService } from '../../src/renderer/src/updates/UpdateService'
+import { PlanPreparationCache } from '../../src/renderer/src/plans/preparation'
+import { PlanHistoryService } from '../../src/renderer/src/plans/PlanHistoryService'
+import { RetainedPlansService } from '../../src/renderer/src/plans/RetainedPlansService'
 import { ReleaseNotesService } from '../../src/renderer/src/release-notes/ReleaseNotesService'
 import { HelpService } from '../../src/renderer/src/help/HelpService'
 import { GestureService } from '../../src/renderer/src/core/gestures'
@@ -587,6 +590,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const ssisEditorGroups = new EditorGroupService(ssisDocuments)
   const ssisCloseSuccessor = ssisDocuments.useCloseSuccessor(id => ssisEditorGroups.successor(id))
   const updates = new UpdateService(api)
+  const retainedPlans = new RetainedPlansService()
+  const planPreparation = new PlanPreparationCache()
+  const planHistory = new PlanHistoryService(documents, retainedPlans, planPreparation, vi.fn())
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
   const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn() })
@@ -678,6 +684,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
   const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
   const workbench = {
+    retainedPlans,
+    planHistory,
     sqlLanguage,
     indexCompletion,
     sqlDiagnostics,
@@ -906,6 +914,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     editorGroups.dispose()
     ssisEditorGroups.dispose()
     updates.dispose()
+    planHistory.dispose()
+    planPreparation.dispose()
+    retainedPlans.dispose()
     releaseNotes.dispose()
     help.dispose()
     queryHistory.dispose()
@@ -939,6 +950,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisPanes,
     attachLayoutHost: () => ({ dispose: () => {} }),
     workspace,
+    retainedPlans,
+    planHistory,
+    planPreparation,
     ssisStudio,
     explorer,
     explorerPins,

@@ -28,6 +28,19 @@ rules.
   renderer heap in one Cell Preview drawer using synthetic XML. Compare several fresh launches of each
   build. The three readings cover a hidden small preview, a visible large preview and the same preview
   hidden behind Messages after garbage collection. This manual check has no CI threshold.
+- After `npm run build:smoke`, run `node scripts/plan-retention-bench.mjs after-1` to open four synthetic
+  plan documents with 32,000 operators across four visible groups. Use `before-1` with a build that
+  displays all four graphs. Repeat with fresh trial numbers. The default records renderer JavaScript
+  heap after garbage collection at each stage. Run separately with `--peak` to sample during loading
+  without forcing collection. Add `--recover` to load each paused graph twice in turn and check the
+  other views. With `--peak`, this reports a separate peak during replacement. The optional
+  `--screenshot` saves the visible graphs under `artifacts/` alongside the JSON measurements.
+  These samples exclude worker heaps and native and GPU memory. There is no CI threshold.
+- After a smoke build, run `node scripts/plan-comparison-return-bench.mjs after-1` to time a return to Plan
+  History with two 8,000-operator documents and the real backend. The benchmark counts successful parses
+  and checks that returning during preparation reuses both pending requests. It holds their replies until
+  the tab is visible again. Use `before-1` for a build that restarts pending parses. Results under `artifacts/`
+  include tab activation, matching and drawing both canvases. No database or timing threshold is required.
 - By-hand benchmarks that enforce nothing, each a flag after `--` on the tests project above:
   - `--pivot-bench` (backend, stage by stage) and `node scripts/pivot-bench.mjs` (the built app against
     `VARIA_TEST_SQL_SERVER`); docs/pivot-performance-findings.md.
@@ -365,7 +378,11 @@ from start to exit:
 - **UI:** `scripts/*-smoke.mjs` drive the real app through Playwright's Electron API. Suites and the Electron benches find
   surfaces by ARIA role and accessible name through `scripts/fixtures/ui.mjs`, the only place that names Varia's classes
   (for parts with no role; `tests/smoke-selectors.test.ts`), so markup changes update ui.mjs and keep roles and names
-  stable. The connections suite's `scripts/fixtures/connection-lifecycle.mjs` drives main's real request and credential
+  stable. Capture `documentTabId(tab)` before switching queries. Use `editorGroupForDocument(window, { id })` to find the
+  group showing it, even with duplicate tab names. Pass `outputPane(window, { panel: 'results', documentId: id })` to
+  `resultGrid`, `outputStatus` and the sizing helpers in `scripts/fixtures/results-pane.mjs`. The shared output dock can
+  live in a different window from the query. Find read-only output editors inside `cellPreview` or `messages`.
+  The connections suite's `scripts/fixtures/connection-lifecycle.mjs` drives main's real request and credential
   owners against an isolated fake backend and test cipher, with sample secrets that are never real credentials.
 - **Performance:** `tests/bench/*.bench.ts`, `scripts/ipc-bench.mjs`, `scripts/grid-bench.mjs` and
   `scripts/startup-bench.mjs` only measure. A new metric needs a `tests/bench/floors.json` entry

@@ -1,9 +1,9 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { documentTabs, planCanvas } from './ui.mjs'
+import { documentTab, documentTabFullyShown, planCanvas, selectOpenDocument } from './ui.mjs'
 
-/** Two maximum-width views use the real parser/Pixi and leave repeated siblings explicitly ambiguous. */
-export async function checkLargeComparison({ application, page, folder, expect }) {
+/** A fourth document scrolls History off the shelf. The live lane also checks the real parser and both Pixi views. */
+export async function checkLargeComparison({ application, page, folder, expect, live }) {
   const path = join(folder, 'comparison-wide-2000.sqlplan')
   const children = Array.from({ length: 1999 }, (_, index) => `<RelOp NodeId="${index + 1}" PhysicalOp="Constant Scan" LogicalOp="Constant Scan" EstimateRows="1"><ConstantScan /></RelOp>`).join('')
   await writeFile(path, `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.6"><BatchSequence><Batch><Statements><StmtSimple StatementId="1" StatementType="SELECT" StatementText="Wide comparison"><QueryPlan><RelOp NodeId="0" PhysicalOp="Concatenation" LogicalOp="Concatenation"><Concat>${children}</Concat></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`)
@@ -11,7 +11,11 @@ export async function checkLargeComparison({ application, page, folder, expect }
   const comparison = page.getByRole('region', { name: 'Plan comparison', exact: true })
   await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, path)
   await comparison.getByRole('button', { name: 'Open saved plan…', exact: true }).click()
-  await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('comparison-wide-2000.sqlplan')
+  await expect(documentTab(page, 'comparison-wide-2000.sqlplan')).toHaveAttribute('aria-selected', 'true')
+  await selectOpenDocument(page, 'Plan History')
+  await expect.poll(() => documentTabFullyShown(documentTab(page, 'Plan History'))).toBe(true)
+  await expect(comparison).toBeVisible()
+  if (!live) return
   for (const side of ['Left', 'Right']) await comparison.getByRole('combobox', { name: side + ' comparison input', exact: true }).selectOption({ label: 'Document · comparison-wide-2000.sqlplan' })
   await comparison.getByRole('button', { name: 'Compare selected plans', exact: true }).click()
   await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText('1 paired operators · 3998 ambiguous entries')

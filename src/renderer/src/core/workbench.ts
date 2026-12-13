@@ -57,6 +57,7 @@ import { ResultsSearchService } from '../results/search'
 import { MemoryUsageService } from '../results/memory'
 import { documentOwner, documentPage, eitherHidden, LiveService, mainWindowPage } from '../live/LiveService'
 import { QueryPlansService } from '../plans/QueryPlansService'
+import { PlanHistoryService } from '../plans/PlanHistoryService'
 import { RetainedPlansService } from '../plans/RetainedPlansService'
 import { PlanPreparationCache } from '../plans/preparation'
 import { ActivityMonitorService } from '../activity/ActivityMonitorService'
@@ -261,6 +262,7 @@ export interface Workbench extends Disposable {
   /** Live views (Activity Monitor, SSIS monitoring): their subscriptions, pauses while hidden, and history. */
   readonly live: LiveService
   readonly queryPlans: QueryPlansService
+  readonly planHistory: PlanHistoryService
   readonly retainedPlans: RetainedPlansService
   readonly planPreparation: PlanPreparationCache
   /** Test mode only: the grids' frame times and counters (`window.__variaGrid`). */
@@ -972,6 +974,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     reveal: (connectionId, hit) => { void objectSearch.reveal(explorer, connectionId, hit).then(outcome => { if (!outcome.ok && !outcome.cancelled) commands.reportError(outcome.message) }, onUnexpectedError) },
     peek: node => { peekTabs.open(node) }
   })
+  const planHistory = new PlanHistoryService(documents, retainedPlans, planPreparation, id => focusLater(() => {
+    if (workspace.active !== 'sql' || documents.getSnapshot().activeId !== id) return
+    const root = findInWindows(`[data-plan-history="${CSS.escape(id)}"]`)
+    root?.querySelector<HTMLElement>('select:not(:disabled), button:not(:disabled)')?.focus()
+  }))
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion,
     id => focusLater(() => {
       const target = findInWindows(`[data-release-notes="${CSS.escape(id)}"] [aria-label="Release version"]`)
@@ -1210,6 +1217,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     live,
     queryPlans,
     retainedPlans,
+    planHistory,
     planPreparation,
     ...gridStats ? { gridStats } : {},
     files,
@@ -1336,6 +1344,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       files.dispose()
       recentFiles.dispose()
       queryPlans.dispose()
+      planHistory.dispose()
       retainedPlans.dispose()
       planReleases.dispose(); planGenerations.dispose(); planEvents.dispose(); planPreparation.dispose()
       queries.dispose()
