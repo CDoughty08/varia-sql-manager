@@ -24,7 +24,7 @@ import { pathToFileURL } from 'node:url'
 import { acquire, lockEnabled, sharedSlots } from './machine-lock.mjs'
 // The vitest files that start backend/Varia.Backend/bin/Release: tests/backend-sidecar.test.ts, and the live files when
 // VARIA_TEST_SQL_SERVER is set. A new file that spawns the Release backend belongs here.
-export const needsBackend = readdirSync('tests').filter(name => name === 'backend-sidecar.test.ts' || name.endsWith('-live.test.ts') || name.endsWith('-formatter-golden.test.ts')).map(name => `tests/${name}`)
+export const needsBackend = readdirSync('tests').filter(name => name === 'backend-sidecar.test.ts' || name.endsWith('-live.test.ts')).map(name => `tests/${name}`)
 
 /** The Release build's compiler switch: in-process on CI, where the compiler server would outrank vitest (steps). */
 export function sharedCompilation(env = process.env) {
