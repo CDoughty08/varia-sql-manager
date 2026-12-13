@@ -93,12 +93,19 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const { queryStore, documents } = useWorkbench()
   const doc = useServiceSelector(queryStore, s => s.documents[documentId])
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false)
+  const [errorPopoverOpen, setErrorPopoverOpen] = useState(false)
   const [confirmAction, setConfirmAction] = useState<{ readonly action: QueryStoreAction; readonly queryId: number; readonly planId: number } | undefined>()
 
-  // Reset pending confirmation popover whenever the active query, plan, or view changes (M5).
+  // Reset pending confirmation popover whenever the active query, plan, view, or connection state changes (M5/L1).
   useEffect(() => {
     setConfirmAction(undefined)
-  }, [doc?.selectedQueryId, doc?.selectedPlanId, doc?.view])
+  }, [doc?.selectedQueryId, doc?.selectedPlanId, doc?.view, doc?.disconnected])
+
+  const primaryError = doc ? (doc.overviewError ?? doc.rankedError) : undefined
+  // Open zero-shift refresh error popover whenever an error arrives while stale rows are displayed (M2).
+  useEffect(() => {
+    setErrorPopoverOpen(Boolean(primaryError && doc?.rows.length))
+  }, [primaryError, doc?.rows.length])
 
   const rankedTable = useMemo(() => doc ? buildRankedTable(doc) : { columns: [], rows: [] }, [doc?.rows, doc?.metric, doc?.statistic, doc?.view])
   const rankedRowKeys = useMemo(() => doc?.rows.map(r => String(r.queryId)) ?? [], [doc?.rows])
@@ -108,14 +115,20 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const availableMetrics = useMemo(() => doc ? queryStore.availableMetrics(documentId) : [], [doc?.capabilities, doc?.serverMajor, doc?.engineEdition, documentId, queryStore])
 
   const planSources = useMemo<readonly PlanSource[]>(() => {
-    if (!doc?.planXml || doc.selectedQueryId === undefined || doc.selectedPlanId === undefined) return []
+    if (
+      !doc?.planXml
+      || doc.selectedQueryId === undefined
+      || doc.selectedPlanId === undefined
+      || doc.planXmlQueryId !== doc.selectedQueryId
+      || doc.planXmlPlanId !== doc.selectedPlanId
+    ) return []
     const xml = doc.planXml
     return [{
       key: `qs:${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`,
       label: `Plan #${doc.selectedPlanId}`,
       read: async () => xml
     }]
-  }, [doc?.planXml, doc?.selectedQueryId, doc?.selectedPlanId, documentId])
+  }, [doc?.planXml, doc?.planXmlQueryId, doc?.planXmlPlanId, doc?.selectedQueryId, doc?.selectedPlanId, documentId])
 
   if (!doc) {
     return (
@@ -150,7 +163,6 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
     void queryStore.executePlanAction(documentId, target.action, target.queryId, target.planId)
   }
 
-  const primaryError = doc.overviewError ?? doc.rankedError
   const qsOff = doc.options?.actualState === 0
 
   return (
@@ -241,13 +253,13 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
           <StateChipPopover
             open={statusPopoverOpen}
             onOpenChange={setStatusPopoverOpen}
-            tone={stateTone(doc.options?.actualState)}
+            tone={doc.disconnected ? 'info' : stateTone(doc.options?.actualState)}
             placement="below"
             align="end"
             triggerAriaLabel={`Query Store status: ${modeLabel}`}
             triggerContent={
               <StatusPill
-                tone={doc.options?.actualState === 2 ? 'success' : doc.options?.actualState === 1 ? 'warning' : doc.options?.actualState === 3 ? 'critical' : 'neutral'}
+                tone={doc.disconnected ? 'neutral' : doc.options?.actualState === 2 ? 'success' : doc.options?.actualState === 1 ? 'warning' : doc.options?.actualState === 3 ? 'critical' : 'neutral'}
                 label={modeLabel}
                 size="small"
               />
@@ -348,7 +360,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
 
                 <div className="qs-overview-jumps" role="group" aria-label="Open Query Store view">
                   {(['regressed', 'topResource', 'tracked', 'forcedPlans'] as const).map(v => (
-                    <button key={v} type="button" className="qs-btn" onClick={() => queryStore.setView(documentId, v)}>
+                    <button key={v} type="button" className="qs-btn" disabled={qsOff || doc.disconnected} onClick={() => queryStore.setView(documentId, v)}>
                       {queryStoreViewSpecs[v].label}
                     </button>
                   ))}
@@ -373,9 +385,29 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
             <section className="qs-ranked-pane" aria-label="Ranked queries">
               <div className="qs-pane-head">
                 <span className="qs-pane-title">{queryStoreViewSpecs[doc.view].label}</span>
-                <span className="qs-pane-meta">
-                  {doc.loadingRanked ? 'Loading…' : `${doc.rows.length.toLocaleString()} ${doc.rows.length === 1 ? 'query' : 'queries'}${doc.rowsTruncated ? ' (top 200 cap)' : ''}`}
-                </span>
+                <div className="qs-plan-bar-actions">
+                  {primaryError && doc.rows.length > 0 && (
+                    <StateChipPopover
+                      open={errorPopoverOpen}
+                      onOpenChange={setErrorPopoverOpen}
+                      tone="error"
+                      placement="below"
+                      align="end"
+                      triggerAriaLabel={`Query Store refresh error: ${primaryError.message}`}
+                      triggerContent={<StatusPill tone="critical" label="Refresh failed" size="small" />}
+                      popoverAriaLabel="Query Store refresh error details"
+                    >
+                      <InlineError
+                        message={primaryError.message}
+                        code={primaryError.code}
+                        actions={primaryError.retryable ? [{ label: 'Retry', run: () => { setErrorPopoverOpen(false); void queryStore.refresh(documentId) } }] : []}
+                      />
+                    </StateChipPopover>
+                  )}
+                  <span className="qs-pane-meta">
+                    {doc.loadingRanked ? 'Loading…' : `${doc.rows.length.toLocaleString()} ${doc.rows.length === 1 ? 'query' : 'queries'}${doc.rowsTruncated ? ' (top 200 cap)' : ''}`}
+                  </span>
+                </div>
               </div>
               <div className="qs-grid-wrap">
                 <LocalGrid
@@ -385,6 +417,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                   fill
                   sortable
                   filterable
+                  state={queryStore.gridState(documentId)}
                   rowKeys={rankedRowKeys}
                   empty={doc.loadingRanked ? 'Loading Query Store queries…' : 'No matching queries in the selected time window.'}
                   suggestedName={`QueryStore_${doc.view}_${doc.database}`}
@@ -609,6 +642,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         key={`${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`}
                         sources={planSources}
                         identity={`queryStore:${documentId}:${doc.selectedQueryId}:${doc.selectedPlanId}`}
+                        scope={documentId}
                         connectionId={doc.connectionId}
                         database={doc.database}
                         compact

@@ -91,7 +91,7 @@ internal static partial class QueryStoreSql
         };
     }
 
-    /// <summary>Aggregates real DMV wait statistics from a window-scoped wait stats rowset where `rn = 1` identifies the true latest interval row.</summary>
+    /// <summary>Aggregates real DMV wait statistics from a window-scoped wait stats rowset where `rn = 1` marks every wait-category row in the latest interval.</summary>
     private static string WaitStatExpr(string statistic, string alias) => statistic switch
     {
         "total" => $"SUM(CONVERT(float, {alias}.total_query_wait_time_ms))",
@@ -99,7 +99,7 @@ internal static partial class QueryStoreSql
         "min" => $"MIN(CONVERT(float, {alias}.min_query_wait_time_ms))",
         "max" => $"MAX(CONVERT(float, {alias}.max_query_wait_time_ms))",
         "stdev" => $"AVG(CONVERT(float, {alias}.stdev_query_wait_time_ms))",
-        "last" => $"MAX(CASE WHEN {alias}.rn = 1 THEN CONVERT(float, {alias}.last_query_wait_time_ms) END)",
+        "last" => $"SUM(CASE WHEN {alias}.rn = 1 THEN CONVERT(float, {alias}.last_query_wait_time_ms) END)",
         _ => throw new RequestException("INVALID_PARAMS", "Unknown Query Store statistic.")
     };
 
@@ -206,7 +206,7 @@ internal static partial class QueryStoreSql
             + "WITH scoped_ws AS ("
             + "SELECT p.query_id, ws.plan_id, ws.total_query_wait_time_ms, ws.avg_query_wait_time_ms, "
             + "ws.min_query_wait_time_ms, ws.max_query_wait_time_ms, ws.stdev_query_wait_time_ms, ws.last_query_wait_time_ms, "
-            + "ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rsi.end_time DESC, ws.runtime_stats_interval_id DESC) AS rn "
+            + "DENSE_RANK() OVER (PARTITION BY p.query_id ORDER BY rsi.end_time DESC, ws.runtime_stats_interval_id DESC) AS rn "
             + "FROM sys.query_store_plan AS p "
             + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = p.plan_id "
             + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
@@ -253,7 +253,7 @@ internal static partial class QueryStoreSql
                 + "WITH recent_ws AS ("
                 + "SELECT p.query_id, ws.total_query_wait_time_ms, ws.avg_query_wait_time_ms, "
                 + "ws.min_query_wait_time_ms, ws.max_query_wait_time_ms, ws.stdev_query_wait_time_ms, ws.last_query_wait_time_ms, "
-                + "ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rsi.end_time DESC, ws.runtime_stats_interval_id DESC) AS rn "
+                + "DENSE_RANK() OVER (PARTITION BY p.query_id ORDER BY rsi.end_time DESC, ws.runtime_stats_interval_id DESC) AS rn "
                 + "FROM sys.query_store_plan AS p "
                 + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = p.plan_id "
                 + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
@@ -263,7 +263,7 @@ internal static partial class QueryStoreSql
                 + "), hist_ws AS ("
                 + "SELECT p.query_id, ws.total_query_wait_time_ms, ws.avg_query_wait_time_ms, "
                 + "ws.min_query_wait_time_ms, ws.max_query_wait_time_ms, ws.stdev_query_wait_time_ms, ws.last_query_wait_time_ms, "
-                + "ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rsi.end_time DESC, ws.runtime_stats_interval_id DESC) AS rn "
+                + "DENSE_RANK() OVER (PARTITION BY p.query_id ORDER BY rsi.end_time DESC, ws.runtime_stats_interval_id DESC) AS rn "
                 + "FROM sys.query_store_plan AS p "
                 + "JOIN sys.query_store_wait_stats AS ws ON ws.plan_id = p.plan_id "
                 + "JOIN sys.query_store_runtime_stats_interval AS rsi ON rsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
@@ -363,7 +363,7 @@ internal static partial class QueryStoreSql
             ? ", wait_plan_rows AS ("
               + "SELECT ws.plan_id, ws.total_query_wait_time_ms, ws.avg_query_wait_time_ms, "
               + "ws.min_query_wait_time_ms, ws.max_query_wait_time_ms, ws.stdev_query_wait_time_ms, ws.last_query_wait_time_ms, "
-              + "ROW_NUMBER() OVER (PARTITION BY ws.plan_id ORDER BY wrsi.end_time DESC, ws.runtime_stats_interval_id DESC) AS rn "
+              + "DENSE_RANK() OVER (PARTITION BY ws.plan_id ORDER BY wrsi.end_time DESC, ws.runtime_stats_interval_id DESC) AS rn "
               + "FROM sys.query_store_wait_stats AS ws "
               + "JOIN sys.query_store_plan AS wp ON wp.plan_id = ws.plan_id "
               + "JOIN sys.query_store_runtime_stats_interval AS wrsi ON wrsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "
@@ -381,7 +381,7 @@ internal static partial class QueryStoreSql
             ? ", wait_int_rows AS ("
               + "SELECT ws.runtime_stats_interval_id, ws.plan_id, ws.total_query_wait_time_ms, ws.avg_query_wait_time_ms, "
               + "ws.min_query_wait_time_ms, ws.max_query_wait_time_ms, ws.stdev_query_wait_time_ms, ws.last_query_wait_time_ms, "
-              + "ROW_NUMBER() OVER (PARTITION BY ws.runtime_stats_interval_id, ws.plan_id ORDER BY ws.wait_stats_id DESC) AS rn "
+              + "1 AS rn "
               + "FROM sys.query_store_wait_stats AS ws "
               + "JOIN sys.query_store_plan AS wp ON wp.plan_id = ws.plan_id "
               + "JOIN sys.query_store_runtime_stats_interval AS wrsi ON wrsi.runtime_stats_interval_id = ws.runtime_stats_interval_id "

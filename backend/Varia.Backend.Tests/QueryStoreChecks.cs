@@ -145,10 +145,14 @@ static class QueryStoreChecks
         check(detailWaitLastSql.Contains("JOIN sys.query_store_runtime_stats_interval AS wrsi", StringComparison.Ordinal)
             && detailWaitLastSql.Contains("wrsi.end_time >= @start_utc", StringComparison.Ordinal),
             "H1: DetailSql filters wait_int_rows by @start_utc interval window");
-        check(waitForcedSql.Contains("ROW_NUMBER() OVER (", StringComparison.Ordinal)
-            && regressedLastSql.Contains("ROW_NUMBER() OVER (", StringComparison.Ordinal)
-            && detailWaitLastSql.Contains("ROW_NUMBER() OVER (", StringComparison.Ordinal),
-            "M1: last statistic computes true last-interval values via ROW_NUMBER()");
+        var regressedWaitLastSql = QueryStoreSql.RankedSql("regressed", "waitTime", "last", supportsWaitStats: true);
+        check(regressedLastSql.Contains("ROW_NUMBER() OVER (", StringComparison.Ordinal)
+            && waitForcedSql.Contains("DENSE_RANK() OVER (", StringComparison.Ordinal)
+            && regressedWaitLastSql.Contains("DENSE_RANK() OVER (", StringComparison.Ordinal)
+            && detailWaitLastSql.Contains("DENSE_RANK() OVER (", StringComparison.Ordinal)
+            && detailWaitLastSql.Contains("1 AS rn ", StringComparison.Ordinal)
+            && waitForcedSql.Contains("SUM(CASE WHEN ws.rn = 1 THEN CONVERT(float, ws.last_query_wait_time_ms) END)", StringComparison.Ordinal),
+            "M1/M4: runtime last uses ROW_NUMBER() and waitTime last uses DENSE_RANK() + SUM across all wait categories in the latest interval");
         check(waitForcedSql.Contains("LEFT JOIN scoped_ws AS ws", StringComparison.Ordinal)
             && waitTrackedSql.Contains("LEFT JOIN scoped_ws AS ws", StringComparison.Ordinal),
             "M6: forcedPlans and tracked views use LEFT JOIN scoped_ws for waitTime so zero-wait queries stay visible");

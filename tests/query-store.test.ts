@@ -786,3 +786,258 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     expect(name.match(/Read Write/g)?.length).toBe(1)
   })
 })
+
+describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)', () => {
+  const mkDeferred = <T,>() => {
+    let resolve!: (v: T) => void
+    const promise = new Promise<T>(r => { resolve = r })
+    return { promise, resolve }
+  }
+
+  it('C1: switching plans/queries clears planXml immediately and stamps (planXmlQueryId, planXmlPlanId) to prevent PlanPreparationCache poisoning', async () => {
+    const plan20D = mkDeferred<Awaited<ReturnType<QueryStoreBackendApi['queryStoreQuery']>>>()
+    const api: QueryStoreBackendApi = {
+      queryStoreQuery: vi.fn(req => {
+        if (req.operation === 'planXml' && req.planId === 10) {
+          return Promise.resolve({
+            ok: true as const,
+            value: { operation: 'planXml' as const, database: req.database, elapsedMs: 1, plan: { queryId: 42, planId: 10, planXml: '<ShowPlanXML id="plan10"/>', xmlBytes: 26 } }
+          })
+        }
+        if (req.operation === 'planXml' && req.planId === 20) return plan20D.promise
+        return Promise.resolve({
+          ok: true as const,
+          value: { operation: 'detail' as const, database: req.database, elapsedMs: 1, detail: { queryId: req.queryId!, objectId: 0, sqlText: 'SELECT 1', plans: [], intervals: [] } }
+        })
+      }),
+      cancelQueryStore: vi.fn(async () => ({ ok: true as const, value: { cancelled: 1 } })),
+      scriptObjectAction: vi.fn(),
+      executeObjectAction: vi.fn()
+    }
+
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-c1' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => [] },
+      api
+    })
+
+    const docId = 'doc-c1'
+    service.seedDocument({
+      documentId: docId, connectionId: connId, serverLabel: 'SQL01', database: 'SalesDb',
+      view: 'regressed', window: '1h', metric: 'duration', statistic: 'avg', searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      rows: [], rowsTruncated: false, selectedQueryId: 42, selectedPlanId: 10, comparePlanId: 20,
+      detail: {
+        queryId: 42, objectId: 0, sqlText: 'SELECT 1',
+        plans: [
+          { planId: 10, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 10, avgDurationMs: 10, avgCpuMs: 5, avgLogicalReads: 10 },
+          { planId: 20, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 20, avgDurationMs: 20, avgCpuMs: 10, avgLogicalReads: 20 }
+        ],
+        intervals: []
+      },
+      script: { open: false, size: 0.28, content: { state: 'idle', message: '' } }
+    })
+
+    // Load Plan #10 XML and verify atomic ownership metadata.
+    await service.loadPlanXml(docId, 42, 10)
+    const after10 = service.getSnapshot().documents[docId]
+    expect(after10.planXml).toBe('<ShowPlanXML id="plan10"/>')
+    expect(after10.planXmlQueryId).toBe(42)
+    expect(after10.planXmlPlanId).toBe(10)
+
+    // Switch to Plan #20 while its XML fetch is still in flight -> Plan #10 XML MUST be cleared immediately.
+    service.selectPlan(docId, 20)
+    const midSwitch = service.getSnapshot().documents[docId]
+    expect(midSwitch.selectedPlanId).toBe(20)
+    expect(midSwitch.planXml).toBeUndefined()
+    expect(midSwitch.planXmlPlanId).toBeUndefined()
+    expect(midSwitch.loadingPlanXml).toBe(true)
+
+    // Resolve Plan #20 XML -> ownership updates atomically.
+    plan20D.resolve({
+      ok: true,
+      value: { operation: 'planXml', database: 'SalesDb', elapsedMs: 1, plan: { queryId: 42, planId: 20, planXml: '<ShowPlanXML id="plan20"/>', xmlBytes: 26 } }
+    })
+    await vi.waitFor(() => expect(service.getSnapshot().documents[docId].planXmlPlanId).toBe(20))
+    expect(service.getSnapshot().documents[docId].planXml).toBe('<ShowPlanXML id="plan20"/>')
+
+    // Switching queries clears detail and planXml* immediately.
+    service.selectQuery(docId, 99)
+    const afterQuerySwitch = service.getSnapshot().documents[docId]
+    expect(afterQuerySwitch.detail).toBeUndefined()
+    expect(afterQuerySwitch.planXml).toBeUndefined()
+    expect(afterQuerySwitch.planXmlQueryId).toBeUndefined()
+    expect(afterQuerySwitch.planXmlPlanId).toBeUndefined()
+
+    service.dispose()
+  })
+
+  it('M1, M3 & L1: reconnects cleanly restoring write capabilities, persists GridViewState until close, and blocks writes while disconnected', async () => {
+    let closeCb: ((id: string) => void) | undefined
+    class TestConnStore<T> extends SnapshotStore<T> {
+      set(next: T): void { this.publish(next) }
+    }
+    const connStore = new TestConnStore([{ id: connId, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', serverVersion: '16.0.4150.1' } as never])
+    let overviewCalls = 0
+    const executeSpy = vi.fn()
+
+    const api: QueryStoreBackendApi = {
+      queryStoreQuery: vi.fn(async req => {
+        if (req.operation === 'overview') {
+          overviewCalls++
+          return {
+            ok: true as const,
+            value: {
+              operation: 'overview' as const, database: req.database, elapsedMs: 1,
+              options: {
+                actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE',
+                readonlyReason: 0, currentStorageSizeMb: 12, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+                intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+                queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO'
+              },
+              capabilities: { supportsWaitStats: true, canRead: true, canWrite: true }
+            }
+          }
+        }
+        return { ok: true as const, value: { operation: 'ranked' as const, database: req.database, elapsedMs: 1, rows: [] } }
+      }),
+      cancelQueryStore: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } })),
+      scriptObjectAction: vi.fn(),
+      executeObjectAction: executeSpy
+    }
+
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-m1' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: p => { if (p.kind === 'queryStore') closeCb = p.closed; return { dispose: () => {} } }
+      },
+      connections: connStore,
+      api
+    })
+
+    const docId = service.open(connId, 'SalesDb', 'regressed')
+    await vi.waitFor(() => expect(service.getSnapshot().documents[docId].capabilities?.canWrite).toBe(true))
+
+    // M3: GridViewState persists across refreshes and resets only on document close.
+    const gs1 = service.gridState(docId)
+    gs1.topRow = 42
+    expect(service.gridState(docId)).toBe(gs1)
+    expect(service.gridState(docId).topRow).toBe(42)
+
+    // Drop connection -> disconnected, canWrite false, executePlanAction blocked (L1).
+    connStore.set([{ id: connId, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', lost: true } as never])
+    expect(service.getSnapshot().documents[docId].disconnected).toBe(true)
+    expect(service.getSnapshot().documents[docId].capabilities?.canWrite).toBe(false)
+    expect(await service.executePlanAction(docId, 'queryStoreForcePlan', 1, 2)).toBe(false)
+    expect(executeSpy).not.toHaveBeenCalled()
+
+    // Reconnect -> automatically refreshes and restores capabilities.canWrite = true (M1).
+    const beforeReconnect = overviewCalls
+    connStore.set([{ id: connId, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', serverVersion: '16.0.4150.1' } as never])
+    await vi.waitFor(() => {
+      expect(overviewCalls).toBeGreaterThan(beforeReconnect)
+      expect(service.getSnapshot().documents[docId].disconnected).toBe(false)
+      expect(service.getSnapshot().documents[docId].capabilities?.canWrite).toBe(true)
+    })
+
+    // Closing document removes stored GridViewState (M3).
+    closeCb?.(docId)
+    expect(service.gridState(docId)).not.toBe(gs1)
+    expect(service.gridState(docId).topRow).toBe(0)
+
+    service.dispose()
+  })
+
+  it('M2 & L3: surfaces refresh errors when stale rows exist and gates control reloads + Overview jump buttons when Query Store is Off', async () => {
+    const querySpy = vi.fn(async () => ({ ok: true as const, value: { operation: 'ranked' as const, database: 'OffDb', elapsedMs: 1, rows: [] } }))
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-m2' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => [] },
+      api: { queryStoreQuery: querySpy, scriptObjectAction: vi.fn(), executeObjectAction: vi.fn() }
+    })
+
+    const docId = 'doc-m2'
+    service.seedDocument({
+      documentId: docId, connectionId: connId, serverLabel: 'SQL01', database: 'SalesDb',
+      view: 'regressed', window: '1h', metric: 'duration', statistic: 'avg', searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      rankedError: { code: 'TIMEOUT', message: 'Query Store read timed out.', retryable: true },
+      options: {
+        actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE',
+        readonlyReason: 0, currentStorageSizeMb: 10, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+        intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+        queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO'
+      },
+      capabilities: { supportsWaitStats: true, canRead: true, canWrite: true },
+      rows: [{ queryId: 42, objectId: 0, sqlPreview: 'SELECT 1', executions: 10, metricValue: 15, planCount: 1, hasForcedPlan: false, hasForceFailure: false }],
+      rowsTruncated: false, selectedQueryId: 42,
+      script: { open: false, size: 0.28, content: { state: 'idle', message: '' } }
+    })
+
+    const activeTheme = resolveBuiltin('dark')
+    const fakeWorkbench = {
+      queryStore: service,
+      documents: { newQuery: vi.fn(), focusActive: vi.fn() },
+      theme: new SnapshotStore({ revision: 1, preference: { mode: 'dark', dark: 'varia-dark', light: 'varia-light' }, active: activeTheme, fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0 }),
+      commands: { execute: vi.fn() },
+      platform: 'win32',
+      settings: new SnapshotStore({ values: {} })
+    }
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
+    })
+
+    // M2: error pill + popover InlineError with Retry are surfaced alongside stale rows.
+    expect(host.textContent).toContain('Refresh failed')
+    expect(document.body.textContent).toContain('Query Store read timed out.')
+    expect(document.body.textContent).toContain('Retry')
+
+    // L3: switch to Overview with actualState === 0 (Off) -> jump buttons disabled and control setters skip loadRanked.
+    await act(async () => {
+      service.seedDocument({
+        ...service.getSnapshot().documents[docId],
+        view: 'overview',
+        rankedError: undefined,
+        options: { ...service.getSnapshot().documents[docId].options!, actualState: 0, actualStateDesc: 'OFF' }
+      })
+    })
+    const jumpButtons = [...host.querySelectorAll('.qs-overview-jumps button')] as HTMLButtonElement[]
+    expect(jumpButtons.length).toBe(4)
+    expect(jumpButtons.every(b => b.disabled)).toBe(true)
+
+    querySpy.mockClear()
+    await act(async () => {
+      service.setWindow(docId, '24h')
+      service.setMetric(docId, 'cpuTime')
+      service.setStatistic(docId, 'max')
+      service.submitTrackedSearch(docId)
+    })
+    expect(querySpy).not.toHaveBeenCalled()
+
+    await act(async () => { root.unmount() })
+    host.remove()
+    service.dispose()
+  })
+})
