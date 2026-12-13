@@ -2,6 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { limits as wire } from '../src/shared/ipc/wire/protocol'
+import { PreviewPool, PreviewSlot } from '../src/renderer/src/results/PreviewPool'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { menuForTarget } from '../src/renderer/src/menus/targets'
 import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
@@ -139,7 +141,7 @@ describe('cell preview commands and menus', () => {
 })
 
 /** A stable entry whose sort, result and residence can change independently while the panel stays mounted. */
-function previewFixture(monaco?: object, previews = new CellPreviews()) {
+function previewFixture(monaco?: object, previews = new CellPreviews(), active = () => 't', editorOptions?: object) {
   const asked: { row: number; view?: number; format?: string; signal?: AbortSignal; resolve(value: CellValue): void }[] = []
   let snapshot = { state: 'complete', rowsAvailable: 3, revision: 0 }
   const handle = (resultId: number, view?: number) => ({
@@ -170,10 +172,10 @@ function previewFixture(monaco?: object, previews = new CellPreviews()) {
       return () => { holds.delete(lease) }
     }
   }
-  const notify = vi.fn()
+  const notify = vi.fn(), openText = vi.fn()
   const workbench = {
-    notifications: { notify }, documents: { get: (id: string) => ({ name: id + '.sql' }) },
-    monaco, results, menuTargets: { register: () => {} }, settings: { ...empty, getSnapshot: () => settings }
+    notifications: { notify }, documents: { openText, focusActive: vi.fn(), getSnapshot: () => ({ activeId: active() }), get: (id: string) => ({ name: id + '.sql' }) },
+    monaco, editorOptions, results, menuTargets: { register: () => {} }, settings: { ...empty, getSnapshot: () => settings }
   } as unknown as Workbench
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
@@ -210,6 +212,15 @@ function previewFixture(monaco?: object, previews = new CellPreviews()) {
     answer: (index: number, text: string) => act(async () => {
       asked[index].resolve({ text, formatted: !!asked[index].format, isNull: false, truncated: false, error: false })
     }),
+    load: () => act(() => {
+      const load = button('Load Cell Preview')
+      load.focus()
+      load.click()
+    }),
+    focused: () => document.activeElement === container.querySelector('aside'),
+    open: () => act(() => { button('Open Value in New Tab').click() }),
+    openText,
+    eol: () => container.querySelector('.cell-preview-eol')?.textContent,
     pin: () => act(() => { button('Pin Cell Preview').click() }),
     unpin: () => act(() => { button('Unpin Cell Preview').click() }),
     pinned: () => !!container.querySelector('[aria-label="Unpin Cell Preview"]'),
@@ -499,6 +510,131 @@ describe('CellPreviewPanel remounts', () => {
 })
 
 describe('CellPreviewPanel component', () => {
+  it('opens a frozen JSON value in a tab after selection changes without a second read', async () => {
+    const panel = previewFixture()
+    panel.render(true)
+    const json = '{"key":42}'
+    await panel.answer(0, json)
+    panel.pin()
+    panel.render(true, 2)
+    panel.open()
+    expect(panel.openText).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'json', text: formatPreviewContent(json, 'json', false).text
+    }))
+    expect(panel.asked).toHaveLength(1)
+  })
+
+  it('protects the focused model from a later language change after manual Load', () => {
+    const pool = new PreviewPool(12)
+    const focused = new PreviewSlot(pool, () => true)
+    const other = new PreviewSlot(pool, () => false)
+    const small = { raw: { text: '123', isNull: false, error: false, truncated: false, formatted: false } }
+    const expanded = { ...small, pretty: { lang: 'xml' as const, text: '1234567', formatted: true } }
+    focused.accept(small)
+    other.accept({ ...small, pretty: { ...expanded.pretty, text: '1234' } })
+    expect(other.isPaused()).toBe(true)
+    other.load()
+    other.accept(small)
+    other.finishLoad()
+    other.accept({ ...small, pretty: { ...expanded.pretty, text: '1234' } })
+    expect(other.isPaused()).toBe(true)
+    expect(focused.getSnapshot()).toBe(small)
+    other.load()
+    other.accept(expanded)
+    expect(other.getSnapshot()).toMatchObject({ error: expect.stringMatching(/too large/) })
+    expect(focused.getSnapshot()).toBe(small)
+  })
+
+  it('admits the largest binary cell including its prefix and the entire model', () => {
+    const pool = new PreviewPool()
+    const binary = new PreviewSlot(pool, () => true)
+    const text = '0x' + 'FF'.repeat(wire.cell.maxBinary)
+    const value = { raw: { text, isNull: false, error: false, truncated: false, formatted: false } }
+    binary.accept(value)
+    expect(binary.getSnapshot()).toBe(value)
+    const sibling = new PreviewSlot(pool, () => false)
+    sibling.accept({ raw: { ...value.raw, text: '0' } })
+    expect(sibling.isPaused()).toBe(true)
+    binary.clear()
+    sibling.load()
+    sibling.accept(value)
+    expect(sibling.getSnapshot()).toBe(value)
+  })
+
+  it('normalizes only the model line endings so CR does not expand to CRLF', async () => {
+    const instance = { updateOptions: vi.fn(), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
+    const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)
+    cleanups.push(() => create.mockRestore())
+    const model = { updateOptions: vi.fn(), setValue: vi.fn(), dispose: vi.fn(), getLanguageId: () => 'json' }
+    const panel = previewFixture({ editor: { createModel: () => model } })
+    panel.render(true)
+    await panel.answer(0, '1\r2\r\n3\n4')
+    expect(model.setValue).toHaveBeenLastCalledWith('1\n2\n3\n4')
+    expect(panel.eol()).toBe('Mixed')
+  })
+
+  it('shares raw and formatted read slots, gives the focused query the next turn and drops hidden work', async () => {
+    const previews = new CellPreviews()
+    let active = 'tab-0'
+    const panels = Array.from({ length: 6 }, (_, i) => {
+      const panel = previewFixture(undefined, previews, () => active)
+      panel.render(true, i % 3, { tabId: 'tab-' + i })
+      return panel
+    })
+    const counts = () => panels.map(panel => panel.asked.length)
+    expect(counts()).toEqual([1, 1, 0, 0, 0, 0])
+    active = 'tab-4'
+    panels[2].render(false, 2, { tabId: 'tab-2' })
+    await panels[0].answer(0, '{"x":"' + 'x'.repeat(previewWorkerThreshold) + '"}')
+    expect(counts()).toEqual([1, 1, 0, 0, 1, 0])
+    active = 'tab-0'
+    await panels[1].answer(0, '1')
+    expect(panels[0].asked[1].format).toBe('json')
+    panels[0].render(false, 0, { tabId: 'tab-0' })
+    expect(panels[0].asked[1].signal?.aborted).toBe(true)
+    expect(counts()).toEqual([2, 1, 0, 0, 1, 0])
+    await panels[0].answer(1, 'obsolete')
+    expect(counts()).toEqual([2, 1, 0, 1, 1, 0])
+    expect(panels[0].canCopy()).toBe(false)
+  })
+
+  it('bounds visible text including models and restores a displaced pin without rereading', async () => {
+    const previews = new CellPreviews()
+    let active = 't'
+    const first = previewFixture(undefined, previews, () => active)
+    const second = previewFixture(undefined, previews, () => active)
+    const openSecond = () => second.render(true, 0, { tabId: 'second' })
+    const raw = 'x'.repeat(2_097_152)
+    const formatted = 'z'.repeat(4_194_304)
+    first.render(true)
+    await first.answer(0, raw)
+    await first.answer(1, formatted)
+    first.pin()
+    openSecond()
+    await second.answer(0, raw)
+    await second.answer(1, formatted)
+    expect(second.canCopy()).toBe(false)
+    expect(first.canCopy()).toBe(true)
+    active = 'second'
+    second.load()
+    expect(second.focused()).toBe(true)
+    await second.answer(2, raw)
+    await second.answer(3, formatted)
+    expect(first.pinned()).toBe(true)
+    expect(first.canCopy()).toBe(false)
+    expect(second.canCopy()).toBe(true)
+    openSecond()
+    expect(second.asked).toHaveLength(4)
+    first.load()
+    expect(first.canCopy()).toBe(true)
+    expect(first.asked).toHaveLength(2)
+    expect(second.canCopy()).toBe(false)
+    first.unmount()
+    second.load()
+    await second.answer(4, '1')
+    expect(second.canCopy()).toBe(true)
+  })
+
   it('reads only the latest visible cell and aborts both raw and formatted reads on hide', async () => {
     const panel = previewFixture()
     panel.render(false)
@@ -574,6 +710,52 @@ describe('CellPreviewPanel component', () => {
     expect(panel.holds()).toBe(1)
   })
 
+  it('starts large values on a model with bracket work disabled before attachment', async () => {
+    const attached: boolean[] = []
+    const instance = { updateOptions: vi.fn(), setModel: (model: { brackets: boolean } | null) => {
+      if (model) attached.push(model.brackets)
+    }, layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
+    const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(72)
+    cleanups.push(() => { create.mockRestore(); frame.mockRestore() })
+    const createModel = vi.fn(() => ({
+      brackets: true,
+      onDidChangeOptions: vi.fn(),
+      getOptions() { return { bracketPairColorizationOptions: { enabled: this.brackets } } },
+      updateOptions({ bracketColorizationOptions }: { bracketColorizationOptions: { enabled: boolean } }) {
+        this.brackets = bracketColorizationOptions.enabled
+      },
+      setValue: vi.fn(), dispose: vi.fn(), getLanguageId: () => 'json', getEOL: () => '\n'
+    }))
+    let changeOptions = () => {}
+    const panel = previewFixture({ editor: { createModel } }, undefined, undefined, {
+      monacoOptions: () => ({ guides: { bracketPairs: 'active' } }),
+      subscribe: (notify: () => void) => { changeOptions = notify; return () => {} }
+    })
+    panel.render(true)
+    expect(attached).toEqual([])
+    await panel.answer(0, '{}')
+    panel.render(true, 1)
+    const large = 'x'.repeat(100_000)
+    await panel.answer(1, large)
+    await panel.answer(2, large)
+    expect(createModel.mock.results[0].value.dispose).toHaveBeenCalledOnce()
+    changeOptions()
+    expect(instance.updateOptions).toHaveBeenLastCalledWith(expect.objectContaining({ guides: { bracketPairs: false } }))
+    const largeModel = createModel.mock.results[1].value
+    largeModel.brackets = true
+    largeModel.onDidChangeOptions.mock.calls[0][0]()
+    expect(largeModel.brackets).toBe(false)
+    expect(instance.updateOptions.mock.calls.every(([options]) => !('bracketPairColorization' in options))).toBe(true)
+    panel.render(true, 2)
+    await panel.answer(3, '1')
+    expect(createModel.mock.results[1].value.dispose).toHaveBeenCalledOnce()
+    const guides = instance.updateOptions.mock.calls.flatMap(([options]) => options.guides ? [options.guides.bracketPairs] : [])
+    expect(guides).toEqual(['active', false, false, 'active'])
+    expect(attached).toEqual([true, false, true])
+    expect(create).toHaveBeenCalledOnce()
+  })
+
   it('releases the Monaco model and cancels a pending fill on hide, then rebuilds from the pin without a read', async () => {
     const instance = { updateOptions: vi.fn(), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
     const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)
@@ -581,7 +763,7 @@ describe('CellPreviewPanel component', () => {
     const cancel = vi.spyOn(window, 'cancelAnimationFrame')
     cleanups.push(() => { create.mockRestore(); frame.mockRestore(); cancel.mockRestore() })
     const createModel = vi.fn(() => ({
-      updateOptions: vi.fn(), setValue: vi.fn(), dispose: vi.fn(), getLanguageId: () => 'json'
+      updateOptions: vi.fn(), setValue: vi.fn(), dispose: vi.fn(), getLanguageId: () => 'json', getEOL: () => '\r\n', setEOL: vi.fn(), onDidChangeOptions: vi.fn()
     }))
     const panel = previewFixture({ editor: { createModel } })
     panel.render(false)
@@ -592,6 +774,7 @@ describe('CellPreviewPanel component', () => {
     expect(createModel).toHaveBeenCalledTimes(1)
     const model = createModel.mock.results[0].value
     expect(model.setValue).toHaveBeenCalled()
+    expect(model.setEOL).toHaveBeenCalledWith(0)
     panel.pin()
     panel.render(false)
     expect(cancel).toHaveBeenCalledWith(71)
@@ -687,7 +870,7 @@ describe('CellPreviewPanel component', () => {
     const workbench = {
       results,
       commands: { execute: vi.fn(async () => true), reportError: vi.fn() },
-      documents: { openText: vi.fn(), focusActive: vi.fn() },
+      documents: { openText: vi.fn(), focusActive: vi.fn(), getSnapshot: () => ({ activeId: 't1' }) },
       menuTargets: { register: () => {} },
       settings: {
         subscribe: (l: () => void) => { setListeners.add(l); return () => setListeners.delete(l) },

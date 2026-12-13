@@ -149,6 +149,10 @@ to column commands in Tools > Options > Environment > Shortcuts.
   needs space, Varia releases the least recently viewed hidden pins first and tells you when you return.
   Visible pins stay in place. If releasing all hidden pins would still leave too little room, Varia keeps every
   existing pin. Unpin a value in another query and try again.
+
+  Visible previews share a separate memory allowance across windows. Varia reads up to two cells at once,
+  giving the focused query priority. If several large values fill the allowance, choose **Load** in a paused
+  preview to display it in place of another. Pausing a preview keeps its pin.
 - **Row size** draws a bar behind each row number for the row's size (the sum of DATALENGTH over its columns), flagging
   only genuine large outliers (over half the largest row and either at least 4 KiB or 2.5× the mean) in the warning
   colour so uniform rows stay calm; hover a row number for the exact bytes.

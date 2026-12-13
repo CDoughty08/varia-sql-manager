@@ -1,6 +1,7 @@
 import type { ResultColumn } from '../../../shared/contracts'
 import { onUnexpectedError } from '../core/errors'
 import { gridLimits as g } from '../grid/constants'
+import { PreviewPool } from './PreviewPool'
 import type { PreviewLanguage } from './cell-preview'
 import type { CellValue, ResultHandle } from './ResultClient'
 import type { EntryKey } from './ResultsService'
@@ -47,6 +48,7 @@ const held = (base: ResultHandle, revision: number) => {
 
 /** Shared across the workbench and its popouts. Only pins can keep cell text while a drawer is absent. */
 export class CellPreviews {
+  readonly pool = new PreviewPool()
   private readonly sessions = new Map<string, Session>()
   private readonly listeners = new Map<string, Set<() => void>>()
   private readonly visible = new Map<string, Map<symbol, string>>()
