@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { CommandId } from '../../../shared/commands/catalog'
 import type { ViewSortMode } from '../../../shared/contracts'
@@ -7,6 +7,9 @@ import { useCommandEnabled } from '../core/useCommand'
 import { observeResize, windows } from '../core/windows'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { columnTitle } from '../grid/selection'
+import { isDefaultColumnLayout } from '../grid/column-layout'
+import { visibleColumnCount } from '../grid/hidden-columns'
+import ColumnPickerPopover, { columnPickerRequests } from '../grid/ColumnPickerPopover'
 import type { WhitespaceMode } from '../grid/whitespace'
 import Icon from '../Icon'
 import { entryOf, isSummaryActive, selectedEntry, type TabResults } from './ResultsService'
@@ -231,7 +234,7 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
           availTight = availableWidth(head, element, view, headDisplay)
           tightGain = Math.max(0, availTight - availNormal)
           const need2 = element.scrollWidth
-          const need3 = Math.max(0, need2 - widthWithGap(element, view, '.results-transpose, .results-compare'))
+          const need3 = Math.max(0, need2 - widthWithGap(element, view, '.results-transpose, .results-compare, .results-columns'))
           const need4 = Math.max(0, need3 - widthWithGap(element, view, '.results-sort'))
           const need5 = Math.max(0, need4 - widthWithGap(element, view, '.results-space'))
           tightNeeds = [need2, need3, need4, need5]
@@ -527,8 +530,13 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const { commands, settings, results, pivot, compare } = useWorkbench()
   const values = useServiceSnapshot(settings).values
   const [openMenu, setOpenMenu] = useState<'space' | 'sort' | null>(null)
+  const [columnsOpen, setColumnsOpen] = useState<{ readonly entryKey: string; readonly anchor?: HTMLElement } | null>(null)
+  const columnsBtnRef = useRef<HTMLButtonElement>(null)
+  const columnsPickerId = useId()
   // The addressed query can update while another query is active; the command hook also follows global busy state.
   const tab = useServiceSnapshot(results)[tabId]
+  // Subscribe to column layout changes so the Columns chip updates live when pinned/hidden/reordered.
+  useServiceSnapshot(results.columnLayouts)
   const closeArgs = { tabId, outputQueryId: tab?.queryId }
   const toolArgs = { ...closeArgs, outputEntry: tab && toolEntry(tab) }
   const canClose = useCommandEnabled('output.closeResults', closeArgs)
@@ -554,7 +562,62 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const cellPreview = values['queryResults.grid.cellPreview'], profile = values['queryResults.grid.columnProfile'], rowSize = values['queryResults.grid.rowSize'], tabs = values['queryResults.grid.layout'] === 'tabs'
   // Grid-only controls disable while Summary is active (or on pure-DDL/DML runs with 0 result sets).
   const gridDisabled = !tab || tab.sets.length === 0 || (tabs && isSummaryActive(tab))
+  const activeEntry = !gridDisabled ? selectedEntry(tab) : undefined
+  const activeTotalCols = activeEntry ? visibleColumnCount(activeEntry.descriptor) : 0
+  const activeColLayout = activeEntry ? results.columnLayout(tabId, activeEntry.key) : undefined
+  const columnsDisabled = gridDisabled || !!turned || !activeEntry || activeTotalCols === 0
+  const columnsModified = !columnsDisabled && !!activeColLayout && !isDefaultColumnLayout(activeColLayout, activeTotalCols)
+  const activeHiddenCount = columnsModified && activeColLayout ? activeColLayout.hidden.length : 0
+  const activePinnedCount = columnsModified && activeColLayout ? activeColLayout.pinned.length : 0
+  const activeVisibleCount = Math.max(0, activeTotalCols - activeHiddenCount)
+  const columnsBadge = columnsModified
+    ? (activeHiddenCount > 0 ? `${activeVisibleCount}/${activeTotalCols}` : activePinnedCount > 0 ? `${activePinnedCount} pinned` : 'Reordered')
+    : ''
+  const columnsAriaLabel = columnsModified
+    ? `Columns (${activeVisibleCount}/${activeTotalCols}${activePinnedCount > 0 ? `, ${activePinnedCount} pinned` : ''})`
+    : 'Columns'
+  const pickerEntry = columnsOpen ? entryOf(tab?.sets, columnsOpen.entryKey) : undefined
+  const pickerTransposed = pickerEntry ? results.orientation(tabId, pickerEntry.key).transposed : false
+  const pickerValid = !!pickerEntry && !gridDisabled && !pickerTransposed && visibleColumnCount(pickerEntry.descriptor) > 0
   useEffect(() => { if (gridDisabled && openMenu !== null) setOpenMenu(null) }, [gridDisabled, openMenu])
+  useEffect(() => { setColumnsOpen(null) }, [tabId, tab?.queryId])
+  useEffect(() => { if (columnsOpen !== null && !pickerValid) setColumnsOpen(null) }, [columnsOpen, pickerValid])
+  // Open the Columns popover when triggered via Command Palette, header context menu, or More results tools.
+  useEffect(() => {
+    const consume = () => {
+      const req = columnPickerRequests.take(tabId)
+      if (!req) return
+      const currentTab = results.getSnapshot()[tabId]
+      const target = (req.entry ? entryOf(currentTab?.sets, req.entry) : undefined) ?? (currentTab ? selectedEntry(currentTab) : undefined)
+      if (!target || results.orientation(tabId, target.key).transposed || visibleColumnCount(target.descriptor) === 0) return
+      setOpenMenu(null)
+      setColumnsOpen({ entryKey: target.key, ...(req.anchor ? { anchor: req.anchor } : {}) })
+    }
+    consume()
+    const sub = columnPickerRequests.subscribe(id => { if (id === tabId) consume() })
+    return () => sub.dispose()
+  }, [tabId, results])
+  const pickerEntryKey = pickerValid && pickerEntry ? pickerEntry.key : undefined
+  const pickerDescriptor = pickerValid && pickerEntry ? pickerEntry.descriptor : undefined
+  const pickerCols = useMemo(
+    () => pickerDescriptor ? pickerDescriptor.columns.slice(0, visibleColumnCount(pickerDescriptor)) : undefined,
+    [pickerDescriptor]
+  )
+  const pickerLayout = pickerEntryKey ? results.columnLayout(tabId, pickerEntryKey) : undefined
+  const pickerGridState = pickerEntryKey ? results.gridState(tabId, pickerEntryKey) : undefined
+  const pickerMetrics = pickerEntryKey ? results.pinMetrics(tabId, pickerEntryKey) : undefined
+  const pickerAnchor = columnsOpen?.anchor ?? columnsBtnRef.current
+  const onPickerToggleVisible = useCallback((col: number) => { if (pickerEntryKey) results.toggleColumnVisibility(tabId, pickerEntryKey, col) }, [results, tabId, pickerEntryKey])
+  const onPickerTogglePin = useCallback((col: number) => pickerEntryKey ? results.togglePinColumn(tabId, pickerEntryKey, col) : undefined, [results, tabId, pickerEntryKey])
+  const onPickerMove = useCallback((col: number, dir: -1 | 1) => { if (pickerEntryKey) results.moveColumn(tabId, pickerEntryKey, col, dir) }, [results, tabId, pickerEntryKey])
+  const onPickerJump = useCallback((col: number) => { if (pickerEntryKey) results.jumpToColumn(tabId, pickerEntryKey, col) }, [results, tabId, pickerEntryKey])
+  const onPickerShowAll = useCallback(() => { if (pickerEntryKey) results.showAllColumns(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey])
+  const onPickerUnpinAll = useCallback(() => { if (pickerEntryKey) results.unpinAllColumns(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey])
+  const onPickerResetOrder = useCallback(() => { if (pickerEntryKey) results.resetColumnOrder(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey])
+  const onPickerClose = useCallback((restoreFocus?: boolean) => {
+    setColumnsOpen(null)
+    if (restoreFocus) pickerAnchor?.focus({ preventScroll: true })
+  }, [pickerAnchor])
   // Off (or Value) runs the command of the choice that is on, which turns it off.
   const choose = <T,>(choices: readonly Choice<T>[], current: T, mode: T) => {
     if (mode === current) return
@@ -575,7 +638,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     event.preventDefault()
     items[next].focus()
   }
-  const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}`)
+  const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}|${columnsBadge}`)
   return <div ref={fold} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown}>
     <ResultsSearchBox tabId={tabId} disabled={gridDisabled} />
     <ToolbarChoiceMenu label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled}
@@ -597,6 +660,18 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
       <button type="button" className="results-icon-toggle" aria-label="Pivot" aria-pressed={pivotOpen} tabIndex={-1} disabled={gridDisabled || (!pivotOpen && !canPivot)}
         title={gridDisabled ? 'Pivot: unavailable on Summary' : "Pivot: group the focused grid's rows by columns and summarize them (count, sum, average, min, max) as a new result"}
         onClick={() => { if (pivotOpen) pivot.close(tabId); else void commands.execute('output.pivot', toolArgs, 'toolbar') }}><Icon name="pivot" /></button>
+      <button type="button" ref={columnsBtnRef} className="results-choice-trigger results-columns" data-active={columnsModified ? 'true' : undefined}
+        aria-label={columnsAriaLabel} aria-haspopup="dialog" aria-expanded={pickerValid} aria-controls={pickerValid ? columnsPickerId : undefined}
+        tabIndex={-1} disabled={columnsDisabled}
+        title={columnsDisabled ? (turned ? 'Columns: unavailable while transposed' : 'Columns: unavailable on Summary') : `${columnsAriaLabel}: pin, hide, reorder or jump to columns`}
+        onClick={event => {
+          if (columnsDisabled || !activeEntry) return
+          if (pickerValid) { setColumnsOpen(null); return }
+          setOpenMenu(null)
+          void commands.execute('output.columnPicker', { ...toolArgs, anchor: event.currentTarget }, 'toolbar')
+        }}>
+        <Icon name="search-columns" />{columnsBadge && <span>{columnsBadge}</span>}
+      </button>
       <button type="button" className="results-icon-toggle results-compare" aria-label="Compare" aria-haspopup="dialog" aria-expanded={compareOpen} tabIndex={-1} disabled={!compareOpen && !canCompare}
         title="Compare: compare the focused grid's result with another result of this run"
         onClick={event => { if (compareOpen) compare.close(tabId); else void commands.execute('output.compare', { ...toolArgs, anchor: event.currentTarget }, 'toolbar') }}><Icon name="git-compare" /></button>
@@ -618,5 +693,24 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         title="Close all results for this query to free memory; keep Messages" onClick={() => void commands.execute('output.closeResults', closeArgs, 'toolbar')}><Icon name="close" /></button>
       <MoreTools tabId={tabId} queryId={tab?.queryId} />
     </div>
+    {pickerEntry && pickerCols && pickerLayout && (
+      <ColumnPickerPopover
+        id={columnsPickerId}
+        columns={pickerCols}
+        layout={pickerLayout}
+        widths={pickerGridState?.widths}
+        viewportWidth={pickerMetrics?.viewportWidth}
+        rowHeader={pickerMetrics?.rowHeader}
+        anchor={pickerAnchor}
+        onToggleVisible={onPickerToggleVisible}
+        onTogglePin={onPickerTogglePin}
+        onMove={onPickerMove}
+        onJump={onPickerJump}
+        onShowAll={onPickerShowAll}
+        onUnpinAll={onPickerUnpinAll}
+        onResetOrder={onPickerResetOrder}
+        onClose={onPickerClose}
+      />
+    )}
   </div>
 }

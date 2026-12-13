@@ -439,6 +439,8 @@ describe('menu state', () => {
       'query.toggleBigQuerySessionMode', 'query.resetBigQuerySessionDefaults',
       // A windowed BigQuery result's strip offers Load into Memory and Load Sample…, also in the results toolbar's ⋯ menu.
       'output.loadIntoMemory', 'output.loadSample',
+      // Grid column pinning and visibility picker: toolbar Columns button, grid context menu Columns submenu, More results tools, and palette.
+      'output.columnPicker', 'output.pinColumn', 'output.pinColumnsUpToHere', 'output.unpinAllColumns', 'output.hideColumn', 'output.showAllColumns',
       // A comparison's toolbar controls, also in the results toolbar's More results tools.
       'output.compareMatch', 'output.compareChangesOnly', 'output.compareOneRow', 'output.compareExactText', 'output.compareSwapSides', 'output.compareGoToOld', 'output.compareGoToNew',
       // Moving between a comparison's differences: keys, its toolbar, the grid's menu, More results tools and the palette.
