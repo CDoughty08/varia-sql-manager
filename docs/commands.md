@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (639)
+## Commands (640)
 
 ### File
 
@@ -184,6 +184,7 @@ keys it uses are listed below.
 | Show Properties | `ssisWindow.properties` | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, ⌥↩ (`!editorFocus && !textInputFocus`) | Always | Window › Properties |
 | Show Column Lineage | `ssisWindow.columnLineage` | — | — | — | Always | Window › Column Lineage |
 | Search… | `workbench.search` | Ctrl+Q | — | — | Always | View › Search… |
+| Query History | `view.queryHistory` | Shift+Alt+H | Shift+Alt+H | ⌃⇧H | Always | View › Query History |
 
 ### Query
 
@@ -870,6 +871,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_palette` | **G**o to Query… | `workbench.quickOpen` | Always |
 | `0_palette` | Se**a**rch… | `workbench.search` | Always |
 | `0_palette` | Search Ob**j**ects… | `explorer.searchObjects` | Always |
+| `0_palette` | **Q**uery History | `view.queryHistory` | Always |
 | `0_workspace` | SQL **W**orkbench | `workspace.switchSql` | Always |
 | `0_workspace` | SSIS St**u**dio | `workspace.switchSsis` | Always |
 | `1_layout` | **S**ave Layout… | `layout.save` | Always |

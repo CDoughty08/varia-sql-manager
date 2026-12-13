@@ -1893,6 +1893,12 @@ export const commandCatalog = {
       { menu: 'explorer.context', group: '1_query', order: 6, mnemonic: 'h', when: "(((explorerNode == 'server' && !explorerMultiSelected) || explorerNode == 'bqProject' || explorerNode == 'bqDataset') && !explorerServerLost) || explorerNode == 'database'" }
     ]
   },
+  // Local Query Execution History: opt-in encrypted per-entry history tab (docs/query-history.md).
+  'view.queryHistory': {
+    title: 'Query History', category: 'View', icon: 'history', keywords: ['history', 'queries', 'executed', 'recent', 'log', 'audit'], providers: both,
+    keybindings: [{ win: 'alt+shift+h', linux: 'alt+shift+h', mac: 'ctrl+shift+h' }],
+    menus: [{ menu: 'view', group: '0_palette', order: 5, mnemonic: 'q' }]
+  },
   'explorer.rebuildIndex': {
     providerContext: 'own', providers: both,
     title: 'Rebuild Search Index', category: 'Object Explorer', icon: 'refresh', keywords: ['search', 'objects', 'index', 'refresh'],

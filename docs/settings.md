@@ -19,6 +19,7 @@ those declarations.
   - Object Explorer (`environment.objectExplorer`)
   - Network (`environment.network`)
   - Connections (`environment.connections`)
+  - Query History (`environment.queryHistory`)
 - Text Editor
   - General (`textEditor.general`)
   - Editor Tab and Status Bar (`textEditor.editorTabAndStatusBar`)
@@ -159,6 +160,17 @@ How remembered connection targets reconnect when the workspace opens.
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `environment.connections.autoReconnect` | Automatically reconnect on startup | Boolean | True | All | At once | Makes one background attempt to reconnect remembered targets that were left connected. Each connection can use this default, turn automatic reconnect On, or turn it Off. Explicitly disconnected targets stay disconnected. Reconnect uses existing credentials or silent sign-in, never opens browser sign-in, and never runs query text. |
+
+### Environment › Query History
+
+Opt-in encrypted local history of executed SQL Server and BigQuery queries. When OS disk encryption is unavailable, history stays strictly in memory for the current session.
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `environment.queryHistory.enabled` | Record executed queries | Boolean | False | All | At once | Records executed SQL Server and BigQuery queries in local encrypted history. Credential-bearing DDL literals are redacted before storage, and no connection passwords or result rows are stored. When OS disk encryption is unavailable, history stays strictly in memory for the current session. |
+| `environment.queryHistory.maxEntries` | Maximum history entries | Integer 100–5,000 | 1,000 | All | At once | Maximum number of executed queries kept in local query history. Oldest unpinned entries are evicted first when the limit is reached. Greyed while `environment.queryHistory.enabled` is False. |
+| `environment.queryHistory.maxPayloadMiB` | Maximum SQL payload size | Integer 16–256 MiB | 64 MiB | All | At once | Maximum total uncompressed SQL text kept across local query history entries. Oldest unpinned entries are evicted first when this budget is exceeded. Greyed while `environment.queryHistory.enabled` is False. |
+| `environment.queryHistory.recordFailedQueries` | Record failed and cancelled queries | Boolean | True | All | At once | Includes queries that ended with an error or were cancelled in local query history alongside succeeded executions. Greyed while `environment.queryHistory.enabled` is False. |
 
 ### Text Editor › General
 
@@ -530,4 +542,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (232 today).
+A patch holds at most one entry per setting (236 today).

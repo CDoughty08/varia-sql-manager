@@ -913,6 +913,50 @@ internal sealed record ClassifiedStatement(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetName = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReadOnlyReason = null);
 internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe);
+/// <summary>language.formatSql (QOL-07a1): unified Doc-IR SQL formatter for T-SQL and GoogleSQL scripts.</summary>
+internal sealed record FormatSqlRange(int StartLine, int StartColumn, int EndLine, int EndColumn);
+internal sealed record FormatSqlArgs(
+    string Sql,
+    string? Dialect = null,
+    string? ConnectionId = null,
+    FormatSqlRange? Range = null,
+    JsonElement? EnabledClasses = null,
+    JsonElement? Options = null,
+    JsonElement? Behavior = null,
+    int? BaseVersion = null,
+    string? ProfileName = null,
+    int? EditorIndentSize = null,
+    bool? EditorInsertSpaces = null,
+    int? EditorRulerColumn = null);
+internal sealed record FormatSqlInactiveRule(string Rule, string Reason);
+internal sealed record FormatSqlConflict(string Rule, string Message);
+internal sealed record FormatSqlSkippedSpan(string Kind, int StartLine, int EndLine, string Reason);
+internal sealed record FormatSqlClassCounts(int Layout, int Casing, int Normalize, int Rewrite);
+internal sealed record FormatSqlReport(
+    bool Verified,
+    bool Idempotent,
+    bool Changed,
+    bool WouldChange,
+    bool LintOnly,
+    bool Aborted,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AbortReason,
+    int LinesOverWidth,
+    FormatSqlClassCounts ChangedTokensByClass,
+    IReadOnlyList<FormatSqlInactiveRule> InactiveRules,
+    IReadOnlyList<FormatSqlConflict> Conflicts,
+    IReadOnlyList<FormatSqlSkippedSpan> SkippedSpans,
+    IReadOnlyList<string> AmbiguousColumns,
+    IReadOnlyList<string> DirectivesSeen,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileOverrideDirective,
+    int SentinelsMasked);
+internal sealed record FormatSqlResult(
+    string Dialect,
+    string FormattedSql,
+    bool Changed,
+    bool WouldChange,
+    bool Aborted,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AbortReason,
+    FormatSqlReport Report);
 /// <summary>One step's whole content (src/shared/agent/steps.ts AgentStepWrite): strings '' for none, ProxyId 0 for the service account.</summary>
 internal sealed record AgentStepWriteDto(int Id, string Name, string Subsystem, string Command, string DatabaseName, string DatabaseUserName, int OnSuccessAction, int OnSuccessStepId,
     int OnFailAction, int OnFailStepId, int RetryAttempts, int RetryInterval, string OutputFileName, int Flags, int CmdexecSuccessCode, int ProxyId, string Server, int OsRunPriority);
