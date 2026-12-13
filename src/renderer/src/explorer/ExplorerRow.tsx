@@ -206,8 +206,10 @@ function StatusChips({ chips, waiting }: { chips: readonly StatusChip[]; waiting
 }
 /** The row's accessible name: the label and sublabel as shown, then its state (a static chip's words, as a server's chips say theirs). */
 export function rowName(node: TreeNode): string {
-  const sublabel = serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel
   const listed = listedChips(node)
+  // Query Store folder carries its state in a static chip ("Query Store Read Write"); suppress the duplicate sublabel text.
+  const suppressSublabel = node.kind === 'folder' && node.folder === 'queryStore' && listed.length > 0
+  const sublabel = suppressSublabel ? undefined : serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel
   const state = node.load === 'error' || node.more === 'error' || node.connectionError ? ', could not load'
     : listed.length ? listed.map(chip => ', ' + chip.words).join('') : node.status ? statusWords[node.status] : ''
   const note = !node.lost && node.note ? ' ' + displayText(node.note.label) : ''

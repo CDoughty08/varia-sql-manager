@@ -22,11 +22,15 @@ import {
   buildComparisonInput,
   buildQueryStorePlanAction,
   formatQueryStoreMetricValue,
+  formatQueryStoreNumericCell,
   QueryStoreService,
   type QueryStoreBackendApi
 } from '../src/renderer/src/query-store/QueryStoreService'
 import { buildQueryStoreChartData } from '../src/renderer/src/query-store/QueryStoreChart'
-import QueryStoreDocument from '../src/renderer/src/query-store/QueryStoreDocument'
+import QueryStoreDocument, { buildRankedTable } from '../src/renderer/src/query-store/QueryStoreDocument'
+import PlanComparison from '../src/renderer/src/plans/PlanComparison'
+import { rowName } from '../src/renderer/src/explorer/ExplorerRow'
+import { sortOrder } from '../src/renderer/src/grid/local-source'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
@@ -55,7 +59,7 @@ describe('Query Store catalog & version/edition gating', () => {
     expect(queryStoreWindows).toEqual(['5m', '15m', '1h', '24h', '7d', '30d'])
     expect(queryStoreLimits.maxQueries).toBe(200)
     expect(queryStoreLimits.maxIntervals).toBe(100)
-    expect(queryStoreLimits.maxPlanXmlBytes).toBe(16 * 1024 * 1024)
+    expect(queryStoreLimits.maxPlanXmlBytes).toBe(16_711_680)
   })
 
   it('maps Query Store actual_state codes and Object Explorer chips accurately', () => {
@@ -367,5 +371,418 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     await act(async () => { root.unmount() })
     host.remove()
     service.dispose()
+  })
+})
+
+describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L1, L3)', () => {
+  const mkDeferred = <T,>() => {
+    let resolve!: (v: T) => void
+    const promise = new Promise<T>(r => { resolve = r })
+    return { promise, resolve }
+  }
+
+  it('H4: cancels superseded slot requests, chunks >16 cancellations, and disconnects cleanly on connection loss', async () => {
+    const cancelledBatches: (readonly string[])[] = []
+    let closeCb: ((id: string) => void) | undefined
+    class TestConnStore<T> extends SnapshotStore<T> {
+      set(next: T): void { this.publish(next) }
+    }
+    const connStore = new TestConnStore([{ id: connId, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', serverVersion: '16.0.4150.1' } as never])
+    const pendingRanked: { id: string; d: ReturnType<typeof mkDeferred<never>> }[] = []
+
+    const api: QueryStoreBackendApi = {
+      queryStoreQuery: vi.fn((req): ReturnType<QueryStoreBackendApi['queryStoreQuery']> => {
+        if (req.operation === 'ranked') {
+          const d = mkDeferred<never>()
+          pendingRanked.push({ id: req.requestId, d })
+          return d.promise
+        }
+        if (req.operation === 'planXml') {
+          return new Promise(() => {})
+        }
+        return Promise.resolve({
+          ok: true as const,
+          value: { operation: 'overview' as const, database: req.database, elapsedMs: 1, capabilities: { supportsWaitStats: true, canRead: true, canWrite: true } }
+        })
+      }),
+      cancelQueryStore: vi.fn(async ids => {
+        cancelledBatches.push(ids)
+        return { ok: true as const, value: { cancelled: ids.length } }
+      }),
+      scriptObjectAction: vi.fn(),
+      executeObjectAction: vi.fn()
+    }
+
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-h4' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: p => { if (p.kind === 'queryStore') closeCb = p.closed; return { dispose: () => {} } }
+      },
+      connections: connStore,
+      api
+    })
+
+    const docId = service.open(connId, 'SalesDb', 'topResource')
+    await vi.waitFor(() => expect(pendingRanked.length).toBe(1))
+    const firstRankedId = pendingRanked[0].id
+
+    // Changing metric supersedes the active ranked slot and cancels the first requestId immediately.
+    service.setMetric(docId, 'cpuTime')
+    expect(cancelledBatches.some(batch => batch.includes(firstRankedId))).toBe(true)
+
+    // Launch 18 unslotted planXml fetches via comparePlans (simulating >16 concurrent in-flight requests), then disconnect.
+    service.seedDocument({
+      ...service.getSnapshot().documents[docId],
+      selectedQueryId: 1,
+      detail: {
+        queryId: 1,
+        objectId: 0,
+        sqlText: 'SELECT 1',
+        plans: Array.from({ length: 20 }, (_, i) => ({
+          planId: i + 1, queryId: 1, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false,
+          compatibilityLevel: 160, countCompiles: 1, executions: 1, metricValue: 1, avgDurationMs: 1, avgCpuMs: 1, avgLogicalReads: 1
+        })),
+        intervals: []
+      }
+    })
+    for (let i = 1; i <= 18; i += 2) void service.comparePlans(docId, i, i + 1)
+    cancelledBatches.length = 0
+
+    // Dropping the connection cancels all in-flight requests in batches <= 16 and revokes canWrite.
+    connStore.set([{ id: connId, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver', lost: true } as never])
+    expect(cancelledBatches.length).toBeGreaterThanOrEqual(2)
+    expect(cancelledBatches.every(batch => batch.length <= queryStoreLimits.maxCancelIds)).toBe(true)
+    const afterLoss = service.getSnapshot().documents[docId]
+    expect(afterLoss.disconnected).toBe(true)
+    expect(afterLoss.capabilities?.canWrite).toBe(false)
+
+    closeCb?.(docId)
+    service.dispose()
+  })
+
+  it('H5: invalidates stale detail/planXml/script responses and aborts comparePlans when closed mid-fetch', async () => {
+    let closeCb: ((id: string) => void) | undefined
+    const opened: string[] = []
+    const planXmlD1 = mkDeferred<{ ok: true; value: { operation: 'planXml'; database: string; elapsedMs: number; plan: { queryId: number; planId: number; planXml: string; xmlBytes: number } } }>()
+    const scriptD1 = mkDeferred<{ ok: true; value: { text: string; database: string; warnings: [] } }>()
+    const scriptD2 = mkDeferred<{ ok: true; value: { text: string; database: string; warnings: [] } }>()
+    let scriptCall = 0
+    let planCall = 0
+
+    const api: QueryStoreBackendApi = {
+      queryStoreQuery: vi.fn(req => {
+        if (req.operation === 'planXml') {
+          planCall++
+          return planXmlD1.promise
+        }
+        if (req.operation === 'ranked') {
+          return Promise.resolve({ ok: true as const, value: { operation: 'ranked' as const, database: req.database, elapsedMs: 1, rows: [] } })
+        }
+        return Promise.resolve({ ok: true as const, value: { operation: 'overview' as const, database: req.database, elapsedMs: 1 } })
+      }),
+      cancelQueryStore: vi.fn(async () => ({ ok: true as const, value: { cancelled: 1 } })),
+      scriptObjectAction: vi.fn(() => (++scriptCall === 1 ? scriptD1.promise : scriptD2.promise)),
+      executeObjectAction: vi.fn()
+    }
+
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: kind => { opened.push(kind); return { id: 'doc-' + opened.length } as never },
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: p => { if (p.kind === 'queryStore') closeCb = p.closed; return { dispose: () => {} } }
+      },
+      connections: { getSnapshot: () => [{ id: connId, server: 'sql01', name: 'SQL01', database: 'SalesDb', providerId: 'sqlserver' } as never] },
+      api
+    })
+
+    const docId = 'doc-h5'
+    service.seedDocument({
+      documentId: docId, connectionId: connId, serverLabel: 'SQL01', database: 'SalesDb', view: 'regressed',
+      window: '1h', metric: 'duration', statistic: 'avg', searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      rows: [], rowsTruncated: false, selectedQueryId: 42, selectedPlanId: 107, comparePlanId: 112,
+      detail: {
+        queryId: 42, objectId: 0, sqlText: 'SELECT 1',
+        plans: [
+          { planId: 107, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 10, avgDurationMs: 10, avgCpuMs: 5, avgLogicalReads: 10 },
+          { planId: 112, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 20, avgDurationMs: 20, avgCpuMs: 10, avgLogicalReads: 20 }
+        ],
+        intervals: []
+      },
+      script: { open: false, size: 0.28, content: { state: 'idle', message: '' } }
+    })
+
+    // Start planXml load, then empty loadRanked clears selection -> stale planXml must be ignored.
+    const loadXmlPromise = service.loadPlanXml(docId, 42, 107)
+    await service.loadRanked(docId)
+    planXmlD1.resolve({ ok: true, value: { operation: 'planXml', database: 'SalesDb', elapsedMs: 1, plan: { queryId: 42, planId: 107, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } })
+    await loadXmlPromise
+    expect(service.getSnapshot().documents[docId].planXml).toBeUndefined()
+
+    // Script generation guard: first slow script response must NOT overwrite the newer script response.
+    const s1 = service.previewActionScript(docId, 'queryStoreForcePlan', 42, 107)
+    const s2 = service.previewActionScript(docId, 'queryStoreRemovePlan', 42, 112)
+    scriptD2.resolve({ ok: true, value: { text: 'EXEC sys.sp_query_store_remove_plan @plan_id = 112;', database: 'SalesDb', warnings: [] } })
+    await s2
+    scriptD1.resolve({ ok: true, value: { text: 'STALE FORCE SCRIPT', database: 'SalesDb', warnings: [] } })
+    await s1
+    expect(service.getSnapshot().documents[docId].script.content).toEqual({
+      state: 'ready',
+      text: 'EXEC sys.sp_query_store_remove_plan @plan_id = 112;'
+    })
+
+    // comparePlans must abort and not open a tab if document closes mid-fetch.
+    const cmpD = mkDeferred<{ ok: true; value: { operation: 'planXml'; database: string; elapsedMs: number; plan: { queryId: number; planId: number; planXml: string; xmlBytes: number } } }>()
+    ;(api.queryStoreQuery as ReturnType<typeof vi.fn>).mockImplementation(() => cmpD.promise)
+    service.seedDocument({
+      ...service.getSnapshot().documents[docId],
+      selectedQueryId: 42,
+      selectedPlanId: 107,
+      comparePlanId: 112,
+      detail: {
+        queryId: 42, objectId: 0, sqlText: 'SELECT 1',
+        plans: [
+          { planId: 107, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 10, avgDurationMs: 10, avgCpuMs: 5, avgLogicalReads: 10 },
+          { planId: 112, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 20, avgDurationMs: 20, avgCpuMs: 10, avgLogicalReads: 20 }
+        ],
+        intervals: []
+      }
+    })
+    const cmpPromise = service.comparePlans(docId, 107, 112)
+    closeCb?.(docId)
+    cmpD.resolve({ ok: true, value: { operation: 'planXml', database: 'SalesDb', elapsedMs: 1, plan: { queryId: 42, planId: 107, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } })
+    expect(await cmpPromise).toBeUndefined()
+    expect(opened).not.toContain('planComparison')
+    expect(planCall).toBeGreaterThanOrEqual(1)
+
+    service.dispose()
+  })
+
+  it('H6: PlanComparison renders Query Store initialInputs without "Input unavailable" or "revision undefined"', async () => {
+    const leftInput = buildComparisonInput('SalesDb', 'SQL01', 42, {
+      planId: 107, queryId: 42, isForcedPlan: true, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false,
+      compatibilityLevel: 160, countCompiles: 2, executions: 1200, metricValue: 41.2, avgDurationMs: 41.2, avgCpuMs: 18, avgLogicalReads: 400
+    }, '<ShowPlanXML/>')
+    const rightInput = buildComparisonInput('SalesDb', 'SQL01', 42, {
+      planId: 112, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: true,
+      compatibilityLevel: 160, countCompiles: 1, executions: 650, metricValue: 245.5, avgDurationMs: 245.5, avgCpuMs: 110, avgLogicalReads: 9800
+    }, '<ShowPlanXML/>')
+
+    const fakeWorkbench = {
+      retainedPlans: new SnapshotStore({ entries: [] }),
+      documents: Object.assign(new SnapshotStore({ documents: [], busy: false }), { getModel: () => undefined, isFilling: () => false, openText: vi.fn(), focusActive: vi.fn() }),
+      planPreparation: { load: () => new Promise(() => {}), close: vi.fn(), evict: vi.fn() },
+      files: { open: vi.fn() },
+      connections: new SnapshotStore([])
+    }
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fakeWorkbench as never,
+        children: createElement(PlanComparison, { initialInputs: [leftInput, rightInput], active: true, close: vi.fn() })
+      }))
+    })
+
+    expect(host.textContent).not.toContain('Input unavailable')
+    expect(host.textContent).not.toContain('revision undefined')
+    expect(host.textContent).toContain('Query #42 · Plan #107 (Forced)')
+    expect(host.textContent).toContain('Query #42 · Plan #112')
+
+    await act(async () => { root.unmount() })
+    host.remove()
+  })
+
+  it('M2: buildRankedTable emits pure numeric strings in Metric/Delta columns so LocalGrid sorts numerically', () => {
+    const table = buildRankedTable({
+      documentId: 'qs-m2', connectionId: connId, serverLabel: 'SQL01', database: 'SalesDb',
+      view: 'regressed', window: '1h', metric: 'duration', statistic: 'avg', searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      rowsTruncated: false, script: { open: false, size: 0.28, content: { state: 'idle', message: '' } },
+      rows: [
+        { queryId: 1, objectId: 0, sqlPreview: 'Q1', executions: 10, metricValue: 245.5, regressionDelta: 204.3, planCount: 2, hasForcedPlan: false, hasForceFailure: false },
+        { queryId: 2, objectId: 0, sqlPreview: 'Q2', executions: 10, metricValue: 1500.25, regressionDelta: 1200.5, planCount: 2, hasForcedPlan: false, hasForceFailure: false },
+        { queryId: 3, objectId: 0, sqlPreview: 'Q3', executions: 10, metricValue: 41.2, regressionDelta: 12.1, planCount: 1, hasForcedPlan: false, hasForceFailure: false }
+      ]
+    })
+
+    // No unit suffixes on Metric (col 4) or Delta (col 5)
+    for (const row of table.rows) {
+      expect(row[4]).not.toMatch(/\b(ms|s|KB|MB)\b/)
+      expect(row[5]).not.toMatch(/\b(ms|s|KB|MB)\b/)
+    }
+    expect(formatQueryStoreNumericCell('duration', 1500.25)).toBe('1,500.25')
+    expect(formatQueryStoreNumericCell('memory', 2048.4)).toBe('2,048.4')
+    expect(table.columns[5].name).toBe('Delta (ms)')
+
+    // LocalGrid numeric sort orders 41.2 < 245.5 < 1,500.25 (not lexicographically!)
+    const asc = sortOrder(table, [{ column: 4, descending: false }])
+    expect(asc).toEqual([2, 0, 1])
+    const deltaDesc = sortOrder(table, [{ column: 5, descending: true }])
+    expect(deltaDesc).toEqual([1, 0, 2])
+  })
+
+  it('M5 & L3: exposes primary plan selector when plans > 12, resets confirmAction on plan switch, and escapes ] in ALTER DATABASE', async () => {
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-m5' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => [] },
+      api: {
+        queryStoreQuery: vi.fn(async () => ({ ok: true as const, value: { operation: 'planXml' as const, database: 'App]Db', elapsedMs: 1, plan: { queryId: 1, planId: 14, planXml: '<ShowPlanXML/>', xmlBytes: 14 } } })),
+        scriptObjectAction: vi.fn(),
+        executeObjectAction: vi.fn()
+      }
+    })
+
+    const plans14 = Array.from({ length: 14 }, (_, i) => ({
+      planId: i + 1, queryId: 42, isForcedPlan: i === 13, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false,
+      compatibilityLevel: 160, countCompiles: 1, executions: 100, metricValue: 10 + i, avgDurationMs: 10 + i, avgCpuMs: 5, avgLogicalReads: 50
+    }))
+
+    service.seedDocument({
+      documentId: 'doc-m5', connectionId: connId, serverLabel: 'SQL01', database: 'App]Db', environment: 'Production',
+      view: 'regressed', window: '1h', metric: 'duration', statistic: 'avg', searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      options: {
+        actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE',
+        readonlyReason: 0, currentStorageSizeMb: 10, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+        intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+        queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO'
+      },
+      capabilities: { supportsWaitStats: true, canRead: true, canWrite: true },
+      rows: [{ queryId: 42, objectId: 0, sqlPreview: 'SELECT 1', executions: 100, metricValue: 20, planCount: 14, hasForcedPlan: true, hasForceFailure: false }],
+      rowsTruncated: false, selectedQueryId: 42, selectedPlanId: 1, comparePlanId: 2,
+      detail: { queryId: 42, objectId: 0, sqlText: 'SELECT 1', plans: plans14, intervals: [] },
+      script: { open: false, size: 0.28, content: { state: 'idle', message: '' } }
+    })
+
+    const activeTheme = resolveBuiltin('dark')
+    const fakeWorkbench = {
+      queryStore: service,
+      documents: { newQuery: vi.fn(), focusActive: vi.fn() },
+      theme: new SnapshotStore({ revision: 1, preference: { mode: 'dark', dark: 'varia-dark', light: 'varia-light' }, active: activeTheme, fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0 }),
+      commands: { execute: vi.fn() },
+      platform: 'win32',
+      settings: new SnapshotStore({ values: {} })
+    }
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: 'doc-m5' }) }))
+    })
+
+    // M5: primary plan selector lists all 14 plans (including plan #14 beyond chartLimits.series = 12).
+    const planSelect = host.querySelector('select[aria-label="Selected plan"]') as HTMLSelectElement | null
+    expect(planSelect).not.toBeNull()
+    expect(planSelect!.options.length).toBe(14)
+    expect(planSelect!.options[13].text).toContain('Plan #14 (Forced)')
+
+    // M5: open Production confirm popover, then switch selectedPlanId -> confirm popover must close.
+    const forceBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Force Plan'))
+    expect(forceBtn).toBeDefined()
+    await act(async () => { forceBtn!.click() })
+    expect(host.textContent).toContain('Confirm PROD Action')
+    expect(document.body.textContent).toContain('Confirm & Execute')
+
+    await act(async () => {
+      service.seedDocument({ ...service.getSnapshot().documents['doc-m5'], selectedPlanId: 2 })
+    })
+    expect(host.textContent).not.toContain('Confirm PROD Action')
+    expect(document.body.textContent).not.toContain('Confirm & Execute')
+
+    // L3: when Query Store is Off, ALTER DATABASE escapes ] as ]]
+    await act(async () => {
+      service.seedDocument({
+        ...service.getSnapshot().documents['doc-m5'],
+        options: { ...service.getSnapshot().documents['doc-m5'].options!, actualState: 0, actualStateDesc: 'OFF' }
+      })
+    })
+    expect(host.textContent).toContain('ALTER DATABASE [App]]Db] SET QUERY_STORE = ON')
+
+    await act(async () => { root.unmount() })
+    host.remove()
+    service.dispose()
+  })
+
+  it('M6: defaults availableMetrics conservatively before overview and skips loadRanked when overview fails or QS is Off', async () => {
+    const ops: string[] = []
+    const api: QueryStoreBackendApi = {
+      queryStoreQuery: vi.fn(async req => {
+        ops.push(req.operation)
+        return {
+          ok: true as const,
+          value: {
+            operation: 'overview' as const,
+            database: req.database,
+            elapsedMs: 1,
+            options: {
+              actualState: 0, actualStateDesc: 'OFF', desiredState: 0, desiredStateDesc: 'OFF',
+              readonlyReason: 0, currentStorageSizeMb: 0, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+              intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+              queryCaptureModeDesc: 'NONE', sizeBasedCleanupModeDesc: 'AUTO'
+            },
+            capabilities: { supportsWaitStats: false, canRead: true, canWrite: false }
+          }
+        }
+      }),
+      scriptObjectAction: vi.fn(),
+      executeObjectAction: vi.fn()
+    }
+
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-m6' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      // Unknown version before overview loads -> Wait Time must NOT flash.
+      connections: { getSnapshot: () => [{ id: connId, server: 'sql16', name: 'SQL16', database: 'OffDb', providerId: 'sqlserver' } as never] },
+      api
+    })
+
+    const docId = service.open(connId, 'OffDb', 'regressed')
+    expect(service.availableMetrics(docId)).not.toContain('waitTime')
+    await vi.waitFor(() => expect(service.getSnapshot().documents[docId].options?.actualState).toBe(0))
+    // Because overview returned actualState === 0 (Off), refresh() must NOT issue a ranked query.
+    expect(ops).toEqual(['overview'])
+
+    service.dispose()
+  })
+
+  it('L1: ExplorerRow rowName suppresses duplicate sublabel for Query Store folder with live chip', () => {
+    const name = rowName({
+      rowId: 1,
+      id: 'qs-folder',
+      kind: 'folder',
+      folder: 'queryStore',
+      label: 'Query Store',
+      sublabel: 'Read Write',
+      depth: 2,
+      expandable: true,
+      expanded: false,
+      load: 'loaded'
+    } as never)
+    expect(name).toBe('Query Store, Query Store Read Write')
+    expect(name.match(/Read Write/g)?.length).toBe(1)
   })
 })

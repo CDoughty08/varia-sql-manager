@@ -24,9 +24,15 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
 }) {
   const { retainedPlans, documents, planPreparation, files, connections } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), docs = useServiceSnapshot(documents)
-  const choices = useMemo(() => comparisonChoices(history.entries, docs.documents), [history.entries, docs.documents])
-  const initial = initialSnapshot ? 'snapshot:' + initialSnapshot : initialDocument ? 'document:' + initialDocument : choices[0]?.id ?? ''
-  const [picks, setPicks] = useState<[string, string]>([initial, choices.find(choice => choice.id !== initial)?.id ?? initial])
+  const initialChoices = useMemo(() => initialInputs ? [
+    { id: 'initial:0', label: initialInputs[0].label, detail: initialInputs[0].provenance },
+    { id: 'initial:1', label: initialInputs[1].label, detail: initialInputs[1].provenance }
+  ] : [], [initialInputs])
+  const choices = useMemo(() => [...initialChoices, ...comparisonChoices(history.entries, docs.documents)], [initialChoices, history.entries, docs.documents])
+  const initial = initialInputs ? 'initial:0' : initialSnapshot ? 'snapshot:' + initialSnapshot : initialDocument ? 'document:' + initialDocument : choices[0]?.id ?? ''
+  const [picks, setPicks] = useState<[string, string]>(() =>
+    initialInputs ? ['initial:0', 'initial:1'] : [initial, choices.find(choice => choice.id !== initial)?.id ?? initial]
+  )
   const [run, setRun] = useState<{ id: string; owner: string; inputs: [ComparisonInput, ComparisonInput]; scopes: [string, string] } | undefined>(() => {
     if (!initialInputs) return undefined
     const id = 'comparison:' + crypto.randomUUID()
@@ -46,6 +52,8 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
   const viewerRefs = [leftViewer, rightViewer] as const
   linkedRef.current = linked
   const capture = (id: string): ComparisonInput => {
+    if (id === 'initial:0' && initialInputs) return initialInputs[0]
+    if (id === 'initial:1' && initialInputs) return initialInputs[1]
     if (id.startsWith('snapshot:')) {
       const entry = history.entries.find(entry => 'snapshot:' + entry.id === id)
       if (entry) return snapshotInput(entry)
@@ -165,7 +173,9 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
     {error && <p className="comparison-note" role="alert">{error}</p>}
     {run && <div className="comparison-provenance">{run.inputs.map((input, side) => <details key={side}><summary title={input.provenance}>{sideNames[side]} · {input.snapshot
       ? `${input.snapshot.captureType === 'actual' ? 'Actual' : input.snapshot.captureType === 'estimated' ? 'Estimated' : 'SQL-returned (unspecified)'} · ${input.snapshot.context.estimateMode ?? 'Mode unavailable'} · ${input.snapshot.outcome.status}${input.snapshot.partialExecution ? ' · Partial execution' : ''}`
-      : `${input.label} · revision ${input.document?.revision} · Capture provenance unavailable`}</summary>
+      : input.document
+        ? `${input.label} · revision ${input.document.revision} · Capture provenance unavailable`
+        : `${input.label} · ${input.provenance}`}</summary>
       <p>{input.provenance}</p>
       {input.snapshot && <dl><dt>Execution</dt><dd>{input.snapshot.context.executionId} · {input.snapshot.outcome.status}</dd><dt>Estimation mode</dt><dd>{input.snapshot.context.estimateMode ?? 'Unavailable'}</dd>
         <dt>Session</dt><dd>{input.snapshot.outcome.spid ?? 'Unavailable'} · {input.snapshot.outcome.login ?? 'Login unavailable'}</dd>

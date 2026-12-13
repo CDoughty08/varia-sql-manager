@@ -68,6 +68,8 @@ internal sealed class QueryStoreService : IDisposable
         if (args.Statistic is not null && !QueryStoreSql.Statistics.Contains(args.Statistic, StringComparer.Ordinal)) throw Invalid("statistic.");
         if (args.Top is { } top && (top < 1 || top > QueryStoreSql.MaxQueries)) throw Invalid("top.");
         if (args.SearchText is { Length: > 200 }) throw Invalid("searchText.");
+        if (args.QueryId is <= 0) throw Invalid("queryId.");
+        if (args.PlanId is <= 0) throw Invalid("planId.");
         if (args.Operation == "detail" && args.QueryId is not > 0) throw Invalid("queryId.");
         if (args.Operation == "planXml" && (args.QueryId is not > 0 || args.PlanId is not > 0)) throw Invalid("queryId and planId.");
     }
@@ -125,7 +127,11 @@ internal sealed class QueryStoreService : IDisposable
             if (entry.Forgotten) throw new RequestException("CANCELLED", "The Query Store request was cancelled.");
             return Failed(args, watch, "TIMEOUT", "Reading Query Store timed out after " + (int)ReadBudget.TotalSeconds + " seconds.", true);
         }
-        catch (SqlException error)
+        catch (SqlException) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
+        }
+        catch (SqlException error) when (!token.IsCancellationRequested)
         {
             return Failed(args, watch, ClassifySqlError(error, args.Database));
         }
@@ -351,9 +357,15 @@ internal sealed class QueryStoreService : IDisposable
                 Error: new QueryStoreError("NOT_FOUND", $"Plan ID {args.PlanId} for Query ID {args.QueryId} was not found in Query Store.", false));
         }
 
+        if (reader.IsDBNull(2))
+        {
+            return new QueryStoreQueryResult("planXml", args.Database, 0,
+                Error: new QueryStoreError("NOT_FOUND", "No Showplan XML is stored in Query Store for this plan.", false));
+        }
+
         var xmlBytes = ToLong(reader, 2);
         var planXml = Str(reader, 3);
-        if (xmlBytes > QueryStoreSql.MaxPlanXmlBytes || planXml is null)
+        if (xmlBytes > QueryStoreSql.MaxPlanXmlUtf16Bytes || planXml is null)
         {
             return new QueryStoreQueryResult("planXml", args.Database, 0,
                 Error: new QueryStoreError("TOO_LARGE", "Showplan XML exceeds the 16 MiB Query Store limit.", false));

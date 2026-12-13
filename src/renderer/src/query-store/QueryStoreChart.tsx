@@ -16,8 +16,18 @@ export interface QueryStoreChartProps {
   readonly onSelectPlan: (planId: number) => void
 }
 
+/** Maps Query Store metric units onto ChartView's LiveUnit catalog.
+ *  ChartView does not define a standalone KB/pages/DOP unit, so non-ms metrics use plain grouped 'count'
+ *  numbers on the axis while the chart title carries the explicit unit (e.g. "Memory (KB)", "Logical Reads (pages)"). */
 function chartUnitOf(metric: QueryStoreMetric): LiveUnit {
-  return queryStoreMetricSpecs[metric].unit === 'ms' ? 'ms' : 'count'
+  switch (queryStoreMetricSpecs[metric].unit) {
+    case 'ms': return 'ms'
+    case 'kb':
+    case 'pages':
+    case 'dop':
+    case 'count':
+      return 'count'
+  }
 }
 
 /** Builds a bounded MetricRing + ChartSeries[] for imperative ChartView rendering of Query Store plan intervals. */

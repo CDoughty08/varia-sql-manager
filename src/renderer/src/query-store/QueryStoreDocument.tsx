@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   queryStoreMetricSpecs,
   queryStoreStateLabel,
@@ -23,10 +23,11 @@ import InlineError from '../kit/InlineError'
 import ScriptDrawer from '../kit/ScriptDrawer'
 import StateChipPopover, { type StateChipTone } from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import { chartLimits } from '../live/ChartView'
 import PlanViewer from '../plans/PlanViewer'
 import type { PlanSource } from '../plans/sources'
 import QueryStoreChart from './QueryStoreChart'
-import { formatQueryStoreMetricValue, isProductionTarget, type QueryStoreDocumentState } from './QueryStoreService'
+import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, isProductionTarget, type QueryStoreDocumentState } from './QueryStoreService'
 
 function stateTone(actualState: number | undefined): StateChipTone {
   if (actualState === 2) return 'success'
@@ -35,8 +36,17 @@ function stateTone(actualState: number | undefined): StateChipTone {
   return 'info'
 }
 
-function buildRankedTable(doc: QueryStoreDocumentState): LocalTableData {
+function metricUnitHeaderSuffix(metric: QueryStoreMetric): string {
+  const unit = queryStoreMetricSpecs[metric].unit
+  if (unit === 'ms') return ' (ms)'
+  if (unit === 'kb') return ' (KB)'
+  if (unit === 'pages') return ' (pages)'
+  return ''
+}
+
+export function buildRankedTable(doc: QueryStoreDocumentState): LocalTableData {
   const metricLabel = `${queryStoreStatisticLabels[doc.statistic]} ${queryStoreMetricSpecs[doc.metric].label}`
+  const deltaLabel = `Delta${metricUnitHeaderSuffix(doc.metric)}`
   const isRegressed = doc.view === 'regressed'
   const columns: LocalTableData['columns'] = [
     { name: 'Query ID', kind: 'number' },
@@ -44,7 +54,7 @@ function buildRankedTable(doc: QueryStoreDocumentState): LocalTableData {
     { name: 'SQL Preview' },
     { name: 'Executions', kind: 'number' },
     { name: metricLabel, kind: 'number' },
-    ...isRegressed ? [{ name: 'Delta', kind: 'number' as const }] : [],
+    ...isRegressed ? [{ name: deltaLabel, kind: 'number' as const }] : [],
     { name: 'Plans', kind: 'number' },
     { name: 'Plan State' }
   ]
@@ -52,9 +62,9 @@ function buildRankedTable(doc: QueryStoreDocumentState): LocalTableData {
     String(row.queryId),
     row.objectName ?? '(ad-hoc)',
     row.sqlPreview,
-    row.executions.toLocaleString(),
-    formatQueryStoreMetricValue(doc.metric, row.metricValue),
-    ...isRegressed ? [row.regressionDelta !== undefined ? `+${formatQueryStoreMetricValue(doc.metric, row.regressionDelta)}` : '—'] : [],
+    row.executions.toLocaleString('en-US'),
+    formatQueryStoreNumericCell(doc.metric, row.metricValue),
+    ...isRegressed ? [row.regressionDelta !== undefined ? `${row.regressionDelta >= 0 ? '+' : ''}${formatQueryStoreNumericCell(doc.metric, row.regressionDelta)}` : '—'] : [],
     String(row.planCount),
     row.hasForceFailure ? 'Force Failed' : row.hasForcedPlan ? 'Forced' : 'Auto'
   ])
@@ -85,6 +95,11 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false)
   const [confirmAction, setConfirmAction] = useState<{ readonly action: QueryStoreAction; readonly queryId: number; readonly planId: number } | undefined>()
 
+  // Reset pending confirmation popover whenever the active query, plan, or view changes (M5).
+  useEffect(() => {
+    setConfirmAction(undefined)
+  }, [doc?.selectedQueryId, doc?.selectedPlanId, doc?.view])
+
   const rankedTable = useMemo(() => doc ? buildRankedTable(doc) : { columns: [], rows: [] }, [doc?.rows, doc?.metric, doc?.statistic, doc?.view])
   const rankedRowKeys = useMemo(() => doc?.rows.map(r => String(r.queryId)) ?? [], [doc?.rows])
   const overviewTable = useMemo(() => doc ? buildOverviewOptionsTable(doc) : { columns: [], rows: [] }, [doc?.options])
@@ -110,12 +125,14 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
     )
   }
 
-  const modeLabel = queryStoreStateLabel(doc.options?.actualState) ?? (doc.loadingOverview ? 'Loading…' : 'Unknown')
+  const modeLabel = doc.disconnected ? 'Disconnected' : queryStoreStateLabel(doc.options?.actualState) ?? (doc.loadingOverview ? 'Loading…' : 'Unknown')
   const isProd = isProductionTarget(doc.environment)
-  const canWrite = doc.capabilities?.canWrite ?? false
-  const writeReason = doc.capabilities?.writeBlockedReason
-  const hasMultiplePlans = (doc.detail?.plans.length ?? 0) >= 2
-  const otherPlans = (doc.detail?.plans ?? []).filter(p => p.planId !== doc.selectedPlanId)
+  const canWrite = !doc.disconnected && (doc.capabilities?.canWrite ?? false)
+  const writeReason = doc.disconnected ? 'Connection lost.' : doc.capabilities?.writeBlockedReason
+  const allPlans = doc.detail?.plans ?? []
+  const hasMultiplePlans = allPlans.length >= 2
+  const hasOverflowPlans = allPlans.length > chartLimits.series
+  const otherPlans = allPlans.filter(p => p.planId !== doc.selectedPlanId)
 
   const handlePlanWrite = (action: QueryStoreAction) => {
     if (doc.selectedQueryId === undefined || doc.selectedPlanId === undefined) return
@@ -254,8 +271,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
             type="button"
             className="qs-btn"
             onClick={() => void queryStore.refresh(documentId)}
-            disabled={doc.loadingOverview || doc.loadingRanked}
-            title="Refresh Query Store data"
+            disabled={doc.disconnected || doc.loadingOverview || doc.loadingRanked}
+            title={doc.disconnected ? 'Connection lost' : 'Refresh Query Store data'}
           >
             <Icon name="refresh" />
             <span>Refresh</span>
@@ -265,7 +282,15 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
 
       {/* Main dashboard surface */}
       <div className="qs-body">
-        {primaryError && !doc.rows.length && doc.view !== 'overview' ? (
+        {doc.disconnected ? (
+          <div className="qs-empty-surface">
+            <EmptyState
+              icon="graph"
+              title="Connection lost"
+              detail={`Query Store for ${doc.database} is disconnected. Reconnect to ${doc.serverLabel} to inspect Query Store data or manage forced plans.`}
+            />
+          </div>
+        ) : primaryError && !doc.rows.length && doc.view !== 'overview' ? (
           <div className="qs-empty-surface">
             <InlineError
               message={primaryError.message}
@@ -278,7 +303,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
             <EmptyState
               icon="graph"
               title="Query Store is Off"
-              detail={`Query Store is currently disabled for ${doc.database}. Enable Query Store in Database Properties or via ALTER DATABASE [${doc.database}] SET QUERY_STORE = ON to capture runtime statistics and execution plans.`}
+              detail={`Query Store is currently disabled for ${doc.database}. Enable Query Store in Database Properties or via ALTER DATABASE [${doc.database.replaceAll(']', ']]')}] SET QUERY_STORE = ON to capture runtime statistics and execution plans.`}
               actions={[{ label: 'View Overview', primary: true, run: () => queryStore.setView(documentId, 'overview') }]}
             />
           </div>
@@ -418,6 +443,23 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                     </div>
 
                     <div className="qs-plan-bar-actions">
+                      {hasOverflowPlans && (
+                        <label className="qs-compare-picker">
+                          <span className="qs-control-label">Plan</span>
+                          <select
+                            aria-label="Selected plan"
+                            value={doc.selectedPlanId ?? ''}
+                            onChange={e => { if (e.target.value) queryStore.selectPlan(documentId, Number(e.target.value)) }}
+                          >
+                            {allPlans.map(p => (
+                              <option key={p.planId} value={p.planId}>
+                                Plan #{p.planId}{p.isForcedPlan ? ' (Forced)' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+
                       {hasMultiplePlans && (
                         <label className="qs-compare-picker">
                           <span className="qs-control-label">vs</span>

@@ -58,9 +58,12 @@ static class QueryStoreChecks
         check(QueryStoreSql.Statistics.SequenceEqual(["total", "avg", "min", "max", "stdev", "last"]),
             "Query Store exposes only real DMV statistics (Total, Avg, Min, Max, StdDev, Last)");
 
-        // 3. Hard caps & window durations.
-        check(QueryStoreSql.MaxQueries == 200 && QueryStoreSql.MaxIntervals == 100 && QueryStoreSql.MaxPlanXmlBytes == 16 * 1024 * 1024,
-            "Query Store hard caps are 200 queries, 100 intervals, and 16 MiB Showplan XML");
+        // 3. Hard caps & window durations (H2: 16 MiB - 64 KiB UTF-8 envelope headroom; 2x UTF-16 SQL guard).
+        check(QueryStoreSql.MaxQueries == 200 && QueryStoreSql.MaxIntervals == 100
+            && QueryStoreSql.MaxPlanXmlBytes == 16_711_680 && QueryStoreSql.MaxPlanXmlUtf16Bytes == 33_423_360,
+            "Query Store hard caps are 200 queries, 100 intervals, and 16 MiB - 64 KiB Showplan XML UTF-8 envelope cap");
+        check(QueryStoreSql.PlanXmlSql.Contains("33423360", StringComparison.Ordinal) && QueryStoreSql.PlanXmlSql.Contains("DATALENGTH", StringComparison.Ordinal),
+            "PlanXmlSql guards UTF-16 byte length before loading Showplan XML");
         check(QueryStoreSql.WindowMinutes("5m") == 5 && QueryStoreSql.WindowMinutes("15m") == 15
             && QueryStoreSql.WindowMinutes("1h") == 60 && QueryStoreSql.WindowMinutes("24h") == 1440
             && QueryStoreSql.WindowMinutes("7d") == 10080 && QueryStoreSql.WindowMinutes("30d") == 43200,
@@ -126,6 +129,30 @@ static class QueryStoreChecks
         check(lintFailures.Count == 0, "all Query Store SQL statements pass DB-scoped, read-only, SQL 2016 wait-stats, and TOP cap lints"
             + (lintFailures.Count > 0 ? " [" + string.Join("; ", lintFailures.Take(5)) + "]" : ""));
 
+        // 4b. Round 1 regressions: C1 (GROUP BY o.object_id), H1 (no chained LEFT JOIN leak & wait_int time window),
+        // M1 (true last-interval ROW_NUMBER), M6 (LEFT JOIN wait_stats on forcedPlans/tracked).
+        var topResourceSql = QueryStoreSql.RankedSql("topResource", "duration", "avg", supportsWaitStats: true);
+        var waitForcedSql = QueryStoreSql.RankedSql("forcedPlans", "waitTime", "last", supportsWaitStats: true);
+        var waitTrackedSql = QueryStoreSql.RankedSql("tracked", "waitTime", "avg", supportsWaitStats: true);
+        var regressedLastSql = QueryStoreSql.RankedSql("regressed", "duration", "last", supportsWaitStats: true);
+        var detailWaitLastSql = QueryStoreSql.DetailSql("waitTime", "last", supportsWaitStats: true);
+        check(topResourceSql.Contains("o.object_id", StringComparison.Ordinal) && waitForcedSql.Contains("o.object_id", StringComparison.Ordinal)
+            && QueryStoreSql.Lint("SELECT o.object_id FROM sys.objects o GROUP BY o.name;", true).Any(p => p.Contains("8120", StringComparison.Ordinal)),
+            "C1: ranked queries include o.object_id in GROUP BY and Lint rejects SQL Error 8120 pattern");
+        check(QueryStoreSql.Lint("SELECT * FROM a LEFT JOIN sys.query_store_runtime_stats rs ON a.id = rs.plan_id LEFT JOIN sys.query_store_runtime_stats_interval rsi ON rsi.runtime_stats_interval_id = rs.runtime_stats_interval_id;", true)
+            .Any(p => p.Contains("chains LEFT JOIN", StringComparison.Ordinal)),
+            "H1: QueryStoreSql.Lint rejects chained LEFT JOIN runtime_stats -> runtime_stats_interval window leak");
+        check(detailWaitLastSql.Contains("JOIN sys.query_store_runtime_stats_interval AS wrsi", StringComparison.Ordinal)
+            && detailWaitLastSql.Contains("wrsi.end_time >= @start_utc", StringComparison.Ordinal),
+            "H1: DetailSql filters wait_int_rows by @start_utc interval window");
+        check(waitForcedSql.Contains("ROW_NUMBER() OVER (", StringComparison.Ordinal)
+            && regressedLastSql.Contains("ROW_NUMBER() OVER (", StringComparison.Ordinal)
+            && detailWaitLastSql.Contains("ROW_NUMBER() OVER (", StringComparison.Ordinal),
+            "M1: last statistic computes true last-interval values via ROW_NUMBER()");
+        check(waitForcedSql.Contains("LEFT JOIN scoped_ws AS ws", StringComparison.Ordinal)
+            && waitTrackedSql.Contains("LEFT JOIN scoped_ws AS ws", StringComparison.Ordinal),
+            "M6: forcedPlans and tracked views use LEFT JOIN scoped_ws for waitTime so zero-wait queries stay visible");
+
         // 5. Runtime SQL 2014 and SQL 2016 waitTime refusal BEFORE touching any connection.
         var connId = Guid.NewGuid().ToString();
         var reqId = Guid.NewGuid().ToString();
@@ -158,6 +185,10 @@ static class QueryStoreChecks
             "QueryStoreService.Validate requires planId for planXml");
         check(ThrowsInvalid(() => QueryStoreService.Validate(new QueryStoreQueryArgs(connId, reqId, "SalesDb", "ranked", Statistic: "p95"))),
             "QueryStoreService.Validate rejects fabricated percentile statistics");
+        check(ThrowsInvalid(() => QueryStoreService.Validate(new QueryStoreQueryArgs(connId, reqId, "SalesDb", "ranked", QueryId: 0))),
+            "M4: QueryStoreService.Validate rejects non-positive queryId on ranked");
+        check(ThrowsInvalid(() => QueryStoreService.Validate(new QueryStoreQueryArgs(connId, reqId, "SalesDb", "overview", PlanId: -5))),
+            "M4: QueryStoreService.Validate rejects non-positive planId on overview");
 
         // 7. ActionService single write path for force/unforce/remove plan (script & validation, zero USE).
         var sql2022 = new ServerProfile(16, "16.0.4150.1", 3, "sa", false, false, true, 16);
@@ -182,6 +213,18 @@ static class QueryStoreChecks
                 "ActionService rejects non-database target for Query Store plan actions");
             check(ThrowsInvalid(() => actions22.Validate(new ActionArgs("queryStoreForcePlan", connId, reqId, dbTarget, QueryId: 0, PlanId: 107))),
                 "ActionService rejects non-positive queryId for Query Store plan actions");
+
+            // M3: preflight checks ALTER/read-only without touching sys.database_query_store_options directly; state check is separate.
+            check(!ActionService.QueryStorePreflightSql.Contains("sys.database_query_store_options", StringComparison.OrdinalIgnoreCase)
+                && ActionService.QueryStoreStateCheckSql.Contains("sys.database_query_store_options", StringComparison.OrdinalIgnoreCase),
+                "M3: QueryStorePreflightSql avoids sys.database_query_store_options so ALTER-only logins are not blocked by SQL error 297");
+
+            // L3: Unicode line breaks (U+0085, U+2028, U+2029) stripped from header comment alongside CR/LF.
+            var weirdDb = new ObjectRefDto("database", Name: "Sales\u2028Db\u2029Next\u0085Line");
+            var weirdScript = await actions22.ScriptAsync(new ActionArgs("queryStoreForcePlan", connId, Guid.NewGuid().ToString(), weirdDb, QueryId: 1, PlanId: 2), CancellationToken.None);
+            check(weirdScript.Error is null && weirdScript.Text is { } wt
+                && !wt.Contains('\u2028') && !wt.Contains('\u2029') && !wt.Contains('\u0085'),
+                "L3: BuildQueryStorePlanScript strips Unicode line separators (U+0085, U+2028, U+2029)");
         }
 
         // Azure SQL Database script works cleanly too (DB-scoped, no USE).

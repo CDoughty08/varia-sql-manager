@@ -1686,6 +1686,7 @@ try
     await Suite("Agent", () => AgentLiveChecks.RunAsync(Check, service, info, json));
     await Suite("SsisDeploy", () => SsisDeployLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("SsisEnvMatrix", () => SsisEnvMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
+    await Suite("QueryStore", () => QueryStoreLiveChecks.RunAsync(Check, service, info, json));
     await Suite("AgentService", () => AgentActionLiveChecks.ServiceAsync(Check, service, info, json));
     await Suite("SsisScriptMatrix", () => SsisScriptMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("SsisEngineParity", () => SsisEngineParityLiveChecks.RunAsync(Check, service, info, Live, json));

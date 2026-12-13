@@ -22,9 +22,11 @@ internal sealed partial class ActionService
         "SELECT "
         + "CONVERT(bit, ISNULL(HAS_PERMS_BY_NAME(NULL, N'DATABASE', N'ALTER'), 0)) AS has_alter, "
         + "CONVERT(bit, ISNULL(d.is_read_only, 0)) AS is_read_only, "
-        + "CONVERT(nvarchar(60), DATABASEPROPERTYEX(d.name, N'Updateability')) AS updateability, "
-        + "(SELECT TOP (1) o.actual_state FROM sys.database_query_store_options AS o) AS actual_state "
+        + "CONVERT(nvarchar(60), DATABASEPROPERTYEX(d.name, N'Updateability')) AS updateability "
         + "FROM sys.databases AS d WHERE d.database_id = DB_ID();";
+
+    internal const string QueryStoreStateCheckSql =
+        "SELECT TOP (1) o.actual_state FROM sys.database_query_store_options AS o;";
 
     internal const string QueryStoreForcePlanSql = "EXEC sys.sp_query_store_force_plan @query_id = @query_id, @plan_id = @plan_id;";
     internal const string QueryStoreUnforcePlanSql = "EXEC sys.sp_query_store_unforce_plan @query_id = @query_id, @plan_id = @plan_id;";
@@ -49,7 +51,7 @@ internal sealed partial class ActionService
     internal static string BuildQueryStorePlanScript(string action, string database, long queryId, long planId)
     {
         var sb = new StringBuilder();
-        var cleanDb = database.Replace("\r", " ").Replace("\n", " ");
+        var cleanDb = database.Replace("\r", " ").Replace("\n", " ").Replace("\u0085", " ").Replace("\u2028", " ").Replace("\u2029", " ");
         var title = action switch
         {
             QueryStoreForcePlanAction => $"Force Query Store plan {planId} for query {queryId}",
@@ -139,7 +141,6 @@ internal sealed partial class ActionService
                     var hasAlter = !reader.IsDBNull(0) && reader.GetBoolean(0);
                     var isReadOnly = !reader.IsDBNull(1) && reader.GetBoolean(1);
                     var updateability = reader.IsDBNull(2) ? null : reader.GetString(2);
-                    var actualState = reader.IsDBNull(3) ? 0 : Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture);
 
                     if (!hasAlter)
                     {
@@ -151,12 +152,29 @@ internal sealed partial class ActionService
                         return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
                             Error("REFUSED", $"Database {database} is read-only or on a secondary replica and cannot modify Query Store plans."));
                     }
-                    if (actualState != 2)
-                    {
-                        var mode = actualState == 0 ? "Off" : actualState == 1 ? "Read Only" : "Error";
-                        return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
-                            Error("REFUSED", $"Query Store in database {database} is in {mode} mode; Read Write mode is required."));
-                    }
+                }
+
+                // Check Query Store actual_state only when readable so ALTER-only logins without VIEW DATABASE STATE are not blocked by SQL error 297.
+                int? actualState = null;
+                try
+                {
+                    await using var stateCmd = connection.CreateCommand();
+                    stateCmd.CommandTimeout = 0;
+                    stateCmd.CommandText = QueryStoreStateCheckSql;
+                    var scalar = await stateCmd.ExecuteScalarAsync(job);
+                    if (scalar is not null and not DBNull)
+                        actualState = Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
+                }
+                catch (SqlException ex) when (!job.IsCancellationRequested && ex.Number is 229 or 297 or 300)
+                {
+                    actualState = null;
+                }
+
+                if (actualState is { } modeValue && modeValue != 2)
+                {
+                    var mode = modeValue == 0 ? "Off" : modeValue == 1 ? "Read Only" : "Error";
+                    return new ActionExecuteResult([], messages.Collected(), watch.ElapsedMilliseconds,
+                        Error("REFUSED", $"Query Store in database {database} is in {mode} mode; Read Write mode is required."));
                 }
 
                 var step = new RunStep(stepTitle, async context =>

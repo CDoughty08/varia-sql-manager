@@ -114,7 +114,8 @@ export const queryStoreLimits = {
   maxPlansPerQuery: 100,
   maxSqlPreviewChars: 512,
   maxSqlTextChars: 262_144,
-  maxPlanXmlBytes: 16 * 1024 * 1024,
+  /** 16 MiB - 64 KiB envelope headroom (matches activity.sessionPlan / Protocol v2 16 MiB frame cap). */
+  maxPlanXmlBytes: 16_711_680,
   maxSearchChars: 200,
   maxCancelIds: 16,
   readBudgetMs: 30_000

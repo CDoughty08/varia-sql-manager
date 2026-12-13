@@ -13922,7 +13922,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .qs-search-form { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
 .qs-search-input { height: var(--varia-control); width: 170px; padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .qs-db-badge { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-secondaryBorder, var(--varia-panel-border)); border-radius: var(--varia-radius-sm); background: var(--varia-button-secondaryBackground); color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: var(--varia-button-secondaryBackground); color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); }
 .qs-btn:disabled { opacity: 0.5; cursor: default; }
 .qs-btn-primary { background: var(--varia-button-background); color: var(--varia-button-foreground); border-color: transparent; }
@@ -13953,7 +13953,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .qs-plan-legend-pill:hover { background: var(--varia-list-hoverBackground); }
 .qs-plan-legend-pill.is-selected { border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); }
 .qs-legend-swatch { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.qs-forced-tag { font-weight: 600; color: var(--varia-testing-iconPassed, var(--varia-focusBorder)); }
+.qs-forced-tag { font-weight: 600; color: var(--varia-statusPill-successForeground); }
 .qs-chart-stage { position: relative; flex: 1 1 auto; min-height: 0; width: 100%; }
 .qs-chart-canvas { display: block; width: 100%; height: 100%; }
 .qs-chart-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); pointer-events: none; }

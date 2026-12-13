@@ -3,7 +3,9 @@ import type { ActionExecuteRequest, ActionExecuteResult, ActionScriptRequest, Ac
 import { environmentPreset } from '../../../shared/environments'
 import {
   availableQueryStoreMetrics,
+  queryStoreLimits,
   queryStoreMetricSpecs,
+  supportsQueryStoreWaitStats,
   type QueryStoreAction,
   type QueryStoreMetric,
   type QueryStoreStatistic,
@@ -50,6 +52,7 @@ export interface QueryStoreDocumentState {
   readonly environment?: string
   readonly serverMajor?: number
   readonly engineEdition?: number
+  readonly disconnected?: boolean
   readonly view: QueryStoreView
   readonly window: QueryStoreWindow
   readonly metric: QueryStoreMetric
@@ -100,11 +103,13 @@ export interface QueryStoreBackendApi {
 
 export interface QueryStoreServiceDeps {
   readonly documents: Pick<DocumentService, 'openCustom' | 'activate' | 'close' | 'newQuery' | 'focusActive' | 'registerProvider'>
-  readonly connections: Pick<ConnectionService, 'getSnapshot'>
+  readonly connections: Pick<ConnectionService, 'getSnapshot'> & Partial<Pick<ConnectionService, 'subscribe'>>
   readonly notifications?: Pick<NotificationService, 'notify'>
   readonly files?: Pick<FileService, 'saveCopy'>
   readonly api?: QueryStoreBackendApi
 }
+
+type QueryStoreSlot = 'overview' | 'ranked' | 'detail' | 'planXml'
 
 const maxCachedPlansPerDoc = 24
 
@@ -142,6 +147,24 @@ export function buildQueryStorePlanAction(
 
 export function isProductionTarget(environment?: string): boolean {
   return environmentPreset(environment) === 'Production'
+}
+
+export function parseServerMajorVersion(version?: string): number | undefined {
+  if (!version) return undefined
+  const match = /^\s*(\d+)(?:\.|$)/.exec(version)
+  if (!match) return undefined
+  const parsed = Number.parseInt(match[1], 10)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+/** Formats a Query Store metric value in the column header's fixed numeric unit (plain US-grouped decimal, no unit suffix)
+ *  so LocalGrid sorts kind:'number' columns strictly by numeric value. */
+export function formatQueryStoreNumericCell(metric: QueryStoreMetric, value: number): string {
+  if (!Number.isFinite(value)) return '0'
+  const spec = queryStoreMetricSpecs[metric]
+  if (spec.unit === 'ms') return value.toLocaleString('en-US', { maximumFractionDigits: 2 })
+  if (spec.unit === 'kb' || spec.unit === 'dop') return value.toLocaleString('en-US', { maximumFractionDigits: 1 })
+  return Math.round(value).toLocaleString('en-US')
 }
 
 export function formatQueryStoreMetricValue(metric: QueryStoreMetric, value: number): string {
@@ -192,6 +215,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   private readonly comparisons = new Map<string, PlanComparisonTabState>()
   private readonly planXmlCache = new Map<string, Map<string, { xml: string; bytes: number }>>()
   private readonly inFlight = new Map<string, Set<string>>()
+  private readonly slotRequests = new Map<string, string>()
   private readonly generations = new Map<string, number>()
   private readonly api: QueryStoreBackendApi
   private readonly disposables: Disposable[] = []
@@ -200,6 +224,10 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   constructor(private readonly deps: QueryStoreServiceDeps) {
     super({ documents: {}, comparisons: {} })
     this.api = deps.api ?? defaultApi()
+    if (deps.connections.subscribe) {
+      const stopConnections = deps.connections.subscribe(() => this.syncConnections())
+      this.disposables.push({ dispose: stopConnections })
+    }
     this.disposables.push(
       deps.documents.registerProvider({
         kind: 'queryStore',
@@ -253,6 +281,14 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     return !this.disposed && this.generations.get(key) === gen
   }
 
+  private cancelIds(ids: readonly string[]): void {
+    if (ids.length === 0 || !this.api.cancelQueryStore) return
+    const batchSize = queryStoreLimits.maxCancelIds
+    for (let i = 0; i < ids.length; i += batchSize) {
+      void this.api.cancelQueryStore(ids.slice(i, i + batchSize))
+    }
+  }
+
   private trackRequest(documentId: string, requestId: string): () => void {
     let set = this.inFlight.get(documentId)
     if (!set) { set = new Set(); this.inFlight.set(documentId, set) }
@@ -260,16 +296,88 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     return () => { this.inFlight.get(documentId)?.delete(requestId) }
   }
 
+  private beginSlotRequest(documentId: string, slot: QueryStoreSlot): { readonly requestId: string; readonly untrack: () => void } {
+    const slotKey = `${documentId}:${slot}`
+    const previous = this.slotRequests.get(slotKey)
+    if (previous) {
+      this.slotRequests.delete(slotKey)
+      this.inFlight.get(documentId)?.delete(previous)
+      this.cancelIds([previous])
+    }
+    const requestId = crypto.randomUUID()
+    this.slotRequests.set(slotKey, requestId)
+    const untrackSet = this.trackRequest(documentId, requestId)
+    return {
+      requestId,
+      untrack: () => {
+        untrackSet()
+        if (this.slotRequests.get(slotKey) === requestId) this.slotRequests.delete(slotKey)
+      }
+    }
+  }
+
+  private cancelSlot(documentId: string, slot: QueryStoreSlot): void {
+    const slotKey = `${documentId}:${slot}`
+    const active = this.slotRequests.get(slotKey)
+    if (!active) return
+    this.slotRequests.delete(slotKey)
+    this.inFlight.get(documentId)?.delete(active)
+    this.cancelIds([active])
+  }
+
   private cancelDocumentRequests(documentId: string): void {
     const ids = [...(this.inFlight.get(documentId) ?? [])]
-    if (ids.length > 0) {
-      this.inFlight.get(documentId)?.clear()
-      void this.api.cancelQueryStore?.(ids)
+    this.inFlight.get(documentId)?.clear()
+    const prefix = documentId + ':'
+    for (const key of [...this.slotRequests.keys()]) {
+      if (key.startsWith(prefix)) this.slotRequests.delete(key)
     }
+    if (ids.length > 0) this.cancelIds(ids)
+  }
+
+  private invalidateDocumentGenerations(documentId: string): void {
+    for (const slot of ['overview', 'ranked', 'detail', 'planXml', 'script'] as const) {
+      this.nextGen(`${documentId}:${slot}`)
+    }
+  }
+
+  private syncConnections(): void {
+    if (this.disposed || this.docs.size === 0) return
+    const live = new Map(this.deps.connections.getSnapshot().map(c => [c.id, c]))
+    let changed = false
+    for (const [docId, doc] of this.docs) {
+      const conn = live.get(doc.connectionId)
+      const isLost = !conn || !!conn.lost
+      if (isLost && !doc.disconnected) {
+        this.cancelDocumentRequests(docId)
+        this.invalidateDocumentGenerations(docId)
+        this.planXmlCache.delete(docId)
+        this.docs.set(docId, {
+          ...doc,
+          disconnected: true,
+          loadingOverview: false,
+          loadingRanked: false,
+          loadingDetail: false,
+          loadingPlanXml: false,
+          capabilities: doc.capabilities ? { ...doc.capabilities, canWrite: false, writeBlockedReason: 'Connection lost.' } : undefined
+        })
+        changed = true
+      } else if (!isLost && doc.disconnected) {
+        this.docs.set(docId, {
+          ...doc,
+          disconnected: false,
+          serverMajor: parseServerMajorVersion(conn.productVersion ?? conn.serverVersion) ?? doc.serverMajor,
+          engineEdition: conn.engineEdition ?? doc.engineEdition
+        })
+        changed = true
+      }
+    }
+    if (changed) this.emit()
   }
 
   private removeDocument(documentId: string): void {
     this.cancelDocumentRequests(documentId)
+    this.invalidateDocumentGenerations(documentId)
     this.docs.delete(documentId)
     this.planXmlCache.delete(documentId)
     this.inFlight.delete(documentId)
@@ -292,6 +400,8 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     }
     const conn = this.deps.connections.getSnapshot().find(c => c.id === connectionId)
     const serverLabel = conn?.server || 'SQL Server'
+    const serverMajor = parseServerMajorVersion(conn?.productVersion ?? conn?.serverVersion)
+    const engineEdition = conn?.engineEdition
     const doc = this.deps.documents.openCustom('queryStore', `Query Store · ${database}`, connectionId, database)
     const state: QueryStoreDocumentState = {
       documentId: doc.id,
@@ -299,6 +409,9 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       serverLabel,
       database,
       environment: conn?.environment,
+      serverMajor,
+      engineEdition,
+      disconnected: conn?.lost ? true : false,
       view,
       window: '1h',
       metric: 'duration',
@@ -342,7 +455,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   setMetric(documentId: string, metric: QueryStoreMetric): void {
     const current = this.docs.get(documentId)
     if (!current) return
-    if (metric === 'waitTime' && current.capabilities && !current.capabilities.supportsWaitStats) return
+    if (!this.availableMetrics(documentId).includes(metric)) return
     const doc = this.updateDoc(documentId, { metric })
     if (!doc) return
     if (doc.view !== 'overview') void this.loadRanked(documentId)
@@ -369,20 +482,19 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
 
   async refresh(documentId: string): Promise<void> {
     const doc = this.docs.get(documentId)
-    if (!doc) return
+    if (!doc || doc.disconnected) return
     await this.loadOverview(documentId)
     const latest = this.docs.get(documentId)
-    if (!latest) return
+    if (!latest || latest.disconnected || latest.overviewError || latest.options?.actualState === 0) return
     if (latest.view !== 'overview') await this.loadRanked(documentId)
     else if (latest.selectedQueryId !== undefined) await this.loadDetail(documentId, latest.selectedQueryId)
   }
 
   async loadOverview(documentId: string): Promise<void> {
     const doc = this.docs.get(documentId)
-    if (!doc) return
+    if (!doc || doc.disconnected) return
     const gen = this.nextGen(documentId + ':overview')
-    const requestId = crypto.randomUUID()
-    const untrack = this.trackRequest(documentId, requestId)
+    const { requestId, untrack } = this.beginSlotRequest(documentId, 'overview')
     this.updateDoc(documentId, { loadingOverview: true, overviewError: undefined })
     try {
       const response = await this.api.queryStoreQuery({
@@ -423,10 +535,9 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
 
   async loadRanked(documentId: string): Promise<void> {
     const doc = this.docs.get(documentId)
-    if (!doc) return
+    if (!doc || doc.disconnected) return
     const gen = this.nextGen(documentId + ':ranked')
-    const requestId = crypto.randomUUID()
-    const untrack = this.trackRequest(documentId, requestId)
+    const { requestId, untrack } = this.beginSlotRequest(documentId, 'ranked')
     this.updateDoc(documentId, { loadingRanked: true, rankedError: undefined })
     try {
       const trimmed = doc.searchText.trim()
@@ -472,7 +583,23 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
         lastRefreshedAt: Date.now()
       })
       if (nextSelected !== undefined) void this.loadDetail(documentId, nextSelected)
-      else this.updateDoc(documentId, { detail: undefined, selectedPlanId: undefined, comparePlanId: undefined, planXml: undefined, planXmlBytes: undefined })
+      else {
+        this.nextGen(documentId + ':detail')
+        this.nextGen(documentId + ':planXml')
+        this.cancelSlot(documentId, 'detail')
+        this.cancelSlot(documentId, 'planXml')
+        this.updateDoc(documentId, {
+          loadingDetail: false,
+          loadingPlanXml: false,
+          detail: undefined,
+          detailError: undefined,
+          selectedPlanId: undefined,
+          comparePlanId: undefined,
+          planXml: undefined,
+          planXmlBytes: undefined,
+          planXmlError: undefined
+        })
+      }
     } finally {
       untrack()
     }
@@ -481,16 +608,27 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   selectQuery(documentId: string, queryId: number): void {
     const doc = this.docs.get(documentId)
     if (!doc || doc.selectedQueryId === queryId) return
-    this.updateDoc(documentId, { selectedQueryId: queryId, selectedPlanId: undefined, comparePlanId: undefined, planXml: undefined, planXmlBytes: undefined, planXmlError: undefined })
+    this.nextGen(documentId + ':detail')
+    this.nextGen(documentId + ':planXml')
+    this.cancelSlot(documentId, 'detail')
+    this.cancelSlot(documentId, 'planXml')
+    this.updateDoc(documentId, {
+      selectedQueryId: queryId,
+      loadingPlanXml: false,
+      selectedPlanId: undefined,
+      comparePlanId: undefined,
+      planXml: undefined,
+      planXmlBytes: undefined,
+      planXmlError: undefined
+    })
     void this.loadDetail(documentId, queryId)
   }
 
   async loadDetail(documentId: string, queryId: number): Promise<void> {
     const doc = this.docs.get(documentId)
-    if (!doc) return
+    if (!doc || doc.disconnected) return
     const gen = this.nextGen(documentId + ':detail')
-    const requestId = crypto.randomUUID()
-    const untrack = this.trackRequest(documentId, requestId)
+    const { requestId, untrack } = this.beginSlotRequest(documentId, 'detail')
     this.updateDoc(documentId, { loadingDetail: true, detailError: undefined })
     try {
       const response = await this.api.queryStoreQuery({
@@ -551,17 +689,24 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.updateDoc(documentId, { comparePlanId: planId })
   }
 
-  private async fetchPlanXml(documentId: string, queryId: number, planId: number): Promise<{ xml: string; bytes: number } | { error: QueryStoreError }> {
+  private async fetchPlanXml(
+    documentId: string,
+    queryId: number,
+    planId: number,
+    slot?: 'planXml'
+  ): Promise<{ xml: string; bytes: number } | { error: QueryStoreError }> {
     const doc = this.docs.get(documentId)
     if (!doc) return { error: { code: 'NOT_FOUND', message: 'Document closed.', retryable: false } }
+    if (doc.disconnected) return { error: { code: 'CONNECTION_LOST', message: 'Connection lost.', retryable: true } }
     let cache = this.planXmlCache.get(documentId)
     if (!cache) { cache = new Map(); this.planXmlCache.set(documentId, cache) }
     const key = `${queryId}:${planId}`
     const hit = cache.get(key)
     if (hit) return hit
 
-    const requestId = crypto.randomUUID()
-    const untrack = this.trackRequest(documentId, requestId)
+    const { requestId, untrack } = slot
+      ? this.beginSlotRequest(documentId, slot)
+      : (() => { const id = crypto.randomUUID(); return { requestId: id, untrack: this.trackRequest(documentId, id) } })()
     try {
       const response = await this.api.queryStoreQuery({
         connectionId: doc.connectionId,
@@ -590,7 +735,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   async loadPlanXml(documentId: string, queryId: number, planId: number): Promise<void> {
     const gen = this.nextGen(documentId + ':planXml')
     this.updateDoc(documentId, { loadingPlanXml: true, planXmlError: undefined })
-    const result = await this.fetchPlanXml(documentId, queryId, planId)
+    const result = await this.fetchPlanXml(documentId, queryId, planId, 'planXml')
     if (!this.isCurrentGen(documentId + ':planXml', gen)) return
     if ('error' in result) {
       this.updateDoc(documentId, { loadingPlanXml: false, planXmlError: result.error, planXml: undefined, planXmlBytes: undefined })
@@ -602,7 +747,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
   /** 1-click Compare Plans… opening Varia's native Pixi PlanComparison document pre-loaded with both Query Store plans. */
   async comparePlans(documentId: string, leftPlanId?: number, rightPlanId?: number): Promise<string | undefined> {
     const doc = this.docs.get(documentId)
-    if (!doc || !doc.detail || doc.selectedQueryId === undefined) return undefined
+    if (!doc || doc.disconnected || !doc.detail || doc.selectedQueryId === undefined) return undefined
     const leftId = leftPlanId ?? doc.selectedPlanId
     const rightId = rightPlanId ?? doc.comparePlanId
     if (leftId === undefined || rightId === undefined || leftId === rightId) {
@@ -617,6 +762,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       this.fetchPlanXml(documentId, doc.selectedQueryId, leftId),
       this.fetchPlanXml(documentId, doc.selectedQueryId, rightId)
     ])
+    if (this.disposed || !this.docs.has(documentId) || this.docs.get(documentId)?.disconnected) return undefined
     if ('error' in leftRes) {
       this.deps.notifications?.notify({ severity: 'error', key: 'queryStore.compare.failed', message: leftRes.error.message })
       return undefined
@@ -667,12 +813,14 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
 
   async previewActionScript(documentId: string, action: QueryStoreAction, queryId: number, planId: number): Promise<void> {
     const doc = this.docs.get(documentId)
-    if (!doc) return
+    if (!doc || doc.disconnected) return
+    const gen = this.nextGen(documentId + ':script')
     this.updateDoc(documentId, {
       script: { ...doc.script, open: true, action, queryId, planId, content: { state: 'loading' }, notice: undefined }
     })
     const req = buildQueryStorePlanAction(action, doc.connectionId, doc.database, queryId, planId)
     const response = await this.api.scriptObjectAction(req)
+    if (!this.isCurrentGen(documentId + ':script', gen)) return
     const latest = this.docs.get(documentId)
     if (!latest) return
     if (!response.ok) {
@@ -740,9 +888,13 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
 
   availableMetrics(documentId: string): readonly QueryStoreMetric[] {
     const doc = this.docs.get(documentId)
-    if (!doc) return availableQueryStoreMetrics(17, 3)
+    if (!doc) return availableQueryStoreMetrics(13, 3)
     if (doc.capabilities) return doc.capabilities.supportsWaitStats ? availableQueryStoreMetrics(17, 3) : availableQueryStoreMetrics(13, 3)
-    return availableQueryStoreMetrics(doc.serverMajor ?? 17, doc.engineEdition ?? 3)
+    if (doc.serverMajor !== undefined || doc.engineEdition !== undefined) {
+      return supportsQueryStoreWaitStats(doc.serverMajor, doc.engineEdition) ? availableQueryStoreMetrics(17, 3) : availableQueryStoreMetrics(13, 3)
+    }
+    // Conservative default until overview confirms server version (prevents Wait Time flashing on SQL Server 2016).
+    return availableQueryStoreMetrics(13, 3)
   }
 
   dispose(): void {
@@ -754,6 +906,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.comparisons.clear()
     this.planXmlCache.clear()
     this.inFlight.clear()
+    this.slotRequests.clear()
     this.clearListeners()
   }
 }
