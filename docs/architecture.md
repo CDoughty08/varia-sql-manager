@@ -127,9 +127,12 @@ only when a summary line stops being true.
   most one backend generation and never re-sent. UI result caches are 256 windows and 16 Mi units; the worker cache is
   64 MiB.
 - **Failures are values.** IPC returns `{ ok: false, error }`, and the UI stays responsive.
-- **Development profile.** The unpackaged development launcher selects the checkout's private `.varia-dev/` for
-  Electron user and session data before creating stores or taking the instance lock. Startup stops if isolation
-  fails. The Vite renderer serves source and dependency directories only. Smoke runs still supply their own profiles.
+- **Development profile.** The unpackaged development launcher hashes the checkout's real path to select
+  [private local storage](../README.md#build-from-source) for Electron user and session data, including the
+  search index and Chromium caches, before creating stores or taking the instance lock. The same hash pins
+  Vite's loopback port so renderer storage and pending upgrades keep one origin. Startup stops on a port
+  conflict, unexpected origin or failed isolation. The renderer server serves source and dependency directories
+  only. Smoke runs supply their own profiles.
 - **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts.json`, `inspector-vitals.json`, `sql-formatting-profiles.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
   quarantined, never overwritten. `src/main/shortcut-store.ts` re-reads before every write, refuses a stale save with
   `STALE` by revision, salvages damaged entries and keeps unknown records verbatim. `src/main/sql-formatting-profiles.ts`

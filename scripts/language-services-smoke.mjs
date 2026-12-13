@@ -1,6 +1,6 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, editorWordPoint, movePane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
-import { resizeOutputBy } from './fixtures/results-pane.mjs'
+import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -444,6 +444,17 @@ try {
   await suggestAndAccept(page, editorGroupForDocument(page, tabB), 'CustomerMaster')
   await ownContext(documentB, idB, 'master')
   console.log('Language checks: docking Object Explorer back preserves both documents and their language contexts.')
+
+  await setText(page, groupB, '-- varia-fake: sets=W1*3 messages=1')
+  await checkResultsPopout(application, page, failures, async () => {
+    await suggestAndAccept(page, groupA, 'CustomerAppData')
+    await ownContext(documentA, idA, 'AppData')
+    await hover(page, groupA, 'language-server-a/AppData')
+    await suggestAndAccept(page, groupB, 'CustomerMaster')
+    await ownContext(documentB, idB, 'master')
+    await hover(page, groupB, 'language-server-b/master')
+  })
+  console.log('Both editors keep their own suggestions and hover after focusing Results and docking it back.')
 
   // Hide output to extend the query to the viewport's bottom, then scroll the caret to the last line. Both widgets
   // must choose the room above it while the other editor group remains visible beside this one.
