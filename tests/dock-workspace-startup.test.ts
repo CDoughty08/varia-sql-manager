@@ -8,7 +8,8 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import DockWorkspace, { type WorkspaceHandle } from '../src/renderer/src/DockWorkspace'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { defaultWorkspaceLayout, paneTitles, parseWorkspaceLayout, type WorkspaceLayout } from '../src/shared/layouts'
-import { workbenchFixture } from './fixtures/workbench'
+import { QueryPlansService } from '../src/renderer/src/plans/QueryPlansService'
+import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -44,6 +45,7 @@ function savedTwoPaneLayout(): WorkspaceLayout {
 
 function mountWorkspace(currentLayout: WorkspaceLayout | null, saveLayouts = vi.fn(async () => ({ ok: true as const, value: undefined }))) {
   const f = Object.assign(workbenchFixture(), {
+    attachWindow: () => ({ dispose: vi.fn() }),
     theme: new SnapshotStore({ active: { id: 'varia-dark', type: 'dark' as const } })
   })
   cleanups.push(f.dispose)
@@ -57,11 +59,12 @@ function mountWorkspace(currentLayout: WorkspaceLayout | null, saveLayouts = vi.
   const root = createRoot(host)
   cleanups.push(() => { act(() => root.unmount()); host.remove() })
 
-  act(() => {
+  const setHidden = (hidden: boolean) => act(() => {
     root.render(createElement(WorkbenchProvider, {
       workbench: f as unknown as Workbench,
       children: createElement(DockWorkspace, {
         ref: handleRef,
+        hidden,
         explorer: createElement('div', null, 'Explorer'),
         editor: createElement('div', null, 'Editor'),
         results: createElement('div', null, 'Results'),
@@ -71,7 +74,8 @@ function mountWorkspace(currentLayout: WorkspaceLayout | null, saveLayouts = vi.
       })
     }))
   })
-  return { f, host, handleRef, saveLayouts }
+  setHidden(false)
+  return { f, host, handleRef, saveLayouts, setHidden }
 }
 
 async function flushMicrotasks() {
@@ -79,6 +83,88 @@ async function flushMicrotasks() {
 }
 
 describe('DockWorkspace M28: zero startup 5-panel churn', () => {
+  it('preserves dock selection behind SSIS and reports changes while the workspace stays hidden', async () => {
+    const { f, handleRef, setHidden } = mountWorkspace(null)
+    await flushMicrotasks()
+    const stop = f.panes.selectLivePlan('a', 'run')
+    const sampling = () => f.panes.livePlanVisible('a', 'run')
+    act(() => { handleRef.current!.reveal('plan') })
+    await flushMicrotasks()
+    expect(sampling()).toBe(true)
+    setHidden(true)
+    expect(f.panes.getSnapshot()).toMatchObject({ editor: false, plan: false })
+    expect(f.panes.editorSelected()).toBe(true)
+    expect(sampling()).toBe(true)
+    act(() => { handleRef.current!.reveal('messages') })
+    await flushMicrotasks()
+    expect(sampling()).toBe(false)
+    act(() => { handleRef.current!.reveal('plan') })
+    await flushMicrotasks()
+    expect(sampling()).toBe(true)
+    act(() => f.panes.select('messages'))
+    expect(sampling()).toBe(false)
+    act(() => f.panes.select('plan'))
+    expect(sampling()).toBe(true)
+    stop()
+  })
+
+  it('follows the plan popout behind SSIS through minimize, restore and docking back', async () => {
+    const page = document.implementation.createHTMLDocument('Plan')
+    let visibility: DocumentVisibilityState = 'visible'
+    const child = Object.assign(new EventTarget(), {
+      document: page, closed: false, screenX: 100, screenY: 100, innerWidth: 600, innerHeight: 400,
+      focus: vi.fn(), close() { this.closed = true }
+    })
+    Object.defineProperties(page, { defaultView: { value: child, configurable: true }, visibilityState: { get: () => visibility, configurable: true } })
+    vi.spyOn(window, 'open').mockReturnValue(child as unknown as Window)
+    const { f, handleRef, setHidden } = mountWorkspace(null)
+    await flushMicrotasks()
+    const plans = new QueryPlansService(f.liveViews, f.documents, f.queries, f.panes, f.results)
+    cleanups.push(() => plans.dispose())
+    let run!: ReturnType<typeof f.startQuery>
+    await act(async () => {
+      f.api.push(readyBackend())
+      f.connect(connectionInfo('one'))
+      const tab = f.documents.create('Plan.sql', 'SELECT 1', 'master', 'one')
+      f.documents.update(tab.id, { includeLivePlan: true })
+      run = f.startQuery()
+    })
+    const id = f.documents.active!.id, queryId = plans.getSnapshot()[id].queryId
+    cleanups.push(f.panes.selectLivePlan(id, queryId))
+    const { owner } = f.liveViews.last
+    const changed = vi.fn(() => owner.visible())
+    cleanups.push(owner.subscribe(changed))
+    act(() => { handleRef.current!.reveal('plan') })
+    act(() => { handleRef.current!.moveToWindow('plan') })
+    act(() => { f.workspace.switchTo('ssis') })
+    setHidden(true)
+    await flushMicrotasks()
+    expect(f.panes.getSnapshot().editor).toBe(false)
+    expect(f.workspace.sqlHidden.hidden()).toBe(true)
+    expect(owner.popout?.()).toBe(true)
+    expect(owner.visible()).toBe(true)
+
+    const setVisibility = (state: DocumentVisibilityState) => {
+      visibility = state
+      changed.mockClear()
+      act(() => { page.dispatchEvent(new Event('visibilitychange')) })
+    }
+    setVisibility('hidden')
+    expect(f.panes.livePlanVisible(id, queryId)).toBe(false)
+    expect(changed).toHaveLastReturnedWith(false)
+    setVisibility('visible')
+    expect(f.panes.livePlanVisible(id, queryId)).toBe(true)
+    expect(changed).toHaveLastReturnedWith(true)
+
+    act(() => { handleRef.current!.moveToMainWindow('plan') })
+    await flushMicrotasks()
+    expect(owner.popout?.()).toBe(false)
+    expect(owner.visible()).toBe(true)
+    setVisibility('hidden')
+    expect(changed).not.toHaveBeenCalled()
+    await act(async () => { await run.finish() })
+  })
+
   it('matches the exact Dockview arrangement produced by the 5 default panels and handles zero/small viewports', () => {
     const el = document.body.appendChild(document.createElement('div'))
     const api = createDockview(el, {

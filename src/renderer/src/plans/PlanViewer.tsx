@@ -350,91 +350,37 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       error => { if (!stop.signal.aborted) setParsed({ statements: [], notices: [], error: message(error) }) })
     return () => stop.abort()
   }, [identity, scope, sourceKey, retry, active, generation, planPreparation, prepared])
-  const layoutWorker = useRef<Worker | undefined>(undefined)
-  const layoutRequest = useRef(0)
-  // Release is a boundary even for a hidden graph. Drop the previous layout's statement references
-  // before paint, and retire its worker even if a captured plan has the same topology.
+  const [layoutOwner] = useState(() => Symbol('plan viewer'))
+  // Release is a boundary even for a hidden graph or a capture with the same topology.
   useLayoutEffect(() => {
     if (!released) return
     setLayoutState({})
     setHovered(undefined)
   }, [released])
-  useEffect(() => () => {
-    layoutRequest.current++
-    const worker = layoutWorker.current
-    if (worker) {
-      worker.onmessage = null
-      worker.onerror = null
-      worker.onmessageerror = null
-      worker.terminate()
-      layoutWorker.current = undefined
-    }
-  }, [released])
   useEffect(() => {
-    if (!graphActive) {
-      layoutRequest.current++
-      return
-    }
+    if (graphActive) return () => planPreparation.layoutWorkers.release(layoutOwner)
+  }, [graphActive, layoutOwner, planPreparation, released])
+  useEffect(() => {
+    if (!graphActive) return
     const cached = planPreparation.layout(scope, topology)
     if (cached) {
-      layoutRequest.current++
       setLayoutState({ scope, identity, topology, layout: cached, statements: statementsRef.current })
       return
     }
     if (!statementsRef.current.length) {
-      layoutRequest.current++
       setLayoutState({})
       return
     }
     // Keep the previous layout on screen while the worker lays out the new topology within the same viewer context.
     setLayoutState(previous => previous.scope === scope && previous.identity === identity && previous.layout && !previous.error ? previous : {})
     const epoch = planPreparation.epoch
-    let worker = layoutWorker.current
-    if (!worker) {
-      try { worker = new Worker(new URL('./layout.worker.ts', import.meta.url), { type: 'module' }) }
-      catch {
-        setLayoutState({ scope, identity, topology, error: 'The plan layout worker could not be started. Its operator outline and XML source are available.' })
-        return
-      }
-      layoutWorker.current = worker
-    }
-    const requestId = ++layoutRequest.current
-    let stopped = false
-    const discardWorker = () => {
-      if (layoutWorker.current === worker) layoutWorker.current = undefined
-      worker.terminate()
-    }
-    const failed = () => {
-      clearTimeout(timer)
-      discardWorker()
-      if (stopped || layoutRequest.current !== requestId) return
-      stopped = true
-      setLayoutState({ scope, identity, topology, error: 'The plan could not be laid out within 20 seconds. Its operator outline and XML source are available.' })
-    }
-    const timer = setTimeout(failed, 20_000)
-    worker.onerror = failed
-    worker.onmessageerror = failed
-    worker.onmessage = (event: MessageEvent<{ id?: number; ok: boolean; layout: PlanLayout; error?: string }>) => {
-      if (event.data.id !== undefined && event.data.id !== requestId) return
-      clearTimeout(timer)
-      if (!stopped && layoutRequest.current === requestId) {
-        if (event.data.ok) planPreparation.rememberLayout(scope, topology, event.data.layout, sourceRef.current, epoch)
-        setLayoutState(event.data.ok ? { scope, identity, topology, layout: event.data.layout, statements: statementsRef.current } : { scope, identity, topology, error: event.data.error })
-      }
-    }
-    worker.postMessage({ id: requestId, statements: projection })
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-      const idleError = () => {
-        if (layoutWorker.current === worker) layoutWorker.current = undefined
-        worker.terminate()
-      }
-      worker.onmessage = null
-      worker.onerror = idleError
-      worker.onmessageerror = idleError
-    }
-  }, [identity, scope, topology, retry, graphActive, planPreparation, released])
+    return planPreparation.layoutWorkers.request(layoutOwner, projection, reply => {
+      if (reply.ok) {
+        planPreparation.rememberLayout(scope, topology, reply.layout, sourceRef.current, epoch)
+        setLayoutState({ scope, identity, topology, layout: reply.layout, statements: statementsRef.current })
+      } else setLayoutState({ scope, identity, topology, error: reply.error })
+    })
+  }, [identity, scope, topology, retry, graphActive, planPreparation, released, layoutOwner])
   const matches = useMemo(() => findOperators(content.statements, appliedQuery, warningsOnly), [content.statements, appliedQuery, warningsOnly])
   const filterActive = Boolean(appliedQuery.trim() || warningsOnly)
   useLayoutEffect(() => {
@@ -846,7 +792,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
           onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }} />}
         {hovered && hoveredNode && root.current && <PlanHoverCard node={hoveredNode} cost={operatorCosts.get(hoveredNode.id)} anchor={hovered.anchor} owner={root.current.ownerDocument} id={labelId + 'stats'}
           hold={() => canvas.current?.holdHover()} leave={() => canvas.current?.leaveHover()} />}
-        {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state"><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties, or open the XML source.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : placeholder)}
+        {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state"><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties or open the XML source if available.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : placeholder)}
           actions={content.error || gpuFailed ? [{ label: 'Retry plan viewer', run: () => setRetry(value => value + 1) }] : undefined} /></div>}
       </div>
       {inspector && <PlanPaneSizer name="properties" value={propertiesWidth} minimum={140} defaultWidth={260} reverse resize={setPropertiesWidth} commit={value => void settings.choose('queryResults.plan.propertiesWidth', value)} />}

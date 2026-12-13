@@ -183,20 +183,24 @@ export interface LiveServiceSnapshot { readonly handles: readonly LiveHandleSumm
 /** An open view's state as `peek` reports it: `stale` unless every probe is fresh and running. */
 export interface LivePeek { readonly id: string; readonly connectionId: string; readonly snapshot: LiveSnapshot; readonly stale: boolean }
 
-/** A tab's visibility: it is the active document and the editor area shows, or it is shown in a popped-out query window. */
-export function documentOwner(tabId: string, documents: Pick<DocumentService, 'getSnapshot' | 'get' | 'subscribe'>, panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>,
+/** Live visibility follows the selected tab in each group. The main page and workspace are handled separately. */
+export function documentOwner(tabId: string, documents: Pick<DocumentService, 'getSnapshot' | 'get' | 'subscribe'>,
+  panes: Pick<PaneService, 'getSnapshot' | 'subscribe'> & Partial<Pick<PaneService, 'editorSelected' | 'subscribeLiveVisibility'>>,
   groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>): LiveOwner {
-  // Shown in its editor group, whether or not that group is the active one; without groups, while it is the active document.
-  const poppedOut = () => !!groups?.getSnapshot().groups.some(group => !!group.windowId && group.active === tabId)
-  const shown = () => { const list = groups?.getSnapshot().groups ?? []; return list.length ? list.some(group => group.active === tabId) : documents.getSnapshot().activeId === tabId }
+  const editorSelected = () => panes.editorSelected?.() ?? panes.getSnapshot().editor
   return {
     key: 'tab:' + tabId,
-    visible: () => poppedOut() || (shown() && panes.getSnapshot().editor),
-    popout: poppedOut,
+    visible: () => {
+      const list = groups?.getSnapshot().groups
+      if (!list?.length) return documents.getSnapshot().activeId === tabId && editorSelected()
+      return list.some(group => group.active === tabId && !group.hidden && (!!group.windowId || editorSelected()))
+    },
+    popout: () => !!groups?.getSnapshot().groups.some(group => !!group.windowId && group.documents.includes(tabId)),
     connectionId: () => documents.get(tabId)?.connectionId,
     closed: () => !documents.get(tabId),
     subscribe: listener => {
-      const stopDocuments = documents.subscribe(listener), stopPanes = panes.subscribe(listener), stopGroups = groups?.subscribe(listener)
+      const stopDocuments = documents.subscribe(listener), stopGroups = groups?.subscribe(listener)
+      const stopPanes = panes.subscribeLiveVisibility?.(listener) ?? panes.subscribe(listener)
       return () => { stopDocuments(); stopPanes(); stopGroups?.() }
     }
   }
@@ -803,7 +807,7 @@ class Handle implements LiveHandle {
       if (series > 0 && !this.rings.has(probe.probe)) { this.rings.set(probe.probe, new MetricRing(2, series)); rings = true }
     }
     if (this.status === 'connecting') this.status = this.runningStatus(record)
-    if (this.args === record.sent.args) this.argsAckSeq = Math.max(this.argsAckSeq, this.argsSeq)
+    if (this.filtersMatch(record.sent)) this.argsAckSeq = Math.max(this.argsAckSeq, this.argsSeq)
     if (rings) this.service.rebalance()
     record.becameReady(true)
   }
@@ -1126,6 +1130,16 @@ class Handle implements LiveHandle {
     return Object.keys(patch).length ? patch : undefined
   }
 
+  /** Whether every source arg and probe view/filter currently wanted already matches what the backend accepted. */
+  private filtersMatch(sent: Sent): boolean {
+    if (this.args !== sent.args) return false
+    for (const [probe, want] of this.settings) {
+      const had = sent.probes.get(probe)
+      if (!had || want.view !== had.view || !sameFilter(want.filter, had.filter)) return false
+    }
+    return true
+  }
+
   /** Brings the backend to what the view wants, one update at a time, each from what the backend last accepted. */
   private queueSync(): void {
     if (this.syncQueued) return
@@ -1149,7 +1163,7 @@ class Handle implements LiveHandle {
         for (const [key, track] of tracks) this.remember(key, track.seq, track.keys)
         if (!update) {
           if (this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
-          if (this.args === record.sent.args && !record.refused) this.argsAckSeq = Math.max(this.argsAckSeq, argsSeq)
+          if (this.filtersMatch(record.sent) && !record.refused) this.argsAckSeq = Math.max(this.argsAckSeq, argsSeq)
           // The view came back to what the backend runs: a refusal no longer matters.
           if (record.refused) this.accepted(record)
           return
@@ -1157,13 +1171,16 @@ class Handle implements LiveHandle {
         const sent: Sent = { paused: wanted.paused, virtual: record.sent.virtual && wanted.paused, args: this.args, probes: new Map([...wanted.probes].map(([probe, settings]) => [probe, { ...settings }])) }
         this.counts.updates++
         this.counts.lastPatch = update
-        if (patch?.args) this.argsInFlightSeq = argsSeq
+        const tracksFilterOrArgs = !!patch?.args || !!patch?.probes?.some(entry =>
+          'view' in entry || 'filter' in entry || !!entry.clear?.some(item => item === 'view' || item === 'filter')
+        )
+        if (tracksFilterOrArgs) this.argsInFlightSeq = argsSeq
         const result = await record.live.update(update)
         if (this.argsInFlightSeq === argsSeq) this.argsInFlightSeq = 0
         if (record !== this.stream) continue
         if (!result.ok) { this.refused(record, result); return }
-        if (patch?.args) {
-          if (this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
+        if (tracksFilterOrArgs) {
+          if (patch?.args && this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
           this.argsAckSeq = Math.max(this.argsAckSeq, argsSeq)
         }
         record.sent = sent
@@ -1232,8 +1249,10 @@ class Handle implements LiveHandle {
     }
     const interval = next.intervalMs !== settings.intervalMs
     const unpaused = settings.paused && !next.paused
-    const discrete = next.paused !== settings.paused || !sameSort(next.sort, settings.sort) || next.view !== settings.view || !sameFilter(next.filter, settings.filter)
+    const filterOrView = next.view !== settings.view || !sameFilter(next.filter, settings.filter)
+    const discrete = next.paused !== settings.paused || !sameSort(next.sort, settings.sort) || filterOrView
     this.settings.set(probe, next)
+    if (filterOrView) this.argsSeq++
     if (interval) this.service.rebalance()
     if (!interval && !discrete) return
     if (unpaused) {

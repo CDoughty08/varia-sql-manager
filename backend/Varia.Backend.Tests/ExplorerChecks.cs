@@ -94,7 +94,7 @@ internal static class ExplorerChecks
     private static void Catalog(Action<bool, string> check)
     {
         var catalog = ExplorerCatalog.Current;
-        check(catalog.FolderIds.Count == 89 && catalog.Kinds.Count() == 73 && catalog.Kinds.Count(kind => kind.BigQuery) == 9 && catalog.CloudEditions.SetEquals([5, 6, 9, 11, 12]), "the embedded Object Explorer catalogue loads");
+        check(catalog.FolderIds.Count == 91 && catalog.Kinds.Count() == 74 && catalog.Kinds.Count(kind => kind.BigQuery) == 9 && catalog.CloudEditions.SetEquals([5, 6, 9, 11, 12]), "the embedded Object Explorer catalogue loads");
         var lists = SqlListings(catalog).Select(listing => listing.Query).ToHashSet();
         var queries = ExplorerQueries.All.Keys.Append("historyTable").Concat(AgentListings.ReaderLists).Concat(Varia.Backend.BigQuery.BigQueryService.Lists).ToHashSet();
         check(queries.SetEquals(catalog.Queries) && lists.All(list => ExplorerQueries.All.ContainsKey(list) || AgentListings.ReaderLists.Contains(list) || Varia.Backend.BigQuery.BigQueryService.Lists.Contains(list))
@@ -115,8 +115,8 @@ internal static class ExplorerChecks
             && new ServerProfile(12, "12.0.2000.8", 5, "sa", false, false, true, 16).Explorer(catalog) == new ExplorerProfile(16, true),
             "a server's band is its version's, raised to that of the catalog columns it has (Azure SQL Database and Managed Instance report 12)");
         var box12 = new ExplorerProfile(12, false);
-        check(Names(catalog.StaticFolders("server", null, box12)) == "databases,serverSecurity,serverObjects"
-            && Names(catalog.StaticFolders("server", null, new ExplorerProfile(13, false))) == "databases,serverSecurity,serverObjects,integrationServicesCatalogs"
+        check(Names(catalog.StaticFolders("server", null, box12)) == "databases,serverSecurity,serverObjects,management"
+            && Names(catalog.StaticFolders("server", null, new ExplorerProfile(13, false))) == "databases,serverSecurity,serverObjects,management,integrationServicesCatalogs"
             && Names(catalog.StaticFolders("server", null, new ExplorerProfile(16, true))) == "databases,integrationServicesCatalogs",
             "the server's folders, the SSIS Catalog's from SQL Server 2016; cloud editions browse only Databases and the SSIS Catalog");
         check(Names(catalog.Subfolders("tables", box12)) == "systemTables,fileTables" && Names(catalog.Subfolders("tables", new ExplorerProfile(14, false))) == "systemTables,fileTables,externalTables,graphTables"
@@ -156,10 +156,11 @@ internal static class ExplorerChecks
         var azure = new ServerProfile(12, null, 5, null, false, false, false, 16).Explorer(catalog);
         check(windows.Agent == "windows" && linux.Agent == "linux" && managed.Agent == "managedInstance" && express.Agent is null && azure.Agent is null,
             "a server's Agent platform comes from the Agent catalogue (none on Express or the cloud editions)");
-        check(Children("server", windows) == "databases,serverSecurity,serverObjects,integrationServicesCatalogs,agent" && Children("server", managed).EndsWith(",agent", StringComparison.Ordinal)
-            && !Children("server", express).Contains("agent") && !Children("server", azure).Contains("agent")
+        check(Children("server", windows) == "databases,serverSecurity,serverObjects,management,integrationServicesCatalogs,agent" && Children("server", managed).EndsWith(",agent", StringComparison.Ordinal)
+            && Children("server", express).Contains("management") && !Children("server", express).Contains("agent")
+            && !Children("server", azure).Contains("management") && !Children("server", azure).Contains("agent")
             && catalog.HasChildren("agent", null, windows) && !catalog.HasChildren("agentJobActivity", null, windows),
-            "the server lists the SQL Server Agent node after its folders, only where Agent runs; Job Activity Monitor is a leaf");
+            "the server lists Management on box/Express/MI (never Azure SQL DB) and the SQL Server Agent node after its folders only where Agent runs; Job Activity Monitor is a leaf");
         check(Children("agent", windows) == "agentJobs,agentJobActivity,agentAlerts,agentOperators,agentProxies,agentErrorLogs"
             && Children("agent", linux) == "agentJobs,agentJobActivity,agentOperators,agentProxies,agentErrorLogs"
             && Children("agent", managed) == "agentJobs,agentJobActivity,agentOperators,agentErrorLogs",
@@ -900,9 +901,9 @@ internal static class ExplorerChecks
         using var service = new ExplorerService(host);
         var server = new ObjectRefDto("server");
         var root = await service.ChildrenAsync(Args(Object(server)), CancellationToken.None);
-        check(root.Nodes.Select(node => node.Label).SequenceEqual(["Databases", "Security", "Server Objects", "Integration Services Catalogs", "SQL Server Agent"]) && root.Total == 5 && root.Error is null
-            && host.Connections == 0 && root.Nodes.Take(4).All(node => node is { Icon: "folder", HasChildren: true, Ref: { Type: "folder", Owner.Kind: "server" } })
-            && root.Nodes[4] is { Icon: "agent", HasChildren: true, Ref: { Type: "object", Object: { Kind: "agent", Name: null, Database: null } } },
+        check(root.Nodes.Select(node => node.Label).SequenceEqual(["Databases", "Security", "Server Objects", "Management", "Integration Services Catalogs", "SQL Server Agent"]) && root.Total == 6 && root.Error is null
+            && host.Connections == 0 && root.Nodes.Take(5).All(node => node is { Icon: "folder", HasChildren: true, Ref: { Type: "folder", Owner.Kind: "server" } })
+            && root.Nodes[5] is { Icon: "agent", HasChildren: true, Ref: { Type: "object", Object: { Kind: "agent", Name: null, Database: null } } },
             "the server's folders and its SQL Server Agent node (a singleton named by kind alone) come from the catalogue without SQL");
         // The Agent node reads Agent XPs and the login's role first (one batch, a value here), and Agent refs are refused where
         // Agent does not run.
@@ -1014,7 +1015,7 @@ internal static class ExplorerChecks
         var instanceTables = (await instance.ChildrenAsync(Args(Folder(database, "tables")), CancellationToken.None)).Nodes.Select(node => node.Ref.Folder).ToList();
         var instanceDatabase = ExplorerCatalog.Current.StaticFolders("database", null, new FakeHost(12, 8, 16).Profile("x").Explorer(ExplorerCatalog.Current));
         var instanceSecurity = (await instance.ChildrenAsync(Args(Folder(database, "databaseSecurity")), CancellationToken.None)).Nodes.Select(node => node.Ref.Folder).ToList();
-        check(instanceServer.SequenceEqual(["databases", "serverSecurity", "serverObjects", "integrationServicesCatalogs", "agent"]) && instanceTables.SequenceEqual(["systemTables", "fileTables", "externalTables", "graphTables", "droppedLedgerTables"])
+        check(instanceServer.SequenceEqual(["databases", "serverSecurity", "serverObjects", "management", "integrationServicesCatalogs", "agent"]) && instanceTables.SequenceEqual(["systemTables", "fileTables", "externalTables", "graphTables", "droppedLedgerTables"])
             && instanceDatabase.Contains("externalResources") && instanceSecurity.Contains("alwaysEncryptedKeys") && instanceSecurity.Contains("securityPolicies"),
             "Managed Instance reporting version 12 serves the server folders and the folders its catalog columns allow: " + string.Join(",", instanceTables));
 
@@ -1024,7 +1025,7 @@ internal static class ExplorerChecks
         {
             var page = await lists.ChildrenAsync(Args(Object(server)), CancellationToken.None);
             var next = await lists.ChildrenAsync(Args(Object(server), cursor: ExplorerCursor.Encode("logins", new("sa", null, null))), CancellationToken.None);
-            check(page.Nodes.Select(node => node.Ref.Folder ?? node.Ref.Object?.Kind).SequenceEqual(["databases", "serverSecurity", "serverObjects", "integrationServicesCatalogs", "agent"]) && page.Error is { Retryable: true } && next.Nodes.Count == 0
+            check(page.Nodes.Select(node => node.Ref.Folder ?? node.Ref.Object?.Kind).SequenceEqual(["databases", "serverSecurity", "serverObjects", "management", "integrationServicesCatalogs", "agent"]) && page.Error is { Retryable: true } && next.Nodes.Count == 0
                 && next.Error is not null && listing.Connections == 2, "an object kind that lists rows serves its folders first, then runs its query; a cursor page runs the query alone");
         }
 

@@ -96,6 +96,8 @@ export interface ObjectDialogServiceOptions {
     reconcile(nodeId: number, options?: { readonly select?: ExplorerNodeRef }): void
     /** The tree's node for a server's folder, if it has been listed. */
     folderNode?(connectionId: string, owner: ObjectRef, folder: FolderId): number | undefined
+    /** Prunes matching Object Explorer pins when an object is deleted or detached. */
+    objectDeleted?(connectionId: string, target: ObjectRef): void
   }
   /** The server file picker a dialog's Add… and "…" buttons open (Attach Databases). */
   readonly serverFiles?: { pick(request: ServerFilePick): Promise<string | undefined> }
@@ -451,11 +453,17 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     } finally { run?.dispose(); this.update(open, { refusal: undefined }) }
     if (!this.end(open, requestId)) return
     const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined
+    let deletedNotified = false
     if (value && definition.removesDatabase?.(open.target, value.steps, !value.error) && open.target.name !== undefined) {
       const gone = { connectionId: open.connectionId, server: open.server, database: open.target.name, ...open.dialog === 'detachDatabase' ? { filesKept: value.filesKept ?? [] } : {} }
       try { this.options.databaseGone?.(gone) } catch (failure) { onUnexpectedError(failure) }
+      try { this.options.explorer.objectDeleted?.(open.connectionId, open.target) } catch (failure) { onUnexpectedError(failure) }
+      deletedNotified = true
     }
     if (value && !value.error) {
+      if (!deletedNotified && open.dialog === 'deleteObject') {
+        try { this.options.explorer.objectDeleted?.(open.connectionId, open.target) } catch (failure) { onUnexpectedError(failure) }
+      }
       this.secrets.clear()
       this.cancelLookup()
       // SQL Server's informational messages (a database left SINGLE_USER) stay readable in a dialog that stays open.

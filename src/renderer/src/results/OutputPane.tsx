@@ -297,6 +297,10 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const tab = useServiceSelector(results, snapshot => tabId ? snapshot[tabId] : undefined)
   const estimated = useServiceSelector(queries, snapshot => snapshot[tabId]?.estimated)
   const statisticsCount = useServiceSelector(queries.statistics, snapshot => snapshot[tabId]?.length ?? 0)
+  // The dock stays selected behind SSIS even though the expensive viewer unmounts.
+  const sampling = pane === 'plan' && !historyOpen && !estimated && livePlan?.running && !livePlan.released &&
+    livePlan.queryId === tab?.queryId ? livePlan.queryId : undefined
+  useLayoutEffect(() => sampling ? panes.selectLivePlan(tabId, sampling) : undefined, [panes, tabId, sampling])
   const paneVisible = useServiceSelector(panes, snapshot => !!snapshot[pane])
   // A selected Results panel can live in a minimized window, independently of the main window.
   const onScreen = () => pane === 'results' && panes.onScreen('results')

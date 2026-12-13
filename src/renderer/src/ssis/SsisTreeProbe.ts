@@ -15,6 +15,7 @@ import { onUnexpectedError } from '../core/errors'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, WorkbenchEvent } from '../core/types'
 import type { ExplorerService, NodeNote, ReconcileOptions, TreeNode } from '../explorer/ExplorerService'
+import { isServerRoot } from '../explorer/tree-model'
 import type { LiveHandle, LiveOwner, LiveService } from '../live/LiveService'
 
 const probe: LiveProbeId = 'ssis.catalogProbe'
@@ -266,7 +267,7 @@ export class SsisTreeProbe implements Disposable {
     if (!this.stopped.has(connectionId)) return
     const node = this.o.explorer.node(nodeId)
     if (!node || node.connectionId !== connectionId) return
-    let related = node.parent === 0 || (node.kind === 'folder' && node.folder === 'integrationServicesCatalogs')
+    let related = isServerRoot(node) || (node.kind === 'folder' && node.folder === 'integrationServicesCatalogs')
     for (let current: TreeNode | undefined = node; current && !related; current = current.parent ? this.o.explorer.node(current.parent) : undefined) related = current.kind === 'ssisCatalog'
     if (!related) return
     this.forget(connectionId)

@@ -188,6 +188,7 @@ internal static class ResultNames
             {
                 if (token.IsCancellationRequested) { done.TrySetCanceled(token); return; }
                 try { done.TrySetResult(work()); }
+                catch (OperationCanceledException oce) { done.TrySetCanceled(oce.CancellationToken.CanBeCanceled ? oce.CancellationToken : token); }
                 catch (Exception error) { done.TrySetException(error); }
             });
             return token.CanBeCanceled ? AwaitWithCancellationAsync(done, token) : done.Task;
@@ -240,10 +241,15 @@ internal sealed class ResultNamePlan
 
     /// <summary>The plan for a batch; null when it holds no well-formed marker, in which case it is not parsed.</summary>
     /// <param name="sourceStartLine">The submitted text's first line (a selection's), as SqlScript.Parse was given it.</param>
-    public static async Task<ResultNamePlan?> BuildAsync(SqlBatch batch, int sourceStartLine, CancellationToken token)
+    /// <param name="lineMap">Optional compact line map when executing synthesized effective SQL (e.g. statement-at-caret).</param>
+    public static async Task<ResultNamePlan?> BuildAsync(SqlBatch batch, int sourceStartLine, CancellationToken token, IReadOnlyList<LineMapSegment>? lineMap = null)
     {
-        var markers = batch.Markers?.Where(marker => marker.Name is not null).ToList();
-        if (markers is not { Count: > 0 }) return null;
+        var rawMarkers = batch.Markers?.Where(marker => marker.Name is not null).ToList();
+        if (rawMarkers is not { Count: > 0 }) return null;
+        var hasLineMap = lineMap is { Count: > 0 };
+        var markers = hasLineMap
+            ? rawMarkers.Select(m => m with { Line = QueryMessages.TranslateLine(lineMap, m.Line) ?? m.Line }).ToList()
+            : rawMarkers;
         if (batch.Sql.Length > ResultNames.MaxParseChars)
             return Refused(markers, $"was not applied: its batch is longer than {ResultNames.MaxParseChars.ToString("N0", CultureInfo.InvariantCulture)} characters.");
         if (batch.ParenDepth > ResultNames.MaxParenDepth)
@@ -254,7 +260,9 @@ internal sealed class ResultNamePlan
             return Refused(markers, $"was not applied: its batch names a column \"{ColumnPlan.ShowplanColumn}\", whose sets are shown as plans and not counted.");
         // Before the parse as well as while waiting: a parse can finish before WaitAsync looks at the token.
         token.ThrowIfCancellationRequested();
-        var firstLine = sourceStartLine + batch.StartLine - 1;
+        var firstLine = hasLineMap
+            ? (QueryMessages.TranslateLine(lineMap, batch.StartLine) ?? (sourceStartLine + batch.StartLine - 1))
+            : sourceStartLine + batch.StartLine - 1;
         // The parse and the walk over its tree (which recurses as deeply) both run on the parse thread's large stack. A
         // failure inside ScriptDom costs the batch its names, never the run.
         ResultNamePlan? plan;
@@ -264,22 +272,25 @@ internal sealed class ResultNamePlan
             {
                 using var reader = new StringReader(batch.Sql);
                 var fragment = new TSql180Parser(initialQuotedIdentifiers: true).Parse(reader, out var errors);
-                return errors.Count > 0 || fragment is not TSqlScript script ? null : Build(script.Batches.SelectMany(parsed => parsed.Statements).ToList(), markers, firstLine);
-            }).WaitAsync(token).ConfigureAwait(false);
+                return errors.Count > 0 || fragment is not TSqlScript script ? null : Build(script.Batches.SelectMany(parsed => parsed.Statements).ToList(), markers, firstLine, hasLineMap ? lineMap : null, batch.StartLine);
+            }, token).ConfigureAwait(false);
         }
         catch (Exception error) when (error is not OperationCanceledException) { plan = null; }
         return plan ?? new([], new Dictionary<int, int>(), [$"Result names in the batch starting on line {firstLine.ToString("N0", CultureInfo.InvariantCulture)} were not applied: the batch does not parse."]);
     }
 
     /// <summary>The binding rule over a parsed batch's top-level statements (docs/named-result-sets-scope.md, Binding rule).</summary>
-    internal static ResultNamePlan Build(IReadOnlyList<TSqlStatement> statements, IReadOnlyList<ResultMarker> markers, int firstLine)
+    internal static ResultNamePlan Build(IReadOnlyList<TSqlStatement> statements, IReadOnlyList<ResultMarker> markers, int firstLine, IReadOnlyList<LineMapSegment>? lineMap = null, int batchStartLine = 1)
     {
         var notes = new List<string>();
         var slots = new List<ResultNameSlot>();
         var columns = new Dictionary<int, int>();
         var unsized = new HashSet<int>();
         var classes = statements.Select(ResultNames.Classify).ToList();
-        int Line(TSqlStatement statement) => firstLine + statement.StartLine - 1;
+        int MapStatementLine(int stmtStartLine) => lineMap is { Count: > 0 }
+            ? (QueryMessages.TranslateLine(lineMap, batchStartLine + stmtStartLine - 1) ?? (firstLine + stmtStartLine - 1))
+            : firstLine + stmtStartLine - 1;
+        int Line(TSqlStatement statement) => MapStatementLine(statement.StartLine);
         string At(int index) => (classes[index].Kind == "statement" ? "a statement" : (classes[index].Kind is "IF" or "INSERT" or "UPDATE" or "EXEC" ? "an " : "a ") + classes[index].Kind + " statement")
             + " on line " + Line(statements[index]).ToString("N0", CultureInfo.InvariantCulture);
         // A batch that turns NOEXEC, PARSEONLY or FMTONLY on or off anywhere, in an IF or BEGIN … END too: the option outlives
@@ -292,7 +303,7 @@ internal sealed class ResultNamePlan
             if (skips.Found is not null) break;
         }
         if (skips.Found is { } found)
-            return Refused(markers, $"was not applied: a SET {ResultNames.SkipsStatements(found)} statement on line {(firstLine + found.StartLine - 1).ToString("N0", CultureInfo.InvariantCulture)} in its batch can make SQL Server skip statements without an error. Put the SET statement in a batch of its own.");
+            return Refused(markers, $"was not applied: a SET {ResultNames.SkipsStatements(found)} statement on line {MapStatementLine(found.StartLine).ToString("N0", CultureInfo.InvariantCulture)} in its batch can make SQL Server skip statements without an error. Put the SET statement in a batch of its own.");
         // The markers before each statement, in order; a marker inside a statement or after the last names nothing.
         var named = new List<ResultMarker>?[statements.Count];
         // Where a statement's own text ends: ScriptDom gives a statement the semicolons after it, ";WITH"'s included, so a marker

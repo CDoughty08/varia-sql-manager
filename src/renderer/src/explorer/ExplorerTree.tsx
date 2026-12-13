@@ -6,14 +6,14 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { onUnexpectedError } from '../core/errors'
 import { observeResize, requestFrame } from '../core/windows'
 import { useMenuTarget } from '../menus/useMenuTarget'
-import { explorerDragType, explorerServerDragType, maxDropText, serverDragOf } from './drop'
+import { explorerDragType, explorerFolderDragType, explorerPinDragType, explorerServerDragType, folderDragOf, maxDropText, pinDragOf, serverDragOf } from './drop'
 import { explorerTargetDragType } from '../editor-groups/server-drop'
 import type { Announcement } from './ExplorerService'
 import { focusLost } from './ExplorerErrorBoundary'
 import ExplorerPinnedBand from './ExplorerPinnedBand'
 import ExplorerRow, { PinnedServerRow, recoveryLabel, type RowActions, type RowMouseEvent } from './ExplorerRow'
 import { rowStatus } from './ExplorerStatusService'
-import { childrenShown, lastDescendant, layoutWindow, pinnedServerBands, renderedIndices, revealChildrenScroll, revealPinnedScroll, rowIndex, RowKind, rowLayout, swallowedKey, treeKey, treeKeyOf, TypeAheadBuffer, typeAhead, type TreeAction, type VisibleRows } from './tree-model'
+import { childrenShown, lastDescendant, layoutWindow, pinnedServerBands, renderedIndices, revealChildrenScroll, revealPinnedScroll, rowIndex, RowKind, rowLayout, rowOwner, swallowedKey, treeKey, treeKeyOf, TypeAheadBuffer, typeAhead, type TreeAction, type VisibleRows } from './tree-model'
 
 const { rowHeight } = explorerLimits
 /** The live region speaks the latest announcement once things settle, as a screen reader cannot keep up with every page. */
@@ -32,7 +32,7 @@ interface FollowedQuery {
  * arrows, Home and End, Page Up and Down, Enter, `*`, Numpad plus and minus, and type-ahead.
  */
 export default function ExplorerTree({ activeConnectionId, activeQueryId }: { readonly activeConnectionId?: string; readonly activeQueryId?: string }) {
-  const { explorer, commands, connections, actions: objectActions, explorerStatus, agentTree, ssisExplorer, settings, menuTargets, peek, gestures, serverDrop, notifications } = useWorkbench()
+  const { explorer, explorerPins, connectionFolders, commands, connections, actions: objectActions, explorerStatus, agentTree, ssisExplorer, settings, menuTargets, peek, gestures, serverDrop, notifications } = useWorkbench()
   const snapshot = useServiceSnapshot(explorer)
   const { servers: statuses } = useServiceSnapshot(explorerStatus)
   // Job rows' and SSIS rows' chips: subscribing renders the rows again when they change; rowStatus reads them from the services.
@@ -55,8 +55,10 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
   /** A row a key selected, scrolled into view once the rows it is among have rendered. */
   const reveal = useRef<number | undefined>(undefined)
   const typing = useMemo(() => new TypeAheadBuffer(), [])
-  /** The server row being dragged to a new place, and where it would drop (a ref too, for the drop handler). */
+  /** The server, pin, or Connection Folder row being dragged, and where it would drop. */
   const dragging = useRef<number | undefined>(undefined)
+  const draggingPin = useRef<number | undefined>(undefined)
+  const draggingFolder = useRef<number | undefined>(undefined)
   const [dropAt, setDropAt] = useState<DropMark | undefined>(undefined)
   const dropMark = useRef<DropMark | undefined>(undefined)
   const setDropMark = useCallback((next: DropMark | undefined | ((mark: DropMark | undefined) => DropMark | undefined)) => {
@@ -91,7 +93,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
   const { rows, selected, multiSelected, multiSelectProvider, canMultiSelect } = snapshot
   const selectedIndex = rowIndex(rows, selected)
   const focusedNode = selectedIndex >= 0 ? rows.nodes[selectedIndex] : undefined
-  const serverFocused = !!focusedNode && focusedNode.parent === 0 && focusedNode.kind === 'server' && !focusedNode.lost
+  const serverFocused = !!focusedNode && focusedNode.kind === 'server' && !focusedNode.lost
   const multiSelectedSet = useMemo(() => new Set(multiSelected), [multiSelected])
   const inMultiSelect = multiSelected.length > 0
   const lockedProvider = inMultiSelect ? multiSelectProvider : undefined
@@ -294,6 +296,9 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
     if (node?.kind === 'agentJob' || node?.kind === 'agentAlert' || node?.kind === 'agentOperator') { run('explorer.properties', rowId); return }
     // A proxy and a credential open their documents (AG-8b).
     if (node?.kind === 'agentProxy' || node?.kind === 'credential') { run('explorer.properties', rowId); return }
+    // Error log archive nodes open the unified Log File Viewer on that archive (AG-5b, QOL-15).
+    if (node?.kind === 'agentErrorLog') { run('agent.viewAgentLog', rowId); return }
+    if (node?.kind === 'serverErrorLog') { run('server.viewErrorLog', rowId); return }
     const verb = ssisDefaultVerb(node?.kind)
     if (verb) run(ssisVerbSpecs[verb].command, rowId)
   }, [explorer, run])
@@ -356,22 +361,38 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
     reconnect: rowId => run('connection.reconnect', rowId),
     remove: rowId => run('connection.removeFromExplorer', rowId),
     toggleProjectStar: rowId => run(explorer.node(rowId)?.bigQueryProjectRole === 'starred' ? 'bigquery.unstarProject' : 'bigquery.starProject', rowId),
+    unpin: rowId => run('explorer.unpinObject', rowId),
     // The text goes as plain text too, so other apps take it; the query editor accepts only the Varia type. A server row
-    // also carries its own type when there are servers to reorder among, and a connected server or database row carries
-    // the retarget type: dropped on a query's tab or editor it moves the query there (ServerDropService).
+    // also carries its own type when there are servers to reorder among (or move between folders), a pinned item carries
+    // `explorerPinDragType` to reorder inside `★ Pinned (N)`, a Connection Folder header carries `explorerFolderDragType`
+    // to reorder folders, and a connected server or database row carries the retarget type (ServerDropService).
     dragStart: (rowId, transfer) => {
       // Cancel any pending mod+click so Ctrl+Drag (explorer.dropServerName) leaves selection, scroll, and toasts untouched.
       clearServerPointer()
       // A drag whose dragend never arrived (its row unmounted mid-drag) must not carry over into this one.
       dragging.current = undefined
+      draggingPin.current = undefined
+      draggingFolder.current = undefined
       serverDrop.end()
+      const treeNode = explorer.node(rowId)
+      if (treeNode?.syntheticKind === 'connectionFolder' && treeNode.connectionFolderId) {
+        if ((connectionFolders?.getSnapshot().folders.length ?? 0) <= 1) return false
+        draggingFolder.current = rowId
+        transfer.setData(explorerFolderDragType, treeNode.connectionFolderId)
+        transfer.effectAllowed = 'move'
+        peek.cancelHover()
+        return true
+      }
       const node = explorer.menuNode(rowId), target = node && (node.kind === 'server' || node.kind === 'database') ? explorer.queryTarget(rowId) : undefined
       const connection = target && connections.get(target.connectionId)
-      const reorder = (explorer.serverPlace(rowId)?.count ?? 0) > 1
+      const folderGroupingActive = explorer.groupConnectionsByFolder && (connectionFolders?.getSnapshot().folders.length ?? 0) > 0
+      const reorder = treeNode?.kind === 'server' && ((explorer.serverPlace(rowId)?.count ?? 0) > 1 || folderGroupingActive)
+      const reorderPin = !!treeNode?.pinnedItem && !!treeNode.pinKey
       // A server inserts its name (Ctrl over a query's editor), as its databases insert theirs.
       const text = explorer.insertText(rowId) ?? (node?.kind === 'server' ? connection?.server : undefined), insertable = text !== undefined && text.length <= maxDropText
-      if (!reorder && !connection && !insertable) return false
+      if (!reorder && !reorderPin && !connection && !insertable) return false
       if (reorder) { dragging.current = rowId; transfer.setData(explorerServerDragType, '') }
+      if (reorderPin) { draggingPin.current = rowId; transfer.setData(explorerPinDragType, '') }
       if (connection && target) {
         transfer.setData(explorerTargetDragType, '')
         const server = connection.displayName ?? connection.server
@@ -383,9 +404,9 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
         const label = members ? `${members.length} ${selection[0]!.provider === 'bigquery' ? 'BigQuery projects' : 'SQL Servers'}` : target.database ?? server
         serverDrop.start({ connectionId: connection.id, ...target.database ? { database: target.database } : {}, label, server, ...members ? { members } : {} })
       }
-      if (reorder || connection) peek.cancelHover()
+      if (reorder || reorderPin || connection) peek.cancelHover()
       if (insertable) { transfer.setData('text/plain', text); transfer.setData(explorerDragType, JSON.stringify({ v: 1, text })) }
-      transfer.effectAllowed = reorder || connection ? insertable ? 'copyMove' : 'move' : 'copy'
+      transfer.effectAllowed = reorder || reorderPin || connection ? insertable ? 'copyMove' : 'move' : 'copy'
       return true
     },
     // Enter and Escape return focus to the tree; leaving the box for elsewhere does not take it back.
@@ -399,18 +420,37 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
       objectActions.cancelRename()
       if (refocus) element.current?.focus({ preventScroll: true })
     },
-    // The lower half of the tree's last row, of any kind, drops a server last like the background below it: a tree that
-    // fills its pane scrolled to the end has no background left.
+    // Drag-over handling for server reorder/folder assignment, pinned item reorder, and Connection Folder reorder.
     dragOver: (rowId, edge, event) => {
-      const from = serverDragOf(event, dragging.current), rows = explorer.getSnapshot().rows, last = explorer.rootIds.at(-1)
+      const fromPin = pinDragOf(event, draggingPin.current)
+      if (fromPin !== undefined) {
+        const source = explorer.node(fromPin), target = explorer.node(rowId)
+        if (!source?.pinnedItem || !target?.pinnedItem || source.parent !== target.parent || fromPin === rowId) { setDropMark(undefined); return }
+        event.preventDefault()
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+        setDropMark(mark => mark?.rowId === rowId && mark.edge === edge && !mark.end ? mark : { rowId, edge })
+        return
+      }
+      const fromFolder = folderDragOf(event, draggingFolder.current)
+      if (fromFolder !== undefined) {
+        const target = explorer.node(rowId)
+        if (!target || target.syntheticKind !== 'connectionFolder' || fromFolder === rowId) { setDropMark(undefined); return }
+        event.preventDefault()
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+        setDropMark(mark => mark?.rowId === rowId && mark.edge === edge && !mark.end ? mark : { rowId, edge })
+        return
+      }
+      const from = serverDragOf(event, dragging.current), rows = explorer.getSnapshot().rows, last = explorer.displayRootIds.at(-1)
+      const targetNode = explorer.node(rowId)
+      const folderTarget = explorer.groupConnectionsByFolder && targetNode?.syntheticKind === 'connectionFolder'
       const end = edge === 'after' && last !== undefined && rows.count > 0 && rows.ids[rows.count - 1] === rowId
-      if (from === undefined || (!end && !explorer.serverPlace(rowId))) { setDropMark(undefined); return }
+      if (from === undefined || (!end && !folderTarget && !explorer.serverPlace(rowId))) { setDropMark(undefined); return }
       event.preventDefault()
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-      if (end) setDropMark(mark => mark?.end && mark.rowId === last ? mark : { rowId: last, edge: 'after', end: true })
+      if (end && !folderTarget) setDropMark(mark => mark?.end && mark.rowId === last ? mark : { rowId: last, edge: 'after', end: true })
       else setDropMark(mark => mark?.rowId === rowId && mark.edge === edge && !mark.end ? mark : { rowId, edge })
     },
-    dragEnd: () => { dragging.current = undefined; setDropMark(undefined); serverDrop.end() },
+    dragEnd: () => { dragging.current = undefined; draggingPin.current = undefined; draggingFolder.current = undefined; setDropMark(undefined); serverDrop.end() },
     // The pointer's row stays known while it rests, so pressing Peek on Hover's modifier peeks it without a move.
     peekHover: (rowId, held) => {
       if (held) peek.pointer(() => explorer.menuNode(rowId), gestures.matches('explorer.peekHover', held))
@@ -418,8 +458,8 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
     },
     click: (rowId, event) => {
       const node = explorer.node(rowId)
-      // Top-level server rows use mod+click for multi-server selection and never open Peek tabs.
-      if (node && node.parent === 0) return
+      // Server rows use mod+click for multi-server selection; synthetic folders never open Peek tabs.
+      if (node && (node.kind === 'server' || node.syntheticKind !== undefined)) return
       if (!gestures.matches('explorer.openPeekTab', event)) return
       explorer.clearMultiSelect()
       // Ctrl resting on the row may have opened the card already: the tab takes its place.
@@ -427,14 +467,14 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
       if (peek.getSnapshot().open?.source === 'hover') peek.close()
       run('explorer.openPeekTab', rowId)
     }
-  }), [explorer, run, activate, objectActions, peek, gestures, setDropMark, autoExpand, serverDrop, connections, handleServerMouseDown, handleServerClick, clearServerPointer, typing, markTypeAhead])
+  }), [explorer, connectionFolders, run, activate, objectActions, peek, gestures, setDropMark, autoExpand, serverDrop, connections, handleServerMouseDown, handleServerClick, clearServerPointer, typing, markTypeAhead])
   // The background below the last row drops a server last, and its line shows that: below the tree's last row, which is
   // the last server's last child when it is expanded. Rows mark themselves (actions.dragOver);
   // an outer drop target (the dock panel) may have called preventDefault already, so a row is told apart by the target.
   // Beside the rows, the tree itself is under the pointer only on its scrollbar, where no line would show: no drop there.
   const dragOverTree = (event: DragEvent<HTMLDivElement>) => {
     if ((event.target as Element).closest?.('[role="treeitem"]')) return
-    const from = serverDragOf(event, dragging.current), last = explorer.rootIds.at(-1)
+    const from = serverDragOf(event, dragging.current), last = explorer.displayRootIds.at(-1)
     const rowsEnd = event.currentTarget.firstElementChild?.getBoundingClientRect().bottom ?? -Infinity
     if (from === undefined || last === undefined || event.clientY < rowsEnd) { setDropMark(undefined); return }
     event.preventDefault()
@@ -443,11 +483,73 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
   }
   // Releasing drops where the line is, whichever element is under the pointer: a row, its edge or the background.
   const dropOnTree = (event: DragEvent<HTMLDivElement>) => {
+    const fromPin = pinDragOf(event, draggingPin.current)
+    const fromFolder = folderDragOf(event, draggingFolder.current)
     const from = serverDragOf(event, dragging.current), mark = dropMark.current
     dragging.current = undefined
+    draggingPin.current = undefined
+    draggingFolder.current = undefined
     setDropMark(undefined)
-    if (from === undefined || !mark) return
+    if (!mark) return
+    if (fromPin !== undefined) {
+      event.preventDefault()
+      const source = explorer.node(fromPin), target = explorer.node(mark.rowId), parent = source ? explorer.node(source.parent) : undefined
+      const serverKey = explorer.serverKeyOf(fromPin)
+      if (!source?.pinKey || !target?.pinKey || !parent?.children || !serverKey || !explorerPins) return
+      const others = parent.children.filter(child => child.id !== fromPin)
+      const at = others.findIndex(child => child.id === mark.rowId)
+      if (at >= 0) explorerPins.reorder(serverKey, source.pinKey, at + (mark.edge === 'after' ? 1 : 0))
+      return
+    }
+    if (fromFolder !== undefined) {
+      event.preventDefault()
+      const source = explorer.node(fromFolder), target = explorer.node(mark.rowId)
+      if (!source?.connectionFolderId || !target?.connectionFolderId || !connectionFolders) return
+      const others = connectionFolders.getSnapshot().folders.filter(folder => folder.id !== source.connectionFolderId)
+      const at = others.findIndex(folder => folder.id === target.connectionFolderId)
+      if (at >= 0) connectionFolders.reorderFolder(source.connectionFolderId, at + (mark.edge === 'after' ? 1 : 0))
+      return
+    }
+    if (from === undefined) return
     event.preventDefault()
+    if (explorer.groupConnectionsByFolder && connectionFolders && connectionFolders.getSnapshot().folders.length > 0) {
+      const targetNode = explorer.node(mark.rowId)
+      const memberKey = explorer.folderMemberKeyOf(from)
+      if (memberKey) {
+        if (!mark.end && targetNode?.syntheticKind === 'connectionFolder' && targetNode.connectionFolderId) {
+          connectionFolders.assignConnection(memberKey, targetNode.connectionFolderId)
+          return
+        }
+        if (mark.end) {
+          connectionFolders.assignConnection(memberKey, undefined)
+          const ungrouped = explorer.displayRootIds.filter(id => id !== from && explorer.node(id)?.kind === 'server')
+          explorer.moveServer(from, ungrouped.length)
+          return
+        }
+        if (targetNode?.kind === 'server') {
+          const parentFolder = targetNode.parent ? explorer.node(targetNode.parent) : undefined
+          if (parentFolder?.syntheticKind === 'connectionFolder' && parentFolder.connectionFolderId) {
+            const folderId = parentFolder.connectionFolderId
+            const siblings = (parentFolder.children ?? []).map(child => explorer.folderMemberKeyOf(child.id)).filter((key): key is string => !!key)
+            const others = siblings.filter(key => key !== memberKey)
+            const targetKey = explorer.folderMemberKeyOf(targetNode.id)
+            const at = targetKey ? others.indexOf(targetKey) : -1
+            const dest = at >= 0 ? at + (mark.edge === 'after' ? 1 : 0) : others.length
+            if (connectionFolders.folderIdOf(memberKey) === folderId) {
+              connectionFolders.reorderConnection(folderId, memberKey, dest, siblings)
+            } else {
+              connectionFolders.assignConnection(memberKey, folderId, dest, others)
+            }
+            return
+          }
+          connectionFolders.assignConnection(memberKey, undefined)
+          const ungroupedOthers = explorer.displayRootIds.filter(id => id !== from && explorer.node(id)?.kind === 'server')
+          const at = ungroupedOthers.indexOf(mark.rowId)
+          if (at >= 0) explorer.moveServer(from, at + (mark.edge === 'after' ? 1 : 0))
+          return
+        }
+      }
+    }
     const others = explorer.rootIds.filter(id => id !== from), at = others.indexOf(mark.rowId)
     if (at >= 0) explorer.moveServer(from, at + (mark.edge === 'after' ? 1 : 0))
   }
@@ -565,16 +667,26 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
         {indices.map(index => {
           const rowId = rows.ids[index], kind = rows.kinds[index] as RowKind, node = rows.nodes[index]
           const recovery = kind === RowKind.Node ? undefined : treeKey(rows, index, 'enter', 1)
-          const label = recovery && recoveryLabel(recovery)
+          const errorOwner = kind === RowKind.Error ? explorer.node(rowOwner(rowId)) : undefined
+          const label = recovery
+            ? (kind === RowKind.Error && errorOwner?.error?.action === 'removePin' ? 'Remove missing pin' : recoveryLabel(recovery))
+            : undefined
           const rowMultiSelected = !node?.lost && multiSelectedSet.has(rowId)
           const rowSelected = multiSelected.length > 0 ? rowMultiSelected : rowId === selected
-          const provider = node && node.parent === 0 && node.kind === 'server' && !node.lost ? explorer.serverProvider(node.id) : undefined
+          const provider = node && node.kind === 'server' && !node.lost ? explorer.serverProvider(node.id) : undefined
           const incompatible = inMultiSelect && !!lockedProvider && !!provider && provider !== lockedProvider
+          const folderCount = connectionFolders?.getSnapshot().folders.length ?? 0
+          const draggable = kind === RowKind.Node && (
+            explorer.canInsert(rowId)
+            || (node?.kind === 'server' && ((explorer.serverPlace(rowId)?.count ?? 0) > 1 || (explorer.groupConnectionsByFolder && folderCount > 0) || explorer.queryTarget(rowId) !== undefined))
+            || !!node?.pinnedItem
+            || (node?.syntheticKind === 'connectionFolder' && folderCount > 1)
+          )
           return <ExplorerRow key={rowId} rowId={rowId} kind={kind} top={layout.top(index)} level={rows.levels[index]} posinset={rows.posinset[index]} setsize={rows.setsize[index]}
             node={node} rev={node?.rev ?? 0} text={kind === RowKind.Node ? '' : explorer.rowText(rowId)} selected={rowSelected} focused={rowId === selected}
             multiSelected={rowMultiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider}
-            draggable={kind === RowKind.Node && (explorer.canInsert(rowId) || (explorer.serverPlace(rowId)?.count ?? 0) > 1 || (node?.kind === 'server' && explorer.queryTarget(rowId) !== undefined))}
-            active={!!node && node.parent === 0 && node.connectionId === activeConnectionId} color={node?.parent === 0 ? accents.get(node.connectionId) : undefined} environment={node?.parent === 0 ? environments.get(node.connectionId) : undefined}
+            draggable={draggable}
+            active={!!node && node.kind === 'server' && node.connectionId === activeConnectionId} color={node?.kind === 'server' ? accents.get(node.connectionId) : undefined} environment={node?.kind === 'server' ? environments.get(node.connectionId) : undefined}
             actions={actions} menuTarget={rowTarget} renaming={renaming !== undefined && rowId === renaming}
             status={kind === RowKind.Node && node ? rowStatus(statuses.get(node.connectionId), node, agentTree, ssisExplorer) : undefined}
             recovery={label && recovery ? { label, run: () => act(recovery, rows) } : undefined} drop={dropAt?.end ? (index === rows.count - 1 ? 'after' : undefined) : dropAt?.rowId === rowId ? dropAt.edge : undefined} />

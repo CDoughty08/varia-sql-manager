@@ -15,6 +15,7 @@ import { useCommandEnabled } from '../core/useCommand'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import type { GestureEvent } from '../core/gestures'
 import ExplorerIcon, { type BadgeName } from './ExplorerIcon'
+import { ConnectionFolderBadge, PinnedItemActions } from './ExplorerPins'
 import type { RowStatus } from './ExplorerStatusService'
 import { RowKind, type TreeAction, type TreeNode } from './tree-model'
 import { serverConnectionStatus } from './connection-state'
@@ -25,7 +26,7 @@ const numbers = new Intl.NumberFormat('en-US')
 /** A row's click, for Open Peek as Tab's gesture: not on the twistie, and not a double-click's second click (Ctrl+double-click opens one tab). */
 export function rowClick(actions: Pick<RowActions, 'click'>, rowId: number, event: GestureEvent & { readonly detail: number; readonly target: EventTarget | null }): void {
   const target = event.target as Element | null
-  if (event.detail <= 1 && !target?.closest?.('.oe-twistie') && !target?.closest?.('.oe-star-button')) actions.click(rowId, event)
+  if (event.detail <= 1 && !target?.closest?.('.oe-twistie') && !target?.closest?.('.oe-star-button') && !target?.closest?.('.oe-pin-button')) actions.click(rowId, event)
 }
 
 /** Recovery buttons expose the synthetic row's Enter action while the tree keeps its single keyboard stop. */
@@ -49,6 +50,8 @@ export interface RowActions {
   remove(rowId: number): void
   /** Toggles starred state on a non-billing BigQuery project row without disrupting expansion. */
   toggleProjectStar?(rowId: number): void
+  /** Unpins a pinned object row inside `★ Pinned (N)`. */
+  unpin?(rowId: number): void
   /** Fills a drag's data with the row's insert text, or starts moving a server row; false cancels the drag. */
   dragStart(rowId: number, transfer: DataTransfer): boolean
   /**
@@ -457,7 +460,7 @@ function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, f
   const description = [rowDescription(node, note), lockDescription].filter(Boolean).join(' ') || undefined
   const fullTooltip = [tooltip, lockDescription].filter(Boolean).join('\n')
   return <div ref={menuTarget} role="treeitem" id={`oe-${rowId}`} data-row-id={rowId}
-    className={`explorer-row server${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed || incompatible ? ' dimmed' : ''}${multiSelected ? ' multi-selected' : ''}${incompatible ? ' engine-incompatible' : ''}`}
+    className={`explorer-row server${level > 1 ? ' oe-grouped-server' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed || incompatible ? ' dimmed' : ''}${multiSelected ? ' multi-selected' : ''}${incompatible ? ' engine-incompatible' : ''}`}
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}
     aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={description} title={clip(fullTooltip)} style={style} draggable={draggable || undefined}
     data-accent={accent ? '' : undefined} data-peekable={peekable || undefined} data-drop={drop}
@@ -500,7 +503,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
   const select = (event: MouseEvent) => {
     if (event.button !== 0 && event.button !== 2) return
     const target = event.target as Element
-    if (!target.closest('.oe-twistie') && !target.closest('.oe-star-button')) actions.select(rowId)
+    if (!target.closest('.oe-twistie') && !target.closest('.oe-star-button') && !target.closest('.oe-pin-button')) actions.select(rowId)
   }
   const serverMouseDown = (event: MouseEvent) => {
     if (event.button !== 0 && event.button !== 2) return
@@ -531,28 +534,29 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
   // A job row the live read covers (AG-12) is dimmed and badged as that read finds it enabled or not, whatever its listing said.
   const job = listed.kind === 'agentJob' && status ? liveJob(listed, status) : undefined
   const node = live?.node ?? job ?? listed, note = live?.changed ? changedSentence : undefined
-  const expandable = node.hasChildren && !node.lost, folder = node.kind === 'folder', root = node.parent === 0
+  const expandable = node.hasChildren && !node.lost, folder = node.kind === 'folder', isServer = node.kind === 'server'
+  const isPinnedFolder = node.syntheticKind === 'pinnedFolder', isConnectionFolder = node.syntheticKind === 'connectionFolder'
   const toggle = (event: MouseEvent) => { event.stopPropagation(); if (expandable) actions.toggle(rowId) }
   const dimmed = node.status === 'disabled' || node.status === 'unavailable' || node.status === 'noAccess' || node.lost
   const sublabel = shownSublabel(node)
-  const tag = root ? environmentTag(environment) : undefined
+  const tag = isServer ? environmentTag(environment) : undefined
   // A server's chips (running jobs, availability groups) sit on line 2 beside its host/version. Server, database and
   // SQL Server Agent rows show live chips (group names are the server's text); a login shows its listing's static chips.
   const agent = node.kind === 'agent', agentJob = node.kind === 'agentJob'
-  const staticChips = live || root || node.kind !== 'login' ? undefined : listedChips(node)
-  const chips = staticChips ?? (live || root || agent || agentJob ? status?.chips : undefined)
+  const staticChips = live || isServer || node.kind !== 'login' ? undefined : listedChips(node)
+  const chips = staticChips ?? (live || isServer || agent || agentJob ? status?.chips : undefined)
   const waitingWords = agentJob && status?.words ? waitingNote(status.waiting) : undefined
-  const serverWords = (root || agent || agentJob) && status?.words ? displayText(status.words) + (waitingWords ? ` (${waitingWords})` : '') : undefined
+  const serverWords = (isServer || agent || agentJob) && status?.words ? displayText(status.words) + (waitingWords ? ` (${waitingWords})` : '') : undefined
   const name = [rowName(node), serverWords, tag?.description].filter(Boolean).join(', ')
   const tooltip = [rowTooltip(node, note), serverWords, tag?.description].filter(Boolean).join('\n')
   // The tree shows the peek cursor over these while Peek on Hover's modifier is held (styles.css, data-peek-armed).
-  const peekable = node.ref.type === 'object' && node.kind !== 'folder' && (isPeekKind(node.kind) || isBigQueryPropertyKind(node.kind)) && !node.lost
+  const peekable = !node.syntheticKind && node.ref.type === 'object' && node.kind !== 'folder' && (isPeekKind(node.kind) || isBigQueryPropertyKind(node.kind)) && !node.lost
   // An open server's children follow its row, so a server dropped after it lands below them, not where a line under its
   // row would show: its whole row drops above it (below it is the next server's top half, or the background below the last).
   const edgeOf = (event: DragEvent): 'before' | 'after' => {
-    return root && expandable && node.expanded ? 'before' : half(event)
+    return (isServer || isConnectionFolder) && expandable && node.expanded ? 'before' : half(event)
   }
-  if (root) {
+  if (isServer) {
     return <ServerTreeRow rowId={rowId} top={top} level={level} posinset={posinset} setsize={setsize} node={node} selected={selected} focused={focused}
       multiSelected={multiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider} draggable={draggable && !renaming}
       active={active} color={color} environment={environment} actions={actions} menuTarget={menuTarget} status={status} drop={drop} expandable={expandable}
@@ -562,7 +566,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
   const primaryKey = isPrimaryKeyColumn(node)
   const shown = column ? columnDisplaySublabel(sublabel, primaryKey) : sublabel
   const systemFolder = folder && !!node.folder && systemFolders.has(node.folder)
-  const starRole = node.kind === 'bqProject' && !node.lost && (node.bigQueryProjectRole === 'starred' || node.bigQueryProjectRole === 'session') ? node.bigQueryProjectRole : undefined
+  const starRole = node.kind === 'bqProject' && !node.lost && !node.pinnedItem && (node.bigQueryProjectRole === 'starred' || node.bigQueryProjectRole === 'session') ? node.bigQueryProjectRole : undefined
   const starAction = starRole ? <span className="oe-actions">
     <button type="button" tabIndex={-1} className={`oe-star-button${starRole === 'starred' ? ' starred' : ''}`}
       aria-label={`Star ${node.label}`}
@@ -572,9 +576,11 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
       onClick={event => { event.stopPropagation(); actions.toggleProjectStar?.(rowId) }}>
       <Icon name={starRole === 'starred' ? 'star-full' : 'star-empty'} />
     </button>
-  </span> : undefined
+  </span> : node.pinnedItem ? <PinnedItemActions rowId={rowId} label={node.label} onUnpin={actions.unpin} /> : undefined
+  const folderBadge = isConnectionFolder ? <ConnectionFolderBadge count={node.total ?? 0} live={node.connectionFolderLiveCount ?? 0} /> : undefined
+  const rowIcon = isPinnedFolder ? 'pinned' : folder && node.expanded ? 'folder-opened' : node.icon
   return <div ref={menuTarget} role="treeitem" id={`oe-${rowId}`} data-row-id={rowId}
-    className={`explorer-row${folder ? ' folder' : ''}${systemFolder ? ' system-folder' : ''}${column ? ' column' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed ? ' dimmed' : ''}${staticChips?.length ? ' static-chips' : ''}`}
+    className={`explorer-row${folder ? ' folder' : ''}${systemFolder ? ' system-folder' : ''}${isPinnedFolder ? ' oe-pinned-folder' : ''}${isConnectionFolder ? ' oe-connection-folder' : ''}${node.pinnedItem ? ' oe-pinned-item' : ''}${column ? ' column' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed ? ' dimmed' : ''}${staticChips?.length ? ' static-chips' : ''}`}
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}
     aria-busy={node.load === 'loading' || serverConnectionStatus(node)?.busy || undefined} aria-label={name} aria-description={rowDescription(node, note)} title={clip(tooltip)} style={style} draggable={(draggable && !renaming) || undefined}
     data-peekable={peekable || undefined} data-drop={drop} data-focused={focused ? '' : undefined}
@@ -585,7 +591,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
     onDragOver={(event: DragEvent) => actions.dragOver(rowId, edgeOf(event), event)} onDragEnd={() => actions.dragEnd()}>
     {indent}
     <span className={`oe-twistie${expandable ? ' ' + codiconClass(node.expanded ? 'chevron-down' : 'chevron-right') : ''}`} aria-hidden="true" onClick={toggle} />
-    <ExplorerIcon name={folder && node.expanded ? 'folder-opened' : node.icon} folder={folder} badge={badgeOf(node)} />
+    <ExplorerIcon name={rowIcon} folder={folder && !isPinnedFolder} badge={badgeOf(node)} />
     {renaming && node.ref.type === 'object' && node.kind !== 'folder'
       ? <RenameBox rowId={rowId} name={node.ref.object.name ?? ''} title={kindSpecs[node.kind].title} actions={actions} />
       : <Label text={node.label} />}
@@ -595,6 +601,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
     {agent && status?.sublabel && <span className="oe-sublabel">{displayText(status.sublabel)}</span>}
     {!node.lost && node.note && <span className="oe-sublabel">{displayText(node.note.label)}</span>}
     <RowEnd count={itemCount(node)} active={active} actions={starAction}>
+      {folderBadge}
       {chips && chips.length > 0 && <StatusChips chips={chips} {...agentJob && status?.waiting ? { waiting: status.waiting } : {}} />}
     </RowEnd>
   </div>

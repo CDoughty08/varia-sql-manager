@@ -145,6 +145,8 @@
     "editorOverviewRuler.selectionHighlightForeground": "#8f9cffb3",
     "editor.wordHighlightBackground": "#262a32cc",
     "editor.wordHighlightBorder": "#8f9cff00",
+    "editor.statementPreviewBg": "#8f9cff24",
+    "editor.statementPreviewPreambleBg": "#38bdb21f",
     "editorLineNumber.foreground": "#9298a4",
     "editorLineNumber.activeForeground": "#bcc1cb",
     "editorWhitespace.foreground": "#9298a480",

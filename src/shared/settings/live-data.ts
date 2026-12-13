@@ -1,15 +1,15 @@
+import { fleetLimits } from '../agent/fleet'
 import type { SettingDef } from './types'
 
 /**
- * Environment › Live Data: how live views (the Activity Monitor, SSIS monitoring) behave while nobody can see them, and
- * how much history they keep. SSMS has no such page; its Activity Monitor keeps querying until a pane is collapsed. A
- * view's own refresh intervals belong to the view's settings, bounded by its probes in the live catalogue.
+ * Environment › Live Data: how live views (the Activity Monitor, SSIS monitoring, Fleet Job Activity) behave while
+ * nobody can see them, how much history they keep, and Fleet Job Activity's subscription bounds.
  */
 export const liveDataSettings = [
   {
     key: 'liveData.pauseWhenHidden', page: 'environment.liveData', group: 'Hidden views', label: 'Pause live views that are hidden', type: 'boolean', default: true,
     keywords: ['live', 'pause', 'hidden', 'background', 'minimized', 'activity monitor', 'server load'],
-    description: 'Stops a live view\'s queries on the server while its tab is not the one showing, or the window is minimized or hidden, and starts them again as soon as it shows. Charts show the gap. While it is False, hidden views keep querying at their usual intervals.'
+    description: 'Pauses queries for tabs hidden by another tab or a maximized group, and for minimized windows. Turn this off to keep those views running. Switching to SSIS Studio alone keeps selected docked views refreshing every 30 seconds or less often, even past the stop delay.'
   },
   {
     key: 'liveData.pauseAfterSeconds', page: 'environment.liveData', group: 'Hidden views', label: 'Pause after hidden for', type: 'integer', min: 1, max: 60, default: 2, unit: 'seconds',
@@ -30,5 +30,17 @@ export const liveDataSettings = [
     key: 'liveData.historyMinutes', page: 'environment.liveData', group: 'Charts', label: 'Keep chart history for', type: 'integer', min: 5, max: 120, default: 60, unit: 'minutes',
     keywords: ['live', 'history', 'chart', 'minutes', 'memory'],
     description: 'How far back each live view\'s charts reach. History is kept in memory only (at most 7,200 samples a chart, 4 MiB a view and 32 MiB in all; the newest samples are kept), never on disk, and is lost when the window reloads.'
+  },
+  {
+    key: 'liveData.fleetMaxServers', page: 'environment.liveData', group: 'Fleet Job Activity', label: 'Max active servers', type: 'integer',
+    min: fleetLimits.minMaxServers, max: fleetLimits.maxServersCap, default: fleetLimits.defaultMaxServers, unit: 'servers',
+    keywords: ['live', 'agent', 'fleet', 'jobs', 'servers', 'cap', 'limit', 'budget'],
+    description: 'Maximum number of connected Agent-capable SQL Servers that Fleet Job Activity Monitor subscribes to at once (1 to 24, default 16). Additional eligible servers wait as overflow so the live-stream budget stays protected.'
+  },
+  {
+    key: 'liveData.fleetPollIntervalSeconds', page: 'environment.liveData', group: 'Fleet Job Activity', label: 'Poll interval', type: 'integer',
+    min: fleetLimits.minPollIntervalMs / 1_000, max: fleetLimits.maxPollIntervalMs / 1_000, default: fleetLimits.defaultPollIntervalMs / 1_000, unit: 'seconds',
+    keywords: ['live', 'agent', 'fleet', 'jobs', 'poll', 'interval', 'refresh', 'seconds'],
+    description: 'How often Fleet Job Activity Monitor samples each active server\'s jobs (15 to 300 seconds, default 15 seconds). The Agent service probe polls at 30 seconds or slower.'
   }
 ] as const satisfies readonly SettingDef[]

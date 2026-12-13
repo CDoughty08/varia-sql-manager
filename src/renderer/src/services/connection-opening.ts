@@ -79,14 +79,17 @@ export function finishConnectionDetails(connections: ConnectionService, opened: 
 }
 
 /** Only the query whose explicit Execute opened Connect may run after the accepted connection is ready, on either engine: a
- *  BigQuery query still goes through Execute's estimate and cost prompts, so a connect starts a job only as Execute would. */
-export async function executePendingQuery({ tabId, opened, connections, documents, targets, queries }: {
+ *  BigQuery query still goes through Execute's estimate and cost prompts, so a connect starts a job only as Execute would.
+ *  When `kind === 'statement'` (Ctrl+Shift+Enter on a disconnected tab), invokes `executeStatement` so only the caret statement runs, never the whole buffer. */
+export async function executePendingQuery({ tabId, kind = 'batch', opened, connections, documents, targets, queries, executeStatement }: {
   tabId: string
+  kind?: 'batch' | 'statement'
   opened: OpenedConnection
   connections: Pick<ConnectionService, 'get' | 'isLive' | 'bindingRevision'>
   documents: Pick<DocumentService, 'get' | 'getSnapshot'>
   targets: Pick<TargetService, 'changeConnection'>
   queries: Pick<QueryService, 'isRunning' | 'execute' | 'holdsUnattachedJobs'>
+  executeStatement?: (tabId: string) => void | Promise<unknown>
 }): Promise<void> {
   const accepted = connections.get(opened.targetId ?? opened.id), waiting = documents.get(tabId)
   if (accepted?.id !== opened.id || accepted.generation !== opened.generation || !connections.isLive(opened.id)) return
@@ -103,5 +106,11 @@ export async function executePendingQuery({ tabId, opened, connections, document
     && connections.bindingRevision(connection) === opened.bindingRevision
     // A restored BigQuery tab whose held job has not re-attached yet only attaches: that job re-attaches next, and a run
     // started first would have its results and session replaced by it.
-    && !documents.getSnapshot().busy && !queries.isRunning(tabId) && !queries.holdsUnattachedJobs(tabId)) void queries.execute(tabId)
+    && !documents.getSnapshot().busy && !queries.isRunning(tabId) && !queries.holdsUnattachedJobs(tabId)) {
+    if (kind === 'statement') {
+      if (executeStatement) void executeStatement(tabId)
+      return
+    }
+    void queries.execute(tabId)
+  }
 }

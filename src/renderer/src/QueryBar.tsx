@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { documentKind, documentProvider, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
@@ -26,9 +26,12 @@ import { documentUri } from './services/documents'
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
 const purplePresetColor = connectionPresets.find(preset => preset.name === 'purple')!.stored
 
-/** Selection metadata only: the execution service remains the source of the SQL that actually runs. */
-export function useExecutionScope(tabId?: string, statusService?: EditorStatusService): { readonly selected: boolean; readonly title: string; readonly label: string; readonly detail: string; readonly pill: string; readonly tooltip?: string } {
-  const { documents, editorStatus } = useWorkbench()
+const emptyPreviewSnapshot = new Map<string, never>()
+const noopSubscribe = () => () => {}
+
+/** Selection & statement-at-caret preview metadata: the execution service remains the source of the SQL that actually runs. */
+export function useExecutionScope(tabId?: string, statusService?: EditorStatusService): { readonly selected: boolean; readonly statementPreview: boolean; readonly title: string; readonly label: string; readonly detail: string; readonly pill: string; readonly tooltip?: string } {
+  const { documents, editorStatus, statementPreview } = useWorkbench()
   const targetId = useServiceSelector(documents, snapshot => tabId ?? snapshot.activeId)
   const isCross = useServiceSelector(documents, snapshot => snapshot.documents.find(value => value.id === targetId)?.multiMode === 'cross')
   const uri = targetId ? documentUri(targetId) : ''
@@ -38,9 +41,14 @@ export function useExecutionScope(tabId?: string, statusService?: EditorStatusSe
     if (!selection || selection.uri !== uri) return ''
     return `${selection.startLine}:${selection.endLine}`
   })
+  const preview = useSyncExternalStore(
+    statementPreview ? statementPreview.subscribe : noopSubscribe,
+    () => (statementPreview ? statementPreview.getSnapshot() : emptyPreviewSnapshot).get(targetId ?? '')
+  )
   if (isCross) {
     return {
       selected: false,
+      statementPreview: false,
       title: 'Execute',
       label: 'Execute',
       detail: 'Both dialects',
@@ -48,11 +56,22 @@ export function useExecutionScope(tabId?: string, statusService?: EditorStatusSe
       tooltip: 'Cross-Engine always executes both full Transact-SQL and GoogleSQL panes.'
     }
   }
-  if (!rangeKey) return { selected: false, title: 'Execute', label: 'Execute', detail: 'Entire query', pill: 'All' }
+  if (preview) {
+    return {
+      selected: false,
+      statementPreview: true,
+      title: 'Execute Current Statement',
+      label: 'Execute',
+      detail: preview.summary,
+      pill: preview.pill,
+      tooltip: preview.tooltip
+    }
+  }
+  if (!rangeKey) return { selected: false, statementPreview: false, title: 'Execute', label: 'Execute', detail: 'Entire query', pill: 'All' }
   const sep = rangeKey.indexOf(':')
   const startLine = Number(rangeKey.slice(0, sep)), endLine = Number(rangeKey.slice(sep + 1))
   const range = startLine === endLine ? `Line ${startLine}` : `Lines ${startLine}–${endLine}`
-  return { selected: true, title: 'Execute selection', label: 'Run Selection', detail: range, pill: range }
+  return { selected: true, statementPreview: false, title: 'Execute selection', label: 'Run Selection', detail: range, pill: range }
 }
 
 /** A query document's server and database lists, scoped to `tabId` (or the active document when omitted). */
@@ -483,7 +502,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
           ? <><Icon name="debug-stop" /><span className="query-bar-label">Cancel</span>{startedAt !== undefined && <QueryElapsed startedAt={startedAt} />}</>
           : <><Icon name="play" /><span className="query-bar-label">{scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}
       </button>
-      <span className="query-scope" data-selection={scope.selected ? '' : undefined} data-cross-scope={isCross ? '' : undefined} title={scope.tooltip ?? (scope.selected ? `Execution scope: ${scope.detail}` : 'Execution scope: Entire query')}>{scope.pill}</span>
+      <span className="query-scope" data-selection={scope.selected ? '' : undefined} data-statement-preview={scope.statementPreview ? '' : undefined} data-cross-scope={isCross ? '' : undefined} title={scope.tooltip ?? (scope.selected ? `Execution scope: ${scope.detail}` : 'Execution scope: Entire query')}><span className="query-scope-text">{scope.pill}</span></span>
       {isCross && <span className="query-readonly-pill" title="Cross-Engine queries are read-only (SELECT / WITH only).">
         <Icon name="lock" /><span className="query-readonly-label">SELECT-only</span>
       </span>}
