@@ -1,0 +1,727 @@
+using System.Text;
+using Microsoft.SqlServer.TransactSql.ScriptDom;
+
+namespace Varia.Backend.Language.Formatting.TsqlFormatterRules;
+
+internal sealed record TsqlListItem(
+    Doc Content,
+    int FirstTokenIndex,
+    int LastTokenIndex,
+    TsqlCommentInfo? TrailingComment = null,
+    IReadOnlyList<TsqlCommentInfo>? LeadingComments = null,
+    bool HasBlankLineBefore = false);
+
+/// <summary>
+/// Shared formatting context and canonical Doc-IR helpers (6-way list layouts, comma placement,
+/// operator/paren spacing with unary-minus guard, comment attachment, lint checks, and safe
+/// token-stream fallback emission).
+/// </summary>
+internal sealed class TsqlDocContext
+{
+    public const int MaxRecursionDepth = 200;
+
+    public TsqlTokenStream Stream { get; }
+    public SqlFormatResolvedOptions Options { get; }
+    public FormatEnabledClasses Classes { get; }
+    public FormatBehaviorOptions Behavior { get; }
+    public IReadOnlySet<string> DisabledRules { get; }
+    public DocPrintConfig PrintConfig { get; }
+    public string SentinelPrefix { get; }
+    public SqlFormatCatalogMetadata? Metadata { get; }
+    public TsqlCasingRules Casing { get; }
+    public TsqlIdentifierRules Identifiers { get; }
+    public TsqlScopeAndRewriteRules Scope { get; }
+    public List<DeclaredTokenEdit> DeclaredEdits { get; }
+    public List<FormatSqlConflict> Conflicts { get; }
+    public List<FormatSqlSkippedSpan> SkippedSpans { get; }
+    public CancellationToken CancellationToken { get; }
+
+    public int Depth { get; set; }
+
+    public TsqlDocContext(
+        TsqlTokenStream stream,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses classes,
+        FormatBehaviorOptions behavior,
+        IReadOnlySet<string> disabledRules,
+        DocPrintConfig printConfig,
+        string sentinelPrefix,
+        SqlFormatCatalogMetadata? metadata,
+        TsqlCasingRules casing,
+        TsqlIdentifierRules identifiers,
+        TsqlScopeAndRewriteRules scope,
+        List<DeclaredTokenEdit> declaredEdits,
+        List<FormatSqlConflict> conflicts,
+        List<FormatSqlSkippedSpan> skippedSpans,
+        CancellationToken cancellationToken)
+    {
+        Stream = stream;
+        Options = options;
+        Classes = classes;
+        Behavior = behavior;
+        DisabledRules = disabledRules;
+        PrintConfig = printConfig;
+        SentinelPrefix = sentinelPrefix;
+        Metadata = metadata;
+        Casing = casing;
+        Identifiers = identifiers;
+        Scope = scope;
+        DeclaredEdits = declaredEdits;
+        Conflicts = conflicts;
+        SkippedSpans = skippedSpans;
+        CancellationToken = cancellationToken;
+    }
+
+    public bool IsRuleEnabled(string ruleKey) => !DisabledRules.Contains(ruleKey);
+
+    public bool IsRiver => Options.ClauseAlign is "river" or "riverIndent";
+    public bool IsRiverIndent => Options.ClauseAlign == "riverIndent";
+
+    /// <summary>
+    /// Formats a source keyword token preserving its exact original spelling when <c>Casing</c> is OFF
+    /// or <c>kwCase == preserve</c>, and applying <c>kwCase</c> / <c>kwCaseOverrides</c> when active.
+    /// </summary>
+    public string KwAt(int tokIdx, string fallback)
+    {
+        var raw = (tokIdx >= 0 && tokIdx < Stream.Count && !string.IsNullOrEmpty(Stream[tokIdx].Text))
+            ? Stream[tokIdx].Text!
+            : fallback;
+        return Casing.Keyword(raw, isInserted: false);
+    }
+
+    public string Kw(TSqlTokenType tokenType, int searchStart, int searchEnd, string fallback)
+    {
+        var idx = Stream.FindTokenIndex(tokenType, searchStart, searchEnd);
+        var raw = (idx >= 0 && !string.IsNullOrEmpty(Stream[idx].Text)) ? Stream[idx].Text! : fallback;
+        return Casing.Keyword(raw, isInserted: false);
+    }
+
+    public string AsAt(int searchStart, int searchEnd, bool isInserted = false)
+    {
+        if (isInserted) return Casing.AsKeyword("AS", isInserted: true);
+        var idx = Stream.FindTokenIndex(TSqlTokenType.As, searchStart, searchEnd);
+        var raw = (idx >= 0 && !string.IsNullOrEmpty(Stream[idx].Text)) ? Stream[idx].Text! : "AS";
+        return Casing.AsKeyword(raw, isInserted: false);
+    }
+
+    public string ResolveCommaPos(string context)
+    {
+        var specific = context switch
+        {
+            "select" => Options.CommaPosContexts.Select,
+            "inList" => Options.CommaPosContexts.InList,
+            "ddl" => Options.CommaPosContexts.Ddl,
+            "fnArgs" => Options.CommaPosContexts.FnArgs,
+            "values" => Options.CommaPosContexts.Values,
+            "set" => Options.CommaPosContexts.Set,
+            "procParams" => Options.CommaPosContexts.ProcParams,
+            _ => "inherit"
+        };
+        return specific != "inherit" ? specific : Options.CommaPos;
+    }
+
+    public string ResolveOpSpacing(string category)
+    {
+        var specific = category switch
+        {
+            "comparison" => Options.OpSpacingComparison,
+            "arithmetic" => Options.OpSpacingArithmetic,
+            "assignment" => Options.OpSpacingAssignment,
+            "concat" => Options.OpSpacingConcat,
+            _ => "inherit"
+        };
+        return specific != "inherit" ? specific : Options.OpSpacing;
+    }
+
+    public string KwBeforeParenGap(int kwTokIdx = -1, int parenTokIdx = -1) => Options.KwBeforeParenSpace switch
+    {
+        "compact" => "",
+        "preserve" => (kwTokIdx >= 0 && parenTokIdx > kwTokIdx && HasSpaceBetween(kwTokIdx, parenTokIdx)) ? " " : "",
+        _ => " "
+    };
+
+    public string FnParenGap(int fnTokIdx = -1, int parenTokIdx = -1) => Options.FnParenSpace switch
+    {
+        "before" => " ",
+        "preserve" => (fnTokIdx >= 0 && parenTokIdx > fnTokIdx && HasSpaceBetween(fnTokIdx, parenTokIdx)) ? " " : "",
+        _ => ""
+    };
+
+    public string ParenInsidePad(int parenTokIdx = -1, bool isOpen = true) => Options.ParenSpace switch
+    {
+        "inside" => " ",
+        "preserve" => parenTokIdx >= 0 && HasSpaceAdjacent(parenTokIdx, after: isOpen) ? " " : "",
+        _ => ""
+    };
+
+    public string InlineCommaSeparator(int commaTokIdx = -1) => Options.CommaSpacing switch
+    {
+        "none" => ",",
+        "preserve" => (commaTokIdx >= 0 && HasSpaceAdjacent(commaTokIdx, after: true)) ? ", " : ",",
+        _ => ", "
+    };
+
+    public string NormalizeInequality(string rawOp)
+    {
+        if (!Classes.Normalize || !IsRuleEnabled("inequalityOp") || Options.InequalityOp == "preserve")
+            return rawOp;
+        if (Options.InequalityOp == "<>" && rawOp == "!=")
+        {
+            DeclaredEdits.Add(new DeclaredTokenEdit("normalize", "inequalityOp", "!=", "<>"));
+            return "<>";
+        }
+        if (Options.InequalityOp == "!=" && rawOp == "<>")
+        {
+            DeclaredEdits.Add(new DeclaredTokenEdit("normalize", "inequalityOp", "<>", "!="));
+            return "!=";
+        }
+        return rawOp;
+    }
+
+    /// <summary>
+    /// Formats a binary operator with split category spacing and a strict unary-minus guard so
+    /// <c>a - -1</c> under <c>compact</c> NEVER becomes <c>a--1</c> (which lexes as a line comment!).
+    /// </summary>
+    public Doc FormatBinaryOp(string opText, string category, bool rightStartsWithUnaryMinus, int opTokIdx = -1)
+    {
+        var spacing = ResolveOpSpacing(category);
+        if (spacing == "preserve" && opTokIdx >= 0)
+        {
+            var leftSp = HasSpaceAdjacent(opTokIdx, after: false) ? " " : "";
+            var rightSp = HasSpaceAdjacent(opTokIdx, after: true) ? " " : "";
+            if (opText == "-" && rightStartsWithUnaryMinus && rightSp.Length == 0)
+                rightSp = " ";
+            return Doc.Text(leftSp + opText + rightSp);
+        }
+
+        if (spacing == "compact")
+        {
+            // Critical correctness guard: `a - -1` MUST keep a space after `-` when RHS begins with `-`!
+            if (opText == "-" && rightStartsWithUnaryMinus)
+                return Doc.Text("- ");
+            return Doc.Text(opText);
+        }
+
+        return Doc.Text(" " + opText + " ");
+    }
+
+    /// <summary>
+    /// Unified 6-way canonical list formatter (+ greedy width-driven <c>fill</c>).
+    /// Automatically enforces inline safety (breaks on <c>--</c> comments, multi-line items,
+    /// or preserved blank-line groups).
+    /// </summary>
+    public Doc FormatCanonicalList(
+        IReadOnlyList<TsqlListItem> items,
+        string layoutMode,
+        int breakOverN,
+        string commaContext,
+        int openAnchorTokIdx,
+        bool allowFill = false)
+    {
+        if (items.Count == 0) return Doc.Empty;
+
+        var commaPos = ResolveCommaPos(commaContext);
+        var hasForcedBreakItem = false;
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (items[i].Content.HasForcedBreak
+                || items[i].TrailingComment is { IsLineComment: true }
+                || (items[i].LeadingComments is { Count: > 0 })
+                || items[i].HasBlankLineBefore)
+            {
+                hasForcedBreakItem = true;
+                break;
+            }
+        }
+
+        var effectiveMode = layoutMode switch
+        {
+            "breakOverN" => items.Count > breakOverN ? "alwaysBreak" : "inlineIfFits",
+            "respectFirstBreak" => IsFirstItemBroken(items, openAnchorTokIdx) ? "alwaysBreak" : "inlineIfFits",
+            "fill" => allowFill ? "fill" : "inlineIfFits",
+            _ => layoutMode
+        };
+
+        if (effectiveMode == "preserve")
+        {
+            return FormatPreservedBreakList(items, commaPos);
+        }
+
+        if (effectiveMode == "fill" && !hasForcedBreakItem && commaPos != "leading")
+        {
+            var fillParts = new List<Doc>(items.Count * 2);
+            for (var i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                var isLast = i == items.Count - 1;
+                var piece = isLast
+                    ? item.Content
+                    : Doc.Concat(item.Content, Doc.Text(","));
+                fillParts.Add(piece);
+                if (!isLast)
+                {
+                    fillParts.Add(Options.CommaSpacing == "none" ? Doc.SoftLine : Doc.Line);
+                }
+            }
+            return Doc.Fill(fillParts);
+        }
+
+        var forceBreak = effectiveMode == "alwaysBreak" || hasForcedBreakItem;
+
+        if (effectiveMode == "inline" && !hasForcedBreakItem)
+        {
+            var inlineParts = new List<Doc>(items.Count * 2);
+            for (var i = 0; i < items.Count; i++)
+            {
+                if (i > 0) inlineParts.Add(Doc.Text(InlineCommaSeparator()));
+                inlineParts.Add(items[i].Content);
+                if (items[i].TrailingComment is { } tc)
+                    inlineParts.Add(Doc.LineSuffix(tc.FormattedText, Options.TrailCommentGap, tc.IsLineComment));
+            }
+            return Doc.Concat(inlineParts);
+        }
+
+        // `alwaysBreak` or `inlineIfFits` (width-driven Doc.Group)
+        var brokenOrGroupParts = new List<Doc>(items.Count * 4);
+        var leadingComma = commaPos == "leading";
+        var inlineSep = InlineCommaSeparator();
+
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var isLast = i == items.Count - 1;
+
+            if (i > 0)
+            {
+                if (item.HasBlankLineBefore && Options.MaxBlankLines > 0)
+                    brokenOrGroupParts.Add(Doc.BlankLines(1));
+                else if (forceBreak)
+                    brokenOrGroupParts.Add(Doc.HardLine);
+                else
+                    brokenOrGroupParts.Add(Options.CommaSpacing == "none" ? Doc.SoftLine : Doc.Line);
+            }
+
+            if (item.LeadingComments is { Count: > 0 })
+            {
+                foreach (var lc in item.LeadingComments)
+                {
+                    brokenOrGroupParts.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
+                    brokenOrGroupParts.Add(lc.BlankLinesAfter > 0 && Options.MaxBlankLines > 0 ? Doc.BlankLines(1) : Doc.HardLine);
+                }
+            }
+
+            if (leadingComma && i > 0)
+            {
+                var leadCommaText = Options.CommaSpacing == "none" ? "," : ", ";
+                brokenOrGroupParts.Add(Doc.Text(leadCommaText));
+            }
+
+            brokenOrGroupParts.Add(item.Content);
+
+            if (!leadingComma && !isLast)
+            {
+                brokenOrGroupParts.Add(Doc.Text(","));
+            }
+
+            if (item.TrailingComment is { } trail)
+            {
+                brokenOrGroupParts.Add(Doc.LineSuffix(trail.FormattedText, Options.TrailCommentGap, trail.IsLineComment));
+            }
+        }
+
+        if (forceBreak)
+            return Doc.Concat(brokenOrGroupParts);
+
+        // When inlineIfFits can stay flat, leadingComma should still emit `, ` inline when flat;
+        // build a clean flat-compatible Group when commaPos == "leading" using Doc.Group.
+        if (leadingComma)
+        {
+            // Render flat version check via Doc.Group with trailing-style separator when flat, or break!
+            // Actually `Doc.Group` cannot swap comma text between Flat/Break without a conditional,
+            // so when `leadingComma` is active and `!forceBreak`, measure exact single-line width!
+            var flatParts = new List<Doc>(items.Count * 2);
+            for (var i = 0; i < items.Count; i++)
+            {
+                if (i > 0) flatParts.Add(Doc.Text(inlineSep));
+                flatParts.Add(items[i].Content);
+            }
+            var flatDoc = Doc.Concat(flatParts);
+            var flatPrinted = SqlFormatCore.Print(flatDoc, PrintConfig with { BaseIndent = "", InsertFinalNewline = false }, CancellationToken);
+            if (!flatPrinted.Text.Contains('\n') && (PrintConfig.MaxLineWidth <= 0 || flatPrinted.Text.Length <= PrintConfig.MaxLineWidth - PrintConfig.IndentSize))
+            {
+                return flatDoc;
+            }
+            // Fall through to broken leading-comma layout
+            var brokenLeading = new List<Doc>(items.Count * 4);
+            for (var i = 0; i < items.Count; i++)
+            {
+                if (i > 0) brokenLeading.Add(Doc.HardLine);
+                if (i > 0) brokenLeading.Add(Doc.Text(Options.CommaSpacing == "none" ? "," : ", "));
+                brokenLeading.Add(items[i].Content);
+                if (items[i].TrailingComment is { } trail)
+                    brokenLeading.Add(Doc.LineSuffix(trail.FormattedText, Options.TrailCommentGap, trail.IsLineComment));
+            }
+            return Doc.Concat(brokenLeading);
+        }
+
+        return Doc.Group(Doc.Concat(brokenOrGroupParts));
+    }
+
+    private Doc FormatPreservedBreakList(IReadOnlyList<TsqlListItem> items, string commaPos)
+    {
+        var parts = new List<Doc>(items.Count * 4);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var isLast = i == items.Count - 1;
+            var brokeBefore = i > 0 && (item.HasBlankLineBefore
+                || Stream.HasNewlineBetween(items[i - 1].LastTokenIndex, item.FirstTokenIndex)
+                || items[i - 1].TrailingComment is { IsLineComment: true }
+                || item.LeadingComments is { Count: > 0 });
+
+            var useLeadingHere = false;
+            if (brokeBefore)
+            {
+                if (commaPos == "leading") useLeadingHere = true;
+                else if (commaPos == "preserve")
+                {
+                    var commaIdx = Stream.FindTokenIndex(TSqlTokenType.Comma, items[i - 1].LastTokenIndex + 1, item.FirstTokenIndex - 1);
+                    useLeadingHere = commaIdx >= 0 && Stream.HasNewlineBetween(items[i - 1].LastTokenIndex, commaIdx);
+                }
+            }
+
+            if (i > 0)
+            {
+                if (brokeBefore)
+                {
+                    if (item.HasBlankLineBefore && Options.MaxBlankLines > 0)
+                        parts.Add(Doc.BlankLines(1));
+                    else
+                        parts.Add(Doc.HardLine);
+                }
+                else
+                {
+                    parts.Add(Doc.Text(Options.CommaSpacing == "none" ? "" : " "));
+                }
+            }
+
+            if (item.LeadingComments is { Count: > 0 })
+            {
+                foreach (var lc in item.LeadingComments)
+                {
+                    parts.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
+                    parts.Add(Doc.HardLine);
+                }
+            }
+
+            if (useLeadingHere)
+                parts.Add(Doc.Text(Options.CommaSpacing == "none" ? "," : ", "));
+
+            parts.Add(item.Content);
+
+            if (!isLast)
+            {
+                var nextBroke = items[i + 1].HasBlankLineBefore
+                    || Stream.HasNewlineBetween(item.LastTokenIndex, items[i + 1].FirstTokenIndex)
+                    || item.TrailingComment is { IsLineComment: true }
+                    || items[i + 1].LeadingComments is { Count: > 0 };
+                var nextIsLeading = false;
+                if (nextBroke)
+                {
+                    if (commaPos == "leading") nextIsLeading = true;
+                    else if (commaPos == "preserve")
+                    {
+                        var commaIdx = Stream.FindTokenIndex(TSqlTokenType.Comma, item.LastTokenIndex + 1, items[i + 1].FirstTokenIndex - 1);
+                        nextIsLeading = commaIdx >= 0 && Stream.HasNewlineBetween(item.LastTokenIndex, commaIdx);
+                    }
+                }
+                if (!nextIsLeading) parts.Add(Doc.Text(","));
+            }
+
+            if (item.TrailingComment is { } trail)
+                parts.Add(Doc.LineSuffix(trail.FormattedText, Options.TrailCommentGap, trail.IsLineComment));
+        }
+        return Doc.Concat(parts);
+    }
+
+    private bool IsFirstItemBroken(IReadOnlyList<TsqlListItem> items, int openAnchorTokIdx)
+    {
+        if (items.Count == 0) return false;
+        if (openAnchorTokIdx >= 0 && Stream.HasNewlineBetween(openAnchorTokIdx, items[0].FirstTokenIndex))
+            return true;
+        if (items.Count >= 2 && Stream.HasNewlineBetween(items[0].LastTokenIndex, items[1].FirstTokenIndex))
+            return true;
+        return false;
+    }
+
+    public Doc RenderLeadingComments(IReadOnlyList<TsqlCommentInfo> comments)
+    {
+        if (comments.Count == 0) return Doc.Empty;
+        var parts = new List<Doc>(comments.Count * 2);
+        for (var i = 0; i < comments.Count; i++)
+        {
+            var c = comments[i];
+            if (i > 0)
+            {
+                parts.Add(c.BlankLinesBefore > 0 && Options.MaxBlankLines > 0
+                    ? Doc.BlankLines(Math.Min(c.BlankLinesBefore, Options.MaxBlankLines))
+                    : Doc.HardLine);
+            }
+            parts.Add(c.IsSentinel ? Doc.Verbatim(c.FormattedText) : Doc.Text(c.FormattedText, c.IsLineComment));
+            if (i == comments.Count - 1)
+            {
+                parts.Add(c.BlankLinesAfter > 0 && Options.MaxBlankLines > 0
+                    ? Doc.BlankLines(Math.Min(c.BlankLinesAfter, Options.MaxBlankLines))
+                    : Doc.HardLine);
+            }
+        }
+        return Doc.Concat(parts);
+    }
+
+    /// <summary>
+    /// Renders a Doc to a flat string (used for measuring width and building <see cref="AlignDataRow"/> cells).
+    /// </summary>
+    public string PrintInline(Doc doc) =>
+        SqlFormatCore.Print(doc, PrintConfig with { MaxLineWidth = 0, BaseIndent = "", InsertFinalNewline = false }, CancellationToken).Text;
+
+    /// <summary>
+    /// Safe token-stream preserving printer for T-SQL constructs without a specialized AST printer.
+    /// Applies AST-role keyword/type/function/variable/number casing, <c>inequalityOp</c>,
+    /// T-SQL synonym rules, and comment normalization without ever dropping a single token!
+    /// </summary>
+    public Doc EmitFragmentTokensPreserving(TSqlFragment fragment, bool preserveOriginalLineBreaks = true)
+    {
+        if (fragment.FirstTokenIndex < 0 || fragment.LastTokenIndex < fragment.FirstTokenIndex)
+            return Doc.Empty;
+        return EmitTokenRangePreserving(fragment.FirstTokenIndex, fragment.LastTokenIndex, preserveOriginalLineBreaks);
+    }
+
+    public Doc EmitTokenRangePreserving(int startIdx, int endIdx, bool preserveOriginalLineBreaks = true)
+    {
+        if (startIdx < 0 || endIdx < startIdx || startIdx >= Stream.Count)
+            return Doc.Empty;
+
+        var hi = Math.Min(endIdx, Stream.Count - 1);
+        var parts = new List<Doc>();
+        var lastSignificantType = TSqlTokenType.None;
+        string? lastSignificantText = null;
+        var pendingSpace = false;
+
+        for (var i = startIdx; i <= hi; i++)
+        {
+            if ((i & 255) == 0) CancellationToken.ThrowIfCancellationRequested();
+
+            var tok = Stream[i];
+            if (tok.TokenType == TSqlTokenType.EndOfFile) break;
+
+            if (tok.TokenType == TSqlTokenType.WhiteSpace)
+            {
+                if (preserveOriginalLineBreaks && tok.Text is not null && tok.Text.IndexOf('\n') >= 0)
+                {
+                    parts.Add(Doc.HardLine);
+                    pendingSpace = false;
+                }
+                else
+                {
+                    pendingSpace = true;
+                }
+                continue;
+            }
+
+            if (TsqlTokenStream.IsComment(tok.TokenType))
+            {
+                if (Stream.IsCommentConsumed(i)) continue;
+                Stream.MarkCommentConsumed(i);
+                var formatted = Stream.FormatCommentToken(tok, allowStyleConversion: false);
+                if (pendingSpace && parts.Count > 0) parts.Add(Doc.Text(" "));
+                parts.Add(Stream.IsSentinelToken(tok)
+                    ? Doc.Verbatim(formatted)
+                    : Doc.Text(formatted, formatted.StartsWith("--", StringComparison.Ordinal)));
+                pendingSpace = true;
+                continue;
+            }
+
+            if (pendingSpace && parts.Count > 0 && NeedsSpaceBetween(lastSignificantType, tok.TokenType, lastSignificantText, tok.Text))
+            {
+                parts.Add(Doc.Text(" "));
+            }
+            pendingSpace = false;
+
+            var rendered = RenderSingleFallbackToken(tok, i, lastSignificantType, lastSignificantText, hi);
+            parts.Add(rendered);
+            lastSignificantType = tok.TokenType;
+            lastSignificantText = tok.Text;
+        }
+
+        return Doc.Concat(parts);
+    }
+
+    private Doc RenderSingleFallbackToken(
+        TSqlParserToken tok,
+        int idx,
+        TSqlTokenType prevType,
+        string? prevText,
+        int maxIdx)
+    {
+        var text = tok.Text ?? string.Empty;
+        if (Stream.IsSentinelToken(tok)) return Doc.Verbatim(text);
+
+        // Multi-line string literals MUST be emitted via Doc.Verbatim so interior spaces & EOL are never touched!
+        if (tok.TokenType is TSqlTokenType.AsciiStringLiteral or TSqlTokenType.UnicodeStringLiteral)
+            return text.IndexOf('\n') >= 0 ? Doc.Verbatim(text) : Doc.Text(text);
+
+        if (tok.TokenType is TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier)
+            return Doc.Text(text);
+
+        if (tok.TokenType == TSqlTokenType.Variable)
+        {
+            if (text.StartsWith("@@", StringComparison.Ordinal))
+                return Doc.Text(Casing.SystemFunction(text));
+            return Doc.Text(Casing.Variable(text));
+        }
+
+        if (tok.TokenType is TSqlTokenType.HexLiteral or TSqlTokenType.Numeric or TSqlTokenType.Real or TSqlTokenType.Integer)
+            return Doc.Text(Casing.NumberLiteral(text));
+
+        if (tok.TokenType == TSqlTokenType.Bang)
+        {
+            // ScriptDom tokenizes `!=` as `Bang` + `EqualsSign` or `ExclamationEquals`? Actually ScriptDom has no ExclamationEquals — check next token!
+            // Keep raw text here; `FormatComparisonOperator` handles AST comparison operators cleanly.
+            return Doc.Text(text);
+        }
+
+        if (tok.TokenType == TSqlTokenType.Null)
+        {
+            var isAfterIsNot = prevType is TSqlTokenType.Is or TSqlTokenType.Not;
+            return Doc.Text(Casing.NullLiteral(text, isAfterIsNot));
+        }
+
+        if (tok.TokenType == TSqlTokenType.As)
+            return Doc.Text(Casing.AsKeyword(text));
+
+        if (tok.TokenType == TSqlTokenType.Proc || tok.TokenType == TSqlTokenType.Procedure)
+        {
+            return Doc.Text(NormalizeSynonym(text, Options.TsqlSynProc, "tsqlSynProc", "PROCEDURE", "PROC"));
+        }
+
+        if (tok.TokenType == TSqlTokenType.Tran || tok.TokenType == TSqlTokenType.Transaction)
+        {
+            return Doc.Text(NormalizeSynonym(text, Options.TsqlSynTran, "tsqlSynTran", "TRANSACTION", "TRAN"));
+        }
+
+        if (tok.TokenType == TSqlTokenType.Exec || tok.TokenType == TSqlTokenType.Execute)
+        {
+            return Doc.Text(NormalizeSynonym(text, Options.TsqlSynExec, "tsqlSynExec", "EXECUTE", "EXEC"));
+        }
+
+        // Built-in functions followed by `(`
+        if (tok.TokenType == TSqlTokenType.Identifier && prevType != TSqlTokenType.Dot)
+        {
+            var nextCode = Stream.FindNextCodeToken(idx + 1, maxIdx + 1);
+            var nextIsParen = nextCode >= 0 && Stream[nextCode].TokenType == TSqlTokenType.LeftParenthesis;
+            if (nextIsParen && (TsqlCasingRules.IsBuiltInFunction(text) || TsqlCasingRules.IsFunctionLikeKeyword(text)))
+                return Doc.Text(Casing.FunctionName(text));
+            return Doc.Text(text);
+        }
+
+        if (tok.TokenType != TSqlTokenType.Identifier && IsScriptDomKeyword(tok.TokenType))
+        {
+            return Doc.Text(Casing.Keyword(text));
+        }
+
+        return Doc.Text(text);
+    }
+
+    public string NormalizeSynonym(string origText, string mode, string ruleKey, string longForm, string shortForm)
+    {
+        if (!Classes.Normalize || !IsRuleEnabled(ruleKey) || mode == "preserve")
+            return Casing.Keyword(origText);
+
+        var targetBase = mode.Equals(longForm, StringComparison.OrdinalIgnoreCase) ? longForm : shortForm;
+        var target = Casing.Keyword(targetBase, isInserted: !origText.Equals(targetBase, StringComparison.OrdinalIgnoreCase));
+
+        if (!origText.Equals(targetBase, StringComparison.OrdinalIgnoreCase))
+        {
+            DeclaredEdits.Add(new DeclaredTokenEdit("normalize", ruleKey, origText, target));
+        }
+        return target;
+    }
+
+    public void CheckVarcharWithoutLengthLint(SqlDataTypeReference dataType)
+    {
+        if (!Classes.Normalize || !Options.LintVarcharWithoutLength || !IsRuleEnabled("lintVarcharWithoutLength"))
+            return;
+        if (dataType.Parameters is { Count: > 0 }) return;
+        var kind = dataType.SqlDataTypeOption;
+        if (kind is SqlDataTypeOption.VarChar or SqlDataTypeOption.NVarChar or SqlDataTypeOption.Char
+            or SqlDataTypeOption.NChar or SqlDataTypeOption.VarBinary or SqlDataTypeOption.Binary)
+        {
+            Conflicts.Add(new FormatSqlConflict(
+                "lintVarcharWithoutLength",
+                $"{dataType.Name?.BaseIdentifier?.Value ?? kind.ToString()} declared without explicit length."));
+        }
+    }
+
+    public void CheckUnicodePrefixLint(StringLiteral literal)
+    {
+        if (!Classes.Normalize || !Options.LintUnicodePrefix || !IsRuleEnabled("lintUnicodePrefix"))
+            return;
+        if (literal.IsNational || string.IsNullOrEmpty(literal.Value)) return;
+        for (var i = 0; i < literal.Value.Length; i++)
+        {
+            if (literal.Value[i] > 127)
+            {
+                Conflicts.Add(new FormatSqlConflict(
+                    "lintUnicodePrefix",
+                    "Non-ASCII string literal is missing the Unicode N'...' prefix."));
+                return;
+            }
+        }
+    }
+
+    private bool HasSpaceBetween(int leftIdx, int rightIdx)
+    {
+        for (var i = leftIdx + 1; i < rightIdx && i < Stream.Count; i++)
+        {
+            if (Stream[i].TokenType == TSqlTokenType.WhiteSpace) return true;
+        }
+        return false;
+    }
+
+    private bool HasSpaceAdjacent(int tokIdx, bool after)
+    {
+        var adj = after ? tokIdx + 1 : tokIdx - 1;
+        return adj >= 0 && adj < Stream.Count && Stream[adj].TokenType == TSqlTokenType.WhiteSpace;
+    }
+
+    private static bool NeedsSpaceBetween(TSqlTokenType prev, TSqlTokenType curr, string? prevText, string? currText)
+    {
+        if (prev == TSqlTokenType.None) return false;
+        if (prev == TSqlTokenType.Dot || curr == TSqlTokenType.Dot) return false;
+        if (prev == TSqlTokenType.DoubleColon || curr == TSqlTokenType.DoubleColon) return false;
+        if (curr is TSqlTokenType.Comma or TSqlTokenType.Semicolon or TSqlTokenType.RightParenthesis) return false;
+        if (prev == TSqlTokenType.LeftParenthesis) return false;
+        if (curr == TSqlTokenType.LeftParenthesis && prev == TSqlTokenType.Identifier) return false;
+        return true;
+    }
+
+    private static bool IsScriptDomKeyword(TSqlTokenType tt) => tt is not (
+        TSqlTokenType.None or TSqlTokenType.WhiteSpace or TSqlTokenType.EndOfFile
+        or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment
+        or TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier
+        or TSqlTokenType.AsciiStringLiteral or TSqlTokenType.UnicodeStringLiteral
+        or TSqlTokenType.AsciiStringOrQuotedIdentifier
+        or TSqlTokenType.Integer or TSqlTokenType.Numeric or TSqlTokenType.Real
+        or TSqlTokenType.HexLiteral or TSqlTokenType.Money
+        or TSqlTokenType.Variable or TSqlTokenType.PseudoColumn or TSqlTokenType.DollarPartition
+        or TSqlTokenType.Dot or TSqlTokenType.Comma or TSqlTokenType.Semicolon or TSqlTokenType.Colon
+        or TSqlTokenType.DoubleColon or TSqlTokenType.LeftParenthesis or TSqlTokenType.RightParenthesis
+        or TSqlTokenType.EqualsSign or TSqlTokenType.Plus or TSqlTokenType.Minus
+        or TSqlTokenType.Star or TSqlTokenType.Divide or TSqlTokenType.PercentSign
+        or TSqlTokenType.LessThan or TSqlTokenType.GreaterThan or TSqlTokenType.Bang
+        or TSqlTokenType.Ampersand or TSqlTokenType.VerticalLine or TSqlTokenType.Circumflex
+        or TSqlTokenType.Tilde or TSqlTokenType.AddEquals or TSqlTokenType.SubtractEquals
+        or TSqlTokenType.MultiplyEquals or TSqlTokenType.DivideEquals or TSqlTokenType.ModEquals
+        or TSqlTokenType.BitwiseAndEquals or TSqlTokenType.BitwiseOrEquals or TSqlTokenType.BitwiseXorEquals
+        or TSqlTokenType.Concat);
+}

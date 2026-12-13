@@ -45,7 +45,7 @@ export function classifyVitestIsolation(testsDir = 'tests') {
   const stateless = [], isolated = []
   for (const file of vitestFiles(testsDir)) {
     const base = file.slice('tests/'.length)
-    if (base === 'backend-sidecar.test.ts' || base.endsWith('-live.test.ts')) {
+    if (base === 'backend-sidecar.test.ts' || base.endsWith('-live.test.ts') || base.endsWith('-formatter-golden.test.ts')) {
       isolated.push(file)
       continue
     }
@@ -61,7 +61,7 @@ export function classifyVitestOsScope(testsDir = 'tests') {
   const osSensitive = [], platformIndependent = []
   for (const file of vitestFiles(testsDir)) {
     const base = file.slice('tests/'.length)
-    if (base === 'backend-sidecar.test.ts' || base.endsWith('-live.test.ts')) {
+    if (base === 'backend-sidecar.test.ts' || base.endsWith('-live.test.ts') || base.endsWith('-formatter-golden.test.ts')) {
       osSensitive.push(file)
       continue
     }

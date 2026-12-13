@@ -24,12 +24,12 @@ internal sealed class SqlFormatService
 
     public SqlFormatService(IEnumerable<ISqlDialectFormatter>? formatters = null)
     {
-        if (formatters is null) return;
-        foreach (var formatter in formatters)
+        IEnumerable<ISqlDialectFormatter> effective = formatters ?? [new TsqlFormatter()];
+        foreach (var formatter in effective)
             dialectFormatters[formatter.Dialect] = formatter;
     }
 
-    public FormatSqlResult Format(FormatSqlArgs args, CancellationToken cancellationToken = default)
+    public FormatSqlResult Format(FormatSqlArgs args, CancellationToken cancellationToken = default, SqlFormatCatalogMetadata? catalog = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -51,7 +51,14 @@ internal sealed class SqlFormatService
         var options = SqlFormatOptionsParser.ParseOptions(dialect, args.Options, args.BaseVersion);
 
         var hasDialectAst = dialectFormatters.TryGetValue(dialect, out var astFormatter);
-        var inactiveRules = CapList(SqlFormatOptionsParser.ComputeInactiveRules(options, classes, hasDialectAst, hasMetadata: false), MaxInactiveRules);
+        var inactiveRules = CapList(
+            SqlFormatOptionsParser.ComputeInactiveRules(
+                options,
+                classes,
+                hasDialectAst,
+                hasMetadata: catalog is not null,
+                isCaseSensitiveOrBinary: catalog?.IsCaseSensitiveOrBinary ?? false),
+            MaxInactiveRules);
 
         // Validate range even when input is empty or all classes are OFF so bad ranges always fail deterministically.
         var rangeSlice = SliceRange(args.Sql, args.Range, dialect, cancellationToken);
@@ -104,6 +111,7 @@ internal sealed class SqlFormatService
             args.EditorIndentSize,
             args.EditorInsertSpaces,
             args.EditorRulerColumn,
+            catalog,
             cancellationToken);
 
         if (run.Aborted)
@@ -152,6 +160,7 @@ internal sealed class SqlFormatService
                             args.EditorIndentSize,
                             args.EditorInsertSpaces,
                             args.EditorRulerColumn,
+                            catalog,
                             cancellationToken);
                         return new SecondPassOutcome(second.FormattedSlice, second.Aborted);
                     }
@@ -172,6 +181,7 @@ internal sealed class SqlFormatService
                         args.EditorIndentSize,
                         args.EditorInsertSpaces,
                         args.EditorRulerColumn,
+                        catalog,
                         cancellationToken);
                     var secondFull = string.Concat(prefix, secondRange.FormattedSlice, suffix);
                     return new SecondPassOutcome(secondFull, secondRange.Aborted);
@@ -270,6 +280,7 @@ internal sealed class SqlFormatService
         int? editorIndentSize,
         bool? editorInsertSpaces,
         int? editorRulerColumn,
+        SqlFormatCatalogMetadata? catalog,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -281,11 +292,15 @@ internal sealed class SqlFormatService
         var declaredEdits = new List<DeclaredTokenEdit>();
         var casingCount = 0;
 
-        if (classes.Rewrite && options.WhereAnchor is "1=1" or "TRUE" && classes.Layout && options.BoolPos == "after")
+        var whereAnchorActiveForDialect = options.WhereAnchor == "1=1"
+            || (dialect == SqlFormatDialect.BigQuery && options.WhereAnchor == "TRUE");
+        var havingAnchorActiveForDialect = options.HavingAnchor == "1=1"
+            || (dialect == SqlFormatDialect.BigQuery && options.HavingAnchor == "TRUE");
+        if (classes.Rewrite && (whereAnchorActiveForDialect || havingAnchorActiveForDialect) && classes.Layout && options.BoolPos == "after")
         {
             conflicts.Add(new FormatSqlConflict(
-                "whereAnchor",
-                "whereAnchor keeps leading AND on anchored clauses even when boolPos is 'after'."));
+                whereAnchorActiveForDialect ? "whereAnchor" : "havingAnchor",
+                "Anchor keeps leading AND on anchored clauses even when boolPos is 'after'."));
         }
 
         string formattedMasked;
@@ -321,7 +336,8 @@ internal sealed class SqlFormatService
                 behavior,
                 effectiveDisabledRules,
                 printConfig,
-                cancellationToken);
+                cancellationToken,
+                catalog);
 
             conflicts.AddRange(astResult.Conflicts);
             if (boundary.LineOffset > 0)

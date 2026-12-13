@@ -433,7 +433,8 @@ internal static class SqlFormatCoreChecks
 
     private static void VerifierAndServiceChecks(Action<bool, string> check)
     {
-        var service = new SqlFormatService();
+        // Core fallback token-pass service (no dialect AST formatter registered)
+        var service = new SqlFormatService([]);
 
         // 1. All 4 classes OFF -> exact byte-for-byte identity
         const string messy = "select   a,  b  from   dbo.t   where a != 1  ";
@@ -1393,7 +1394,7 @@ internal static class SqlFormatCoreChecks
 
     private static void ScalingChecks(Action<bool, string> check)
     {
-        var service = new SqlFormatService();
+        var service = new SqlFormatService([]);
         // Warm up JIT once before measuring allocations/work
         _ = service.Format(new FormatSqlArgs("select a as date from $(Db).dbo.t where a != 1\n", Dialect: Providers.SqlServer));
 
@@ -1575,7 +1576,8 @@ internal static class SqlFormatCoreChecks
             FormatBehaviorOptions behavior,
             IReadOnlySet<string> disabledRules,
             DocPrintConfig printConfig,
-            CancellationToken cancellationToken) =>
+            CancellationToken cancellationToken,
+            SqlFormatCatalogMetadata? metadata = null) =>
             new(transform(maskedSql), [], [], [], [], HadParseErrors: false);
     }
 
@@ -1590,7 +1592,8 @@ internal static class SqlFormatCoreChecks
             FormatBehaviorOptions behavior,
             IReadOnlySet<string> disabledRules,
             DocPrintConfig printConfig,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            SqlFormatCatalogMetadata? metadata = null)
         {
             var lines = maskedSql.Replace("\r\n", "\n").Split('\n')
                 .Select(l => l.Trim()
