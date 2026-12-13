@@ -13917,16 +13917,16 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .qs-toolbar { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: calc(var(--varia-control) + var(--varia-space-2) * 2); flex-shrink: 0; padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; white-space: nowrap; }
 .qs-toolbar-group, .qs-toolbar-end { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
 .qs-control { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); flex-shrink: 0; }
-.qs-control select, .qs-compare-picker select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-dropdown-border); border-radius: var(--varia-radius-sm); background: var(--varia-dropdown-background); color: var(--varia-dropdown-foreground); font-size: var(--varia-size-xs); }
+.qs-control select, .qs-compare-picker select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .qs-control-label { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .qs-search-form { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
 .qs-search-input { height: var(--varia-control); width: 170px; padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .qs-db-badge { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: var(--varia-button-secondaryBackground); color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
-.qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); }
+.qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .qs-btn:disabled { opacity: 0.5; cursor: default; }
 .qs-btn-primary { background: var(--varia-button-background); color: var(--varia-button-foreground); border-color: transparent; }
-.qs-btn-primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); }
+.qs-btn-primary:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
 .qs-body { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
 .qs-empty-surface { display: flex; flex: 1 1 auto; align-items: center; justify-content: center; min-height: 0; padding: var(--varia-space-4); }
 .qs-overview { display: flex; flex-direction: column; gap: var(--varia-space-3); flex: 1 1 auto; min-height: 0; padding: var(--varia-space-3); overflow: auto; }
