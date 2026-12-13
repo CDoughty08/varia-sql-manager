@@ -188,9 +188,11 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(container.textContent).toContain('analytics-prod')
 
     // Reset and filter by Pinned
-    const resetBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === 'Reset')!
+    const resetBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Reset')!
+    expect(resetBtn.disabled).toBe(false)
     await act(async () => { resetBtn.click(); await Promise.resolve() })
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(3))
+    expect(resetBtn.disabled).toBe(true)
 
     const pinnedBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === 'Pinned')!
     await act(async () => { pinnedBtn.click(); await Promise.resolve() })
@@ -200,6 +202,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
   it('supports Pause/Resume Recording, Pin, Delete, Clear History, Open in New Tab, Insert at Caret, Copy SQL, and Diff', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
     const fake = createFakeHistoryApi('encrypted')
     Object.assign(fixture.api, { queryHistory: fake.api })
     fixture.api.push(readyBackend())
@@ -268,7 +271,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(0))
   })
 
-  it('automatically records executed queries via QueryService while respecting enabled and recordFailedQueries settings', async () => {
+  it('defaults to opt-in off, records succeeded/completedWithErrors/timedOut/failed/detached accurately, and respects recordFailedQueries', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
     const fake = createFakeHistoryApi('encrypted')
@@ -278,7 +281,14 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     const tab = fixture.documents.create('Run.sql', 'SELECT 7 AS lucky;', 'master', 'srv-1')
     fixture.documents.activate(tab.id)
 
-    // Succeeded execution is recorded
+    // Default opt-in setting is false: executing a query must NOT record anything
+    expect(fixture.settings.get('environment.queryHistory.enabled')).toBe(false)
+    fixture.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, elapsedMs: 12 } })
+    await fixture.queries.execute(tab.id)
+    expect(fake.entries).toHaveLength(0)
+
+    // Opt in: succeeded execution is recorded
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
     fixture.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, elapsedMs: 18 } })
     await fixture.queries.execute(tab.id)
     await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
@@ -291,25 +301,289 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     await fixture.queries.execute(tab.id)
     expect(fake.entries).toHaveLength(1)
 
-    // Re-enabled with recordFailedQueries=false skips failed runs
+    // Re-enabled with recordFailedQueries=false skips ok:false, completedWithErrors, and timedOut
     await fixture.settings.update({ 'environment.queryHistory.enabled': true, 'environment.queryHistory.recordFailedQueries': false })
     fixture.api.execute.mockResolvedValueOnce({ ok: false, error: 'Syntax error' })
     await fixture.queries.execute(tab.id)
+    fixture.api.execute.mockResolvedValueOnce({
+      ok: true,
+      value: { ...queryOutput, status: 'completedWithErrors', error: { code: 'SQL_ERROR', message: "Invalid object name 'dbo.Missing'.", batchNumber: 1, iteration: 1 }, elapsedMs: 25 }
+    })
+    await fixture.queries.execute(tab.id)
+    fixture.api.execute.mockResolvedValueOnce({
+      ok: true,
+      value: { ...queryOutput, status: 'timedOut', error: { code: 'TIMEOUT', message: 'Execution Timeout Expired.', batchNumber: 1, iteration: 1 }, elapsedMs: 30_000 }
+    })
+    await fixture.queries.execute(tab.id)
     expect(fake.entries).toHaveLength(1)
 
-    // Re-enabled with recordFailedQueries=true records failed runs with errorSummary
-    await fixture.settings.update({ 'environment.queryHistory.recordFailedQueries': true })
-    fixture.api.execute.mockResolvedValueOnce({ ok: false, error: 'Invalid object name dbo.Missing' })
-    await fixture.queries.execute(tab.id)
-    await vi.waitFor(() => expect(fake.entries).toHaveLength(2))
-    expect(fake.entries[0]!.status).toBe('failed')
-    expect(fake.entries[0]!.errorSummary).toContain('Invalid object name')
-
-    // Detached run status is classified as cancelled, never succeeded (M7)
+    // BigQuery "Leave it running" (detached) IS recorded as 'detached' even when recordFailedQueries is off
     fixture.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, status: 'detached', elapsedMs: 55 } })
     await fixture.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(2))
+    expect(fake.entries[0]!.status).toBe('detached')
+
+    // With recordFailedQueries=true: completedWithErrors, timedOut, and ok:false all record as 'failed' with errorSummary
+    await fixture.settings.update({ 'environment.queryHistory.recordFailedQueries': true })
+    fixture.api.execute.mockResolvedValueOnce({
+      ok: true,
+      value: { ...queryOutput, status: 'completedWithErrors', error: { code: 'SQL_ERROR', message: "Invalid object name 'dbo.Missing'.", batchNumber: 1, iteration: 1 }, elapsedMs: 22 }
+    })
+    await fixture.queries.execute(tab.id)
     await vi.waitFor(() => expect(fake.entries).toHaveLength(3))
+    expect(fake.entries[0]!.status).toBe('failed')
+    expect(fake.entries[0]!.errorSummary).toContain("Invalid object name 'dbo.Missing'.")
+
+    fixture.api.execute.mockResolvedValueOnce({
+      ok: true,
+      value: { ...queryOutput, status: 'timedOut', error: { code: 'TIMEOUT', message: 'Execution Timeout Expired.', batchNumber: 1, iteration: 1 }, elapsedMs: 30_000 }
+    })
+    await fixture.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(4))
+    expect(fake.entries[0]!.status).toBe('failed')
+    expect(fake.entries[0]!.errorSummary).toContain('Execution Timeout Expired.')
+
+    fixture.api.execute.mockResolvedValueOnce({ ok: false, error: 'Connection dropped' })
+    await fixture.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(5))
+    expect(fake.entries[0]!.status).toBe('failed')
+    expect(fake.entries[0]!.errorSummary).toContain('Connection dropped')
+  })
+
+  it('records a cancelled history entry when the query tab closes mid-flight', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true, 'environment.queryHistory.recordFailedQueries': true })
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(fixture.api, { queryHistory: fake.api })
+    fixture.api.push(readyBackend())
+    fixture.connections.add(connectionInfo('srv-close'), connectionOptions)
+    const tab = fixture.documents.create('MidFlight.sql', 'SELECT 1 FROM dbo.LongRunning;', 'master', 'srv-close')
+    fixture.documents.activate(tab.id)
+
+    let resolveExec!: (value: { ok: true; value: typeof queryOutput }) => void
+    fixture.api.execute.mockImplementationOnce(() => new Promise(resolve => { resolveExec = resolve }))
+
+    const runPromise = fixture.queries.execute(tab.id)
+    await vi.waitFor(() => expect(fixture.api.execute).toHaveBeenCalledTimes(1))
+
+    // Close the tab while the query is still executing on the backend (tab closes after cancelSettleMs before execute resolves)
+    await fixture.documents.close(tab.id)
+    expect(fixture.documents.get(tab.id)).toBeUndefined()
+
+    // Backend settles with cancelled after tab close
+    resolveExec({ ok: true, value: { ...queryOutput, status: 'cancelled', elapsedMs: 420 } })
+    await runPromise
+
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
     expect(fake.entries[0]!.status).toBe('cancelled')
+    expect(fake.entries[0]!.preview).toContain('dbo.LongRunning')
+  })
+
+  it('records Multi-Server and Cross-Engine executions with per-dialect splitting, (+N) labels, row/byte sums, partial failure, timeout, and cancel', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true, 'environment.queryHistory.recordFailedQueries': true })
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(fixture.api, { queryHistory: fake.api })
+    fixture.api.push(readyBackend())
+
+    const sqlA = { ...connectionInfo('sql-a'), displayName: 'SQL-A', server: 'sql-a.local', database: 'Sales', environment: 'Production' }
+    const sqlB = { ...connectionInfo('sql-b'), displayName: 'SQL-B', server: 'sql-b.local', database: 'Sales', environment: 'Production' }
+    const bqA = { ...connectionInfo('bq-a'), providerId: 'bigquery' as const, displayName: 'BQ-Analytics', server: 'bq-proj-1', database: 'analytics', environment: 'Staging' }
+    fixture.connections.add(sqlA, connectionOptions)
+    fixture.connections.add(sqlB, connectionOptions)
+    fixture.connections.add(bqA, connectionOptions)
+
+    // 1. Same-engine multi-target run: succeeded across 2 SQL Server targets
+    const multiTab = fixture.documents.openMultiQuery({
+      mode: 'same',
+      name: 'Multi.sql',
+      sql: 'SELECT * FROM dbo.Orders;',
+      targets: [
+        { targetId: 'sql-a', connectionId: 'sql-a', provider: 'sqlserver', database: 'Sales', enabled: true },
+        { targetId: 'sql-b', connectionId: 'sql-b', provider: 'sqlserver', database: 'Sales', enabled: true }
+      ]
+    })
+    const executeMultiMock = vi.fn()
+    Object.assign(fixture.api, { executeMulti: executeMultiMock })
+
+    executeMultiMock.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        status: 'completed',
+        mode: 'fireAndForget',
+        targets: [
+          { targetKey: 'sql-a', provider: 'sqlserver', label: 'SQL-A', status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: -1, elapsedMs: 30, resultSetIds: [1] },
+          { targetKey: 'sql-b', provider: 'sqlserver', label: 'SQL-B', status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: -1, elapsedMs: 40, resultSetIds: [2] }
+        ],
+        resultSets: [
+          { resultId: 1, batchNumber: 1, iteration: 1, columns: [], rowsRead: 12, rowsAvailable: 12, truncated: false, memoryBytes: 100, rowBytes: 10 },
+          { resultId: 2, batchNumber: 1, iteration: 1, columns: [], rowsRead: 8, rowsAvailable: 8, truncated: false, memoryBytes: 80, rowBytes: 10 }
+        ],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 45,
+        budget: { usedBytes: 0, globalBytes: 1000, queryBytes: 0, order: 1 },
+        completedAt: new Date().toISOString()
+      }
+    })
+    await fixture.queries.executeMulti(multiTab.id, { mode: 'fireAndForget' })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
+    expect(fake.entries[0]!.dialect).toBe('sqlserver')
+    expect(fake.entries[0]!.server).toBe('SQL-A (+1)')
+    expect(fake.entries[0]!.rowCount).toBe(20)
+    expect(fake.entries[0]!.status).toBe('succeeded')
+
+    // 2. Same-engine multi-target partial failure & multiSummary.status = timedOut
+    executeMultiMock.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        status: 'partialFailure',
+        mode: 'fireAndForget',
+        targets: [
+          { targetKey: 'sql-a', provider: 'sqlserver', label: 'SQL-A', status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: 5, elapsedMs: 20, resultSetIds: [] },
+          { targetKey: 'sql-b', provider: 'sqlserver', label: 'SQL-B', status: 'failed', batchesCompleted: 0, batchesTotal: 1, rowsAffected: -1, elapsedMs: 25, resultSetIds: [], error: { code: 'SQL_ERROR', message: 'Permission denied on dbo.Orders' } }
+        ],
+        resultSets: [],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 25,
+        budget: { usedBytes: 0, globalBytes: 1000, queryBytes: 0, order: 2 },
+        completedAt: new Date().toISOString()
+      }
+    })
+    await fixture.queries.executeMulti(multiTab.id, { mode: 'fireAndForget' })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(2))
+    expect(fake.entries[0]!.status).toBe('failed')
+    expect(fake.entries[0]!.errorSummary).toContain('Permission denied')
+
+    executeMultiMock.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        status: 'timedOut',
+        mode: 'fireAndForget',
+        targets: [
+          { targetKey: 'sql-a', provider: 'sqlserver', label: 'SQL-A', status: 'timedOut', batchesCompleted: 0, batchesTotal: 1, rowsAffected: -1, elapsedMs: 30_000, resultSetIds: [] },
+          { targetKey: 'sql-b', provider: 'sqlserver', label: 'SQL-B', status: 'timedOut', batchesCompleted: 0, batchesTotal: 1, rowsAffected: -1, elapsedMs: 30_000, resultSetIds: [] }
+        ],
+        resultSets: [],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 30_000,
+        budget: { usedBytes: 0, globalBytes: 1000, queryBytes: 0, order: 3 },
+        completedAt: new Date().toISOString()
+      }
+    })
+    await fixture.queries.executeMulti(multiTab.id, { mode: 'fireAndForget' })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(3))
+    expect(fake.entries[0]!.status).toBe('failed')
+    expect(fake.entries[0]!.errorSummary).toContain('timed out')
+
+    // 3. Same-engine cancel
+    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Cancelled by user' })
+    await fixture.queries.executeMulti(multiTab.id, { mode: 'fireAndForget' })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(4))
+    expect(fake.entries[0]!.status).toBe('cancelled')
+
+    // 4. Cross-engine run (SQL Server + BigQuery): emits TWO entries, one per dialect, with independent statuses
+    const crossTab = fixture.documents.openMultiQuery({
+      mode: 'cross',
+      name: 'Cross.sql',
+      sql: 'SELECT 1;',
+      targets: [
+        { targetId: 'sql-a', connectionId: 'sql-a', provider: 'sqlserver', database: 'Sales', enabled: true },
+        { targetId: 'bq-a', connectionId: 'bq-a', provider: 'bigquery', database: 'analytics', enabled: true }
+      ]
+    })
+    executeMultiMock.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        status: 'partialFailure',
+        mode: 'crossEngineReadOnly',
+        targets: [
+          { targetKey: 'sql-a', provider: 'sqlserver', label: 'SQL-A', status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: 7, elapsedMs: 15, resultSetIds: [] },
+          { targetKey: 'bq-a', provider: 'bigquery', label: 'BQ-Analytics', status: 'failed', batchesCompleted: 0, batchesTotal: 1, rowsAffected: -1, elapsedMs: 60, resultSetIds: [], bytesProcessed: 4096, error: { code: 'BQ_ERR', message: 'Dataset not found' } }
+        ],
+        resultSets: [],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 60,
+        budget: { usedBytes: 0, globalBytes: 1000, queryBytes: 0, order: 4 },
+        completedAt: new Date().toISOString()
+      }
+    })
+    await fixture.queries.executeMulti(crossTab.id, {
+      mode: 'crossEngineReadOnly',
+      scripts: { sqlserver: 'SELECT TOP 5 * FROM dbo.Users;', bigquery: 'SELECT * FROM analytics.users LIMIT 5;' }
+    })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(6))
+    const latestTwo = fake.entries.slice(0, 2)
+    const sqlEntry = latestTwo.find(e => e.dialect === 'sqlserver')!
+    const bqEntry = latestTwo.find(e => e.dialect === 'bigquery')!
+    expect(sqlEntry.server).toBe('SQL-A')
+    expect(sqlEntry.status).toBe('succeeded')
+    expect(sqlEntry.rowCount).toBe(7)
+    expect(sqlEntry.preview).toContain('dbo.Users')
+    expect(bqEntry.server).toBe('BQ-Analytics')
+    expect(bqEntry.status).toBe('failed')
+    expect(bqEntry.bytesProcessed).toBe(4096)
+    expect(bqEntry.errorSummary).toContain('Dataset not found')
+    expect(bqEntry.preview).toContain('analytics.users')
+
+    // 5. Cross-engine cancel emits two cancelled entries
+    executeMultiMock.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'Cancelled' })
+    await fixture.queries.executeMulti(crossTab.id, {
+      mode: 'crossEngineReadOnly',
+      scripts: { sqlserver: 'SELECT 10;', bigquery: 'SELECT 20;' }
+    })
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(8))
+    expect(fake.entries.slice(0, 2).every(e => e.status === 'cancelled')).toBe(true)
+  })
+
+  it('skips background refresh while the Query History tab is hidden and refreshes on reveal', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const fake = createFakeHistoryApi('encrypted')
+    Object.assign(fixture.api, { queryHistory: fake.api })
+    fixture.api.push(readyBackend())
+    fixture.connections.add(connectionInfo('srv-vis'), connectionOptions)
+
+    // Mount panel, then unmount it to simulate switching away to a SQL tab (EditorArea unmounts hidden custom panels)
+    const mounted = await mountPanel(fixture)
+    await vi.waitFor(() => expect(fake.api.list).toHaveBeenCalledTimes(1))
+    act(() => { mounted.root.unmount() })
+    mounted.container.remove()
+
+    // Execute a query while Query History tab is open but hidden: must NOT trigger list() refresh
+    const sqlTab = fixture.documents.create('Hidden.sql', 'SELECT 999;', 'master', 'srv-vis')
+    fixture.documents.activate(sqlTab.id)
+    fixture.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, elapsedMs: 10 } })
+    await fixture.queries.execute(sqlTab.id)
+    await vi.waitFor(() => expect(fake.entries).toHaveLength(1))
+    expect(fake.api.list).toHaveBeenCalledTimes(1)
+
+    // Re-reveal panel: deferred refresh runs once on mount
+    const container2 = document.createElement('div')
+    document.body.appendChild(container2)
+    const root2 = createRoot(container2)
+    cleanups.push(() => { act(() => { root2.unmount() }); container2.remove() })
+    await act(async () => {
+      root2.render(
+        createElement(WorkbenchProvider, {
+          workbench: fixture as unknown as Workbench,
+          children: createElement(QueryHistoryPanel, { documentId: fixture.queryHistory.getSnapshot().documentId! })
+        })
+      )
+      await Promise.resolve()
+    })
+    await vi.waitFor(() => expect(fake.api.list).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(container2.querySelectorAll('[role="option"]')).toHaveLength(1))
   })
 
   it('keeps zero-shift error chip popover, accessible non-nested listbox with arrow keys, BigQuery provider preservation, viewState cursor update, pagination, and single initial fetch (H2, H3, H4, M5, M6, L2, L3)', async () => {

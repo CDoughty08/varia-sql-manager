@@ -154,6 +154,7 @@ let ssisStudioSession: SsisStudioSessionService | undefined
 let ssisWinForms: SsisWinFormsService | undefined
 let ssisExecution: SsisExecutionService | undefined
 let ssisScriptBuildRunner: ScriptBuildRunner | undefined
+let queryHistoryStoreRef: QueryHistoryStore | undefined
 let gitDiffRunner: GitDiffRunner | undefined
 let ssisDiff: SsisDiffService | undefined
 let ssisDeployCoordinator: SsisDeployCoordinator | undefined
@@ -1701,19 +1702,23 @@ app.whenReady().then(async () => {
   })
   // Dedicated encrypted local query execution history store (never shares search-index-key's lifecycle; honors pathsRefused).
   const queryHistoryKeys = new QueryHistoryKeyStore(join(app.getPath('userData'), queryHistoryKeyFile), secretCipher, { pathsRefused })
-  const queryHistoryStore = new QueryHistoryStore(join(app.getPath('userData'), 'query-history'), queryHistoryKeys, { pathsRefused })
+  const queryHistoryStore = new QueryHistoryStore(join(app.getPath('userData'), 'query-history'), queryHistoryKeys, {
+    pathsRefused,
+    enabled: settings.current()['environment.queryHistory.enabled']
+  })
+  queryHistoryStoreRef = queryHistoryStore
   const syncQueryHistoryLimits = (): void => {
     const current = settings.current()
-    const limits: { maxEntries?: number; maxPayloadBytes?: number } = {}
+    const limits: { enabled?: boolean; maxEntries?: number; maxPayloadBytes?: number } = {
+      enabled: settings.wasReset('environment.queryHistory.enabled') ? false : current['environment.queryHistory.enabled']
+    }
     if (!settings.wasReset('environment.queryHistory.maxEntries')) {
       limits.maxEntries = current['environment.queryHistory.maxEntries']
     }
     if (!settings.wasReset('environment.queryHistory.maxPayloadMiB')) {
       limits.maxPayloadBytes = current['environment.queryHistory.maxPayloadMiB'] * 1024 * 1024
     }
-    if (limits.maxEntries !== undefined || limits.maxPayloadBytes !== undefined) {
-      void queryHistoryStore.configure(limits).catch(() => {})
-    }
+    void queryHistoryStore.configure(limits).catch(() => {})
   }
   settings.onDidChange(syncQueryHistoryLimits)
   // Nothing is configured until the settings are read: the first read fires no change, so the store is configured then.
@@ -2259,7 +2264,12 @@ app.whenReady().then(async () => {
   handle('varia:proxy-sign-in-remove', () => proxyCredentials.remove())
   handle('varia:query-history-list', value => queryHistoryStore.list(queryHistoryListSchema.parse(value)))
   handle('varia:query-history-get', value => queryHistoryStore.get(queryHistoryGetSchema.parse(value)))
-  handle('varia:query-history-record', value => queryHistoryStore.record(queryHistoryRecordSchema.parse(value)))
+  handle('varia:query-history-record', async value => {
+    const parsed = queryHistoryRecordSchema.parse(value)
+    const values = (await settings.load().catch(() => ({ values: settings.current() }))).values
+    if (!values['environment.queryHistory.enabled']) return null
+    return queryHistoryStore.record(parsed)
+  })
   handle('varia:query-history-toggle-pin', value => queryHistoryStore.togglePin(queryHistoryTogglePinSchema.parse(value)))
   handle('varia:query-history-delete', value => queryHistoryStore.delete(queryHistoryDeleteSchema.parse(value)))
   handle('varia:query-history-clear', value => queryHistoryStore.clear(queryHistoryClearSchema.parse(value)))
@@ -2770,7 +2780,7 @@ app.on('will-quit', event => {
       : undefined,
     preventDefault: () => event.preventDefault(),
     releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
-    flushWindowTracker: () => windowTracker.flush(),
+    flushWindowTracker: () => Promise.allSettled([windowTracker.flush(), queryHistoryStoreRef?.dispose()]),
     markStopped: () => { backendStopped = true; ssisHostStopped = true; ssisRunnerStopped = true; scriptLangStopped = true; scriptBuildsStopped = true; remoteHostsStopped = true },
     installArmedUpdate,
     exit: code => app.exit(code)

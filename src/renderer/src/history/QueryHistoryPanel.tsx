@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { environmentTag } from '../../../shared/environments'
 import { groupHistoryEntries, type QueryHistoryDialect, type QueryHistoryEntry, type QueryHistoryStatus } from '../../../shared/query-history'
@@ -179,8 +179,8 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
     if (origModel && origModel.getValue() !== original) origModel.setValue(original)
     if (modModel && modModel.getValue() !== modified) modModel.setValue(modified)
     if (typeof monaco?.editor?.setModelLanguage === 'function') {
-      if (origModel) monaco.editor.setModelLanguage(origModel, language)
-      if (modModel) monaco.editor.setModelLanguage(modModel, language)
+      if (origModel && origModel.getLanguageId?.() !== language) monaco.editor.setModelLanguage(origModel, language)
+      if (modModel && modModel.getLanguageId?.() !== language) monaco.editor.setModelLanguage(modModel, language)
     }
   }, [original, modified, language, monaco])
 
@@ -211,6 +211,88 @@ function SqlHistoryDiffPreview({ original, modified, dialect, activeTabName }: {
   </div>
 }
 
+interface HistoryRowProps {
+  readonly entry: QueryHistoryEntry
+  readonly selected: boolean
+  readonly roving: boolean
+  readonly onSelect: (entryId: string) => void
+  readonly onKeyDown: (event: KeyboardEvent<HTMLDivElement>, entryId: string) => void
+  readonly onTogglePin: (entryId: string) => void
+  readonly onDelete: (entryId: string) => void
+}
+
+const HistoryRow = memo(function HistoryRow({
+  entry,
+  selected,
+  roving,
+  onSelect,
+  onKeyDown,
+  onTogglePin,
+  onDelete
+}: HistoryRowProps) {
+  const env = environmentTag(entry.environment)
+  return (
+    <div className={'qh-item' + (selected ? ' is-selected' : '')}>
+      {/* H3: Selectable option sits beside (never nesting) interactive Pin/Delete buttons. */}
+      <div
+        role="option"
+        tabIndex={roving ? 0 : -1}
+        aria-selected={selected}
+        data-qh-option={entry.id}
+        className="qh-item-select"
+        onClick={() => onSelect(entry.id)}
+        onKeyDown={event => onKeyDown(event, entry.id)}
+      >
+        <div className="qh-item-top">
+          <span className="qh-item-target">
+            <Icon name={entry.dialect === 'bigquery' ? 'query-bigquery' : 'query-tsql'} />
+            {env && <span className="status-pill" data-tone={env.tone} title={env.description}>{env.text}</span>}
+            <strong className="qh-item-server">{entry.server}</strong>
+            {entry.database && <span className="qh-item-db">· {entry.database}</span>}
+          </span>
+          <span className="qh-item-metrics">
+            {entry.status === 'failed' && <span className="status-pill" data-tone="critical">Failed</span>}
+            {entry.status === 'cancelled' && <span className="status-pill" data-tone="warning">Cancelled</span>}
+            {entry.status === 'detached' && <span className="status-pill" data-tone="info">Left running</span>}
+            <span>{formatDuration(entry.durationMs)}</span>
+            {entry.rowCount !== undefined && <span>· {entry.rowCount.toLocaleString()} {entry.rowCount === 1 ? 'row' : 'rows'}</span>}
+            {entry.rowCount === undefined && entry.bytesProcessed !== undefined && <span>· {formatBytes(entry.bytesProcessed)}</span>}
+          </span>
+        </div>
+        <div className="qh-item-preview">{entry.preview}</div>
+      </div>
+      <div className="qh-item-foot">
+        <span className="qh-item-time">
+          {formatTime(entry.executedAt)}
+          {entry.redacted && <span className="status-pill" data-tone="info" title="Credential-bearing DDL literals were redacted before storage">Redacted</span>}
+        </span>
+        <div className="qh-item-actions">
+          <button
+            type="button"
+            className={'qh-row-action' + (entry.pinned ? ' is-pinned' : '')}
+            aria-label={entry.pinned ? 'Unpin entry' : 'Pin entry'}
+            title={entry.pinned ? 'Unpin favorite' : 'Pin favorite'}
+            onClick={() => onTogglePin(entry.id)}
+          >
+            <Icon name={entry.pinned ? 'pinned' : 'pin'} />
+          </button>
+          <button
+            type="button"
+            className="qh-row-action"
+            aria-label="Delete entry"
+            title="Delete entry"
+            onClick={() => onDelete(entry.id)}
+          >
+            <Icon name="trash" />
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+})
+
+const diffEditDebounceMs = 180
+
 export default function QueryHistoryPanel({ documentId }: { readonly documentId: string }) {
   const { queryHistory, documents, notifications } = useWorkbench()
   const state = useServiceSelector(queryHistory, snapshot => snapshot)
@@ -221,12 +303,14 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
   const [errorPopoverOpen, setErrorPopoverOpen] = useState(false)
   const [searchInput, setSearchInput] = useState(state.filters.search)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const diffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const listPaneRef = useRef<HTMLDivElement | null>(null)
 
-  // L3: Deduplicate initial fetch with `open()` so opening the tab triggers only one IPC list call.
+  // L3 & visibility tracking: deduplicate initial load with `open()` and defer background refreshes while hidden.
   useEffect(() => {
-    queryHistory.ensureLoaded()
+    queryHistory.setPanelVisible(true)
+    return () => { queryHistory.setPanelVisible(false) }
   }, [queryHistory])
 
   useEffect(() => {
@@ -240,6 +324,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
 
   useEffect(() => () => {
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
+    if (diffTimerRef.current) clearTimeout(diffTimerRef.current)
   }, [])
 
   const activeSqlDoc = useMemo(() => {
@@ -248,13 +333,23 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     return queryHistory.targetSqlDocument()
   }, [queryHistory, docsSnapshot, diffDocRevision, state.lastSqlDocumentId])
 
-  // M4: Subscribe to live edits on the active SQL document while diffMode is open.
+  // M4: Subscribe to live edits on the active SQL document while diffMode is open (debounced to avoid per-keystroke re-diff).
   useEffect(() => {
     if (!state.diffMode || !activeSqlDoc?.id) return
     const sub = documents.onDidChangeContent(activeSqlDoc.id, () => {
-      setDiffDocRevision(rev => rev + 1)
+      if (diffTimerRef.current) clearTimeout(diffTimerRef.current)
+      diffTimerRef.current = setTimeout(() => {
+        diffTimerRef.current = null
+        setDiffDocRevision(rev => rev + 1)
+      }, diffEditDebounceMs)
     })
-    return () => sub.dispose()
+    return () => {
+      if (diffTimerRef.current) {
+        clearTimeout(diffTimerRef.current)
+        diffTimerRef.current = null
+      }
+      sub.dispose()
+    }
   }, [state.diffMode, activeSqlDoc?.id, documents])
 
   const groups = useMemo(() => groupHistoryEntries(state.entries), [state.entries])
@@ -279,10 +374,18 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     searchInputRef.current?.focus()
   }, [])
 
+  const handleSelectEntry = useCallback((entryId: string) => {
+    queryHistory.select(entryId)
+  }, [queryHistory])
+
+  const handleTogglePin = useCallback((entryId: string) => {
+    void queryHistory.togglePin(entryId)
+  }, [queryHistory])
+
   // H3: Roving tabIndex + ArrowUp/ArrowDown/Home/End/Enter/Space keyboard navigation on option elements only.
   const handleOptionKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>, entryId: string) => {
     if (event.target !== event.currentTarget) return
-    const entries = state.entries
+    const entries = queryHistory.getSnapshot().entries
     const idx = entries.findIndex(item => item.id === entryId)
     if (idx < 0) return
     let nextIdx: number | undefined
@@ -301,16 +404,17 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
       queryHistory.select(nextId)
       focusOptionById(nextId)
     }
-  }, [state.entries, queryHistory, focusOptionById])
+  }, [queryHistory, focusOptionById])
 
-  const handleDeleteEntry = useCallback(async (entryId: string) => {
-    const nextId = await queryHistory.deleteEntry(entryId)
-    const view = listPaneRef.current ? windowOf(listPaneRef.current) : window
-    if (typeof view.requestAnimationFrame === 'function') {
-      view.requestAnimationFrame(() => focusOptionById(nextId))
-    } else {
-      focusOptionById(nextId)
-    }
+  const handleDeleteEntry = useCallback((entryId: string) => {
+    void queryHistory.deleteEntry(entryId).then(nextId => {
+      const view = listPaneRef.current ? windowOf(listPaneRef.current) : window
+      if (typeof view.requestAnimationFrame === 'function') {
+        view.requestAnimationFrame(() => focusOptionById(nextId))
+      } else {
+        focusOptionById(nextId)
+      }
+    })
   }, [queryHistory, focusOptionById])
 
   const handleClearHistory = useCallback(async (keepPinned: boolean) => {
@@ -357,25 +461,37 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
       <div className="qh-header-left">
         <Icon name="history" />
         <h2 className="qh-title">Query History</h2>
-        {statusInfo && (
-          <span className="status-pill" data-tone="neutral" title={`Stored payload: ${formatBytes(statusInfo.totalPayloadBytes)} of ${formatBytes(statusInfo.maxPayloadBytes)}`}>
-            {statusInfo.entryCount.toLocaleString()} / {statusInfo.maxEntries.toLocaleString()} · {formatBytes(statusInfo.totalPayloadBytes)}
-          </span>
-        )}
-        {isMemoryOnly ? (
-          <span className="status-pill" data-tone="warning" title={persistenceTooltip(statusInfo?.persistenceReason)}>
-            <Icon name="warning" /> Session only (no OS encryption)
-          </span>
-        ) : statusInfo ? (
-          <span className="status-pill" data-tone="neutral" title="Stored compressed and AES-256-GCM encrypted per entry using the OS key store">
-            <Icon name="lock" /> Encrypted
-          </span>
-        ) : null}
-        {statusInfo?.pinnedBudgetFull && (
-          <span className="status-pill" data-tone="warning" title="Pinned entries fill the configured entry or payload limit. Unpin entries or raise limits in Tools › Options to record new queries.">
-            <Icon name="pinned" /> Pinned limit reached
-          </span>
-        )}
+        <span
+          className="status-pill"
+          data-tone="neutral"
+          title={statusInfo ? `Stored payload: ${formatBytes(statusInfo.totalPayloadBytes)} of ${formatBytes(statusInfo.maxPayloadBytes)}` : 'Loading query history storage usage'}
+        >
+          {statusInfo
+            ? `${statusInfo.entryCount.toLocaleString()} / ${statusInfo.maxEntries.toLocaleString()} · ${formatBytes(statusInfo.totalPayloadBytes)}`
+            : '— / —'}
+        </span>
+        <span
+          className="status-pill"
+          data-tone={isMemoryOnly ? 'warning' : 'neutral'}
+          title={isMemoryOnly
+            ? persistenceTooltip(statusInfo?.persistenceReason)
+            : statusInfo
+              ? 'Stored compressed and AES-256-GCM encrypted per entry using the OS key store'
+              : 'Checking storage encryption mode'}
+        >
+          <Icon name={isMemoryOnly ? 'warning' : 'lock'} />
+          <span>{isMemoryOnly ? 'Session only (no OS encryption)' : statusInfo ? 'Encrypted' : 'Checking…'}</span>
+        </span>
+        <span
+          className="status-pill"
+          data-tone={statusInfo?.pinnedBudgetFull ? 'warning' : 'neutral'}
+          title={statusInfo?.pinnedBudgetFull
+            ? 'Pinned entries fill the configured entry or payload limit. Unpin entries or raise limits in Tools › Options to record new queries.'
+            : 'Pinned favorite entries protected from ring-buffer eviction'}
+        >
+          <Icon name={statusInfo?.pinnedBudgetFull ? 'pinned' : 'pin'} />
+          <span>{statusInfo?.pinnedBudgetFull ? 'Pinned limit reached' : `${(statusInfo?.pinnedCount ?? 0).toLocaleString()} pinned`}</span>
+        </span>
       </div>
       <div className="qh-header-actions">
         <button
@@ -460,11 +576,15 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
           value={searchInput}
           onChange={event => handleSearchChange(event.target.value)}
         />
-        {searchInput && (
-          <button type="button" className="qh-search-clear" aria-label="Clear search" onClick={clearSearch}>
-            <Icon name="close" />
-          </button>
-        )}
+        <button
+          type="button"
+          className="qh-search-clear"
+          aria-label="Clear search"
+          disabled={!searchInput}
+          onClick={clearSearch}
+        >
+          <Icon name="close" />
+        </button>
       </div>
 
       <div className="chip-group dense" role="group" aria-label="Filter by provider">
@@ -478,6 +598,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         <button type="button" className="chip" aria-pressed={state.filters.status === 'succeeded'} onClick={() => toggleStatus('succeeded')}>Succeeded</button>
         <button type="button" className="chip" aria-pressed={state.filters.status === 'failed'} onClick={() => toggleStatus('failed')}>Failed</button>
         <button type="button" className="chip" aria-pressed={state.filters.status === 'cancelled'} onClick={() => toggleStatus('cancelled')}>Cancelled</button>
+        <button type="button" className="chip" aria-pressed={state.filters.status === 'detached'} onClick={() => toggleStatus('detached')}>Left running</button>
       </div>
 
       <button
@@ -490,35 +611,36 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         <span>Pinned</span>
       </button>
 
-      {state.servers.length > 0 && (
-        <select
-          className="qh-filter-select"
-          aria-label="Filter by server"
-          value={state.filters.server ?? ''}
-          onChange={event => queryHistory.setFilter({ server: event.target.value || undefined })}
-        >
-          <option value="">All servers</option>
-          {state.servers.map(server => <option key={server} value={server}>{server}</option>)}
-        </select>
-      )}
+      <select
+        className="qh-filter-select"
+        aria-label="Filter by server"
+        disabled={state.servers.length === 0}
+        value={state.filters.server ?? ''}
+        onChange={event => queryHistory.setFilter({ server: event.target.value || undefined })}
+      >
+        <option value="">All servers</option>
+        {state.servers.map(server => <option key={server} value={server}>{server}</option>)}
+      </select>
 
-      {state.environments.length > 0 && (
-        <select
-          className="qh-filter-select"
-          aria-label="Filter by environment"
-          value={state.filters.environment ?? ''}
-          onChange={event => queryHistory.setFilter({ environment: event.target.value || undefined })}
-        >
-          <option value="">All environments</option>
-          {state.environments.map(env => <option key={env} value={env}>{env}</option>)}
-        </select>
-      )}
+      <select
+        className="qh-filter-select"
+        aria-label="Filter by environment"
+        disabled={state.environments.length === 0}
+        value={state.filters.environment ?? ''}
+        onChange={event => queryHistory.setFilter({ environment: event.target.value || undefined })}
+      >
+        <option value="">All environments</option>
+        {state.environments.map(env => <option key={env} value={env}>{env}</option>)}
+      </select>
 
-      {hasFilters && (
-        <button type="button" className="chip" onClick={() => { setSearchInput(''); queryHistory.resetFilters() }}>
-          Reset
-        </button>
-      )}
+      <button
+        type="button"
+        className="chip"
+        disabled={!hasFilters}
+        onClick={() => { setSearchInput(''); queryHistory.resetFilters() }}
+      >
+        Reset
+      </button>
     </div>
 
     <div className="qh-body">
@@ -557,67 +679,18 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                 {groups.map(group => (
                   <div className="qh-group" key={group.label}>
                     <div className="qh-group-heading">{group.label}</div>
-                    {group.entries.map(entry => {
-                      const selected = entry.id === state.selectedId
-                      const env = environmentTag(entry.environment)
-                      return (
-                        <div key={entry.id} className={'qh-item' + (selected ? ' is-selected' : '')}>
-                          {/* H3: Selectable option sits beside (never nesting) interactive Pin/Delete buttons. */}
-                          <div
-                            role="option"
-                            tabIndex={entry.id === rovingTargetId ? 0 : -1}
-                            aria-selected={selected}
-                            data-qh-option={entry.id}
-                            className="qh-item-select"
-                            onClick={() => queryHistory.select(entry.id)}
-                            onKeyDown={event => handleOptionKeyDown(event, entry.id)}
-                          >
-                            <div className="qh-item-top">
-                              <span className="qh-item-target">
-                                <Icon name={entry.dialect === 'bigquery' ? 'query-bigquery' : 'query-tsql'} />
-                                {env && <span className="status-pill" data-tone={env.tone} title={env.description}>{env.text}</span>}
-                                <strong className="qh-item-server">{entry.server}</strong>
-                                {entry.database && <span className="qh-item-db">· {entry.database}</span>}
-                              </span>
-                              <span className="qh-item-metrics">
-                                {entry.status === 'failed' && <span className="status-pill" data-tone="critical">Failed</span>}
-                                {entry.status === 'cancelled' && <span className="status-pill" data-tone="warning">Cancelled</span>}
-                                <span>{formatDuration(entry.durationMs)}</span>
-                                {entry.rowCount !== undefined && <span>· {entry.rowCount.toLocaleString()} {entry.rowCount === 1 ? 'row' : 'rows'}</span>}
-                                {entry.rowCount === undefined && entry.bytesProcessed !== undefined && <span>· {formatBytes(entry.bytesProcessed)}</span>}
-                              </span>
-                            </div>
-                            <div className="qh-item-preview">{entry.preview}</div>
-                          </div>
-                          <div className="qh-item-foot">
-                            <span className="qh-item-time">
-                              {formatTime(entry.executedAt)}
-                              {entry.redacted && <span className="status-pill" data-tone="info" title="Credential-bearing DDL literals were redacted before storage">Redacted</span>}
-                            </span>
-                            <div className="qh-item-actions">
-                              <button
-                                type="button"
-                                className={'qh-row-action' + (entry.pinned ? ' is-pinned' : '')}
-                                aria-label={entry.pinned ? 'Unpin entry' : 'Pin entry'}
-                                title={entry.pinned ? 'Unpin favorite' : 'Pin favorite'}
-                                onClick={() => void queryHistory.togglePin(entry.id)}
-                              >
-                                <Icon name={entry.pinned ? 'pinned' : 'pin'} />
-                              </button>
-                              <button
-                                type="button"
-                                className="qh-row-action"
-                                aria-label="Delete entry"
-                                title="Delete entry"
-                                onClick={() => void handleDeleteEntry(entry.id)}
-                              >
-                                <Icon name="trash" />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      )
-                    })}
+                    {group.entries.map(entry => (
+                      <HistoryRow
+                        key={entry.id}
+                        entry={entry}
+                        selected={entry.id === state.selectedId}
+                        roving={entry.id === rovingTargetId}
+                        onSelect={handleSelectEntry}
+                        onKeyDown={handleOptionKeyDown}
+                        onTogglePin={handleTogglePin}
+                        onDelete={handleDeleteEntry}
+                      />
+                    ))}
                   </div>
                 ))}
                 {remainingCount > 0 && (
@@ -694,51 +767,62 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                 <span>{selectedEntry.dialect === 'bigquery' ? 'BigQuery (GoogleSQL)' : 'SQL Server (T-SQL)'}</span>
                 <span>{formatDateTime(selectedEntry.executedAt)}</span>
                 <span>{formatDuration(selectedEntry.durationMs)}</span>
-                {selectedEntry.rowCount !== undefined && <span>{selectedEntry.rowCount.toLocaleString()} {selectedEntry.rowCount === 1 ? 'row' : 'rows'}</span>}
-                {selectedEntry.bytesProcessed !== undefined && <span>{formatBytes(selectedEntry.bytesProcessed)} processed</span>}
+                <span>
+                  {selectedEntry.rowCount !== undefined
+                    ? `${selectedEntry.rowCount.toLocaleString()} ${selectedEntry.rowCount === 1 ? 'row' : 'rows'}`
+                    : selectedEntry.bytesProcessed !== undefined
+                      ? `${formatBytes(selectedEntry.bytesProcessed)} processed`
+                      : '—'}
+                </span>
                 <span>{selectedEntry.charCount.toLocaleString()} chars</span>
-                {selectedEntry.redacted && <span className="status-pill" data-tone="info">Credentials redacted</span>}
-                {/* H2: Zero-shift error chip inside metadata bar opening a floating StateChipPopover. */}
-                {selectedEntry.errorSummary && (
-                  <StateChipPopover
-                    open={errorPopoverOpen}
-                    onOpenChange={setErrorPopoverOpen}
-                    tone="error"
-                    placement="below"
-                    align="start"
-                    autoFocusOnKeyboard
-                    triggerClassName="qh-error-chip"
-                    triggerTitle={selectedEntry.errorSummary}
-                    triggerContent={<><Icon name="error" /><span>Error details</span></>}
-                    popoverClassName="qh-error-popover"
-                    popoverAriaLabel="Execution error summary"
-                  >
-                    <p className="qh-error-popover-text">{selectedEntry.errorSummary}</p>
-                    <div className="qh-clear-buttons">
-                      <button
-                        type="button"
-                        className="ui-button"
-                        data-control-variant="secondary"
-                        onClick={() => {
-                          void window.varia?.writeClipboardText?.(selectedEntry.errorSummary!).then(res => {
+                <span
+                  className="status-pill"
+                  data-tone={selectedEntry.redacted ? 'info' : 'neutral'}
+                >
+                  {selectedEntry.redacted ? 'Credentials redacted' : 'No redactions'}
+                </span>
+                {/* H2: Fixed zero-shift error chip inside metadata bar opening a floating StateChipPopover. */}
+                <StateChipPopover
+                  open={errorPopoverOpen && !!selectedEntry.errorSummary}
+                  onOpenChange={open => setErrorPopoverOpen(open && !!selectedEntry.errorSummary)}
+                  tone={selectedEntry.errorSummary ? 'error' : 'info'}
+                  placement="below"
+                  align="start"
+                  autoFocusOnKeyboard
+                  triggerClassName="qh-error-chip"
+                  triggerDisabled={!selectedEntry.errorSummary}
+                  triggerTitle={selectedEntry.errorSummary ?? 'No execution error'}
+                  triggerContent={<><Icon name="error" /><span>Error details</span></>}
+                  popoverClassName="qh-error-popover"
+                  popoverAriaLabel="Execution error summary"
+                >
+                  <p className="qh-error-popover-text">{selectedEntry.errorSummary ?? ''}</p>
+                  <div className="qh-clear-buttons">
+                    <button
+                      type="button"
+                      className="ui-button"
+                      data-control-variant="secondary"
+                      onClick={() => {
+                        if (selectedEntry.errorSummary) {
+                          void window.varia?.writeClipboardText?.(selectedEntry.errorSummary).then(res => {
                             if (res?.ok) notifications.notify({ severity: 'info', message: 'Error summary copied.' })
                           })
-                          setErrorPopoverOpen(false)
-                        }}
-                      >
-                        Copy Error
-                      </button>
-                      <button
-                        type="button"
-                        className="ui-button"
-                        data-control-variant="secondary"
-                        onClick={() => setErrorPopoverOpen(false)}
-                      >
-                        Close
-                      </button>
-                    </div>
-                  </StateChipPopover>
-                )}
+                        }
+                        setErrorPopoverOpen(false)
+                      }}
+                    >
+                      Copy Error
+                    </button>
+                    <button
+                      type="button"
+                      className="ui-button"
+                      data-control-variant="secondary"
+                      onClick={() => setErrorPopoverOpen(false)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                </StateChipPopover>
               </div>
 
               <div className="qh-editor-slot">

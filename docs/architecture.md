@@ -95,9 +95,11 @@ only when a summary line stops being true.
     availability checks without sharing `search-index-key.ts`'s quarantine/reset lifecycle, and honoring
     `profilePathsRefused(smokeProfile)`). When OS disk encryption is unavailable or locked, `QueryHistoryStore`
     (`src/main/query-history-store.ts`) never writes plaintext to disk and runs strictly in memory (`memory-only`).
-    On disk, `<userData>/query-history/index.bin` and per-entry `<userData>/query-history/entries/<id>.bin` (`0700`
-    dirs, `0600` files, atomic writes) are `node:zlib` gzip-compressed (bounded `maxOutputLength` on read) and
-    AES-256-GCM encrypted with a fresh 12-byte random IV per write and AAD binding `(version, id)`. Before storing
+    On disk, `<userData>/query-history/index.bin`, the encrypted append-only journal `<userData>/query-history/journal.bin`
+    (length-prefixed frames with AAD `(1, 'journal')`, compacted into `index.bin` every 128 writes and on shutdown), and
+    per-entry `<userData>/query-history/entries/<id>.bin` (`0700` dirs, `0600` files, atomic writes) are `node:zlib`
+    gzip-compressed (async off-thread, bounded `maxOutputLength` on read) and AES-256-GCM encrypted with a fresh 12-byte
+    random IV per write and AAD binding `(version, id)`. Before storing
     `sqlText` or deriving previews, `redactCredentialDdl` (`src/shared/query-history.ts`) redacts sensitive string
     literals in credential-bearing DDL to `'***REDACTED***'`. Retention enforces both `maxEntries` (`100`–`5,000`)
     and `maxPayloadBytes` (`16`–`256` MiB) by evicting oldest unpinned entries and removing orphaned `.bin` files;

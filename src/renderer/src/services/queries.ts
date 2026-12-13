@@ -1191,39 +1191,58 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       else { error = response.error; code = response.code }
     } catch (failure) { error = errorText(failure) }
     if (this.disposed) return
-    if (!this.documents.get(tabId)) {
-      void this.results.finish(tabId, queryId, { multiSummary, error, code })
-      return
+    const resolveMultiFinalTargets = () => {
+      const currentTargets = this.getSnapshot()[tabId]?.multiTargets ?? initialTargets
+      return multiSummary
+        ? applyMultiOutcomes(currentTargets, multiSummary.targets)
+        : error
+          ? currentTargets.map(target => terminalMultiPhases.has(target.phase)
+            ? target
+            : { ...target, phase: code === 'CANCELLED' ? 'cancelled' as const : 'failed' as const, ...code ? { errorCode: code } : {}, errorMessage: error })
+          : currentTargets
     }
-    if (this.getSnapshot()[tabId]?.running?.queryId !== queryId) return
-    await this.results.finish(tabId, queryId, { multiSummary, error, code })
-    if (this.disposed || !this.documents.get(tabId) || this.getSnapshot()[tabId]?.running?.queryId !== queryId) return
-    const currentTargets = this.getSnapshot()[tabId]?.multiTargets ?? initialTargets
-    const finalTargets = multiSummary
-      ? applyMultiOutcomes(currentTargets, multiSummary.targets)
-      : error
-        ? currentTargets.map(target => terminalMultiPhases.has(target.phase)
-          ? target
-          : { ...target, phase: 'failed' as const, ...code ? { errorCode: code } : {}, errorMessage: error })
-        : currentTargets
-    this.update(tabId, { multiSummary, multiTargets: finalTargets, error })
-    if (request.readOnly) {
-      const readOnlyTarget = multiSummary?.targets.find(target => target.error?.code === 'READ_ONLY_VIOLATION')
-      if (code === 'READ_ONLY_VIOLATION') this.setReadOnlyBlocked(tabId, [], error ?? 'Blocked in Read-Only mode.')
-      else if (readOnlyTarget) this.setReadOnlyBlocked(tabId, [], readOnlyTarget.error?.message ?? 'Blocked in Read-Only mode.')
-    }
-    this.events.emit({ type: 'query.finished', tabId, queryId, error })
-    if (this.onQueryRecorded) {
-      const durationMs = Math.max(0, this.now() - multiStartedAt)
+    let multiHistoryRecorded = false
+    const recordMultiHistory = (targetsForRecord: readonly MultiTargetLiveState[]): void => {
+      if (multiHistoryRecorded || !this.onQueryRecorded) return
+      multiHistoryRecorded = true
+      const durationMs = multiSummary?.elapsedMs ?? Math.max(0, this.now() - multiStartedAt)
       const resultSetsById = new Map((multiSummary?.resultSets ?? []).map(set => [set.resultId, set]))
+      const targetFailedStatuses = new Set<string>(['failed', 'rolledBack', 'commitInDoubt', 'timedOut'])
+      const summaryFailedStatuses = new Set<string>(['failed', 'completedWithErrors', 'partialFailure', 'rolledBack', 'commitInDoubt', 'timedOut'])
+      const multiStatusFallback = multiSummary?.status === 'timedOut'
+        ? 'Query execution timed out.'
+        : multiSummary?.status === 'rolledBack'
+          ? 'Multi-server transaction rolled back.'
+          : multiSummary?.status === 'commitInDoubt'
+            ? 'Multi-server commit outcome is in doubt.'
+            : multiSummary?.status === 'partialFailure'
+              ? 'One or more targets failed.'
+              : multiSummary?.status === 'completedWithErrors'
+                ? 'Completed with errors.'
+                : undefined
       const summarizeSubset = (subset: readonly MultiTargetIdentity[]) => {
         const keys = new Set(subset.map(target => target.targetKey))
-        const liveSubset = finalTargets.filter(target => keys.has(target.targetKey))
+        const liveSubset = targetsForRecord.filter(target => keys.has(target.targetKey))
         const outcomeSubset = (multiSummary?.targets ?? []).filter(target => keys.has(target.targetKey))
-        const cancelled = code === 'CANCELLED' || liveSubset.some(target => target.phase === 'cancelled')
-        const failed = !!error || liveSubset.some(target => target.phase === 'failed')
-        const status = cancelled ? 'cancelled' as const : failed ? 'failed' as const : 'succeeded' as const
-        const subsetErr = error ?? liveSubset.find(target => target.errorMessage)?.errorMessage ?? outcomeSubset.find(target => target.error?.message)?.error?.message
+        const outcomeHasFailed = outcomeSubset.some(outcome => targetFailedStatuses.has(outcome.status))
+        const liveHasFailed = liveSubset.some(target => targetFailedStatuses.has(target.phase))
+        const outcomeHasCancelled = outcomeSubset.some(outcome => outcome.status === 'cancelled')
+        const liveHasCancelled = liveSubset.some(target => target.phase === 'cancelled')
+        const allSubsetSucceeded = outcomeSubset.length > 0 && outcomeSubset.every(outcome => outcome.status === 'succeeded' || outcome.status === 'committed')
+        const applyWholeStatus = subset.length === identities.length || !allSubsetSucceeded
+        const wholeCancelled = applyWholeStatus && multiSummary?.status === 'cancelled'
+        const wholeFailed = applyWholeStatus && !!multiSummary && summaryFailedStatuses.has(multiSummary.status)
+        const status = code === 'CANCELLED'
+          ? 'cancelled' as const
+          : (outcomeHasFailed || liveHasFailed || wholeFailed || !!error)
+            ? 'failed' as const
+            : (outcomeHasCancelled || liveHasCancelled || wholeCancelled)
+              ? 'cancelled' as const
+              : 'succeeded' as const
+        const subsetErr = error
+          ?? liveSubset.find(target => target.errorMessage)?.errorMessage
+          ?? outcomeSubset.find(target => target.error?.message)?.error?.message
+          ?? (status === 'failed' ? multiStatusFallback : undefined)
         let rowSum = 0
         let hasRows = false
         let bytesSum = 0
@@ -1292,6 +1311,30 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         })
       }
     }
+    if (!this.documents.get(tabId)) {
+      recordMultiHistory(resolveMultiFinalTargets())
+      void this.results.finish(tabId, queryId, { multiSummary, error, code })
+      return
+    }
+    if (this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
+      recordMultiHistory(resolveMultiFinalTargets())
+      return
+    }
+    await this.results.finish(tabId, queryId, { multiSummary, error, code })
+    if (this.disposed) return
+    if (!this.documents.get(tabId) || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
+      recordMultiHistory(resolveMultiFinalTargets())
+      return
+    }
+    const finalTargets = resolveMultiFinalTargets()
+    this.update(tabId, { multiSummary, multiTargets: finalTargets, error })
+    if (request.readOnly) {
+      const readOnlyTarget = multiSummary?.targets.find(target => target.error?.code === 'READ_ONLY_VIOLATION')
+      if (code === 'READ_ONLY_VIOLATION') this.setReadOnlyBlocked(tabId, [], error ?? 'Blocked in Read-Only mode.')
+      else if (readOnlyTarget) this.setReadOnlyBlocked(tabId, [], readOnlyTarget.error?.message ?? 'Blocked in Read-Only mode.')
+    }
+    this.events.emit({ type: 'query.finished', tabId, queryId, error })
+    recordMultiHistory(finalTargets)
   }
   /** Runs the active query, or the query `tabId` names. `preview`: a BigQuery tab's Preview Rows, read with tabledata.list
    *  (free, no job, so no cost prompt) instead of running the text, which is the SELECT it stands for. `rerunOf`: the
@@ -1538,16 +1581,59 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       }
     } catch (failure) { error = errorText(failure) }
     if (this.disposed) return
+    let singleHistoryRecorded = false
+    const recordSingleHistory = (): void => {
+      if (singleHistoryRecorded || !this.onQueryRecorded || attach || preview || !sql.trim() || summary?.status === 'superseded') return
+      singleHistoryRecorded = true
+      const rawStatus = summary?.status
+      const status = rawStatus === 'detached'
+        ? 'detached' as const
+        : rawStatus === 'cancelled' || code === 'CANCELLED'
+          ? 'cancelled' as const
+          : rawStatus === 'failed' || rawStatus === 'completedWithErrors' || rawStatus === 'timedOut' || !!error
+            ? 'failed' as const
+            : 'succeeded' as const
+      const durationMs = summary?.elapsedMs ?? Math.max(0, this.now() - execStartedAt)
+      const rowCount = summary?.resultSets?.length
+        ? summary.resultSets.reduce((sum, set) => sum + set.rowsRead, 0)
+        : undefined
+      const bytesProcessed = summary?.job?.bytesProcessed
+      const errorSummary = rawStatus !== 'completed'
+        ? (summary?.error?.message
+          ?? error
+          ?? summary?.messages?.find(entry => entry.kind === 'error')?.text
+          ?? (rawStatus === 'timedOut' ? 'Query execution timed out.' : undefined))
+        : error
+      const db = summary?.database ?? document.database
+      this.onQueryRecorded({
+        sqlText: sql,
+        dialect: bigQuery ? 'bigquery' : 'sqlserver',
+        server: connection.displayName || connection.server,
+        ...db ? { database: db } : {},
+        ...connection.environment ? { environment: connection.environment } : {},
+        status,
+        durationMs,
+        ...rowCount !== undefined ? { rowCount } : {},
+        ...bytesProcessed !== undefined ? { bytesProcessed } : {},
+        ...errorSummary ? { errorSummary } : {},
+        executedAt: execStartedAt
+      })
+    }
     this.statistics.finish(tabId, queryId, summary)
     if (sessionGone.has(code) || summary && summary.spid === undefined) this.statistics.sessionEnded(tabId)
-    // A run that settles after its tab closed (a cancel that took longer than cancelSettleMs) still frees its results.
+    // A run that settles after its tab closed (a cancel that took longer than cancelSettleMs) still frees its results and records history.
     if (!this.documents.get(tabId)) {
+      recordSingleHistory()
       // Closed with Leave it running or Cancel the job: a job reported after that is no tab's, so its record goes too.
       if (this.forgotten.delete(queryId) && jobKey) void this.api.dropJobRecords?.(jobKey).catch(() => {})
       this.results.finish(tabId, queryId, { summary, error, code })
       return
     }
-    if (this.getSnapshot()[tabId]?.running?.queryId !== queryId) { this.forgotten.delete(queryId); return }
+    if (this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
+      recordSingleHistory()
+      this.forgotten.delete(queryId)
+      return
+    }
     if (summary?.database) this.documents.update(tabId, { database: summary.database })
     if (bigQuery && summary?.job?.location) this.locations.set(tabId, summary.job.location)
     // A summary means the backend ran the script in a session; the first one after a reconnect is a new session.
@@ -1564,7 +1650,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       : sessionGone.has(code) ? undefined : this.getSnapshot()[tabId]?.session
     // A new backend execution releases this session's old results. Keep Execute reserved until original XML is copied.
     await this.results.finish(tabId, queryId, { summary, error, code, notice, ...planContext ? { planContext } : {} })
-    if (this.disposed || !this.documents.get(tabId) || this.getSnapshot()[tabId]?.running?.queryId !== queryId) return
+    if (this.disposed) return
+    if (!this.documents.get(tabId) || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
+      recordSingleHistory()
+      return
+    }
     // Backend/connection loss can arrive while XML is copied; never restore that execution's now-dead session.
     const liveSession = this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId) ? session : undefined
     const forgotten = this.forgotten.delete(queryId)
@@ -1674,33 +1764,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     if (jobs.length) this.reattach()
     this.events.emit({ type: 'query.finished', tabId, queryId, summary, error })
-    if (this.onQueryRecorded && !attach && !preview && sql.trim() && summary?.status !== 'superseded') {
-      const status = summary?.status === 'cancelled' || summary?.status === 'detached' || code === 'CANCELLED'
-        ? 'cancelled'
-        : summary?.status === 'failed' || !!error
-          ? 'failed'
-          : 'succeeded'
-      const durationMs = summary?.elapsedMs ?? Math.max(0, this.now() - execStartedAt)
-      const rowCount = summary?.resultSets?.length
-        ? summary.resultSets.reduce((sum, set) => sum + set.rowsRead, 0)
-        : undefined
-      const bytesProcessed = summary?.job?.bytesProcessed
-      const errorSummary = summary?.status === 'failed' ? summary.error?.message : error
-      const db = summary?.database ?? document.database
-      this.onQueryRecorded({
-        sqlText: sql,
-        dialect: bigQuery ? 'bigquery' : 'sqlserver',
-        server: connection.displayName || connection.server,
-        ...db ? { database: db } : {},
-        ...connection.environment ? { environment: connection.environment } : {},
-        status,
-        durationMs,
-        ...rowCount !== undefined ? { rowCount } : {},
-        ...bytesProcessed !== undefined ? { bytesProcessed } : {},
-        ...errorSummary ? { errorSummary } : {},
-        executedAt: execStartedAt
-      })
-    }
+    recordSingleHistory()
   }
   /** Whether Close Results may ask about the tab's run: a BigQuery job it runs or follows (not an estimate, cost prompt, or multi-target run). */
   canCloseRunningJob(tabId: string): boolean {

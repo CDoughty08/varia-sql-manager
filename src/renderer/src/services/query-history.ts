@@ -49,6 +49,17 @@ const initialFilters: QueryHistoryFilters = {
   pinnedOnly: false
 }
 
+function hasActiveFilters(filters: QueryHistoryFilters): boolean {
+  return Boolean(
+    filters.search.trim()
+    || filters.dialect
+    || filters.server
+    || filters.environment
+    || filters.status
+    || filters.pinnedOnly
+  )
+}
+
 export interface QueryHistorySettingsAdapter {
   get<K extends keyof SettingsValues>(key: K): SettingsValues[K]
   update(patch: Partial<SettingsValues>): Promise<unknown>
@@ -78,6 +89,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
   private listSeq = 0
   private detailSeq = 0
   private hasLoaded = false
+  private visibleCount = 0
+  private dirtyWhileHidden = false
   private lastMaxEntries: number
   private lastMaxPayloadMiB: number
 
@@ -110,6 +123,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
         const current = this.getSnapshot()
         if (current.documentId === id) {
           this.hasLoaded = false
+          this.dirtyWhileHidden = false
           this.publish({ ...current, documentId: undefined, diffMode: false })
         }
       }
@@ -127,9 +141,10 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       if (current.recordingEnabled !== enabled) {
         this.publish({ ...current, recordingEnabled: enabled })
       }
-      // M2: Refresh open panel whenever retention limits change so updated caps/evictions show immediately.
+      // M2: Refresh visible panel whenever retention limits change, or mark dirty when hidden.
       if (limitsChanged && current.documentId) {
-        void this.refresh()
+        if (this.visibleCount > 0) void this.refresh()
+        else this.dirtyWhileHidden = true
       }
     })
     this.trackActiveSqlDocument()
@@ -178,23 +193,41 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     }
     this.options.documents.activate(documentId)
     this.focusFn(documentId)
+    this.dirtyWhileHidden = false
     void this.refresh()
+  }
+
+  /** Tracks whether a QueryHistoryPanel is mounted/visible, refreshing deferred updates on reveal and deduplicating initial load (L3). */
+  setPanelVisible(visible: boolean): void {
+    if (this.disposed) return
+    if (visible) {
+      this.visibleCount++
+      const current = this.getSnapshot()
+      if ((this.dirtyWhileHidden || !this.hasLoaded) && !current.loading) {
+        this.dirtyWhileHidden = false
+        void this.refresh()
+      }
+    } else {
+      this.visibleCount = Math.max(0, this.visibleCount - 1)
+    }
   }
 
   /** L3: Called on panel mount to avoid duplicating the IPC fetch already started by `open()`. */
   ensureLoaded(): void {
     if (this.disposed) return
     const current = this.getSnapshot()
-    if (!this.hasLoaded && !current.loading) {
+    if ((this.dirtyWhileHidden || !this.hasLoaded) && !current.loading) {
+      this.dirtyWhileHidden = false
       void this.refresh()
     }
   }
 
-  /** Records a completed/failed/cancelled SQL execution if recording is enabled; never throws or blocks execution. */
+  /** Records a completed/failed/cancelled/detached SQL execution if recording is enabled; never throws or blocks execution. */
   async recordExecution(input: QueryHistoryRecordInput): Promise<void> {
     if (this.disposed || !this.historyApi) return
     if (!this.options.settings.get('environment.queryHistory.enabled')) return
-    if (input.status !== 'succeeded' && !this.options.settings.get('environment.queryHistory.recordFailedQueries')) return
+    // Detached ("Left running") BigQuery jobs continue executing and billing, so keep them even when recordFailedQueries is off.
+    if ((input.status === 'failed' || input.status === 'cancelled') && !this.options.settings.get('environment.queryHistory.recordFailedQueries')) return
     if (!input.sqlText.trim() || input.sqlText.length > queryHistoryLimits.maxSqlChars) return
     const bounded: QueryHistoryRecordInput = {
       sqlText: input.sqlText,
@@ -212,7 +245,55 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     try {
       const response = await this.historyApi.record(bounded)
       if (!response.ok || this.disposed) return
-      if (this.getSnapshot().documentId) void this.refresh()
+      const current = this.getSnapshot()
+      if (!current.documentId) return
+      if (this.visibleCount === 0) {
+        this.dirtyWhileHidden = true
+        return
+      }
+      const recorded = response.value
+      const status = current.status
+      if (
+        recorded
+        && this.hasLoaded
+        && !current.loading
+        && !current.loadingMore
+        && !hasActiveFilters(current.filters)
+        && !current.entries.some(item => item.id === recorded.id)
+        && (current.entries.length >= current.total
+          || current.entries.length === 0
+          || recorded.executedAt >= current.entries[current.entries.length - 1]!.executedAt)
+        && status
+        && status.entryCount + 1 <= status.maxEntries
+        && status.totalPayloadBytes + recorded.payloadBytes <= status.maxPayloadBytes
+        && !status.pinnedBudgetFull
+      ) {
+        const nextEntries = [recorded, ...current.entries.filter(item => item.id !== recorded.id)]
+          .sort((a, b) => b.executedAt - a.executedAt || b.id.localeCompare(a.id))
+        const servers = current.servers.includes(recorded.server)
+          ? current.servers
+          : [...current.servers, recorded.server].sort((a, b) => a.localeCompare(b))
+        const environments = recorded.environment && !current.environments.includes(recorded.environment)
+          ? [...current.environments, recorded.environment].sort((a, b) => a.localeCompare(b))
+          : current.environments
+        const nextSelectedId = current.selectedId ?? recorded.id
+        this.publish({
+          ...current,
+          entries: nextEntries,
+          total: current.total + 1,
+          servers,
+          environments,
+          status: {
+            ...status,
+            entryCount: status.entryCount + 1,
+            totalPayloadBytes: status.totalPayloadBytes + recorded.payloadBytes
+          },
+          selectedId: nextSelectedId
+        })
+        if (!current.selectedId) void this.loadSelectedSql(recorded.id)
+        return
+      }
+      void this.refresh()
     } catch {
       // Never block or surface recording errors onto query execution.
     }

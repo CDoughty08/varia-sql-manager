@@ -1,8 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir, readdir, rm } from 'node:fs/promises'
+import { appendFile, chmod, lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { gunzip, gunzipSync, gzipSync } from 'node:zlib'
+import { gunzip, gunzipSync, gzip, gzipSync } from 'node:zlib'
 import {
   buildSqlPreview,
   queryHistoryClearSchema,
@@ -30,6 +30,7 @@ import { quarantine, readRegularFile, writeBytesAtomic } from './json-file'
 import type { QueryHistoryKeyStore } from './query-history-key'
 
 const gunzipAsync = promisify(gunzip)
+const gzipAsync = promisify(gzip)
 
 const magic = Buffer.from('VQH1', 'ascii')
 const envelopeVersion = 1
@@ -37,11 +38,34 @@ const ivBytes = 12
 const tagBytes = 16
 const headerBytes = magic.length + 1 + ivBytes + tagBytes
 const indexAadId = 'index'
+const journalAadId = 'journal'
 const indexFileName = 'index.bin'
+const journalFileName = 'journal.bin'
 const entriesFolderName = 'entries'
 const entryFileRegex = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.bin$/i
 const tempFileRegex = /^\.varia-[0-9a-f-]{36}\.tmp$/i
 const posix = process.platform !== 'win32'
+/** Compact the encrypted append-only journal into `index.bin` after this many delta frames. */
+const journalCompactThreshold = 128
+const maxJournalEvictedIds = 64
+const maxJournalFrameBytes = 65_536
+const retryableUnlinkCodes = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+async function removeFileWithRetry(filePath: string): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await rm(filePath, { force: true })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (!code || !retryableUnlinkCodes.has(code) || attempt === 2) return
+      await new Promise(resolve => setTimeout(resolve, 15 * (attempt + 1)))
+    }
+  }
+}
+/** Bounded in-memory LRU cache of lower-cased SQL payloads for fast repeated searches (24 MiB UTF-16 budget). */
+const maxSearchCacheBytes = 24 * 1024 * 1024
+const maxSingleSearchCacheBytes = 6 * 1024 * 1024
 /** Ciphertext file read cap: bounded above compressed payload + envelope overhead. */
 const maxEncryptedEntryFileBytes = queryHistoryLimits.maxDecompressedEntryBytes + 65_536
 const maxEncryptedIndexFileBytes = queryHistoryLimits.maxDecompressedIndexBytes + 65_536
@@ -67,12 +91,7 @@ function decryptEnvelopeCompressed(envelope: Buffer, key: Buffer, aadId: string)
   return Buffer.concat([decipher.update(ciphertext), decipher.final()])
 }
 
-/**
- * Compresses UTF-8 plaintext with gzip and encrypts it with AES-256-GCM under a fresh 12-byte random IV,
- * binding `(version, aadId)` as additional authenticated data.
- */
-export function sealHistoryEnvelope(plaintext: Buffer, key: Buffer, aadId: string): Buffer {
-  const compressed = gzipSync(plaintext, { level: 6 })
+function encryptCompressedEnvelope(compressed: Buffer, key: Buffer, aadId: string): Buffer {
   const iv = randomBytes(ivBytes)
   const cipher = createCipheriv('aes-256-gcm', key, iv)
   cipher.setAAD(aadFor(envelopeVersion, aadId))
@@ -80,6 +99,23 @@ export function sealHistoryEnvelope(plaintext: Buffer, key: Buffer, aadId: strin
   const tag = cipher.getAuthTag()
   const versionBuf = Buffer.from([envelopeVersion])
   return Buffer.concat([magic, versionBuf, iv, tag, ciphertext])
+}
+
+/**
+ * Compresses UTF-8 plaintext with gzip and encrypts it with AES-256-GCM under a fresh 12-byte random IV,
+ * binding `(version, aadId)` as additional authenticated data.
+ */
+export function sealHistoryEnvelope(plaintext: Buffer, key: Buffer, aadId: string): Buffer {
+  const compressed = gzipSync(plaintext, { level: 6 })
+  return encryptCompressedEnvelope(compressed, key, aadId)
+}
+
+/**
+ * Async variant keeping gzip compression off the main-process event loop on the libuv worker pool.
+ */
+export async function sealHistoryEnvelopeAsync(plaintext: Buffer, key: Buffer, aadId: string): Promise<Buffer> {
+  const compressed = await gzipAsync(plaintext, { level: 6 }) as Buffer
+  return encryptCompressedEnvelope(compressed, key, aadId)
 }
 
 /**
@@ -131,7 +167,22 @@ async function readRegularFileVerified(filePath: string, limit: number): Promise
   }
 }
 
+async function assertRegularFileOrMissing(filePath: string): Promise<boolean> {
+  let info
+  try {
+    info = await lstat(filePath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw new Error('Could not access query history storage.')
+  }
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new Error('Query history file is not a regular file.')
+  }
+  return true
+}
+
 export interface QueryHistoryStoreLimits {
+  readonly enabled: boolean
   readonly maxEntries: number
   readonly maxPayloadBytes: number
 }
@@ -139,10 +190,35 @@ export interface QueryHistoryStoreLimits {
 export interface QueryHistoryStoreOptions {
   readonly now?: () => number
   readonly pathsRefused?: boolean
+  readonly enabled?: boolean
   readonly maxEntries?: number
   readonly maxPayloadBytes?: number
   /** Smaller caps for unit tests without relaxing production `configure()` bounds. */
   readonly testCaps?: { readonly maxEntries?: number; readonly maxPayloadBytes?: number }
+}
+
+type JournalOp =
+  | { readonly op: 'put'; readonly epoch: number; readonly entry: QueryHistoryEntry; readonly evicted?: readonly string[] }
+  | { readonly op: 'pin'; readonly epoch: number; readonly id: string; readonly pinned: boolean; readonly evicted?: readonly string[] }
+  | { readonly op: 'del'; readonly epoch: number; readonly id: string }
+
+function compareEntriesDesc(a: QueryHistoryEntry, b: QueryHistoryEntry): number {
+  return b.executedAt - a.executedAt || b.id.localeCompare(a.id)
+}
+
+function insertEntryDesc(entries: QueryHistoryEntry[], entry: QueryHistoryEntry): void {
+  if (entries.length === 0 || compareEntriesDesc(entry, entries[0]!) <= 0) {
+    entries.unshift(entry)
+    return
+  }
+  let lo = 1
+  let hi = entries.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (compareEntriesDesc(entry, entries[mid]!) <= 0) hi = mid
+    else lo = mid + 1
+  }
+  entries.splice(lo, 0, entry)
 }
 
 /**
@@ -158,6 +234,9 @@ export class QueryHistoryStore {
   private queue: Promise<void> = Promise.resolve()
   private initialized = false
   private preparedDirs = false
+  private indexWritten = false
+  private indexEpoch = 0
+  private journalFrames = 0
   private key: Buffer | undefined
   private persistenceMode: QueryHistoryPersistenceMode = 'memory-only'
   private persistenceReason: QueryHistoryPersistenceReason | undefined
@@ -165,6 +244,10 @@ export class QueryHistoryStore {
   private entries: QueryHistoryEntry[] = []
   /** Used ONLY in memory-only mode when disk encryption is unavailable or refused. */
   private readonly memoryPayloads = new Map<string, string>()
+  /** Bounded in-memory LRU cache of lower-cased SQL payloads for fast full-text search. */
+  private readonly searchTextCache = new Map<string, { readonly lower: string; readonly bytes: number }>()
+  private searchCacheBytes = 0
+  private recordingEnabled: boolean
   private maxEntries: number
   private maxPayloadBytes: number
   private readonly now: () => number
@@ -174,11 +257,12 @@ export class QueryHistoryStore {
 
   constructor(
     private readonly dir: string,
-    private readonly keyStore: Pick<QueryHistoryKeyStore, 'key'>,
+    private readonly keyStore: Pick<QueryHistoryKeyStore, 'key'> & Partial<Pick<QueryHistoryKeyStore, 'probe'>>,
     options: QueryHistoryStoreOptions = {}
   ) {
     this.now = options.now ?? (() => Date.now())
     this.pathsRefused = options.pathsRefused === true
+    this.recordingEnabled = options.enabled ?? true
     this.maxEntries = options.testCaps?.maxEntries !== undefined
       ? Math.max(1, Math.floor(options.testCaps.maxEntries))
       : clampEntries(options.maxEntries ?? queryHistoryLimits.defaultEntries)
@@ -194,10 +278,52 @@ export class QueryHistoryStore {
   }
 
   private indexPath(): string { return join(this.dir, indexFileName) }
+  private journalPath(): string { return join(this.dir, journalFileName) }
   private entriesDir(): string { return join(this.dir, entriesFolderName) }
   private entryPath(entryId: string): string {
     if (!queryHistoryEntryIdPattern.test(entryId)) throw new Error('Invalid query history entry id.')
     return join(this.entriesDir(), `${entryId}.bin`)
+  }
+
+  private cacheSearchText(entryId: string, sqlText: string): string {
+    const lower = sqlText.toLowerCase()
+    const bytes = lower.length * 2
+    if (bytes > maxSingleSearchCacheBytes) return lower
+    const existing = this.searchTextCache.get(entryId)
+    if (existing) {
+      this.searchCacheBytes -= existing.bytes
+      this.searchTextCache.delete(entryId)
+    }
+    while (this.searchCacheBytes + bytes > maxSearchCacheBytes && this.searchTextCache.size > 0) {
+      const oldestKey = this.searchTextCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.searchTextCache.get(oldestKey)
+      this.searchTextCache.delete(oldestKey)
+      if (oldest) this.searchCacheBytes -= oldest.bytes
+    }
+    this.searchTextCache.set(entryId, { lower, bytes })
+    this.searchCacheBytes += bytes
+    return lower
+  }
+
+  private getCachedSearchText(entryId: string): string | undefined {
+    const hit = this.searchTextCache.get(entryId)
+    if (!hit) return undefined
+    this.searchTextCache.delete(entryId)
+    this.searchTextCache.set(entryId, hit)
+    return hit.lower
+  }
+
+  private evictSearchCache(entryId: string): void {
+    const hit = this.searchTextCache.get(entryId)
+    if (!hit) return
+    this.searchTextCache.delete(entryId)
+    this.searchCacheBytes = Math.max(0, this.searchCacheBytes - hit.bytes)
+  }
+
+  private clearSearchCache(): void {
+    this.searchTextCache.clear()
+    this.searchCacheBytes = 0
   }
 
   private async ensureDirs(): Promise<void> {
@@ -247,8 +373,34 @@ export class QueryHistoryStore {
     await this.loadIndexFromDisk()
   }
 
+  private async hasExistingDiskFiles(): Promise<boolean> {
+    const [hasIndex, hasJournal] = await Promise.all([
+      lstat(this.indexPath()).then(info => info.isFile(), () => false),
+      lstat(this.journalPath()).then(info => info.isFile(), () => false)
+    ])
+    return hasIndex || hasJournal
+  }
+
+  private async probeUninitializedStatus(): Promise<QueryHistoryStatusInfo | undefined> {
+    if (this.initialized || this.recordingEnabled) return undefined
+    if (this.pathsRefused) {
+      return this.buildStatusFor('memory-only', 'profile-refused')
+    }
+    if (!this.keyStore.probe) return undefined
+    const probed = await this.keyStore.probe()
+    if (probed.hasKeyFile) return undefined
+    if (await this.hasExistingDiskFiles()) return undefined
+    return this.buildStatusFor(probed.persistenceMode, probed.persistenceReason)
+  }
+
   private async purgeDiskStore(): Promise<void> {
-    await rm(this.indexPath(), { force: true }).catch(() => {})
+    this.searchSeq++
+    this.clearSearchCache()
+    this.indexWritten = false
+    this.indexEpoch = 0
+    this.journalFrames = 0
+    await removeFileWithRetry(this.indexPath())
+    await removeFileWithRetry(this.journalPath())
     try {
       await assertRealDirectory(this.entriesDir())
       const names = await readdir(this.entriesDir())
@@ -273,61 +425,168 @@ export class QueryHistoryStore {
       this.entries = []
       return
     }
-    if (raw === undefined) {
+    let journalRaw: Buffer | undefined
+    let journalReadFailed = false
+    try {
+      journalRaw = await readRegularFileVerified(this.journalPath(), maxEncryptedIndexFileBytes)
+    } catch {
+      journalReadFailed = true
+    }
+    if (journalReadFailed) {
+      // Transient or non-regular journal read failure: preserve index, journal, and entry blobs without sweeping orphans.
       this.entries = []
+      return
+    }
+
+    const byId = new Map<string, QueryHistoryEntry>()
+    let hadInvalid = false
+    let hadJournalCorrupt = false
+    let replayedFrames = 0
+
+    if (raw === undefined && journalRaw === undefined) {
+      this.entries = []
+      this.indexWritten = false
+      this.indexEpoch = 0
+      this.journalFrames = 0
       const hasQuarantined = await readdir(this.dir)
         .then(names => names.some(name => name.startsWith(`${indexFileName}.invalid-`)))
         .catch(() => false)
       if (!hasQuarantined) await this.cleanupOrphanFiles()
       return
     }
-    if (raw.length > maxEncryptedIndexFileBytes) {
-      await quarantine(this.indexPath()).catch(() => {})
-      this.entries = []
-      return
+
+    if (raw !== undefined) {
+      if (raw.length > maxEncryptedIndexFileBytes) {
+        await quarantine(this.indexPath()).catch(() => {})
+        if (journalRaw !== undefined) await quarantine(this.journalPath()).catch(() => {})
+        this.entries = []
+        return
+      }
+      let parsedJson: unknown
+      try {
+        const plain = openHistoryEnvelope(raw, this.key, indexAadId, queryHistoryLimits.maxDecompressedIndexBytes)
+        parsedJson = JSON.parse(plain.toString('utf8'))
+      } catch {
+        // Corrupt or tampered index: quarantine and NEVER run cleanupOrphanFiles() so entry blobs are preserved.
+        await quarantine(this.indexPath()).catch(() => {})
+        if (journalRaw !== undefined) await quarantine(this.journalPath()).catch(() => {})
+        this.entries = []
+        return
+      }
+
+      if (
+        typeof parsedJson !== 'object' || parsedJson === null
+        || (parsedJson as { version?: unknown }).version !== 1
+        || !Array.isArray((parsedJson as { entries?: unknown }).entries)
+      ) {
+        await quarantine(this.indexPath()).catch(() => {})
+        if (journalRaw !== undefined) await quarantine(this.journalPath()).catch(() => {})
+        this.entries = []
+        return
+      }
+      const rawEpoch = (parsedJson as { epoch?: unknown }).epoch
+      this.indexEpoch = typeof rawEpoch === 'number' && Number.isSafeInteger(rawEpoch) && rawEpoch >= 0 ? rawEpoch : 0
+      const rawEntries = (parsedJson as { entries: unknown[] }).entries
+      for (const item of rawEntries) {
+        const checked = queryHistoryIndexEntrySchema.safeParse(item)
+        if (checked.success && !byId.has(checked.data.id) && byId.size < queryHistoryLimits.maxEntries) {
+          byId.set(checked.data.id, checked.data)
+        } else {
+          hadInvalid = true
+        }
+      }
+      this.indexWritten = true
     }
-    let parsedJson: unknown
-    try {
-      const plain = openHistoryEnvelope(raw, this.key, indexAadId, queryHistoryLimits.maxDecompressedIndexBytes)
-      parsedJson = JSON.parse(plain.toString('utf8'))
-    } catch {
-      // Corrupt or tampered index: quarantine and NEVER run cleanupOrphanFiles() so entry blobs are preserved.
-      await quarantine(this.indexPath()).catch(() => {})
-      this.entries = []
+
+    let sawStaleEpochFrame = false
+    if (journalRaw !== undefined) {
+      let offset = 0
+      while (offset < journalRaw.length) {
+        if (offset + 4 > journalRaw.length) { hadJournalCorrupt = true; break }
+        const frameLen = journalRaw.readUInt32BE(offset)
+        offset += 4
+        if (frameLen === 0 || frameLen > maxJournalFrameBytes || offset + frameLen > journalRaw.length) {
+          hadJournalCorrupt = true
+          break
+        }
+        let op: unknown
+        try {
+          const plain = openHistoryEnvelope(journalRaw.subarray(offset, offset + frameLen), this.key, journalAadId, maxJournalFrameBytes)
+          op = JSON.parse(plain.toString('utf8'))
+        } catch {
+          hadJournalCorrupt = true
+          break
+        }
+        offset += frameLen
+        if (typeof op !== 'object' || op === null) { hadJournalCorrupt = true; continue }
+        const rec = op as Record<string, unknown>
+        if (typeof rec.epoch === 'number' && rec.epoch !== this.indexEpoch) {
+          sawStaleEpochFrame = true
+          continue
+        }
+        replayedFrames++
+        if (rec.op === 'put') {
+          const checked = queryHistoryIndexEntrySchema.safeParse(rec.entry)
+          if (checked.success) {
+            byId.set(checked.data.id, checked.data)
+          } else {
+            hadJournalCorrupt = true
+          }
+          if (Array.isArray(rec.evicted)) {
+            for (const evictedId of rec.evicted) if (typeof evictedId === 'string') byId.delete(evictedId)
+          }
+        } else if (rec.op === 'pin') {
+          if (typeof rec.id === 'string' && typeof rec.pinned === 'boolean') {
+            const existing = byId.get(rec.id)
+            if (existing) byId.set(rec.id, { ...existing, pinned: rec.pinned })
+          }
+          if (Array.isArray(rec.evicted)) {
+            for (const evictedId of rec.evicted) if (typeof evictedId === 'string') byId.delete(evictedId)
+          }
+        } else if (rec.op === 'del') {
+          if (typeof rec.id === 'string') byId.delete(rec.id)
+        } else {
+          hadJournalCorrupt = true
+        }
+      }
+    }
+
+    const sorted = [...byId.values()].sort(compareEntriesDesc)
+    const evictedOnLoad = this.planRetention(sorted)
+    this.entries = sorted
+    this.journalFrames = replayedFrames
+
+    if (hadInvalid || hadJournalCorrupt) {
+      if (hadInvalid) await quarantine(this.indexPath()).catch(() => {})
+      if (hadJournalCorrupt) await quarantine(this.journalPath()).catch(() => {})
+      let persisted = false
+      try {
+        await this.persistIndexNow()
+        persisted = true
+      } catch {
+        this.indexWritten = false
+        this.journalFrames = 0
+      }
+      if (persisted && evictedOnLoad.length > 0) {
+        await mapBounded(evictedOnLoad, 16, id => this.deleteEntryPayload(id))
+      }
+      // Preserve other entry blobs when index/journal required salvage rather than sweeping orphans blindly.
       return
     }
 
-    // Salvage valid entries individually if schema partially fails (e.g. a single malformed record).
-    if (
-      typeof parsedJson !== 'object' || parsedJson === null
-      || (parsedJson as { version?: unknown }).version !== 1
-      || !Array.isArray((parsedJson as { entries?: unknown }).entries)
-    ) {
-      await quarantine(this.indexPath()).catch(() => {})
-      this.entries = []
-      return
-    }
-    const rawEntries = (parsedJson as { entries: unknown[] }).entries
-    const salvaged: QueryHistoryEntry[] = []
-    let hadInvalid = false
-    const seenIds = new Set<string>()
-    for (const item of rawEntries) {
-      const checked = queryHistoryIndexEntrySchema.safeParse(item)
-      if (checked.success && !seenIds.has(checked.data.id) && salvaged.length < queryHistoryLimits.maxEntries) {
-        seenIds.add(checked.data.id)
-        salvaged.push(checked.data)
-      } else {
-        hadInvalid = true
+    if (evictedOnLoad.length > 0 || sawStaleEpochFrame || replayedFrames >= journalCompactThreshold) {
+      let persisted = false
+      try {
+        await this.persistIndexNow()
+        persisted = true
+      } catch {
+        this.indexWritten = false
+        this.journalFrames = 0
       }
-    }
-    this.entries = salvaged.sort((a, b) => b.executedAt - a.executedAt || b.id.localeCompare(a.id))
-    if (hadInvalid) {
-      await quarantine(this.indexPath()).catch(() => {})
-      if (this.entries.length > 0) {
-        await this.persistIndex().catch(() => {})
+      if (persisted && evictedOnLoad.length > 0) {
+        await mapBounded(evictedOnLoad, 16, id => this.deleteEntryPayload(id))
       }
-      // Preserve entry blobs when index required salvage rather than sweeping orphans blindly.
-      return
+      if (!persisted) return
     }
     await this.cleanupOrphanFiles()
   }
@@ -361,16 +620,55 @@ export class QueryHistoryStore {
     }
   }
 
-  private async persistIndex(): Promise<void> {
+  private async persistIndexNow(): Promise<void> {
     if (this.persistenceMode !== 'encrypted' || !this.key) return
     await this.ensureDirs()
     try {
-      const payload = Buffer.from(JSON.stringify({ version: 1, entries: this.entries }), 'utf8')
-      const envelope = sealHistoryEnvelope(payload, this.key, indexAadId)
+      const nextEpoch = this.indexEpoch + 1
+      const payload = Buffer.from(JSON.stringify({ version: 1, epoch: nextEpoch, entries: this.entries }), 'utf8')
+      const envelope = await sealHistoryEnvelopeAsync(payload, this.key, indexAadId)
       await writeBytesAtomic(this.indexPath(), envelope, { mode: 0o600 })
+      this.indexEpoch = nextEpoch
+      this.indexWritten = true
+      this.journalFrames = 0
+      await removeFileWithRetry(this.journalPath())
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('Query history')) throw error
       throw new Error('Could not write query history.')
+    }
+  }
+
+  private async persistJournalOrCompact(op: JournalOp): Promise<void> {
+    if (this.persistenceMode !== 'encrypted' || !this.key) return
+    if (!this.indexWritten || ('evicted' in op && (op.evicted?.length ?? 0) > maxJournalEvictedIds)) {
+      await this.persistIndexNow()
+      return
+    }
+    await this.ensureDirs()
+    try {
+      const plain = Buffer.from(JSON.stringify(op), 'utf8')
+      if (plain.length > maxJournalFrameBytes) {
+        await this.persistIndexNow()
+        return
+      }
+      const envelope = await sealHistoryEnvelopeAsync(plain, this.key, journalAadId)
+      if (envelope.length > maxJournalFrameBytes) {
+        await this.persistIndexNow()
+        return
+      }
+      const exists = await assertRegularFileOrMissing(this.journalPath())
+      const header = Buffer.allocUnsafe(4)
+      header.writeUInt32BE(envelope.length, 0)
+      await appendFile(this.journalPath(), Buffer.concat([header, envelope]), { mode: 0o600 })
+      if (posix && !exists) await chmod(this.journalPath(), 0o600).catch(() => {})
+      this.journalFrames++
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('Query history')) throw error
+      throw new Error('Could not write query history.')
+    }
+    // Compaction after a committed journal append is best-effort so a compaction error never rolls back the entry.
+    if (this.journalFrames >= journalCompactThreshold) {
+      await this.persistIndexNow().catch(() => {})
     }
   }
 
@@ -381,7 +679,7 @@ export class QueryHistoryStore {
     }
     await this.ensureDirs()
     try {
-      const envelope = sealHistoryEnvelope(Buffer.from(sqlText, 'utf8'), this.key, entryId)
+      const envelope = await sealHistoryEnvelopeAsync(Buffer.from(sqlText, 'utf8'), this.key, entryId)
       await writeBytesAtomic(this.entryPath(entryId), envelope, { mode: 0o600 })
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('Query history')) throw error
@@ -418,6 +716,7 @@ export class QueryHistoryStore {
 
   private async deleteEntryPayload(entryId: string): Promise<void> {
     this.memoryPayloads.delete(entryId)
+    this.evictSearchCache(entryId)
     if (this.persistenceMode !== 'encrypted') return
     try {
       await assertRealDirectory(this.entriesDir())
@@ -443,7 +742,10 @@ export class QueryHistoryStore {
     return total
   }
 
-  private buildStatus(): QueryHistoryStatusInfo {
+  private buildStatusFor(
+    persistenceMode: QueryHistoryPersistenceMode = this.persistenceMode,
+    persistenceReason: QueryHistoryPersistenceReason | undefined = this.persistenceReason
+  ): QueryHistoryStatusInfo {
     let pinnedCount = 0
     let pinnedBytes = 0
     let totalPayloadBytes = 0
@@ -456,8 +758,8 @@ export class QueryHistoryStore {
     }
     const pinnedBudgetFull = pinnedCount >= this.maxEntries || pinnedBytes >= this.maxPayloadBytes
     return {
-      persistenceMode: this.persistenceMode,
-      ...this.persistenceReason ? { persistenceReason: this.persistenceReason } : {},
+      persistenceMode,
+      ...persistenceReason ? { persistenceReason } : {},
       entryCount: this.entries.length,
       pinnedCount,
       totalPayloadBytes,
@@ -465,6 +767,10 @@ export class QueryHistoryStore {
       maxPayloadBytes: this.maxPayloadBytes,
       ...pinnedBudgetFull ? { pinnedBudgetFull: true } : {}
     }
+  }
+
+  private buildStatus(): QueryHistoryStatusInfo {
+    return this.buildStatusFor()
   }
 
   /**
@@ -491,11 +797,13 @@ export class QueryHistoryStore {
   }
 
   /**
-   * Updates retention caps. Does NOT eagerly initialize the key store when history has not been initialized yet (C2),
-   * avoiding macOS Keychain prompts and `query-history-key.json` creation when history is disabled.
+   * Updates recording state and retention caps. Does NOT eagerly initialize the key store when history has not been
+   * initialized yet (C2), avoiding macOS Keychain prompts and `query-history-key.json` creation when history is disabled.
+   * Lowered limits are enforced immediately on the first load (`loadIndexFromDisk`) or immediately when already loaded.
    */
   configure(limits: Partial<QueryHistoryStoreLimits>): Promise<QueryHistoryStatusInfo> {
     return this.serial(async () => {
+      if (limits.enabled !== undefined) this.recordingEnabled = limits.enabled
       if (limits.maxEntries !== undefined) this.maxEntries = clampEntries(limits.maxEntries)
       if (limits.maxPayloadBytes !== undefined) this.maxPayloadBytes = clampPayloadBytes(limits.maxPayloadBytes)
       if (!this.initialized) return this.buildStatus()
@@ -505,19 +813,37 @@ export class QueryHistoryStore {
       if (evicted.length) {
         this.entries = nextEntries
         try {
-          await this.persistIndex()
+          await this.persistIndexNow()
         } catch (error) {
           this.entries = prevEntries
           throw error
         }
+        this.searchSeq++
         await mapBounded(evicted, 16, id => this.deleteEntryPayload(id))
       }
       return this.buildStatus()
     })
   }
 
+  /** Compacts any pending encrypted journal frames into `index.bin`. Safe to call on shutdown or tests. */
+  flush(): Promise<void> {
+    return this.serial(async () => {
+      if (!this.initialized || this.persistenceMode !== 'encrypted' || this.journalFrames === 0) return
+      await this.persistIndexNow()
+    })
+  }
+
+  /** Flushes pending index compaction and releases the in-memory search text cache. */
+  async dispose(): Promise<void> {
+    this.searchSeq++
+    await this.flush().catch(() => {})
+    this.clearSearchCache()
+  }
+
   status(): Promise<QueryHistoryStatusInfo> {
     return this.serial(async () => {
+      const probed = await this.probeUninitializedStatus()
+      if (probed) return probed
       await this.ensureInitialized()
       return this.buildStatus()
     })
@@ -526,6 +852,7 @@ export class QueryHistoryStore {
   record(rawInput: QueryHistoryRecordInput): Promise<QueryHistoryEntry | null> {
     return this.serial(async () => {
       const input = queryHistoryRecordSchema.parse(rawInput)
+      if (!this.recordingEnabled) return null
       if (!input.sqlText.trim()) return null
       await this.ensureInitialized()
 
@@ -566,21 +893,24 @@ export class QueryHistoryStore {
 
       await this.writeEntryPayload(id, sqlText)
       const prevEntries = [...this.entries]
-      const nextEntries = [entry, ...this.entries].sort((a, b) => b.executedAt - a.executedAt || b.id.localeCompare(a.id))
+      const nextEntries = [...this.entries]
+      insertEntryDesc(nextEntries, entry)
       const evicted = this.planRetention(nextEntries)
       this.entries = nextEntries
       try {
-        // L1: Persist index.bin BEFORE deleting evicted blobs; roll back on failure.
-        await this.persistIndex()
+        // L1: Persist index/journal BEFORE deleting evicted blobs; roll back on failure.
+        await this.persistJournalOrCompact({ op: 'put', epoch: this.indexEpoch, entry, ...evicted.length ? { evicted } : {} })
       } catch (error) {
         this.entries = prevEntries
         await this.deleteEntryPayload(id)
         throw error
       }
+      this.cacheSearchText(id, sqlText)
       if (evicted.length) {
+        this.searchSeq++
         await mapBounded(evicted, 16, evictedId => this.deleteEntryPayload(evictedId))
       }
-      return this.entries.find(item => item.id === id) ?? null
+      return this.entries.some(item => item.id === id) ? entry : null
     })
   }
 
@@ -588,6 +918,15 @@ export class QueryHistoryStore {
     const params = queryHistoryListSchema.parse(rawParams) ?? {}
     // Snapshot metadata under serial lock, then release before any disk full-text search (H5).
     const snapshot = await this.serial(async () => {
+      const probed = await this.probeUninitializedStatus()
+      if (probed) {
+        return {
+          entries: [] as QueryHistoryEntry[],
+          mode: probed.persistenceMode,
+          key: undefined as Buffer | undefined,
+          status: probed
+        }
+      }
       await this.ensureInitialized()
       return {
         entries: [...this.entries],
@@ -619,10 +958,18 @@ export class QueryHistoryStore {
           || (entry.environment?.toLowerCase().includes(needle) ?? false)
           || entry.preview.toLowerCase().includes(needle)
           || (entry.errorSummary?.toLowerCase().includes(needle) ?? false)
-        if (metaHit) matched.add(entry.id)
-        else if (entry.charCount > entry.preview.length) needPayloadScan.push(entry)
+        if (metaHit) {
+          matched.add(entry.id)
+        } else {
+          const cached = this.getCachedSearchText(entry.id)
+          if (cached !== undefined) {
+            if (cached.includes(needle)) matched.add(entry.id)
+          } else if (entry.charCount > entry.preview.length) {
+            needPayloadScan.push(entry)
+          }
+        }
       }
-      // H5: Non-blocking async per-entry full-text search outside the serial write queue, with superseding generation counter.
+      // H5: Non-blocking async per-entry full-text search outside the serial write queue, with superseding generation counter & LRU cache.
       if (needPayloadScan.length) {
         const mySearch = ++this.searchSeq
         const chunkSize = 8
@@ -633,7 +980,10 @@ export class QueryHistoryStore {
             if (this.searchSeq !== mySearch) return
             const sql = await this.readEntryPayloadWith(entry.id, snapshot.mode, snapshot.key, true).catch(() => null)
             if (this.searchSeq !== mySearch) return
-            if (sql && sql.toLowerCase().includes(needle)) matched.add(entry.id)
+            if (sql !== null) {
+              const lower = this.cacheSearchText(entry.id, sql)
+              if (lower.includes(needle)) matched.add(entry.id)
+            }
           })
         }
       }
@@ -661,6 +1011,7 @@ export class QueryHistoryStore {
       if (!entry) return null
       const sqlText = await this.readEntryPayloadWith(entryId, this.persistenceMode, this.key, false)
       if (sqlText === null) return null
+      this.cacheSearchText(entryId, sqlText)
       return { ...entry, sqlText }
     })
   }
@@ -679,12 +1030,13 @@ export class QueryHistoryStore {
       const evicted = !next.pinned ? this.planRetention(nextEntries) : []
       this.entries = nextEntries
       try {
-        await this.persistIndex()
+        await this.persistJournalOrCompact({ op: 'pin', epoch: this.indexEpoch, id: entryId, pinned: next.pinned, ...evicted.length ? { evicted } : {} })
       } catch (error) {
         this.entries = prevEntries
         throw error
       }
       if (evicted.length) {
+        this.searchSeq++
         await mapBounded(evicted, 16, evictedId => this.deleteEntryPayload(evictedId))
       }
       return this.entries.find(item => item.id === entryId) ?? next
@@ -702,11 +1054,12 @@ export class QueryHistoryStore {
       nextEntries.splice(index, 1)
       this.entries = nextEntries
       try {
-        await this.persistIndex()
+        await this.persistJournalOrCompact({ op: 'del', epoch: this.indexEpoch, id: entryId })
       } catch (error) {
         this.entries = prevEntries
         throw error
       }
+      this.searchSeq++
       await this.deleteEntryPayload(entryId)
       return true
     })
@@ -721,11 +1074,12 @@ export class QueryHistoryStore {
       const remaining = options.keepPinned ? this.entries.filter(entry => entry.pinned) : []
       this.entries = remaining
       try {
-        await this.persistIndex()
+        await this.persistIndexNow()
       } catch (error) {
         this.entries = prevEntries
         throw error
       }
+      this.searchSeq++
       await mapBounded(toRemove, 16, entry => this.deleteEntryPayload(entry.id))
       await this.cleanupOrphanFiles()
       return { deleted: toRemove.length }

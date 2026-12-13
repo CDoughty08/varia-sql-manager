@@ -10,7 +10,7 @@ export const queryHistorySettings = [
     page: 'environment.queryHistory',
     label: 'Record executed queries',
     type: 'boolean',
-    default: true,
+    default: false,
     keywords: ['history', 'query', 'record', 'pause', 'encrypted', 'log'],
     description: 'Records executed SQL Server and BigQuery queries in local encrypted history. Credential-bearing DDL literals are redacted before storage, and no connection passwords or result rows are stored. When OS disk encryption is unavailable, history stays strictly in memory for the current session.'
   },

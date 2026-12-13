@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
+import { lstat } from 'node:fs/promises'
 import { z } from 'zod'
-import type { QueryHistoryPersistenceReason } from '../shared/query-history'
+import type { QueryHistoryPersistenceMode, QueryHistoryPersistenceReason } from '../shared/query-history'
 import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
 import type { SecretCipher } from './secret-cipher'
 
@@ -48,6 +49,26 @@ export class QueryHistoryKeyStore {
   constructor(private readonly path: string, private readonly cipher: SecretCipher, options: QueryHistoryKeyStoreOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? 10_000
     this.pathsRefused = options.pathsRefused === true
+  }
+
+  /**
+   * Read-only availability check that NEVER creates `query-history-key.json` or triggers OS Keychain prompts.
+   * Used when reporting status or listing history while opt-in recording is disabled and no store exists on disk.
+   */
+  async probe(): Promise<{
+    readonly persistenceMode: QueryHistoryPersistenceMode
+    readonly persistenceReason?: QueryHistoryPersistenceReason
+    readonly hasKeyFile: boolean
+  }> {
+    if (this.pathsRefused) {
+      return { persistenceMode: 'memory-only', persistenceReason: 'profile-refused', hasKeyFile: false }
+    }
+    const hasKeyFile = await lstat(this.path).then(info => info.isFile(), () => false)
+    const state = await within(this.cipher.state(), this.timeoutMs, { available: false as const, reason: 'unavailable' as const })
+    if (!state.available) {
+      return { persistenceMode: 'memory-only', persistenceReason: state.reason ?? 'unavailable', hasKeyFile }
+    }
+    return { persistenceMode: 'encrypted', hasKeyFile }
   }
 
   key(): Promise<QueryHistoryKeyResult> {

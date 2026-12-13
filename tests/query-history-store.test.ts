@@ -159,6 +159,93 @@ describe('credential-bearing DDL redaction', () => {
         sql: "SELECT * FROM OPENROWSET('MSOLEDBSQL', 'Server=sql5;Uid=u;Password=''semi;colon'';Encrypt=yes', 'SELECT 1');",
         secrets: ['semi;colon', 'colon'],
         keep: ['Server=sql5', 'Encrypt=yes']
+      },
+      // PR #957 review #4: dynamic SQL, OPENROWSET positional user;password, CONNECTION_OPTIONS, approle & change_users_login procs
+      {
+        sql: "EXEC('CREATE LOGIN x WITH PASSWORD = ''DynPass1!''')",
+        secrets: ['DynPass1!'],
+        keep: ['CREATE LOGIN x']
+      },
+      {
+        sql: "EXECUTE('CREATE LOGIN y WITH PASSWORD = ''DynPass2!''')",
+        secrets: ['DynPass2!'],
+        keep: ['CREATE LOGIN y']
+      },
+      {
+        sql: "EXEC('EXEC(''CREATE LOGIN z WITH PASSWORD = ''''NestedPass3!'''''')')",
+        secrets: ['NestedPass3!'],
+        keep: ['CREATE LOGIN z']
+      },
+      {
+        sql: "EXEC sp_executesql N'ALTER LOGIN sa WITH PASSWORD = ''ExecSqlPass4!'''",
+        secrets: ['ExecSqlPass4!'],
+        keep: ['ALTER LOGIN sa']
+      },
+      {
+        sql: "EXEC [sys].[sp_executesql] @stmt = N'CREATE LOGIN w WITH PASSWORD = ''NamedStmtPass5!'''",
+        secrets: ['NamedStmtPass5!'],
+        keep: ['CREATE LOGIN w']
+      },
+      {
+        sql: "SELECT * FROM OPENROWSET('SQLNCLI', 'x'; 'user'; 'PosRowsetPass6!', 'select 1')",
+        secrets: ['PosRowsetPass6!'],
+        keep: ["'SQLNCLI'", "'x'", "'user'", "'select 1'"]
+      },
+      {
+        sql: "CREATE EXTERNAL DATA SOURCE ds WITH (LOCATION = 'sqlserver://host', CONNECTION_OPTIONS='Pwd=ConnOptPass7!;Encrypt=yes');",
+        secrets: ['ConnOptPass7!'],
+        keep: ['CONNECTION_OPTIONS=', 'Encrypt=yes']
+      },
+      {
+        sql: "EXEC sp_setapprole 'finance_role', 'SetAppPass8!'",
+        secrets: ['SetAppPass8!'],
+        keep: ['finance_role']
+      },
+      {
+        sql: "EXEC sp_setapprole @rolename = 'finance_role', @password = 'SetAppNamed9!'",
+        secrets: ['SetAppNamed9!'],
+        keep: ['finance_role']
+      },
+      {
+        sql: "EXEC sp_addapprole 'sales_role', 'AddAppPass10!'",
+        secrets: ['AddAppPass10!'],
+        keep: ['sales_role']
+      },
+      {
+        sql: "EXEC sp_approlepassword 'sales_role', 'ChgAppPass11!'",
+        secrets: ['ChgAppPass11!'],
+        keep: ['sales_role']
+      },
+      {
+        sql: "EXEC sp_approlepassword @rolename = 'sales_role', @newpwd = 'ChgAppNamed12!'",
+        secrets: ['ChgAppNamed12!'],
+        keep: ['sales_role']
+      },
+      {
+        sql: "EXEC sp_change_users_login 'Auto_Fix', 'orphan_u', NULL, 'ChangeLoginPass13!'",
+        secrets: ['ChangeLoginPass13!'],
+        keep: ['Auto_Fix', 'orphan_u']
+      },
+      {
+        sql: "EXEC sp_change_users_login @Action = 'Auto_Fix', @UserNamePattern = 'orphan_u', @Password = 'ChangeLoginNamed14!'",
+        secrets: ['ChangeLoginNamed14!'],
+        keep: ['Auto_Fix', 'orphan_u']
+      },
+      // Round 1 findings #11 & #14: sp_setapprole `{ encrypt N'...' }` and named param spanning newline before '='
+      {
+        sql: "EXEC sp_setapprole 'finance_role', { encrypt N'EncryptAppPass15!' }",
+        secrets: ['EncryptAppPass15!'],
+        keep: ['finance_role']
+      },
+      {
+        sql: "EXEC sp_setapprole @rolename = 'finance_role', @password = { encrypt N'EncryptNamedPass16!' }",
+        secrets: ['EncryptNamedPass16!'],
+        keep: ['finance_role']
+      },
+      {
+        sql: "EXEC sp_password @old\n= 'NewlineOld17!', @new\n= 'NewlineNew18!', @loginame = 'sa'",
+        secrets: ['NewlineOld17!', 'NewlineNew18!'],
+        keep: ['sa']
       }
     ]
     for (const item of cases) {
@@ -171,6 +258,116 @@ describe('credential-bearing DDL redaction', () => {
         expect(result.sqlText, `${item.sql} lost ${keep}`).toContain(keep)
       }
     }
+
+    // Benign dynamic SQL must not be flagged as redacted
+    const benignExec = "EXEC('SELECT ''hello'' AS greeting')"
+    const benignRes = redactCredentialDdl(benignExec, 'sqlserver')
+    expect(benignRes.redacted).toBe(false)
+    expect(benignRes.sqlText).toBe(benignExec)
+
+    // Round 1 finding #4: BigQuery EXECUTE IMMEDIATE with escaped quotes, \n preservation, raw & 2-char prefixed literals
+    const bqEscaped = "EXECUTE IMMEDIATE 'ALTER USER u IDENTIFIED BY \\'BqSecret1!\\'\\nSELECT \\'ok\\''"
+    const bqEscapedRes = redactCredentialDdl(bqEscaped, 'bigquery')
+    expect(bqEscapedRes.redacted).toBe(true)
+    expect(bqEscapedRes.sqlText).not.toContain('BqSecret1!')
+    expect(bqEscapedRes.sqlText).toContain("\\'***REDACTED***\\'")
+    expect(bqEscapedRes.sqlText).toContain('\\n')
+    expect(bqEscapedRes.sqlText).not.toContain('\\\\n')
+
+    const bqRaw = `EXECUTE IMMEDIATE r"ALTER USER u IDENTIFIED BY 'BqRawSecret2!'\\nSELECT 1"`
+    const bqRawRes = redactCredentialDdl(bqRaw, 'bigquery')
+    expect(bqRawRes.redacted).toBe(true)
+    expect(bqRawRes.sqlText).not.toContain('BqRawSecret2!')
+    expect(bqRawRes.sqlText).toContain("'***REDACTED***'")
+    expect(bqRawRes.sqlText).toContain('\\n')
+
+    const bqRawBytes = `EXECUTE IMMEDIATE rb"""ALTER USER u IDENTIFIED BY 'BqRbSecret3!'"""`
+    const bqRawBytesRes = redactCredentialDdl(bqRawBytes, 'bigquery')
+    expect(bqRawBytesRes.redacted).toBe(true)
+    expect(bqRawBytesRes.sqlText).not.toContain('BqRbSecret3!')
+    expect(bqRawBytesRes.sqlText).toContain("'***REDACTED***'")
+
+    // Round 2 finding #2: BigQuery nested escaped backslash+quote (\\\') and non-raw triple-quoted '''...'''
+    const bqNestedBackslashQuote = "EXECUTE IMMEDIATE 'ALTER USER u IDENTIFIED BY \\'abc\\\\\\'SecretTail\\'\\nSELECT \\'ok\\''"
+    const bqNestedRes = redactCredentialDdl(bqNestedBackslashQuote, 'bigquery')
+    expect(bqNestedRes.redacted).toBe(true)
+    expect(bqNestedRes.sqlText).not.toContain('SecretTail')
+    expect(bqNestedRes.sqlText).not.toContain('abc')
+    expect(bqNestedRes.sqlText).toBe("EXECUTE IMMEDIATE 'ALTER USER u IDENTIFIED BY \\'***REDACTED***\\'\\nSELECT \\'ok\\''")
+
+    const bqTripleNonRaw = "EXECUTE IMMEDIATE '''ALTER USER u IDENTIFIED BY \\'TripleSec4!\\'\\nSELECT 1'''"
+    const bqTripleRes = redactCredentialDdl(bqTripleNonRaw, 'bigquery')
+    expect(bqTripleRes.redacted).toBe(true)
+    expect(bqTripleRes.sqlText).not.toContain('TripleSec4!')
+    expect(bqTripleRes.sqlText).toBe("EXECUTE IMMEDIATE '''ALTER USER u IDENTIFIED BY '***REDACTED***'\\nSELECT 1'''")
+
+    const bqTripleAdjacentEnd = "EXECUTE IMMEDIATE '''ALTER USER u IDENTIFIED BY \\'TripleEnd5!\\''''"
+    const bqTripleEndRes = redactCredentialDdl(bqTripleAdjacentEnd, 'bigquery')
+    expect(bqTripleEndRes.redacted).toBe(true)
+    expect(bqTripleEndRes.sqlText).not.toContain('TripleEnd5!')
+    expect(bqTripleEndRes.sqlText).toBe("EXECUTE IMMEDIATE '''ALTER USER u IDENTIFIED BY '***REDACTED***\\''''")
+  })
+
+  it('redacts 20,000 unterminated credential proc lines and 10,000 unclosed parens in linear time without corrupting subsequent statements', () => {
+    const lines: string[] = []
+    for (let i = 0; i < 20_000; i++) {
+      lines.push(`EXEC sp_password NULL, 'pw${i}', 'u${i}'`)
+    }
+    lines.push("SELECT 'keep_literal_safe' AS ok")
+    const script = lines.join('\n')
+    expect(script.length).toBeLessThan(queryHistoryLimits.maxSqlChars)
+
+    const started = performance.now()
+    const result = redactCredentialDdl(script, 'sqlserver')
+    const elapsedMs = performance.now() - started
+
+    expect(result.redacted).toBe(true)
+    expect(elapsedMs).toBeLessThan(2_500)
+    expect(result.sqlText).not.toContain("'pw0'")
+    expect(result.sqlText).not.toContain("'pw10000'")
+    expect(result.sqlText).not.toContain("'pw19999'")
+    expect(result.sqlText).toContain("'u0'")
+    expect(result.sqlText).toContain("'u19999'")
+    expect(result.sqlText).toContain("SELECT 'keep_literal_safe' AS ok")
+
+    // Round 1 finding #3: 10,000 unclosed EXEC( and EXEC sp_password ( lines must stay strictly linear
+    const unclosedExec = Array.from({ length: 10_000 }, (_, i) => `EXEC('SELECT ${i}'`).join('\n')
+      + "\nSELECT 'after_unclosed_exec' AS ok"
+    const t1 = performance.now()
+    const unclosedExecRes = redactCredentialDdl(unclosedExec, 'sqlserver')
+    expect(performance.now() - t1).toBeLessThan(2_500)
+    expect(unclosedExecRes.sqlText).toContain("SELECT 'after_unclosed_exec' AS ok")
+
+    const unclosedProc = Array.from({ length: 10_000 }, (_, i) => `EXEC sp_password ('old${i}', 'new${i}'`).join('\n')
+      + "\nSELECT 'after_unclosed_proc' AS ok"
+    const t2 = performance.now()
+    const unclosedProcRes = redactCredentialDdl(unclosedProc, 'sqlserver')
+    expect(performance.now() - t2).toBeLessThan(2_500)
+    expect(unclosedProcRes.redacted).toBe(true)
+    expect(unclosedProcRes.sqlText).not.toContain("'old9999'")
+    expect(unclosedProcRes.sqlText).not.toContain("'new9999'")
+    expect(unclosedProcRes.sqlText).toContain("SELECT 'after_unclosed_proc' AS ok")
+
+    // Round 2 finding #1: Deeply nested *matched* parens in EXEC(, OPENROWSET(, sp_password, and sp_executesql must all stay strictly linear
+    const nestedExec = 'EXEC('.repeat(50_000) + "'SELECT 1'" + ')'.repeat(50_000)
+    const t3 = performance.now()
+    expect(redactCredentialDdl(nestedExec, 'sqlserver').redacted).toBe(false)
+    expect(performance.now() - t3).toBeLessThan(2_500)
+
+    const nestedOpenRowset = 'OPENROWSET('.repeat(50_000) + ')'.repeat(50_000)
+    const t4 = performance.now()
+    expect(redactCredentialDdl(nestedOpenRowset, 'sqlserver').redacted).toBe(false)
+    expect(performance.now() - t4).toBeLessThan(2_500)
+
+    const nestedSpPassword = 'EXEC sp_password ('.repeat(10_000) + ')'.repeat(10_000)
+    const t5 = performance.now()
+    expect(redactCredentialDdl(nestedSpPassword, 'sqlserver').redacted).toBe(false)
+    expect(performance.now() - t5).toBeLessThan(2_500)
+
+    const nestedSpExecuteSql = 'EXEC sp_executesql ('.repeat(10_000) + ')'.repeat(10_000)
+    const t6 = performance.now()
+    expect(redactCredentialDdl(nestedSpExecuteSql, 'sqlserver').redacted).toBe(false)
+    expect(performance.now() - t6).toBeLessThan(2_500)
   })
 })
 
@@ -510,5 +707,149 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     }
     expect(caughtMessage).toBe('Query history storage location is not a regular directory.')
     expect(caughtMessage).not.toContain(badRoot)
+  })
+
+  it('refuses record() without initializing safeStorage or touching disk when disabled', async () => {
+    const root = await makeTempDir()
+    const keyPath = join(root, queryHistoryKeyFile)
+    const historyDir = join(root, 'query-history')
+    const keyStore = new QueryHistoryKeyStore(keyPath, testCipher())
+    const keySpy = vi.spyOn(keyStore, 'key')
+    const store = new QueryHistoryStore(historyDir, keyStore, { enabled: false })
+
+    const ignored = await store.record({
+      sqlText: 'SELECT 1;',
+      dialect: 'sqlserver',
+      server: 'SQL-01',
+      status: 'succeeded',
+      durationMs: 10
+    })
+    expect(ignored).toBeNull()
+    expect(keySpy).not.toHaveBeenCalled()
+    expect(await readdir(root)).toEqual([])
+
+    // Round 1 finding #8: Opening Options/Panel (status() & list()) while opted out must NOT create query-history-key.json or call key()
+    const probedStatus = await store.status()
+    expect(probedStatus.persistenceMode).toBe('encrypted')
+    expect(probedStatus.entryCount).toBe(0)
+    const probedList = await store.list()
+    expect(probedList.entries).toEqual([])
+    expect(probedList.status.persistenceMode).toBe('encrypted')
+    expect(keySpy).not.toHaveBeenCalled()
+    expect(await readdir(root)).toEqual([])
+
+    // Locked cipher probe reports memory-only without touching disk or key()
+    const lockedRoot = await makeTempDir()
+    const lockedKeyStore = new QueryHistoryKeyStore(join(lockedRoot, queryHistoryKeyFile), lockedCipher('no-keyring'))
+    const lockedKeySpy = vi.spyOn(lockedKeyStore, 'key')
+    const lockedStore = new QueryHistoryStore(join(lockedRoot, 'query-history'), lockedKeyStore, { enabled: false })
+    const lockedStatus = await lockedStore.status()
+    expect(lockedStatus.persistenceMode).toBe('memory-only')
+    expect(lockedStatus.persistenceReason).toBe('no-keyring')
+    expect(lockedKeySpy).not.toHaveBeenCalled()
+    expect(await readdir(lockedRoot)).toEqual([])
+
+    // Enabling recording allows capture; disabling again stops new writes while keeping existing entries readable (even across restarts!)
+    await store.configure({ enabled: true })
+    const kept = await store.record({
+      sqlText: 'SELECT 2;',
+      dialect: 'sqlserver',
+      server: 'SQL-01',
+      status: 'succeeded',
+      durationMs: 10
+    })
+    expect(kept).not.toBeNull()
+    await store.configure({ enabled: false })
+    const ignoredAfterPause = await store.record({
+      sqlText: 'SELECT 3;',
+      dialect: 'sqlserver',
+      server: 'SQL-01',
+      status: 'succeeded',
+      durationMs: 10
+    })
+    expect(ignoredAfterPause).toBeNull()
+    expect((await store.list()).entries.map(item => item.id)).toEqual([kept!.id])
+
+    // Fresh store starting disabled over an existing key/store directory still reads previously recorded entries
+    const pausedReload = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), { enabled: false })
+    expect((await pausedReload.list()).entries.map(item => item.id)).toEqual([kept!.id])
+  })
+
+  it('enforces lowered maxEntries immediately on load when configured before initialization', async () => {
+    const root = await makeTempDir()
+    const keyPath = join(root, queryHistoryKeyFile)
+    const historyDir = join(root, 'query-history')
+    let clock = 1_700_000_000_000
+    const storeA = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    for (let i = 0; i < 150; i++) {
+      await storeA.record({
+        sqlText: `SELECT ${i} AS row_num;`,
+        dialect: 'sqlserver',
+        server: 'SQL-A',
+        status: 'succeeded',
+        durationMs: 5
+      })
+    }
+    await storeA.flush()
+    expect((await storeA.status()).entryCount).toBe(150)
+
+    // Store B lowers maxEntries before initialization: keyStore is NOT touched during configure(),
+    // then status() and list() immediately enforce the 100-entry cap on load and delete evicted blobs.
+    const keyStoreB = new QueryHistoryKeyStore(keyPath, testCipher())
+    const keySpyB = vi.spyOn(keyStoreB, 'key')
+    const storeB = new QueryHistoryStore(historyDir, keyStoreB)
+    await storeB.configure({ maxEntries: 100 })
+    expect(keySpyB).not.toHaveBeenCalled()
+
+    const st = await storeB.status()
+    expect(st.entryCount).toBe(100)
+    expect(st.maxEntries).toBe(100)
+    const listed = await storeB.list()
+    expect(listed.total).toBe(100)
+    expect(listed.entries).toHaveLength(100)
+    const filesOnDisk = await readdir(join(historyDir, 'entries'))
+    expect(filesOnDisk).toHaveLength(100)
+  })
+
+  it('replays encrypted journal frames across restarts without flush and compacts cleanly on flush', async () => {
+    const root = await makeTempDir()
+    const keyPath = join(root, queryHistoryKeyFile)
+    const historyDir = join(root, 'query-history')
+    let clock = 1_700_000_000_000
+    const store = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+
+    const e1 = (await store.record({ sqlText: "SELECT 'JOURNAL_SECRET_ONE';", dialect: 'sqlserver', server: 'SRV-J1', status: 'succeeded', durationMs: 5 }))!
+    const e2 = (await store.record({ sqlText: "SELECT 'JOURNAL_SECRET_TWO';", dialect: 'sqlserver', server: 'SRV-J2', status: 'succeeded', durationMs: 5 }))!
+    const e3 = (await store.record({ sqlText: "SELECT 'JOURNAL_SECRET_THREE';", dialect: 'sqlserver', server: 'SRV-J3', status: 'succeeded', durationMs: 5 }))!
+    await store.togglePin({ entryId: e2.id, pinned: true })
+    await store.delete(e1.id)
+
+    // journal.bin exists with zero plaintext markers
+    const journalRaw = await readFile(join(historyDir, 'journal.bin'))
+    const journalLatin1 = journalRaw.toString('latin1')
+    expect(journalLatin1).not.toContain('JOURNAL_SECRET_TWO')
+    expect(journalLatin1).not.toContain('SRV-J2')
+
+    // Fresh store reloads index.bin + journal.bin WITHOUT calling flush() on writer
+    const replayed = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
+    const listed = await replayed.list()
+    expect(listed.entries.map(item => item.id)).toEqual([e3.id, e2.id])
+    expect(listed.entries.find(item => item.id === e2.id)?.pinned).toBe(true)
+
+    // flush() compacts journal into index.bin and removes journal.bin
+    await store.flush()
+    expect(await readdir(historyDir)).not.toContain('journal.bin')
+    const afterFlush = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
+    expect((await afterFlush.list()).entries.map(item => item.id)).toEqual([e3.id, e2.id])
+
+    // Round 1 finding #13: Re-planting a stale prior-epoch journal.bin is ignored on reload and compacted away
+    await writeFile(join(historyDir, 'journal.bin'), journalRaw)
+    const afterStaleJournal = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
+    expect((await afterStaleJournal.list()).entries.map(item => item.id)).toEqual([e3.id, e2.id])
+    expect(await readdir(historyDir)).not.toContain('journal.bin')
   })
 })

@@ -13,7 +13,7 @@ Open the **Query History** tab from:
 ## Filtering, preview, and actions
 
 - **Search:** Matches server names, databases/datasets, environment tags, error summaries, and full SQL text (loading individual encrypted payloads lazily on demand).
-- **Filters:** Narrow entries by engine (**SQL Server**, **BigQuery**), execution outcome (**Succeeded**, **Failed**, **Cancelled**), **Pinned** favorites, server, and environment tag.
+- **Filters:** Narrow entries by engine (**SQL Server**, **BigQuery**), execution outcome (**Succeeded**, **Failed**, **Cancelled**, **Left running**), **Pinned** favorites, server, and environment tag.
 - **Date grouping:** Entries are grouped into **Today**, **Yesterday**, **This Week**, and **Older**.
 - **Actions on a selected entry:**
   - **Open in New Tab:** Opens the full SQL in a new query tab with the matching dialect and connection target.
@@ -27,13 +27,13 @@ Open the **Query History** tab from:
 ## Security, encryption, and retention
 
 - **Dedicated OS-protected key:** History uses its own 32-byte AES-256 key stored as Electron `safeStorage` ciphertext in `<userData>/query-history-key.json` (`0600` on POSIX, independent of the Search Objects index key).
-- **Zero plaintext on disk:** Both the metadata index (`<userData>/query-history/index.bin`) and per-entry payload files (`<userData>/query-history/entries/<id>.bin`) are gzip-compressed and encrypted with AES-256-GCM using a fresh 12-byte random IV per write and AAD binding `(version, id)`. Decompression enforces strict output bounds.
+- **Zero plaintext on disk:** The metadata index (`<userData>/query-history/index.bin`), the encrypted append-only write journal (`<userData>/query-history/journal.bin`, AAD `(1, 'journal')`, compacted into `index.bin` every 128 writes and on shutdown), and per-entry payload files (`<userData>/query-history/entries/<id>.bin`) are gzip-compressed and encrypted with AES-256-GCM using a fresh 12-byte random IV per write and AAD binding `(version, id)`. Decompression enforces strict output bounds.
 - **In-memory-only fallback:** When OS disk encryption is unavailable or locked (for example, Linux without a reachable Secret Service or KWallet keyring, or an isolated smoke profile), Varia never writes plaintext history to disk. History stays strictly in memory for the current session under the same limits, and the panel displays a **Session only (no OS encryption)** badge.
-- **Credential-bearing DDL redaction:** Before storing an entry or building its preview snippet, Varia scans the SQL with a dialect-aware lexer and redacts string literals following credential keywords (`PASSWORD`, `OLD_PASSWORD`, `SECRET`, `MASTER KEY`, `SYMMETRIC KEY`, `CERTIFICATE`, `CREDENTIAL`, `DECRYPTION BY`, `ENCRYPTION BY`, `IDENTIFIED BY`) to `'***REDACTED***'`. Connection passwords, connection strings, and query result rows are never stored.
+- **Credential-bearing DDL redaction:** Before storing an entry or building its preview snippet, Varia scans the SQL with a dialect-aware lexer and redacts string/hex literals carrying credentials to `'***REDACTED***'`. This covers direct secret keywords and parameters (`PASSWORD`, `OLD_PASSWORD`, `PASSWD`, `NEWPWD`, `OLDPWD`, `RMTPASSWORD`, `MEDIAPASSWORD`, `SECRET`, `CLIENT_SECRET`, `ACCESS_KEY`, `PRIVATE_KEY`, `PASS_PHRASE`, `PASSPHRASE`, `KEY_SOURCE`, `IDENTITY_VALUE`, `API_KEY`, `AUTH_TOKEN`, `ACCESS_TOKEN`), `IDENTIFIED BY` / `ENCRYPTION BY` / `DECRYPTION BY` clauses, passphrase/password functions (`ENCRYPTBYPASSPHRASE`, `DECRYPTBYPASSPHRASE`, `PWDENCRYPT`, `PWDCOMPARE`), legacy credential stored procedures (`sp_password`, `sp_addlogin`, `sp_addlinkedsrvlogin`, `sp_setapprole`, `sp_addapprole`, `sp_approlepassword`, `sp_change_users_login`), connection strings (`OPENROWSET` including the positional `'server'; 'user'; 'password'` form, `OPENDATASOURCE`, `@provstr`, `CONNECTION_OPTIONS`), and nested dynamic SQL string literals passed to `EXEC(...)`, `EXECUTE(...)`, and `sp_executesql` (bounded recursion). Connection passwords and query result rows are never stored.
 - **Bounds and ring-buffer eviction:**
   - Single-entry SQL length matches the execution limit (`1,000,000` characters) so recorded scripts are never truncated into broken SQL.
   - Configure retention in **Tools › Options › Environment › Query History**:
-    - **Record executed queries** (`environment.queryHistory.enabled`, default `true`)
+    - **Record executed queries** (`environment.queryHistory.enabled`, default `false`)
     - **Maximum history entries** (`environment.queryHistory.maxEntries`, `100`–`5,000`, default `1,000`)
     - **Maximum SQL payload size** (`environment.queryHistory.maxPayloadMiB`, `16`–`256` MiB, default `64` MiB)
     - **Record failed and cancelled queries** (`environment.queryHistory.recordFailedQueries`, default `true`)
