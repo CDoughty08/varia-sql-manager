@@ -79,52 +79,6 @@ const center = box => [box.x + box.width / 2, box.y + box.height / 2]
 
 try {
   await ready()
-  // When Windows times out moving a query, Playwright can still be waiting for the click to return.
-  // Separate a slow native open from a blocked renderer or a hidden child waiting for its first frame.
-  page.on('console', message => { if (message.text().startsWith('Query window timing:')) console.log(message.text()) })
-  await page.evaluate(() => {
-    const log = (...values) => console.log('Query window timing:', ...values)
-    const traceFrames = (view, label) => {
-      if (!view.PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')) return
-      new view.PerformanceObserver(list => {
-        for (const frame of list.getEntries()) {
-          if (frame.duration < 1000) continue
-          const end = frame.startTime + frame.duration
-          const scripts = frame.scripts.filter(script => script.duration >= 100).slice(0, 6).map(script => ({
-            invoker: script.invoker, fn: script.sourceFunctionName, duration: Math.round(script.duration),
-            layout: Math.round(script.forcedStyleAndLayoutDuration)
-          }))
-          log(label, 'slow frame', JSON.stringify({
-            duration: Math.round(frame.duration), render: frame.renderStart && Math.round(end - frame.renderStart),
-            layoutAndPaint: frame.styleAndLayoutStart && Math.round(end - frame.styleAndLayoutStart), scripts
-          }))
-        }
-      }).observe({ type: 'long-animation-frame' })
-    }
-    traceFrames(window, 'main')
-    const open = window.open
-    let sequence = 0
-    window.open = function (...args) {
-      if (!args[1]?.startsWith('varia-editor-')) return Reflect.apply(open, this, args)
-      const index = ++sequence, start = performance.now()
-      log(index, 'opening', document.visibilityState)
-      const child = Reflect.apply(open, this, args)
-      log(index, 'opened after', Math.round(performance.now() - start), 'ms', child?.document.visibilityState)
-      if (child) {
-        traceFrames(child, 'child ' + index)
-        child.requestAnimationFrame(() => {
-          const doc = child.document
-          const pending = [...doc.querySelectorAll('link[rel="stylesheet"]')].filter(link => !link.sheet).length
-          log(index, 'first frame after', Math.round(performance.now() - start), 'ms', doc.visibilityState,
-            'pending sheets', pending, 'opacity', doc.documentElement.style.opacity || 'default', 'width', child.innerWidth)
-        })
-      }
-      return child
-    }
-    new PerformanceObserver(list => {
-      for (const task of list.getEntries()) if (task.duration >= 1000) log('renderer task', Math.round(task.duration), 'ms')
-    }).observe({ type: 'longtask' })
-  })
   await toolbarButton(page, 'Connect').click()
   const { window: connectWin, dialog: connectDialog } = await connectDialogWindow(application)
   await connectDialog.getByLabel('Server Name', { exact: true }).fill('server-a')
@@ -134,16 +88,8 @@ try {
   await expect(gridCell(resultGrid(page), 0, 1)).toHaveText(w1(0)[1])
 
   // 1. A query moves with its rows, controls and theme, and no preload of its own.
-  const cpuUsage = () => application.evaluate(({ app }) => app.getAppMetrics()
-    .filter(p => ['Tab', 'Browser', 'GPU'].includes(p.type)).map(p => [p.type, p.pid, p.cpu.cumulativeCPUUsage]))
   const popQuery = async () => {
-    const before = await cpuUsage().catch(() => [])
-    const started = Date.now()
-    const child = await moveQueryToWindow(application, activeDocument(page)).finally(async () => {
-      const elapsed = Date.now() - started
-      if (elapsed > 1000) console.log('Slow query move', elapsed, 'ms, cumulative CPU seconds by process before and after',
-        JSON.stringify([before, await cpuUsage().catch(() => [])]))
-    })
+    const child = await moveQueryToWindow(application, activeDocument(page))
     child.on('pageerror', error => failures.push(error.message))
     return child
   }
