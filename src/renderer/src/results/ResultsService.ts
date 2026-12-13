@@ -2093,7 +2093,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.schedule(tabId)
     let result
     const suggested = saveName(baseName, this.saveSubject(run, set, !!turned))
-    try { result = await this.api.saveResults({ jobId, ...target, suggestedName: suggested.name, ...suggested.suffix ? { suggestedSuffix: suggested.suffix } : {}, ...turned ? { transposed: true, ...turned } : {} }) }
+    const windowed = isRemoteHandle(set.handle) || isRemoteView(sort?.view)
+    try { result = await this.api.saveResults({ jobId, ...target, suggestedName: suggested.name, ...suggested.suffix ? { suggestedSuffix: suggested.suffix } : {}, ...turned ? { transposed: true, ...turned } : {}, ...windowed ? { windowed: true } : {} }) }
     finally { this.endJob(running); saved() }
     if (this.disposed) return undefined
     if (result.ok) {
@@ -2126,7 +2127,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     return { entries, windowed, loading }
   }
 
-  /** Whether Export All Results to Excel (.xlsx)… can run for `tabId`, or the reason it cannot. */
+  /** Whether Export All Results to Excel… can run for `tabId`, or the reason it cannot. */
   canExportAllExcel(tabId: string): { ok: true; count: number; windowed: number } | { ok: false; reason: string } {
     const run = this.runs.get(tabId)
     if (!run || run.bare || run.status === 'closed' || run.status === 'lost') return { ok: false, reason: 'Execute a query that returns results first.' }
@@ -2145,8 +2146,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   }
 
   /**
-   * Export All Results to Excel (.xlsx)…: writes every in-memory result set of the query run (up to 64) as separate
-   * worksheets in one `.xlsx` workbook, using each result's `#Name` or `Result N` as its sheet name.
+   * Export All Results to Excel…: writes every in-memory result set of the query run (up to 64) as separate
+   * worksheets in one `.xlsx` workbook, honouring each grid's active sort/filter view and transposed orientation,
+   * and using each result's `#Name` or `Result N` as its sheet name.
    */
   async saveAllAsExcel(tabId: string, baseName: string): Promise<string | undefined> {
     const run = this.runs.get(tabId)
@@ -2158,14 +2160,34 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const sameGen = entries.filter(set => set.descriptor.generation === generation)
     const selected = sameGen.slice(0, excelMaxSheets)
     const skippedCap = sameGen.length - selected.length
+    // Honour every qualifying grid's active view and refuse while any sort or filter is running or stale, as saveAs does.
+    const viewIds: (number | null)[] = []
+    const turns: ({ headerColumn?: number } | undefined)[] = []
+    const tabGrids = this.views.get(tabId)?.grids
+    for (const set of selected) {
+      if (this.heldOff(tabId, set.key)) return stillSorting
+      const sort = run.sorts.get(set.key)
+      if (sort && !sort.sorting && sort.stale && sort.view) return partialView
+      if (sort && (sort.sorting || sort.stale || !sort.view)) return stillSorting
+      viewIds.push(sort?.view?.viewId ?? null)
+      turns.push(transposedView(tabGrids?.get(set.key), set.descriptor))
+    }
     const resultIds = selected.map(set => set.descriptor.resultId)
     const sheetNames = selected.map(set => this.excelSheetNameOf(run, set))
+    const hasViews = viewIds.some(id => id !== null)
+    const hasTransposed = turns.some(turn => turn !== undefined)
+    const hasHeaderColumns = turns.some(turn => turn?.headerColumn !== undefined)
     const first = selected[0]
     const jobId = this.newId()
     const source: SavedResultSource = { tabId, queryId: run.queryId, entry: first.key, generation, resultId: resultIds[0], resultIds }
     let saved!: () => void
     const done = new Promise<void>(resolve => { saved = resolve })
-    const rowsTotal = selected.reduce((sum, set) => sum + set.handle.getSnapshot().rowsAvailable, 0)
+    const rowsTotal = selected.reduce((sum, set, idx) => {
+      if (turns[idx] !== undefined) return sum + set.descriptor.columns.length
+      const sort = run.sorts.get(set.key)
+      return sum + (sort?.view ? sort.view.rows : set.handle.getSnapshot().rowsAvailable)
+    }, 0)
+    const singleTurned = selected.length === 1 && turns[0] !== undefined
     const running: RunningJob = {
       tabId,
       handle: first.handle,
@@ -2178,7 +2200,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
         rowsDone: 0,
         rowsTotal,
         startedAt: this.now(),
-        visible: false
+        visible: false,
+        ...(singleTurned ? { columns: true } : {})
       }
     }
     this.saves.set(jobId, running)
@@ -2186,7 +2209,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     run.jobs = [...run.jobs, running.job]
     this.schedule(tabId)
     let result
-    const singleSuggested = selected.length === 1 ? saveName(baseName, this.saveSubject(run, first, false)) : undefined
+    const singleSuggested = selected.length === 1 ? saveName(baseName, this.saveSubject(run, first, singleTurned)) : undefined
     const suggestedName = singleSuggested ? singleSuggested.name : (baseName || 'Results').slice(0, 120)
     try {
       result = await this.api.saveResults({
@@ -2195,6 +2218,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
         resultId: resultIds[0],
         resultIds,
         sheetNames,
+        ...(hasViews ? { viewIds } : {}),
+        ...(hasTransposed ? { sheetTransposed: turns.map(turn => turn !== undefined) } : {}),
+        ...(hasHeaderColumns ? { sheetHeaderColumns: turns.map(turn => turn?.headerColumn ?? null) } : {}),
         format: 'xlsx',
         suggestedName,
         ...(singleSuggested?.suffix ? { suggestedSuffix: singleSuggested.suffix } : {})
@@ -2206,14 +2232,14 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (this.disposed) return undefined
     if (result.ok) {
       if (!result.value) return undefined
-      const { rows, truncatedCells, fileName, sheets, xlsxRowsTruncated, xlsxColumnsTruncated } = result.value
+      const { rows, truncatedCells, fileName, sheets, capped, xlsxRowsTruncated, xlsxColumnsTruncated } = result.value
       const sheetCount = sheets ?? selected.length
       const lead = sheetCount > 1
         ? `Saved ${formatCount(sheetCount)} sheets (${formatCount(rows)} ${plural(rows, 'row')}) to ${fileName}.`
-        : `Saved ${formatCount(rows)} ${plural(rows, 'row')} to ${fileName}.`
+        : `Saved ${formatCount(rows)} ${plural(rows, 'row')}${singleTurned ? ' as columns' : ''} to ${fileName}.`
       const skippedWindowed = windowed > 0 ? ` Skipped ${formatCount(windowed)} windowed BigQuery ${plural(windowed, 'result')}.` : ''
       const cappedSheets = skippedCap > 0 ? ` Exported the first ${excelMaxSheets} of ${formatCount(sameGen.length)} results.` : ''
-      const text = `${lead}${truncatedClause(truncatedCells)}${xlsxTruncatedClause(xlsxRowsTruncated, xlsxColumnsTruncated)}${skippedWindowed}${cappedSheets}`
+      const text = `${lead}${truncatedClause(truncatedCells)}${cappedClause(capped)}${xlsxTruncatedClause(xlsxRowsTruncated, xlsxColumnsTruncated)}${skippedWindowed}${cappedSheets}`
       this.events.emit({ type: 'results.saved', ...source, text })
       return undefined
     }

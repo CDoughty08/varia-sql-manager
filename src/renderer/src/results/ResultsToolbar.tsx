@@ -93,7 +93,8 @@ function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled
 }
 
 /**
- * How the results toolbar gives way in a narrow pane, in order: Tabs goes (it is in the ⋯ menu and the Window menu), the
+ * How the results toolbar gives way in a narrow pane, in order: Export All Results to Excel and Tabs go (both are in the
+ * ⋯ menu, and Tabs is also in the Window menu), the
  * groups tighten (no icons beside them, the search box's magnifier and Previous and Next go: Enter, Shift+Enter and F3 still
  * step), then Transposed, Headers and Compare, then Sort text by, White space, and the Show group. The search field never
  * narrows past its placeholder until every group has folded; only then does it give up width. Search, Close Results
@@ -211,7 +212,7 @@ function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) =>
         if (element.dataset.fold) element.dataset.fold = ''
         availNormal = availableWidth(head, element, view, headDisplay)
         const need0 = element.scrollWidth
-        const need1 = Math.max(0, need0 - widthWithGap(element, view, '.results-layout'))
+        const need1 = Math.max(0, need0 - widthWithGap(element, view, '.results-layout, .results-export'))
         normalNeeds = [need0, need1]
         normalOverflowing = need0 > availNormal + 0.5
         avail = availNormal
@@ -608,7 +609,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     </div>
     <span className="results-divider results-show" aria-hidden="true" />
     <div className="results-segments" role="group" aria-label="Results">
-      <button type="button" className="results-icon-toggle results-compare" aria-label="Export All Results to Excel" tabIndex={-1} disabled={!canExportExcel}
+      <button type="button" className="results-icon-toggle results-export" aria-label="Export All Results to Excel" tabIndex={-1} disabled={!canExportExcel}
         title={exportExcelTitle} onClick={() => void commands.execute('output.exportAllExcel', closeArgs, 'toolbar')}><Icon name="export" /></button>
       <button type="button" className="results-icon-toggle results-layout" aria-label="Tabs" aria-pressed={tabs} tabIndex={-1}
         title="Tabs: show one result at a time, under a row of tabs, with its Table and Pivot as view tabs; off, every result is stacked"

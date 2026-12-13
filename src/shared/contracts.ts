@@ -1143,9 +1143,11 @@ export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json' | 'sqlIn' 
 export interface ResultsCopyRequest { jobId: string; generation: number; resultId: number; headers: boolean; parts: readonly CopyPart[]; format?: CopyFormat; dialect?: SqlDialect; tableName?: string; distinct?: boolean; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** Save Results As: main shows the save dialog (the renderer never supplies a path) and runs results.export.
  *  `transposed` and `headerColumn` are as a copy's. For multi-sheet Excel export, `resultIds` (1-64 distinct ids, first
- *  equal to `resultId`) and optional `sheetNames` export multiple in-memory result sets into one `.xlsx` workbook. */
+ *  equal to `resultId`), optional `sheetNames`, optional per-sheet `viewIds`, and optional per-sheet `sheetTransposed` /
+ *  `sheetHeaderColumns` export multiple in-memory result sets into one `.xlsx` workbook. `windowed` marks a remote
+ *  BigQuery result whose save dialog excludes Excel (`.xlsx`). */
 /** `suggestedSuffix` ends `suggestedName` and tells results apart ('-Result2-Pivot'): main never cuts it when it shortens the name. */
-export interface ResultsSaveRequest { jobId: string; generation: number; resultId: number; resultIds?: readonly number[]; sheetNames?: readonly string[]; format?: ResultsExportFormat; suggestedName: string; suggestedSuffix?: string; viewId?: number; transposed?: boolean; headerColumn?: number }
+export interface ResultsSaveRequest { jobId: string; generation: number; resultId: number; resultIds?: readonly number[]; sheetNames?: readonly string[]; viewIds?: readonly (number | null)[]; sheetTransposed?: readonly boolean[]; sheetHeaderColumns?: readonly (number | null)[]; format?: ResultsExportFormat; suggestedName: string; suggestedSuffix?: string; viewId?: number; transposed?: boolean; headerColumn?: number; windowed?: boolean }
 /** `rows`: the result's rows written. `partial`: the set was still open, so open-ended selections ended at the rows stored
  *  then. `capped`: the rows a transposed copy or save left out, for lying past the rows a transposed grid draws (0 otherwise).
  *  `sheets`, `xlsxRowsTruncated`, and `xlsxColumnsTruncated` report multi-sheet Excel workbooks and Excel sheet bounds. */
@@ -1163,7 +1165,7 @@ export interface ResultsJobProgress { jobId: string; kind: 'copy' | 'save'; rows
 export interface ResultsCopyParams { resultId: number; parts: readonly CopyPart[]; headers: boolean; eol: 'crlf' | 'lf'; maxBytes: number; format?: CopyFormat; dialect?: SqlDialect; tableName?: string; distinct?: boolean; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** `temporaryId` (32 hex digits) names the file written beside the target, `.varia-{temporaryId}.tmp`, which main removes
  *  if the backend dies before it does. */
-export interface ResultsExportParams { resultId: number; resultIds?: readonly number[]; sheetNames?: readonly string[]; path: string; format: ResultsExportFormat; headers: boolean; nullText: 'empty' | 'NULL'; temporaryId: string; viewId?: number; transposed?: boolean; headerColumn?: number }
+export interface ResultsExportParams { resultId: number; resultIds?: readonly number[]; sheetNames?: readonly string[]; viewIds?: readonly (number | null)[]; sheetTransposed?: readonly boolean[]; sheetHeaderColumns?: readonly (number | null)[]; path: string; format: ResultsExportFormat; headers: boolean; nullText: 'empty' | 'NULL'; temporaryId: string; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** One Object Explorer node. Labels are SSMS's text (≤ 300), sublabels the "(…)" part (≤ 200), detail tooltip-only facts
  *  (≤ 512); `created` is server local time, `yyyy-MM-ddTHH:mm:ss`; `database`, a database node's runtime state as listed;
  *  `connectDenied`, a login denied CONNECT SQL (its status says `disabled` when it is disabled too). */

@@ -1464,7 +1464,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .results-search-sep { background: CanvasText; forced-color-adjust: none; }
   .results-search > button:disabled { color: GrayText; opacity: 1; }
 }
-.results-toolbar[data-fold~="layout"] .results-layout { display: none; }
+.results-toolbar[data-fold~="layout"] .results-layout, .results-toolbar[data-fold~="layout"] .results-export { display: none; }
 .output-toolbar:has(> .results-toolbar[data-fold~="tight"]) { gap: 4px; }
 .output-toolbar:has(> :where(.results-toolbar[data-fold~="tight"])) .output-views button { padding: 0 6px; }
 .results-toolbar[data-fold~="tight"] { gap: 1px; padding-left: 6px; }

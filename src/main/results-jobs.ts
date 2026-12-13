@@ -250,7 +250,7 @@ export class ResultsJobHost {
       // '{tab}-Result{n}-Pivot', '{tab}-Open orders' (save-names.ts): a long name gives way, never the suffix that tells
       // results apart. A request without one keeps a '-Result{n}' it ends in, as before suffixes were sent.
       const suffix = request.suggestedSuffix ?? /-Result\d+$/.exec(request.suggestedName)?.[0] ?? ''
-      const chosen = await this.chooseFile(request.suggestedName, suffix, multiIds !== undefined ? 'xlsx' : request.format, multiIds !== undefined)
+      const chosen = await this.chooseFile(request.suggestedName, suffix, multiIds !== undefined ? 'xlsx' : request.format, multiIds !== undefined, !request.windowed)
       if (!chosen) return null
       const { path, format } = chosen
       fileName = basename(path)
@@ -270,6 +270,9 @@ export class ResultsJobHost {
         resultId,
         ...(multiIds !== undefined ? { resultIds: multiIds } : {}),
         ...(format === 'xlsx' && request.sheetNames !== undefined ? { sheetNames: request.sheetNames } : {}),
+        ...(format === 'xlsx' && request.viewIds !== undefined ? { viewIds: request.viewIds } : {}),
+        ...(format === 'xlsx' && request.sheetTransposed !== undefined ? { sheetTransposed: request.sheetTransposed } : {}),
+        ...(format === 'xlsx' && request.sheetHeaderColumns !== undefined ? { sheetHeaderColumns: request.sheetHeaderColumns } : {}),
         path,
         format,
         headers,
@@ -341,11 +344,14 @@ export class ResultsJobHost {
   }
 
   /** Save Results As's dialog for backend results: the last folder and format first, the name cut to fit without losing
-   *  `suffix`. Multi-sheet workbook exports restrict the picker to Excel Workbook (*.xlsx). */
-  private async chooseFile(suggestedName: string, suffix: string, format?: ResultsExportFormat, xlsxOnly = false): Promise<{ path: string; format: ResultsExportFormat } | undefined> {
-    const requested: ResultsExportFormat = xlsxOnly ? 'xlsx' : (format ?? this.lastFormat ?? 'csv')
+   *  `suffix`. Multi-sheet workbook exports restrict the picker to Excel Workbook (*.xlsx); windowed BigQuery results
+   *  exclude `.xlsx` and fall back to `csv` when `lastFormat` was `xlsx`. */
+  private async chooseFile(suggestedName: string, suffix: string, format?: ResultsExportFormat, xlsxOnly = false, allowXlsx = true): Promise<{ path: string; format: ResultsExportFormat } | undefined> {
+    const allowed: readonly ResultsExportFormat[] = xlsxOnly ? ['xlsx'] : allowXlsx ? exportFormats : localFormats
+    const remembered = allowXlsx ? this.lastFormat : (isLocalSaveFormat(this.lastFormat) ? this.lastFormat : undefined)
+    const requested: ResultsExportFormat = xlsxOnly ? 'xlsx' : (format && allowed.includes(format) ? format : remembered ?? 'csv')
     const name = sanitizeFileName(suggestedName.slice(0, suggestedName.length - suffix.length) + '.' + extensions[requested], suffix)
-    const order: readonly ResultsExportFormat[] = xlsxOnly ? ['xlsx'] : [requested, ...exportFormats.filter(item => item !== requested)]
+    const order: readonly ResultsExportFormat[] = xlsxOnly ? ['xlsx'] : [requested, ...allowed.filter(item => item !== requested)]
     const selection = await this.deps.showSaveDialog({
       title: xlsxOnly ? 'Export All Results to Excel' : 'Save Grid Results',
       defaultPath: join(this.lastDir ?? this.deps.documentsDir(), name),
@@ -354,7 +360,8 @@ export class ResultsJobHost {
     })
     if (selection.canceled || !selection.filePath) return undefined
     // No extension is appended: the dialog's overwrite confirmation was for exactly this path.
-    return { path: selection.filePath, format: xlsxOnly ? 'xlsx' : (formatFromPath(selection.filePath) ?? requested) }
+    const detected = formatFromPath(selection.filePath)
+    return { path: selection.filePath, format: xlsxOnly ? 'xlsx' : (detected && allowed.includes(detected) ? detected : requested) }
   }
 
   /** Save Results As's dialog for local tables (Peek, Properties, Live grids): strictly CSV/TSV/JSON, falling back to

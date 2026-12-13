@@ -2051,9 +2051,9 @@ and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
   (`capped` 0 unless transposed; `nullsOmitted` present when `> 0`). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
   (`INVALID_PARAMS`).
 - **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json' | 'xlsx', headers, nullText: 'empty' | 'NULL', temporaryId,
-  viewId?, transposed?, headerColumn?, resultIds?, sheetNames? }`** (unary; answer includes `capped`, plus optional `sheets`, `xlsxRowsTruncated`, `xlsxColumnsTruncated` for `.xlsx`). The path must be fully qualified, without
+  viewId?, transposed?, headerColumn?, resultIds?, sheetNames?, viewIds?, sheetTransposed?, sheetHeaderColumns? }`** (unary; answer includes `capped`, plus optional `sheets`, `xlsxRowsTruncated`, `xlsxColumnsTruncated` for `.xlsx`). The path must be fully qualified, without
   NUL or a `\\.\` / `\\?\` prefix, and `temporaryId` 32 hex digits from main (`INVALID_PARAMS`); the set must be complete
-  (`RESULT_OPEN`). For `format: 'xlsx'`, `XlsxWriter` streams OOXML via BCL `ZipArchive` + `XmlWriter` over a 64 KiB buffered synchronous `FileStream` on a background worker, supports 1–64 distinct `resultIds` (leased in canonical ascending `resultId` order, refusing windowed BigQuery sets with `REMOTE_RESULT` and releasing all leases on partial failure) with optional `sheetNames` (≤ 128 chars each), defends against formula injection (`quotePrefix="1"`), escapes XML 1.0 controls and `_xHHHH_` literals, and enforces Excel's 1,048,576-row / 16,384-column bounds with explicit truncation counts. It writes `{folder}/.varia-{temporaryId}.tmp` (`CreateNew`, `FileShare.None`, 1 MiB chunks for text formats), checking
+  (`RESULT_OPEN`). For `format: 'xlsx'`, `XlsxWriter` streams OOXML via BCL `ZipArchive` + `XmlWriter` over a 64 KiB buffered synchronous `FileStream` on a background worker, supports 1–64 distinct `resultIds` (leased in canonical ascending `resultId` order, refusing windowed BigQuery sets with `REMOTE_RESULT` and releasing all leases on partial failure) with optional `sheetNames` (≤ 128 chars each), per-sheet `viewIds`, and per-sheet `sheetTransposed`/`sheetHeaderColumns`, defends against formula injection (`quotePrefix="1"`), escapes XML 1.0 controls and `_xHHHH_` literals, preserves CR characters, and enforces Excel's 1,048,576-row / 16,384-column bounds with explicit truncation counts. It writes `{folder}/.varia-{temporaryId}.tmp` (`CreateNew`, `FileShare.None`, 1 MiB chunks for text formats), checking
   cancellation per page, flushes,
   and renames it over the target (a symlink is replaced, not followed), never touching the target before. A replaced file
   keeps its permissions (Unix: created with the target's mode, never wider, and set to it exactly; a file replacing a
@@ -2070,7 +2070,7 @@ and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
   rowsTotal, bytes }` at most 4 a second, a save's with `fileName` (never the path), the first as the dialog closes.
 - **Main (`ResultsJobHost`).** `varia:results-copy { jobId, generation, resultId, headers, parts, viewId?, transposed?,
   headerColumn? }` and `varia:results-save { jobId, generation, resultId, format?, suggestedName ≤ 128, suggestedSuffix?, viewId?,
-  transposed?, headerColumn? }` are `trusted()`, strictly validated, and checked against
+  transposed?, headerColumn?, resultIds?, sheetNames?, viewIds?, sheetTransposed?, sheetHeaderColumns?, windowed? }` are `trusted()`, strictly validated, and checked against
   `ResultsPortHost.owns(generation, resultId)` and the ready generation (`RESULT_UNAVAILABLE`). A copy decodes with a
   streaming `TextDecoder`, regrants credit, cancels with `TOO_LARGE` past 64 MiB + 1 MiB, and writes the clipboard once on
   the RESPONSE unless cancelled (then `CANCELLED`); a new copy cancels the running one. One save at a time (`JOB_BUSY`):

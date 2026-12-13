@@ -4,6 +4,7 @@ import { exportDefaults, formatFromPath, jobSentences, ResultsJobHost, type JobH
 import { BackendError, sentences } from '../src/main/backend/errors'
 import { resultsSaveRequestSchema } from '../src/main/validation'
 import type { ResultsCopyParams, ResultsExportParams, ResultsJobProgress, ResultsJobResult } from '../src/shared/contracts'
+import type { ResultView } from '../src/renderer/src/results/ResultClient'
 import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -58,8 +59,13 @@ describe('XLSX export validation (resultsSaveRequestSchema)', () => {
       resultId: 1,
       resultIds: sixtyFour,
       sheetNames: sixtyFour.map(n => `Result ${n}`),
+      viewIds: sixtyFour.map(n => (n % 2 === 0 ? n * 10 : null)),
+      sheetTransposed: sixtyFour.map(n => n === 1),
+      sheetHeaderColumns: sixtyFour.map(n => (n === 1 ? 0 : null)),
       format: 'xlsx'
     })).success).toBe(true)
+    expect(resultsSaveRequestSchema.safeParse(saveRequest({ windowed: true })).success).toBe(true)
+    expect(resultsSaveRequestSchema.safeParse(saveRequest({ windowed: true, format: 'csv' })).success).toBe(true)
   })
 
   it('rejects empty, >64, duplicate, mismatched, or invalid multi-sheet requests', () => {
@@ -75,7 +81,19 @@ describe('XLSX export validation (resultsSaveRequestSchema)', () => {
       saveRequest({ resultId: 1, resultIds: [1, 2], format: 'xlsx', transposed: true }),
       saveRequest({ resultId: 1, resultIds: [1, 2], format: 'xlsx', sheetNames: ['OnlyOne'] }),
       saveRequest({ resultId: 1, resultIds: [1, 2], format: 'xlsx', sheetNames: ['A', 'x'.repeat(129)] }),
-      saveRequest({ resultId: 1, resultIds: [1, 2], format: 'xlsx', sheetNames: ['A', 'bad\0name'] })
+      saveRequest({ resultId: 1, resultIds: [1, 2], format: 'xlsx', sheetNames: ['A', 'bad\0name'] }),
+      saveRequest({ resultId: 1, resultIds: [1, 2], format: 'xlsx', viewIds: [5] }),
+      saveRequest({ resultId: 1, resultIds: [1, 2], format: 'xlsx', viewIds: [0, null] }),
+      saveRequest({ resultId: 1, resultIds: [1], format: 'xlsx', viewId: 5, viewIds: [5] }),
+      saveRequest({ resultId: 1, format: 'csv', viewIds: [5] }),
+      saveRequest({ resultId: 1, viewIds: [5] }),
+      saveRequest({ resultId: 1, sheetTransposed: [true] }),
+      saveRequest({ resultId: 1, resultIds: [1, 2], format: 'xlsx', sheetTransposed: [true] }),
+      saveRequest({ resultId: 1, resultIds: [1, 2], format: 'xlsx', sheetHeaderColumns: [0, null] }),
+      saveRequest({ resultId: 1, resultIds: [1, 2], format: 'xlsx', sheetTransposed: [false, true], sheetHeaderColumns: [0, null] }),
+      saveRequest({ resultId: 1, windowed: true, format: 'xlsx' }),
+      saveRequest({ resultId: 1, windowed: true, resultIds: [1] }),
+      saveRequest({ resultId: 1, windowed: true, sheetNames: ['Sheet1'] })
     ]
     for (const candidate of invalid) {
       expect(resultsSaveRequestSchema.safeParse(candidate).success, JSON.stringify(candidate)).toBe(false)
@@ -140,6 +158,37 @@ describe('ResultsJobHost XLSX & LocalSaveFormat separation', () => {
     expect(localResult).toEqual({ fileName: 'local.xlsx', format: 'csv', rows: 1 })
   })
 
+  it('drops .xlsx from Save Results As for windowed BigQuery results and falls back to csv after an Excel export', async () => {
+    const paths = ['/home/me/Documents/all.xlsx', '/home/me/Documents/windowed.xlsx']
+    const dialog = vi.fn<JobHostDeps['showSaveDialog']>(async () => ({ canceled: false, filePath: paths.shift() }))
+    const { jobs, calls } = host({ showSaveDialog: dialog })
+
+    // First run Export All as .xlsx so lastFormat becomes 'xlsx'.
+    const first = jobs.save(saveRequest({ resultId: 1, resultIds: [1, 2], sheetNames: ['A', 'B'], format: 'xlsx' }))
+    await settle()
+    calls[0].resolve({ ...done, sheets: 2 })
+    await first
+
+    // Next save a windowed BigQuery result: dialog must exclude .xlsx and default to .csv.
+    const second = jobs.save(saveRequest({ resultId: 9, suggestedName: 'BQ-Result1', windowed: true }))
+    await settle()
+    expect(dialog.mock.calls[1][0]).toEqual({
+      title: 'Save Grid Results',
+      defaultPath: join('/home/me/Documents', 'BQ-Result1.csv'),
+      filters: [
+        { name: 'CSV (Comma delimited)', extensions: ['csv'] },
+        { name: 'Text (Tab delimited)', extensions: ['txt', 'tsv'] },
+        { name: 'JSON', extensions: ['json'] },
+        { name: 'All Files', extensions: ['*'] }
+      ],
+      properties: ['showOverwriteConfirmation', 'createDirectory']
+    })
+    // Even if the user typed .xlsx manually, windowed saves fall back to 'csv' instead of hitting RemoteRefused.
+    expect(calls[1].params).toMatchObject({ resultId: 9, format: 'csv', nullText: exportDefaults.nullText.csv })
+    calls[1].resolve(done)
+    expect(await second).toMatchObject({ fileName: 'windowed.xlsx', format: 'csv' })
+  })
+
   it('checks owns() for EVERY ID in resultIds both before and after chooseFile', async () => {
     // Pre-dialog check: 3rd ID not owned -> dialog never opens, export never called.
     const ownedPre = new Set([1, 2])
@@ -168,7 +217,7 @@ describe('ResultsJobHost XLSX & LocalSaveFormat separation', () => {
     })))).toMatchObject({ code: 'RESULT_UNAVAILABLE', message: jobSentences.closedBeforeSave })
     expect(post.calls).toEqual([])
 
-    // Happy path: multi-sheet export restricts dialog to Excel Workbook and forwards resultIds + sheetNames.
+    // Happy path: multi-sheet export restricts dialog to Excel Workbook and forwards resultIds, sheetNames, viewIds, and per-sheet transposed flags.
     const ownedOk = new Set([10, 20])
     const ok = host({
       owns: (_gen, id) => ownedOk.has(id),
@@ -178,6 +227,9 @@ describe('ResultsJobHost XLSX & LocalSaveFormat separation', () => {
       resultId: 10,
       resultIds: [10, 20],
       sheetNames: ['Orders', 'Items'],
+      viewIds: [77, null],
+      sheetTransposed: [false, true],
+      sheetHeaderColumns: [null, 1],
       format: 'xlsx',
       suggestedName: 'Report'
     }))
@@ -192,6 +244,9 @@ describe('ResultsJobHost XLSX & LocalSaveFormat separation', () => {
       resultId: 10,
       resultIds: [10, 20],
       sheetNames: ['Orders', 'Items'],
+      viewIds: [77, null],
+      sheetTransposed: [false, true],
+      sheetHeaderColumns: [null, 1],
       format: 'xlsx',
       path: '/x/workbook.xlsx'
     })
@@ -251,5 +306,62 @@ describe('Renderer output.exportAllExcel command and ResultsService.saveAllAsExc
     expect(savedEvents).toEqual([
       "Saved 2 sheets (10 rows) to Quarterly.xlsx. Truncated 5 rows past Excel's 1,048,576-row limit. Skipped 1 windowed BigQuery result."
     ])
+  })
+
+  it('honours per-sheet views and transposed state in saveAllAsExcel, refuses while a sort is running, and flags windowed saves', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const tab = f.documents.create('Views.sql', 'SELECT 1; SELECT 2;', 'master')
+
+    // Windowed BigQuery saveAs sends windowed: true so main excludes .xlsx.
+    const win = descriptor(20, { index: 0, residence: 'remote', rowsTotal: 500_000, rowsAvailable: 500_000, rowsStored: 0 })
+    f.results.begin(tab.id, 'q-win')
+    f.resultClient.emit('q-win', { type: 'resultSet.opened', descriptor: win })
+    await f.results.finish(tab.id, 'q-win', { summary: summaryOf([win]) })
+    f.api.saveResults.mockResolvedValueOnce({ ok: true, value: { rows: 500_000, bytes: 1024, truncatedCells: 0, partial: false, capped: 0, fileName: 'Views-Result1.csv', format: 'csv' } })
+    const winKey = f.results.getSnapshot()[tab.id].sets[0].key
+    expect(await f.results.saveAs(tab.id, winKey, 'Views')).toBeUndefined()
+    expect(f.api.saveResults).toHaveBeenLastCalledWith(expect.objectContaining({ resultId: 20, windowed: true }))
+
+    // Two in-memory results: result 1 sorted (viewId 42), result 2 transposed with headerColumn 0.
+    const m1 = descriptor(21, { index: 0, rowsRead: 100, rowsStored: 100, rowsAvailable: 100 })
+    const m2 = descriptor(22, { index: 1, rowsRead: 5, rowsStored: 5, rowsAvailable: 5 })
+    f.results.begin(tab.id, 'q-views')
+    for (const d of [m1, m2]) f.resultClient.emit('q-views', { type: 'resultSet.opened', descriptor: d })
+    await f.results.finish(tab.id, 'q-views', { summary: summaryOf([m1, m2]) })
+    const [s1, s2] = f.results.getSnapshot()[tab.id].sets
+    const h1 = f.resultClient.handle(21)!
+
+    // While sort is running on result 1, saveAllAsExcel refuses cleanly without calling saveResults.
+    let resolveSort!: (view: ResultView) => void
+    h1.sort.mockReturnValueOnce(new Promise<ResultView>(resolve => { resolveSort = resolve }))
+    f.results.sortBy(tab.id, s1.key, 0, 'descending')
+    const refused = await f.results.saveAllAsExcel(tab.id, 'Views')
+    expect(refused).toBe('Save the results after they are sorted.')
+    expect(f.api.saveResults).toHaveBeenCalledTimes(1)
+
+    // Complete sort (filtered down to 10 rows) and transpose result 2 with column 0 as headers.
+    const sortedView: ResultView = {
+      ...h1, base: h1, viewId: 42, keys: [{ column: 0, descending: true, mode: 'value' }], filters: [],
+      rows: 10, baseRows: 100, complete: true, approximate: false, close: vi.fn(async () => {})
+    }
+    resolveSort(sortedView)
+    await vi.waitFor(() => expect(f.results.sortOf(tab.id, s1.key)?.view).toBe(sortedView))
+    f.results.viewShown(tab.id, s1.key, sortedView)
+    expect(f.results.setOrientation(tab.id, s2.key, { transposed: true, headerColumn: 0 })).toBe(true)
+
+    f.api.saveResults.mockResolvedValueOnce({
+      ok: true,
+      value: { rows: 15, bytes: 2048, truncatedCells: 0, partial: false, capped: 0, sheets: 2, fileName: 'Views.xlsx', format: 'xlsx' }
+    })
+    expect(await f.results.saveAllAsExcel(tab.id, 'Views')).toBeUndefined()
+    expect(f.api.saveResults).toHaveBeenLastCalledWith(expect.objectContaining({
+      resultId: 21,
+      resultIds: [21, 22],
+      viewIds: [42, null],
+      sheetTransposed: [false, true],
+      sheetHeaderColumns: [null, 0],
+      format: 'xlsx'
+    }))
   })
 })

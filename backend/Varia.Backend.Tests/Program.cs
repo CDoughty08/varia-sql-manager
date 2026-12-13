@@ -84,6 +84,11 @@ if (args is [RoomPoolBench.Argument])
     RoomPoolBench.Run();
     return;
 }
+if (args is [XlsxExportBench.Argument, ..])
+{
+    await XlsxExportBench.RunAsync(args);
+    return;
+}
 // The pivot benchmark, run by hand (docs/pivot-performance-findings.md): measures only, no checks.
 if (args is [PivotBench.Argument, ..])
 {

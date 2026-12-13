@@ -450,7 +450,7 @@ internal sealed class ResultJobs(ResultStore store)
         var format = args.Format switch { "csv" => TextFormat.Csv, "tsv" => TextFormat.Tsv, "json" => TextFormat.Json, _ => (TextFormat?)null };
         if (args.ResultId == 0 || format is null || args.NullText is not ("empty" or "NULL") || !IsExportPath(args.Path)
             || args.TemporaryId is not { Length: 32 } || !Guid.TryParseExact(args.TemporaryId, "N", out _) || args.ViewId == 0 || !ValidTurn(args.Transposed, args.HeaderColumn)
-            || args.ResultIds is not null || args.SheetNames is not null)
+            || args.ResultIds is not null || args.SheetNames is not null || args.ViewIds is not null || args.SheetTransposed is not null || args.SheetHeaderColumns is not null)
             throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
         var set = Lease(args.ResultId);
         var leased = true;
@@ -589,6 +589,24 @@ internal sealed class ResultJobs(ResultStore store)
                 if (name is null || name.Length > MaxSheetNameLength || name.Contains('\0'))
                     throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
         }
+        if (args.ViewIds is { } viewIds)
+        {
+            if (args.ViewId is not null || viewIds.Length != ids.Length || viewIds.Any(v => v == 0))
+                throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
+        }
+        if (args.SheetTransposed is { } sheetTransposed)
+        {
+            if (args.Transposed || args.HeaderColumn is not null || sheetTransposed.Length != ids.Length)
+                throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
+        }
+        if (args.SheetHeaderColumns is { } sheetHeaderColumns)
+        {
+            if (args.SheetTransposed is null || sheetHeaderColumns.Length != ids.Length)
+                throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
+            for (var i = 0; i < ids.Length; i++)
+                if (sheetHeaderColumns[i] is { } col && (!args.SheetTransposed[i] || !ValidTurn(true, col)))
+                    throw new RequestException("INVALID_PARAMS", "The export request is invalid.");
+        }
 
         // Lease every requested result in canonical ascending resultId order; release all already-acquired leases on any failure.
         var leasedSets = new List<ResultSetBuffer>(ids.Length);
@@ -610,18 +628,27 @@ internal sealed class ResultJobs(ResultStore store)
                 if (!set.IsComplete) throw new RequestException("RESULT_OPEN", "Save the results after this result set finishes loading.");
                 orderedSets[i] = set;
             }
-            if (orderedSets.Length == 1)
+
+            var sheetViews = new uint?[orderedSets.Length];
+            var sheetTurns = new bool[orderedSets.Length];
+            var sheetHeaders = new int?[orderedSets.Length];
+            for (var i = 0; i < orderedSets.Length; i++)
             {
-                CheckHeaderColumn(orderedSets[0], args.HeaderColumn);
-                if (args.Transposed && orderedSets[0].Kind == "diff")
-                    throw new RequestException("INVALID_PARAMS", "A comparison cannot be saved transposed.");
+                sheetViews[i] = args.ViewIds is not null ? args.ViewIds[i] : (i == 0 ? args.ViewId : null);
+                sheetTurns[i] = args.SheetTransposed is not null ? args.SheetTransposed[i] : (i == 0 && args.Transposed);
+                sheetHeaders[i] = args.SheetHeaderColumns is not null ? args.SheetHeaderColumns[i] : (i == 0 ? args.HeaderColumn : null);
+                if (sheetTurns[i])
+                {
+                    CheckHeaderColumn(orderedSets[i], sheetHeaders[i]);
+                    if (orderedSets[i].Kind == "diff")
+                        throw new RequestException("INVALID_PARAMS", "A comparison cannot be saved transposed.");
+                }
             }
 
             var sources = new Source[orderedSets.Length];
             for (var i = 0; i < orderedSets.Length; i++)
             {
-                var viewId = i == 0 ? args.ViewId : null;
-                sources[i] = SourceOf(orderedSets[i], orderedSets[i].ResultId, viewId, allowUnpackAll: true);
+                sources[i] = SourceOf(orderedSets[i], orderedSets[i].ResultId, sheetViews[i], allowUnpackAll: true);
                 if (sources[i].View is { Complete: false })
                     throw new RequestException("RESULT_OPEN", "Save the results after they are sorted again.");
             }
@@ -652,52 +679,58 @@ internal sealed class ResultJobs(ResultStore store)
                 options.UnixCreateMode = linked;
 
             var token = context?.Token ?? CancellationToken.None;
-            var totalRowsExpected = args.Transposed
-                ? SavedColumns(orderedSets[0]).Length
-                : sources.Sum(s => s.Available);
+            long totalRowsExpected = 0;
+            for (var i = 0; i < sources.Length; i++)
+                totalRowsExpected += sheetTurns[i] ? SavedColumns(orderedSets[i]).Length : sources[i].Available;
             var progress = new Progress(context, totalRowsExpected, ProgressInterval);
 
             var (stats, bytes) = await Task.Run(() =>
             {
                 using var file = new FileStream(temporary, options);
                 if (mode is { } exact && !OperatingSystem.IsWindows()) File.SetUnixFileMode(file.SafeFileHandle, exact);
-                XlsxWriter.WriteStats writeStats;
-                if (args.Transposed)
+                var turners = new List<Turner>();
+                try
                 {
-                    var single = sources[0];
-                    var all = SavedColumns(single.Set);
-                    using var turner = new Turner(single, args.HeaderColumn, args.Headers, token);
-                    var turned = turner.Plan(new Plan(single.Available > 0 ? [(0, single.Available - 1)] : [], all));
-                    var sheetName = args.SheetNames is { Length: > 0 } ? args.SheetNames[0] : (single.Set.ResultName ?? "Result 1");
-                    var transposedSheet = new XlsxWriter.TransposedSheetSource(
-                        single.Set,
-                        sheetName,
-                        turned.Names,
-                        turned.Columns,
-                        turned.Positions.Length,
-                        turned.Capped,
-                        (int pos, out int rowIdx) => turner.PageAt(turned, pos, out rowIdx));
-                    writeStats = XlsxWriter.WriteTransposedWorkbook(file, transposedSheet, args.Headers, token, progress.Report, AfterPage);
-                }
-                else
-                {
-                    var sheetSources = new XlsxWriter.SheetSource[sources.Length];
+                    var workbookSheets = new XlsxWriter.WorkbookSheet[sources.Length];
                     for (var i = 0; i < sources.Length; i++)
                     {
                         var source = sources[i];
                         var requestedName = args.SheetNames is not null
                             ? args.SheetNames[i]
                             : (source.Set.ResultName ?? $"Result {i + 1}");
-                        sheetSources[i] = new XlsxWriter.SheetSource(
-                            source.Set,
-                            source.View,
-                            requestedName,
-                            (first, last) => Pages(source, first, last, token));
+                        if (sheetTurns[i])
+                        {
+                            var all = SavedColumns(source.Set);
+                            var turner = new Turner(source, sheetHeaders[i], args.Headers, token);
+                            turners.Add(turner);
+                            var turned = turner.Plan(new Plan(source.Available > 0 ? [(0, source.Available - 1)] : [], all));
+                            var transposedSheet = new XlsxWriter.TransposedSheetSource(
+                                source.Set,
+                                requestedName,
+                                turned.Names,
+                                turned.Columns,
+                                turned.Positions.Length,
+                                turned.Capped,
+                                (int pos, out int rowIdx) => turner.PageAt(turned, pos, out rowIdx));
+                            workbookSheets[i] = XlsxWriter.WorkbookSheet.ForTransposed(transposedSheet);
+                        }
+                        else
+                        {
+                            workbookSheets[i] = XlsxWriter.WorkbookSheet.ForTabular(new XlsxWriter.SheetSource(
+                                source.Set,
+                                source.View,
+                                requestedName,
+                                (first, last) => Pages(source, first, last, token)));
+                        }
                     }
-                    writeStats = XlsxWriter.WriteWorkbook(file, sheetSources, args.Headers, token, progress.Report, AfterPage);
+                    var writeStats = XlsxWriter.WriteWorkbook(file, workbookSheets, args.Headers, token, progress.Report, AfterPage);
+                    file.Flush(flushToDisk: true);
+                    return (writeStats, file.Length);
                 }
-                file.Flush(flushToDisk: true);
-                return (writeStats, file.Length);
+                finally
+                {
+                    foreach (var turner in turners) turner.Dispose();
+                }
             }, token);
 
             if (replacing && OperatingSystem.IsWindows()) ReplaceFile(temporary, args.Path, Path.Combine(directory, ".varia-" + args.TemporaryId + ".bak"), File.Replace);

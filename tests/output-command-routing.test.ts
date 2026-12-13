@@ -177,7 +177,7 @@ describe('output commands addressed to another query', () => {
 
     expect(await commands.execute('output.exportAllExcel', capture(a), 'menu')).toBe(true)
     expect(saveResults).toHaveBeenCalledTimes(1)
-    expect(saveResults.mock.calls[0][0]).toMatchObject({ format: 'xlsx', resultIds: [1, 2] })
+    expect(saveResults.mock.calls[0][0]).toMatchObject({ format: 'xlsx', resultIds: [1, 2], viewIds: [7, null] })
     const source = { tabId: a, queryId: tab(a).queryId, entry: key, generation: 1, resultId: 1, resultIds: [1, 2] }
     expect(results.hasSaveSource(source)).toBe(true)
 
