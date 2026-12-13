@@ -833,12 +833,24 @@ internal static class GoogleSqlParserChecks
 
             // Round 2 M2: Never cache NestingDepthExceeded — valid SELECT after 127 unclosed IFs inside BEGIN...END must still parse cleanly
             var depthPoisonSql = "BEGIN " + string.Concat(Enumerable.Repeat("IF 1 THEN SELECT 0; ", 127)) + "SELECT 1 AS valid_stmt; END;";
-            var depthPoison = ParseAndAssertRoundTrip(depthPoisonSql, "R2-M2: NestingDepthExceeded must not poison shallower re-parse", expectClean: false);
+            var depthPoison = ParseAndAssertRoundTrip(depthPoisonSql, "R2-M2: unclosed IFs inside BEGIN...END", expectClean: false);
             var m2Block = depthPoison.Statements.SingleOrDefault() as GoogleSqlBeginEndStatement;
             check(m2Block is not null
                 && m2Block.Statements.Count == 128
                 && m2Block.Statements[^1] is GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression },
-                "R2-M2: SELECT 1 AS valid_stmt inside BEGIN...END parses cleanly after 127 unclosed IFs without NestingDepthExceeded cache poisoning");
+                "R2-M2: SELECT 1 AS valid_stmt inside BEGIN...END parses cleanly after 127 unclosed IFs");
+
+            // Round 2 M2b: Even when enough trailing END tokens exist to bypass _remainingEnds and genuinely hit NestingDepthExceeded,
+            // NestingDepthExceeded must not be cached so SELECT 1 AS valid_stmt still parses cleanly at shallower depth.
+            var genuineDepthPoisonSql = depthPoisonSql + " " + string.Concat(Enumerable.Repeat("SELECT CASE WHEN 1=1 THEN 1 END; ", 130));
+            var genuineDepthPoison = ParseAndAssertRoundTrip(genuineDepthPoisonSql, "R2-M2b: genuine NestingDepthExceeded must not poison shallower re-parse", expectClean: false);
+            var m2bBlock = genuineDepthPoison.Statements.FirstOrDefault() as GoogleSqlBeginEndStatement;
+            check(m2bBlock is not null
+                && m2bBlock.Statements.Count == 128
+                && m2bBlock.Statements[^1] is GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression }
+                && genuineDepthPoison.Statements.Count == 131
+                && genuineDepthPoison.Statements.Skip(1).All(s => s is GoogleSqlQueryStatement),
+                "R2-M2b: NestingDepthExceeded is never cached even when trailing ENDs allow full depth descent");
 
             // Round 2 M3: Digit-ending hyphenated project IDs + e<digit>... dataset names alongside float exponents
             const string expVsDatasetSql = """

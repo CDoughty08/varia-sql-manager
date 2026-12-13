@@ -560,11 +560,13 @@ internal static class GoogleSqlParser
         readonly List<GoogleSqlDiagnostic> _diagnostics;
         readonly int _maxDepth;
         readonly int[] _matchingCloseParen;
+        readonly int[] _remainingEnds;
         readonly Dictionary<(int Pos, bool InBlock), GoogleSqlDiagnostic> _failedStatements = [];
         readonly HashSet<(GoogleSqlDiagnosticCode Code, int Start)> _seenDiagnostics = [];
 
         int _pos;
         int _depth;
+        int _openBlocks;
         int _backtrackBudget;
 
         public ParserState(List<GoogleSqlToken> tokens, List<GoogleSqlDiagnostic> diagnostics, int maxDepth)
@@ -586,6 +588,12 @@ internal static class GoogleSqlParser
                 else if (tokens[i].Kind == GoogleSqlTokenKind.CloseParen && openStack.Count > 0)
                     _matchingCloseParen[openStack.Pop()] = i;
             }
+
+            // Precompute suffix count of END keywords in O(N). Every GoogleSQL scripting block requires an END,
+            // so _remainingEnds[i] is a strictly conservative upper bound on simultaneously open blocks from i onward.
+            _remainingEnds = new int[tokens.Count + 1];
+            for (var i = tokens.Count - 1; i >= 0; i--)
+                _remainingEnds[i] = _remainingEnds[i + 1] + (tokens[i].IsKeyword("END") ? 1 : 0);
         }
 
         GoogleSqlToken Current => _pos < _tokens.Count ? _tokens[_pos] : _tokens[^1];
@@ -609,6 +617,31 @@ internal static class GoogleSqlParser
         }
 
         void ExitDepth() => _depth--;
+
+        void EnterBlock()
+        {
+            if (_openBlocks + 1 > _remainingEnds[_pos])
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Unclosed scripting block; expected END.");
+            _openBlocks++;
+        }
+
+        void ExitBlock() => _openBlocks--;
+
+        bool IsScriptingBlockStarterAt(int offset)
+        {
+            var tok = Peek(offset);
+            if (tok.Kind != GoogleSqlTokenKind.Word) return false;
+            if (tok.IsKeyword("IF") || tok.IsKeyword("LOOP") || tok.IsKeyword("WHILE")
+                || tok.IsKeyword("FOR") || tok.IsKeyword("REPEAT") || tok.IsKeyword("CASE"))
+                return true;
+            if (tok.IsKeyword("BEGIN"))
+            {
+                var next = Peek(offset + 1);
+                return !(next.IsKeyword("TRANSACTION") || next.IsKeyword("TRAN")
+                    || next.Kind is GoogleSqlTokenKind.Semicolon or GoogleSqlTokenKind.EndOfFile);
+            }
+            return false;
+        }
 
         ParseFailureException Fail(GoogleSqlDiagnosticCode code, string message, GoogleSqlToken? token = null)
         {
@@ -717,9 +750,25 @@ internal static class GoogleSqlParser
         {
             var stmtStart = _pos;
             var savedDepth = _depth;
+            var savedOpenBlocks = _openBlocks;
 
             if (Current.Kind == GoogleSqlTokenKind.Semicolon)
                 return new GoogleSqlEmptyStatement(Consume(GoogleSqlTokenRole.Punctuation));
+
+            // O(1) non-throwing fast-fail for unclosed scripting blocks when fewer END tokens remain than open blocks require.
+            var blockOffset = IsIdentifierToken(Current, allowReserved: false) && Peek(1).Kind == GoogleSqlTokenKind.Colon ? 2 : 0;
+            if (IsScriptingBlockStarterAt(blockOffset) && _openBlocks + 1 > _remainingEnds[_pos + blockOffset])
+            {
+                var tok = Current;
+                var unclosedDiag = new GoogleSqlDiagnostic(
+                    GoogleSqlDiagnosticCode.MissingToken,
+                    "Unclosed scripting block; expected END.",
+                    tok.Start,
+                    tok.Length,
+                    tok.Line,
+                    tok.Column);
+                return RecoverUnparsedStatement(stmtStart, inBlock, unclosedDiag);
+            }
 
             // Memoize failed (stmtStart, inBlock) positions to prevent O(2^n) backtracking on nested unclosed blocks.
             if (_failedStatements.TryGetValue((stmtStart, inBlock), out var priorReason))
@@ -743,6 +792,7 @@ internal static class GoogleSqlParser
             {
                 _pos = stmtStart;
                 _depth = savedDepth;
+                _openBlocks = savedOpenBlocks;
                 if (_diagnostics.Count > diagStart)
                 {
                     for (var i = diagStart; i < _diagnostics.Count; i++)
@@ -758,6 +808,7 @@ internal static class GoogleSqlParser
                 _backtrackBudget -= rewound;
                 _pos = stmtStart;
                 _depth = savedDepth;
+                _openBlocks = savedOpenBlocks;
                 if (_diagnostics.Count > diagStart)
                 {
                     for (var i = diagStart; i < _diagnostics.Count; i++)
@@ -2421,147 +2472,203 @@ internal static class GoogleSqlParser
 
         GoogleSqlBeginEndStatement ParseBeginEndStatement(GoogleSqlLabelPrefix? label, bool consumeSemicolon = true)
         {
-            var beginKw = ConsumeKeyword("BEGIN");
-            var stmts = ParseBlockBody(() => Current.IsKeyword("END") || Current.IsKeyword("EXCEPTION"));
-
-            GoogleSqlExceptionClause? exceptionClause = null;
-            if (Current.IsKeyword("EXCEPTION"))
+            EnterBlock();
+            try
             {
-                var excKw = Consume(GoogleSqlTokenRole.Keyword);
-                var whenKw = ConsumeKeyword("WHEN");
-                var errKw = ConsumeKeyword("ERROR");
-                var thenKw = ConsumeKeyword("THEN");
-                var handlerStmts = ParseBlockBody(() => Current.IsKeyword("END"));
-                exceptionClause = new(excKw, whenKw, errKw, thenKw, handlerStmts);
-            }
+                var beginKw = ConsumeKeyword("BEGIN");
+                var stmts = ParseBlockBody(() => Current.IsKeyword("END") || Current.IsKeyword("EXCEPTION"));
 
-            var endKw = ConsumeKeyword("END");
-            GoogleSqlToken? endLabel = label is not null && IsIdentifierToken(Current, allowReserved: false)
-                ? Consume(GoogleSqlTokenRole.Label)
-                : null;
-            var semi = consumeSemicolon ? TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation) : null;
-            return new(label, beginKw, stmts, exceptionClause, endKw, endLabel, semi);
+                GoogleSqlExceptionClause? exceptionClause = null;
+                if (Current.IsKeyword("EXCEPTION"))
+                {
+                    var excKw = Consume(GoogleSqlTokenRole.Keyword);
+                    var whenKw = ConsumeKeyword("WHEN");
+                    var errKw = ConsumeKeyword("ERROR");
+                    var thenKw = ConsumeKeyword("THEN");
+                    var handlerStmts = ParseBlockBody(() => Current.IsKeyword("END"));
+                    exceptionClause = new(excKw, whenKw, errKw, thenKw, handlerStmts);
+                }
+
+                var endKw = ConsumeKeyword("END");
+                GoogleSqlToken? endLabel = label is not null && IsIdentifierToken(Current, allowReserved: false)
+                    ? Consume(GoogleSqlTokenRole.Label)
+                    : null;
+                var semi = consumeSemicolon ? TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation) : null;
+                return new(label, beginKw, stmts, exceptionClause, endKw, endLabel, semi);
+            }
+            finally
+            {
+                ExitBlock();
+            }
         }
 
         GoogleSqlIfStatement ParseIfStatement()
         {
-            var ifKw = ConsumeKeyword("IF");
-            var cond = ParseExpression();
-            var thenKw = ConsumeKeyword("THEN");
-            var thenStmts = ParseBlockBody(() => Current.IsKeyword("ELSEIF") || Current.IsKeyword("ELSE") || Current.IsKeyword("END"));
-
-            var elseIfs = new List<GoogleSqlElseIfClause>();
-            while (Current.IsKeyword("ELSEIF"))
+            EnterBlock();
+            try
             {
-                var eifKw = Consume(GoogleSqlTokenRole.Keyword);
-                var eifCond = ParseExpression();
-                var eifThen = ConsumeKeyword("THEN");
-                var eifStmts = ParseBlockBody(() => Current.IsKeyword("ELSEIF") || Current.IsKeyword("ELSE") || Current.IsKeyword("END"));
-                elseIfs.Add(new(eifKw, eifCond, eifThen, eifStmts));
-            }
+                var ifKw = ConsumeKeyword("IF");
+                var cond = ParseExpression();
+                var thenKw = ConsumeKeyword("THEN");
+                var thenStmts = ParseBlockBody(() => Current.IsKeyword("ELSEIF") || Current.IsKeyword("ELSE") || Current.IsKeyword("END"));
 
-            GoogleSqlElseStatementClause? elseClause = null;
-            if (Current.IsKeyword("ELSE"))
+                var elseIfs = new List<GoogleSqlElseIfClause>();
+                while (Current.IsKeyword("ELSEIF"))
+                {
+                    var eifKw = Consume(GoogleSqlTokenRole.Keyword);
+                    var eifCond = ParseExpression();
+                    var eifThen = ConsumeKeyword("THEN");
+                    var eifStmts = ParseBlockBody(() => Current.IsKeyword("ELSEIF") || Current.IsKeyword("ELSE") || Current.IsKeyword("END"));
+                    elseIfs.Add(new(eifKw, eifCond, eifThen, eifStmts));
+                }
+
+                GoogleSqlElseStatementClause? elseClause = null;
+                if (Current.IsKeyword("ELSE"))
+                {
+                    var elseKw = Consume(GoogleSqlTokenRole.Keyword);
+                    var elseStmts = ParseBlockBody(() => Current.IsKeyword("END"));
+                    elseClause = new(elseKw, elseStmts);
+                }
+
+                var endKw = ConsumeKeyword("END");
+                var endIfKw = ConsumeKeyword("IF");
+                var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
+                return new(ifKw, cond, thenKw, thenStmts, elseIfs, elseClause, endKw, endIfKw, semi);
+            }
+            finally
             {
-                var elseKw = Consume(GoogleSqlTokenRole.Keyword);
-                var elseStmts = ParseBlockBody(() => Current.IsKeyword("END"));
-                elseClause = new(elseKw, elseStmts);
+                ExitBlock();
             }
-
-            var endKw = ConsumeKeyword("END");
-            var endIfKw = ConsumeKeyword("IF");
-            var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
-            return new(ifKw, cond, thenKw, thenStmts, elseIfs, elseClause, endKw, endIfKw, semi);
         }
 
         GoogleSqlLoopStatement ParseLoopStatement(GoogleSqlLabelPrefix? label)
         {
-            var loopKw = ConsumeKeyword("LOOP");
-            var stmts = ParseBlockBody(() => Current.IsKeyword("END"));
-            var endKw = ConsumeKeyword("END");
-            var endLoopKw = ConsumeKeyword("LOOP");
-            GoogleSqlToken? endLabel = label is not null && IsIdentifierToken(Current, allowReserved: false)
-                ? Consume(GoogleSqlTokenRole.Label)
-                : null;
-            var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
-            return new(label, loopKw, stmts, endKw, endLoopKw, endLabel, semi);
+            EnterBlock();
+            try
+            {
+                var loopKw = ConsumeKeyword("LOOP");
+                var stmts = ParseBlockBody(() => Current.IsKeyword("END"));
+                var endKw = ConsumeKeyword("END");
+                var endLoopKw = ConsumeKeyword("LOOP");
+                GoogleSqlToken? endLabel = label is not null && IsIdentifierToken(Current, allowReserved: false)
+                    ? Consume(GoogleSqlTokenRole.Label)
+                    : null;
+                var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
+                return new(label, loopKw, stmts, endKw, endLoopKw, endLabel, semi);
+            }
+            finally
+            {
+                ExitBlock();
+            }
         }
 
         GoogleSqlWhileStatement ParseWhileStatement(GoogleSqlLabelPrefix? label)
         {
-            var whileKw = ConsumeKeyword("WHILE");
-            var cond = ParseExpression();
-            var doKw = ConsumeKeyword("DO");
-            var stmts = ParseBlockBody(() => Current.IsKeyword("END"));
-            var endKw = ConsumeKeyword("END");
-            var endWhileKw = ConsumeKeyword("WHILE");
-            GoogleSqlToken? endLabel = label is not null && IsIdentifierToken(Current, allowReserved: false)
-                ? Consume(GoogleSqlTokenRole.Label)
-                : null;
-            var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
-            return new(label, whileKw, cond, doKw, stmts, endKw, endWhileKw, endLabel, semi);
+            EnterBlock();
+            try
+            {
+                var whileKw = ConsumeKeyword("WHILE");
+                var cond = ParseExpression();
+                var doKw = ConsumeKeyword("DO");
+                var stmts = ParseBlockBody(() => Current.IsKeyword("END"));
+                var endKw = ConsumeKeyword("END");
+                var endWhileKw = ConsumeKeyword("WHILE");
+                GoogleSqlToken? endLabel = label is not null && IsIdentifierToken(Current, allowReserved: false)
+                    ? Consume(GoogleSqlTokenRole.Label)
+                    : null;
+                var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
+                return new(label, whileKw, cond, doKw, stmts, endKw, endWhileKw, endLabel, semi);
+            }
+            finally
+            {
+                ExitBlock();
+            }
         }
 
         GoogleSqlForStatement ParseForStatement(GoogleSqlLabelPrefix? label)
         {
-            var forKw = ConsumeKeyword("FOR");
-            var varName = ConsumeIdentifier(GoogleSqlTokenRole.VariableName);
-            var inKw = ConsumeKeyword("IN");
-            var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
-            var query = ParseQueryExpression();
-            var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
-            var doKw = ConsumeKeyword("DO");
-            var stmts = ParseBlockBody(() => Current.IsKeyword("END"));
-            var endKw = ConsumeKeyword("END");
-            var endForKw = ConsumeKeyword("FOR");
-            GoogleSqlToken? endLabel = label is not null && IsIdentifierToken(Current, allowReserved: false)
-                ? Consume(GoogleSqlTokenRole.Label)
-                : null;
-            var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
-            return new(label, forKw, varName, inKw, open, query, close, doKw, stmts, endKw, endForKw, endLabel, semi);
+            EnterBlock();
+            try
+            {
+                var forKw = ConsumeKeyword("FOR");
+                var varName = ConsumeIdentifier(GoogleSqlTokenRole.VariableName);
+                var inKw = ConsumeKeyword("IN");
+                var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
+                var query = ParseQueryExpression();
+                var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+                var doKw = ConsumeKeyword("DO");
+                var stmts = ParseBlockBody(() => Current.IsKeyword("END"));
+                var endKw = ConsumeKeyword("END");
+                var endForKw = ConsumeKeyword("FOR");
+                GoogleSqlToken? endLabel = label is not null && IsIdentifierToken(Current, allowReserved: false)
+                    ? Consume(GoogleSqlTokenRole.Label)
+                    : null;
+                var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
+                return new(label, forKw, varName, inKw, open, query, close, doKw, stmts, endKw, endForKw, endLabel, semi);
+            }
+            finally
+            {
+                ExitBlock();
+            }
         }
 
         GoogleSqlRepeatStatement ParseRepeatStatement(GoogleSqlLabelPrefix? label)
         {
-            var repeatKw = ConsumeKeyword("REPEAT");
-            var stmts = ParseBlockBody(() => Current.IsKeyword("UNTIL") || Current.IsKeyword("END"));
-            var untilKw = ConsumeKeyword("UNTIL");
-            var cond = ParseExpression();
-            var endKw = ConsumeKeyword("END");
-            var endRepeatKw = ConsumeKeyword("REPEAT");
-            GoogleSqlToken? endLabel = label is not null && IsIdentifierToken(Current, allowReserved: false)
-                ? Consume(GoogleSqlTokenRole.Label)
-                : null;
-            var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
-            return new(label, repeatKw, stmts, untilKw, cond, endKw, endRepeatKw, endLabel, semi);
+            EnterBlock();
+            try
+            {
+                var repeatKw = ConsumeKeyword("REPEAT");
+                var stmts = ParseBlockBody(() => Current.IsKeyword("UNTIL") || Current.IsKeyword("END"));
+                var untilKw = ConsumeKeyword("UNTIL");
+                var cond = ParseExpression();
+                var endKw = ConsumeKeyword("END");
+                var endRepeatKw = ConsumeKeyword("REPEAT");
+                GoogleSqlToken? endLabel = label is not null && IsIdentifierToken(Current, allowReserved: false)
+                    ? Consume(GoogleSqlTokenRole.Label)
+                    : null;
+                var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
+                return new(label, repeatKw, stmts, untilKw, cond, endKw, endRepeatKw, endLabel, semi);
+            }
+            finally
+            {
+                ExitBlock();
+            }
         }
 
         GoogleSqlCaseStatement ParseCaseStatement()
         {
-            var caseKw = ConsumeKeyword("CASE");
-            GoogleSqlExpressionNode? inputExpr = Current.IsKeyword("WHEN") || Current.IsKeyword("END") ? null : ParseExpression();
-            var whens = new List<GoogleSqlWhenStatementClause>();
-            while (Current.IsKeyword("WHEN"))
+            EnterBlock();
+            try
             {
-                var wKw = Consume(GoogleSqlTokenRole.Keyword);
-                var cond = ParseExpression();
-                var thenKw = ConsumeKeyword("THEN");
-                var stmts = ParseBlockBody(() => Current.IsKeyword("WHEN") || Current.IsKeyword("ELSE") || Current.IsKeyword("END"));
-                whens.Add(new(wKw, cond, thenKw, stmts));
+                var caseKw = ConsumeKeyword("CASE");
+                GoogleSqlExpressionNode? inputExpr = Current.IsKeyword("WHEN") || Current.IsKeyword("END") ? null : ParseExpression();
+                var whens = new List<GoogleSqlWhenStatementClause>();
+                while (Current.IsKeyword("WHEN"))
+                {
+                    var wKw = Consume(GoogleSqlTokenRole.Keyword);
+                    var cond = ParseExpression();
+                    var thenKw = ConsumeKeyword("THEN");
+                    var stmts = ParseBlockBody(() => Current.IsKeyword("WHEN") || Current.IsKeyword("ELSE") || Current.IsKeyword("END"));
+                    whens.Add(new(wKw, cond, thenKw, stmts));
+                }
+                if (whens.Count == 0)
+                    throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected at least one WHEN clause in CASE statement.");
+                GoogleSqlElseStatementClause? elseClause = null;
+                if (Current.IsKeyword("ELSE"))
+                {
+                    var elseKw = Consume(GoogleSqlTokenRole.Keyword);
+                    var stmts = ParseBlockBody(() => Current.IsKeyword("END"));
+                    elseClause = new(elseKw, stmts);
+                }
+                var endKw = ConsumeKeyword("END");
+                var endCaseKw = ConsumeKeyword("CASE");
+                var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
+                return new(caseKw, inputExpr, whens, elseClause, endKw, endCaseKw, semi);
             }
-            if (whens.Count == 0)
-                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected at least one WHEN clause in CASE statement.");
-            GoogleSqlElseStatementClause? elseClause = null;
-            if (Current.IsKeyword("ELSE"))
+            finally
             {
-                var elseKw = Consume(GoogleSqlTokenRole.Keyword);
-                var stmts = ParseBlockBody(() => Current.IsKeyword("END"));
-                elseClause = new(elseKw, stmts);
+                ExitBlock();
             }
-            var endKw = ConsumeKeyword("END");
-            var endCaseKw = ConsumeKeyword("CASE");
-            var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
-            return new(caseKw, inputExpr, whens, elseClause, endKw, endCaseKw, semi);
         }
 
         GoogleSqlCallStatement ParseCallStatement()
