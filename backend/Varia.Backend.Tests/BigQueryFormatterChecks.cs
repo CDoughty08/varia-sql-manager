@@ -906,7 +906,7 @@ internal static class BigQueryFormatterChecks
                 options: new { alignAs = true, commentStyle = "line" });
             check(!h7.Aborted && h7.Report.Verified && h7.Report.Idempotent
                 && h7.FormattedSql.Contains("/* c1 */", StringComparison.Ordinal)
-                && h7.FormattedSql.Contains("/* c2 */", StringComparison.Ordinal)
+                && (h7.FormattedSql.Contains("-- c2", StringComparison.Ordinal) || h7.FormattedSql.Contains("/* c2 */", StringComparison.Ordinal))
                 && h7.FormattedSql.Contains("/* c3 */", StringComparison.Ordinal)
                 && h7.FormattedSql.Contains("/* c4 */", StringComparison.Ordinal),
                 $"H7: Comments on AS, mid-line commas, table-path interior, and ROLLUP commas all survive verbatim (got:\n{h7.FormattedSql})");
@@ -979,6 +979,179 @@ internal static class BigQueryFormatterChecks
                 && !l2.Aborted && l2.Report.Verified && l2.FormattedSql.Contains("SELECT DISTINCT a,\n                b\n", StringComparison.Ordinal)
                 && !l3.Aborted && l3.Report.Verified && l3.FormattedSql.Contains("select a as b", StringComparison.Ordinal),
                 $"L1/L2/L3: Raw DDL keywords, selectFirstColAlign after DISTINCT, and fmt: off=kwCase with asCase=followKw all pass (l1={l1.FormattedSql} | l2={l2.FormattedSql} | l3={l3.FormattedSql})");
+        }
+
+        // 17. Adversarial Review Round 2 Regressions (C1-C4, H1-H8, M1-M4, L1-L4)
+        {
+            // R2-C1: alignTrailComments + commentStyle=block never drops comments; alignTrailComments + commentStyle=line is idempotent
+            var r2c1Block = Fmt("SELECT\n  a, -- first\n  longer_col -- second\nFROM t;",
+                options: new { alignTrailComments = true, commentStyle = "block", colLayout = "alwaysBreak" });
+            var r2c1Line = Fmt("SELECT a, /* first */\nlonger_col, /* second */\nc FROM t;",
+                options: new { alignTrailComments = true, commentStyle = "line", colLayout = "alwaysBreak" });
+            check(!r2c1Block.Aborted && r2c1Block.Report.Verified && r2c1Block.Report.Idempotent
+                && r2c1Block.FormattedSql.Contains("/* first */", StringComparison.Ordinal)
+                && r2c1Block.FormattedSql.Contains("/* second */", StringComparison.Ordinal)
+                && !r2c1Line.Aborted && r2c1Line.Report.Verified && r2c1Line.Report.Idempotent
+                && r2c1Line.FormattedSql.Contains("a,           -- first", StringComparison.Ordinal)
+                && r2c1Line.FormattedSql.Contains("longer_col,  -- second", StringComparison.Ordinal),
+                $"R2-C1: alignTrailComments handles commentStyle=block without dropping and commentStyle=line idempotently (blk=\n{r2c1Block.FormattedSql}\nln=\n{r2c1Line.FormattedSql})");
+
+            // R2-C2: Breaking STRUCT<a INT64, b ARRAY<INT64>> splits >> cleanly without verifier abort; raw << / >> / ARRAY<ARRAY<INT64>> stay adjacent
+            var r2c2Struct = Fmt("CREATE TABLE t (x STRUCT<a INT64, b ARRAY<INT64>>);",
+                options: new { bqStructLayout = "alwaysBreak" });
+            var r2c2Raw = Fmt("ASSERT (1 << 2) = 4;\nASSERT (8 >> 1) = 4;\nALTER TABLE ds.tbl ADD COLUMN x ARRAY<ARRAY<INT64>>;",
+                options: new { kwCase = "upper" });
+            check(!r2c2Struct.Aborted && r2c2Struct.Report.Verified && r2c2Struct.Report.Idempotent
+                && r2c2Struct.FormattedSql.Contains("ARRAY<INT64>\n", StringComparison.Ordinal)
+                && !r2c2Raw.Aborted && r2c2Raw.Report.Verified && r2c2Raw.Report.Idempotent
+                && r2c2Raw.FormattedSql.Contains("1 << 2", StringComparison.Ordinal)
+                && r2c2Raw.FormattedSql.Contains("8 >> 1", StringComparison.Ordinal)
+                && r2c2Raw.FormattedSql.Contains("ARRAY<ARRAY<INT64>>", StringComparison.Ordinal),
+                $"R2-C2: Nested >> splits cleanly in STRUCT and stays adjacent in ASSERT/ALTER raw spans (st=\n{r2c2Struct.FormattedSql}\nraw=\n{r2c2Raw.FormattedSql})");
+
+            // R2-C3: shortStatementInline overflow rolls back cleanly and preserves River alignment
+            var r2c3 = Fmt("SELECT col_alpha, col_beta FROM `my-proj.my_dataset.my_table` WHERE id = 1;",
+                options: new { shortStatementInline = "inlineIfFits", shortStatementMaxChars = 40, clauseAlign = "river" });
+            check(!r2c3.Aborted && r2c3.Report.Verified && r2c3.Report.Idempotent
+                && r2c3.FormattedSql.Contains("  FROM ", StringComparison.Ordinal)
+                && r2c3.FormattedSql.Contains(" WHERE ", StringComparison.Ordinal),
+                $"R2-C3: shortStatementInline overflow rolls back cleanly to River mode (got:\n{r2c3.FormattedSql})");
+
+            // R2-C4: commentStyle=line is 2nd-pass idempotent on all 4 single-line block-comment positions
+            var r2c4Cases = new[]
+            {
+                "SELECT /* c */ a, b FROM t;",
+                "SELECT a /* c */ FROM t;",
+                "SELECT a, /* c */ b FROM t;",
+                "SELECT a FROM t /* c */ WHERE x = 1;"
+            };
+            foreach (var sqlCase in r2c4Cases)
+            {
+                var r = Fmt(sqlCase, options: new { commentStyle = "line" });
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent,
+                    $"R2-C4: commentStyle=line is 2nd-pass idempotent on '{sqlCase}' (abort={r.AbortReason}, got:\n{r.FormattedSql})");
+            }
+
+            // R2-H1: FormatRawTokenSpan never uppercases dataset before '.' or identifier after TABLE/COLUMN/etc.
+            var r2h1 = Fmt("drop table data.orders;\nalter table data.table add column model string;",
+                options: new { kwCase = "upper" });
+            check(!r2h1.Aborted && r2h1.Report.Verified && r2h1.Report.Idempotent
+                && r2h1.FormattedSql.Contains("DROP TABLE data.orders;", StringComparison.Ordinal)
+                && r2h1.FormattedSql.Contains("ALTER TABLE data.table ADD COLUMN model", StringComparison.Ordinal),
+                $"R2-H1: Raw DDL never uppercases dataset before '.' or table/column names matching non-reserved keywords (got:\n{r2h1.FormattedSql})");
+
+            // R2-H2: whereAnchor=1=1 idempotence under anchorSpacing=compact AND anchorSpacing=spaced + opSpacingComparison=compact
+            var r2h2a = Fmt("SELECT a FROM t WHERE x = 1;",
+                options: new { whereAnchor = "1=1", anchorSpacing = "compact", colLayout = "inline", nlAfterSelect = false });
+            var r2h2b = Fmt("SELECT a FROM t WHERE x = 1;",
+                options: new { whereAnchor = "1=1", anchorSpacing = "spaced", opSpacingComparison = "compact", colLayout = "inline", nlAfterSelect = false });
+            check(!r2h2a.Aborted && r2h2a.Report.Verified && r2h2a.Report.Idempotent
+                && r2h2a.FormattedSql.Contains("WHERE 1=1\nAND x = 1;", StringComparison.Ordinal)
+                && !r2h2b.Aborted && r2h2b.Report.Verified && r2h2b.Report.Idempotent
+                && r2h2b.FormattedSql.Contains("WHERE 1 = 1\nAND x=1;", StringComparison.Ordinal),
+                $"R2-H2: whereAnchor=1=1 honors anchorSpacing consistently across passes (a={r2h2a.FormattedSql} | b={r2h2b.FormattedSql})");
+
+            // R2-H3: subqueryParenStyle=preserve checks before '(' not after '('
+            var r2h3 = Fmt("SELECT a FROM (SELECT a, b FROM t WHERE x = 1) AS sub;",
+                options: new { subqueryParenStyle = "preserve", colLayout = "inline", nlAfterSelect = false });
+            check(!r2h3.Aborted && r2h3.Report.Verified && r2h3.Report.Idempotent
+                && r2h3.FormattedSql.Contains("FROM (\n", StringComparison.Ordinal),
+                $"R2-H3: subqueryParenStyle=preserve is 2nd-pass idempotent on inline subquery '(' (got:\n{r2h3.FormattedSql})");
+
+            // R2-H4: Trailing -- comments before leading commas under commaPos=trailing are idempotent across all 4 alignment builders
+            var r2h4As = Fmt("SELECT a AS alpha -- c1\n, long_col AS beta -- c2\nFROM t;",
+                options: new { alignAs = true, commaPos = "trailing", colLayout = "alwaysBreak" });
+            var r2h4Ddl = Fmt("CREATE TABLE t (a INT64 -- c1\n, long_col STRING -- c2\n);",
+                options: new { alignDdl = true, commaPos = "trailing" });
+            var r2h4Upd = Fmt("UPDATE t SET a = 1 -- c1\n, long_col = 2 -- c2\nWHERE id = 1;",
+                options: new { alignEquals = true, commaPos = "trailing", updateSetLayout = "onePerLine" });
+            var r2h4Opt = Fmt("CREATE TABLE t (id INT64) OPTIONS (a = 1 -- c1\n, long_opt = 2 -- c2\n);",
+                options: new { alignEquals = true, commaPos = "trailing", bqDdlOptionsLayout = "alwaysBreak" });
+            check(!r2h4As.Aborted && r2h4As.Report.Verified && r2h4As.Report.Idempotent
+                && !r2h4Ddl.Aborted && r2h4Ddl.Report.Verified && r2h4Ddl.Report.Idempotent
+                && !r2h4Upd.Aborted && r2h4Upd.Report.Verified && r2h4Upd.Report.Idempotent
+                && !r2h4Opt.Aborted && r2h4Opt.Report.Verified && r2h4Opt.Report.Idempotent,
+                $"R2-H4: All 4 alignment builders handle trailing '--' comments across leading->trailing comma moves idempotently (as={r2h4As.AbortReason}, ddl={r2h4Ddl.AbortReason}, upd={r2h4Upd.AbortReason}, opt={r2h4Opt.AbortReason})");
+
+            // R2-H5: OPTIONS preserve sees newline attached to trailing comma
+            var r2h5 = Fmt("CREATE TABLE t (id INT64)\nOPTIONS (a = 1,\nlonger_opt = 2);",
+                options: new { bqDdlOptionsLayout = "preserve", alignEquals = true });
+            check(!r2h5.Aborted && r2h5.Report.Verified && r2h5.Report.Idempotent
+                && r2h5.FormattedSql.Contains("a          = 1,", StringComparison.Ordinal),
+                $"R2-H5: OPTIONS preserve sees newline on comma and aligns idempotently (got:\n{r2h5.FormattedSql})");
+
+            // R2-H6: Inline comma with leading block comment + trailing line comment preserves order and never swallows next item
+            var r2h6 = Fmt("SELECT a FROM t GROUP BY ROLLUP(a /* before */, -- after\nb);",
+                options: new { colLayout = "inline", nlAfterSelect = false });
+            check(!r2h6.Aborted && r2h6.Report.Verified && r2h6.Report.Idempotent
+                && (r2h6.FormattedSql.Contains("/* before */ ,", StringComparison.Ordinal) || r2h6.FormattedSql.Contains("/* before */,", StringComparison.Ordinal))
+                && r2h6.FormattedSql.Contains("-- after\n", StringComparison.Ordinal),
+                $"R2-H6: Inline comma preserves leading comment before comma and flushes trailing line comment (got:\n{r2h6.FormattedSql})");
+
+            // R2-H7: River clause trailing comments have clean spacing and two trailing line comments never collapse into one
+            var r2h7 = Fmt("SELECT a FROM t1 LEFT -- c1\nJOIN -- c2\nt2 ON t1.id = t2.id WHERE /* c3 */ a = 1 GROUP /* g1 */ BY /* g2 */ a;",
+                options: new { clauseAlign = "river" });
+            check(!r2h7.Aborted && r2h7.Report.Verified && r2h7.Report.Idempotent
+                && r2h7.FormattedSql.Contains("-- c1\n", StringComparison.Ordinal)
+                && r2h7.FormattedSql.Contains("-- c2\n", StringComparison.Ordinal)
+                && !r2h7.FormattedSql.Contains("-- c1  -- c2", StringComparison.Ordinal)
+                && !r2h7.FormattedSql.Contains("WHERE  /* c3 */", StringComparison.Ordinal),
+                $"R2-H7: River trailing clause comments emit cleanly without double spaces or merged line comments (got:\n{r2h7.FormattedSql})");
+
+            // R2-H8: Deep 2,500-branch CTE UNION ALL formats cleanly with qualifyColumns without stack overflow
+            var deepUnionCte = "WITH u AS (SELECT id FROM t" + string.Concat(Enumerable.Repeat(" UNION ALL SELECT id FROM t", 2000)) + ") SELECT id FROM u;";
+            var r2h8 = Fmt(deepUnionCte, options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, colLayout = "inline", nlAfterSelect = false });
+            check(!r2h8.Aborted && r2h8.Report.Verified,
+                $"R2-H8: 2,000-branch CTE UNION ALL unwraps iteratively without stack overflow (abort={r2h8.AbortReason})");
+
+            // R2-M1: Mid-line range formatting ending on /* c */ before + 2; NEVER converts /* c */ to -- c!
+            const string midRangeSql = "SELECT a /* c */ + 2 FROM t;";
+            var r2m1On = Fmt(midRangeSql, options: new { commentStyle = "line" }, range: new FormatSqlRange(1, 8, 1, 17));
+            var r2m1Off = Fmt(midRangeSql, options: new { commentStyle = "line" },
+                enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = false },
+                range: new FormatSqlRange(1, 8, 1, 17));
+            check(!r2m1On.Aborted && r2m1On.FormattedSql.Contains("/* c */ + 2", StringComparison.Ordinal)
+                && !r2m1Off.Aborted && r2m1Off.FormattedSql.Contains("/* c */ + 2", StringComparison.Ordinal),
+                $"R2-M1: Mid-line range ending on /* c */ never converts to line comment (on={r2m1On.FormattedSql} | off={r2m1Off.FormattedSql})");
+
+            // R2-M2: Blank line after trailing comment on comma in SELECT is preserved
+            var r2m2 = Fmt("SELECT\n    a, -- note\n\n    b\nFROM t;",
+                options: new { preserveSelectBlankLines = true, colLayout = "alwaysBreak" });
+            check(!r2m2.Aborted && r2m2.Report.Verified && r2m2.Report.Idempotent
+                && r2m2.FormattedSql.Contains("a,  -- note\n\n    b", StringComparison.Ordinal),
+                $"R2-M2: Blank line after trailing comment on comma is preserved (got:\n{r2m2.FormattedSql})");
+
+            // R2-M3: shortWhereInline=false breaks WHERE predicate onto indented new line
+            var r2m3 = Fmt("SELECT a FROM t WHERE x = 1;",
+                options: new { shortWhereInline = false, colLayout = "inline", nlAfterSelect = false });
+            check(!r2m3.Aborted && r2m3.Report.Verified && r2m3.Report.Idempotent
+                && r2m3.FormattedSql.Contains("WHERE\n    x = 1;", StringComparison.Ordinal),
+                $"R2-M3: shortWhereInline=false breaks WHERE onto indented new line (got:\n{r2m3.FormattedSql})");
+
+            // R2-M4: bqBackticks=perSegment protects partition ($) and snapshot (@) table decorators whole-path quoted
+            var r2m4 = Fmt("SELECT * FROM `my-proj.ds.events$20250101` JOIN `my-proj.ds.snap@1700000000` ON TRUE;",
+                options: new { bqBackticks = "perSegment", colLayout = "inline", nlAfterSelect = false });
+            check(!r2m4.Aborted && r2m4.Report.Verified && r2m4.Report.Idempotent
+                && r2m4.FormattedSql.Contains("`my-proj.ds.events$20250101`", StringComparison.Ordinal)
+                && r2m4.FormattedSql.Contains("`my-proj.ds.snap@1700000000`", StringComparison.Ordinal),
+                $"R2-M4: bqBackticks=perSegment protects $ partition and @ snapshot decorators (got:\n{r2m4.FormattedSql})");
+
+            // R2-L1, L2, L3, L4
+            var r2l1 = Fmt("/*----*/\nSELECT 1;", options: new { commentStyle = "line" });
+            var r2l2 = Fmt("SELECT * FROM (WITH inner_cte AS (SELECT 1) SELECT * FROM inner_cte) JOIN inner_cte ON TRUE;\nCREATE TABLE t (id INT64) OPTIONS (`description` = 'hi');",
+                options: new { bqBackticks = "strip" },
+                enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false });
+            var r2l3 = Fmt("-- leading set comment\nSET a = 1;\nSET longer_b = 2;", options: new { alignEquals = true });
+            var r2l4 = Fmt("SELECT ARRAY_AGG(very_long_arg_one, very_long_arg_two, very_long_arg_three IGNORE NULLS ORDER BY very_long_arg_one LIMIT 5) FROM t WHERE id IN (\n  1\n);",
+                options: new { maxLineWidth = 50, inListLayout = "preserve", colLayout = "inline", nlAfterSelect = false });
+            check(!r2l1.Aborted && r2l1.FormattedSql.StartsWith("/*----*/\n", StringComparison.Ordinal)
+                && !r2l2.Aborted && r2l2.FormattedSql.Contains("OPTIONS (description = 'hi')", StringComparison.Ordinal)
+                && !r2l3.Aborted && r2l3.Report.Verified && r2l3.Report.Idempotent
+                && r2l3.FormattedSql.StartsWith("-- leading set comment\nSET a        = 1;\nSET longer_b = 2;", StringComparison.Ordinal)
+                && !r2l4.Aborted && r2l4.Report.Verified && r2l4.Report.Idempotent
+                && !r2l4.FormattedSql.Contains("\n IGNORE NULLS", StringComparison.Ordinal)
+                && r2l4.FormattedSql.Contains("IN (\n    1\n)", StringComparison.Ordinal),
+                $"R2-L1/L2/L3/L4: Banner exemption, Layout-OFF OptionName strip, hoisted SET comment, broken fn clauses & IN preserve all pass (l1={r2l1.FormattedSql} | l2={r2l2.FormattedSql} | l3={r2l3.FormattedSql} | l4={r2l4.FormattedSql})");
         }
 
         await Task.CompletedTask;

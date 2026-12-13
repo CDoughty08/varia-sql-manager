@@ -378,13 +378,16 @@ internal static class BqRewriteRules
 
     public static HashSet<string>? ExtractQueryOutputColumns(GoogleSqlQueryExpression query)
     {
-        if (query is GoogleSqlWithQueryExpression withQ)
-            return ExtractQueryOutputColumns(withQ.Body);
-        if (query is GoogleSqlParenthesizedQueryExpression parenQ)
-            return ExtractQueryOutputColumns(parenQ.Inner);
-        if (query is GoogleSqlSetOperationExpression setQ)
-            return ExtractQueryOutputColumns(setQ.Left);
-        if (query is not GoogleSqlSelectExpression sel)
+        // H8: Iterative unwrapping (no StackOverflowException on 5,000-branch CTE UNION ALL!)
+        var cur = query;
+        while (true)
+        {
+            if (cur is GoogleSqlWithQueryExpression withQ) { cur = withQ.Body; continue; }
+            if (cur is GoogleSqlParenthesizedQueryExpression parenQ) { cur = parenQ.Inner; continue; }
+            if (cur is GoogleSqlSetOperationExpression setQ) { cur = setQ.Left; continue; }
+            break;
+        }
+        if (cur is not GoogleSqlSelectExpression sel)
             return null;
 
         var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

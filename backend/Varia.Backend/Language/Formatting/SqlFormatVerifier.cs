@@ -268,7 +268,8 @@ internal static class SqlFormatLexer
             {
                 var two = sql.Substring(i, 2);
                 var isMultiOp = two is "<>" or "!=" or "<=" or ">=" or "||" or "::" or "|>" or "=>"
-                    or "+=" or "-=" or "*=" or "/=" or "%=" or "&=" or "|=" or "^=" or "<<" or ">>" or "!<" or "!>";
+                    or "+=" or "-=" or "*=" or "/=" or "%=" or "&=" or "|=" or "^=" or "<<" or "!<" or "!>"
+                    || (two == ">>" && dialect != SqlFormatDialect.BigQuery);
                 if (isMultiOp)
                 {
                     i += 2; col += 2;

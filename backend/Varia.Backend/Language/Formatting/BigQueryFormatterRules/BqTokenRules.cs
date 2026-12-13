@@ -395,11 +395,11 @@ internal static class BqTokenRules
             return origText;
 
         string target;
-        var hasWildcardTable = logicalSegments[^1].Contains('*');
-        if (mode == "always" || (mode == "perSegment" && hasWildcardTable))
+        // M4: Wildcard (`*`), partition (`$`), and snapshot (`@`) table decorators MUST stay whole-path quoted in BigQuery!
+        var hasTableDecorator = logicalSegments[^1].AsSpan().IndexOfAny('*', '$', '@') >= 0;
+        if (mode == "always" || (mode == "perSegment" && hasTableDecorator))
         {
-            // Whole-path BigQuery backticks: `proj.ds.tbl` (never inventing missing prefixes;
-            // wildcard tables like `my-proj.ds.events_*` MUST stay whole-path quoted in BigQuery!)
+            // Whole-path BigQuery backticks: `proj.ds.tbl` (never inventing missing prefixes!)
             target = "`" + string.Join('.', logicalSegments) + "`";
         }
         else if (mode == "perSegment")
@@ -572,7 +572,7 @@ internal static class BqTokenRules
         else if (trivia.Kind == GoogleSqlTriviaKind.BlockComment && updated.Length >= 4 && updated.EndsWith("*/", StringComparison.Ordinal))
         {
             var isSingleLine = updated.AsSpan().IndexOfAny('\r', '\n') < 0;
-            if (isSingleLine && canConvertToLineComment && ctx.IsRuleEnabled("commentStyle") && ctx.Options.CommentStyle == "line")
+            if (isSingleLine && canConvertToLineComment && ctx.IsRuleEnabled("commentStyle") && ctx.Options.CommentStyle == "line" && !IsBannerComment(updated))
             {
                 var body = updated[2..^2].Trim();
                 var marker = ctx.IsRuleEnabled("bqHashComments") && ctx.Options.BqHashComments == "toHash" ? "#" : "--";
@@ -620,6 +620,50 @@ internal static class BqTokenRules
             return inner.Length >= 2 && inner.All(c => c is '*' or '-' or '=');
         }
         return false;
+    }
+
+    /// <summary>
+    /// Pure read-only probe for C1/C4: returns true when <paramref name="trivia"/> is a single-line block comment
+    /// eligible for <c>commentStyle: 'line'</c> conversion (zero mutations to <paramref name="ctx"/>),
+    /// computing both its normalized block form (<paramref name="normBlockText"/>) and its line-comment form (<paramref name="lineText"/>).
+    /// </summary>
+    public static bool TryPlanConvertibleBlockComment(
+        BqFormatContext ctx,
+        GoogleSqlTrivia trivia,
+        out string normBlockText,
+        out string lineText)
+    {
+        normBlockText = trivia.Text;
+        lineText = trivia.Text;
+        if (trivia.Kind != GoogleSqlTriviaKind.BlockComment
+            || trivia.IsUnterminated
+            || ctx.IsSentinelText(trivia.Text)
+            || !ctx.Classes.Normalize
+            || !ctx.IsRuleEnabled("commentStyle")
+            || ctx.Options.CommentStyle != "line")
+            return false;
+
+        var orig = trivia.Text;
+        if (orig.Length < 4 || !orig.EndsWith("*/", StringComparison.Ordinal)) return false;
+        if (orig.AsSpan().IndexOfAny('\r', '\n') >= 0) return false;
+        if (IsBannerComment(orig)) return false;
+
+        var body = orig[2..^2].Trim();
+        var marker = ctx.IsRuleEnabled("bqHashComments") && ctx.Options.BqHashComments == "toHash" ? "#" : "--";
+        if (IsDirectiveLikeCommentBody(body, marker)) return false;
+
+        lineText = body.Length == 0 ? marker : marker + " " + body;
+        if (ctx.IsRuleEnabled("normCommentSpace") && ctx.Options.NormCommentSpace)
+        {
+            var inner = orig[2..^2];
+            if (inner.Length > 0 && (!char.IsWhiteSpace(inner[0]) || !char.IsWhiteSpace(inner[^1])))
+            {
+                var lead = char.IsWhiteSpace(inner[0]) ? "" : " ";
+                var trail = char.IsWhiteSpace(inner[^1]) ? "" : " ";
+                normBlockText = "/*" + lead + inner + trail + "*/";
+            }
+        }
+        return true;
     }
 
     private static bool IsDirectiveLikeCommentBody(string body, string marker)

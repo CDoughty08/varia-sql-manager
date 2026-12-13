@@ -316,7 +316,8 @@ internal sealed class SqlFormatService
                 LineEnding: defaultLineEnding,
                 TrimTrailingWhitespace: behavior.TrimTrailingWhitespace,
                 InsertFinalNewline: !isRange && behavior.InsertFinalNewline,
-                BaseIndent: isRange ? baseIndent : "");
+                BaseIndent: isRange ? baseIndent : "",
+                AllowEofLineComment: allowTrimEndOfSlice);
 
             var astResult = astFormatter.Format(
                 mask.MaskedSql,

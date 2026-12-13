@@ -84,9 +84,8 @@ internal static class BqLayoutHelpers
             }
             for (var i = 0; i < sepToken.TrailingTrivia.Count; i++)
             {
-                var t = sepToken.TrailingTrivia[i];
-                if (t.Kind == GoogleSqlTriviaKind.NewLine) nl++;
-                else if (IsCommentTrivia(t)) return nl >= 2;
+                // M2: Keep counting newlines after trailing comments on the comma (`a, -- note\n\n    b`)!
+                if (sepToken.TrailingTrivia[i].Kind == GoogleSqlTriviaKind.NewLine) nl++;
             }
         }
         if (nextFirst is not null)
@@ -278,6 +277,17 @@ internal static class BqLayoutHelpers
             var isSentinel = ctx.IsSentinelText(tr.Text);
             var isLine = tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment;
             var hasMoreComments = HasCommentAfter(tok.TrailingTrivia, i + 1);
+
+            // C4: For single-line convertible block comments under `commentStyle: 'line'`, defer block-vs-line conversion
+            // to SqlFormatCore.Print (TrailingBlockCommentDoc) so conversion depends on the ACTUAL output newline,
+            // guaranteeing 2nd-pass idempotence on every construct!
+            if (!isSentinel && !hasMoreComments && !sawNewline
+                && BqTokenRules.TryPlanConvertibleBlockComment(ctx, tr, out var normBlk, out var lineForm))
+            {
+                parts.Add(new TrailingBlockCommentDoc(tr.Text, normBlk, lineForm, ctx.Options.TrailCommentGap));
+                continue;
+            }
+
             var followedByNewline = HasNewlineBeforeNextNonWs(tok.TrailingTrivia, i + 1);
             var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: !hasMoreComments && !sawNewline && followedByNewline);
             var nowLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
@@ -379,6 +389,88 @@ internal static class BqLayoutHelpers
             _ => ", "
         };
 
+    /// <summary>
+    /// H6: Emits an inline comma preserving any leading comments BEFORE the comma and trailing comments AFTER the comma
+    /// (flushing trailing line comments with a HardLine so following items are never swallowed into the comment).
+    /// </summary>
+    public static Doc EmitInlineComma(BqFormatContext ctx, GoogleSqlToken? commaTok, GoogleSqlToken? nextTok)
+    {
+        if (commaTok is null || !HasAnyComment(commaTok))
+            return Doc.Text(InlineCommaSuffix(ctx, commaTok, nextTok));
+
+        var lead = EmitLeadingComments(ctx, commaTok);
+        var trail = EmitTrailingComments(ctx, commaTok);
+        var hasLineSuffix = ContainsLineSuffix(trail);
+        if (hasLineSuffix)
+            return Doc.Concat(lead, Doc.Text(","), trail, Doc.HardLine);
+
+        var trailingSpace = ctx.Options.CommaSpacing switch
+        {
+            "none" => "",
+            "preserve" when nextTok is not null => HasHorizontalSpaceBetween(commaTok, nextTok) ? " " : "",
+            _ => " "
+        };
+        return Doc.Concat(lead, Doc.Text(","), trail, trailingSpace.Length > 0 ? Doc.Text(trailingSpace) : Doc.Empty);
+    }
+
+    private static bool ContainsLineSuffix(Doc doc)
+    {
+        if (doc is LineSuffixDoc) return true;
+        if (doc is ConcatDoc c)
+        {
+            for (var i = 0; i < c.Parts.Count; i++)
+                if (ContainsLineSuffix(c.Parts[i])) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// H4: Extracts an optional single trailing line comment (or convertible block comment under <c>commentStyle: 'line'</c>)
+    /// attached to <paramref name="commaTok"/> under <c>commaPos == 'trailing'</c> for alignment tables.
+    /// Returns <see langword="false"/> if the comma has leading comments, multiple comments, non-convertible block comments,
+    /// or if <c>commentStyle == 'block'</c> would turn a line comment into a block comment.
+    /// </summary>
+    public static bool TryExtractAlignableCommaTrailingComment(
+        BqFormatContext ctx,
+        GoogleSqlToken? commaTok,
+        out string? trailingComment)
+    {
+        trailingComment = null;
+        if (commaTok is null || !HasAnyComment(commaTok)) return true;
+        if (HasLeadingComment(commaTok)) return false;
+
+        GoogleSqlTrivia? single = null;
+        for (var i = 0; i < commaTok.TrailingTrivia.Count; i++)
+        {
+            var tr = commaTok.TrailingTrivia[i];
+            if (!IsCommentTrivia(tr)) continue;
+            if (single is not null) return false;
+            single = tr;
+        }
+        if (single is null) return true;
+
+        var trivia = single;
+        if (trivia.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment)
+        {
+            if (ctx.CanNormalize("commentStyle") && ctx.Options.CommentStyle == "block")
+                return false;
+            var formatted = BqTokenRules.FormatComment(ctx, trivia, canConvertToLineComment: true);
+            if (!(formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#')))
+                return false;
+            trailingComment = formatted;
+            return true;
+        }
+
+        if (trivia.Kind == GoogleSqlTriviaKind.BlockComment
+            && BqTokenRules.TryPlanConvertibleBlockComment(ctx, trivia, out _, out _))
+        {
+            trailingComment = BqTokenRules.FormatComment(ctx, trivia, canConvertToLineComment: true);
+            return true;
+        }
+
+        return false;
+    }
+
     /// <summary>Formats a leading comma prefix at the start of a broken line per <c>commaSpacing</c>.</summary>
     public static string LeadingCommaPrefix(BqFormatContext ctx) =>
         ctx.Options.CommaSpacing == "none" ? "," : ", ";
@@ -443,6 +535,15 @@ internal static class BqLayoutHelpers
                     if (t.IsLineComment || t.Value.Contains('\n')) { flatText = ""; return false; }
                     sb.Append(t.Value);
                     break;
+                case TrailingBlockCommentDoc blk:
+                    if (!string.Equals(blk.OriginalText, blk.BlockText, StringComparison.Ordinal))
+                    {
+                        flatText = "";
+                        return false;
+                    }
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(blk.BlockText);
+                    break;
                 case VerbatimDoc v:
                     if (v.Value.Contains('\n')) { flatText = ""; return false; }
                     sb.Append(v.Value);
@@ -475,11 +576,16 @@ internal static class BqLayoutHelpers
     }
 
     /// <summary>
-    /// Extracts an optional single trailing <see cref="LineSuffixDoc"/> from a doc if the rest renders flat,
-    /// enabling alignment tables (<c>alignAs</c>, <c>alignEquals</c>, <c>alignDdl</c>, <c>alignTrailComments</c>)
-    /// to preserve trailing comments cleanly.
+    /// Extracts an optional single trailing <see cref="LineSuffixDoc"/> (or end-of-row <see cref="TrailingBlockCommentDoc"/>)
+    /// from a doc if the rest renders flat, enabling alignment tables (<c>alignAs</c>, <c>alignEquals</c>,
+    /// <c>alignDdl</c>, <c>alignTrailComments</c>) to preserve trailing comments cleanly.
     /// </summary>
-    public static bool TryRenderDocFlatWithSuffix(Doc doc, out string flatText, out string? trailingComment, out int trailingGap)
+    public static bool TryRenderDocFlatWithSuffix(
+        Doc doc,
+        out string flatText,
+        out string? trailingComment,
+        out int trailingGap,
+        List<(string Rule, string Before, string After)>? pendingBlockEdits = null)
     {
         trailingComment = null;
         trailingGap = 2;
@@ -497,6 +603,24 @@ internal static class BqLayoutHelpers
                     if (t.IsLineComment || t.Value.Contains('\n')) { flatText = ""; return false; }
                     sb.Append(t.Value);
                     break;
+                case TrailingBlockCommentDoc blk:
+                {
+                    if (!HasRemainingNonEmpty(stack))
+                    {
+                        if (trailingComment is not null) { flatText = ""; return false; }
+                        trailingComment = blk.LineText;
+                        trailingGap = blk.Gap;
+                        pendingBlockEdits?.Add(("commentStyle", blk.OriginalText, blk.LineText));
+                    }
+                    else
+                    {
+                        if (sb.Length > 0) sb.Append(' ');
+                        sb.Append(blk.BlockText);
+                        if (!string.Equals(blk.OriginalText, blk.BlockText, StringComparison.Ordinal))
+                            pendingBlockEdits?.Add(("normCommentSpace", blk.OriginalText, blk.BlockText));
+                    }
+                    break;
+                }
                 case VerbatimDoc v:
                     if (v.Value.Contains('\n')) { flatText = ""; return false; }
                     sb.Append(v.Value);
@@ -531,6 +655,18 @@ internal static class BqLayoutHelpers
         }
         flatText = sb.ToString();
         return true;
+    }
+
+    private static bool HasRemainingNonEmpty(Stack<Doc> stack)
+    {
+        foreach (var d in stack)
+        {
+            if (d is EmptyDoc) continue;
+            if (d is TextDoc t && string.IsNullOrWhiteSpace(t.Value)) continue;
+            if (d is ConcatDoc c && c.Parts.All(p => p is EmptyDoc)) continue;
+            return true;
+        }
+        return false;
     }
 
     /// <summary>Item descriptor for the unified 6-way / fill comma-separated list formatter.</summary>
@@ -640,10 +776,7 @@ internal static class BqLayoutHelpers
             inlineParts.Add(item.Content);
             if (i < items.Count - 1)
             {
-                var sep = InlineCommaSuffix(ctx, item.SourceComma, items[i + 1].FirstToken);
-                inlineParts.Add(Doc.Text(sep));
-                if (item.SourceComma is not null)
-                    inlineParts.Add(EmitOmittedTokenComments(ctx, item.SourceComma));
+                inlineParts.Add(EmitInlineComma(ctx, item.SourceComma, items[i + 1].FirstToken));
             }
             else
             {
@@ -742,9 +875,7 @@ internal static class BqLayoutHelpers
                 }
                 else
                 {
-                    parts.Add(Doc.Text(InlineCommaSuffix(ctx, item.SourceComma, items[i + 1].FirstToken)));
-                    if (item.SourceComma is not null)
-                        parts.Add(EmitOmittedTokenComments(ctx, item.SourceComma));
+                    parts.Add(EmitInlineComma(ctx, item.SourceComma, items[i + 1].FirstToken));
                 }
             }
             else

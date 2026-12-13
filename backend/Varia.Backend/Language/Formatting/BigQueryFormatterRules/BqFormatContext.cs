@@ -76,6 +76,41 @@ internal sealed class BqFormatContext
         && !string.IsNullOrEmpty(SentinelPrefix)
         && tok.Text.StartsWith(SentinelPrefix, StringComparison.Ordinal);
 
+    public readonly record struct CheckpointState(
+        int DeclaredEditsCount,
+        int ConflictsCount,
+        int SkippedSpansCount,
+        int AmbiguousColumnsCount);
+
+    public CheckpointState Checkpoint() => new(
+        DeclaredEdits.Count,
+        Conflicts.Count,
+        SkippedSpans.Count,
+        AmbiguousColumns.Count);
+
+    public void Rollback(CheckpointState cp)
+    {
+        if (DeclaredEdits.Count > cp.DeclaredEditsCount)
+            DeclaredEdits.RemoveRange(cp.DeclaredEditsCount, DeclaredEdits.Count - cp.DeclaredEditsCount);
+
+        if (Conflicts.Count > cp.ConflictsCount)
+        {
+            for (var i = cp.ConflictsCount; i < Conflicts.Count; i++)
+                _reportedConflicts.Remove(Conflicts[i].Rule + "|" + Conflicts[i].Message);
+            Conflicts.RemoveRange(cp.ConflictsCount, Conflicts.Count - cp.ConflictsCount);
+        }
+
+        if (SkippedSpans.Count > cp.SkippedSpansCount)
+            SkippedSpans.RemoveRange(cp.SkippedSpansCount, SkippedSpans.Count - cp.SkippedSpansCount);
+
+        if (AmbiguousColumns.Count > cp.AmbiguousColumnsCount)
+        {
+            for (var i = cp.AmbiguousColumnsCount; i < AmbiguousColumns.Count; i++)
+                _ambiguousSet.Remove(AmbiguousColumns[i]);
+            AmbiguousColumns.RemoveRange(cp.AmbiguousColumnsCount, AmbiguousColumns.Count - cp.AmbiguousColumnsCount);
+        }
+    }
+
     public void RecordEdit(string changeClass, string rule, string? originalText, string? newText)
     {
         if (string.Equals(originalText, newText, StringComparison.Ordinal)) return;

@@ -46,10 +46,7 @@ internal static class BqExpressionFormatter
                 parts.Add(FormatExpression(ctx, arg.Expression, new ExprContext(IsDdlContext: true, AllowQualifyBareColumns: false)));
                 if (i < p.Arguments.Count - 1)
                 {
-                    var sep = BqLayoutHelpers.InlineCommaSuffix(ctx, arg.TrailingComma, BqLayoutHelpers.FirstToken(p.Arguments[i + 1].Expression));
-                    parts.Add(Doc.Text(sep));
-                    if (arg.TrailingComma is not null)
-                        parts.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, arg.TrailingComma));
+                    parts.Add(BqLayoutHelpers.EmitInlineComma(ctx, arg.TrailingComma, BqLayoutHelpers.FirstToken(p.Arguments[i + 1].Expression)));
                 }
             }
             parts.Add(BqLayoutHelpers.EmitToken(ctx, p.CloseParen, ")"));
@@ -615,7 +612,8 @@ internal static class BqExpressionFormatter
                     parts.Add(Doc.Indent(listDoc));
                     parts.Add(BqLayoutHelpers.EmitToken(ctx, listTarget.CloseParen, ")"));
                 }
-                else if (listDoc.HasForcedBreak)
+                else if (listDoc.HasForcedBreak
+                    || (itemSpecs.Count == 1 && BqLayoutHelpers.IsSingleItemContainerBroken(listTarget.OpenParen, itemSpecs[0].FirstToken, ctx.Options.InListLayout)))
                 {
                     parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, listDoc)));
                     parts.Add(Doc.HardLine);
@@ -631,7 +629,7 @@ internal static class BqExpressionFormatter
             case GoogleSqlInSubqueryTarget subTarget:
             {
                 parts.Add(Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, inExpr.InKeyword, subTarget.OpenParen)));
-                parts.Add(FormatParenthesizedSubquery(ctx, subTarget.OpenParen, subTarget.Query, subTarget.CloseParen));
+                parts.Add(FormatParenthesizedSubquery(ctx, subTarget.OpenParen, subTarget.Query, subTarget.CloseParen, prevTok: inExpr.InKeyword));
                 break;
             }
             case GoogleSqlInUnnestTarget unnestTarget:
@@ -748,18 +746,22 @@ internal static class BqExpressionFormatter
         out Doc result)
     {
         var rows = new List<AlignRow>(whenDocs.Count);
+        var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
         foreach (var (wk, cond, tk, res) in whenDocs)
         {
             if (!BqLayoutHelpers.TryRenderDocFlat(wk, out var wStr)
                 || !BqLayoutHelpers.TryRenderDocFlat(cond, out var cStr)
                 || !BqLayoutHelpers.TryRenderDocFlat(tk, out var tStr)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap))
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap, pendingBlockEdits))
             {
                 result = Doc.Empty;
                 return false;
             }
             rows.Add(new AlignDataRow($"{wStr} {cStr}", tStr, rStr, trail, gap));
         }
+
+        foreach (var (rule, before, after) in pendingBlockEdits)
+            ctx.RecordEdit("normalize", rule, before, after);
 
         var tableDoc = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
         if (elseDoc is { } ed)
@@ -887,7 +889,7 @@ internal static class BqExpressionFormatter
         Doc.Concat(
             BqLayoutHelpers.EmitToken(ctx, ex.ExistsKeyword, BqTokenRules.FormatFunctionLikeKeyword(ctx, ex.ExistsKeyword)),
             Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, ex.ExistsKeyword, ex.OpenParen)),
-            FormatParenthesizedSubquery(ctx, ex.OpenParen, ex.Query, ex.CloseParen));
+            FormatParenthesizedSubquery(ctx, ex.OpenParen, ex.Query, ex.CloseParen, prevTok: ex.ExistsKeyword));
 
     private static Doc FormatFunctionCall(BqFormatContext ctx, GoogleSqlFunctionCallExpression fn, ExprContext ectx)
     {
@@ -907,6 +909,8 @@ internal static class BqExpressionFormatter
             if (fn.Arguments.Count > 0) parts.Add(Doc.Text(" "));
         }
 
+        var argsBroke = false;
+        var innerParts = new List<Doc>(8);
         if (fn.Arguments.Count > 0)
         {
             var argSpecs = new List<BqLayoutHelpers.ListItemSpec>(fn.Arguments.Count);
@@ -927,45 +931,51 @@ internal static class BqExpressionFormatter
                 openContainerToken: fn.OpenParen,
                 allowAddTrailingComma: false,
                 estimatedPrefixWidth: 20);
-            if (argList.HasForcedBreak)
-            {
-                parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, argList)));
-                parts.Add(Doc.HardLine);
-            }
-            else
-            {
-                parts.Add(argList);
-            }
+            argsBroke = argList.HasForcedBreak;
+            innerParts.Add(argList);
         }
+
+        // L4: When args broke across lines, keep IGNORE NULLS / HAVING MAX / ORDER BY / LIMIT cleanly indented with no stray leading space!
+        Doc ClauseSep() => argsBroke ? Doc.HardLine : Doc.Text(" ");
 
         if (fn.NullsHandlingKeyword is not null && fn.NullsKeyword is not null)
         {
-            parts.Add(Doc.Text(" "));
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, fn.NullsHandlingKeyword, BqTokenRules.FormatKeyword(ctx, fn.NullsHandlingKeyword)));
-            parts.Add(Doc.Text(" "));
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, fn.NullsKeyword, BqTokenRules.FormatKeyword(ctx, fn.NullsKeyword)));
+            if (innerParts.Count > 0) innerParts.Add(ClauseSep());
+            innerParts.Add(BqLayoutHelpers.EmitToken(ctx, fn.NullsHandlingKeyword, BqTokenRules.FormatKeyword(ctx, fn.NullsHandlingKeyword)));
+            innerParts.Add(Doc.Text(" "));
+            innerParts.Add(BqLayoutHelpers.EmitToken(ctx, fn.NullsKeyword, BqTokenRules.FormatKeyword(ctx, fn.NullsKeyword)));
         }
 
         if (fn.HavingExtreme is { } he)
         {
-            parts.Add(Doc.Text(" "));
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, he.HavingKeyword, BqTokenRules.FormatKeyword(ctx, he.HavingKeyword)));
-            parts.Add(Doc.Text(" "));
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, he.ExtremeKeyword, BqTokenRules.FormatKeyword(ctx, he.ExtremeKeyword)));
-            parts.Add(Doc.Text(" "));
-            parts.Add(FormatExpression(ctx, he.Expression, innerCtx));
+            if (innerParts.Count > 0) innerParts.Add(ClauseSep());
+            innerParts.Add(BqLayoutHelpers.EmitToken(ctx, he.HavingKeyword, BqTokenRules.FormatKeyword(ctx, he.HavingKeyword)));
+            innerParts.Add(Doc.Text(" "));
+            innerParts.Add(BqLayoutHelpers.EmitToken(ctx, he.ExtremeKeyword, BqTokenRules.FormatKeyword(ctx, he.ExtremeKeyword)));
+            innerParts.Add(Doc.Text(" "));
+            innerParts.Add(FormatExpression(ctx, he.Expression, innerCtx));
         }
 
         if (fn.InCallOrderBy is { } ord)
         {
-            parts.Add(Doc.Text(" "));
-            parts.Add(BqQueryFormatter.FormatOrderByInline(ctx, ord, innerCtx));
+            if (innerParts.Count > 0) innerParts.Add(ClauseSep());
+            innerParts.Add(BqQueryFormatter.FormatOrderByInline(ctx, ord, innerCtx));
         }
 
         if (fn.InCallLimit is { } lim)
         {
-            parts.Add(Doc.Text(" "));
-            parts.Add(BqQueryFormatter.FormatLimitInline(ctx, lim, innerCtx));
+            if (innerParts.Count > 0) innerParts.Add(ClauseSep());
+            innerParts.Add(BqQueryFormatter.FormatLimitInline(ctx, lim, innerCtx));
+        }
+
+        if (argsBroke)
+        {
+            parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, Doc.Concat(innerParts))));
+            parts.Add(Doc.HardLine);
+        }
+        else if (innerParts.Count > 0)
+        {
+            parts.Add(Doc.Concat(innerParts));
         }
 
         parts.Add(BqLayoutHelpers.EmitToken(ctx, fn.CloseParen, ")"));
@@ -1067,11 +1077,9 @@ internal static class BqExpressionFormatter
             {
                 pbParts.Add(FormatExpression(ctx, pb.Expressions[i].Expression, ectx));
                 if (i < pb.Expressions.Count - 1)
-                {
-                    pbParts.Add(Doc.Text(BqLayoutHelpers.InlineCommaSuffix(ctx, pb.Expressions[i].TrailingComma, BqLayoutHelpers.FirstToken(pb.Expressions[i + 1].Expression))));
-                    if (pb.Expressions[i].TrailingComma is not null)
-                        pbParts.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, pb.Expressions[i].TrailingComma));
-                }
+                    pbParts.Add(BqLayoutHelpers.EmitInlineComma(ctx, pb.Expressions[i].TrailingComma, BqLayoutHelpers.FirstToken(pb.Expressions[i + 1].Expression)));
+                else if (pb.Expressions[i].TrailingComma is not null)
+                    pbParts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, pb.Expressions[i].TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
             }
             clauses.Add((Doc.Concat(pbParts), pb.PartitionKeyword, BqLayoutHelpers.LastToken(pb)));
         }
@@ -1275,7 +1283,7 @@ internal static class BqExpressionFormatter
     private static Doc FormatArraySubquery(BqFormatContext ctx, GoogleSqlArraySubqueryExpression arrSub) =>
         Doc.Concat(
             BqLayoutHelpers.EmitToken(ctx, arrSub.ArrayKeyword, BqTokenRules.FormatTypeName(ctx, arrSub.ArrayKeyword)),
-            FormatParenthesizedSubquery(ctx, arrSub.OpenParen, arrSub.Query, arrSub.CloseParen));
+            FormatParenthesizedSubquery(ctx, arrSub.OpenParen, arrSub.Query, arrSub.CloseParen, prevTok: arrSub.ArrayKeyword));
 
     private static Doc FormatParenthesized(BqFormatContext ctx, GoogleSqlParenthesizedExpression paren, ExprContext ectx)
     {
@@ -1322,14 +1330,18 @@ internal static class BqExpressionFormatter
         BqFormatContext ctx,
         GoogleSqlToken openParen,
         GoogleSqlQueryExpression query,
-        GoogleSqlToken closeParen)
+        GoogleSqlToken closeParen,
+        GoogleSqlToken? prevTok = null)
     {
         var inner = BqQueryFormatter.FormatQuery(ctx, query, isCteOrSubquery: true);
         var style = ctx.Options.SubqueryParenStyle;
         var openDoc = BqLayoutHelpers.EmitToken(ctx, openParen, "(");
         var closeDoc = BqLayoutHelpers.EmitToken(ctx, closeParen, ")");
 
-        var sourceNewLine = BqLayoutHelpers.FirstToken(query) is { } fq && BqLayoutHelpers.HasNewlineBetween(openParen, fq);
+        // H3: `subqueryParenStyle: 'preserve'` checks whether '(' itself started on a new line BEFORE '(', not after '('!
+        var sourceNewLine = prevTok is not null
+            ? BqLayoutHelpers.HasNewlineBetween(prevTok, openParen)
+            : BqLayoutHelpers.HasNewline(openParen.LeadingTrivia);
         var useNewLine = style == "newLine" || (style == "preserve" && sourceNewLine);
 
         if (!inner.HasForcedBreak && !useNewLine && BqLayoutHelpers.TryRenderDocFlat(inner, out var flat) && flat.Length <= 60)
@@ -1398,7 +1410,7 @@ internal static class BqExpressionFormatter
             return segments;
         }
 
-        CollectFlatAndOr(ctx, predicate, ectx, segments, captureEqSides);
+        CollectFlatAndOr(ctx, predicate, ectx, segments, captureEqSides, isAnchoredClause: anchor is { ForceLeadingBool: true });
         return segments;
     }
 
@@ -1407,7 +1419,8 @@ internal static class BqExpressionFormatter
         GoogleSqlExpressionNode expr,
         ExprContext ectx,
         List<BoolSegment> output,
-        bool captureEqSides)
+        bool captureEqSides,
+        bool isAnchoredClause = false)
     {
         // Only flatten homogeneous top-level chain (all AND or all OR) to preserve precedence cleanly!
         if (expr is GoogleSqlBinaryExpression { Operators: [var topOp] } && (topOp.IsKeyword("AND") || topOp.IsKeyword("OR")))
@@ -1415,14 +1428,15 @@ internal static class BqExpressionFormatter
             var kind = topOp.Text.ToUpperInvariant();
             var items = new List<(GoogleSqlToken? Op, GoogleSqlExpressionNode Node)>();
             CollectHomogeneous(expr, kind, items);
-            foreach (var (op, node) in items)
+            for (var i = 0; i < items.Count; i++)
             {
-                output.Add(BuildBoolSegment(ctx, op, node, ectx, captureEqSides));
+                var (op, node) = items[i];
+                output.Add(BuildBoolSegment(ctx, op, node, ectx, captureEqSides, isFirstAnchorSegment: isAnchoredClause && i == 0));
             }
             return;
         }
 
-        output.Add(BuildBoolSegment(ctx, null, expr, ectx, captureEqSides));
+        output.Add(BuildBoolSegment(ctx, null, expr, ectx, captureEqSides, isFirstAnchorSegment: isAnchoredClause));
     }
 
     private static BoolSegment BuildBoolSegment(
@@ -1430,9 +1444,30 @@ internal static class BqExpressionFormatter
         GoogleSqlToken? op,
         GoogleSqlExpressionNode node,
         ExprContext ectx,
-        bool captureEqSides)
+        bool captureEqSides,
+        bool isFirstAnchorSegment = false)
     {
         var innerCtx = ectx with { IsUnaliasedSelectOutput = false };
+
+        // H2: When segment 0 of an anchored clause is `1=1` / `1 = 1`, format its `=` strictly per `anchorSpacing`
+        // so Pass 1 and Pass 2 agree regardless of `opSpacingComparison`!
+        if (isFirstAnchorSegment
+            && node is GoogleSqlBinaryExpression { Operators: [var anchorEq] } anchorBin
+            && anchorEq.Kind == GoogleSqlTokenKind.Equal
+            && BqRewriteRules.IsAnchorExpression(node, out _))
+        {
+            var pad = ctx.Options.AnchorSpacing == "compact" ? "" : " ";
+            var lDoc = FormatExpression(ctx, anchorBin.Left, innerCtx);
+            var rDoc = FormatExpression(ctx, anchorBin.Right, innerCtx);
+            var eqDoc = BqLayoutHelpers.EmitToken(ctx, anchorEq, "=");
+            return new BoolSegment(
+                op,
+                null,
+                Doc.Concat(lDoc, Doc.Text(pad), eqDoc, Doc.Text(pad), rDoc),
+                BqLayoutHelpers.FirstToken(node),
+                BqLayoutHelpers.LastToken(node));
+        }
+
         // C8: For `alignOnEquals`, build LHS & RHS docs directly from the AST `=` binary expression ONCE (zero string splitting, zero duplicate edits!).
         if (captureEqSides
             && node is GoogleSqlBinaryExpression { Operators: [var eqOp] } eqBin
@@ -1589,7 +1624,20 @@ internal static class BqExpressionFormatter
             alignedDoc = Doc.Empty;
             return false;
         }
+        // L3: Under `boolPos == "preserve"`, bail if any operator was trailing on the previous line
+        if (boolPos == "preserve")
+        {
+            for (var i = 1; i < segments.Count; i++)
+            {
+                if (segments[i].LeadingOp is { } op && segments[i - 1].LastToken is { } pl && !BqLayoutHelpers.HasNewlineBetween(pl, op))
+                {
+                    alignedDoc = Doc.Empty;
+                    return false;
+                }
+            }
+        }
         var rows = new List<AlignRow>(segments.Count);
+        var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
         for (var i = 0; i < segments.Count; i++)
         {
             var s = segments[i];
@@ -1605,7 +1653,7 @@ internal static class BqExpressionFormatter
                 return false;
             }
             if (!BqLayoutHelpers.TryRenderDocFlat(s.EqLhsDoc, out var lhsFlat)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(s.EqRhsDoc, out var rhsFlat, out var trail, out var gap))
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(s.EqRhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits))
             {
                 alignedDoc = Doc.Empty;
                 return false;
@@ -1613,6 +1661,8 @@ internal static class BqExpressionFormatter
             var prefix = i == 0 ? (firstRowPrefix ?? "") : (s.InsertedOpText ?? BqTokenRules.FormatKeyword(ctx, s.LeadingOp!)) + " ";
             rows.Add(new AlignDataRow(prefix + lhsFlat, "=", rhsFlat, trail, gap));
         }
+        foreach (var (rule, before, after) in pendingBlockEdits)
+            ctx.RecordEdit("normalize", rule, before, after);
         alignedDoc = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
         return true;
     }
