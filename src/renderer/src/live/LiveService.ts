@@ -183,20 +183,24 @@ export interface LiveServiceSnapshot { readonly handles: readonly LiveHandleSumm
 /** An open view's state as `peek` reports it: `stale` unless every probe is fresh and running. */
 export interface LivePeek { readonly id: string; readonly connectionId: string; readonly snapshot: LiveSnapshot; readonly stale: boolean }
 
-/** A tab's visibility: it is the active document and the editor area shows, or it is shown in a popped-out query window. */
-export function documentOwner(tabId: string, documents: Pick<DocumentService, 'getSnapshot' | 'get' | 'subscribe'>, panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>,
+/** Live visibility follows the selected tab in each group. The main page and workspace are handled separately. */
+export function documentOwner(tabId: string, documents: Pick<DocumentService, 'getSnapshot' | 'get' | 'subscribe'>,
+  panes: Pick<PaneService, 'getSnapshot' | 'subscribe'> & Partial<Pick<PaneService, 'editorSelected' | 'subscribeLiveVisibility'>>,
   groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>): LiveOwner {
-  // Shown in its editor group, whether or not that group is the active one; without groups, while it is the active document.
-  const poppedOut = () => !!groups?.getSnapshot().groups.some(group => !!group.windowId && group.active === tabId)
-  const shown = () => { const list = groups?.getSnapshot().groups ?? []; return list.length ? list.some(group => group.active === tabId) : documents.getSnapshot().activeId === tabId }
+  const editorSelected = () => panes.editorSelected?.() ?? panes.getSnapshot().editor
   return {
     key: 'tab:' + tabId,
-    visible: () => poppedOut() || (shown() && panes.getSnapshot().editor),
-    popout: poppedOut,
+    visible: () => {
+      const list = groups?.getSnapshot().groups
+      if (!list?.length) return documents.getSnapshot().activeId === tabId && editorSelected()
+      return list.some(group => group.active === tabId && !group.hidden && (!!group.windowId || editorSelected()))
+    },
+    popout: () => !!groups?.getSnapshot().groups.some(group => !!group.windowId && group.documents.includes(tabId)),
     connectionId: () => documents.get(tabId)?.connectionId,
     closed: () => !documents.get(tabId),
     subscribe: listener => {
-      const stopDocuments = documents.subscribe(listener), stopPanes = panes.subscribe(listener), stopGroups = groups?.subscribe(listener)
+      const stopDocuments = documents.subscribe(listener), stopGroups = groups?.subscribe(listener)
+      const stopPanes = panes.subscribeLiveVisibility?.(listener) ?? panes.subscribe(listener)
       return () => { stopDocuments(); stopPanes(); stopGroups?.() }
     }
   }

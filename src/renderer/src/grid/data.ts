@@ -164,7 +164,7 @@ export class GridData {
    * moved since the last frame, how many rows it shows, and the active cell. Returns whether the frame should be
    * followed by another one (to retire obsolete reads or count idle frames before prefetching).
    */
-  ensure(range: VisibleRange, rows: number, rowDelta: number, visibleRows: number, active?: { readonly row: number; readonly column: number }): boolean {
+  ensure(range: VisibleRange, rows: number, rowDelta: number, visibleRows: number, active?: { readonly row: number; readonly column: number }, tileColumns?: readonly number[]): boolean {
     if (this.disposed) return false
     // A BigQuery residence change can happen entirely while hidden. Tile errors and part offsets belonged
     // to the previous revision, just like the windows ResultClient dropped.
@@ -185,14 +185,14 @@ export class GridData {
       this.prefetched.controller.abort()
       this.prefetched = undefined
     }
-    const plan = this.plan(range, rows)
+    const plan = this.plan(range, rows, tileColumns)
     if (active && active.row >= 0 && active.row < rows && active.column >= 0 && active.column < this.columns) {
       // The active row's suffix too: a pinned active row out of view draws its tone and names its gutter.
       const tileRow = Math.floor(active.row / this.shape.rows)
       const activeTile = tileKey(tileRow, Math.floor(active.column / this.shape.columns))
       for (const key of [activeTile, ...this.suffixTiles(tileRow), ...this.previousTiles(activeTile)]) if (!plan.includes(key)) plan.push(key)
     }
-    const ring = prefetchTiles(range, rows, this.columns, this.shape)
+    const ring = tileColumns ? this.prefetchForTileColumns(range, rows, tileColumns) : prefetchTiles(range, rows, this.columns, this.shape)
     const visible = new Set(plan)
     const wanted = new Set([...plan, ...ring])
     for (const [key, delivery] of this.delivered) {
@@ -277,9 +277,21 @@ export class GridData {
   }
 
   /** The tiles a range shows, centre first, with the tiles that hold each row tile's hidden suffix (its tone, a comparison's
-   *  marker and row numbers too). */
-  plan(range: VisibleRange, rows: number): number[] {
-    const plan = planTiles(range, rows, this.columns, this.shape)
+   *  marker and row numbers too). When `tileColumns` is supplied (pinned/reordered columns), only those tile columns are read. */
+  plan(range: VisibleRange, rows: number, tileColumns?: readonly number[]): number[] {
+    let plan: number[]
+    if (tileColumns) {
+      plan = []
+      if (rows > 0 && range.lastRow >= range.firstRow && tileColumns.length > 0) {
+        const firstTileRow = Math.max(0, Math.floor(range.firstRow / this.shape.rows))
+        const lastTileRow = Math.min(Math.floor((rows - 1) / this.shape.rows), Math.floor(range.lastRow / this.shape.rows))
+        for (let r = firstTileRow; r <= lastTileRow; r++) {
+          for (let i = 0; i < tileColumns.length; i++) plan.push(tileKey(r, tileColumns[i]))
+        }
+      }
+    } else {
+      plan = planTiles(range, rows, this.columns, this.shape)
+    }
     const visible = [...plan]
     for (const key of visible) for (const tile of this.suffixTiles(tileRowOf(key))) if (!plan.includes(tile)) plan.push(tile)
     for (const key of visible) for (const tile of this.previousTiles(key)) if (!plan.includes(tile)) plan.push(tile)
@@ -288,6 +300,19 @@ export class GridData {
       for (const key of [...plan]) { const also = tileKey(tileRowOf(key), columnTile); if (!plan.includes(also)) plan.push(also) }
     }
     return plan
+  }
+  private prefetchForTileColumns(range: VisibleRange, rows: number, tileColumns: readonly number[]): number[] {
+    if (rows <= 0 || range.lastRow < range.firstRow || tileColumns.length === 0) return []
+    const height = range.lastRow - range.firstRow + 1
+    const firstTileRow = Math.max(0, Math.floor((range.firstRow - height) / this.shape.rows))
+    const lastTileRow = Math.min(Math.floor((rows - 1) / this.shape.rows), Math.floor((range.lastRow + height) / this.shape.rows))
+    const visFirst = Math.floor(range.firstRow / this.shape.rows), visLast = Math.floor(range.lastRow / this.shape.rows)
+    const ring: number[] = []
+    for (let r = firstTileRow; r <= lastTileRow; r++) {
+      if (r >= visFirst && r <= visLast) continue
+      for (let i = 0; i < tileColumns.length; i++) ring.push(tileKey(r, tileColumns[i]))
+    }
+    return ring
   }
   /** The tiles of one tile row that hold its hidden suffix, none without a tone. */
   private suffixTiles(tileRow: number): number[] {

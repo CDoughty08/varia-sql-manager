@@ -41,7 +41,7 @@ describe('fuzzy matching', () => {
     expect(palette('new database').filter(label => label === 'Object Explorer: New Database…')).toHaveLength(1)
     expect(palette('object explorer', explorerCommands)).toEqual(['View: Show Object Explorer', ...palette('object explorer').filter(label => label !== 'View: Show Object Explorer')])
     expect(palette('object explorer', explorerCommands).slice(1).sort()).toEqual(explorerCommands.filter(label => palette('object explorer').includes(label)).sort())
-    expect(palette('exe').slice(0, 3)).toEqual(['Query: Execute', 'Integration Services: Execute Package', 'Integration Services: Execute Package…'])
+    expect(palette('exe').slice(0, 3)).toEqual(['Query: Execute', 'Query: Execute Current Statement', 'Integration Services: Execute Package'])
     // "cancel" finds Cancel Executing Query whether or not a query runs; a document's own Cancel comes first only where it is available.
     const paletteLabels = commandIds.filter(id => commandDescriptor(id).palette !== false).map(paletteLabel)
     expect(palette('cancel')[0]).toBe('Query: Cancel Executing Query')

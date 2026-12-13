@@ -546,20 +546,35 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   sysadmin and SQLAgentOperatorRole it is offered only with EXECUTE on `sp_purge_jobhistory`, and msdb lets such a login delete only
   its own jobs' history; msdb's 14392 is `PERMISSION_DENIED` and Agent XPs off `AGENT_STOPPED`. Agent stopped is the same banner as Job Activity
   Monitor's.
-- **Agent error logs** (`agent.errorLog`, `agent.errorLogs`). For sysadmin, Select logs lists SQL Server Agent's error logs
-  under the jobs ("Current - date", "Archive #1 - date", the date in one format with Object Explorer's Error Logs labels, both
-  parsed by `ErrorLogTime` from `xp_enumerrorlogs`' text; `xp_enumerrorlogs 2`, archive order, Current alone where the server
-  lists none, as on Linux). View Agent Log on the Error Logs folder (Current) or a log opens the server's viewer with that log
-  checked and no job. The checked logs' rows show in their own grid (Agent log: date, log, type, message), newest first across
-  logs, with the window and text filters shared with the runs: the window reads the server's clock, and the text is
-  `xp_readerrorlog`'s search argument (`sp_readmierrorlog` on Managed Instance, which reads oldest first, so its truncation note
-  says the oldest rows were kept). A read holds at most `logRows` rows; the selected row's whole message shows in **Log row
-  details** with Copy. The rows are a separate grid from the runs rather than the same one because their columns differ (no
-  duration, steps or outcome); with logs checked and no job, only the log grid shows. **Recycle…** (the viewer's header, the
-  Error Logs folder or a log, or the palette) runs `msdb.dbo.sp_cycle_agent_errorlog` after a destructive confirmation whose
-  Cancel takes focus, so Enter recycles nothing. It is the `recycleAgentErrorLog` object action (target the Agent node, one
-  exact-shape batch, `AgentSql.LintRecycle`), sysadmin only and not offered on Managed Instance; Agent stopped or Agent XPs off
-  is `AGENT_STOPPED`. Afterwards the viewer reads the logs again and Object Explorer reloads the Error Logs folder.
+- **SQL Server & Agent error logs** (`server.errorLog`, `agent.errorLog`, `agent.errorLogs`). The Log File Viewer
+  offers a **Log sources** checkboxes rail (`SQL Server`, `SQL Server Agent`, `Job History`) sharing the window and message
+  text filters. When both SQL Server and Agent error logs are checked, their rows merge newest first by date into one error
+  log grid (`Date`, `Log`, `Source`, `Message`) with one **Log row details** pane; Job History runs stay in their own grid
+  because their columns differ (duration, steps, outcome).
+  - **SQL Server Error Logs** (`server.errorLog`, `agent.errorLogs` with `source: 'server'`, `xp_enumerrorlogs 1` / `xp_readerrorlog <log>, 1`):
+    Available under **Management › SQL Server Logs** in Object Explorer and inside the Log File Viewer on SQL Server box editions
+    (including **SQL Server Express**, where SQL Server Agent sources are disabled) and Azure SQL Managed Instance (gated off Azure
+    SQL Database). Rows map `(LogDate, ProcessInfo, Text)` newest first across checked archives under one shared `logRows` read
+    budget (skipping rotated archives whose `xp_enumerrorlogs 1` last-write date predates the active date window; with Managed
+    Instance oldest-first truncation notice via `sp_readmierrorlog`, and Linux `xp_enumerrorlogs` fallback to Current alone). Row
+    tones classify parsed `Severity:` first (`>= 16` error, `11–15` warning, `<= 10` none) and fall back to keyword heuristics only
+    when no severity is present. **Recycle SQL Server Error Log…**
+    runs `master.dbo.sp_cycle_errorlog` via `ActionService` (`recycleServerErrorLog`, target `server`) behind a destructive Cancel-focused
+    confirmation on box SQL Server only (refused on Managed Instance and Azure SQL Database), then reloads Management › SQL Server Logs.
+  - **Agent error logs** (`agent.errorLog`, `agent.errorLogs`). For sysadmin, Select logs lists SQL Server Agent's error logs
+    under the jobs ("Current - date", "Archive #1 - date", the date in one format with Object Explorer's Error Logs labels, both
+    parsed by `ErrorLogTime` from `xp_enumerrorlogs`' text; `xp_enumerrorlogs 2`, archive order, Current alone where the server
+    lists none, as on Linux). View Agent Log on the Error Logs folder (Current) or a log opens the server's viewer with that log
+    checked and no job. The checked logs' rows show in their own grid (Agent log: date, log, type, message), newest first across
+    logs, with the window and text filters shared with the runs: the window reads the server's clock, and the text is
+    `xp_readerrorlog`'s search argument (`sp_readmierrorlog` on Managed Instance, which reads oldest first, so its truncation note
+    says the oldest rows were kept). A read holds at most `logRows` rows; the selected row's whole message shows in **Log row
+    details** with Copy. The rows are a separate grid from the runs rather than the same one because their columns differ (no
+    duration, steps or outcome); with logs checked and no job, only the log grid shows. **Recycle…** (the viewer's header, the
+    Error Logs folder or a log, or the palette) runs `msdb.dbo.sp_cycle_agent_errorlog` after a destructive confirmation whose
+    Cancel takes focus, so Enter recycles nothing. It is the `recycleAgentErrorLog` object action (target the Agent node, one
+    exact-shape batch, `AgentSql.LintRecycle`), sysadmin only and not offered on Managed Instance; Agent stopped or Agent XPs off
+    is `AGENT_STOPPED`. Afterwards the viewer reads the logs again and Object Explorer reloads the Error Logs folder.
 - **Status bar.** A job Start started from Job Activity Monitor is followed in the status bar ("Nightly: running step 1
   of 3", then its outcome and start in server time) with Stop and Dismiss, and +N for more; at most `watchedJobs` per
   connection are followed, and as many ended items are kept (the oldest goes). Each connection has one view of `agent.jobs.watched` and `agent.jobs.service` with
@@ -693,7 +708,7 @@ docs/agent-plan.md (AG-10 to AG-16) or to its Later row.
 | An SSIS execution messages view for the job history's SSIS link (a query window today) | AG-13 |
 | Schedules timeline; schedule occurrences across midnight and for every N months; an Agent live suite for schedules | AG-14 |
 | Activity Monitor sessions that link to the job they run | AG-16 |
-| Manage Job Categories; multi-server targets (MSX/TSX); Script Action to Job; output file and table log viewers; SQL Server Logs and Database Mail in the Log File Viewer; Agent Properties' Advanced, Alert System, Job System and Connection pages and the fail-safe operator; the operator's History page; Error Logs' Configure; WMI alert editing; Copy to another server; New Job templates; Elastic Jobs | Later |
+| Manage Job Categories; multi-server targets (MSX/TSX); Script Action to Job; output file and table log viewers; Database Mail in the Log File Viewer; Agent Properties' Advanced, Alert System, Job System and Connection pages and the fail-safe operator; the operator's History page; Error Logs' Configure; WMI alert editing; Copy to another server; New Job templates; Elastic Jobs | Later |
 | SSMS's Start PowerShell, Reports and Policies items on Agent nodes | Not planned (Varia has none of them on any node) |
 
 AG-4's Script As output still waits for SSMS goldens from an SSMS run (the owner's); it is compared with SMO's own
@@ -1050,8 +1065,11 @@ And these master procedures, each in exactly this shape (`@p` is a parameter):
 
 | Procedure | Statement | Who can run it |
 | --- | --- | --- |
+| `xp_enumerrorlogs` | `EXEC master.dbo.xp_enumerrorlogs 1;` | sysadmin |
 | `xp_enumerrorlogs` | `EXEC master.dbo.xp_enumerrorlogs 2;` | sysadmin |
+| `xp_readerrorlog` | `EXEC master.dbo.xp_readerrorlog @p, 1, @p, @p, NULL, NULL, N'desc';` | sysadmin |
 | `xp_readerrorlog` | `EXEC master.dbo.xp_readerrorlog @p, 2, @p, @p, NULL, NULL, N'desc';` | sysadmin |
+| `sp_readmierrorlog` | `EXEC master.dbo.sp_readmierrorlog @p, 1, @p, @p;` | Managed Instance; sysadmin |
 | `sp_readmierrorlog` | `EXEC master.dbo.sp_readmierrorlog @p, 2, @p, @p;` | Managed Instance; sysadmin |
 | `xp_servicecontrol` | `EXEC @rc = master.dbo.xp_servicecontrol N'QueryState', N'SQLServerAgent';` | sysadmin |
 

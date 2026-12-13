@@ -37,7 +37,9 @@ internal sealed class AgentCatalog
         EngineEditions = json.EngineEditions.ToHashSet();
         ReadProcedures = json.ReadProcedures.ToDictionary(row => row.Name, row => new AgentReadProcedure(row.Name,
             row.Arguments.ToDictionary(argument => argument.Name, argument => (IReadOnlySet<string>)(argument.Constants ?? []).ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal)), StringComparer.Ordinal);
-        MasterReadShapes = json.MasterReadShapes.ToDictionary(row => row.Name, row => row.Shape, StringComparer.Ordinal);
+        MasterReadShapes = json.MasterReadShapes
+            .GroupBy(row => row.Name, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => (IReadOnlyList<string>)group.Select(row => row.Shape).ToList(), StringComparer.Ordinal);
         WriteProcedures = json.WriteProcedures.ToDictionary(row => row.Name, row => row.Database, StringComparer.Ordinal);
         WriteArguments = json.WriteProcedures.Where(row => row.Arguments is not null)
             .ToDictionary(row => row.Name, row => (IReadOnlySet<string>)row.Arguments!.ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
@@ -62,8 +64,8 @@ internal sealed class AgentCatalog
     public IReadOnlySet<int> EngineEditions { get; }
     /// <summary>The msdb procedures a read may EXEC, each with its named arguments and the constants each may take.</summary>
     public IReadOnlyDictionary<string, AgentReadProcedure> ReadProcedures { get; }
-    /// <summary>The master procedures a read may call, each by its one statement (`@p` stands for a parameter).</summary>
-    public IReadOnlyDictionary<string, string> MasterReadShapes { get; }
+    /// <summary>The master procedures an error log or Agent read may call, each with its admitted statements (`@p` stands for a parameter).</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> MasterReadShapes { get; }
     /// <summary>Every write procedure of every lane, with its database.</summary>
     public IReadOnlyDictionary<string, string> WriteProcedures { get; }
     /// <summary>The write procedures whose lane has landed, each with the named arguments a template may pass: the only calls

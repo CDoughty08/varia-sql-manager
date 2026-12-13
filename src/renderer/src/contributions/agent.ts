@@ -2,6 +2,7 @@ import { agentLimits } from '../../../shared/agent/catalog'
 import { isFleetEligibleConnection } from '../../../shared/agent/fleet'
 import { agentBulkCommands, agentBulkFormVerbs, agentBulkVerbs, bulkUnavailable } from '../../../shared/agent/jobs'
 import { snapshotMatchesServer, snapshotServerDisplay } from '../../../shared/agent/suspend-snapshot'
+import { serverEngineOf } from '../../../shared/explorer/catalog'
 import type { LogViewerOpen } from '../agent/LogViewerService'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
@@ -56,7 +57,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
   /** The error log an Error Logs menu names: a log node's archive number, else Current (the folder). */
   const errorLogOf = (args?: CommandArgs): number => {
     const node = explorerNodeOf(args)
-    const archive = node?.kind === 'agentErrorLog' && node.ref.type === 'object' ? Number(node.ref.object.name) : 0
+    const archive = (node?.kind === 'agentErrorLog' || node?.kind === 'serverErrorLog') && node.ref.type === 'object' ? Number(node.ref.object.name) : 0
     return Number.isInteger(archive) && archive >= 0 ? archive : 0
   }
   const monitorOf = (args?: CommandArgs): string | undefined => { const id = args?.tabId ?? documents.getSnapshot().activeId; return jobActivity.get(id) ? id : undefined }
@@ -70,6 +71,35 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     const choices = connections.liveSqlServer()
     if (choices.length === 1) return then(choices[0].id)
     if (!choices.length) { commands.reportError('Connect to a SQL Server first.'); return }
+    quickInput.show({ ariaLabel: title, placeholder: 'Select a server', noun: 'servers', items: serverItems(choices), onDidAccept: item => then(item.id) })
+  }
+  const engineOf = (id: string | undefined) => {
+    const item = id ? connections.getSnapshot().find(connection => connection.id === id) : undefined
+    return item ? serverEngineOf(item.engineEdition) : undefined
+  }
+  const liveNonCloud = () => connections.liveSqlServer().filter(connection => serverEngineOf(connection.engineEdition) !== 'cloud')
+  const liveBox = () => connections.liveSqlServer().filter(connection => serverEngineOf(connection.engineEdition) === 'box')
+  const withFilteredServer = (
+    args: CommandArgs | undefined,
+    title: string,
+    accepts: (engine: ReturnType<typeof serverEngineOf>) => boolean,
+    choicesOf: () => ReturnType<typeof connections.liveSqlServer>,
+    refused: string,
+    then: (connectionId: string) => void
+  ) => {
+    const node = explorerNodeOf(args)
+    if (node) {
+      if (node.lost || !connections.isLiveSqlServer(node.connectionId)) return
+      const engine = node.engine ?? engineOf(node.connectionId)
+      if (engine && !accepts(engine)) { commands.reportError(refused); return }
+      return then(node.connectionId)
+    }
+    const preferred = target(args)
+    const preferredEngine = engineOf(preferred)
+    if (preferred && preferredEngine && accepts(preferredEngine)) return then(preferred)
+    const choices = choicesOf()
+    if (choices.length === 1) return then(choices[0].id)
+    if (!choices.length) { commands.reportError(connections.liveSqlServer().length > 0 ? refused : 'Connect to a SQL Server first.'); return }
     quickInput.show({ ariaLabel: title, placeholder: 'Select a server', noun: 'servers', items: serverItems(choices), onDidAccept: item => then(item.id) })
   }
   const report = (run: () => void, fallback: string) => { try { run() } catch (error) { commands.reportError(error instanceof Error ? error.message : fallback) } }
@@ -309,6 +339,32 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
         const id = explorerNodeOf(args) ? undefined : viewerOf(args)
         if (id) return logViewer.askRecycle(id)
         withServer(args, 'Recycle Agent Error Log', connectionId => openHistory(connectionId, { errorLog: 0, recycle: true }))
+      }
+    }),
+    commands.register('server.viewErrorLog', {
+      when: args => {
+        const node = explorerNodeOf(args)
+        if (node) return !node.lost && node.engine !== 'cloud' && connections.isLiveSqlServer(node.connectionId)
+        return liveNonCloud().length > 0
+      },
+      run: args => withFilteredServer(args, 'View SQL Server Log', engine => engine !== 'cloud', liveNonCloud,
+        'SQL Server error logs are not available on Azure SQL Database.',
+        connectionId => openHistory(connectionId, { serverLog: errorLogOf(args) }))
+    }),
+    commands.register('server.recycleErrorLog', {
+      when: args => {
+        const node = explorerNodeOf(args)
+        if (node) return !node.lost && node.engine === 'box' && connections.isLiveSqlServer(node.connectionId)
+        const id = viewerOf(args)
+        return id ? logViewer.canServerRecycle(id) : liveBox().length > 0
+      },
+      unavailable: args => { const id = explorerNodeOf(args) ? undefined : viewerOf(args); return id ? logViewer.serverRecycleUnavailable(id) : undefined },
+      run: args => {
+        const id = explorerNodeOf(args) ? undefined : viewerOf(args)
+        if (id) return logViewer.askServerRecycle(id)
+        withFilteredServer(args, 'Recycle SQL Server Error Log', engine => engine === 'box', liveBox,
+          'Recycle SQL Server Error Log is available only on box SQL Server.',
+          connectionId => openHistory(connectionId, { serverLog: 0, recycleServer: true }))
       }
     }),
     commands.register('agent.refreshHistory', {

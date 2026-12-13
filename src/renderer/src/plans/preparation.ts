@@ -5,6 +5,7 @@ import type { Disposable } from '../core/types'
 import type { Camera, PlanLayout } from './geometry'
 import { loadPlanSources, parseSourceXml, PlanInputBudgetError, PlanSourceParseError, type PlanSource, type SourceStatement } from './sources'
 import type { PlanXmlTarget } from './navigation'
+import { PlanLayoutWorkers } from './layout-workers'
 
 export const preparationLimits = { entries: 64, nodes: 20_000, units: 16 * 1024 * 1024, layouts: 32, layoutNodes: 20_000, layoutUnits: 4 * 1024 * 1024 } as const
 export interface PreparedSource { document: PlanDocument; characters: number }
@@ -44,6 +45,7 @@ interface Pending { scope: string; results: string[]; stop: AbortController; use
 
 /** Rendering preparation has its own budgets and lifetime, independent of saved/retained snapshots. No XML is retained. */
 export class PlanPreparationCache implements Disposable {
+  readonly layoutWorkers = new PlanLayoutWorkers()
   private readonly parsed = new Budget<PreparedSource>(preparationLimits)
   private readonly layouts = new Budget<PlanLayout>({ entries: preparationLimits.layouts, nodes: preparationLimits.layoutNodes, units: preparationLimits.layoutUnits })
   private readonly pending = new Map<string, Pending>()
@@ -198,5 +200,5 @@ export class PlanPreparationCache implements Disposable {
   }
   clear(): void { this.invalidate(() => true) }
   get stats() { return { parsed: this.parsed.stats, layouts: this.layouts.stats, pending: this.active + this.waiting.size } }
-  dispose(): void { this.disposed = true; this.clear(); this.views.clear(); this.xmlTargets.clear(); for (const watcher of this.documents.values()) watcher.dispose(); this.documents.clear() }
+  dispose(): void { this.disposed = true; this.layoutWorkers.dispose(); this.clear(); this.views.clear(); this.xmlTargets.clear(); for (const watcher of this.documents.values()) watcher.dispose(); this.documents.clear() }
 }

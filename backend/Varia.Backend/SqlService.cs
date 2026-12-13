@@ -44,7 +44,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
-        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "language.classifySafety", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
+        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "language.classifySafety", "language.resolveStatement", "language.formatSql", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
         "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
         "ssisStudio.createPackage", "ssisStudio.addExistingPackage", "ssisStudio.renamePackage", "ssisStudio.duplicatePackage", "ssisStudio.deletePackage", "ssisStudio.setEntryPointPackage",
@@ -653,7 +653,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
         // Editor lookups, completion and hover run slotless under the search service's own waiter caps so cold-part waits never consume metadata slots.
-        "language.lookup" or "language.complete" or "language.hover" or "language.classifySafety" => RequestLane.Lookup,
+        "language.lookup" or "language.complete" or "language.hover" or "language.classifySafety" or "language.resolveStatement" or "language.formatSql" => RequestLane.Lookup,
         "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "query.transactionAction" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit" or "explorer.search.close" or "network.configure"
             or "live.update" or "language.status" or "language.refresh" or "language.close" => RequestLane.Control,
         SynthesizeMethod when hooks => RequestLane.Metadata,
@@ -844,6 +844,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), context),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
         "language.classifySafety" => await ClassifySafetyAsync(Read<ClassifySafetyArgs>(parameters, json), Token(context)),
+        "language.resolveStatement" => await ResolveStatementAsync(Read<ResolveStatementArgs>(parameters, json), Token(context)),
+        "language.formatSql" => FormatSql(Read<FormatSqlArgs>(parameters, json), Token(context)),
         _ when method.StartsWith("ssisStudio.", StringComparison.Ordinal) => await ssisStudio.DispatchAsync(method, parameters, json, Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")
@@ -1731,11 +1733,43 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         return await StatementSafetyClassifier.ClassifyAsync(args with { Dialect = dialect }, token);
     }
 
+    private async Task<ResolveStatementResult> ResolveStatementAsync(ResolveStatementArgs args, CancellationToken token)
+    {
+        if (args.Sql is null || args.Sql.Length > StatementScopeResolver.MaxScriptCharacters
+            || args.Line is < 1 or > QueryMessages.MaxLineNumber
+            || args.Column is < 1 or > QueryMessages.MaxLineNumber)
+            throw new RequestException("INVALID_PARAMS", "Query text or caret position is out of range for statement resolution.");
+        string dialect;
+        if (!string.IsNullOrEmpty(args.ConnectionId))
+        {
+            var connProvider = ConnectionProvider(args.ConnectionId)
+                ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+            if (!string.IsNullOrEmpty(args.Dialect) && !string.Equals(args.Dialect, connProvider, StringComparison.Ordinal))
+                throw new RequestException("INVALID_PARAMS", "Dialect does not match the connection provider.");
+            dialect = connProvider;
+        }
+        else if (string.IsNullOrEmpty(args.Dialect))
+        {
+            dialect = Providers.SqlServer;
+        }
+        else if (args.Dialect is Providers.SqlServer or Providers.BigQuery)
+        {
+            dialect = args.Dialect;
+        }
+        else
+        {
+            throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.");
+        }
+
+        return await StatementScopeResolver.ResolveAsync(args with { Dialect = dialect }, token);
+    }
+
     private async Task<QueryResult> ExecuteAsync(QueryArgs args, RequestContext? context)
     {
         if (string.IsNullOrWhiteSpace(args.Sql) || args.Sql.Length > 1_000_000 || args.MaxRows < 0 || args.MaxResultSets is < 1 or > 1000
             || args.TimeoutSeconds is < 0 or > 86400 || args.StartLine is < 1 or > 1_000_000 || !Guid.TryParse(args.QueryId, out _) || !Guid.TryParse(args.SessionId, out _))
             throw new RequestException("INVALID_PARAMS", "Query text, ID, session, timeout, or row limit is invalid.");
+        QueryMessages.ValidateLineMap(args.LineMap);
         var cellCaps = CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes);
         if (bigQuery.Find(args.ConnectionId) is { } bigQueryConnection)
             return args.Preview is { } preview ? await PreviewBigQueryAsync(args, preview, bigQueryConnection, context) : await ExecuteBigQueryAsync(args, bigQueryConnection, context);
@@ -1745,10 +1779,21 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (args.Residence is not null || args.WindowCacheMiB is not null) throw new RequestException("INVALID_PARAMS", "Result residence and the window cache apply only to BigQuery connections.");
         if (args.ReadOnly)
         {
+            var effectiveStart = args.LineMap is { Count: > 0 } ? 1 : args.StartLine;
             var violations = await StatementSafetyClassifier.ValidateSqlServerReadOnlyAsync(
-                args.Sql, args.StartLine, args.AllowDeclareInReadOnly, Token(context));
+                args.Sql, effectiveStart, args.AllowDeclareInReadOnly, Token(context));
             if (violations.Count > 0)
-                throw new RequestException("READ_ONLY_VIOLATION", violations[0].Message);
+            {
+                var first = violations[0];
+                var msg = first.Message;
+                if (args.LineMap is { Count: > 0 } && QueryMessages.TranslateLine(args.LineMap, first.Line) is { } mappedLine)
+                {
+                    var prefix = $"Line {first.Line.ToString(CultureInfo.InvariantCulture)}:";
+                    if (msg.StartsWith(prefix, StringComparison.Ordinal))
+                        msg = $"Line {mappedLine.ToString(CultureInfo.InvariantCulture)}:{msg[prefix.Length..]}";
+                }
+                throw new RequestException("READ_ONLY_VIOLATION", msg);
+            }
         }
         Name(args.Database);
         using var cancellation = args.TimeoutSeconds == 0 ? new CancellationTokenSource() : new CancellationTokenSource(TimeSpan.FromSeconds(args.TimeoutSeconds));
@@ -1757,9 +1802,10 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // earlyStops.
         if (!Register(args.QueryId, running)) throw new RequestException("DUPLICATE_QUERY", "This query is already running.");
         // Validate the whole script before opening a session or submitting any SQL.
+        var scriptStartLine = args.LineMap is { Count: > 0 } ? 1 : args.StartLine;
         List<SqlBatch> batches;
         var unbatched = new List<ResultMarker>();
-        try { batches = SqlScript.Parse(args.Sql, args.StartLine, unbatched); }
+        try { batches = SqlScript.Parse(args.Sql, scriptStartLine, unbatched); }
         catch
         {
             queries.TryRemove(new(args.QueryId, running));
@@ -1830,12 +1876,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // Errors InfoMessage delivered, so the exception that may carry them again does not repeat them in Messages.
         var delivered = new Queue<(int Number, byte State, int Line, string Message)>();
         int? SourceLine(SqlError item) => batchNumber > 0 && batchNumber <= batches.Count && batches[batchNumber - 1].SourceLinesSafe
-            ? QueryMessages.ScriptLine(args.StartLine, batches[batchNumber - 1].StartLine, item.LineNumber, item.Procedure) : null;
+            ? QueryMessages.ScriptLine(args.StartLine, batches[batchNumber - 1].StartLine, item.LineNumber, item.Procedure, args.LineMap) : null;
         // SSMS's two-line form: the line is absolute within the script (or the selection), or the procedure's own.
         string Describe(SqlError item)
         {
+            var mappedLine = batchNumber > 0 && batchNumber <= batches.Count && item.LineNumber > 0
+                ? QueryMessages.ScriptLine(args.StartLine, batches[batchNumber - 1].StartLine, item.LineNumber, procedure: null, args.LineMap)
+                : null;
             var location = !string.IsNullOrEmpty(item.Procedure) ? "Procedure " + item.Procedure + ", Line " + item.LineNumber
-                : batchNumber > 0 && item.LineNumber > 0 ? "Line " + (args.StartLine + batches[batchNumber - 1].StartLine + item.LineNumber - 2)
+                : mappedLine is { } line ? "Line " + line
                 : "Line " + item.LineNumber;
             return "Msg " + item.Number + ", Level " + item.Class + ", State " + item.State + ", " + location + "\n" + item.Message;
         }
@@ -1981,14 +2030,20 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             }
             connection.FireInfoMessageEventOnUserErrors = true;
             if (args.IncludeClientStatistics) statistics = new(connection);
-            foreach (var marker in unbatched.Where(marker => marker.Name is not null)) nameNotes.Add(ResultNames.Unbatched(marker));
+            foreach (var rawMarker in unbatched.Where(marker => marker.Name is not null))
+            {
+                var marker = args.LineMap is { Count: > 0 }
+                    ? rawMarker with { Line = QueryMessages.TranslateLine(args.LineMap, rawMarker.Line) ?? rawMarker.Line }
+                    : rawMarker;
+                nameNotes.Add(ResultNames.Unbatched(marker));
+            }
             namesBegun = true;
             for (var b = 0; b < batches.Count && failure is null; b++)
             {
                 batchNumber = b + 1;
                 var batch = batches[b];
                 // Parsed once, however often GO n repeats the batch; a batch without a marker is not parsed.
-                if (batch.Markers is { Count: > 0 } && await ResultNamePlan.BuildAsync(batch, args.StartLine, token) is { } namePlan)
+                if (batch.Markers is { Count: > 0 } && await ResultNamePlan.BuildAsync(batch, scriptStartLine, token, args.LineMap) is { } namePlan)
                 {
                     namePlans[b] = namePlan;
                     foreach (var note in namePlan.Notes) nameNotes.Add(note);

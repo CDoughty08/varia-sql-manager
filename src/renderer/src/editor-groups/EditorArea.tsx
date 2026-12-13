@@ -21,6 +21,7 @@ import type { Workbench } from '../core/workbench'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import CrossEngineEditor from '../CrossEngineEditor'
 import TableDesigner from '../designer/TableDesigner'
+import ObjectDiffDocument from '../diff/ObjectDiffDocument'
 import { documentInfo, documentKind, isCustomKind, isTextDocument, type QueryTab } from '../documents'
 import BigQueryPropertiesTab from '../explorer/BigQueryPropertiesTab'
 import PeekTab from '../explorer/PeekTab'
@@ -37,6 +38,7 @@ import QueryBar from '../QueryBar'
 import ReleaseNotes from '../release-notes/ReleaseNotes'
 import RestoreDatabase from '../restore/RestoreDatabase'
 import ObjectSearch from '../search/ObjectSearch'
+import QueryHistoryPanel from '../history/QueryHistoryPanel'
 import type { EditorStatusService } from '../services/editor-status'
 import CatalogProperties from '../ssis/CatalogProperties'
 import SsisExecutePackage from '../ssis/SsisExecutePackage'
@@ -128,6 +130,8 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'ssisCatalogProperties' && <CatalogProperties documentId={id} />}
     {kind === 'activityMonitor' && <ActivityMonitor documentId={id} />}
     {kind === 'objectSearch' && <ObjectSearch documentId={id} />}
+    {kind === 'objectDiff' && <ObjectDiffDocument documentId={id} />}
+    {kind === 'queryHistory' && <QueryHistoryPanel documentId={id} />}
     {kind === 'peek' && <PeekTab documentId={id} />}
     {kind === 'bigQueryProperties' && <BigQueryPropertiesTab documentId={id} />}
     {kind === 'bigQueryJobs' && <JobHistory documentId={id} />}

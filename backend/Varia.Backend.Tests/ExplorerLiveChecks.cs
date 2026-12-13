@@ -100,8 +100,8 @@ internal static class ExplorerLiveChecks
         check(info.Linux == linux, "connect reports whether SQL Server runs on Linux, for the explorerServerLinux context key");
         // SQL Server Agent's node follows the folders where the edition has Agent.
         string[] serverRows = Varia.Backend.Agent.AgentCatalog.Current.PlatformOf(info.EngineEdition ?? 0, linux) is null
-            ? ["Databases", "Security", "Server Objects", "Integration Services Catalogs"]
-            : ["Databases", "Security", "Server Objects", "Integration Services Catalogs", "SQL Server Agent"];
+            ? ["Databases", "Security", "Server Objects", "Management", "Integration Services Catalogs"]
+            : ["Databases", "Security", "Server Objects", "Management", "Integration Services Catalogs", "SQL Server Agent"];
         var serverLabels = await client.Labels(Object(Server));
         check(serverLabels.SequenceEqual(serverRows), "the server's folders, in SSMS order, then SQL Server Agent where the edition has it: " + string.Join(", ", serverLabels));
         // Without a catalog the folder is empty on Windows; SQL Server on Linux cannot have one, and the folder says so.

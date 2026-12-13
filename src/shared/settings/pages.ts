@@ -21,6 +21,7 @@ export const settingPages = [
   { id: 'environment.network', providers: bothProviders, title: 'Network', parent: 'environment', layout: 'form', description: 'How Varia SQL Manager reaches BigQuery, Microsoft Entra sign-in and its update checks through a proxy. New requests use a change at once; open connections keep theirs until they close.',
     sections: [{ label: 'Default route', description: 'What every kind of traffic uses unless Per use says otherwise.' }, { label: 'Per use', description: 'Each kind of traffic can take its own route.' }] },
   { id: 'environment.connections', providers: bothProviders, title: 'Connections', parent: 'environment', layout: 'form', description: 'How remembered connection targets reconnect when the workspace opens.' },
+  { id: 'environment.queryHistory', providers: bothProviders, title: 'Query History', parent: 'environment', layout: 'form', description: 'Opt-in encrypted local history of executed SQL Server and BigQuery queries. When OS disk encryption is unavailable, history stays strictly in memory for the current session.' },
   { id: 'textEditor', providers: bothProviders, title: 'Text Editor' },
   { id: 'textEditor.general', providers: bothProviders, title: 'General', parent: 'textEditor', layout: 'form', sections: [{ label: 'Settings' }, { label: 'Display' }] },
   { id: 'textEditor.editorTabAndStatusBar', providers: bothProviders, title: 'Editor Tab and Status Bar', parent: 'textEditor', layout: 'propertyGrid', description: 'Active tab emphasis, query dialect icons, and the query window\'s status bar.' },
@@ -44,6 +45,7 @@ export const settingPages = [
     ]
   },
   { id: 'queryExecution', title: 'Query Execution' },
+  { id: 'queryExecution.general', providers: bothProviders, title: 'General', parent: 'queryExecution', layout: 'form', description: 'Statement-at-caret execution options shared by SQL Server and BigQuery.' },
   { id: 'queryExecution.sqlServer', title: 'SQL Server', parent: 'queryExecution' },
   { id: 'queryExecution.sqlServer.general', title: 'General', parent: 'queryExecution.sqlServer', layout: 'form' },
   { id: 'queryExecution.sqlServer.advanced', title: 'Advanced', parent: 'queryExecution.sqlServer', layout: 'form' },

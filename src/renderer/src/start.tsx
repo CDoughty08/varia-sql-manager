@@ -93,6 +93,12 @@ export async function start(root: Root): Promise<void> {
             if (o.tabId !== undefined && o.tabId !== tabId) continue
             for (const entry of tab.sets) if (o.entry === undefined || o.entry === entry.key) workbench.results.setOrientation(tabId, entry.key, { transposed, headerColumn: o.headerColumn ?? null })
           }
+        },
+        setColumnLayout: (layout: Parameters<typeof workbench.results.setColumnLayout>[2], o: { tabId?: string; entry?: string } = {}) => {
+          for (const [tabId, tab] of Object.entries(workbench.results.getSnapshot())) {
+            if (o.tabId !== undefined && o.tabId !== tabId) continue
+            for (const entry of tab.sets) if (o.entry === undefined || o.entry === entry.key) workbench.results.setColumnLayout(tabId, entry.key, layout)
+          }
         }
       },
       // AutoRecover's save now, rather than in five minutes (files-smoke.mjs).

@@ -207,11 +207,12 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     tabIndexFor={(id, targetPanels) => isOutputPane(id) ? outputIndex(id, targetPanels) : undefined}
     onTabClick={onTabOrPopoutSelect}
     onPopoutSelect={onTabOrPopoutSelect}
-    onPublishVisibility={(api, { showing, location, recordOf }) => {
+    onPublishVisibility={(api, { showing, selected, location, recordOf }) => {
       const peers = (id: OutputPaneId) => recordOf(id) ? [id] : api.getPanel(id)?.group.panels.map(panel => panel.id).filter(isOutputPane) ?? []
       const each = <T,>(read: (id: PaneId) => T) => Object.fromEntries(paneIds.map(id => [id, read(id)])) as Record<PaneId, T>
       setResultsDocument(recordOf('results')?.window.document)
-      shown.set(each(showing), each(location), { results: peers('results'), messages: peers('messages'), plan: peers('plan'), statistics: peers('statistics') })
+      shown.set(each(showing), each(location), { results: peers('results'), messages: peers('messages'), plan: peers('plan'), statistics: peers('statistics') },
+        { editor: selected('editor'), plan: selected('plan'), planPage: recordOf('plan')?.window.document })
     }}
     beforeApply={api => outputYield.restore(api)}
     afterApply={() => syncYield()}

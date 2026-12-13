@@ -2,6 +2,7 @@ import type * as Monaco from 'monaco-editor'
 import type { ApiResult, BigQueryConnectionOptions, ProviderConnectionOptions, VariaApi } from '../../../shared/contracts'
 import { connectionKey } from '../../../shared/connections'
 import { costPrompt, dryRunLimits, errorPosition, gibibytes, type BigQueryDryRunResult, type CostPrompt, type IncompleteReason } from '../../../shared/bigquery/dry-run'
+import type { LineMapSegment } from '../../../shared/statement-scope'
 import type { RemoteDryRun } from '../../../shared/bigquery/remote-view'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
@@ -183,6 +184,11 @@ interface Entry {
   executed?: number
   /** The connection (id and generation) whose saved prompt choice was read. */
   read?: string
+  /** Temporary estimate override while holding Ctrl+Shift to preview a single resolved statement. */
+  previewSeq?: number
+  previewActive?: boolean
+  previewPrior?: EstimateState
+  previewCached?: { readonly sql: string; readonly dataset?: string; readonly result: BigQueryDryRunResult }
 }
 
 export interface BigQueryCostDeps {
@@ -500,39 +506,57 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   /** Dry-runs `sql` for the tab and records the outcome when it is still current: the estimate, or BigQuery's error marked
    *  at its position (`origin` is where `sql` starts in the document: a selection's start). Resolves with the estimate,
    *  or undefined when there is none. */
-  private async dryRun(entry: Entry, sql: string, origin: { readonly line: number; readonly column: number }): Promise<BigQueryDryRunResult | undefined> {
+  private async dryRun(entry: Entry, sql: string, origin: { readonly line: number; readonly column: number }, lineMap?: readonly LineMapSegment[]): Promise<BigQueryDryRunResult | undefined> {
     const connection = this.connection(entry.id)
     if (!connection) return undefined
     const revision = entry.revision, version = entry.model.getVersionId(), dataset = this.dataset(entry.id)
     const checking: EstimateState = { phase: 'checking' }
-    this.put(entry.id, checking)
+    this.putDocumentState(entry, checking)
     let response: ApiResult<BigQueryDryRunResult>
     // Single-server tabs use their tab id as sessionId so temp tables/variables estimate in-session; multi-target tabs use ephemeral sessions.
     const isMulti = !!this.deps.documents.get(entry.id)?.multiMode
     // A Fresh each run tab dry-runs outside the session too: its next run will not see the session's temp tables or SETs.
     const fresh = runsFresh(this.deps.documents.get(entry.id), this.deps.settings.get('queryExecution.bigQuery.queryMode'))
-    try { response = await this.deps.api.bigQueryDryRun({ connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true }, ...isMulti || fresh ? {} : { sessionId: entry.id } }) }
+    const startColumn = lineMap?.length && origin.column > 1 ? origin.column : undefined
+    try { response = await this.deps.api.bigQueryDryRun({ connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true }, ...isMulti || fresh ? {} : { sessionId: entry.id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {}, ...startColumn ? { startColumn } : {} }) }
     catch (error) { response = { ok: false, error: error instanceof Error ? error.message : 'The dry run failed.' } as ApiResult<BigQueryDryRunResult> }
     const current = !this.disposed && this.entries.get(entry.id) === entry && !entry.model.isDisposed() && entry.revision === revision
     if (!current) {
       // Nothing newer replaced "checking" (an edit with diagnostics off schedules no dry run): no estimate stands.
-      if (!this.disposed && this.getSnapshot().get(entry.id) === checking) { this.clearMarkers(entry); this.put(entry.id, undefined) }
+      if (!this.disposed) {
+        if (entry.previewActive && entry.previewPrior === checking) {
+          this.clearMarkers(entry)
+          entry.previewPrior = undefined
+        } else if (this.getSnapshot().get(entry.id) === checking) {
+          this.clearMarkers(entry)
+          this.put(entry.id, undefined)
+        }
+      }
       return response.ok ? response.value : undefined
     }
     if (response.ok) {
       entry.estimated = { sql, dataset, result: response.value }
       this.clearMarkers(entry)
-      this.put(entry.id, { phase: 'estimate', bytes: response.value.bytesProcessed, ...response.value.incomplete ? { incomplete: response.value.incomplete } : {}, ...response.value.faked ? { faked: true } : {} })
+      this.putDocumentState(entry, { phase: 'estimate', bytes: response.value.bytesProcessed, ...response.value.incomplete ? { incomplete: response.value.incomplete } : {}, ...response.value.faked ? { faked: true } : {} })
       return response.value
     }
     if (response.code === 'SQL_ERROR') {
-      this.mark(entry, response.error, version, origin)
-      this.put(entry.id, { phase: 'refused', message: response.error })
+      // Backend already mapped [line:column] through lineMap (and startColumn when provided); avoid double-offsetting origin.
+      this.mark(entry, response.error, version, lineMap?.length ? { line: 1, column: 1 } : origin)
+      this.putDocumentState(entry, { phase: 'refused', message: response.error })
     } else {
       this.clearMarkers(entry)
-      this.put(entry.id, { phase: 'unavailable', message: response.error })
+      this.putDocumentState(entry, { phase: 'unavailable', message: response.error })
     }
     return undefined
+  }
+
+  private putDocumentState(entry: Entry, state: EstimateState | undefined): void {
+    if (entry.previewActive) {
+      entry.previewPrior = state
+    } else {
+      this.put(entry.id, state)
+    }
   }
 
   private mark(entry: Entry, message: string, version: number, origin: { readonly line: number; readonly column: number }): void {
@@ -562,14 +586,24 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     return estimated && estimated.sql === sql && estimated.dataset === this.dataset(tabId) ? estimated.result.bytesProcessed : undefined
   }
 
-  async beforeExecute(tabId: string, sql: string, origin: { readonly line: number; readonly column: number } = { line: 1, column: 1 }, signal?: AbortSignal, rerunOf?: string): Promise<boolean> {
+  async beforeExecute(tabId: string, sql: string, origin: { readonly line: number; readonly column: number } = { line: 1, column: 1 }, signal?: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[]): Promise<boolean> {
     const connection = this.connection(tabId), entry = this.entries.get(tabId)
     if (!connection || !entry) return true
     clearTimeout(entry.timer)
     entry.timer = undefined
     entry.again = false
+    entry.previewSeq = (entry.previewSeq ?? 0) + 1
+    entry.previewActive = false
+    entry.previewPrior = undefined
     const dataset = this.dataset(tabId)
-    let estimate = entry.estimated && entry.estimated.sql === sql && entry.estimated.dataset === dataset ? entry.estimated.result : undefined
+    let estimate = entry.estimated && entry.estimated.sql === sql && entry.estimated.dataset === dataset
+      ? entry.estimated.result
+      : entry.previewCached && entry.previewCached.sql === sql && entry.previewCached.dataset === dataset
+        ? entry.previewCached.result
+        : undefined
+    if (estimate && (!entry.estimated || entry.estimated.sql !== sql || entry.estimated.dataset !== dataset)) {
+      entry.estimated = { sql, dataset, result: estimate }
+    }
     if (!estimate) {
       if (sql.length > dryRunLimits.characters) return true
       entry.revision++
@@ -577,7 +611,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // The revision of the text Execute runs, read before any await: an edit while the dry run is out is newer.
     entry.executed = entry.revision
     if (!estimate) {
-      const run = this.dryRun(entry, sql, origin)
+      const run = this.dryRun(entry, sql, origin, lineMap)
       this.hold(entry, run)
       estimate = await run
     }
@@ -586,6 +620,55 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // reports that itself).
     if (!estimate || this.entries.get(tabId) !== entry || this.connection(tabId)?.id !== connection.id) return true
     return this.prompts(connection, estimate, entry, signal, rerunOf)
+  }
+
+  /** Free dry-run estimate for a resolved statement-at-caret slice while holding Ctrl+Shift (restored on release). */
+  previewStatement(tabId: string, sql: string, lineMap?: readonly LineMapSegment[], startColumn?: number): void {
+    if (this.disposed || !sql.trim() || sql.length > dryRunLimits.characters) return
+    const connection = this.connection(tabId), entry = this.entries.get(tabId)
+    if (!connection || !entry || !this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) return
+    const dataset = this.dataset(tabId)
+    if (!entry.previewActive) {
+      entry.previewActive = true
+      entry.previewPrior = this.getSnapshot().get(tabId)
+    }
+    const seq = (entry.previewSeq ?? 0) + 1
+    entry.previewSeq = seq
+    if (entry.previewCached && entry.previewCached.sql === sql && entry.previewCached.dataset === dataset) {
+      const cached = entry.previewCached.result
+      this.put(tabId, { phase: 'estimate', bytes: cached.bytesProcessed, ...cached.incomplete ? { incomplete: cached.incomplete } : {}, ...cached.faked ? { faked: true } : {} })
+      return
+    }
+    const isMulti = !!this.deps.documents.get(tabId)?.multiMode
+    const fresh = runsFresh(this.deps.documents.get(tabId), this.deps.settings.get('queryExecution.bigQuery.queryMode'))
+    void this.deps.api.bigQueryDryRun({
+      connectionId: connection.id,
+      sql,
+      ...dataset ? { dataset } : { noDefaultDataset: true },
+      ...isMulti || fresh ? {} : { sessionId: tabId },
+      ...lineMap?.length ? { lineMap: [...lineMap] } : {},
+      ...startColumn && startColumn > 1 ? { startColumn } : {}
+    }).then(response => {
+      if (this.disposed || this.entries.get(tabId) !== entry || entry.previewSeq !== seq) return
+      if (response.ok) {
+        entry.previewCached = { sql, dataset, result: response.value }
+        this.put(tabId, { phase: 'estimate', bytes: response.value.bytesProcessed, ...response.value.incomplete ? { incomplete: response.value.incomplete } : {}, ...response.value.faked ? { faked: true } : {} })
+      }
+    }).catch(() => {})
+  }
+
+  /** Restores the document's prior estimate when Ctrl+Shift preview is released. */
+  clearStatementPreview(tabId: string): void {
+    const entry = this.entries.get(tabId)
+    if (!entry) return
+    const wasActive = !!entry.previewActive
+    entry.previewSeq = (entry.previewSeq ?? 0) + 1
+    entry.previewActive = false
+    const prior = entry.previewPrior
+    entry.previewPrior = undefined
+    if (wasActive) {
+      this.put(tabId, prior)
+    }
   }
 
   /**
