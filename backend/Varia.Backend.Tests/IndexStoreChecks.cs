@@ -51,7 +51,7 @@ internal static class IndexStoreChecks
         await Modes(check);
         await Clear(check);
         await Drops(check);
-        await CarriedMarks(check);
+        foreach (var order in Enum.GetValues<CarriedOrder>()) await CarriedMarks(check, order);
         await LoadedAnnounce(check);
         await StuckClose(check);
         await MarkFailures(check);
@@ -966,19 +966,21 @@ internal static class IndexStoreChecks
         bq.Connection.Dispose();
     }
 
+    private enum CarriedOrder { AfterHint, BeforeHint, CurrentThenOlder, OlderThenCurrent }
+
     /// <summary>A dataset read again after its DDL mark is the current copy: a file damaged mid-session keeps the slot's mark, and
     /// the announce saves the copy into the new file (its number counts as 0 there, but it began after the mark), while a read
     /// begun before the mark is still not saved.</summary>
-    private static async Task CarriedMarks(Action<bool, string> check)
+    private static async Task CarriedMarks(Action<bool, string> check, CarriedOrder order)
     {
         using var folder = new Folder();
         using var store = await Open(folder);
         var scope = IndexStoreScope.BigQuery("bigquery:user:carried-damage@example.com")!;
         var world = Connected(store, scope);
         var entries = IndexFileChecks.DatasetEntries();
-        DatabaseIndex Dataset()
+        DatabaseIndex Dataset(long? listing = null)
         {
-            var seen = store.StaleSeq;
+            var seen = listing ?? store.StaleSeq;
             var read = IndexFileChecks.Dataset(world, entries);
             return new DatabaseIndex("proj", read.Table, read.Bytes, read.Modules, read.Cut) { Dataset = "ds", Facts = read.Facts, StaleSeen = seen };
         }
@@ -987,25 +989,72 @@ internal static class IndexStoreChecks
         await store.Idle();
         store.MarkStale(scope, "proj", "ds");
         await store.Idle();
-        var current = Dataset();
+        var firstPass = Dataset();
+        store.Save(scope, IndexUnitKind.Dataset, firstPass);
+        await store.Idle();
+        var current = Dataset(firstPass.StaleSeen);
+        current.BuiltOn = firstPass.VersionCell;
         store.Save(scope, IndexUnitKind.Dataset, current);
         await store.Idle();
         var mark = folder.Scalar("SELECT MAX(last_mark) FROM units");
         check(store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is not null && mark > 0 && current.StaleSeen > mark, "a dataset read after its mark is saved over the mark's hint row");
         var saved = store.Counts.Saved;
-        // The announce, as the service's SaveHeld makes it for the copy it holds.
-        store.Opened = () => store.Save(scope, IndexUnitKind.Dataset, current);
-        await Corrupt(store.Db.Db!);
-        var announced = Until(() => store.Db.Db is { Number: 1 } && store.Counts.Saved == saved + 1);
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Opened = () => opened.TrySetResult();
+        // The open's sweep runs before the queued mark. Hold it to force an outdated announcement
+        // to reach the queue while the mark is pending, then exercise the opposite order as well.
+        var sweeping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(false);
+        if (order != CarriedOrder.AfterHint) store.Sweeping = () => { sweeping.TrySetResult(); release.Wait(); };
+        try
+        {
+            await Corrupt(store.Db.Db!);
+            await opened.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            if (order == CarriedOrder.AfterHint) await store.Idle();
+            else await sweeping.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            if (order == CarriedOrder.CurrentThenOlder) store.Save(scope, IndexUnitKind.Dataset, current, announced: true);
+            store.Save(scope, IndexUnitKind.Dataset, firstPass, announced: true);
+            if (order == CarriedOrder.OlderThenCurrent) store.Save(scope, IndexUnitKind.Dataset, current, announced: true);
+        }
+        finally
+        {
+            release.Set();
+            store.Sweeping = null;
+            store.Opened = null;
+        }
         await store.Idle();
-        store.Opened = null;
-        check(announced && folder.Databases.SequenceEqual(["index-1.db"]) && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is { } found && found.Header.ReadAt == current.ReadAt
+        if (order is CarriedOrder.AfterHint or CarriedOrder.BeforeHint)
+        {
+            check(store.Db.Db is { Number: 1 } && folder.Hints == 1 && folder.Scalar("SELECT MAX(last_mark) FROM units") == mark
+                && store.Counts.Saved == saved && firstPass.Version < current.Version,
+                "an older version with the same listing cannot displace or fill the carried hint");
+            store.Save(scope, IndexUnitKind.Dataset, beforeMark, announced: true);
+            await store.Idle();
+            check(folder.Hints == 1 && store.Counts.Saved == saved && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is null,
+                "a pre-mark announcement cannot fill the carried hint");
+            store.Save(scope, IndexUnitKind.Dataset, current, announced: true);
+            await store.Idle();
+        }
+        check(store.Counts.Saved == saved + 1 && folder.Databases.SequenceEqual(["index-1.db"]) && store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is { } found && found.Header.ReadAt == current.ReadAt
             && folder.Scalar("SELECT MAX(last_mark) FROM units") == mark,
-            "a dataset read after its mark is announced into the file that replaces a damaged one, keeping the mark's number");
+            $"a dataset read after its mark is announced into the file that replaces a damaged one, keeping the mark's number ({order})");
         store.Save(scope, IndexUnitKind.Dataset, beforeMark);
         await store.Idle();
         check(store.Find(scope, IndexUnitKind.Dataset, "proj", "ds") is { } still && still.Header.ReadAt == current.ReadAt && store.Counts.Saved == saved + 1,
             "and a read begun before the mark is still not saved into the new file");
+        var newer = Dataset();
+        store.Save(scope, IndexUnitKind.Dataset, newer);
+        await store.Idle();
+        store.Save(scope, IndexUnitKind.Dataset, current, announced: true);
+        await store.Idle();
+        check(store.Counts.Saved == saved + 2 && folder.Scalar("SELECT MAX(listing_seq) FROM units") == newer.StaleSeen,
+            "a late announcement cannot replace the new file's newer listing");
+        store.MarkStale(scope, "proj", "ds");
+        await store.Idle();
+        store.Save(scope, IndexUnitKind.Dataset, newer, announced: true);
+        await store.Idle();
+        check(store.Counts.Saved == saved + 2 && folder.Hints == 1 && folder.Scalar("SELECT MAX(last_mark) FROM units") > newer.StaleSeen,
+            "a new DDL mark rejects the previously current copy");
         world.Connection.Dispose();
     }
 

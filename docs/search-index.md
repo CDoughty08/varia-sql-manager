@@ -789,8 +789,8 @@ is stored as blocks, one row each, so any section, range or block is read on its
   clears), with no store a slot whose `droppedAt` is set is kept pinned until its scope's last connection closes (a
   later connect reads the unit whole anyway), and a new slot starts from its row's, so a slot dropped while
   another connection's read was still listing loses nothing: that read meets the same numbers when it reaches the
-  unit. The row's numbers only seed slots; every decision is made in memory, never by a SQL predicate, apart from the
-  number-0 rule's absent-row test (`ON CONFLICT DO NOTHING`), since a slot can't tell a hint row from no row. A slot
+  unit. The row's numbers seed the slot. The coordinator decides in memory and the number-0 rule normally checks
+  row absence again on insert (`ON CONFLICT DO NOTHING`). Slots across a new file explains the carried hint. A slot
   can be created in memory as a placeholder (by `Sink.Stale`, which runs no SQL, or by a read reaching the unit), but
   only a writer-queue item seeds it, at swap priority and ordered with every commit, so a seed never reads a row the
   sweep or a hint row has since changed. A mark recorded in a placeholder is combined with the seeded mark by the
@@ -885,9 +885,9 @@ is stored as blocks, one row each, so any section, range or block is read on its
       itself, and the save counts as built on the current version only if the version matches and the slot's
       `applied` is not above the build's, so a save built from a snapshot taken before an in-memory merge takes the
       merge rules below;
-    - an announce to a new file is saved only if it was built on the slot's current version and the slot has no
-      generation in the new file yet; otherwise it is dropped, never merged, re-run or adopted, since the save that
-      came first is newer;
+    - an announcement to a new file can save the slot's current version while the slot has no generation there.
+      When the only change is a carried hint, its matching predecessor can fill it (Slots across a new file).
+      When two held datasets report the same listing, the queue keeps the newer saved version.
     - otherwise the unit moved since the save was built. A SQL Server read, whose objects carry no fetch numbers,
       is never saved as it is then: if its number is above the slot's listing it re-runs its fingerprint check
       against the current version (below), and otherwise its copy adopts the current version (Copies follow the
@@ -942,7 +942,9 @@ is stored as blocks, one row each, so any section, range or block is read on its
 - **Slots across a new file.** When a Clear, a key reset, a mode change or a damaged-file replacement makes a new
   file, every slot keeps its listing, `applied`, last mark, version and `droppedAt` and is set to no generation and no
   blocks, and the new file gets a hint row for each slot's mark, as pre-configure marks are written at open, so a read
-  begun before a mark still can't be saved into the new file.
+  begun before a mark still can't be saved into the new file. A dataset already saved after that mark can return
+  whether its announcement or the hint write arrives first. Only the matching saved version and listing can fill
+  the hint copied into an empty slot. A newer mark, a deletion or another generation still prevents the write.
 - **One sequence.** When a read or a re-listing starts, it takes the next number from the counter. Listings compare by
   number: the higher wins. There are no clocks and no ties, and a clock stepped back changes nothing.
 - **Which saves take a new number.** A whole read and a re-listing take a new number when they start. Everything else
