@@ -5495,8 +5495,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-cmp-delta-hero[data-direction="improvement"] { border-color: var(--varia-notificationsSuccessIcon-foreground); background: var(--varia-statusPill-successBackground); }
 .ssis-cmp-delta-hero-caption { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); text-transform: uppercase; letter-spacing: 0.04em; }
 .ssis-cmp-delta-hero-value { font-size: var(--varia-size-lg); line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--varia-foreground); }
-.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-delta-hero-value { color: var(--varia-statusPill-warningForeground); }
-.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-delta-hero-value { color: var(--varia-statusPill-successForeground); }
+.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-delta-hero-value,
+.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-delta-hero-caption,
+.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-mini-pill:not(.is-warning):not(.is-info) { color: var(--varia-statusPill-warningForeground); }
+.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-delta-hero-value,
+.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-delta-hero-caption,
+.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-mini-pill:not(.is-warning):not(.is-info) { color: var(--varia-statusPill-successForeground); }
 .ssis-cmp-delta-hero-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--varia-space-1); }
 .ssis-cmp-mini-pill { padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-cmp-mini-pill.is-warning { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
