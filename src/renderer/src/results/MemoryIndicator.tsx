@@ -197,7 +197,6 @@ function MemoryBaselines({ memory, pinned, onFocusFallback }: { memory: MemoryUs
         }
       })
   }, [detail?.baselines, generation, released, renamed])
-  if (rows.length === 0) return null
   const usage = `${rows.length} / 8${detail?.baselineLimitBytes ? ` · ${formatBytes(detail.baselineUsedBytes ?? 0)} / ${formatBytes(detail.baselineLimitBytes)}` : ''}`
   const onRename = async (resultId: number, label: string) => {
     if (!compare || typeof compare.renameBaseline !== 'function') return { error: 'Baseline rename is not available.' }
@@ -207,13 +206,14 @@ function MemoryBaselines({ memory, pinned, onFocusFallback }: { memory: MemoryUs
     }
     return res
   }
-  const onRelease = async (resultId: number) => {
-    if (!compare || typeof compare.unpinBaseline !== 'function') return
+  const onRelease = async (resultId: number): Promise<boolean> => {
+    if (!compare || typeof compare.unpinBaseline !== 'function') return false
     const ok = await compare.unpinBaseline(resultId, generation)
     if (ok && generation !== undefined) setReleased(current => new Set(current).add(`${generation}:${resultId}`))
+    return ok
   }
-  const onReleaseAll = async (ids: readonly number[]) => {
-    if (!compare || typeof compare.unpinAllBaselines !== 'function') return
+  const onReleaseAll = async (ids: readonly number[]): Promise<boolean> => {
+    if (!compare || typeof compare.unpinAllBaselines !== 'function') return false
     const removedIds = await compare.unpinAllBaselines(ids, generation)
     if (generation !== undefined && removedIds.length > 0) {
       setReleased(current => {
@@ -222,6 +222,7 @@ function MemoryBaselines({ memory, pinned, onFocusFallback }: { memory: MemoryUs
         return next
       })
     }
+    return removedIds.length > 0
   }
   return <PinnedBaselinesSection baselines={rows} usage={usage} pinned={pinned} onFocusFallback={onFocusFallback}
     onRename={compare && typeof compare.renameBaseline === 'function' ? onRename : undefined}

@@ -70,8 +70,8 @@ export interface PinnedBaselinesProps {
   readonly usage?: string
   readonly pinned?: boolean
   readonly onRename?: (resultId: number, label: string) => void | { readonly error?: string } | Promise<void | { readonly error?: string } | unknown>
-  readonly onRelease?: (resultId: number) => void | Promise<unknown>
-  readonly onReleaseAll?: (resultIds: readonly number[]) => void | Promise<unknown>
+  readonly onRelease?: (resultId: number) => void | boolean | Promise<unknown>
+  readonly onReleaseAll?: (resultIds: readonly number[]) => void | boolean | Promise<unknown>
   readonly onFocusFallback?: () => void
 }
 
@@ -136,20 +136,42 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
   const handleRelease = (resultId: number) => {
     setRenameError(undefined)
     const button = releaseButtonsRef.current.get(resultId)
+    let pending: { readonly kind: 'row'; readonly removedId: number; readonly candidates: readonly number[] } | null = null
     if (button && button.ownerDocument.activeElement === button) {
       const ids = baselines.map(b => b.resultId)
       const at = ids.indexOf(resultId)
       const candidates = at === -1 ? [] : [...ids.slice(at + 1), ...ids.slice(0, at).reverse()]
-      pendingFocusRef.current = { kind: 'row', removedId: resultId, candidates }
+      pending = { kind: 'row', removedId: resultId, candidates }
+      pendingFocusRef.current = pending
     }
-    void onRelease?.(resultId)
+    const clearIfSame = () => { if (pending && pendingFocusRef.current === pending) pendingFocusRef.current = null }
+    try {
+      const result = onRelease?.(resultId)
+      if (result === false) clearIfSame()
+      else if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).then(value => { if (value === false) clearIfSame() }, clearIfSame)
+      }
+    } catch {
+      clearIfSame()
+    }
   }
   const handleReleaseAll = () => {
     setRenameError(undefined)
+    let pending: { readonly kind: 'all' } | null = null
     if (releaseAllRef.current && releaseAllRef.current.ownerDocument.activeElement === releaseAllRef.current) {
-      pendingFocusRef.current = { kind: 'all' }
+      pending = { kind: 'all' }
+      pendingFocusRef.current = pending
     }
-    void onReleaseAll?.(baselines.map(b => b.resultId))
+    const clearIfSame = () => { if (pending && pendingFocusRef.current === pending) pendingFocusRef.current = null }
+    try {
+      const result = onReleaseAll?.(baselines.map(b => b.resultId))
+      if (result === false) clearIfSame()
+      else if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).then(value => { if (value === false) clearIfSame() }, clearIfSame)
+      }
+    } catch {
+      clearIfSame()
+    }
   }
 
   return <div className="memory-group memory-baselines-group">

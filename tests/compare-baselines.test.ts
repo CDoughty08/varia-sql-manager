@@ -518,6 +518,43 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
       await Promise.resolve()
     })
     expect(container.querySelector('.memory-baseline-error')?.textContent).toContain('Invalid baseline label.')
+
+    // M1: Keyboard Release moves focus to next remaining row's Release button, and Release-last / Release-all calls onFocusFallback
+    const onFocusFallback = vi.fn()
+    let rows = [
+      { resultId: 901, label: 'Alpha', rows: '10 rows', logical: '1 KB', stored: '1 KB', state: 'raw' as const, stateLabel: 'Raw', createdAt: 1797184200000, createdLabel: '12:00' },
+      { resultId: 902, label: 'Beta', rows: '20 rows', logical: '2 KB', stored: '2 KB', state: 'raw' as const, stateLabel: 'Raw', createdAt: 1797184300000, createdLabel: '12:01' }
+    ]
+    const renderRows = () => act(() => {
+      root.render(createElement(PinnedBaselinesSection, {
+        baselines: rows,
+        onFocusFallback,
+        onRelease: (id: number) => { rows = rows.filter(r => r.resultId !== id); renderRows(); return true },
+        onReleaseAll: () => { rows = []; renderRows(); return true }
+      }))
+    })
+    renderRows()
+    const firstRelease = container.querySelector<HTMLButtonElement>('button[aria-label="Release baseline Alpha"]')!
+    firstRelease.focus()
+    act(() => { firstRelease.click() })
+    expect(document.activeElement).toBe(container.querySelector('button[aria-label="Release baseline Beta"]'))
+    expect(onFocusFallback).not.toHaveBeenCalled()
+
+    // Releasing the last remaining baseline invokes onFocusFallback across N -> 0 transition
+    const lastRelease = container.querySelector<HTMLButtonElement>('button[aria-label="Release baseline Beta"]')!
+    lastRelease.focus()
+    act(() => { lastRelease.click() })
+    expect(onFocusFallback).toHaveBeenCalledTimes(1)
+
+    // Release all invokes onFocusFallback too
+    rows = [
+      { resultId: 903, label: 'Gamma', rows: '5 rows', logical: '1 KB', stored: '1 KB', state: 'raw' as const, stateLabel: 'Raw', createdAt: 1797184400000, createdLabel: '12:02' }
+    ]
+    renderRows()
+    const releaseAllBtn = container.querySelector<HTMLButtonElement>('.memory-close-all')!
+    releaseAllBtn.focus()
+    act(() => { releaseAllBtn.click() })
+    expect(onFocusFallback).toHaveBeenCalledTimes(2)
     unmount()
     f.compare.dispose()
   })

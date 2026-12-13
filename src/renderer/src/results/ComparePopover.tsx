@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { focusResultGrid } from '../grid/ResultGrid'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -146,6 +146,7 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     setPinning(true)
     setError(undefined)
     const outcome = await compare.pinBaseline(tabId, picker.entryKey, trimmed)
+    if (!home.current) return
     setPinning(false)
     if ('error' in outcome) setError(outcome.error)
     else dismiss()
@@ -202,9 +203,13 @@ const drawn = new Map<string, number>()
  * comparison takes the focus; while the comparison runs it stays, offering Cancel, and says a failure.
  */
 export default function ComparePopover({ tabId, tab }: { tabId: string; tab: TabResults }) {
-  const { compare, results } = useWorkbench()
+  const { compare, results, resultMemory } = useWorkbench()
   const state = useServiceSnapshot(compare)
-  useServiceSnapshot(results)
+  const allTabs = useServiceSnapshot(results)
+  useSyncExternalStore(
+    listener => resultMemory ? resultMemory.subscribe(listener) : () => {},
+    () => resultMemory?.getSnapshot()
+  )
   const ids = useId()
   const home = useRef<HTMLSpanElement>(null), card = useRef<HTMLFormElement>(null), button = useRef<HTMLButtonElement>(null)
   const [place, setPlace] = useState<CSSProperties | undefined>()
@@ -552,7 +557,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
               })}
               {shownRemoteOtherTabs.map(target => {
                 const cleanTab = target.tabName.replace(/\.sql$/i, '')
-                const busy = loadingRemote === target.id
+                const busy = loadingRemote === target.id || !!allTabs[target.tabId]?.loads?.has(target.entry.key)
                 const expired = typeof results.isExpired === 'function' && results.isExpired(target.tabId, target.entry.key)
                 const needsRoom = !expired && typeof results.loadNeedsRoom === 'function' && results.loadNeedsRoom(target.tabId, target.entry.key)
                 return <div key={target.id} className="compare-target compare-target-remote" aria-disabled="true">
