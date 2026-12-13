@@ -483,7 +483,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       // Close the superseded Copy draft cleanly so no duplicate dirty tab lingers after switching to Update.
       if (targetId !== id && !state.model?.job) {
         this.options.documents.setDirty(id, false)
-        this.options.documents.close(id)
+        this.options.documents.close(id).catch(onUnexpectedError)
       }
       return targetId
     } catch (error) {
