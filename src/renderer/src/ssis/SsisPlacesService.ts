@@ -112,6 +112,30 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
     void this.read(key)
   }
 
+  /**
+   * Swaps baseline (left) and target (right) executions in place without discarding already-loaded models
+   * or issuing redundant SQL round-trips (works instantaneously even when offline).
+   */
+  swapCompare(key: string, canReadIfUnloaded = false): boolean {
+    const state = this.compare(key)
+    if (!state || this.disposed) return false
+    const pending = this.requests.get(key)
+    if (pending?.length) {
+      this.requests.delete(key)
+      this.cancel(pending)
+    }
+    const nextModel = state.model ? { left: state.model.right, right: state.model.left } : undefined
+    this.put({
+      ...state,
+      leftExecutionId: state.rightExecutionId,
+      rightExecutionId: state.leftExecutionId,
+      loading: false,
+      ...(nextModel ? { model: nextModel, error: undefined, gone: false } : {})
+    })
+    if (!nextModel && canReadIfUnloaded) void this.read(key)
+    return true
+  }
+
   /** Refresh (F5), Retry, a run page's new filters: read once more; the shown model stays until the answer. */
   refresh(key: string, types?: readonly number[], source?: string): void { if (this.get(key)) void this.read(key, types, source) }
 

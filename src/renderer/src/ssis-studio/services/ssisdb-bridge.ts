@@ -92,7 +92,11 @@ export interface SsisDbStudioBridgeOptions {
   readonly workspace: Pick<WorkspaceService, 'switchTo'> & { readonly ssisEnabled?: boolean }
   readonly api?: Pick<VariaApi, 'executionSsis'>
   readonly newId?: () => string
+  /** Bounded TTL (ms) before an unmatched deferred deep-link target auto-expires (default 5 min). */
+  readonly deferredTtlMs?: number
 }
+
+const DEFAULT_DEFERRED_TTL_MS = 5 * 60 * 1000
 
 const stripDtsx = (name: string): string => name.trim().replace(/\.dtsx$/i, '').toLowerCase()
 const stripDtproj = (name: string): string => name.trim().replace(/\.dtproj$/i, '').toLowerCase()
@@ -168,6 +172,83 @@ export function findMatchingStudioPackage(
   return best
 }
 
+/** Minimal Control Flow executable shape used to resolve deep-link & Gantt Timeline targets to canvas nodes. */
+export interface SsisExecutableMatchNode {
+  readonly id: string
+  readonly dtsId: string
+  readonly refId: string
+  readonly objectName: string
+  readonly executables: readonly SsisExecutableMatchNode[]
+}
+
+function normExecKey(raw: string): string {
+  return raw.trim().replace(/^\{|\}$/g, '').replace(/^\\+|\\+$/g, '').toLowerCase()
+}
+
+function stripRootSegment(normPath: string): string {
+  const idx = normPath.indexOf('\\')
+  return idx >= 0 && idx + 1 < normPath.length ? normPath.slice(idx + 1) : ''
+}
+
+function leafSegment(normPath: string): string {
+  const idx = normPath.lastIndexOf('\\')
+  return idx >= 0 && idx + 1 < normPath.length ? normPath.slice(idx + 1) : ''
+}
+
+/**
+ * Resolves a Control Flow node from a DTSID, SSISDB `package_path` (e.g. `\LoadFacts\Seq\Task`),
+ * `.dtsx` `refId` (`Package\Seq\Task`), or task name:
+ * 1. Exact normalized `id`, `dtsId`, or `refId`.
+ * 2. Root-segment-stripped relative `refId` (maps SSISDB `\PkgName\Seq\Task` to `.dtsx` `Package\Seq\Task`).
+ * 3. Unambiguous `objectName` match against full target or its leaf path segment.
+ */
+export function findControlFlowExecutableMatch<T extends SsisExecutableMatchNode>(
+  executables: readonly T[],
+  rawKey: string
+): T | undefined {
+  const wanted = normExecKey(rawKey)
+  if (!wanted) return undefined
+
+  const all: T[] = []
+  const walk = (list: readonly T[]) => {
+    for (const node of list) {
+      all.push(node)
+      if (node.executables.length > 0) walk(node.executables as readonly T[])
+    }
+  }
+  walk(executables)
+
+  // Tier 1: Exact id / dtsId / refId
+  const exact = all.find(e =>
+    normExecKey(e.id) === wanted
+    || normExecKey(e.dtsId) === wanted
+    || normExecKey(e.refId) === wanted
+  )
+  if (exact) return exact
+
+  // Tier 2: Root-stripped relative refId (`\LoadFacts\Seq\Task` <-> `Package\Seq\Task`)
+  const wantedRel = stripRootSegment(wanted)
+  if (wantedRel) {
+    const relMatches = all.filter(e => {
+      const refRel = stripRootSegment(normExecKey(e.refId))
+      return refRel !== '' && refRel === wantedRel
+    })
+    if (relMatches.length === 1) return relMatches[0]
+  }
+
+  // Tier 3: Unambiguous objectName match (full target, then leaf segment)
+  const nameMatches = all.filter(e => normExecKey(e.objectName) === wanted)
+  if (nameMatches.length === 1) return nameMatches[0]
+
+  const wantedLeaf = leafSegment(wanted)
+  if (wantedLeaf) {
+    const leafMatches = all.filter(e => normExecKey(e.objectName) === wantedLeaf)
+    if (leafMatches.length === 1) return leafMatches[0]
+  }
+
+  return undefined
+}
+
 /** Resolves the canvas jump target for a deep link (prioritizing explicit DTSID -> path -> name -> first failed task). */
 export function resolveStudioJumpTarget(
   match: MatchedStudioPackage,
@@ -235,16 +316,17 @@ export function buildPerfSnapshotFromSsisExecution(
   const serverNowMs = parseIsoMs(overview.now) ?? originMs
   const overviewEndMs = parseIsoMs(overview.ended)
 
-  // Build path-to-nodeId index so container nesting (`\Package\Seq\Task`) links parentNodeId cleanly.
+  // Build path-to-nodeId index so container nesting (`Package\Seq\Task`) links parentNodeId cleanly.
+  const stripSlashes = (raw: string): string => raw.trim().replace(/^\\+|\\+$/g, '')
   const pathToNodeId = new Map<string, string>()
   const canonicalIdOf = (task: SsisExecutionTask): string => {
     const withId = task as SsisExecutionTask & { readonly dtsId?: string; readonly executableId?: string }
     const guid = normalizeGuid(withId.dtsId ?? withId.executableId)
-    return guid || task.path.trim() || task.name
+    return guid || stripSlashes(task.path) || task.name.trim()
   }
   for (const task of tasks) {
     const id = canonicalIdOf(task)
-    const normPath = task.path.trim().replace(/^\\+|\\+$/g, '').toLowerCase()
+    const normPath = stripSlashes(task.path).toLowerCase()
     if (normPath && !pathToNodeId.has(normPath)) pathToNodeId.set(normPath, id)
   }
 
@@ -291,7 +373,7 @@ export function buildPerfSnapshotFromSsisExecution(
       nodeId,
       parentNodeId: parentNodeId && parentNodeId.toLowerCase() !== nodeId.toLowerCase() ? parentNodeId : null,
       executableName: task.name,
-      executablePath: task.path,
+      executablePath: stripSlashes(task.path) || task.name.trim(),
       kind,
       status: taskStatusString(task),
       startedAtMs,
@@ -430,9 +512,10 @@ export function buildPerfSnapshotFromSsisExecution(
       const compDurationMs = entry.task && entry.task.durationMs > 0 ? entry.task.durationMs : totalDurationMs
       const { intensity, heatTier } = computeHeatScore(entry.rows, maxCompRows, entry.task?.status ?? 'succeeded', false)
       const rps = compDurationMs > 0 ? Math.round((entry.rows * 1000 / compDurationMs) * 100) / 100 : null
+      const scopedCompId = entry.task ? `${entry.task.nodeId}::${entry.name}` : entry.name
       nodeMetrics.push({
-        nodeId: entry.task ? `${entry.task.nodeId}::${entry.name}` : entry.name,
-        matchedNodeId: entry.name,
+        nodeId: scopedCompId,
+        matchedNodeId: scopedCompId,
         parentNodeId: entry.task?.nodeId ?? null,
         surface: 'dataFlow',
         dataFlowTaskId: entry.task?.nodeId ?? null,
@@ -499,27 +582,68 @@ export function buildPerfSnapshotFromSsisExecution(
  */
 export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> implements Disposable {
   private readonly newId: () => string
+  private readonly deferredTtlMs: number
   private readonly stopStudioWatch: () => void
+  private deferredTimer: ReturnType<typeof setTimeout> | null = null
+  private prevImportModalOpen = false
+  private linkSeq = 0
   private disposed = false
 
   constructor(private readonly options: SsisDbStudioBridgeOptions) {
     super({ prompt: null, deferredTarget: null, busy: false })
     this.newId = options.newId ?? (() => crypto.randomUUID())
+    this.deferredTtlMs = options.deferredTtlMs ?? DEFAULT_DEFERRED_TTL_MS
+    this.prevImportModalOpen = Boolean(options.ssisStudio.getSnapshot().importModalOpen)
     this.stopStudioWatch = options.ssisStudio.subscribe(() => {
       if (this.disposed) return
+      const snap = this.options.ssisStudio.getSnapshot()
+      const importOpen = Boolean(snap.importModalOpen)
+      const importJustClosed = this.prevImportModalOpen && !importOpen
+      this.prevImportModalOpen = importOpen
+
       const deferred = this.getSnapshot().deferredTarget
       if (!deferred) return
-      const workspaces = activeWorkspacesFromSnapshot(this.options.ssisStudio.getSnapshot())
+      const workspaces = activeWorkspacesFromSnapshot(snap)
       const match = findMatchingStudioPackage(workspaces, deferred)
-      if (!match) return
-      this.publish({ prompt: null, deferredTarget: null, busy: false })
-      void this.applyMatchedLink(match, deferred)
+      if (match) {
+        this.clearDeferredTimer()
+        this.publish({ prompt: null, deferredTarget: null, busy: false })
+        void this.applyMatchedLink(match, deferred)
+        return
+      }
+      if (importJustClosed) {
+        this.clearDeferredTimer()
+        this.publish({ prompt: null, deferredTarget: null, busy: false })
+      }
     })
+  }
+
+  private clearDeferredTimer(): void {
+    if (this.deferredTimer !== null) {
+      clearTimeout(this.deferredTimer)
+      this.deferredTimer = null
+    }
+  }
+
+  private armDeferredTarget(target: SsisStudioDeepLinkTarget, busy: boolean): void {
+    this.clearDeferredTimer()
+    this.publish({ prompt: null, deferredTarget: target, busy })
+    if (this.deferredTtlMs > 0) {
+      this.deferredTimer = setTimeout(() => {
+        this.deferredTimer = null
+        if (this.disposed) return
+        if (this.getSnapshot().deferredTarget === target) {
+          this.publish({ ...this.getSnapshot(), deferredTarget: null, busy: false })
+        }
+      }, this.deferredTtlMs)
+    }
   }
 
   /** Opens the matching package in SSIS Studio with Heat Map telemetry, or prompts to open/import it if not open. */
   async openInStudio(target: SsisStudioDeepLinkTarget): Promise<SsisStudioLinkResult> {
     if (this.disposed) return { status: 'prompt', reason: 'studio-disabled' }
+    this.linkSeq++
+    this.clearDeferredTimer()
     if (this.options.workspace.ssisEnabled === false) {
       this.publish({ prompt: { target, reason: 'studio-disabled' }, deferredTarget: null, busy: false })
       return { status: 'prompt', reason: 'studio-disabled' }
@@ -530,6 +654,7 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
       this.publish({ prompt: { target, reason: 'not-open' }, deferredTarget: null, busy: false })
       return { status: 'prompt', reason: 'not-open' }
     }
+    this.publish({ prompt: null, deferredTarget: null, busy: false })
     const appliedTelemetry = await this.applyMatchedLink(match, target)
     return { status: 'opened', match, appliedTelemetry }
   }
@@ -539,20 +664,26 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
     const prompt = this.getSnapshot().prompt
     if (!prompt || this.disposed) return
     const target = prompt.target
-    this.publish({ prompt: null, deferredTarget: target, busy: true })
+    this.armDeferredTarget(target, true)
     this.options.workspace.switchTo('ssis')
     try {
-      const opened = await this.options.ssisStudio.openSolution('add')
-      if (!this.disposed && !opened) {
-        // User cancelled file picker; clear deferred target so unrelated future opens aren't hijacked.
-        if (this.getSnapshot().deferredTarget === target) {
-          this.publish({ prompt: null, deferredTarget: null, busy: false })
-        }
-      } else if (!this.disposed) {
+      await this.options.ssisStudio.openSolution('add')
+      if (this.disposed) return
+      // If the user cancelled or opened an unrelated solution that did not satisfy `target`, clear the deferred target.
+      if (this.getSnapshot().deferredTarget === target) {
+        const workspaces = activeWorkspacesFromSnapshot(this.options.ssisStudio.getSnapshot())
+        const match = findMatchingStudioPackage(workspaces, target)
+        this.clearDeferredTimer()
+        this.publish({ prompt: null, deferredTarget: null, busy: false })
+        if (match) void this.applyMatchedLink(match, target)
+      } else {
         this.patchBusy(false)
       }
     } catch {
-      if (!this.disposed) this.publish({ prompt: null, deferredTarget: null, busy: false })
+      if (!this.disposed) {
+        this.clearDeferredTimer()
+        this.publish({ prompt: null, deferredTarget: null, busy: false })
+      }
     }
   }
 
@@ -561,19 +692,25 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
     const prompt = this.getSnapshot().prompt
     if (!prompt || this.disposed) return
     const target = prompt.target
-    this.publish({ prompt: null, deferredTarget: target, busy: true })
+    this.armDeferredTarget(target, true)
     this.options.workspace.switchTo('ssis')
     try {
-      const opened = await this.options.ssisStudio.openStandalone('add')
-      if (!this.disposed && !opened) {
-        if (this.getSnapshot().deferredTarget === target) {
-          this.publish({ prompt: null, deferredTarget: null, busy: false })
-        }
-      } else if (!this.disposed) {
+      await this.options.ssisStudio.openStandalone('add')
+      if (this.disposed) return
+      if (this.getSnapshot().deferredTarget === target) {
+        const workspaces = activeWorkspacesFromSnapshot(this.options.ssisStudio.getSnapshot())
+        const match = findMatchingStudioPackage(workspaces, target)
+        this.clearDeferredTimer()
+        this.publish({ prompt: null, deferredTarget: null, busy: false })
+        if (match) void this.applyMatchedLink(match, target)
+      } else {
         this.patchBusy(false)
       }
     } catch {
-      if (!this.disposed) this.publish({ prompt: null, deferredTarget: null, busy: false })
+      if (!this.disposed) {
+        this.clearDeferredTimer()
+        this.publish({ prompt: null, deferredTarget: null, busy: false })
+      }
     }
   }
 
@@ -581,18 +718,22 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
   openImportForPrompt(): void {
     const prompt = this.getSnapshot().prompt
     if (!prompt || this.disposed) return
-    this.publish({ prompt: null, deferredTarget: prompt.target, busy: false })
+    this.armDeferredTarget(prompt.target, false)
     this.options.workspace.switchTo('ssis')
     this.options.ssisStudio.openImportModal()
   }
 
   dismissPrompt(): void {
     if (this.disposed) return
-    this.publish({ ...this.getSnapshot(), prompt: null })
+    this.linkSeq++
+    this.clearDeferredTimer()
+    this.publish({ prompt: null, deferredTarget: null, busy: false })
   }
 
   clearDeferredTarget(): void {
     if (this.disposed) return
+    this.linkSeq++
+    this.clearDeferredTimer()
     this.publish({ ...this.getSnapshot(), deferredTarget: null, busy: false })
   }
 
@@ -602,6 +743,7 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
   }
 
   private async applyMatchedLink(match: MatchedStudioPackage, target: SsisStudioDeepLinkTarget): Promise<boolean> {
+    const seq = ++this.linkSeq
     let execution = target.execution
     if (!execution && target.connectionId && this.options.api?.executionSsis) {
       this.patchBusy(true)
@@ -611,14 +753,15 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
           requestId: this.newId(),
           executionId: target.executionId
         })
+        if (this.disposed || this.linkSeq !== seq) return false
         if (res.ok && res.value.model) execution = res.value.model
       } catch {
         // Best-effort telemetry fetch; still navigate to the package & task.
       } finally {
-        if (!this.disposed) this.patchBusy(false)
+        if (!this.disposed && this.linkSeq === seq) this.patchBusy(false)
       }
     }
-    if (this.disposed) return false
+    if (this.disposed || this.linkSeq !== seq) return false
 
     this.options.workspace.switchTo('ssis')
     if (match.solutionId) this.options.ssisStudio.setActiveSolution(match.solutionId)
@@ -641,6 +784,8 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.linkSeq++
+    this.clearDeferredTimer()
     this.stopStudioWatch()
     this.clearListeners()
   }

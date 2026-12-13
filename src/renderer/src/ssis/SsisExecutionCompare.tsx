@@ -30,6 +30,7 @@ export interface SsisExecutionCompareProps {
   readonly connectionId?: string
   readonly serverLabel?: string
   readonly refreshing?: boolean
+  readonly refreshDisabled?: boolean
   readonly onSwap?: () => void
   readonly onRefresh?: () => void
   readonly onOpenExecution?: (executionId: number) => void
@@ -187,6 +188,7 @@ export default function SsisExecutionCompare({
   connectionId,
   serverLabel,
   refreshing = false,
+  refreshDisabled = false,
   onSwap,
   onRefresh,
   onOpenExecution,
@@ -289,7 +291,7 @@ export default function SsisExecutionCompare({
           {onSwap && <button type="button" className="ssis-tool" onClick={onSwap} title="Swap Baseline and Target sides">
             <Icon name="arrow-swap" />Swap Sides
           </button>}
-          {onRefresh && <button type="button" className="ssis-tool" disabled={refreshing} onClick={onRefresh} title="Refresh both executions">
+          {onRefresh && <button type="button" className="ssis-tool" disabled={refreshing || refreshDisabled} onClick={onRefresh} title="Refresh both executions">
             <Icon name={refreshing ? 'loading' : 'refresh'} spin={refreshing} />Refresh
           </button>}
           <button type="button" className="ssis-tool" onClick={() => void handleCopy()} title="Copy Markdown comparison summary (sensitive values excluded)">

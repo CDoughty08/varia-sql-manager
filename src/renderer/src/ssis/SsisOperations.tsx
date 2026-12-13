@@ -342,7 +342,7 @@ function Timeline({ all, source, onTask, onOpenInStudio }: {
       <span role="cell" className="ssis-task-duration">{row.left === undefined ? 'Not run' : row.duration}</span>
       <span role="cell" className="ssis-task-delta" data-tone={row.failed ? 'error' : row.running ? 'running' : row.slower ? 'warning' : undefined}>{row.delta}</span>
       {onOpenInStudio && <span role="cell" className="ssis-task-studio">
-        <button type="button" className="ssis-tool ssis-task-studio-btn" title={`Open ${row.name} in SSIS Studio with Heat Map overlay`} aria-label="Open task in SSIS Studio" onClick={() => onOpenInStudio(row)}>
+        <button type="button" className="ssis-tool ssis-task-studio-btn" title={`Open ${row.name} in SSIS Studio with Heat Map overlay`} aria-label={`Open ${row.name} in SSIS Studio`} onClick={() => onOpenInStudio(row)}>
           <Icon name="ssis-package" />
         </button>
       </span>}
@@ -849,7 +849,7 @@ function ComparePage({ documentId, state, place }: { readonly documentId: string
         onRetry={() => operations.refreshPlace(documentId)}
         onBack={canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined}
       />
-      {!read?.gone && <Skeleton rows={8} label={`Comparing execution ${place.leftExecutionId} and execution ${place.rightExecutionId}`} />}
+      {!read?.gone && (!read || read.loading || !read.error) && <Skeleton rows={8} label={`Comparing execution ${place.leftExecutionId} and execution ${place.rightExecutionId}`} />}
     </div>
     return <DocumentFrame
       id={`ssis-operations-${documentId}`}
@@ -877,8 +877,8 @@ function ComparePage({ documentId, state, place }: { readonly documentId: string
       connectionId={state.connectionId}
       serverLabel={state.label}
       refreshing={read?.loading}
+      refreshDisabled={!connected}
       onSwap={() => operations.swapCompare(documentId)}
-      onRefresh={() => operations.refreshPlace(documentId)}
       onOpenExecution={id => operations.go(documentId, { kind: 'execution', executionId: id })}
       onOpenInStudio={target => { void ssisDbBridge.openInStudio(target) }}
     />

@@ -16,6 +16,8 @@ import {
 } from '../src/shared/ssis/execution-compare'
 import type { SsisExecutionModel } from '../src/shared/ssis/schema'
 import SsisExecutionCompare from '../src/renderer/src/ssis/SsisExecutionCompare'
+import { PackageRunHistory, RunHistoryChart } from '../src/renderer/src/ssis/RunHistory'
+import { runHistory } from '../src/renderer/src/ssis/run-page'
 import { SsisPlacesService } from '../src/renderer/src/ssis/SsisPlacesService'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -246,6 +248,187 @@ describe('SSISDB execution compare engine', () => {
     expect(findPreviousSucceededRun(runs, 503)?.id).toBe(502)
     expect(findPreviousSucceededRun([{ id: 505, status: 4 }], 505)).toBeUndefined()
   })
+
+  it('H1: redacts plaintext secrets in sensitive=0 connection strings and secret-named parameters across diff, DOM, tooltips, and Markdown', () => {
+    const connSecret = 'SuperSecretSqlPwd!99'
+    const keySecret = 'az-storage-acct-key-xyz789'
+    const apiSecret = 'sk_live_never_leak_token_555'
+    const left = makeExecution({
+      id: 201,
+      environment: 'Staging',
+      parameters: [
+        { objectType: 20, name: 'CM.Warehouse.ConnectionString', dataType: 'String', value: `Server=sql1;User Id=etl;Password=${connSecret};`, sensitive: false, required: true, valueSet: true, runtimeOverride: false },
+        { objectType: 30, name: 'BlobStorage', dataType: 'String', value: `DefaultEndpointsProtocol=https;AccountKey=${keySecret}`, sensitive: false, required: false, valueSet: true, runtimeOverride: false },
+        { objectType: 30, name: 'ExternalApiKey', dataType: 'String', value: apiSecret, sensitive: false, required: false, valueSet: true, runtimeOverride: false }
+      ]
+    })
+    const right = makeExecution({
+      id: 202,
+      environment: 'Production',
+      parameters: [
+        { objectType: 20, name: 'CM.Warehouse.ConnectionString', dataType: 'String', value: `Server=sql2;User Id=etl;Password=${connSecret}2;`, sensitive: false, required: true, valueSet: true, runtimeOverride: true },
+        { objectType: 30, name: 'BlobStorage', dataType: 'String', value: `DefaultEndpointsProtocol=https;AccountKey=${keySecret}`, sensitive: false, required: false, valueSet: true, runtimeOverride: false },
+        { objectType: 30, name: 'ExternalApiKey', dataType: 'String', value: `${apiSecret}_v2`, sensitive: false, required: false, valueSet: true, runtimeOverride: true }
+      ]
+    })
+
+    const comparison = compareSsisExecutions(left, right)
+    for (const row of comparison.parameters) {
+      expect(row.sensitive).toBe(true)
+      expect(row.leftValue).toBeUndefined()
+      expect(row.rightValue).toBeUndefined()
+    }
+    const serialized = JSON.stringify(comparison)
+    const markdown = formatComparisonSummaryMarkdown(comparison)
+    for (const secret of [connSecret, keySecret, apiSecret]) {
+      expect(serialized).not.toContain(secret)
+      expect(markdown).not.toContain(secret)
+    }
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    act(() => {
+      root.render(createElement(SsisExecutionCompare, { leftModel: left, rightModel: right }))
+    })
+    const html = container.innerHTML
+    for (const secret of [connSecret, keySecret, apiSecret]) {
+      expect(html).not.toContain(secret)
+    }
+    act(() => root.unmount())
+    container.remove()
+  })
+
+  it('H4: matches tasks in 3 strict passes (GUID -> path -> unambiguous name) without greedy cross-matching', () => {
+    const leftTasks: readonly SsisExecutionTaskWithId[] = [
+      // Shares name with rightTasks[0], but rightTasks[0] has a different GUID and rightTasks[1] has matching GUID.
+      { path: '\\Package\\A', name: 'Execute SQL Task', durationMs: 1_000, runs: 1, failed: false, dtsId: '{AAAA}' },
+      // Two remaining ambiguous tasks sharing the exact same name on different paths.
+      { path: '\\Package\\Seq1\\Work', name: 'Work', durationMs: 2_000, runs: 1, failed: false },
+      { path: '\\Package\\Seq2\\Work', name: 'Work', durationMs: 3_000, runs: 1, failed: false },
+      // Unique remaining task matched by unambiguous name after path rename.
+      { path: '\\Package\\OldContainer\\UniqueStep', name: 'UniqueStep', durationMs: 4_000, runs: 1, failed: false }
+    ]
+    const rightTasks: readonly SsisExecutionTaskWithId[] = [
+      { path: '\\Package\\Other', name: 'Execute SQL Task', durationMs: 9_000, runs: 1, failed: false, dtsId: '{BBBB}' },
+      { path: '\\Package\\A_Renamed', name: 'Execute SQL Task v2', durationMs: 1_200, runs: 1, failed: false, dtsId: '{AAAA}' },
+      { path: '\\Package\\Seq3\\Work', name: 'Work', durationMs: 2_500, runs: 1, failed: false },
+      { path: '\\Package\\Seq4\\Work', name: 'Work', durationMs: 3_500, runs: 1, failed: false },
+      { path: '\\Package\\NewContainer\\UniqueStep', name: 'UniqueStep', durationMs: 5_000, runs: 1, failed: false }
+    ]
+
+    const { rows } = compareExecutionTasks(
+      makeExecution({ id: 1, tasks: leftTasks }),
+      makeExecution({ id: 2, tasks: rightTasks })
+    )
+
+    // Pass 1 matched {AAAA} -> {AAAA} even though rightTasks[0] came first with the same name.
+    const guidMatch = rows.find(r => r.executableId === '{AAAA}')!
+    expect(guidMatch.leftDurationMs).toBe(1_000)
+    expect(guidMatch.rightDurationMs).toBe(1_200)
+    expect(guidMatch.name).toBe('Execute SQL Task v2')
+
+    // Pass 3 did NOT pair ambiguous "Work" tasks (2 remaining on left, 2 remaining on right).
+    const workRows = rows.filter(r => r.name === 'Work')
+    expect(workRows).toHaveLength(4)
+    expect(workRows.filter(r => r.classification === 'removed')).toHaveLength(2)
+    expect(workRows.filter(r => r.classification === 'added')).toHaveLength(2)
+
+    // Pass 3 DID match unambiguous "UniqueStep" (1 remaining left, 1 remaining right).
+    const uniqueRow = rows.find(r => r.name === 'UniqueStep')!
+    expect(uniqueRow.leftDurationMs).toBe(4_000)
+    expect(uniqueRow.rightDurationMs).toBe(5_000)
+  })
+
+  it('H5: findPreviousSucceededRun never returns a newer future run and respects id ordering when current is absent', () => {
+    // Runs ordered newest-first: #600 succeeded (newer), #599 failed (current), #598 failed (older).
+    const runs = [
+      { id: 600, status: 7 },
+      { id: 599, status: 4 },
+      { id: 598, status: 4 }
+    ]
+    expect(findPreviousSucceededRun(runs, 599)).toBeUndefined()
+    // When currentExecutionId is not present in `runs`, only consider older runs (`id < currentExecutionId`).
+    expect(findPreviousSucceededRun(runs, 595)).toBeUndefined()
+    expect(findPreviousSucceededRun([{ id: 600, status: 7 }, { id: 590, status: 7 }], 595)?.id).toBe(590)
+  })
+
+  it('M5 & L2 & L3: tracks sensitive protection flips, failed->succeeded improvements, sub-500ms 0ms-baseline noise, env-only literal noise, and full Markdown escaping', () => {
+    const left = makeExecution({
+      id: 301,
+      overview: {
+        id: 301, folder: 'Fin', project: 'ProjA', package: 'PkgA.dtsx',
+        environment: 'Env|A', executedAs: 'svc', caller: 'agent', use32bit: false, status: 4,
+        created: '2026-12-10T00:00:00Z', started: '2026-12-10T00:00:00Z', ended: '2026-12-10T00:00:10Z', now: '2026-12-10T00:01:00Z'
+      },
+      parameters: [
+        { objectType: 20, name: 'Pipe|Param\nLine', dataType: 'String', value: 'v1', sensitive: false, required: false, valueSet: true, runtimeOverride: false },
+        { objectType: 20, name: 'FlipFlag', dataType: 'String', value: 'plain_before_flip', sensitive: false, required: false, valueSet: true, runtimeOverride: false },
+        { objectType: 30, name: 'SameLiteral', dataType: 'Int32', value: '42', sensitive: false, required: false, valueSet: true, runtimeOverride: false }
+      ],
+      tasks: [
+        { path: '\\Package\\RecoverTask', name: 'RecoverTask', durationMs: 1_000, runs: 1, failed: true },
+        { path: '\\Package\\ZeroNoise', name: 'ZeroNoise', durationMs: 0, runs: 1, failed: false }
+      ],
+      dataFlows: [
+        { task: 'DF|1', path: 'P1', sourceComponent: 'Src|A', destinationComponent: 'Dst\nB', rowsSent: 10, buffers: 1 }
+      ]
+    })
+    const right = makeExecution({
+      id: 302,
+      overview: {
+        id: 302, folder: 'Fin', project: 'ProjB', package: 'PkgB.dtsx',
+        environment: 'Env|B', executedAs: 'svc', caller: 'agent', use32bit: false, status: 7,
+        created: '2026-12-11T00:00:00Z', started: '2026-12-11T00:00:00Z', ended: '2026-12-11T00:00:15Z', now: '2026-12-11T00:01:00Z'
+      },
+      parameters: [
+        { objectType: 20, name: 'Pipe|Param\nLine', dataType: 'String', value: 'v2', sensitive: false, required: false, valueSet: true, runtimeOverride: false },
+        { objectType: 20, name: 'FlipFlag', dataType: 'String', value: 'secret_after_flip', sensitive: true, required: false, valueSet: true, runtimeOverride: false },
+        { objectType: 30, name: 'SameLiteral', dataType: 'Int32', value: '42', sensitive: false, required: false, valueSet: true, runtimeOverride: false }
+      ],
+      tasks: [
+        // Failed -> succeeded even though duration increased from 1s to 5s: must classify as improvement!
+        { path: '\\Package\\RecoverTask', name: 'RecoverTask', durationMs: 5_000, runs: 1, failed: false },
+        // 0ms -> 1ms: deltaPercent is undefined and deltaMs < 500 -> unchanged, not regression.
+        { path: '\\Package\\ZeroNoise', name: 'ZeroNoise', durationMs: 1, runs: 1, failed: false }
+      ],
+      dataFlows: [
+        { task: 'DF|1', path: 'P1', sourceComponent: 'Src|A', destinationComponent: 'Dst\nB', rowsSent: 20, buffers: 1 }
+      ]
+    })
+
+    const comparison = compareSsisExecutions(left, right)
+    const flipRow = comparison.parameters.find(p => p.name === 'FlipFlag')!
+    expect(flipRow.sensitive).toBe(true)
+    expect(flipRow.protectionChanged).toBe(true)
+    expect(flipRow.status).toBe('changed')
+    expect(flipRow.sensitiveStatusLabel).toBe(SENSITIVE_SOURCE_CHANGED_LABEL)
+    expect(flipRow.leftValue).toBeUndefined()
+    expect(flipRow.rightValue).toBeUndefined()
+
+    // L2: Identical non-sensitive configured value across two different envs does not spuriously flag sourceChanged.
+    const sameLitRow = comparison.parameters.find(p => p.name === 'SameLiteral')!
+    expect(sameLitRow.status).toBe('unchanged')
+    expect(sameLitRow.sourceChanged).toBe(false)
+    expect(sameLitRow.leftSourceDetail).toContain('Configured / Env')
+
+    // M5: Task classifications
+    expect(comparison.tasks.find(t => t.name === 'RecoverTask')?.classification).toBe('improvement')
+    expect(comparison.tasks.find(t => t.name === 'ZeroNoise')?.classification).toBe('unchanged')
+
+    // L3: Markdown emits both package paths when different and escapes pipes & newlines in all cells.
+    const md = formatComparisonSummaryMarkdown(comparison)
+    expect(md).toContain('Baseline Package:')
+    expect(md).toContain('Target Package:')
+    expect(md).toContain('PkgA.dtsx')
+    expect(md).toContain('PkgB.dtsx')
+    expect(md).toContain('Pipe\\|Param Line')
+    expect(md).toContain('Configured / Env (Env\\|A)')
+    expect(md).toContain('DF\\|1')
+    expect(md).toContain('Src\\|A -> Dst B')
+    expect(md).not.toContain('plain_before_flip')
+    expect(md).not.toContain('secret_after_flip')
+  })
 })
 
 describe('SsisExecutionCompare component & SsisPlacesService compare reads', () => {
@@ -368,6 +551,71 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
       expect(places.compare('cmp-1')?.model?.right.overview.id).toBe(48213)
     })
     expect(executionSsis).toHaveBeenCalledTimes(2)
+
+    // M3: Swapping an already-loaded compare pair flips models in memory with zero extra SQL calls.
+    expect(places.swapCompare('cmp-1', false)).toBe(true)
+    expect(places.compare('cmp-1')?.leftExecutionId).toBe(48213)
+    expect(places.compare('cmp-1')?.rightExecutionId).toBe(48210)
+    expect(places.compare('cmp-1')?.model?.left.overview.id).toBe(48213)
+    expect(places.compare('cmp-1')?.model?.right.overview.id).toBe(48210)
+    expect(executionSsis).toHaveBeenCalledTimes(2)
     places.dispose()
+  })
+
+  it('M4: RunHistory hides Shift+Click hint when non-comparable, exposes aria-pressed/slot labels, and prunes stale compare selection', () => {
+    const baseRuns = [
+      { id: 901, status: 7, started: '2026-12-10T01:00:00Z', ended: '2026-12-10T01:00:10Z' },
+      { id: 902, status: 7, started: '2026-12-10T02:00:00Z', ended: '2026-12-10T02:00:12Z' },
+      { id: 903, status: 4, started: '2026-12-10T03:00:00Z', ended: '2026-12-10T03:00:18Z' }
+    ]
+
+    // 1. RunPage mode (no onToggleCompare): tooltip omits Shift+Click comparison hint.
+    const c1 = document.createElement('div')
+    document.body.appendChild(c1)
+    const r1 = createRoot(c1)
+    roots.push(r1)
+    const hist = runHistory(baseRuns, 903)
+    act(() => {
+      r1.render(createElement(RunHistoryChart, { history: hist, height: 112, label: 'Runs', onOpen: vi.fn() }))
+    })
+    const firstBar = c1.querySelector<HTMLButtonElement>('.ssis-history-bar[data-run="901"]')!
+    act(() => { firstBar.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); firstBar.focus() })
+    const tooltip = c1.querySelector('[role="tooltip"]')
+    expect(tooltip?.textContent).toContain('Click or press Enter to open this run.')
+    expect(tooltip?.textContent).not.toContain('Shift+Click')
+
+    // 2. PackageRunHistory mode: Shift+Click selects a bar with aria-pressed + slot label, shows hint + Clear, and prunes if run disappears.
+    const c2 = document.createElement('div')
+    document.body.appendChild(c2)
+    const r2 = createRoot(c2)
+    roots.push(r2)
+    const onCompare = vi.fn()
+    act(() => {
+      r2.render(createElement(PackageRunHistory, {
+        runs: baseRuns,
+        packageName: 'Daily.dtsx',
+        onOpen: vi.fn(),
+        onCompare,
+        countControl: null
+      }))
+    })
+    const bar901 = c2.querySelector<HTMLButtonElement>('.ssis-history-bar[data-run="901"]')!
+    act(() => { bar901.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })) })
+    expect(bar901.getAttribute('aria-pressed')).toBe('true')
+    expect(bar901.getAttribute('aria-label')).toContain('selected as baseline for comparison')
+    expect(c2.textContent).toContain('Selected #901')
+    expect([...c2.querySelectorAll('button')].some(b => b.textContent === 'Clear')).toBe(true)
+
+    // Rerender with run 901 removed -> selection is pruned cleanly.
+    act(() => {
+      r2.render(createElement(PackageRunHistory, {
+        runs: baseRuns.slice(1),
+        packageName: 'Daily.dtsx',
+        onOpen: vi.fn(),
+        onCompare,
+        countControl: null
+      }))
+    })
+    expect(c2.textContent).not.toContain('Selected #901')
   })
 })

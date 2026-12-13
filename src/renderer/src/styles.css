@@ -5555,8 +5555,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-cmp-action-col, .ssis-cmp-action-cell { width: 42px; text-align: center; }
 .ssis-cmp-studio-btn { padding: 0 var(--varia-space-1); height: 22px; }
 
-/* Floating SSISDB execution telemetry chip in SSIS Studio canvas (0px layout shift) */
-.ssis-ssisdb-overlay-chip { position: absolute; bottom: 12px; left: 12px; z-index: 8; display: inline-flex; align-items: center; gap: var(--varia-space-2); padding: 4px var(--varia-space-2) 4px var(--varia-space-3); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); background: var(--varia-editorWidget-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); box-shadow: var(--varia-shadow-glow) var(--varia-widget-shadow); pointer-events: auto; }
+/* Floating SSISDB execution telemetry chip in SSIS Studio canvas (0px layout shift, clear of .ssis-canvas-hud-bl) */
+.ssis-ssisdb-overlay-chip { position: absolute; bottom: 50px; left: 10px; z-index: 8; display: inline-flex; align-items: center; gap: var(--varia-space-2); padding: 4px var(--varia-space-2) 4px var(--varia-space-3); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); background: var(--varia-editorWidget-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); box-shadow: var(--varia-shadow-glow) var(--varia-widget-shadow); pointer-events: auto; }
 .ssis-ssisdb-overlay-label { font-weight: 500; white-space: nowrap; }
 .ssis-ssisdb-overlay-action { padding: 1px var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: var(--varia-button-secondaryBackground); color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; }
 .ssis-ssisdb-overlay-action:hover { background: var(--varia-button-secondaryHoverBackground); }

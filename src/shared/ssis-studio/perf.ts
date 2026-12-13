@@ -465,20 +465,50 @@ export function computePeakParallelism(spans: readonly RawPerfInterval[]): numbe
   return Math.max(1, peak)
 }
 
-function indexHeatMetric(target: Record<string, SsisNodeHeatMetric>, metric: SsisNodeHeatMetric, keys: readonly (string | null | undefined)[]): void {
+const GUID_PATTERN = /^\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?$/i
+
+function expandHeatKeys(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  const trimmed = raw.trim()
+  if (!trimmed) return []
+  const keys = new Set<string>()
+  const add = (k: string) => {
+    if (!k) return
+    keys.add(k)
+    keys.add(k.toLowerCase())
+  }
+  add(trimmed)
+  const stripped = trimmed.replace(/^\\+|\\+$/g, '')
+  if (stripped && stripped !== trimmed) add(stripped)
+  const guidMatch = GUID_PATTERN.exec(trimmed)
+  if (guidMatch) {
+    const bare = guidMatch[1]!
+    add(bare)
+    add(`{${bare}}`)
+  }
+  return [...keys]
+}
+
+function indexHeatMetric(
+  target: Record<string, SsisNodeHeatMetric>,
+  metric: SsisNodeHeatMetric,
+  keys: readonly (string | null | undefined)[],
+  overwrite: boolean
+): void {
   for (const raw of keys) {
-    if (!raw) continue
-    const trimmed = raw.trim()
-    if (!trimmed) continue
-    target[trimmed] = metric
-    target[trimmed.toLowerCase()] = metric
+    for (const key of expandHeatKeys(raw)) {
+      if (overwrite || !(key in target)) {
+        target[key] = metric
+      }
+    }
   }
 }
 
 export function buildHeatMapRecord(metrics: readonly SsisPerfNodeMetricView[]): Readonly<Record<string, SsisNodeHeatMetric>> {
   const map: Record<string, SsisNodeHeatMetric> = {}
-  for (const m of metrics) {
-    const heat: SsisNodeHeatMetric = {
+  const entries = metrics.map(m => ({
+    metric: m,
+    heat: {
       nodeId: m.matchedNodeId ?? m.nodeId,
       durationMs: m.totalDurationMs,
       durationShare: m.durationShare,
@@ -493,9 +523,30 @@ export function buildHeatMapRecord(metrics: readonly SsisPerfNodeMetricView[]): 
       regressionSeverity: m.regressionSeverity,
       rowsProcessed: m.rowsProcessed ?? null,
       rowsPerSec: m.rowsPerSec ?? null
-    }
-    indexHeatMetric(map, heat, [m.matchedNodeId, m.nodeId, m.executablePath, m.executableName])
+    } satisfies SsisNodeHeatMetric
+  }))
+
+  // Pass 1: High-specificity Control Flow IDs, GUIDs (bare + braced), and normalized refId paths.
+  for (const { metric: m, heat } of entries) {
+    if (m.surface === 'dataFlow') continue
+    indexHeatMetric(map, heat, [m.matchedNodeId, m.nodeId, m.executablePath], true)
   }
+
+  // Pass 2: Data Flow scoped nodeIds (`taskId::componentName`) without overwriting Control Flow keys.
+  for (const { metric: m, heat } of entries) {
+    if (m.surface !== 'dataFlow') continue
+    indexHeatMetric(map, heat, [m.nodeId, m.executablePath], false)
+  }
+
+  // Pass 3: Lower-specificity bare names (`executableName`, Data Flow `matchedNodeId`) only if not already claimed.
+  for (const { metric: m, heat } of entries) {
+    if (m.surface === 'dataFlow') {
+      indexHeatMetric(map, heat, [m.matchedNodeId, m.executableName], false)
+    } else {
+      indexHeatMetric(map, heat, [m.executableName], false)
+    }
+  }
+
   return map
 }
 

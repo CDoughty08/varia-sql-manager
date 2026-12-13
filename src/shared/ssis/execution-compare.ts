@@ -3,6 +3,7 @@
 // and Markdown summary formatting. Erasable TypeScript (no enums), shared by renderer views and tests.
 import { parameterObjectTypes, runCountTypes, succeededStatus } from './catalog.ts'
 import { durationText, executionRunning, executionSeconds, statusLabel, statusTone } from './execution.ts'
+import { containsSecretToken, isSensitiveOverrideName } from './presets.ts'
 import type {
   SsisExecutionDataFlow,
   SsisExecutionModel,
@@ -78,6 +79,7 @@ export interface ParameterCompareRow {
   readonly dataType: string
   readonly required: boolean
   readonly sensitive: boolean
+  readonly protectionChanged?: boolean
   readonly leftSource?: ParameterSourceKind
   readonly rightSource?: ParameterSourceKind
   readonly leftSourceDetail?: string
@@ -262,7 +264,7 @@ export function classifyParameterSource(
     ? (overview.environmentFolder ? `${overview.environmentFolder}\\${overview.environment}` : overview.environment)
     : undefined
   if (env && param.objectType !== 50) {
-    return { kind: 'Environment', detail: `Environment (${env})`, key: `environment:${env.toLowerCase()}` }
+    return { kind: 'Environment', detail: `Configured / Env (${env})`, key: `environment:${env.toLowerCase()}` }
   }
   return { kind: 'Literal', detail: 'Literal', key: 'literal' }
 }
@@ -303,15 +305,21 @@ export function compareExecutionParameters(
     const left = leftMap.get(key)
     const right = rightMap.get(key)
     const sample = right ?? left!
-    const sensitive = Boolean(left?.sensitive || right?.sensitive)
+    const rawSensitive = Boolean(left?.sensitive || right?.sensitive)
+    const protectionChanged = Boolean(left && right && left.sensitive !== right.sensitive)
+    const sensitive = rawSensitive
+      || isSensitiveOverrideName(sample.name)
+      || containsSecretToken(left?.value ?? '')
+      || containsSecretToken(right?.value ?? '')
     const leftSrc = left ? classifyParameterSource(left, leftModel.overview) : undefined
     const rightSrc = right ? classifyParameterSource(right, rightModel.overview) : undefined
-    const sourceChanged = (leftSrc?.key ?? '') !== (rightSrc?.key ?? '')
+    const rawSourceChanged = (leftSrc?.key ?? '') !== (rightSrc?.key ?? '')
 
     if (sensitive) {
-      // Strictly never read or carry `left?.value` or `right?.value` for sensitive parameters.
-      const status: CompareChangeKind = !left ? 'added' : !right ? 'removed' : sourceChanged ? 'changed' : 'unchanged'
-      const sensitiveStatusLabel = sourceChanged || !left || !right
+      // Strictly never read, carry, or expose `left?.value` or `right?.value` for sensitive/secret-bearing parameters.
+      const effectiveSourceChanged = rawSourceChanged || protectionChanged || !left || !right
+      const status: CompareChangeKind = !left ? 'added' : !right ? 'removed' : effectiveSourceChanged ? 'changed' : 'unchanged'
+      const sensitiveStatusLabel = effectiveSourceChanged
         ? SENSITIVE_SOURCE_CHANGED_LABEL
         : SENSITIVE_SOURCE_UNCHANGED_LABEL
       rows.push({
@@ -322,10 +330,11 @@ export function compareExecutionParameters(
         dataType: sample.dataType,
         required: Boolean(left?.required || right?.required),
         sensitive: true,
+        ...(protectionChanged ? { protectionChanged: true } : {}),
         ...(leftSrc ? { leftSource: leftSrc.kind, leftSourceDetail: leftSrc.detail } : {}),
         ...(rightSrc ? { rightSource: rightSrc.kind, rightSourceDetail: rightSrc.detail } : {}),
         sensitiveStatusLabel,
-        sourceChanged: sourceChanged || !left || !right,
+        sourceChanged: effectiveSourceChanged,
         valueChanged: false,
         status
       })
@@ -335,6 +344,12 @@ export function compareExecutionParameters(
     const leftVal = left?.value
     const rightVal = right?.value
     const valueChanged = (leftVal ?? '') !== (rightVal ?? '') || (leftVal === undefined) !== (rightVal === undefined)
+    // When both sides are non-sensitive configured values under different execution environments and the value itself
+    // is identical, avoid flagging a spurious source change solely from the execution-level environment name.
+    const onlyEnvLabelDiffers = !valueChanged
+      && leftSrc?.kind === 'Environment'
+      && rightSrc?.kind === 'Environment'
+    const sourceChanged = rawSourceChanged && !onlyEnvLabelDiffers
     const status: CompareChangeKind = !left
       ? 'added'
       : !right
@@ -405,12 +420,8 @@ export function compareExecutionTasks(
   const leftOpen = executionRunning(leftModel.overview.status)
   const rightOpen = executionRunning(rightModel.overview.status)
 
+  const matchedLeftToRight = new Map<number, number>()
   const matchedRightIndices = new Set<number>()
-  const pairs: { readonly left?: SsisExecutionTaskWithId; readonly leftOrder: number; readonly right?: SsisExecutionTaskWithId; readonly rightOrder: number }[] = []
-
-  const rightByGuid = new Map<string, number[]>()
-  const rightByPath = new Map<string, number[]>()
-  const rightByName = new Map<string, number[]>()
 
   const pushBucket = (map: Map<string, number[]>, key: string, idx: number) => {
     if (!key) return
@@ -418,12 +429,6 @@ export function compareExecutionTasks(
     if (!list) { list = []; map.set(key, list) }
     list.push(idx)
   }
-
-  rightTasks.forEach((task, idx) => {
-    pushBucket(rightByGuid, normalizeId(task.dtsId ?? task.executableId), idx)
-    pushBucket(rightByPath, normalizePath(task.path), idx)
-    pushBucket(rightByName, normalizeName(task.name), idx)
-  })
 
   const takeFirstUnmatched = (map: Map<string, number[]>, key: string): number | undefined => {
     if (!key) return undefined
@@ -438,15 +443,49 @@ export function compareExecutionTasks(
     return undefined
   }
 
+  // Pass 1: Exact normalized GUID (dtsId ?? executableId).
+  const rightByGuid = new Map<string, number[]>()
+  rightTasks.forEach((task, idx) => pushBucket(rightByGuid, normalizeId(task.dtsId ?? task.executableId), idx))
   leftTasks.forEach((leftTask, leftIdx) => {
     const guid = normalizeId(leftTask.dtsId ?? leftTask.executableId)
-    const pathKey = normalizePath(leftTask.path)
-    const nameKey = normalizeName(leftTask.name)
-
     const rightIdx = takeFirstUnmatched(rightByGuid, guid)
-      ?? takeFirstUnmatched(rightByPath, pathKey)
-      ?? takeFirstUnmatched(rightByName, nameKey)
+    if (rightIdx !== undefined) matchedLeftToRight.set(leftIdx, rightIdx)
+  })
 
+  // Pass 2: Exact normalized package_path across remaining unmatched tasks.
+  const rightByPath = new Map<string, number[]>()
+  rightTasks.forEach((task, idx) => {
+    if (!matchedRightIndices.has(idx)) pushBucket(rightByPath, normalizePath(task.path), idx)
+  })
+  leftTasks.forEach((leftTask, leftIdx) => {
+    if (matchedLeftToRight.has(leftIdx)) return
+    const pathKey = normalizePath(leftTask.path)
+    const rightIdx = takeFirstUnmatched(rightByPath, pathKey)
+    if (rightIdx !== undefined) matchedLeftToRight.set(leftIdx, rightIdx)
+  })
+
+  // Pass 3: Normalized name ONLY when unambiguous (count === 1 among remaining unmatched left AND right tasks).
+  const remainingLeftByName = new Map<string, number[]>()
+  const remainingRightByName = new Map<string, number[]>()
+  leftTasks.forEach((task, idx) => {
+    if (!matchedLeftToRight.has(idx)) pushBucket(remainingLeftByName, normalizeName(task.name), idx)
+  })
+  rightTasks.forEach((task, idx) => {
+    if (!matchedRightIndices.has(idx)) pushBucket(remainingRightByName, normalizeName(task.name), idx)
+  })
+  for (const [nameKey, leftIndices] of remainingLeftByName) {
+    if (leftIndices.length !== 1) continue
+    const rightIndices = remainingRightByName.get(nameKey)
+    if (!rightIndices || rightIndices.length !== 1) continue
+    const leftIdx = leftIndices[0]!
+    const rightIdx = rightIndices[0]!
+    matchedLeftToRight.set(leftIdx, rightIdx)
+    matchedRightIndices.add(rightIdx)
+  }
+
+  const pairs: { readonly left?: SsisExecutionTaskWithId; readonly leftOrder: number; readonly right?: SsisExecutionTaskWithId; readonly rightOrder: number }[] = []
+  leftTasks.forEach((leftTask, leftIdx) => {
+    const rightIdx = matchedLeftToRight.get(leftIdx)
     if (rightIdx !== undefined) {
       pairs.push({ left: leftTask, leftOrder: leftIdx, right: rightTasks[rightIdx], rightOrder: rightIdx })
     } else {
@@ -484,8 +523,9 @@ export function compareExecutionTasks(
     if (!pair.left) classification = 'added'
     else if (!pair.right) classification = 'removed'
     else if (rightStatus === 'failed' && leftStatus !== 'failed') classification = 'regression'
-    else if (deltaMs !== undefined && deltaMs > 0 && (deltaPercent === undefined || deltaPercent >= 5 || deltaMs >= 500)) classification = 'regression'
-    else if (deltaMs !== undefined && deltaMs < 0 && (deltaPercent === undefined || deltaPercent <= -5 || deltaMs <= -500)) classification = 'improvement'
+    else if (leftStatus === 'failed' && rightStatus === 'succeeded') classification = 'improvement'
+    else if (deltaMs !== undefined && deltaMs > 0 && (deltaPercent !== undefined ? (deltaPercent >= 5 || deltaMs >= 500) : deltaMs >= 500)) classification = 'regression'
+    else if (deltaMs !== undefined && deltaMs < 0 && (deltaPercent !== undefined ? (deltaPercent <= -5 || deltaMs <= -500) : deltaMs <= -500)) classification = 'improvement'
     else classification = 'unchanged'
 
     if (classification === 'regression') regressionCount++
@@ -704,8 +744,9 @@ export function findPreviousSucceededRun(
     for (let i = currentIdx + 1; i < runs.length; i++) {
       if (isSucceeded(runs[i]!)) return runs[i]
     }
+    return undefined
   }
-  return runs.find(run => run.id !== currentExecutionId && isSucceeded(run))
+  return runs.find(run => run.id < currentExecutionId && isSucceeded(run))
 }
 
 /**
@@ -714,10 +755,16 @@ export function findPreviousSucceededRun(
  */
 export function formatComparisonSummaryMarkdown(comparison: SsisExecutionComparison): string {
   const { header, parameters, tasks, dataFlows } = comparison
+  const esc = (v: string | undefined) => (v ?? '—').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
   const lines: string[] = []
   lines.push(`# SSISDB Execution Comparison: #${header.left.id} vs #${header.right.id}`)
   lines.push('')
-  lines.push(`- **Package:** \`${header.right.folder}\\${header.right.project}\\${header.right.package}\``)
+  if (header.samePackage) {
+    lines.push(`- **Package:** \`${header.right.folder}\\${header.right.project}\\${header.right.package}\``)
+  } else {
+    lines.push(`- **Baseline Package:** \`${header.left.folder}\\${header.left.project}\\${header.left.package}\``)
+    lines.push(`- **Target Package:** \`${header.right.folder}\\${header.right.project}\\${header.right.package}\``)
+  }
   if (header.right.server || header.left.server) {
     lines.push(`- **Server:** ${header.right.server ?? header.left.server}`)
   }
@@ -735,12 +782,12 @@ export function formatComparisonSummaryMarkdown(comparison: SsisExecutionCompari
     lines.push('| Scope | Parameter | Baseline | Target | Source |')
     lines.push('| --- | --- | --- | --- | --- |')
     for (const p of changedParams) {
+      const sourceText = `${esc(p.leftSourceDetail)} -> ${esc(p.rightSourceDetail)}`
       if (p.sensitive) {
-        const label = p.sensitiveStatusLabel ?? SENSITIVE_SOURCE_CHANGED_LABEL
-        lines.push(`| ${p.scope} | ${p.name} | ${label} | ${label} | ${p.leftSourceDetail ?? '—'} -> ${p.rightSourceDetail ?? '—'} |`)
+        const label = esc(p.sensitiveStatusLabel ?? SENSITIVE_SOURCE_CHANGED_LABEL)
+        lines.push(`| ${esc(p.scope)} | ${esc(p.name)} | ${label} | ${label} | ${sourceText} |`)
       } else {
-        const esc = (v: string | undefined) => (v ?? '—').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
-        lines.push(`| ${p.scope} | ${p.name} | ${esc(p.leftValue)} | ${esc(p.rightValue)} | ${p.leftSourceDetail ?? '—'} -> ${p.rightSourceDetail ?? '—'} |`)
+        lines.push(`| ${esc(p.scope)} | ${esc(p.name)} | ${esc(p.leftValue)} | ${esc(p.rightValue)} | ${sourceText} |`)
       }
     }
     lines.push('')
@@ -753,7 +800,7 @@ export function formatComparisonSummaryMarkdown(comparison: SsisExecutionCompari
     lines.push('| --- | --- | --- | --- | --- |')
     for (const t of topTasks) {
       const statusStr = t.statusChanged ? `${t.leftStatus} -> ${t.rightStatus}` : t.rightStatus
-      lines.push(`| ${t.name.replace(/\|/g, '\\|')} | ${formatCompareDuration(t.leftDurationMs)} | ${formatCompareDuration(t.rightDurationMs)} | ${t.deltaText} | ${statusStr} |`)
+      lines.push(`| ${esc(t.name)} | ${esc(formatCompareDuration(t.leftDurationMs))} | ${esc(formatCompareDuration(t.rightDurationMs))} | ${esc(t.deltaText)} | ${esc(statusStr)} |`)
     }
     lines.push('')
   }
@@ -764,7 +811,7 @@ export function formatComparisonSummaryMarkdown(comparison: SsisExecutionCompari
     lines.push('| --- | --- | ---: | ---: | ---: |')
     for (const f of dataFlows.slice(0, 20)) {
       const pathDesc = `${f.sourceComponent} -> ${f.destinationComponent}`
-      lines.push(`| ${f.task.replace(/\|/g, '\\|')} | ${pathDesc.replace(/\|/g, '\\|')} | ${f.leftRows?.toLocaleString('en-US') ?? '—'} | ${f.rightRows?.toLocaleString('en-US') ?? '—'} | ${f.deltaText} |`)
+      lines.push(`| ${esc(f.task)} | ${esc(pathDesc)} | ${f.leftRows?.toLocaleString('en-US') ?? '—'} | ${f.rightRows?.toLocaleString('en-US') ?? '—'} | ${esc(f.deltaText)} |`)
     }
     lines.push('')
   }

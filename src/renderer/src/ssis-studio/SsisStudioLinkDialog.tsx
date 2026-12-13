@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, type KeyboardEvent } from 'react'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -14,21 +14,39 @@ export default function SsisStudioLinkDialog() {
   const { ssisDbBridge } = useWorkbench()
   const { prompt, busy } = useServiceSnapshot(ssisDbBridge)
   const dialogRef = useRef<HTMLDivElement>(null)
-  const [returnFocus, setReturnFocus] = useState<HTMLElement | null>(null)
+  const returnFocusRef = useRef<HTMLElement | null>(null)
+  const wasOpenRef = useRef(false)
 
   useEffect(() => {
-    if (!prompt) return
-    setReturnFocus(focusToReturn())
-    const firstBtn = dialogRef.current?.querySelector<HTMLElement>('button:not(:disabled)')
-    ;(firstBtn ?? dialogRef.current)?.focus()
+    const isOpen = Boolean(prompt)
+    if (isOpen && !wasOpenRef.current) {
+      wasOpenRef.current = true
+      returnFocusRef.current = focusToReturn()
+      const primaryBtn = dialogRef.current?.querySelector<HTMLElement>('button.primary:not(:disabled)')
+      const fallbackBtn = dialogRef.current?.querySelector<HTMLElement>('button:not(.icon-button):not(:disabled)')
+      ;(primaryBtn ?? fallbackBtn ?? dialogRef.current)?.focus()
+    } else if (!isOpen && wasOpenRef.current) {
+      wasOpenRef.current = false
+      const target = returnFocusRef.current
+      returnFocusRef.current = null
+      returnFocusTo(target)
+    }
   }, [prompt])
+
+  useEffect(() => () => {
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false
+      const target = returnFocusRef.current
+      returnFocusRef.current = null
+      returnFocusTo(target)
+    }
+  }, [])
 
   if (!prompt) return null
   const { target, reason } = prompt
 
   const close = () => {
     ssisDbBridge.dismissPrompt()
-    returnFocusTo(returnFocus)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

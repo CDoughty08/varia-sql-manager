@@ -285,7 +285,7 @@ try {
     return scrolling
   })).toEqual([])
   await events.getByRole('button', { name: /^All/ }).click()
-  await execution.getByRole('table', { name: 'Tasks', exact: true }).getByRole('button', { name: 'Load facts' }).click()
+  await execution.getByRole('table', { name: 'Tasks', exact: true }).getByRole('button', { name: 'Load facts', exact: true }).click()
   await expect(events.getByRole('button', { name: 'Task: Load facts' })).toBeVisible()
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 4 rows, 7 columns$/)
   expect((await calls('ssis.execution')).length).toBe(execReadsAfterOpen)

@@ -390,11 +390,19 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.options.documents.activate(id)
     return id
   }
-  /** Swaps baseline (left) and target (right) executions on the currently shown compare place. */
+  /** Swaps baseline (left) and target (right) executions in memory on the currently shown compare place. */
   swapCompare(id: string): void {
-    const place = this.place(id)
-    if (!place || place.kind !== 'compare') return
-    this.go(id, { kind: 'compare', leftExecutionId: place.rightExecutionId, rightExecutionId: place.leftExecutionId })
+    const state = this.get(id)
+    const place = state && currentPlace(state.trail)
+    if (!state || place?.kind !== 'compare') return
+    const swappedPlace: SsisPlace = {
+      kind: 'compare',
+      key: place.key,
+      leftExecutionId: place.rightExecutionId,
+      rightExecutionId: place.leftExecutionId
+    }
+    this.options.places.swapCompare(place.key, this.live(id))
+    this.patch(id, { trail: updatePlace(state.trail, () => swappedPlace) })
   }
   private clearPendingLastRun(id: string): void {
     const stop = this.pendingLastRuns.get(id)

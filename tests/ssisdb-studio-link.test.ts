@@ -4,11 +4,15 @@ import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
 import { initialSsisStudioSnapshot, type SsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
 import {
   buildPerfSnapshotFromSsisExecution,
+  findControlFlowExecutableMatch,
   findMatchingStudioPackage,
   resolveStudioJumpTarget,
   SsisDbStudioBridge,
-  type SsisDbBridgeStudioHost
+  type SsisDbBridgeStudioHost,
+  type SsisExecutableMatchNode
 } from '../src/renderer/src/ssis-studio/services/ssisdb-bridge'
+import { ssisContribution } from '../src/renderer/src/contributions/ssis'
+import { CommandService } from '../src/renderer/src/core/commands'
 
 function makeWorkspace(options: {
   readonly solutionId: string
@@ -164,7 +168,11 @@ function createFakeStudioHost(initialWorkspaces: readonly SsisWorkspaceSnapshot[
     }
     for (const listener of [...listeners]) listener()
   }
-  return { host, setWorkspaces }
+  const setImportModalOpen = (open: boolean) => {
+    snap = { ...snap, importModalOpen: open }
+    for (const listener of [...listeners]) listener()
+  }
+  return { host, setWorkspaces, setImportModalOpen }
 }
 
 describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
@@ -349,5 +357,236 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     })
     expect(bridge.getSnapshot().deferredTarget).toBeNull()
     bridge.dispose()
+  })
+
+  it('H2: strips leading/trailing backslashes on refIds, indexes braced+bare GUIDs, and prevents Data Flow names from overwriting Control Flow Heat Map entries', () => {
+    const exec = makeExecutionModel()
+    const withGuid: SsisExecutionModel = {
+      ...exec,
+      tasks: [
+        {
+          path: '\\Package\\DFT Load Sales\\',
+          name: 'DFT Load Sales',
+          started: '2026-12-11T02:00:08.600+00:00',
+          ended: '2026-12-11T02:00:44.600+00:00',
+          durationMs: 36_000,
+          usualMs: 22_000,
+          runs: 1,
+          failed: true,
+          dtsId: '{12345678-1234-1234-1234-1234567890AB}'
+        } as SsisExecutionModel['tasks'][number],
+        {
+          path: '\\Package\\FactSales',
+          name: 'FactSales',
+          started: '2026-12-11T02:00:00.500+00:00',
+          ended: '2026-12-11T02:00:02.500+00:00',
+          durationMs: 2_000,
+          runs: 1,
+          failed: false
+        }
+      ],
+      dataFlows: [
+        // Destination component shares bare name "FactSales" with the Control Flow task above.
+        {
+          task: 'DFT Load Sales',
+          path: 'Src -> FactSales',
+          sourceComponent: 'OLE DB Source',
+          destinationComponent: 'FactSales',
+          rowsSent: 142_000,
+          buffers: 14
+        }
+      ]
+    }
+
+    const perf = buildPerfSnapshotFromSsisExecution('pkg-daily-load', withGuid)
+    // Leading/trailing backslashes stripped on spans & nodeIds.
+    const cfFactSpan = perf.spans.find(s => s.executableName === 'FactSales')!
+    expect(cfFactSpan.nodeId).toBe('Package\\FactSales')
+    expect(cfFactSpan.executablePath).toBe('Package\\FactSales')
+
+    // Both braced and bare GUID + stripped refId resolve to the Control Flow task.
+    const byBare = perf.heatMapByNodeId['12345678-1234-1234-1234-1234567890ab']
+    const byBraced = perf.heatMapByNodeId['{12345678-1234-1234-1234-1234567890ab}']
+    const byRefId = perf.heatMapByNodeId['package\\dft load sales']
+    expect(byBare?.durationMs).toBe(36_000)
+    expect(byBraced?.durationMs).toBe(36_000)
+    expect(byRefId?.durationMs).toBe(36_000)
+
+    // Control Flow exact refId for "Package\\FactSales" (2_000ms) is NOT overwritten by Data Flow component "FactSales" (36_000ms).
+    expect(perf.heatMapByNodeId['package\\factsales']?.durationMs).toBe(2_000)
+    // Scoped Data Flow key still resolves to the component metric.
+    expect(perf.heatMapByNodeId['12345678-1234-1234-1234-1234567890ab::factsales']?.rowsProcessed).toBe(142_000)
+  })
+
+  it('H3: clears deferredTarget on import modal close, unrelated open, dismissPrompt, TTL expiry, and aborts stale async fetches', async () => {
+    const { host, setWorkspaces, setImportModalOpen } = createFakeStudioHost([])
+    const bridge = new SsisDbStudioBridge({
+      ssisStudio: host,
+      workspace: { switchTo: vi.fn(), ssisEnabled: true },
+      deferredTtlMs: 40
+    })
+
+    const target = { folder: 'Finance', project: 'DailyETL', package: 'LoadFacts.dtsx', executionId: 48213 }
+
+    // 1. Import modal closed without matching clears deferredTarget.
+    await bridge.openInStudio(target)
+    bridge.openImportForPrompt()
+    expect(bridge.getSnapshot().deferredTarget).toEqual(target)
+    setImportModalOpen(true)
+    setImportModalOpen(false)
+    expect(bridge.getSnapshot().deferredTarget).toBeNull()
+
+    // 2. locateSolutionForPrompt resolving without a matching package clears deferredTarget.
+    await bridge.openInStudio(target)
+    const unrelated = makeWorkspace({
+      solutionId: 'sol-unrelated', name: 'Other', projectName: 'OtherProj', projectId: 'p-other',
+      packages: [{ id: 'pkg-other', name: 'Different.dtsx' }]
+    })
+    ;(host.openSolution as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      setWorkspaces([unrelated])
+      return unrelated
+    })
+    await bridge.locateSolutionForPrompt()
+    expect(bridge.getSnapshot().deferredTarget).toBeNull()
+
+    // 3. dismissPrompt clears both prompt and any deferredTarget.
+    await bridge.openInStudio(target)
+    bridge.openImportForPrompt()
+    bridge.dismissPrompt()
+    expect(bridge.getSnapshot().prompt).toBeNull()
+    expect(bridge.getSnapshot().deferredTarget).toBeNull()
+
+    // 4. Bounded TTL auto-clears deferredTarget if never matched.
+    await bridge.openInStudio(target)
+    bridge.openImportForPrompt()
+    expect(bridge.getSnapshot().deferredTarget).toEqual(target)
+    await vi.waitFor(() => {
+      expect(bridge.getSnapshot().deferredTarget).toBeNull()
+    }, { timeout: 500 })
+
+    // 5. Monotonic linkSeq aborts stale in-flight executionSsis fetch if a newer openInStudio arrives.
+    const matchingWs = makeWorkspace({
+      solutionId: 'sol-daily', name: 'Daily', projectName: 'DailyETL', projectId: 'p-daily',
+      packages: [{ id: 'pkg-daily-load', name: 'LoadFacts.dtsx' }]
+    })
+    setWorkspaces([matchingWs])
+    let resolveSlowFetch!: (val: { ok: true; value: { model: SsisExecutionModel; elapsedMs: number } }) => void
+    const executionSsis = vi.fn(() => new Promise<{ ok: true; value: { model: SsisExecutionModel; elapsedMs: number } }>(resolve => {
+      resolveSlowFetch = resolve
+    }))
+    const bridge2 = new SsisDbStudioBridge({
+      ssisStudio: host,
+      workspace: { switchTo: vi.fn(), ssisEnabled: true },
+      api: { executionSsis }
+    })
+    const firstPromise = bridge2.openInStudio({
+      ...target,
+      connectionId: '11111111-1111-1111-1111-111111111111',
+      executionId: 100
+    })
+    // Trigger a newer immediate link (with inline execution model) before the slow fetch completes.
+    const newerExec = makeExecutionModel()
+    await bridge2.openInStudio({ ...target, executionId: 48213, execution: newerExec })
+    const callsAfterNewer = (host.setPerfSnapshot as ReturnType<typeof vi.fn>).mock.calls.length
+
+    // Now resolve the stale slow fetch: it must abort and NOT overwrite the newer snapshot/navigation!
+    resolveSlowFetch({ ok: true, value: { model: { ...newerExec, overview: { ...newerExec.overview, id: 100 } }, elapsedMs: 5 } })
+    await firstPromise
+    expect((host.setPerfSnapshot as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsAfterNewer)
+
+    bridge.dispose()
+    bridge2.dispose()
+  })
+
+  it('M1: findControlFlowExecutableMatch handles root-stripped relative refIds, unambiguous leaf names, and rejects ambiguous/missing targets', () => {
+    const tree: readonly SsisExecutableMatchNode[] = [
+      {
+        id: 'seq-1',
+        dtsId: '{11111111-1111-1111-1111-111111111111}',
+        refId: 'Package\\Sequence Main',
+        objectName: 'Sequence Main',
+        executables: [
+          {
+            id: 'dft-sales',
+            dtsId: '{22222222-2222-2222-2222-222222222222}',
+            refId: 'Package\\Sequence Main\\DFT Load Sales',
+            objectName: 'DFT Load Sales',
+            executables: []
+          },
+          {
+            id: 'dup-1',
+            dtsId: '{33333333-3333-3333-3333-333333333333}',
+            refId: 'Package\\Sequence Main\\Log Step',
+            objectName: 'Log Step',
+            executables: []
+          }
+        ]
+      },
+      {
+        id: 'dup-2',
+        dtsId: '{44444444-4444-4444-4444-444444444444}',
+        refId: 'Package\\Cleanup\\Log Step',
+        objectName: 'Log Step',
+        executables: []
+      }
+    ]
+
+    // Root-stripped relative path (`\LoadFacts\Sequence Main\DFT Load Sales` matches `Package\Sequence Main\DFT Load Sales`).
+    expect(findControlFlowExecutableMatch(tree, '\\LoadFacts\\Sequence Main\\DFT Load Sales')?.id).toBe('dft-sales')
+    // Unambiguous leaf name fallback.
+    expect(findControlFlowExecutableMatch(tree, '\\OtherRoot\\Nested\\DFT Load Sales')?.id).toBe('dft-sales')
+    // Exact GUID (bare or braced).
+    expect(findControlFlowExecutableMatch(tree, '22222222-2222-2222-2222-222222222222')?.id).toBe('dft-sales')
+    // Ambiguous bare name returns undefined rather than picking the wrong node.
+    expect(findControlFlowExecutableMatch(tree, 'Log Step')).toBeUndefined()
+    // Missing node returns undefined so callers never select a phantom node ID.
+    expect(findControlFlowExecutableMatch(tree, '\\Package\\DoesNotExist')).toBeUndefined()
+  })
+
+  it('M6: ssis.compareExecutions disables on non-execution context menu rows and bails out cleanly without opening QuickPick', async () => {
+    const commands = new CommandService()
+    const quickShow = vi.fn()
+    let execSelected = false
+    const selectedExecution = vi.fn(async () => undefined)
+    const docId = 'ops-doc-1'
+    const connId = '11111111-1111-1111-1111-111111111111'
+
+    const disposable = ssisContribution({
+      commands,
+      explorer: { menuNode: () => undefined, getSnapshot: () => ({ selected: undefined }) } as never,
+      ssisProperties: { get: () => undefined, canRefresh: () => false, canEditReferences: () => false, canRemoveReference: () => false } as never,
+      ssisCatalogProperties: {} as never,
+      ssisExecute: { canExecute: () => false, canStop: () => false, canRefresh: () => false } as never,
+      ssisExplorer: { runningExecutionId: () => undefined } as never,
+      ssisPlaces: { run: () => undefined, package: () => undefined } as never,
+      operations: {
+        get: (id?: string) => (id === docId ? { id: docId, connectionId: connId } : undefined),
+        place: () => ({ kind: 'list', key: 'list-1' }),
+        executionSelected: () => execSelected,
+        selectedExecution,
+        stoppable: () => false,
+        placeRefreshable: () => false,
+        pausable: () => false,
+        canGoBack: () => false,
+        canGoForward: () => false
+      } as never,
+      documents: { getSnapshot: () => ({ activeId: docId }), active: { connectionId: connId }, get: () => undefined, focusActive: vi.fn() } as never,
+      connections: { isLiveSqlServer: () => true, liveSqlServer: () => [{ id: connId }] } as never,
+      settings: { getSnapshot: () => ({ values: { 'queryResults.grid.copyColumnHeaders': true } }) } as never,
+      quickInput: { show: quickShow, setAnswer: vi.fn() } as never
+    })
+
+    // Context menu target on a non-execution Validation row -> disabled!
+    const ctxArgs = { tabId: docId, target: { kind: 'output' as const } }
+    expect(commands.canRun('ssis.compareExecutions', ctxArgs as never)).toBe(false)
+
+    // Pending row looks selectable, then resolves to Validation (selectedExecution returns undefined after posting notice) -> bails out without opening QuickPick!
+    execSelected = true
+    expect(commands.canRun('ssis.compareExecutions', ctxArgs as never)).toBe(true)
+    await commands.run('ssis.compareExecutions', ctxArgs as never)
+    expect(selectedExecution).toHaveBeenCalledWith(docId)
+    expect(quickShow).not.toHaveBeenCalled()
+
+    disposable.dispose()
   })
 })

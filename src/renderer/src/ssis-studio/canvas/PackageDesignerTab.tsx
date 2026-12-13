@@ -29,6 +29,7 @@ import {
   solutionForPackage,
   solutionForProject
 } from '../services/workspace-collection'
+import { findControlFlowExecutableMatch } from '../services/ssisdb-bridge'
 import {
   CONTAINER_HEADER_HEIGHT,
   ControlFlowHistory,
@@ -458,28 +459,18 @@ export default function PackageDesignerTab({
         }))
       }
     } else if (navigationRequest.subTab === 'controlFlow' && navigationRequest.nodeId) {
-      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').replace(/^\\+|\\+$/g, '').toLowerCase()
-      const wanted = norm(navigationRequest.nodeId)
-      const findExec = (list: readonly SsisExecutableDto[]): SsisExecutableDto | undefined => {
-        for (const e of list) {
-          if (norm(e.id) === wanted || norm(e.dtsId) === wanted || norm(e.refId) === wanted || norm(e.objectName) === wanted) {
-            return e
-          }
-          const nested = findExec(e.executables)
-          if (nested) return nested
+      const matched = findControlFlowExecutableMatch(model.executables, navigationRequest.nodeId)
+      if (matched) {
+        const targetNodeId = matched.id
+        setSelectedNodes(new Set([targetNodeId]))
+        setSelectedConstraints(new Set())
+        if (navigationRequest.openEditor) {
+          pendingOpenEditorNodeRef.current = targetNodeId
         }
-        return undefined
+        requestAnimationFrame(() => {
+          cfCanvasHandleRef.current?.panToNode(targetNodeId)
+        })
       }
-      const matched = findExec(model.executables)
-      const targetNodeId = matched?.id ?? navigationRequest.nodeId
-      setSelectedNodes(new Set([targetNodeId]))
-      setSelectedConstraints(new Set())
-      if (navigationRequest.openEditor) {
-        pendingOpenEditorNodeRef.current = targetNodeId
-      }
-      requestAnimationFrame(() => {
-        cfCanvasHandleRef.current?.panToNode(targetNodeId)
-      })
     } else if (navigationRequest.subTab === 'eventHandlers') {
       if (navigationRequest.nodeId) setEhTargetId(navigationRequest.nodeId)
       setEhEventName('OnError')
@@ -2176,24 +2167,11 @@ export default function PackageDesignerTab({
 
   const handleSelectPerfNode = useCallback((nodeId: string, surface: 'controlFlow' | 'dataFlow', dataFlowTaskId?: string) => {
     if (!model) return
-    const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
-    const target = norm(nodeId)
-    if (!target) return
-
-    const findMatchingExec = (list: readonly SsisExecutableDto[], key: string): SsisExecutableDto | undefined => {
-      for (const exec of list) {
-        if (norm(exec.id) === key || norm(exec.dtsId) === key || norm(exec.refId) === key || norm(exec.objectName) === key) {
-          return exec
-        }
-        const nested = findMatchingExec(exec.executables, key)
-        if (nested) return nested
-      }
-      return undefined
-    }
+    if (!nodeId.trim()) return
 
     if (surface === 'dataFlow') {
       if (dataFlowTaskId) {
-        const matchedTask = findMatchingExec(model.executables, norm(dataFlowTaskId))
+        const matchedTask = findControlFlowExecutableMatch(model.executables, dataFlowTaskId)
         if (matchedTask) setActiveDataFlowId(matchedTask.id)
       }
       setSubTab('dataFlow')
@@ -2201,7 +2179,7 @@ export default function PackageDesignerTab({
       return
     }
 
-    const matched = findMatchingExec(model.executables, target)
+    const matched = findControlFlowExecutableMatch(model.executables, nodeId)
     if (matched) {
       setSubTab('controlFlow')
       setSelectedNodes(new Set([matched.id]))

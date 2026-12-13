@@ -304,7 +304,12 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
         const docId = documentOf(args)
         if (docId) {
           const op = operations.get(docId)
-          if (op?.connectionId && connections.isLiveSqlServer(op.connectionId)) return true
+          if (!op?.connectionId || !connections.isLiveSqlServer(op.connectionId)) return false
+          // When invoked on the Operations list context menu, require a real execution row (not Validation/Deploy).
+          if (args?.target && operations.place(docId)?.kind === 'list') {
+            return operations.executionSelected(docId)
+          }
+          return true
         }
         return !!connectionFor(args)
       },
@@ -330,8 +335,15 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
             const pkgModel = ssisPlaces.package(place.key)?.model
             if (pkgModel) knownRuns = pkgModel.runs
           } else if (place?.kind === 'list' && fixedRightId === undefined) {
-            const selected = await operations.selectedExecution(docId)
-            if (selected) fixedRightId = selected.executionId
+            if (args?.target) {
+              const selected = await operations.selectedExecution(docId)
+              if (!selected) return
+              fixedRightId = selected.executionId
+            } else if (operations.executionSelected(docId)) {
+              const selected = await operations.selectedExecution(docId)
+              if (!selected) return
+              fixedRightId = selected.executionId
+            }
           }
         }
 
