@@ -233,11 +233,19 @@ export const describeTargets: { readonly [V in SsisDescribeView]: NodeKind } = {
   catalog: 'ssisCatalog', folder: 'ssisFolder', project: 'ssisProject', package: 'ssisPackage', packageExecute: 'ssisPackage', environment: 'ssisEnvironment', packages: 'ssisCatalog'
 }
 
-/** SSIS parameter data types accepted by catalog.set_execution_parameter_value (internal.data_type_mapping). */
+/** SSIS parameter data types accepted by SSISDB (internal.data_type_mapping). */
 export const ssisParameterDataTypes = [
   'Boolean', 'Byte', 'SByte', 'Int16', 'Int32', 'Int64', 'UInt32', 'UInt64', 'Single', 'Double', 'Decimal', 'DateTime', 'String'
 ] as const
 export type SsisParameterDataType = typeof ssisParameterDataTypes[number]
+/** SSIS environment variable data types accepted by catalog.create_environment_variable (SSISDB excludes SByte). */
+export const ssisEnvironmentVariableDataTypes = [
+  'Boolean', 'Byte', 'Int16', 'Int32', 'Int64', 'UInt32', 'UInt64', 'Single', 'Double', 'Decimal', 'DateTime', 'String'
+] as const
+export type SsisEnvironmentVariableDataType = typeof ssisEnvironmentVariableDataTypes[number]
+/** Environment variable properties accepted by catalog.set_environment_variable_property (only Description; sensitivity uses set_environment_variable_protection). */
+export const ssisEnvironmentVariableProperties = ['Description'] as const
+export type SsisEnvironmentVariableProperty = typeof ssisEnvironmentVariableProperties[number]
 
 /** `validation_status` of a project, package or reference: the catalog writes 'N' when it deploys one (the fake catalog's
  *  procedures do as the real ones). Other codes are shown as the catalog stores them until a real catalog records them. */
@@ -290,7 +298,7 @@ export const ssisVerbs = [
 ] as const
 export type SsisVerb = typeof ssisVerbs[number]
 export type SsisVerbClass = 'document' | 'confirm' | 'inline'
-export type SsisCommandId = 'ssis.folderProperties' | 'ssis.projectProperties' | 'ssis.packageProperties' | 'ssis.environmentProperties' | 'ssis.refreshProperties' | 'ssis.addReference' | 'ssis.removeReference'
+export type SsisCommandId = 'ssis.folderProperties' | 'ssis.projectProperties' | 'ssis.packageProperties' | 'ssis.environmentProperties' | 'ssis.refreshProperties' | 'ssis.addReference' | 'ssis.removeReference' | 'ssis.newFolder' | 'ssis.newEnvironment' | 'ssis.cloneEnvironment' | 'ssis.editParameterBinding'
 export interface SsisVerbSpec {
   /** The palette's title; menus show `menuTitle`. */
   readonly title: string
@@ -339,7 +347,7 @@ export const ssisVerbContextValues = (state: Readonly<Record<SsisVerb, SsisVerbS
 export interface SsisCommandEntry {
   readonly title: string
   readonly category: 'Integration Services'
-  readonly icon: 'settings-gear' | 'refresh' | 'add' | 'trash'
+  readonly icon: 'settings-gear' | 'refresh' | 'add' | 'trash' | 'folder-library' | 'copy' | 'edit'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -377,7 +385,40 @@ export function ssisCommandEntries(): { readonly [K in SsisCommandId]: SsisComma
     title: 'Remove Reference', category: 'Integration Services', icon: 'trash', keywords: ['ssis', 'environment', 'reference', 'project', 'delete', 'configure'], precondition: 'backendReady && activeDocumentIsSsis',
     unavailableHint: 'Select a reference in Project Properties › References first.', menus: [{ menu: 'output.context', group: '0_reference', order: 2, title: 'Remove Reference…', mnemonic: 'm', when: onReferences }]
   }
-  return { ...verbs, 'ssis.refreshProperties': refresh, 'ssis.addReference': addReference, 'ssis.removeReference': removeReference } as { readonly [K in SsisCommandId]: SsisCommandEntry }
+  const newFolder: SsisCommandEntry = {
+    title: 'New Folder…', category: 'Integration Services', icon: 'folder-library', keywords: ['ssis', 'ssisdb', 'catalog', 'folder', 'create', 'new'],
+    precondition: 'backendReady && hasConnection',
+    unavailableHint: 'Select SSISDB or an SSIS Catalog folder in Object Explorer, or open Catalog/Folder Properties first.',
+    menus: [{ menu: 'explorer.context', group: '0_new', order: 1, title: 'New Folder…', mnemonic: 'n', when: "(explorerNode == 'ssisCatalog' || explorerNode == 'ssisFolder') && !explorerServerLost" }]
+  }
+  const newEnvironment: SsisCommandEntry = {
+    title: 'New Environment…', category: 'Integration Services', icon: 'add', keywords: ['ssis', 'ssisdb', 'catalog', 'environment', 'create', 'new'],
+    precondition: 'backendReady && hasConnection',
+    unavailableHint: 'Select an SSIS Catalog folder or Environments node in Object Explorer, or open Folder Properties first.',
+    menus: [{ menu: 'explorer.context', group: '0_new', order: 2, title: 'New Environment…', mnemonic: 'e', when: "(explorerNode == 'ssisFolder' || (explorerNode == 'folder' && explorerFolder == 'ssisEnvironments')) && !explorerServerLost" }]
+  }
+  const cloneEnvironment: SsisCommandEntry = {
+    title: 'Clone Environment…', category: 'Integration Services', icon: 'copy', keywords: ['ssis', 'ssisdb', 'catalog', 'environment', 'clone', 'copy', 'duplicate'],
+    precondition: 'backendReady && hasConnection',
+    unavailableHint: 'Select an SSIS Catalog environment in Object Explorer, or open Environment Properties first.',
+    menus: [{ menu: 'explorer.context', group: '1_environment', order: 1, title: 'Clone Environment…', mnemonic: 'o', when: "explorerNode == 'ssisEnvironment' && !explorerServerLost" }]
+  }
+  const editParameterBinding: SsisCommandEntry = {
+    title: 'Edit Parameter Binding…', category: 'Integration Services', icon: 'edit', keywords: ['ssis', 'ssisdb', 'catalog', 'parameter', 'binding', 'variable', 'configure'],
+    precondition: 'backendReady && hasConnection',
+    unavailableHint: 'Select an SSIS Catalog project or package in Object Explorer, or open Project/Package Properties first.',
+    menus: [{ menu: 'explorer.context', group: '2_parameters', order: 1, title: 'Edit Parameter Binding…', mnemonic: 'b', when: "(explorerNode == 'ssisProject' || explorerNode == 'ssisPackage') && !explorerServerLost" }]
+  }
+  return {
+    ...verbs,
+    'ssis.refreshProperties': refresh,
+    'ssis.addReference': addReference,
+    'ssis.removeReference': removeReference,
+    'ssis.newFolder': newFolder,
+    'ssis.newEnvironment': newEnvironment,
+    'ssis.cloneEnvironment': cloneEnvironment,
+    'ssis.editParameterBinding': editParameterBinding
+  } as { readonly [K in SsisCommandId]: SsisCommandEntry }
 }
 /** What ssis.execute does (D-ssis 4.4), by verb: its title, the steps it runs in order (reported back as done, failed,
  *  cancelled or skipped), the only catalog procedures its statements may call (SsisSql's write lint), whether it takes a
@@ -426,7 +467,36 @@ export const ssisActions = {
     revision: false,
     windowsAuthOnBox: true,
     scope: 'catalog'
-  }
+  },
+  /** Create a new folder in SSISDB: catalog.create_folder. */
+  createFolder: { title: 'Create Folder', steps: ['Create the folder'], procedures: ['create_folder'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Create a new environment in an SSISDB folder: catalog.create_environment. */
+  createEnvironment: { title: 'Create Environment', steps: ['Create the environment'], procedures: ['create_environment'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Delete an environment from an SSISDB folder: catalog.delete_environment. */
+  deleteEnvironment: { title: 'Delete Environment', steps: ['Delete the environment'], procedures: ['delete_environment'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Create a typed variable inside an SSISDB environment: catalog.create_environment_variable. */
+  createEnvironmentVariable: { title: 'Create Environment Variable', steps: ['Create the environment variable'], procedures: ['create_environment_variable'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Update the typed value of an SSISDB environment variable: catalog.set_environment_variable_value. */
+  setEnvironmentVariableValue: { title: 'Set Environment Variable Value', steps: ['Set the environment variable value'], procedures: ['set_environment_variable_value'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Update Description property of an SSISDB environment variable: catalog.set_environment_variable_property. */
+  setEnvironmentVariableProperty: { title: 'Set Environment Variable Property', steps: ['Set the environment variable property'], procedures: ['set_environment_variable_property'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Update sensitivity protection of an SSISDB environment variable: catalog.set_environment_variable_protection. */
+  setEnvironmentVariableProtection: { title: 'Set Environment Variable Protection', steps: ['Set the environment variable protection'], procedures: ['set_environment_variable_protection'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Delete a variable from an SSISDB environment: catalog.delete_environment_variable. */
+  deleteEnvironmentVariable: { title: 'Delete Environment Variable', steps: ['Delete the environment variable'], procedures: ['delete_environment_variable'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Clone an SSISDB environment into a target folder/environment and copy variables step-by-step (no outer transaction). */
+  cloneEnvironment: {
+    title: 'Clone Environment',
+    steps: ['Create the environment', 'Create environment variables'],
+    procedures: ['create_environment', 'create_environment_variable'],
+    revision: false,
+    windowsAuthOnBox: true,
+    scope: 'catalog'
+  },
+  /** Bind a project (20) or package (30) parameter to a literal value ('V') or referenced environment variable ('R'). */
+  setObjectParameterValue: { title: 'Set Parameter Value', steps: ['Set the parameter value'], procedures: ['set_object_parameter_value'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Clear a project (20) or package (30) parameter override/binding back to its design default. */
+  clearObjectParameterValue: { title: 'Clear Parameter Value', steps: ['Clear the parameter value'], procedures: ['clear_object_parameter_value'], revision: false, windowsAuthOnBox: true, scope: 'catalog' }
 } as const satisfies { readonly [verb: string]: SsisActionSpec }
 export type SsisActionVerb = keyof typeof ssisActions
 export const ssisActionVerbs = Object.keys(ssisActions) as SsisActionVerb[]
@@ -546,6 +616,8 @@ export const ssisErrorRetryable = {
   CONFIGURATION_PENDING: false,
   /** Add Reference to an environment the project already references the same way (relative, or absolute to that folder). */
   ALREADY_REFERENCED: false,
+  /** A folder, environment, or environment variable with that name already exists in the catalog. */
+  ALREADY_EXISTS: false,
   /** An unexpected internal error while running an SSIS action step. */
   BACKEND_ERROR: false,
   SQL_ERROR: true
@@ -639,7 +711,9 @@ export const ssisLimits = {
   /** Maximum active SSIS executions watched by the status bar at once per connection. */
   watchedExecutions: 3,
   /** Maximum package status rows returned by the Object Explorer live status probe. */
-  explorerPackages: 2_000
+  explorerPackages: 2_000,
+  /** Maximum variables copied in a single Clone Environment request. */
+  cloneVariables: 512
 } as const
 /** The package page's run history choices (Settings › integrationServices.runHistoryRuns, and the chart's Runs control): the
  *  newest this many runs, or every run the page read. */

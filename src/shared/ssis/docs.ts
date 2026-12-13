@@ -71,7 +71,8 @@ const limitNotes: Readonly<Record<keyof typeof ssisLimits, string>> = {
   propertyPath: 'Maximum UTF-16 code units in an Execute Package property override path',
   executionDataFlows: 'Maximum data flow component rows read from `catalog.execution_data_statistics` for one run',
   watchedExecutions: 'Maximum active SSIS executions watched by the status bar at once per connection',
-  explorerPackages: 'Maximum package status rows returned by the Object Explorer live status probe'
+  explorerPackages: 'Maximum package status rows returned by the Object Explorer live status probe',
+  cloneVariables: 'Maximum variables copied in a single Clone Environment request'
 }
 
 const viewNotes: Readonly<Record<typeof describeViews[number], string>> = {

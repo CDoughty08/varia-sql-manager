@@ -76,6 +76,7 @@ import { ExplorerService } from '../explorer/ExplorerService'
 import { ServerDropService } from '../editor-groups/server-drop'
 import { ExplorerStatusService } from '../explorer/ExplorerStatusService'
 import { DatabaseListService } from '../services/database-list'
+import { catalogFingerprints } from '../../../shared/ssis/catalog'
 import { SsisTreeProbe } from '../ssis/SsisTreeProbe'
 import { AgentTreeLive } from '../agent/AgentTreeLive'
 import { ResultSelectionService } from '../services/result-selection'
@@ -747,9 +748,20 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     root: id => findInWindows(`[data-ssis-document="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
     focusHeld, frame
   })
-  const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf, focus: id => ssisFocus.focus(id) })
+  const ssisProperties = new SsisPropertiesService({
+    api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
+    refreshExplorer: (connectionId, verb) => {
+      const fingerprints = catalogFingerprints.filter(fp => verb === 'createFolder' ? fp.id === 'folders' : fp.id === 'environments' || fp.id === 'variables')
+      ssisTree.reload(connectionId, fingerprints)
+    },
+    focus: id => ssisFocus.focus(id)
+  })
   const ssisCatalogProperties = new CatalogPropertiesService({
-    api, documents, files, connections, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
+    api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
+    refreshExplorer: connectionId => ssisTree.reload(connectionId, catalogFingerprints.filter(fp => fp.id === 'folders')),
+    focusEditor: () => focusLater(() => documents.focusActive()),
     focus: id => focusLater(() => findInWindows(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
   })
   const properties = new DatabasePropertiesService({
@@ -797,6 +809,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
     api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
     onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
     focus: id => focusLater(() => findInWindows(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())
