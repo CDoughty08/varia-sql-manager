@@ -642,7 +642,15 @@ export function runPromotePreflight(input: {
   const serverSubsystems = destination.subsystems ? new Set(destination.subsystems.map(canonicalSubsystem)) : undefined
   const acceptedServiceKeys = new Set(context.acceptedServiceAccountKeys ?? [])
   const confirmedSsisEnvKeys = new Set(context.confirmedSsisEnvKeys ?? [])
-  const stripHostPort = (host: string): string => host.trim().replace(/,\s*\d+$/, '').toLowerCase()
+  const splitHostPort = (raw: string): { readonly host: string; readonly port?: string } => {
+    const match = /^(.*?),\s*(\d+)$/.exec(raw.trim())
+    return match ? { host: match[1]!.trim().toLowerCase(), port: match[2]! } : { host: raw.trim().toLowerCase() }
+  }
+  const hostsMatch = (left: string, right: string): boolean => {
+    const a = splitHostPort(left), b = splitHostPort(right)
+    if (!a.host || !b.host || a.host !== b.host) return false
+    return a.port !== undefined && b.port !== undefined ? a.port === b.port : true
+  }
   const findings: PromotePreflightFinding[] = []
 
   // 1. Source truncation check
@@ -806,10 +814,7 @@ export function runPromotePreflight(input: {
         const parsedServer = parsed.server.trim()
         const destServer = destinationServer?.trim() ?? ''
         const isLocalServer = !parsedServer || parsedServer === '.' || parsedServer.toLowerCase() === 'localhost' || parsedServer.toLowerCase() === '(local)'
-        const matchesDestServer = !!destServer && (
-          parsedServer.toLowerCase() === destServer.toLowerCase()
-          || stripHostPort(parsedServer) === stripHostPort(destServer)
-        )
+        const matchesDestServer = !!destServer && hostsMatch(parsedServer, destServer)
         if (!isLocalServer && !matchesDestServer) {
           findings.push({
             id: `ssis:server:${step.key}`,

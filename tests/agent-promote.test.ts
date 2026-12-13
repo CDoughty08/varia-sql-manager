@@ -744,5 +744,33 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(afterLeave.some(entry => entry.id === 1 && entry.fields.name === 'Dest Shared Schedule #1')).toBe(true)
     const compareSchedRows = createFromCompare(jobCopySource(srcJob), { ...draftWithDestShared, schedules: afterLeave }, srcJob.proxies, { crossServer: true, copyProxies: dstShell.proxies })
     expect(compareSchedRows.some(row => row.group === "Schedule 'Dest Shared Schedule #1'" && row.source === '(none)' && row.copy.startsWith('Shared Dest Shared Schedule #1'))).toBe(true)
+
+    // Round 3 M1: Leave out source schedule id=1 -> attach destination shared schedule id=1 -> copySchedule('s:1')
+    // must NOT alias key to 'n:copy:1', copyScheduleChoice must stay 'leave', and compareRows must show the copy as a new schedule!
+    fixture.jobDocuments.setCopySchedule(docId, 1, 'leave')
+    fixture.jobDocuments.updateDraft(docId, {
+      schedules: [
+        ...fixture.jobDocuments.get(docId)!.draft!.schedules,
+        { key: 's:1', id: 1, attached: true as const, base: destSharedSched, fields: { ...destSharedSched } }
+      ]
+    })
+    fixture.jobDocuments.copySchedule(docId, 's:1')
+    const afterCopySchedules = fixture.jobDocuments.get(docId)!.draft!.schedules
+    expect(afterCopySchedules.some(entry => entry.key === 'n:copy:1')).toBe(false)
+    expect(copyScheduleChoice(afterCopySchedules, sourceRecord, { crossServer: true })).toBe('leave')
+    const copiedNew = afterCopySchedules.find(entry => entry.id === undefined && !entry.remove)
+    expect(copiedNew?.fields.name).toContain('Dest Shared Schedule #1')
+    const compareAfterCopy = fixture.jobDocuments.compareRows(docId)
+    expect(compareAfterCopy.some(row => row.source === '(none)' && row.copy.startsWith(`New schedule ${copiedNew!.fields.name}`))).toBe(true)
+
+    // Round 3 L2: Explicit port mismatch (sqlhost,1433 vs sqlhost,1434) MUST flag ssis:server warning, while matching ports pass!
+    fixture.jobDocuments.updateStep(docId, 's1', {
+      command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Load.dtsx\"" /SERVER "\"prod-sql-01.corp,1434\"" /CALLERINFO SQLAGENT /REPORTING E`
+    })
+    expect(fixture.jobDocuments.promotePreflight(docId)!.findings.some(f => f.id === 'ssis:server:s1')).toBe(true)
+    fixture.jobDocuments.updateStep(docId, 's1', {
+      command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Load.dtsx\"" /SERVER "\"prod-sql-01.corp,1433\"" /CALLERINFO SQLAGENT /REPORTING E`
+    })
+    expect(fixture.jobDocuments.promotePreflight(docId)!.findings.some(f => f.id === 'ssis:server:s1')).toBe(false)
   })
 })

@@ -1608,9 +1608,11 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const draft = this.get(id)?.draft
     const entry = draft?.schedules.find(item => item.key === key)
     if (!draft || !entry || !this.canEdit(id) || !this.canDetachSchedule(id, entry)) return
+    const state = this.get(id)
     const record = this.scheduleRecord(id, entry)
-    // A copy's source schedule copied here takes the key Changes from source reads its Copy choice by (AG-6e).
-    const sourced = entry.id !== undefined && !!this.get(id)?.source?.model.schedules?.some(item => item.id === entry.id) && !draft.schedules.some(item => item.key === copiedScheduleKey(entry.id!))
+    // A copy's source schedule copied here takes the key Changes from source reads its Copy choice by (AG-6e);
+    // cross-server promote never aliases destination shared schedule IDs onto source schedule keys.
+    const sourced = !state?.promote && entry.id !== undefined && !!state?.source?.model.schedules?.some(item => item.id === entry.id) && !draft.schedules.some(item => item.key === copiedScheduleKey(entry.id!))
     // A name the user changed is theirs to keep; an unchanged one gets "(copy)".
     const renamed = !!record && msdbTrim(entry.fields.name) !== record.name
     const copy: JobScheduleEntry = { key: sourced ? copiedScheduleKey(entry.id!) : `n:${this.newId()}`, fields: { ...entry.fields, name: renamed ? entry.fields.name : jobScheduleText.copyName(record?.name ?? entry.fields.name) } }
@@ -1687,8 +1689,12 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   compareRows(id: string): CopyCompareRow[] {
     const state = this.get(id)
     if (!state?.source || !state.draft) return []
-    const sourceProxies = state.source.model.proxies ?? []
-    const copyProxies = state.model?.proxies ?? sourceProxies
+    const sourceProxies = state.promote
+      ? (state.source.model.proxies ?? [])
+      : (state.model?.proxies ?? state.source.model.proxies ?? [])
+    const copyProxies = state.promote
+      ? (state.model?.proxies ?? [])
+      : sourceProxies
     return createFromCompare(state.source, state.draft, sourceProxies, { crossServer: !!state.promote, copyProxies })
   }
 
