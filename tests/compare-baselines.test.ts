@@ -245,14 +245,34 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     expect(f.unpinBaseline).toHaveBeenCalledTimes(1)
     expect(f.compare.getSnapshot().baselines).toHaveLength(0)
 
-    // Opening Pin as Baseline popover renders inside .state-chip-popover.pin-baseline-popover
+    // Opening Pin as Baseline popover renders inside .state-chip-popover.pin-baseline-popover,
+    // preserves typed custom label across backend errors, and restores focus to the trigger/grid after submit unmounts it
+    const pinTrigger = document.createElement('button')
+    pinTrigger.type = 'button'
+    pinTrigger.className = 'results-pin-baseline'
+    pinTrigger.getBoundingClientRect = () => ({ left: 100, top: 10, right: 130, bottom: 34, width: 30, height: 24, x: 100, y: 10, toJSON: () => ({}) })
+    container.append(pinTrigger)
     act(() => { f.compare.openPinPicker('t1', k2, 'toolbar') })
     draw()
     const pinDialog = document.querySelector<HTMLElement>('.state-chip-popover.pin-baseline-popover[role="dialog"]')!
     expect(pinDialog).not.toBeNull()
+    const pinInput = pinDialog.querySelector<HTMLInputElement>('.pin-baseline-input')!
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    act(() => {
+      setValue.call(pinInput, 'Custom Label')
+      pinInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    f.pinBaseline.mockResolvedValueOnce({ ok: false, code: 'TOO_LARGE', error: 'Over baseline budget.' })
     const pinSubmit = pinDialog.querySelector<HTMLButtonElement>('button[type="submit"]')!
-    await act(async () => { pinSubmit.click() })
-    expect(f.pinBaseline).toHaveBeenCalledTimes(2)
+    await act(async () => { pinSubmit.click(); await Promise.resolve() })
+    expect(pinDialog.querySelector('[role="status"]')?.textContent).toContain('Over baseline budget.')
+    expect(pinInput.value).toBe('Custom Label')
+
+    // Submitting successfully unmounts PinBaselinePopover via CompareService.pinBaseline AND restores focus to pinTrigger
+    await act(async () => { pinSubmit.click(); await Promise.resolve() })
+    expect(f.pinBaseline).toHaveBeenCalledTimes(3)
+    expect(document.querySelector('.pin-baseline-popover')).toBeNull()
+    expect(document.activeElement).toBe(pinTrigger)
 
     unmount()
     f.compare.dispose()

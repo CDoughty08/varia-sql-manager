@@ -1,6 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { focusResultGrid } from '../grid/ResultGrid'
+import { SnapshotStore } from '../core/store'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { windows } from '../core/windows'
@@ -75,18 +76,23 @@ function unpairedWhy(column: UnpairedColumn, own: CompareSide, other: CompareSid
   return `${column.dataType} in ${ownName}, ${column.otherType} in ${otherName}`
 }
 
+/** Fallback store for isolated tests that mount ComparePopover without a resultMemory service. */
+const emptyResultMemory = new SnapshotStore<undefined>(undefined)
+
 /** Floating zero-shift `.state-chip-popover` for pinning a result Table as a Baseline with an editable label. */
 function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabResults; picker: PinBaselinePicker }) {
   const { compare } = useWorkbench()
   const state = useServiceSnapshot(compare)
   const home = useRef<HTMLSpanElement>(null), card = useRef<HTMLFormElement>(null), input = useRef<HTMLInputElement>(null)
+  const dismissedRef = useRef(false)
   const [host, setHost] = useState<HTMLElement | undefined>()
   const [place, setPlace] = useState<CSSProperties | undefined>()
   const [label, setLabel] = useState(picker.defaultLabel)
   const [pinning, setPinning] = useState(false)
   const [error, setError] = useState<string | undefined>(picker.error)
   useLayoutEffect(() => { setHost(home.current?.ownerDocument.body) }, [])
-  useLayoutEffect(() => { setLabel(picker.defaultLabel); setError(picker.error) }, [picker.entryKey, picker.defaultLabel, picker.error])
+  useLayoutEffect(() => { setLabel(picker.defaultLabel) }, [picker.entryKey, picker.defaultLabel])
+  useLayoutEffect(() => { setError(picker.error) }, [picker.entryKey, picker.error])
   const entry = entryOf(tab.sets, picker.entryKey)
   const measure = useRef<() => void>(() => {})
   measure.current = () => {
@@ -111,16 +117,17 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
       const at = event.target as Element | null
       if (card.current?.contains(at)) return
       if (at?.closest('.results-pin-baseline') && element.closest('[data-pane]')?.contains(at)) return
+      dismissedRef.current = true
       compare.closePinPicker()
     }
-    const blur = () => compare.closePinPicker()
+    const blur = () => { dismissedRef.current = true; compare.closePinPicker() }
     doc.addEventListener('pointerdown', press, true)
     view?.addEventListener('blur', blur)
     return () => { doc.removeEventListener('pointerdown', press, true); view?.removeEventListener('blur', blur) }
   }, [compare])
   useEffect(() => {
     if (!host) return
-    const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) compare.closePinPicker() })
+    const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) { dismissedRef.current = true; compare.closePinPicker() } })
     return () => adoption.dispose()
   }, [compare, host])
 
@@ -128,14 +135,16 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     const to = event.relatedTarget as Element | null
     if (!to || event.currentTarget.contains(to) || to.closest('[role="dialog"]')) return
     if (to.closest('.results-pin-baseline') && home.current?.closest('[data-pane]')?.contains(to)) return
+    dismissedRef.current = true
     compare.closePinPicker()
   }
 
   const dismiss = () => {
+    dismissedRef.current = true
     const element = home.current
     const trigger = element ? anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline').button : undefined
     compare.closePinPicker()
-    if (trigger) trigger.focus()
+    if (trigger?.isConnected) trigger.focus()
     else focusResultGrid(element?.ownerDocument, tabId, picker.entryKey)
   }
 
@@ -143,13 +152,32 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     if (pinning) return
     const trimmed = label.trim()
     if (!trimmed) { setError('Enter a name for this baseline.'); return }
+    const element = home.current, form = card.current, owner = element?.ownerDocument
+    const pane = element?.closest<HTMLElement>('[data-pane]')
+    const trigger = element ? anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline').button : undefined
+    dismissedRef.current = false
     setPinning(true)
     setError(undefined)
     const outcome = await compare.pinBaseline(tabId, picker.entryKey, trimmed)
-    if (!home.current) return
-    setPinning(false)
-    if ('error' in outcome) setError(outcome.error)
-    else dismiss()
+    if ('error' in outcome) {
+      if (!home.current) return
+      setPinning(false)
+      setError(outcome.error)
+      return
+    }
+    if (home.current) {
+      setPinning(false)
+      dismiss()
+      return
+    }
+    if (!dismissedRef.current && pane?.isConnected) {
+      const at = owner?.activeElement
+      const lost = !at || at === owner.body || !at.isConnected || !!form?.contains(at)
+      if (lost) {
+        if (trigger?.isConnected) trigger.focus()
+        else focusResultGrid(owner, tabId, picker.entryKey)
+      }
+    }
   }
 
   const snap = entry?.handle.getSnapshot()
@@ -206,10 +234,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
   const { compare, results, resultMemory } = useWorkbench()
   const state = useServiceSnapshot(compare)
   const allTabs = useServiceSnapshot(results)
-  useSyncExternalStore(
-    listener => resultMemory ? resultMemory.subscribe(listener) : () => {},
-    () => resultMemory?.getSnapshot()
-  )
+  useServiceSnapshot(resultMemory ?? emptyResultMemory)
   const ids = useId()
   const home = useRef<HTMLSpanElement>(null), card = useRef<HTMLFormElement>(null), button = useRef<HTMLButtonElement>(null)
   const [place, setPlace] = useState<CSSProperties | undefined>()

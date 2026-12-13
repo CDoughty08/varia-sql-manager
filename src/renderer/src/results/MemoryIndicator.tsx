@@ -222,7 +222,7 @@ function MemoryBaselines({ memory, pinned, onFocusFallback }: { memory: MemoryUs
         return next
       })
     }
-    return removedIds.length > 0
+    return ids.length > 0 && removedIds.length === ids.length
   }
   return <PinnedBaselinesSection baselines={rows} usage={usage} pinned={pinned} onFocusFallback={onFocusFallback}
     onRename={compare && typeof compare.renameBaseline === 'function' ? onRename : undefined}
