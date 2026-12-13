@@ -7,7 +7,7 @@ import { LayoutStore } from '../src/main/layout-store'
 import { migrateProfile, migrationMarker, migrationSteps, profileFiles, recordEditorOutput } from '../src/main/profile-migration'
 import { SqlLayoutStore, sqlLayoutName } from '../src/main/sql-layout-store'
 import { workbenchProfile } from '../src/main/workbench-profile'
-import { defaultWorkspaceLayout, maxLayoutStateBytes } from '../src/shared/layouts'
+import { defaultWorkspaceLayout, maxLayoutStateBytes } from '../src/shared/legacy-sql-layouts'
 import { defaultSqlLayout, emptySqlLayoutState, sqlLayoutFile } from '../src/shared/sql-layouts-v4'
 
 const { copyForQuarantine, writeBytesAtomic, writeJsonAtomic } = jsonFile

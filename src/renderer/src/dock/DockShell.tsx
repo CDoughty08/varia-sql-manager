@@ -383,12 +383,18 @@ function DockShellInner<
     notifyChanged: source => changed(source)
   }))
 
-  useEffect(() => () => {
-    cancelTimer()
-    subscription.current?.dispose()
-    guides.current?.dispose()
-    ready.current = false
-    apiRef.current = null
+  useEffect(() => {
+    const host = root.current
+    return () => {
+      // Dockview keeps its instance through Strict Mode's effect replay and calls onReady only once.
+      // A real unmount removes the host before this passive cleanup runs.
+      if (host?.isConnected) return
+      cancelTimer()
+      subscription.current?.dispose()
+      guides.current?.dispose()
+      ready.current = false
+      apiRef.current = null
+    }
   }, [])
 
   useEffect(() => {
