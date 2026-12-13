@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path'
 import { electron, expect, within } from './smoke.mjs'
 import { actionsStubData, installActionsStub } from './actions-stub.mjs'
 import { expandExplorerPath, explorerRow, revealExplorerRow } from './explorer-tree.mjs'
-import { anyResultGrid, backendReady, connectDialogWindow, editorTextbox, errorBanner, gridCell, lostServerRows, outputStatus, queryServer, submitConnect, toolbarButton } from './ui.mjs'
+import { activeDocument, backendReady, connectDialogWindow, documentTabId, editorGroupForDocument, editorTextbox, editorViewLines, errorBanner, gridCell, lostServerRows, outputPane, outputStatus, queryServer, resultGrid, submitConnect, toolbarButton } from './ui.mjs'
 import { completeLines, parseCalls } from './call-log.mjs'
 
 const createScript = 'CREATE TABLE dbo.Orders (Id int);'
@@ -139,13 +139,21 @@ async function connect(application, page) {
 /** Results on server-a with Save Grid Results open over them, and a Script As File… whose save dialog waits behind it
  *  (the page is busy with it). The typed script leaves the query unsaved. */
 async function holdSaveWithScriptWaiting(application, page) {
-  await queryServer(page).selectOption({ label: 'server-a' })
-  await editorTextbox(page).focus()
+  const documentId = await documentTabId(activeDocument(page))
+  const group = editorGroupForDocument(page, { id: documentId })
+  // Attaching the reconnected server is asynchronous. Wait for the query to accept input before F5.
+  const [server] = await queryServer(group).selectOption({ label: 'server-a' })
+  await expect(queryServer(group)).toHaveValue(server)
+  await expect(queryServer(group)).toBeEnabled()
+  await editorTextbox(group).focus()
+  await expect(editorTextbox(group)).toBeFocused()
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText('-- varia-fake: sets=W1*10')
+  await expect(editorViewLines(group)).toContainText('sets=W1*10')
   await page.keyboard.press('F5')
-  await expect(outputStatus(page)).toContainText(/^Completed · /)
-  await gridCell(anyResultGrid(page), 0, 0).first().click()
+  const output = outputPane(page, { panel: 'results', documentId })
+  await expect(outputStatus(output)).toContainText(/^Completed · /)
+  await gridCell(resultGrid(output), 0, 0).click()
   await page.keyboard.press('Control+S')
   await expect.poll(() => shown(application)).toEqual(['Save Grid Results'])
   const ordersPath = ['server-a', 'Databases', 'AppData', 'Tables', 'dbo.Orders']

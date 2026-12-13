@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { BackendSupervisor } from './backend/supervisor'
 import { MainDiagnostics } from './diagnostics'
+import { configureDevelopmentProfile } from './development-profile'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
 import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, SsisHostValidateClient, WinFormsModalCoordinator, runWillQuitShutdown, shutdownRemoteSsisResources, ssisHostSpawnSpec } from './ssis-host'
@@ -170,6 +171,15 @@ let resultsPort: ResultsPortHost | undefined
 let resultsJobs: ResultsJobHost | undefined
 // Test seams (fake backend, liveness override, __variaTest, the renderer test-mode flag) exist only in unpackaged smoke runs.
 const testSeams = process.env.VARIA_SMOKE_TEST === '1' && !app.isPackaged
+// The dev server has its own page origin and must consume only its own pending upgrades.
+if (developmentUrl && !testSeams) {
+  try { configureDevelopmentProfile(app, developmentUrl) }
+  catch {
+    // Fail synchronously before any store can open the installed profile.
+    console.error('Varia cannot start. Check access to local application data and launch development with npm run dev from this checkout.')
+    process.exit(1)
+  }
+}
 let testHooks: BackendTestHooks | undefined
 // How long a reload waits for Chromium to see a renderer only the watchdog saw go before the page gets a new window.
 const lostRendererGraceMs = 5000

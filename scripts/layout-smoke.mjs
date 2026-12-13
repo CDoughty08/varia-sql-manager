@@ -1,4 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
+import { resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -167,6 +168,12 @@ try {
   await expect(pane('messages')).toBeVisible()
   await expect.poll(async () => await x('messages') > await x('editor')).toBe(true)
   expect((await pane('messages').boundingBox()).y).toBeLessThan((await pane('results').boundingBox()).y)
+  // Messages can share the editor's row and shrink as Results grows. Its position and width must stay put.
+  const { x: left, y: top, width } = await pane('messages').boundingBox()
+  const originalHeight = (await pane('results').boundingBox()).height
+  await resizeOutputBy(pane('results'), 50)
+  await expect.poll(async () => (await pane('results').boundingBox()).height).toBeGreaterThan(originalHeight + 30)
+  expect(await pane('messages').boundingBox()).toMatchObject({ x: left, y: top, width })
   await expect(paneTab(page, 'messages')).toBeHidden()
   await movePane(page, 'messages', 'tab:results')
   await expect(pane('results')).toBeHidden()
@@ -187,9 +194,6 @@ try {
   await drag(vertical, 90, 0)
   await expect.poll(async () => (await pane('explorer').boundingBox()).width).toBeGreaterThan(originalWidth + 60)
   const resizedWidth = (await pane('explorer').boundingBox()).width
-  const originalHeight = (await pane('results').boundingBox()).height
-  await drag(page.locator('.dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash.dv-enabled').first(), 0, -50)
-  await expect.poll(async () => (await pane('results').boundingBox()).height).toBeGreaterThan(originalHeight + 30)
 
   await manage(); await page.getByLabel('Layout name', { exact: true }).fill('Analysis')
   const sashBox = await vertical.boundingBox()

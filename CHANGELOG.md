@@ -56,6 +56,7 @@
 
 #### Results and object search
 
+- Fixed a crash when docking a Results window with Messages open after switching queries.
 - **Live data.** Switching to SSIS Studio keeps selected docked plans, Activity Monitor, SQL Server Agent views, BigQuery Job History and SSIS monitors refreshing past the hidden-view timeout. Each active probe can still query the server every 30 seconds or less often. Hidden-view settings apply when you open Plan history, maximize a group that covers a live view or minimize the window showing it.
 - **Client Statistics.** Each query remembers the selected execution and each report’s scroll position and selected cells. Converting the query to Multi-Server clears its statistics.
 - **Grid scrolling.** Returning to a wide grid at the bottom or right edge keeps the last row and column fully in view.
@@ -65,7 +66,7 @@
 - **Cell Preview.** Switch queries and return to the same pinned value. Each result remembers your display choices. If pins fill the shared memory allowance, Varia releases the least recently viewed hidden pins first and tells you when you return. Hiding the preview releases the unpinned value and its editor.
 - **Busy grids.** When several grids are loading, they take turns reading rows. A newly opened grid can start showing data while the others continue loading. If the same rows keep falling out of the cache, the grid pauses those reads and offers Retry.
 - **Hidden Results.** Grids pause drawing and automatic reads while your query keeps running. Returning to Results restores the latest rows and cell preview. Each comparison remembers whether you chose to show value statistics.
-- **Execution plans.** Opening several graphs at once shares the work across two layout workers. Hiding a graph stops its pending layout and leaves other graphs running.
+- **Execution plans.** Opening several graphs at once shares the work across two layout workers. Hiding a graph stops its pending layout and leaves other graphs running. When large plans fill the shared memory budget, choose **Load plan** or **Load comparison** to switch graphs without running the query again.
 - **Pivot refresh.** Switching queries or minimizing the Results window pauses automatic Pivot rebuilds. When you return, the Pivot uses the latest filters. Builds you start yourself keep running.
 - **Lower memory use.** Large query results can fit more rows in the same memory limit, including results with precise floating-point values. Keeping a small selection in an unsorted result uses less memory. The grid also releases excess cached pages after overlapping reads finish or are cancelled.
 - **Smaller search index allocations.** Building editor lookups and saving small indexes use less temporary memory. Large dictionaries release their storage when the last indexed texts are removed.
@@ -77,8 +78,10 @@
 
 #### Query editor
 
+- **Query History.** Insert at Caret cancels if you leave the target, change dialect views, edit the query or close it while the history entry loads. Repeated clicks during a pending insert add the SQL once.
 - **Keeping execution plans.** When memory fills, Varia releases finished live snapshots before running ones and gives priority to plans you can see. The viewer explains when it has released an estimate or a live snapshot. Cancelling a query at a safety prompt keeps the earlier plan within the same memory limits.
 - **Loading several execution plans.** Opening or comparing multiple plans at once now queues extra requests so they can load as soon as a slot is free.
+- **Execute Current Statement.** Varia ignores late replies and tells you when a change to the tab, query text, caret, selection, connection, database or statement settings prevents a run. Switching to another app or releasing the preview keys leaves an explicit run intact if the same query stays active.
 - **Editor keeps its size after a tab switch:** After switching query tabs, or closing the active tab, the editor could be taller than its space by the height of the query toolbar, hiding its last lines and the end of its scrollbar, and an edit could then slide it up under the toolbar until the editor was resized. The editor now takes the right size as soon as a tab is shown and can no longer slide under its toolbar. Switching between two execution plan tabs that both show XML source had the same fault and is fixed too.
 
 ## [0.11.2] - 2026-12-09

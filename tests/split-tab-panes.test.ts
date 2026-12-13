@@ -137,6 +137,30 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(panes.planOnScreen('a', 'live', 'shown')).toBe(false)
   })
 
+  it('treats displaced graphs as hidden for sampling and eviction without hiding a newer run', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { panes } = fixture
+    panes.set({ ...panes.getSnapshot(), plan: true })
+    panes.showPlan('a', 'live', 'run')
+    panes.selectLivePlan('a', 'run')
+    const samples: boolean[] = []
+    panes.subscribeLiveVisibility(() => samples.push(panes.livePlanVisible('a', 'run')))
+    const old = panes.pausePlan('a', 'live', 'run')
+    expect(panes.planOnScreen('a', 'live', 'run')).toBe(false)
+    const resume = panes.pausePlan('a', 'live', 'run')
+    old()
+    expect(panes.livePlanVisible('a', 'run')).toBe(false)
+    resume()
+    expect(samples).toEqual([false, false, true])
+    expect(panes.planOnScreen('a', 'live', 'run')).toBe(true)
+    panes.showPlan('b', 'estimate', 'request')
+    panes.pausePlan('b', 'estimate', 'request')
+    expect(panes.planOnScreen('b', 'estimate', 'request')).toBe(false)
+    panes.showPlan('b', 'estimate', 'next')
+    expect(panes.planOnScreen('b', 'estimate', 'next')).toBe(true)
+  })
+
   it('keeps a newly mounted plan registered through a late cleanup', () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)

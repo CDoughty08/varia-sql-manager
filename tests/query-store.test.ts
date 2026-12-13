@@ -29,6 +29,7 @@ import {
 import { buildQueryStoreChartData } from '../src/renderer/src/query-store/QueryStoreChart'
 import QueryStoreDocument, { buildRankedTable } from '../src/renderer/src/query-store/QueryStoreDocument'
 import PlanComparison from '../src/renderer/src/plans/PlanComparison'
+import { MountedPlans } from '../src/renderer/src/plans/mounted-plans'
 import { rowName } from '../src/renderer/src/explorer/ExplorerRow'
 import { sortOrder } from '../src/renderer/src/grid/local-source'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -578,7 +579,7 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     const fakeWorkbench = {
       retainedPlans: new SnapshotStore({ entries: [] }),
       documents: Object.assign(new SnapshotStore({ documents: [], busy: false }), { getModel: () => undefined, isFilling: () => false, openText: vi.fn(), focusActive: vi.fn() }),
-      planPreparation: { load: () => new Promise(() => {}), close: vi.fn(), evict: vi.fn() },
+      planPreparation: { load: () => new Promise(() => {}), close: vi.fn(), evict: vi.fn(), mounted: new MountedPlans() },
       files: { open: vi.fn() },
       connections: new SnapshotStore([])
     }

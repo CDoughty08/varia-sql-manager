@@ -1,7 +1,9 @@
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { developmentCheckout } from './src/main/development-profile'
 import { contentSecurityPolicy } from './src/shared/csp'
 
 /** Production pages carry main's policy themselves, first in <head>, before any script; the dev server's page cannot. */
@@ -494,6 +496,15 @@ export function patchedDomPurify(): Plugin {
   }
 }
 
+// Keep any previous in-tree profile out of both Chokidar and Rolldown.
+const profileGlob = '**/.varia-dev/**'
+const { host, port } = developmentCheckout(realpathSync.native(process.cwd()))
+export const rendererDevServer = {
+  host, port, strictPort: true,
+  fs: { allow: [resolve('src'), resolve('node_modules')] },
+  watch: { ignored: profileGlob, exclude: [profileGlob] }
+}
+
 export default defineConfig({
   main: {},
   preload: {
@@ -501,7 +512,7 @@ export default defineConfig({
   },
   renderer: {
     plugins: [react(), cspMeta, patchedDomPurify(), patchedMonacoMultiWindow(), patchedDockviewMultiWindow()],
-    server: { host: '127.0.0.1' },
+    server: rendererDevServer,
     // electron-vite leaves the renderer unminified by default (about 8 MB of JavaScript to parse at startup).
     // One stylesheet, linked by the page, in the order the modules import it (Monaco's, then Dockview's, then
     // styles.css, which overrides both): the failure screen keeps its styles when the workbench chunk cannot load.
