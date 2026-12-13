@@ -120,13 +120,15 @@ export function queryContribution(
         statementPreview.clear()
         const version = queries.executionVersion(tab.id)
         const choice = await statementPreview.resolveForExecution(tab.id)
-        if (!executesAttached(tab.id) || queries.executionVersion(tab.id) !== version) return
-        if ((choice.kind === 'statement' || choice.kind === 'selection') && !choice.current()) return
+        if (choice.kind === 'cancelled' || (documents.get(tab.id) && queries.executionVersion(tab.id) !== version)) return
+        const status = choice.kind === 'statement' || choice.kind === 'selection' ? choice.status() : undefined
+        if (status === 'superseded') return
+        if (choice.kind === 'stale' || status === 'stale' || !executesAttached(tab.id)) {
+          notifications?.notify({ severity: 'info', message: 'Execute Current Statement was cancelled because the query, target or statement settings changed. Review the query and run it again.' })
+          return
+        }
         if (choice.kind === 'selection') {
           return queries.execute(tab.id)
-        }
-        if (choice.kind === 'cancelled') {
-          return
         }
         if (choice.kind === 'error') {
           notifications?.notify({ severity: 'error', message: choice.message })

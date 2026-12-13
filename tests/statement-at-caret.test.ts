@@ -618,7 +618,7 @@ describe('QOL-06 Execute Current Statement at Caret', () => {
     const previewSvc = {
       clear: vi.fn(),
       flashExecuted: vi.fn(),
-      resolveForExecution: vi.fn().mockResolvedValue({ kind: 'statement', resolved, current: () => true })
+      resolveForExecution: vi.fn().mockResolvedValue({ kind: 'statement', resolved, status: () => 'current' })
     }
     const reg = queryContribution({
       commands,
@@ -979,7 +979,13 @@ describe('Execute Current Statement while the statement lookup is pending', () =
     const tab = documents.create('q.sql', 'SELECT 1;\nSELECT 2;', 'master', 'one')
     const lookup = deferred<typeof response>()
     const resolveStatement = vi.fn<VariaApi['resolveStatement']>().mockResolvedValue(response).mockReturnValueOnce(lookup.promise)
-    const preview = new StatementPreviewService({ platform: 'win32', api: { resolveStatement }, documents, connections, settings })
+    const notify = vi.spyOn(f.notifications, 'notify')
+    const languageCancel = vi.fn<VariaApi['languageCancel']>()
+    const overrides: Partial<Record<SettingKey, unknown>> = {}
+    const preview = new StatementPreviewService({
+      platform: 'win32', api: { resolveStatement, languageCancel }, documents, connections, holdDelayMs: 0,
+      settings: { get: (<K extends SettingKey>(key: K) => (overrides[key] ?? settings.get(key)) as never) }
+    })
     const commands = new CommandService({ state: () => context.getState(), modalOpen: () => false })
     const contribution = queryContribution({ ...f, commands, statementPreview: preview }, api)
     const run = () => commands.execute('query.executeStatementAtCaret', { tabId: tab.id }, 'keybinding')
@@ -990,12 +996,14 @@ describe('Execute Current Statement while the statement lookup is pending', () =
       return running
     }
     return {
-      ...f, tab, run, start, resolveStatement, finish: () => lookup.resolve(response), preview,
+      ...f, tab, run, start, resolveStatement, languageCancel, overrides, notify, finish: () => lookup.resolve(response), preview,
       dispose: () => { contribution.dispose(); preview.dispose(); f.dispose() }
     }
   }
 
-  it.each(['server', 'database', 'database and back', 'edit', 'switch tabs and back', 'rebind', 'superseded', 'cancelled', 'closed', 'unchanged'])('checks ownership before dispatch — %s', async change => {
+  const cancelled = { severity: 'info', message: 'Execute Current Statement was cancelled because the query, target or statement settings changed. Review the query and run it again.' }
+
+  it.each(['server', 'database', 'database and back', 'edit', 'other line', 'switch tabs and back', 'rebind', 'preamble', 'selection mode', 'superseded', 'blur', 'closed', 'unchanged'])('checks ownership before dispatch — %s', async change => {
     const f = setup()
     try {
       const { documents, targets, connections, tab, api } = f
@@ -1018,15 +1026,65 @@ describe('Execute Current Statement while the statement lookup is pending', () =
       }
       if (change === 'rebind') vi.spyOn(connections, 'bindingRevision').mockReturnValue(78)
       if (change === 'superseded') await f.run()
-      if (change === 'cancelled') f.preview.clear()
+      if (change === 'blur') f.preview.clear()
+      if (change === 'other line') {
+        documents.getModel(tab.id)!.applyEdits([{ range: { startLineNumber: 2, startColumn: 10, endLineNumber: 2, endColumn: 10 }, text: ' ' }])
+      }
+      const preamble = 'queryExecution.statementAtCaret.includeBatchSetPreamble'
+      if (change === 'preamble') f.overrides[preamble] = !f.settings.get(preamble)
+      if (change === 'selection mode') f.overrides['queryExecution.statementAtCaret.withSelection'] = 'expandToStatement'
       if (change === 'closed') await documents.close(tab.id)
+      if (['server', 'database', 'database and back', 'switch tabs and back', 'closed', 'superseded'].includes(change)) {
+        const { requestId } = f.resolveStatement.mock.calls[0][0]
+        expect(requestId).toBeTruthy()
+        expect(f.languageCancel).toHaveBeenCalledExactlyOnceWith([requestId])
+      }
+      if (change === 'blur') expect(f.languageCancel).not.toHaveBeenCalled()
       f.finish()
       await pending
-      if (change === 'unchanged' || change === 'superseded') {
+      if (change === 'unchanged' || change === 'superseded' || change === 'blur') {
+        expect(f.notify).not.toHaveBeenCalledWith(cancelled)
         expect(api.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
           connectionId: 'one', database: 'master', sessionId: tab.id, sql: 'SELECT 1;'
         }))
-      } else expect(api.execute).not.toHaveBeenCalled()
+      } else {
+        expect(api.execute).not.toHaveBeenCalled()
+        expect(f.notify).toHaveBeenCalledWith(cancelled)
+      }
+    } finally { f.dispose() }
+  })
+
+  it('keeps an explicit execution through a fresh modifier hold and release without a second parse', async () => {
+    const f = setup()
+    try {
+      const { editor } = makeFakeEditor(f.documents.getModel(f.tab.id) as never)
+      vi.spyOn(f.documents, 'editorOf').mockReturnValue(editor as never)
+      const pending = f.start()
+      f.preview.handleKeyDown({ key: 'Shift', ctrlKey: true, shiftKey: true, altKey: false, metaKey: false })
+      f.preview.handleKeyUp({ key: 'Shift', ctrlKey: true, shiftKey: false, altKey: false, metaKey: false })
+      expect(f.languageCancel).not.toHaveBeenCalled()
+      f.finish()
+      await pending
+      expect(f.resolveStatement).toHaveBeenCalledOnce()
+      expect(f.api.execute).toHaveBeenCalledOnce()
+      expect(f.notify).not.toHaveBeenCalledWith(cancelled)
+    } finally { f.dispose() }
+  })
+
+  it('ignores a reply when a nonempty selection changes under expandToStatement', async () => {
+    const f = setup()
+    try {
+      f.overrides['queryExecution.statementAtCaret.withSelection'] = 'expandToStatement'
+      const { editor } = makeFakeEditor(f.documents.getModel(f.tab.id) as never)
+      vi.spyOn(f.documents, 'editorOf').mockReturnValue(editor as never)
+      const selected = { isEmpty: () => false, startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 5 }
+      editor.setSelection(selected)
+      const pending = f.start()
+      editor.setSelection({ ...selected, endColumn: 8 })
+      f.finish()
+      await pending
+      expect(f.api.execute).not.toHaveBeenCalled()
+      expect(f.notify).toHaveBeenCalledWith(cancelled)
     } finally { f.dispose() }
   })
 
@@ -1039,6 +1097,21 @@ describe('Execute Current Statement while the statement lookup is pending', () =
       f.finish()
       await pending
       expect(f.api.execute).toHaveBeenCalledOnce()
+      expect(f.notify).not.toHaveBeenCalledWith(cancelled)
+    } finally { f.dispose() }
+  })
+
+  it('silently drops the older of two cached executions dispatched together', async () => {
+    const f = setup()
+    try {
+      const pending = f.start()
+      f.finish()
+      await pending
+      f.api.execute.mockClear()
+      await Promise.all([f.run(), f.run()])
+      expect(f.resolveStatement).toHaveBeenCalledOnce()
+      expect(f.api.execute).toHaveBeenCalledOnce()
+      expect(f.notify).not.toHaveBeenCalledWith(cancelled)
     } finally { f.dispose() }
   })
 
@@ -1052,6 +1125,7 @@ describe('Execute Current Statement while the statement lookup is pending', () =
       f.finish()
       await pending
       expect(f.api.execute).not.toHaveBeenCalled()
+      expect(f.notify).toHaveBeenCalledWith(cancelled)
       spy.mockRestore()
       await f.run()
       expect(f.resolveStatement).toHaveBeenCalledTimes(2)
@@ -1069,6 +1143,7 @@ describe('Execute Current Statement while the statement lookup is pending', () =
       editor.setSelection({ isEmpty: () => true, startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 })
       await pending
       expect(f.api.execute).not.toHaveBeenCalled()
+      expect(f.notify).toHaveBeenCalledWith(cancelled)
     } finally { f.dispose() }
   })
 
@@ -1083,6 +1158,7 @@ describe('Execute Current Statement while the statement lookup is pending', () =
       await rerun
       expect(f.resolveStatement).toHaveBeenCalledOnce()
       expect(f.api.execute).toHaveBeenCalledOnce()
+      expect(f.notify).toHaveBeenCalledWith(cancelled)
     } finally { f.dispose() }
   })
 

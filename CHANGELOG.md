@@ -63,7 +63,7 @@
 
 - **Keeping execution plans.** When memory fills, Varia releases finished live snapshots before running ones and gives priority to plans you can see. The viewer explains when it has released an estimate or a live snapshot. Cancelling a query at a safety prompt keeps the earlier plan within the same memory limits.
 - **Loading several execution plans.** Opening or comparing multiple plans at once now queues extra requests so they can load as soon as a slot is free.
-- **Execute Current Statement.** Varia cancels a pending statement lookup if you change tabs, query text, caret, selection, connection or database. A late reply can no longer run stale SQL or repeat an execution after a newer run.
+- **Execute Current Statement.** Varia ignores late replies and tells you when a change to the tab, query text, caret, selection, connection, database or statement settings prevents a run. Switching windows or releasing the preview keys leaves an explicit run intact.
 - **Editor keeps its size after a tab switch:** After switching query tabs, or closing the active tab, the editor could be taller than its space by the height of the query toolbar, hiding its last lines and the end of its scrollbar, and an edit could then slide it up under the toolbar until the editor was resized. The editor now takes the right size as soon as a tab is shown and can no longer slide under its toolbar. Switching between two execution plan tabs that both show XML source had the same fault and is fixed too.
 
 ## [0.11.2] - 2026-12-09

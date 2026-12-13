@@ -27,9 +27,12 @@ export interface StatementPreviewState {
 
 export type StatementPreviewSnapshot = ReadonlyMap<string, StatementPreviewState>
 
+type ExecutionStatus = 'current' | 'stale' | 'superseded'
+
 export type StatementExecutionChoice =
-  | { readonly kind: 'selection'; readonly current: () => boolean }
-  | { readonly kind: 'statement'; readonly resolved: ResolveStatementResult; readonly current: () => boolean }
+  | { readonly kind: 'selection'; readonly status: () => ExecutionStatus }
+  | { readonly kind: 'statement'; readonly resolved: ResolveStatementResult; readonly status: () => ExecutionStatus }
+  | { readonly kind: 'stale' }
   | { readonly kind: 'refused'; readonly message: string; readonly resolved: ResolveStatementResult }
   | { readonly kind: 'cancelled' }
   | { readonly kind: 'error'; readonly message: string }
@@ -37,7 +40,7 @@ export type StatementExecutionChoice =
 
 type ResolveAtOutcome =
   | { readonly ok: true; readonly result: ResolveStatementResult }
-  | { readonly ok: false; readonly message: string; readonly cancelled?: boolean }
+  | { readonly ok: false; readonly message: string; readonly cancelled?: boolean; readonly stale?: boolean }
 
 type PreviewEditor = Pick<
   Monaco.editor.IStandaloneCodeEditor,
@@ -183,7 +186,8 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
   private activeTabId?: string
   private activeKey?: string
   private requestSeq = 0
-  private inflight?: { readonly requestId?: string; readonly current: () => boolean }
+  private executionSeq = 0
+  private inflight?: { readonly requestId?: string; readonly current: () => boolean; readonly execution: boolean }
   private holdTimer?: ReturnType<typeof setTimeout>
   private previewHandle?: DecorationHandle
   private flashHandle?: DecorationHandle
@@ -257,10 +261,10 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
     }
   }
 
-  /** Clears pending hold timer, cancels any in-flight resolve, clears armed state, Monaco preview decorations, QueryBar pill preview, and BigQuery preview state. */
+  /** A blur, hidden window or modifier release ends the preview, leaving an explicit run alone. */
   clear(): void {
     this.clearHoldTimer()
-    this.cancelInflight()
+    if (!this.inflight?.execution) this.cancelInflight()
     this.armed = false
     this.activeKey = undefined
     this.requestSeq++
@@ -361,13 +365,16 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
       return { kind: 'empty', hasText: false }
     }
 
-    const lookup = this.lookup(tabId, model, editor), seq = this.requestSeq
-    // Even a cached lookup yields to the caller before dispatch.
-    const current = () => seq === this.requestSeq && lookup.current()
+    // An explicit run owns the lookup lane until it settles or another execution supersedes it.
+    const seq = ++this.executionSeq
+    this.cancelInflight()
+    const lookup = this.lookup(tabId, model, editor)
+    // Even a selection or cached lookup yields to the caller before dispatch.
+    const status = (): ExecutionStatus => this.disposed || seq !== this.executionSeq ? 'superseded' : lookup.current() ? 'current' : 'stale'
     const withSelection = this.deps.settings.get('queryExecution.statementAtCaret.withSelection')
     const selection = editor?.getSelection()
     if (selection && !selection.isEmpty() && withSelection === 'runSelection') {
-      return { kind: 'selection', current }
+      return { kind: 'selection', status }
     }
 
     const cached = this.cache.get(tabId)
@@ -377,7 +384,10 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
       if (!sql.trim()) return { kind: 'empty', hasText: false }
     }
 
-    const outcome = await this.resolveAt(tabId, model, lookup, sql)
+    const outcome = await this.resolveAt(tabId, model, lookup, sql, true)
+    const state = status()
+    if (state === 'superseded') return { kind: 'cancelled' }
+    if (state === 'stale' || (!outcome.ok && outcome.stale)) return { kind: 'stale' }
     if (!outcome.ok) return outcome.cancelled ? { kind: 'cancelled' } : { kind: 'error', message: outcome.message }
     const resolved = outcome.result
     if (!resolved.found) {
@@ -394,7 +404,7 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
       }
     }
     if (!resolved.effectiveSql.trim()) return { kind: 'empty', hasText: true }
-    return { kind: 'statement', resolved, current }
+    return { kind: 'statement', resolved, status }
   }
 
   private editorFor(tabId: string): PreviewEditor | undefined {
@@ -403,6 +413,7 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
   }
 
   private armActive(): void {
+    if (this.inflight?.execution) return
     if (this.deps.modalOpen?.() || this.deps.menuOpen?.() || this.deps.quickInputOpen?.()) { this.clear(); return }
     if (this.deps.isSqlWorkspace && !this.deps.isSqlWorkspace()) { this.clear(); return }
     const activeId = this.deps.documents.getSnapshot().activeId
@@ -475,7 +486,8 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
     tabId: string,
     model: Monaco.editor.ITextModel,
     { key, line, column, current }: StatementLookup,
-    preReadSql?: string
+    preReadSql?: string,
+    execution = false
   ): Promise<ResolveAtOutcome> {
     const resolveStatement = this.deps.api.resolveStatement
     if (!resolveStatement) return { ok: false, message: 'Statement resolution is unavailable.' }
@@ -490,7 +502,7 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
     const sql = preReadSql ?? model.getValue()
     const liveConnectionId = doc.connectionId && this.deps.connections?.isLive(doc.connectionId) ? doc.connectionId : undefined
     const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : undefined
-    const lookup = { requestId, current }
+    const lookup = { requestId, current, execution }
     this.inflight = lookup
 
     let response: ApiResult<ResolveStatementResult>
@@ -508,9 +520,9 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
       const message = error instanceof Error && error.message ? error.message : 'Failed to resolve the current statement.'
       response = { ok: false, error: message }
     }
-    if (this.inflight !== lookup) return { ok: false, cancelled: true, message: '' }
+    if (this.inflight !== lookup) return { ok: false, stale: true, message: '' }
     this.inflight = undefined
-    if (!lookup.current()) return { ok: false, cancelled: true, message: '' }
+    if (!lookup.current()) return { ok: false, stale: true, message: '' }
     if (!response.ok) {
       return {
         ok: false,
@@ -554,6 +566,7 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
 
   dispose(): void {
     this.disposed = true
+    this.cancelInflight()
     this.clear()
     this.clearFlash()
     this.cache.clear()
