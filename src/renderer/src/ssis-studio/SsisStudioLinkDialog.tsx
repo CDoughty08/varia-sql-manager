@@ -93,7 +93,7 @@ export default function SsisStudioLinkDialog() {
               type="button"
               className="ui-button primary"
               disabled={busy}
-              onClick={() => void ssisDbBridge.locateSolutionForPrompt()}
+              onClick={() => { returnFocusRef.current = null; void ssisDbBridge.locateSolutionForPrompt() }}
             >
               <Icon name="folder-opened" />
               <span>Open Solution or Project…</span>
@@ -103,7 +103,7 @@ export default function SsisStudioLinkDialog() {
               className="ui-button"
               data-control-variant="secondary"
               disabled={busy}
-              onClick={() => void ssisDbBridge.locateStandaloneForPrompt()}
+              onClick={() => { returnFocusRef.current = null; void ssisDbBridge.locateStandaloneForPrompt() }}
             >
               <Icon name="file-code" />
               <span>Open Standalone .dtsx…</span>
@@ -113,7 +113,7 @@ export default function SsisStudioLinkDialog() {
               className="ui-button"
               data-control-variant="secondary"
               disabled={busy}
-              onClick={() => ssisDbBridge.openImportForPrompt()}
+              onClick={() => { returnFocusRef.current = null; ssisDbBridge.openImportForPrompt() }}
             >
               <Icon name="ssis-import" />
               <span>Import from SSISDB or .ispac…</span>

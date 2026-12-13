@@ -617,5 +617,28 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
       }))
     })
     expect(c2.textContent).not.toContain('Selected #901')
+
+    // L1: Selecting newest-first (#903 then #902) still labels #902 as baseline (left) and #903 as target (right).
+    const bar903 = c2.querySelector<HTMLButtonElement>('.ssis-history-bar[data-run="903"]')!
+    const bar902 = c2.querySelector<HTMLButtonElement>('.ssis-history-bar[data-run="902"]')!
+    act(() => { bar903.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })) })
+    act(() => { bar902.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })) })
+    expect(bar902.getAttribute('data-compare-selected')).toBe('left')
+    expect(bar902.getAttribute('aria-label')).toContain('selected as baseline for comparison')
+    expect(bar903.getAttribute('data-compare-selected')).toBe('right')
+    expect(bar903.getAttribute('aria-label')).toContain('selected as target for comparison')
+
+    // M5 / L1: When connection drops (onCompare becomes undefined), compareMode & selection reset cleanly.
+    act(() => {
+      r2.render(createElement(PackageRunHistory, {
+        runs: baseRuns.slice(1),
+        packageName: 'Daily.dtsx',
+        onOpen: vi.fn(),
+        onCompare: undefined,
+        countControl: null
+      }))
+    })
+    expect(bar902.getAttribute('data-compare-selected')).toBeNull()
+    expect(c2.textContent).not.toContain('Compare Executions')
   })
 })

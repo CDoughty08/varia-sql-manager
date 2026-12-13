@@ -414,8 +414,39 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
 
     // Control Flow exact refId for "Package\\FactSales" (2_000ms) is NOT overwritten by Data Flow component "FactSales" (36_000ms).
     expect(perf.heatMapByNodeId['package\\factsales']?.durationMs).toBe(2_000)
+    // M2: Data Flow component populates standard .dtsx refId `executablePath` (`Package\DFT Load Sales\FactSales`) and indexes it cleanly without colliding.
+    const dfCompMetric = perf.nodeMetrics.find(m => m.surface === 'dataFlow' && m.executableName === 'FactSales')!
+    expect(dfCompMetric.executablePath).toBe('Package\\DFT Load Sales\\FactSales')
+    expect(perf.heatMapByNodeId['package\\dft load sales\\factsales']?.rowsProcessed).toBe(142_000)
     // Scoped Data Flow key still resolves to the component metric.
     expect(perf.heatMapByNodeId['12345678-1234-1234-1234-1234567890ab::factsales']?.rowsProcessed).toBe(142_000)
+  })
+
+  it('M4: superseded locateSolutionForPrompt rejection or resolution does not clobber a newer openInStudio prompt or busy state', async () => {
+    const { host } = createFakeStudioHost([])
+    let rejectPicker!: (err: Error) => void
+    ;(host.openSolution as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { rejectPicker = reject })
+    )
+    const bridge = new SsisDbStudioBridge({
+      ssisStudio: host,
+      workspace: { switchTo: vi.fn(), ssisEnabled: true }
+    })
+
+    const targetA = { folder: 'Finance', project: 'DailyETL', package: 'PkgA.dtsx', executionId: 101 }
+    const targetB = { folder: 'Finance', project: 'DailyETL', package: 'PkgB.dtsx', executionId: 102 }
+
+    await bridge.openInStudio(targetA)
+    const locatePromise = bridge.locateSolutionForPrompt()
+    // While the first picker is pending, user triggers a brand new openInStudio for PkgB (opens prompt B).
+    await bridge.openInStudio(targetB)
+    expect(bridge.getSnapshot().prompt?.target).toEqual(targetB)
+
+    // Now the stale first picker rejects: it must NOT clear prompt B!
+    rejectPicker(new Error('Cancelled'))
+    await locatePromise
+    expect(bridge.getSnapshot().prompt?.target).toEqual(targetB)
+    bridge.dispose()
   })
 
   it('H3: clears deferredTarget on import modal close, unrelated open, dismissPrompt, TTL expiry, and aborts stale async fetches', async () => {

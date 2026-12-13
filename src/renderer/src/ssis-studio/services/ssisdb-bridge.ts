@@ -513,6 +513,7 @@ export function buildPerfSnapshotFromSsisExecution(
       const { intensity, heatTier } = computeHeatScore(entry.rows, maxCompRows, entry.task?.status ?? 'succeeded', false)
       const rps = compDurationMs > 0 ? Math.round((entry.rows * 1000 / compDurationMs) * 100) / 100 : null
       const scopedCompId = entry.task ? `${entry.task.nodeId}::${entry.name}` : entry.name
+      const compPath = entry.task ? `${entry.task.executablePath}\\${entry.name}` : null
       nodeMetrics.push({
         nodeId: scopedCompId,
         matchedNodeId: scopedCompId,
@@ -520,7 +521,7 @@ export function buildPerfSnapshotFromSsisExecution(
         surface: 'dataFlow',
         dataFlowTaskId: entry.task?.nodeId ?? null,
         executableName: entry.name,
-        executablePath: null,
+        executablePath: compPath,
         kind: 'DataFlowComponent',
         status: entry.task?.status ?? 'succeeded',
         minStartMs: entry.task?.startedAtMs ?? 0,
@@ -676,11 +677,9 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
         this.clearDeferredTimer()
         this.publish({ prompt: null, deferredTarget: null, busy: false })
         if (match) void this.applyMatchedLink(match, target)
-      } else {
-        this.patchBusy(false)
       }
     } catch {
-      if (!this.disposed) {
+      if (!this.disposed && this.getSnapshot().deferredTarget === target) {
         this.clearDeferredTimer()
         this.publish({ prompt: null, deferredTarget: null, busy: false })
       }
@@ -703,11 +702,9 @@ export class SsisDbStudioBridge extends SnapshotStore<SsisDbBridgeSnapshot> impl
         this.clearDeferredTimer()
         this.publish({ prompt: null, deferredTarget: null, busy: false })
         if (match) void this.applyMatchedLink(match, target)
-      } else {
-        this.patchBusy(false)
       }
     } catch {
-      if (!this.disposed) {
+      if (!this.disposed && this.getSnapshot().deferredTarget === target) {
         this.clearDeferredTimer()
         this.publish({ prompt: null, deferredTarget: null, busy: false })
       }

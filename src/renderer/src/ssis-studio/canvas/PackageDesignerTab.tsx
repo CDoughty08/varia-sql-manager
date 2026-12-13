@@ -436,12 +436,8 @@ export default function PackageDesignerTab({
       const dfTasks = collectDataFlowTasks(model.executables, model.eventHandlers)
       const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').replace(/^\\+|\\+$/g, '').toLowerCase()
       const resolvedDfId = (navigationRequest.dataFlowTaskId
-        ? dfTasks.find(t => {
-            const want = norm(navigationRequest.dataFlowTaskId!)
-            return norm(t.id) === want || norm(t.dtsId) === want || norm(t.refId) === want || norm(t.objectName) === want
-          })?.id
+        ? findControlFlowExecutableMatch(dfTasks, navigationRequest.dataFlowTaskId)?.id
         : undefined)
-        ?? navigationRequest.dataFlowTaskId
         ?? (navigationRequest.nodeId
           ? dfTasks.find(t => {
               const ref = norm(t.refId || '')
@@ -452,8 +448,11 @@ export default function PackageDesignerTab({
         ?? dfTasks[0]?.id
       if (resolvedDfId) setActiveDataFlowId(resolvedDfId)
       if (navigationRequest.nodeId) {
+        const componentId = navigationRequest.nodeId.includes('::')
+          ? navigationRequest.nodeId.slice(navigationRequest.nodeId.lastIndexOf('::') + 2)
+          : navigationRequest.nodeId
         setDfFocusTarget(prev => ({
-          componentId: navigationRequest.nodeId!,
+          componentId,
           seq: (prev?.seq ?? 0) + 1,
           ...(navigationRequest.openEditor ? { openEditor: true } : {})
         }))
@@ -2174,8 +2173,9 @@ export default function PackageDesignerTab({
         const matchedTask = findControlFlowExecutableMatch(model.executables, dataFlowTaskId)
         if (matchedTask) setActiveDataFlowId(matchedTask.id)
       }
+      const componentId = nodeId.includes('::') ? nodeId.slice(nodeId.lastIndexOf('::') + 2) : nodeId
       setSubTab('dataFlow')
-      setDfFocusTarget(prev => ({ componentId: nodeId, seq: (prev?.seq ?? 0) + 1 }))
+      setDfFocusTarget(prev => ({ componentId, seq: (prev?.seq ?? 0) + 1 }))
       return
     }
 
@@ -3472,7 +3472,7 @@ export default function PackageDesignerTab({
       </>}
 
       <div className="ssis-designer-stage">
-        {perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled && (
+        {subTab === 'controlFlow' && perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled && (
           <div className="ssis-ssisdb-overlay-chip" role="region" aria-label={`SSISDB execution ${perfSnapshot.executionId} telemetry overlay`}>
             <Icon name="graph-line" />
             <span className="ssis-ssisdb-overlay-label">

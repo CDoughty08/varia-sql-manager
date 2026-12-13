@@ -436,7 +436,7 @@ function PackagePage({ documentId, state, place }: { readonly documentId: string
     <ReadProblem error={read?.error} gone={!!read?.gone} connected={connected} server={state.label} context={`Reading ${place.package}'s runs on ${state.label}`}
       onRetry={() => operations.refreshPlace(documentId)} onBack={canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined} />
     {!model ? !read?.gone && <Skeleton rows={6} label={`Reading ${place.package}'s runs`} /> : <>
-      <PackageRunHistory runs={charted} now={model.now} packageName={place.package} onOpen={open} onCompare={compareRuns}
+      <PackageRunHistory runs={charted} now={model.now} packageName={place.package} onOpen={open} onCompare={connected ? compareRuns : undefined}
         selected={activeRow === undefined ? undefined : model.runs[activeRow]?.id} countControl={<RunsShown id={`ssis-runs-shown-${documentId}`} value={choice} all={model.runs.length}
           onChange={value => void settings.update({ 'integrationServices.runHistoryRuns': value })} />} />
       <div className="ssis-fill-grid">
@@ -849,7 +849,7 @@ function ComparePage({ documentId, state, place }: { readonly documentId: string
         onRetry={() => operations.refreshPlace(documentId)}
         onBack={canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined}
       />
-      {!read?.gone && (!read || read.loading || !read.error) && <Skeleton rows={8} label={`Comparing execution ${place.leftExecutionId} and execution ${place.rightExecutionId}`} />}
+      {!read?.gone && connected && (!read || read.loading || !read.error) && <Skeleton rows={8} label={`Comparing execution ${place.leftExecutionId} and execution ${place.rightExecutionId}`} />}
     </div>
     return <DocumentFrame
       id={`ssis-operations-${documentId}`}

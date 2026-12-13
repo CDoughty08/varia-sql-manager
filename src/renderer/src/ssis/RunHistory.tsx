@@ -222,7 +222,10 @@ export function RunHistoryChart({ history, height, label, selected, compareSelec
       {band && <b className="ssis-history-band" aria-hidden="true" style={{ bottom: at(band[0]), height: at(band[1] - band[0]) }} />}
       {median !== undefined && <b className="ssis-history-median" aria-hidden="true" data-start={current >= 0 && crowded ? '' : undefined} style={{ bottom: at(median) }}><span>median {durationText(median)}</span></b>}
       {bars.map((bar, index) => {
-        const slotIndex = compareSelection ? compareSelection.indexOf(bar.id) : -1
+        const orderedSelection = compareSelection && compareSelection.length === 2
+          ? (compareSelection[0]! <= compareSelection[1]! ? compareSelection : [compareSelection[1]!, compareSelection[0]!])
+          : compareSelection
+        const slotIndex = orderedSelection ? orderedSelection.indexOf(bar.id) : -1
         const compareSlot = slotIndex === 0 ? 'left' : slotIndex === 1 ? 'right' : undefined
         return <Bar key={bar.id} bar={bar} stop={index === stop} selected={bar.id === selected} canCompare={Boolean(onToggleCompare)} compareMode={compareMode} compareSlot={compareSlot} describedBy={card?.id === bar.id ? cardId : undefined} onActivate={activate} onShow={show} onFocusRun={setFocus} />
       })}
@@ -256,9 +259,17 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, on
   readonly onOpen: (id: number) => void; readonly onCompare?: (leftId: number, rightId: number) => void; readonly countControl: ReactNode
 }) {
   const count = runs.length
+  const canCompare = Boolean(onCompare && runs.length >= 2)
   const history = useMemo(() => runHistory(runs, undefined, now), [runs, now])
   const [compareMode, setCompareMode] = useState(false)
   const [compareSelection, setCompareSelection] = useState<readonly number[]>([])
+
+  useEffect(() => {
+    if (!canCompare) {
+      setCompareMode(false)
+      setCompareSelection([])
+    }
+  }, [canCompare])
 
   useEffect(() => {
     const validIds = new Set(runs.map(run => run.id))
@@ -277,7 +288,7 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, on
   }, [])
 
   if (history.bars.length === 0) return null
-  const canCompare = Boolean(onCompare && runs.length >= 2)
+  const activeCompareMode = canCompare && compareMode
   return <section className="ssis-history" aria-label="Run history">
     <div className="ssis-history-head">
       <h3 className="ssis-history-title">Run history</h3>
@@ -331,7 +342,7 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, on
       label={`The last ${count} runs of ${packageName}`}
       selected={selected}
       compareSelection={canCompare ? compareSelection : undefined}
-      compareMode={compareMode}
+      compareMode={activeCompareMode}
       onToggleCompare={canCompare ? toggleCompareRun : undefined}
       onOpen={onOpen}
     />

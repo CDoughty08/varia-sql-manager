@@ -2680,10 +2680,13 @@ export default function DataFlowView({
     if (focusComponentSeq <= lastHandledFocusSeqRef.current) return
     const eng = engineRef.current
     if (!eng || !eng.isReady()) return
-    const target = focusComponentId.toLowerCase()
+    const unscoped = focusComponentId.includes('::')
+      ? focusComponentId.slice(focusComponentId.lastIndexOf('::') + 2)
+      : focusComponentId
+    const target = unscoped.trim().replace(/^\\+|\\+$/g, '').toLowerCase()
     const comp = scene.components.find(c =>
       c.id.toLowerCase() === target
-      || c.component.refId?.toLowerCase() === target
+      || c.component.refId?.replace(/^\\+|\\+$/g, '').toLowerCase() === target
       || c.component.name.toLowerCase() === target
     )
     if (!comp) return
