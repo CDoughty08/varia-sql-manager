@@ -168,11 +168,12 @@ try {
   await expect(pane('messages')).toBeVisible()
   await expect.poll(async () => await x('messages') > await x('editor')).toBe(true)
   expect((await pane('messages').boundingBox()).y).toBeLessThan((await pane('results').boundingBox()).y)
-  const messagesHeight = (await pane('messages').boundingBox()).height
+  // Messages can share the editor's row and shrink as Results grows. Its position and width must stay put.
+  const { x: left, y: top, width } = await pane('messages').boundingBox()
   const originalHeight = (await pane('results').boundingBox()).height
   await resizeOutputBy(pane('results'), 50)
   await expect.poll(async () => (await pane('results').boundingBox()).height).toBeGreaterThan(originalHeight + 30)
-  expect((await pane('messages').boundingBox()).height).toBe(messagesHeight)
+  expect(await pane('messages').boundingBox()).toMatchObject({ x: left, y: top, width })
   await expect(paneTab(page, 'messages')).toBeHidden()
   await movePane(page, 'messages', 'tab:results')
   await expect(pane('results')).toBeHidden()
