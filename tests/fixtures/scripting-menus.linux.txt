@@ -45,6 +45,7 @@ explorer.context, for a table
       &New Query Editor Window (disabled)
       &File… (disabled)
       C&lipboard (disabled)
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -101,6 +102,7 @@ explorer.context, for a history table
       &New Query Editor Window (disabled)
       &File… (disabled)
       C&lipboard (disabled)
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -213,6 +215,7 @@ explorer.context, for a view
       &New Query Editor Window (disabled)
       &File… (disabled)
       C&lipboard (disabled)
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -267,6 +270,7 @@ explorer.context, for a ledger view
       &New Query Editor Window (disabled)
       &File… (disabled)
       C&lipboard (disabled)
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -304,6 +308,7 @@ explorer.context, for a T-SQL procedure
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -340,6 +345,7 @@ explorer.context, for a CLR procedure
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -382,6 +388,7 @@ explorer.context, for an inline table-valued function
       &New Query Editor Window (disabled)
       &File… (disabled)
       C&lipboard (disabled)
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -424,6 +431,7 @@ explorer.context, for a scalar function
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -465,6 +473,7 @@ explorer.context, for an aggregate
       &New Query Editor Window (disabled)
       &File… (disabled)
       C&lipboard (disabled)
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -497,6 +506,7 @@ explorer.context, for a DML trigger
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -523,6 +533,7 @@ explorer.context, for a database
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   &Tasks >
     &Detach…
@@ -564,6 +575,7 @@ explorer.context, for a database snapshot
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -589,6 +601,7 @@ explorer.context, for an index
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -609,6 +622,7 @@ explorer.context, for a foreign key
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -627,6 +641,7 @@ explorer.context, for a user
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -647,6 +662,7 @@ explorer.context, for a login
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   Copy N&ame
   ---
@@ -665,6 +681,7 @@ explorer.context, for a linked server
       &New Query Editor Window
       &File…
       C&lipboard
+  &Compare With…
   ---
   Copy N&ame
   ---

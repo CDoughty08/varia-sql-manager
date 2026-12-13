@@ -14,7 +14,7 @@ import type { LiveHandle, LiveOwner, LiveService, LiveSettingsSource, LiveSnapsh
 import type { ConnectionService, LiveConnection } from '../services/connections'
 import { isBigQueryConnection } from '../services/connection-availability'
 import type { PaneService } from '../services/panes'
-import type { TreeNode } from './tree-model'
+import { isServerRoot, type TreeNode } from './tree-model'
 import type { AgentTreeLive } from '../agent/AgentTreeLive'
 import type { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
 
@@ -333,7 +333,7 @@ export function rowStatus(
       return ssisExplorer.package(node.connectionId, node.ref.object.ssisFolder, node.ref.object.ssisProject, node.ref.object.name)
     }
   }
-  if (node.parent === 0) {
+  if (isServerRoot(node)) {
     const runningSsis = node.connectionId !== undefined ? ssisExplorer?.serverRunningCount(node.connectionId) : undefined
     if (!runningSsis) return server?.server
     return cachedServerWithSsis(server?.server, runningSsis)

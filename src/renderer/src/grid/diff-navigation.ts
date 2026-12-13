@@ -36,26 +36,46 @@ export function rowUnits(tone: string | null | undefined, columns: number): Diff
  * selected), or undefined when the move leaves the row. On an added or removed row the active cell is on the row's own
  * unit wherever it is. A cut row's whole-row unit comes after its listed cells.
  */
-export function stepWithin(units: DiffRowUnits, at: { readonly column: number; readonly whole: boolean }, direction: 'next' | 'previous'): number | undefined {
+export function stepWithin(
+  units: DiffRowUnits,
+  at: { readonly column: number; readonly whole: boolean },
+  direction: 'next' | 'previous',
+  hidden?: ReadonlySet<number>
+): number | undefined {
   if (units.row || units.units.length === 0) return undefined
   const list = units.units, cut = list[list.length - 1].whole ? list.length - 1 : -1
+  const visible = (unit: DiffUnit) => !unit.whole && !hidden?.has(unit.column)
   if (direction === 'next') {
     if (at.whole) return undefined
-    const next = list.findIndex(unit => !unit.whole && unit.column > at.column)
+    const next = list.findIndex(unit => visible(unit) && unit.column > at.column)
     return next >= 0 ? next : cut >= 0 ? cut : undefined
   }
   let previous = -1
-  for (let index = 0; index < list.length; index++) if (!list[index].whole && (at.whole || list[index].column < at.column)) previous = index
+  for (let index = 0; index < list.length; index++) {
+    if (visible(list[index]) && (at.whole || list[index].column < at.column)) previous = index
+  }
   return previous >= 0 ? previous : undefined
 }
 
 /** Where a seek's answer lands once its row's tone is read: an added or removed row, or a cut row reached going back (its
- *  whole-row unit is its last) or one whose only unit is its cut, selects the row; any other lands on the answer's cell. */
-export function landingFor(tone: string | null | undefined, column: number, direction: 'next' | 'previous', columns: number): DiffUnit {
+ *  whole-row unit is its last) or one whose only unit is its cut, selects the row; any other lands on the answer's cell
+ *  (skipping user-hidden columns, or selecting the whole row when every changed column on that row is hidden). */
+export function landingFor(
+  tone: string | null | undefined,
+  column: number,
+  direction: 'next' | 'previous',
+  columns: number,
+  hidden?: ReadonlySet<number>
+): DiffUnit {
   const units = rowUnits(tone, columns)
   if (units.row) return { column: 0, whole: true }
   // Going back a cut row's last unit is its whole row; a cut row with no listed change (only soft cells) has only that one.
   if (units.units.length > 0 && (direction === 'previous' ? units.units[units.units.length - 1].whole : units.units[0].whole)) return { column: 0, whole: true }
+  if (hidden?.size) {
+    const visibleCells = units.units.filter(unit => !unit.whole && !hidden.has(unit.column))
+    if (visibleCells.length === 0) return { column: 0, whole: true }
+    if (hidden.has(column)) return direction === 'previous' ? visibleCells[visibleCells.length - 1] : visibleCells[0]
+  }
   return { column, whole: false }
 }
 

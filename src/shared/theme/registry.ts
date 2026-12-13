@@ -175,6 +175,8 @@ const groups = {
     'editorOverviewRuler.selectionHighlightForeground': ['V', '$accent/70', 'Overview ruler marks for other occurrences of the selected text.', 'css monaco'],
     'editor.wordHighlightBackground': ['V', pair('$hover/80', '$hover/65'), 'Other occurrences of the symbol at the caret.', 'css monaco'],
     'editor.wordHighlightBorder': ['V', '$accent/0', 'Outline of other occurrences of the symbol at the caret; none by default.', 'css monaco'],
+    'editor.statementPreviewBg': ['X', pair('$accent/14', '$accent/12'), 'Soft highlight of the SQL statement at the caret while holding Ctrl+Shift (⌘⇧ on macOS), and the brief execution flash.', 'css'],
+    'editor.statementPreviewPreambleBg': ['X', pair('$teal/12', '$teal/10'), 'Soft highlight of in-scope preamble statements (DECLARE, SET, USE, TEMP FUNCTION) included with Execute Current Statement.', 'css'],
     'editorLineNumber.foreground': ['V', '$textMuted', 'Line numbers.', 'monaco', { opaqueOver: 'editor.background' }],
     'editorLineNumber.activeForeground': ['V', '$textSecondary', 'Line number of the current line.', 'monaco'],
     'editorWhitespace.foreground': ['V', '$textMuted/50', 'Whitespace glyphs when View White Space is on.', 'monaco'],

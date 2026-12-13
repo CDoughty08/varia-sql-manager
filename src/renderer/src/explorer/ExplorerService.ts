@@ -4,6 +4,8 @@ import { cloudEngineEditions, explorerLimits, filterProperties, folderFilterFor,
 import { displayText, insertTextFor, refKey, type DateFilter, type ExplorerFilter, type ExplorerNodeRef, type ExplorerTarget, type ObjectRef, type ParentRef } from '../../../shared/explorer/refs.ts'
 import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { bigQueryProjectSchema } from '../../../shared/connections'
+import { connectionFolderMemberKey, groupConnectionsByFolder, type ConnectionFoldersState } from '../../../shared/connection-folders.ts'
+import { isPinnableObjectRef, pinObjectPathKey, serverTargetKey, type PinnedExplorerObject, type PinObjectInput } from '../../../shared/explorer/pins.ts'
 import { isPeekKind } from '../../../shared/explorer/peek.ts'
 import { explorerNodeProvider, type ProviderContext, type ProviderId } from '../../../shared/providers.ts'
 import { isDependencyKind } from '../../../shared/explorer/dependencies.ts'
@@ -22,6 +24,7 @@ import type { ExplorerMenuNode, ObjectMenuNode } from '../menus/targets'
 import type { LiveConnection } from '../services/connections'
 import { ExplorerLoader, type ExplorerLimitValues, type LoaderLimits, type LoadOutcome, type LoadPriority, type LoadTask } from './loader'
 import { emptyRows, flatten, rowIndex, rowKindOf, rowOwner, RowKind, siblingPlan, type NodeError, type NodeNote, type NodeTable, type TreeNode, type VisibleRows } from './tree-model'
+import { pinnedFolderLabel } from './ExplorerPins'
 
 export type { NodeNote, TreeNode } from './tree-model'
 /** A sentence for the tree's live region; `id` changes with every announcement, so a repeated sentence is heard again. */
@@ -81,14 +84,16 @@ export interface ExplorerContextState extends ScriptContextValues, ActionContext
   readonly explorerLoading: boolean
   /** Group by Schema is on (`objectExplorer.groupBySchema`). */
   readonly explorerGroupBySchema: boolean
+  /** Group Connections by Folder is on (`objectExplorer.groupConnectionsByFolder`). */
+  readonly explorerGroupConnectionsByFolder: boolean
 }
 export const noExplorerContext: ExplorerContextState = {
   explorerHasSelection: false, explorerSelectionProvider: '', explorerSelectionKind: '', explorerSelectionFolder: '', explorerSelectionFilterable: false, explorerSelectionFiltered: false,
   explorerSelectionInsertable: false, explorerSelectionStatus: '', explorerSelectionServerEngine: '', explorerSelectionServerLinux: false, explorerSelectionPeekable: false, explorerSelectionDependencies: false, explorerSelectionAgentRole: '', ...scriptContextValues(scriptMenuState(undefined)), ...actionContextValues(actionMenuState(undefined)), ...ssisVerbContextValues(ssisVerbMenuState(undefined)),
-  explorerLoading: false, explorerGroupBySchema: false
+  explorerLoading: false, explorerGroupBySchema: false, explorerGroupConnectionsByFolder: false
 }
-/** The selection's keys, without the pane's own (loading, Group by Schema). */
-export type SelectionContext = Omit<ExplorerContextState, 'explorerLoading' | 'explorerGroupBySchema'>
+/** The selection's keys, without the pane's own (loading, Group by Schema, Group Connections by Folder). */
+export type SelectionContext = Omit<ExplorerContextState, 'explorerLoading' | 'explorerGroupBySchema' | 'explorerGroupConnectionsByFolder'>
 /**
  * The selection keys for `target` as if it were selected: the tree's selection publishes them, and a Search Objects result's
  * menu stands them in for the selection's (`argsFor`), so its Select Top N Rows, Modify and Script as follow the result's kind.
@@ -150,8 +155,33 @@ export interface ExplorerServiceOptions {
   readonly targets?: ExplorerTargets
   /** Per-principal BigQuery Starred Projects (`BigQueryStarredService`), shown below each BigQuery server's billing project. */
   readonly bigQueryStarred?: BigQueryStarredSource
+  /** Per-server pinned objects (`ExplorerPinsService`), rendered under each connected server as `★ Pinned (N)`. */
+  readonly pins?: ExplorerPinsSource
+  /** User-named Connection Folders (`ConnectionFoldersService`), used when `groupConnectionsByFolder` is enabled. */
+  readonly connectionFolders?: ConnectionFoldersSource
+  /** Whether Group Connections by Folder is on (`objectExplorer.groupConnectionsByFolder`). */
+  readonly groupConnectionsByFolder?: GroupBySchemaSource
   /** Optional callback invoked when multi-select rejects an incompatible-engine server. */
   readonly onMultiSelectNotice?: (message: string) => void
+  /** Optional callback invoked when expanding a pinned object returns NOT_FOUND (kept non-destructively in the tree). */
+  readonly onMissingPin?: (info: { readonly label: string; readonly serverKey: string; readonly pinKey: string }) => void
+}
+export interface ExplorerPinsSource {
+  pinsFor(serverKey: string | undefined): readonly PinnedExplorerObject[]
+  isPinned(serverKey: string | undefined, refOrKey: ObjectRef | string): boolean
+  isCollapsed(serverKey: string | undefined): boolean
+  setCollapsed?(serverKey: string, collapsed: boolean): void
+  setCollapsedMany?(serverKeys: readonly string[], collapsed: boolean): void
+  unpin?(serverKey: string, pinKey: string): boolean
+  pruneDeletedObject?(serverKey: string, target: ObjectRef): number
+  renameObject?(serverKey: string, oldRef: ObjectRef, newName: string): number
+  subscribe(listener: () => void): () => void
+}
+export interface ConnectionFoldersSource {
+  getSnapshot(): ConnectionFoldersState
+  setCollapsed?(folderId: string, collapsed: boolean): void
+  reorderConnection?(folderId: string, memberKey: string, toIndex: number, currentKeys?: readonly string[]): boolean
+  subscribe(listener: () => void): () => void
 }
 /** A BigQuery project row's role in Object Explorer. */
 export type BigQueryProjectRole = 'billing' | 'starred' | 'session'
@@ -328,7 +358,17 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private readonly agentNodes = new Map<string, number>()
   private readonly states = new Map<number, NodeState>()
   private roots: number[] = []
+  private topRoots: number[] = []
   private readonly rootByConnection = new Map<string, number>()
+  private readonly pinnedFolderByServer = new Map<number, number>()
+  /** Attached pinned item nodes indexed by `${connectionId}\0${pinKey}` for O(1) canonical-to-pinned live metadata sync. */
+  private readonly pinnedItemsByKey = new Map<string, TreeNode>()
+  /** Attached canonical object nodes indexed by `${connectionId}\0${pinObjectPathKey}` for O(1) pinned-to-canonical lookup. */
+  private readonly canonicalNodesByKey = new Map<string, TreeNode>()
+  /** Last synced pin list and server key per server root so collapsed-only or other-server pin updates skip rebuilding. */
+  private readonly lastSyncedPinsByServer = new Map<number, readonly PinnedExplorerObject[]>()
+  private readonly lastSyncedServerKey = new Map<number, string | undefined>()
+  private readonly connectionFolderNodes = new Map<string, number>()
   private readonly running = new Map<number, Running>()
   /**
    * Expanded nodes whose load an ancestor's collapse, refresh or filter change stopped: they resume when visible again
@@ -350,6 +390,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private multiSelected: readonly number[] = []
   private multiSelectNotice?: string
   private readonly onMultiSelectNotice?: (message: string) => void
+  private readonly onMissingPin?: ExplorerServiceOptions['onMissingPin']
   private announcement?: Announcement
   private announcements = 0
   private reveals = 0
@@ -382,9 +423,16 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private readonly unsubscribeGrouping?: () => void
   private bigQueryStarred?: BigQueryStarredSource
   private unsubscribeBigQueryStarred?: () => void
+  private readonly pins?: ExplorerPinsSource
+  private readonly unsubscribePins?: () => void
+  private readonly connectionFolders?: ConnectionFoldersSource
+  private readonly unsubscribeConnectionFolders?: () => void
+  private readonly folderGrouping?: GroupBySchemaSource
+  private readonly unsubscribeFolderGrouping?: () => void
   /** Ephemeral per-connection BigQuery projects shown for this session (never persisted across restarts). */
   private readonly sessionProjects = new Map<string, Set<string>>()
   private grouped = false
+  private groupedByFolder = false
   private readonly windowsClient: boolean
   private readonly targets?: ExplorerTargets
   /** Per server row, what its saved expansion still has to restore as pages arrive. */
@@ -409,6 +457,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.limits = { ...explorerLimits, ...options.limits }
     this.now = options.now ?? Date.now
     this.onMultiSelectNotice = options.onMultiSelectNotice
+    this.onMissingPin = options.onMissingPin
     this.loader = new ExplorerLoader({ api: options.api, timers: this.timers, newId: options.newId, limits: this.limits, onPendingChange: () => this.updateContext() })
     this.unsubscribe = this.connections.subscribe(() => this.guard(() => this.syncConnections()))
     this.grouping = options.groupBySchema
@@ -420,17 +469,28 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       this.bigQueryStarred = options.bigQueryStarred
       this.unsubscribeBigQueryStarred = options.bigQueryStarred.subscribe(() => this.guard(() => this.starredChanged()))
     }
+    this.pins = options.pins
+    this.unsubscribePins = options.pins?.subscribe(() => this.guard(() => this.pinsChanged()))
+    this.connectionFolders = options.connectionFolders
+    this.unsubscribeConnectionFolders = options.connectionFolders?.subscribe(() => this.guard(() => this.connectionFoldersChanged()))
+    this.folderGrouping = options.groupConnectionsByFolder
+    this.groupedByFolder = !!this.folderGrouping?.get()
+    this.unsubscribeFolderGrouping = this.folderGrouping?.subscribe(() => this.guard(() => this.folderGroupingChanged()))
     this.syncConnections()
   }
   /** Whether Group by Schema is on: databases list their schemas, with the schema-scoped folders below each. */
   get groupBySchema(): boolean { return this.grouped }
+  /** Whether Group Connections by Folder is on: servers appear under their Connection Folders. */
+  get groupConnectionsByFolder(): boolean { return this.groupedByFolder }
 
   /** The node table, for the tree's `*` plan. */
   get table(): NodeTable { return this.nodes }
   get rootIds(): readonly number[] { return this.roots }
+  /** Top-level displayed rows: Connection Folder headers + ungrouped servers when grouped, else `rootIds`. */
+  get displayRootIds(): readonly number[] { return this.topRoots }
   node(id: number): TreeNode | undefined { return this.nodes.get(id) }
   /** Nodes in the tree (evicted and removed ones excluded). */
-  get size(): number { return this.roots.reduce((sum, id) => sum + 1 + (this.nodes.get(id)?.descendants ?? 0), 0) }
+  get size(): number { return this.topRoots.reduce((sum, id) => sum + 1 + (this.nodes.get(id)?.descendants ?? 0), 0) }
   /** The refKey of a node: its identity, which survives refresh. */
   keyOf(id: number): string | undefined { const node = this.nodes.get(id); return node && refKey(node.connectionId, node.ref) }
 
@@ -438,7 +498,16 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const node = this.nodes.get(id)
     if (!node || !node.hasChildren || node.lost || !this.attached(node)) return
     node.lastUsed = ++this.clock
-    if (!node.expanded) { node.expanded = true; node.rev++ }
+    if (!node.expanded) {
+      node.expanded = true
+      node.rev++
+      if (node.syntheticKind === 'pinnedFolder') {
+        const key = this.serverKeyFor(node.connectionId)
+        if (key) this.pins?.setCollapsed?.(key, false)
+      } else if (node.syntheticKind === 'connectionFolder' && node.connectionFolderId) {
+        this.connectionFolders?.setCollapsed?.(node.connectionFolderId, false)
+      }
+    }
     this.ensureLoading(node, priority)
     this.resumeStalled()
     this.invalidate()
@@ -449,6 +518,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (!node?.expanded) return
     node.expanded = false
     node.rev++
+    if (node.syntheticKind === 'pinnedFolder') {
+      const key = this.serverKeyFor(node.connectionId)
+      if (key) this.pins?.setCollapsed?.(key, true)
+    } else if (node.syntheticKind === 'connectionFolder' && node.connectionFolderId) {
+      this.connectionFolders?.setCollapsed?.(node.connectionFolderId, true)
+    }
     this.evictable = true
     this.abortWithin(new Set([node.id]), 'collapse')
     // The user's collapse also ends a restore still expanding this server: its pending keys would never be met, yet be saved
@@ -500,7 +575,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
 
   /** `*`: expands every collapsed sibling; at most 50 of those that need a query are loaded, the rest are skipped. */
   expandSiblings(id: number): { expanded: number; queued: number; skipped: number } {
-    const plan = siblingPlan(this.nodes, this.roots, id, this.limits.siblingLoads)
+    const plan = siblingPlan(this.nodes, this.topRoots, id, this.limits.siblingLoads)
     for (const sibling of plan.expand) this.expand(sibling, 'user')
     for (const sibling of plan.load) this.expand(sibling, 'background')
     const expanded = plan.expand.length + plan.load.length
@@ -511,18 +586,31 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   /** Collapses everything below the servers. */
   collapseAll(): void {
     const roots = new Set(this.roots)
+    const keepExpanded = new Set<number>([...this.roots, ...this.topRoots])
     // A reveal past its server node walks through a node this collapses (see collapse).
     if (this.seekWalk().some(id => !roots.has(id))) this.endSeek({ ok: false, message: 'Collapsed.', cancelled: true })
     this.abortWithin(undefined, 'collapse', task => !roots.has(task.nodeId))
     this.opened = undefined
     // A root page still loading would otherwise restore below the servers again (see collapse).
     for (const id of roots) this.endRestore(id)
-    for (const node of this.nodes.values()) if (node.expanded && node.parent !== 0) { node.expanded = false; node.rev++ }
+    const collapsedPinnedServers: string[] = []
+    for (const node of this.nodes.values()) if (!node.detached && node.expanded && !keepExpanded.has(node.id)) {
+      node.expanded = false
+      node.rev++
+      if (node.syntheticKind === 'pinnedFolder') {
+        const key = this.serverKeyFor(node.connectionId)
+        if (key) collapsedPinnedServers.push(key)
+      }
+    }
+    if (collapsedPinnedServers.length) {
+      if (this.pins?.setCollapsedMany) this.pins.setCollapsedMany(collapsedPinnedServers, true)
+      else for (const key of collapsedPinnedServers) this.pins?.setCollapsed?.(key, true)
+    }
     this.stalled.clear()
     this.evictable = true
     if (this.selected !== undefined) {
       let node = this.nodes.get(rowOwner(this.selected))
-      while (node && node.parent !== 0 && !roots.has(node.parent)) node = this.nodes.get(node.parent)
+      while (node && !keepExpanded.has(node.id) && !roots.has(node.parent)) node = this.nodes.get(node.parent)
       this.selected = node?.id
     }
     this.invalidate()
@@ -597,9 +685,17 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       node.rev++
       if (node.expanded) this.loadMore(node, 'user')
     } else if (node.load === 'error' && (kind === RowKind.Error || kind === RowKind.Node)) {
+      if (node.error?.action === 'removePin' && kind === RowKind.Error) {
+        const pinnedOwner = this.missingPinnedOwner(node)
+        const serverKey = pinnedOwner ? this.serverKeyFor(pinnedOwner.connectionId) : undefined
+        if (pinnedOwner?.pinKey && serverKey) this.pins?.unpin?.(serverKey, pinnedOwner.pinKey)
+        return
+      }
       if (node.error?.action === 'refreshParent') { this.refresh(this.missingParent(node).id); return }
       const state = this.state(node), mode = state.retryMode ?? 'keep'
       node.error = undefined
+      const pinnedOwner = this.missingPinnedOwner(node)
+      if (pinnedOwner && pinnedOwner.note?.label === '(missing)') { pinnedOwner.note = undefined; pinnedOwner.rev++ }
       node.load = 'none'
       if (mode === 'reconcile') this.holdPaging(node)
       node.rev++
@@ -642,15 +738,24 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       if (hadMulti) this.announce('Multi-server selection cleared', true)
     }
     this.selected = id
+    if (reveal && node.parent) {
+      const parent = this.nodes.get(node.parent)
+      if (parent?.syntheticKind === 'connectionFolder' && !parent.expanded) {
+        parent.expanded = true
+        parent.rev++
+        if (parent.connectionFolderId) this.connectionFolders?.setCollapsed?.(parent.connectionFolderId, false)
+        this.dirty = true
+      }
+    }
     if (reveal) this.reveals++
     this.evictable = true
     this.publishNow()
   }
-  /** Engine of a top-level server row, or undefined for other rows. */
+  /** Engine of a server row (top-level or grouped inside a Connection Folder), or undefined for other rows. */
   serverProvider(id: number | undefined): ProviderId | undefined {
     if (id === undefined || id <= 0) return undefined
     const node = this.nodes.get(id)
-    if (!node || node.parent !== 0 || node.kind !== 'server' || !this.attached(node)) return undefined
+    if (!node || node.kind !== 'server' || !this.attached(node)) return undefined
     const provider = explorerNodeProvider(this.targetOf(node))
     return provider || undefined
   }
@@ -994,14 +1099,103 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (!node || !this.attached(node) || node.kind !== 'agentJob' || node.ref.type !== 'object' || node.ref.object.name === undefined || !node.jobId) return undefined
     return { id: node.jobId.toLowerCase(), name: node.ref.object.name, ...node.jobCategory !== undefined ? { category: node.jobCategory } : {} }
   }
+  /** Durable server-target key for `connectionId`, independent of the ephemeral backend connection handle. */
+  serverKeyFor(connectionId: string): string | undefined {
+    if (!connectionId) return undefined
+    const connection = this.connectionOf(connectionId)
+    if (connection) {
+      const key = serverTargetKey({ options: connection.options, targetId: connection.targetId })
+      if (key) return key
+    }
+    const rootId = this.rootByConnection.get(connectionId)
+    const root = rootId === undefined ? undefined : this.nodes.get(rootId)
+    if (root?.targetId) return serverTargetKey({ targetId: root.targetId })
+    return undefined
+  }
+  /** Durable server-target key for a tree row. */
+  serverKeyOf(rowId: number | undefined): string | undefined {
+    const node = rowId === undefined ? undefined : this.nodes.get(rowOwner(rowId))
+    if (!node || !this.attached(node) || node.syntheticKind === 'connectionFolder') return undefined
+    return this.serverKeyFor(node.connectionId)
+  }
+  /** Durable per-profile Connection Folder member key for `connectionId`. */
+  folderMemberKeyFor(connectionId: string): string | undefined {
+    if (!connectionId) return undefined
+    const connection = this.connectionOf(connectionId)
+    if (connection) {
+      const key = connectionFolderMemberKey({ options: connection.options, targetId: connection.targetId })
+      if (key) return key
+    }
+    const rootId = this.rootByConnection.get(connectionId)
+    const root = rootId === undefined ? undefined : this.nodes.get(rootId)
+    if (root?.targetId) return connectionFolderMemberKey({ targetId: root.targetId })
+    return undefined
+  }
+  /** Durable per-profile Connection Folder member key for a tree row. */
+  folderMemberKeyOf(rowId: number | undefined): string | undefined {
+    const node = rowId === undefined ? undefined : this.nodes.get(rowOwner(rowId))
+    if (!node || !this.attached(node) || node.syntheticKind === 'connectionFolder') return undefined
+    return this.folderMemberKeyFor(node.connectionId)
+  }
+  /** All Explorer server nodes currently grouped under `folderId`. */
+  folderServerNodes(folderId: string): readonly TreeNode[] {
+    const state = this.connectionFolders?.getSnapshot()
+    if (!state) return []
+    const result: TreeNode[] = []
+    for (const rootId of this.roots) {
+      const root = this.nodes.get(rootId)
+      if (!root) continue
+      const key = this.folderMemberKeyFor(root.connectionId)
+      if (key && Object.hasOwn(state.assignments, key) && state.assignments[key] === folderId) result.push(root)
+    }
+    return result
+  }
+  /** Metadata required to pin/unpin a live pinnable object row. */
+  pinNodeInfo(rowId: number | undefined): { readonly serverKey: string; readonly input: PinObjectInput; readonly pinKey: string } | undefined {
+    const node = rowId === undefined ? undefined : this.nodes.get(rowOwner(rowId))
+    if (!node || !this.attached(node) || node.lost || node.syntheticKind || !isPinnableObjectRef(node.ref)) return undefined
+    const serverKey = this.serverKeyFor(node.connectionId)
+    if (!serverKey) return undefined
+    const pinKey = node.pinKey ?? pinObjectPathKey(node.ref.object)
+    const sublabel = node.ref.object.database && node.ref.object.kind !== 'database'
+      ? `(${node.ref.object.database})`
+      : node.ref.object.project && node.ref.object.kind !== 'bqProject'
+        ? `(${node.ref.object.dataset ? `${node.ref.object.project}.${node.ref.object.dataset}` : node.ref.object.project})`
+        : undefined
+    return {
+      serverKey,
+      pinKey,
+      input: {
+        ref: node.ref.object,
+        label: node.label,
+        icon: node.icon,
+        ...(node.subtype ? { subtype: node.subtype } : {}),
+        ...(sublabel ? { sublabel } : {})
+      }
+    }
+  }
   /** A row's node (a synthetic row's owner) as a context menu's target, with its id; undefined for a removed node. */
   menuNode(rowId: number | undefined): ExplorerMenuNode | undefined {
     const node = rowId === undefined ? undefined : this.nodes.get(rowOwner(rowId))
     if (!node || !this.attached(node)) return undefined
+    if (node.syntheticKind === 'connectionFolder') {
+      return {
+        connectionId: '', ref: node.ref, kind: 'folder', label: node.label,
+        id: node.id, lost: false, connectionFolder: true,
+        ...(node.connectionFolderId ? { connectionFolderId: node.connectionFolderId } : {})
+      }
+    }
     const target = this.targetOf(node)
-    const isLiveServer = node.parent === 0 && node.kind === 'server' && !node.lost
+    if (node.syntheticKind === 'pinnedFolder') {
+      return { ...target, id: node.id, lost: node.lost, pinnedFolder: true }
+    }
+    const isLiveServer = node.kind === 'server' && !node.lost
     const multiSelected = isLiveServer && this.multiSelected.length >= 2 && this.multiSelected.includes(node.id)
     const sameEngineMultiple = isLiveServer && this.connectedServerCountByProvider(explorerNodeProvider(target)) >= 2
+    const pinnableObj = !node.lost && isPinnableObjectRef(node.ref) ? node.ref.object : undefined
+    const serverKey = pinnableObj ? this.serverKeyFor(node.connectionId) : undefined
+    const pinnable = !!serverKey && !!this.pins
+    const pinned = pinnable && !!pinnableObj && this.pins!.isPinned(serverKey, node.pinKey ?? pinnableObj)
     return {
       ...target,
       id: node.id,
@@ -1009,7 +1203,11 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       ...(node.filtered ? { filtered: true } : {}),
       ...(node.kind === 'folder' && this.insertable(node) ? { insertable: true } : {}),
       ...(multiSelected ? { multiSelected: true } : {}),
-      ...(sameEngineMultiple ? { sameEngineMultiple: true } : {})
+      ...(sameEngineMultiple ? { sameEngineMultiple: true } : {}),
+      ...(pinnable ? { pinnable: true } : {}),
+      ...(pinned ? { pinned: true } : {}),
+      ...(node.pinnedItem ? { pinnedItem: true } : {}),
+      ...(node.pinKey ? { pinKey: node.pinKey } : {})
     }
   }
   /** A connection's loaded SQL Server Agent node as a menu target (the Agent overview's Properties and Start fixes, AG-15); undefined until the
@@ -1105,14 +1303,33 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   /** The folder a node is listed in (a table's Tables folder, a database's Databases folder), which a rename or delete reloads. */
   listingFolderOf(nodeId: number): number | undefined {
     const node = this.nodes.get(nodeId), parent = node?.parent ? this.nodes.get(node.parent) : undefined
-    return parent?.kind === 'folder' && this.attached(parent) ? parent.id : undefined
+    if (parent?.kind === 'folder' && !parent.syntheticKind && this.attached(parent)) return parent.id
+    if (node?.pinnedItem && node.ref.type === 'object' && this.attached(node)) {
+      const canonical = this.findCanonicalNode(node.connectionId, node.ref.object)
+      const canonicalParent = canonical?.parent ? this.nodes.get(canonical.parent) : undefined
+      if (canonicalParent?.kind === 'folder' && !canonicalParent.syntheticKind && this.attached(canonicalParent)) return canonicalParent.id
+      return this.canonicalFolderFor(node.connectionId, node.ref.object)
+    }
+    return undefined
   }
   /** The tree's node for an owner's folder (a server's Logins folder), once it has been listed; undefined otherwise. A dialog that
    *  made an object reloads it to show and select the object. */
   folderNode(connectionId: string, owner: ObjectRef, folder: FolderId): number | undefined {
     const key = refKey(connectionId, { type: 'folder', owner, folder })
-    for (const node of this.nodes.values()) if (node.kind === 'folder' && node.connectionId === connectionId && !node.lost && refKey(node.connectionId, node.ref) === key && this.attached(node)) return node.id
+    for (const node of this.nodes.values()) {
+      if (node.kind === 'folder' && !node.syntheticKind && node.connectionId === connectionId && !node.lost && refKey(node.connectionId, node.ref) === key && this.attached(node) && !this.isUnderPinnedFolder(node)) return node.id
+    }
     return undefined
+  }
+  /** Notifies Explorer that an object was deleted (or detached) so matching pins are pruned immediately. */
+  objectDeleted(connectionId: string, target: ObjectRef): void {
+    const serverKey = this.serverKeyFor(connectionId)
+    if (serverKey) this.pins?.pruneDeletedObject?.(serverKey, target)
+  }
+  /** Notifies Explorer that an object was renamed so matching pins (and descendants) update their ref & label. */
+  objectRenamed(connectionId: string, oldRef: ObjectRef, newName: string): void {
+    const serverKey = this.serverKeyFor(connectionId)
+    if (serverKey && newName) this.pins?.renameObject?.(serverKey, oldRef, newName)
   }
   /**
    * Shows a node that may not be loaded yet (Search Objects' Reveal): walks the first path down from the server, expanding
@@ -1216,6 +1433,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       case RowKind.MoreError: return `Could not load more: ${message} Press Enter to retry.`
       case RowKind.Error: {
         const prefix = this.states.get(node.id)?.retryMode === 'reconcile' ? 'Refresh failed: ' : ''
+        if (node.error?.action === 'removePin') return `${prefix}${message} Press Enter to remove missing pin.`
         if (node.error?.action === 'refreshParent') return `${prefix}${message} Press Enter to refresh ${this.missingParent(node).label}.`
         return `${prefix}${message}${node.error?.retryable ? ' Press Enter to retry.' : ''}`
       }
@@ -1230,8 +1448,23 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.running.clear()
     this.stalled.clear()
     for (const root of this.roots) this.bury(root)
+    for (const folderNodeId of this.connectionFolderNodes.values()) {
+      const folderNode = this.nodes.get(folderNodeId)
+      if (folderNode) {
+        folderNode.children = undefined
+        folderNode.descendants = 0
+        this.bury(folderNodeId)
+      }
+    }
     this.roots = []
+    this.topRoots = []
     this.rootByConnection.clear()
+    this.pinnedFolderByServer.clear()
+    this.pinnedItemsByKey.clear()
+    this.canonicalNodesByKey.clear()
+    this.lastSyncedPinsByServer.clear()
+    this.lastSyncedServerKey.clear()
+    this.connectionFolderNodes.clear()
     this.agentNodes.clear()
     this.selected = undefined
     this.multiSelected = []
@@ -1251,6 +1484,15 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.unsubscribe()
     this.unsubscribeGrouping?.()
     this.unsubscribeBigQueryStarred?.()
+    this.unsubscribePins?.()
+    this.unsubscribeConnectionFolders?.()
+    this.unsubscribeFolderGrouping?.()
+    this.pinnedFolderByServer.clear()
+    this.pinnedItemsByKey.clear()
+    this.canonicalNodesByKey.clear()
+    this.lastSyncedPinsByServer.clear()
+    this.lastSyncedServerKey.clear()
+    this.connectionFolderNodes.clear()
     this.sessionProjects.clear()
     this.agentNodes.clear()
     this.loader.dispose()
@@ -1316,6 +1558,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       roots.push(existing)
     }
     this.roots = roots
+    this.syncFolderGrouping()
     if (removedAt >= 0) this.selected = roots[Math.min(removedAt, roots.length - 1)]
     if (this.selected === undefined && roots.length) this.selected = added[0] ?? roots[0]
     if (topologyChanged && !this.multiSelected.length) this.multiSelectNotice = undefined
@@ -1325,6 +1568,315 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.invalidate()
     // A seek on a server that went away ends now, not when a load that will never come settles.
     if (this.seeking) this.advanceSeek()
+  }
+  private updateSubtreeLevels(node: TreeNode, level: number): void {
+    if (node.level === level) return
+    node.level = level
+    node.rev++
+    if (!node.children) return
+    for (const child of node.children) this.updateSubtreeLevels(child, level + 1)
+  }
+  /** Rebuilds top-level Connection Folder grouping (`this.topRoots`) without disturbing loaded server subtrees. */
+  private syncFolderGrouping(): void {
+    const state = this.connectionFolders?.getSnapshot()
+    const active = this.groupedByFolder && !!state && state.folders.length > 0
+    if (!active) {
+      if (this.connectionFolderNodes.size) {
+        const selectedNode = this.selected === undefined ? undefined : this.nodes.get(rowOwner(this.selected))
+        for (const folderId of this.connectionFolderNodes.values()) {
+          const folderNode = this.nodes.get(folderId)
+          if (folderNode) {
+            folderNode.children = undefined
+            folderNode.descendants = 0
+            this.bury(folderId)
+          }
+        }
+        this.connectionFolderNodes.clear()
+        if (selectedNode?.syntheticKind === 'connectionFolder') this.selected = this.roots[0]
+      }
+      for (const rootId of this.roots) {
+        const server = this.nodes.get(rootId)
+        if (!server) continue
+        server.parent = 0
+        this.updateSubtreeLevels(server, 1)
+      }
+      this.topRoots = [...this.roots]
+      return
+    }
+    const serverNodes = this.roots.map(id => this.nodes.get(id)).filter((node): node is TreeNode => !!node)
+    const grouped = groupConnectionsByFolder(state, serverNodes, node => this.folderMemberKeyFor(node.connectionId) ?? '')
+    const keptFolderIds = new Set<string>()
+    const nextTopRoots: number[] = []
+    for (const { folder, items } of grouped.groups) {
+      keptFolderIds.add(folder.id)
+      let folderNodeId = this.connectionFolderNodes.get(folder.id)
+      let folderNode = folderNodeId === undefined ? undefined : this.nodes.get(folderNodeId)
+      if (!folderNode || folderNode.detached) {
+        folderNode = this.createNode(0, '', serverRef, 'folder', undefined, 0, folder.name, 'folder')
+        folderNode.syntheticKind = 'connectionFolder'
+        folderNode.connectionFolderId = folder.id
+        folderNode.load = 'loaded'
+        this.connectionFolderNodes.set(folder.id, folderNode.id)
+        folderNodeId = folderNode.id
+      }
+      folderNode.parent = 0
+      folderNode.level = 1
+      folderNode.label = folder.name
+      folderNode.lower = folder.name.toLocaleLowerCase()
+      folderNode.expanded = !folder.collapsed
+      folderNode.hasChildren = items.length > 0
+      folderNode.children = [...items]
+      folderNode.total = items.length
+      folderNode.connectionFolderLiveCount = items.filter(server => !server.lost).length
+      let descendants = 0
+      for (const server of items) {
+        server.parent = folderNode.id
+        this.updateSubtreeLevels(server, 2)
+        descendants += 1 + server.descendants
+      }
+      folderNode.descendants = descendants
+      folderNode.rev++
+      nextTopRoots.push(folderNode.id)
+    }
+    for (const [folderId, nodeId] of [...this.connectionFolderNodes]) {
+      if (keptFolderIds.has(folderId)) continue
+      this.connectionFolderNodes.delete(folderId)
+      const stale = this.nodes.get(nodeId)
+      if (stale) {
+        stale.children = undefined
+        stale.descendants = 0
+        this.bury(nodeId)
+      }
+      if (this.selected !== undefined && rowOwner(this.selected) === nodeId) this.selected = this.roots[0]
+    }
+    for (const server of grouped.ungrouped) {
+      server.parent = 0
+      this.updateSubtreeLevels(server, 1)
+      nextTopRoots.push(server.id)
+    }
+    this.topRoots = nextTopRoots
+  }
+  private pinnedObjectHasChildren(kind: NodeKind, subtype?: TreeNode['subtype']): boolean {
+    const spec = kindSpecs[kind]
+    if (!spec) return false
+    const folders = (subtype && spec.subtypeFolders?.[subtype]) ?? spec.folders
+    return folders.length > 0 || !!spec.list || !!(spec.singletons && spec.singletons.length > 0)
+  }
+  private isUnderPinnedFolder(node: TreeNode): boolean {
+    return node.syntheticKind === 'pinnedFolder' || !!node.pinnedItem || !!node.underPinned
+  }
+  private canonicalKeyOf(node: TreeNode): string | undefined {
+    if (node.syntheticKind !== undefined || node.pinnedItem || node.underPinned) return undefined
+    if (node.ref.type !== 'object' || node.ref.object.kind === 'server') return undefined
+    return `${node.connectionId}\0${pinObjectPathKey(node.ref.object)}`
+  }
+  private clearPinnedItemsForConnection(connectionId: string): void {
+    const prefix = `${connectionId}\0`
+    for (const key of [...this.pinnedItemsByKey.keys()]) {
+      if (key.startsWith(prefix)) this.pinnedItemsByKey.delete(key)
+    }
+  }
+  private findCanonicalNode(connectionId: string, object: ObjectRef): TreeNode | undefined {
+    const key = `${connectionId}\0${pinObjectPathKey(object)}`
+    const node = this.canonicalNodesByKey.get(key)
+    if (!node) return undefined
+    if (node.detached || !this.attached(node)) {
+      this.canonicalNodesByKey.delete(key)
+      return undefined
+    }
+    return node
+  }
+  private canonicalFolderFor(connectionId: string, object: ObjectRef): number | undefined {
+    const dbOwner: ObjectRef | undefined = object.database ? { kind: 'database', name: object.database } : undefined
+    switch (object.kind) {
+      case 'database': return this.folderNode(connectionId, { kind: 'server' }, 'databases')
+      case 'login': return this.folderNode(connectionId, { kind: 'server' }, 'logins')
+      case 'credential': return this.folderNode(connectionId, { kind: 'server' }, 'credentials')
+      case 'serverTrigger': return this.folderNode(connectionId, { kind: 'server' }, 'serverTriggers')
+      case 'agentJob': return this.folderNode(connectionId, { kind: 'agent' }, 'agentJobs')
+      case 'agentAlert': return this.folderNode(connectionId, { kind: 'agent' }, 'agentAlerts')
+      case 'agentOperator': return this.folderNode(connectionId, { kind: 'agent' }, 'agentOperators')
+      case 'agentProxy': return this.folderNode(connectionId, { kind: 'agent' }, 'agentProxies')
+      case 'table': return dbOwner ? this.folderNode(connectionId, dbOwner, 'tables') : undefined
+      case 'view': return dbOwner ? this.folderNode(connectionId, dbOwner, 'views') : undefined
+      case 'procedure': return dbOwner ? this.folderNode(connectionId, dbOwner, 'storedProcedures') : undefined
+      case 'function': return dbOwner ? this.folderNode(connectionId, dbOwner, 'functions') : undefined
+      case 'synonym': return dbOwner ? this.folderNode(connectionId, dbOwner, 'synonyms') : undefined
+      case 'sequence': return dbOwner ? this.folderNode(connectionId, dbOwner, 'sequences') : undefined
+      case 'user': return dbOwner ? this.folderNode(connectionId, dbOwner, 'users') : undefined
+      default: return undefined
+    }
+  }
+  private copyLiveMetadataToPinned(pinned: TreeNode, canonical: TreeNode): boolean {
+    let changed = false
+    if (pinned.status !== canonical.status) { pinned.status = canonical.status; changed = true }
+    if (pinned.connectDenied !== canonical.connectDenied) { pinned.connectDenied = canonical.connectDenied; changed = true }
+    if (pinned.jobId !== canonical.jobId) { pinned.jobId = canonical.jobId; changed = true }
+    if (pinned.jobCategory !== canonical.jobCategory) { pinned.jobCategory = canonical.jobCategory; changed = true }
+    if (pinned.created !== canonical.created) { pinned.created = canonical.created; changed = true }
+    if (pinned.database !== canonical.database) { pinned.database = canonical.database; changed = true }
+    if (pinned.listedAt !== canonical.listedAt) { pinned.listedAt = canonical.listedAt; changed = true }
+    if (pinned.bigQueryProjectRole !== canonical.bigQueryProjectRole) { pinned.bigQueryProjectRole = canonical.bigQueryProjectRole; changed = true }
+    if (changed) pinned.rev++
+    return changed
+  }
+  private syncPinnedMetadataFromCanonical(canonical: TreeNode): void {
+    if (!this.pinnedItemsByKey.size || canonical.ref.type !== 'object' || canonical.syntheticKind !== undefined || canonical.pinnedItem) return
+    if (this.isUnderPinnedFolder(canonical)) return
+    const pinned = this.pinnedItemsByKey.get(`${canonical.connectionId}\0${pinObjectPathKey(canonical.ref.object)}`)
+    if (pinned && !pinned.detached) this.copyLiveMetadataToPinned(pinned, canonical)
+  }
+  /** Reconciles the synthetic `★ Pinned (N)` folder at index 0 of a connected server's children. */
+  private syncPinnedFolder(root: TreeNode): void {
+    const existingId = this.pinnedFolderByServer.get(root.id)
+    const existing = existingId === undefined ? undefined : this.nodes.get(existingId)
+    if (root.lost || !this.attached(root) || root.children === undefined) {
+      if (existing && !existing.detached && root.children?.includes(existing)) {
+        this.detach(root, [existing])
+        root.rev++
+      }
+      this.clearPinnedItemsForConnection(root.connectionId)
+      this.pinnedFolderByServer.delete(root.id)
+      this.lastSyncedPinsByServer.delete(root.id)
+      this.lastSyncedServerKey.delete(root.id)
+      return
+    }
+    const serverKey = this.serverKeyFor(root.connectionId)
+    const pins = this.pins?.pinsFor(serverKey) ?? []
+    if (!pins.length) {
+      if (existing && !existing.detached) {
+        this.detach(root, [existing])
+        root.rev++
+      }
+      this.clearPinnedItemsForConnection(root.connectionId)
+      this.pinnedFolderByServer.delete(root.id)
+      this.lastSyncedPinsByServer.set(root.id, pins)
+      this.lastSyncedServerKey.set(root.id, serverKey)
+      return
+    }
+    let folder = existing && !existing.detached ? existing : undefined
+    let folderCreated = false
+    if (!folder) {
+      folder = this.createNode(root.id, root.connectionId, serverRef, 'folder', undefined, root.level, pinnedFolderLabel(pins.length), 'folder')
+      folder.syntheticKind = 'pinnedFolder'
+      folder.hasChildren = true
+      folder.expanded = !(this.pins?.isCollapsed(serverKey) ?? false)
+      folder.load = 'loaded'
+      folder.children = []
+      this.pinnedFolderByServer.set(root.id, folder.id)
+      folderCreated = true
+    } else {
+      folder.parent = root.id
+      folder.connectionId = root.connectionId
+      folder.level = root.level + 1
+      folder.label = pinnedFolderLabel(pins.length)
+      folder.lower = folder.label.toLocaleLowerCase()
+      folder.expanded = !(this.pins?.isCollapsed(serverKey) ?? false)
+      folder.hasChildren = true
+      folder.load = 'loaded'
+    }
+    const previousChildren = folder.children ?? []
+    const byKey = new Map<string, TreeNode>()
+    for (const child of previousChildren) if (child.pinKey) byKey.set(child.pinKey, child)
+    this.clearPinnedItemsForConnection(root.connectionId)
+    const nextChildren: TreeNode[] = []
+    let addedChildren = 0
+    for (const pin of pins) {
+      const reused = byKey.get(pin.key)
+      let child: TreeNode
+      if (reused) {
+        byKey.delete(pin.key)
+        reused.connectionId = root.connectionId
+        reused.label = pin.label
+        reused.lower = pin.label.toLocaleLowerCase()
+        reused.icon = pin.icon
+        reused.subtype = pin.subtype
+        reused.sublabel = pin.sublabel
+        this.updateSubtreeLevels(reused, folder.level + 1)
+        reused.rev++
+        child = reused
+      } else {
+        child = this.createNode(folder.id, root.connectionId, { type: 'object', object: pin.ref }, pin.ref.kind, undefined, folder.level, pin.label, pin.icon, true)
+        child.subtype = pin.subtype
+        child.sublabel = pin.sublabel
+        child.pinnedItem = true
+        child.pinKey = pin.key
+        child.hasChildren = this.pinnedObjectHasChildren(pin.ref.kind, pin.subtype)
+        addedChildren++
+      }
+      if (child.kind === 'bqProject' && pin.ref.name) {
+        child.bigQueryProjectRole = this.bigQueryProjectRoleOf(root.connectionId, pin.ref.name)
+      }
+      const canonical = this.findCanonicalNode(root.connectionId, pin.ref)
+      if (canonical) this.copyLiveMetadataToPinned(child, canonical)
+      this.pinnedItemsByKey.set(`${root.connectionId}\0${pin.key}`, child)
+      nextChildren.push(child)
+    }
+    const removedChildren = [...byKey.values()]
+    folder.children = nextChildren
+    folder.total = nextChildren.length
+    if (addedChildren) this.addDescendants(folder, addedChildren)
+    if (removedChildren.length) this.detach(folder, removedChildren, false)
+    folder.rev++
+    // Place `★ Pinned (N)` first under the server root.
+    const rest = root.children.filter(child => child !== folder && child.syntheticKind !== 'pinnedFolder')
+    root.children = [folder, ...rest]
+    if (folderCreated) this.addDescendants(root, 1)
+    root.rev++
+    this.lastSyncedPinsByServer.set(root.id, pins)
+    this.lastSyncedServerKey.set(root.id, serverKey)
+  }
+  private samePinList(a: readonly PinnedExplorerObject[] | undefined, b: readonly PinnedExplorerObject[]): boolean {
+    if (a === b) return true
+    if (!a || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      const left = a[i], right = b[i]
+      if (left === right) continue
+      if (left.key !== right.key || left.label !== right.label || left.icon !== right.icon || left.subtype !== right.subtype || left.sublabel !== right.sublabel) return false
+    }
+    return true
+  }
+  private pinsChanged(): void {
+    let visualChanged = false
+    for (const rootId of this.roots) {
+      const root = this.nodes.get(rootId)
+      if (!root || root.lost || root.children === undefined) continue
+      const serverKey = this.serverKeyFor(root.connectionId)
+      const pins = this.pins?.pinsFor(serverKey) ?? []
+      const existingId = this.pinnedFolderByServer.get(root.id)
+      const folder = existingId === undefined ? undefined : this.nodes.get(existingId)
+      const sameServer = this.lastSyncedServerKey.has(root.id) && this.lastSyncedServerKey.get(root.id) === serverKey
+      if (sameServer && this.samePinList(this.lastSyncedPinsByServer.get(root.id), pins)) {
+        if (!pins.length && (!folder || folder.detached)) continue
+        if (folder && !folder.detached && root.children[0] === folder) {
+          const wantExpanded = !(this.pins?.isCollapsed(serverKey) ?? false)
+          if (folder.expanded !== wantExpanded) {
+            folder.expanded = wantExpanded
+            folder.rev++
+            visualChanged = true
+          }
+          continue
+        }
+      }
+      this.syncPinnedFolder(root)
+      visualChanged = true
+    }
+    if (visualChanged) this.invalidate()
+    this.updateContext()
+  }
+  private connectionFoldersChanged(): void {
+    this.syncFolderGrouping()
+    this.invalidate()
+    this.updateContext()
+  }
+  private folderGroupingChanged(): void {
+    const grouped = !!this.folderGrouping?.get()
+    if (grouped === this.groupedByFolder) return
+    this.groupedByFolder = grouped
+    this.syncFolderGrouping()
+    this.announce(grouped ? 'Connections grouped by folder' : 'Connections no longer grouped by folder')
+    this.updateContext()
+    this.invalidate()
   }
   /**
    * A server that just became available restores the expansion its last close or disconnect left, as far as the nodes
@@ -1358,7 +1910,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       const node = queue[at]
       if (!node.expanded) continue
       keys.push(expansionKey(node.ref))
-      for (const child of node.children ?? []) if (child.expanded) queue.push(child)
+      for (const child of node.children ?? []) if (child.expanded && !child.syntheticKind) queue.push(child)
     }
     const pending = this.restoring.get(root.id)
     return pending ? [...keys, ...pending.keys] : keys
@@ -1436,17 +1988,56 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.restoring.delete(root.id)
   }
 
-  /** Where a server row stands among the servers, and how many there are; undefined for any other row. */
+  private isFolderGroupingActive(): boolean {
+    return this.groupedByFolder && (this.connectionFolders?.getSnapshot().folders.length ?? 0) > 0
+  }
+  /** Where a server row stands among its visible siblings (its Connection Folder or ungrouped list when grouped, else all servers); undefined for any other row. */
   serverPlace(rowId: number): { readonly index: number; readonly count: number } | undefined {
-    const index = this.targets && this.nodes.get(rowId)?.parent === 0 ? this.roots.indexOf(rowId) : -1
+    const node = this.nodes.get(rowId)
+    if (!node || node.kind !== 'server' || !this.attached(node)) return undefined
+    if (this.isFolderGroupingActive()) {
+      const parent = node.parent ? this.nodes.get(node.parent) : undefined
+      if (parent?.syntheticKind === 'connectionFolder') {
+        const siblings = parent.children ?? []
+        const index = siblings.indexOf(node)
+        return index < 0 ? undefined : { index, count: siblings.length }
+      }
+      if (!this.targets) return undefined
+      const ungrouped = this.topRoots.filter(id => this.nodes.get(id)?.kind === 'server')
+      const index = ungrouped.indexOf(rowId)
+      return index < 0 ? undefined : { index, count: ungrouped.length }
+    }
+    const index = this.targets ? this.roots.indexOf(rowId) : -1
     return index < 0 ? undefined : { index, count: this.roots.length }
   }
-  /** Moves a server row to `to` among the servers (Move Up, Move Down, a drag); the workspace keeps the order across restarts. */
+  /** Moves a server row to `to` among its siblings (Move Up, Move Down, a drag); keeps folder order when grouped, else workspace order. */
   moveServer(rowId: number, to: number): boolean {
     const place = this.serverPlace(rowId), node = this.nodes.get(rowId)
     if (!place || !node || !Number.isFinite(to)) return false
     const at = Math.max(0, Math.min(place.count - 1, Math.trunc(to)))
     if (at === place.index) return false
+    if (this.isFolderGroupingActive()) {
+      const parent = node.parent ? this.nodes.get(node.parent) : undefined
+      if (parent?.syntheticKind === 'connectionFolder' && parent.connectionFolderId) {
+        const serverKey = this.folderMemberKeyFor(node.connectionId)
+        if (!serverKey || !this.connectionFolders?.reorderConnection) return false
+        const siblingKeys = (parent.children ?? []).map(child => this.folderMemberKeyFor(child.connectionId)).filter((key): key is string => !!key)
+        if (!this.connectionFolders.reorderConnection(parent.connectionFolderId, serverKey, at, siblingKeys)) return false
+        this.announce(`Moved ${node.label} to position ${at + 1} of ${place.count}`)
+        if (this.selected === rowId) this.reveals++
+        this.invalidate()
+        return true
+      }
+      if (!this.targets) return false
+      const ungrouped = this.topRoots.filter(id => id !== rowId && this.nodes.get(id)?.kind === 'server')
+      ungrouped.splice(at, 0, rowId)
+      const ids = ungrouped.map(id => this.nodes.get(id)?.targetId)
+      if (ids.some(id => !id) || !this.targets.reorder(ids as string[])) return false
+      this.announce(`Moved ${node.label} to position ${at + 1} of ${place.count}`)
+      if (this.selected === rowId) this.reveals++
+      this.invalidate()
+      return true
+    }
     const order = this.roots.filter(id => id !== rowId)
     order.splice(at, 0, rowId)
     const ids = order.map(id => this.nodes.get(id)?.targetId)
@@ -1496,6 +2087,10 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (filters) { this.filterCount -= filters.size; this.filters.delete(connectionId) }
     this.sessionProjects.delete(connectionId)
     this.agentNodes.delete(connectionId)
+    this.clearPinnedItemsForConnection(connectionId)
+    this.pinnedFolderByServer.delete(rootId)
+    this.lastSyncedPinsByServer.delete(rootId)
+    this.lastSyncedServerKey.delete(rootId)
     this.rootByConnection.delete(connectionId)
     this.roots = this.roots.filter(id => id !== rootId)
     this.bury(rootId)
@@ -1509,6 +2104,10 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (this.opened && this.within(this.opened.id, root.id)) this.opened = undefined
     this.abortWhere(task => task.connectionId === root.connectionId)
     this.agentNodes.delete(root.connectionId)
+    this.clearPinnedItemsForConnection(root.connectionId)
+    this.pinnedFolderByServer.delete(root.id)
+    this.lastSyncedPinsByServer.delete(root.id)
+    this.lastSyncedServerKey.delete(root.id)
     this.detach(root, root.children ?? [])
     Object.assign(root, { lost: true, hasChildren: false, expanded: false, children: undefined, load: 'none', more: 'none', cursor: undefined, total: undefined, error: undefined, connectionError: undefined, staticCount: 0, updatedAt: undefined, staleSince: undefined, note: undefined })
     root.generation++
@@ -1564,6 +2163,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     return walk
   }
   private isStep(candidate: TreeNode, step: ExplorerNodeRef, key: string): boolean {
+    if (candidate.syntheticKind !== undefined || candidate.pinnedItem) return false
     if (candidate.ref.type !== step.type) return false
     if (step.type === 'folder' ? candidate.folder !== step.folder : candidate.ref.type === 'object' && candidate.ref.object.name !== step.object.name) return false
     return refKey(candidate.connectionId, candidate.ref) === key
@@ -1628,6 +2228,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     this.invalidate()
   }
   private ensureLoading(node: TreeNode, priority: LoadPriority): void {
+    if (node.syntheticKind !== undefined) return
     if (!node.expanded || this.running.has(node.id)) return
     if (node.load === 'none' || node.load === 'loading') { const state = this.state(node); this.loadFirst(node, state.pendingMode ?? 'keep', priority, !!state.deep) }
     else if (node.more === 'auto' && node.cursor) this.capOrContinue(node)
@@ -1744,9 +2345,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const effectiveTotal = bigQueryWires ? bigQueryWires.length : total
     const effectiveCursor = bigQueryWires ? undefined : cursor
     const truncated = this.replaceChildren(node, effectiveWires)
+    if (node.kind === 'server') this.syncPinnedFolder(node)
     const state = this.state(node)
     state.pendingMode = state.retryMode = state.deep = state.held = state.reconciling = undefined
     Object.assign(node, { total: effectiveTotal, cursor: truncated ? undefined : effectiveCursor, load: 'loaded', error: undefined, more: truncated ? 'capped' : 'none', updatedAt: this.now(), staleSince: undefined })
+    const pinnedOwner = this.missingPinnedOwner(node)
+    if (pinnedOwner && pinnedOwner.note?.label === '(missing)') { pinnedOwner.note = undefined; pinnedOwner.rev++ }
     node.rev++
     if (!node.children!.length && !node.cursor) {
       node.hasChildren = false
@@ -1759,6 +2363,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private appendPage(node: TreeNode, wires: readonly WireNode[], cursor: string | undefined): void {
     const reconciling = this.states.get(node.id)?.reconciling
     const truncated = reconciling ? this.reconcileRows(node, reconciling, wires, cursor) : this.addChildren(node, wires)
+    if (node.kind === 'server') this.syncPinnedFolder(node)
     node.cursor = truncated ? undefined : cursor
     node.error = undefined
     node.rev++
@@ -1777,13 +2382,19 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const effectiveWires = bigQueryWires ?? wires
     const effectiveTotal = bigQueryWires ? bigQueryWires.length : total
     const effectiveCursor = bigQueryWires ? undefined : cursor
-    const reconciling: Reconciling = { old: node.children ?? [], next: 0, skipped: new Set(), takenAhead: new Set(), rows: [], added: 0, deep }
+    const oldChildren = node.kind === 'server'
+      ? (node.children ?? []).filter(child => child.syntheticKind !== 'pinnedFolder')
+      : node.children ?? []
+    const reconciling: Reconciling = { old: oldChildren, next: 0, skipped: new Set(), takenAhead: new Set(), rows: [], added: 0, deep }
     const state = this.state(node)
     state.pendingMode = state.retryMode = state.deep = state.held = undefined
     state.reconciling = reconciling
     node.staticCount = effectiveWires.reduce((sum, wire) => sum + (wire.ref.type === 'folder' ? 1 : 0), 0)
     const truncated = this.reconcileRows(node, reconciling, effectiveWires, effectiveCursor)
+    if (node.kind === 'server') this.syncPinnedFolder(node)
     Object.assign(node, { total: effectiveTotal, cursor: truncated ? undefined : effectiveCursor, load: 'loaded', error: undefined, more: truncated ? 'capped' : 'none', updatedAt: this.now(), staleSince: undefined })
+    const pinnedOwner = this.missingPinnedOwner(node)
+    if (pinnedOwner && pinnedOwner.note?.label === '(missing)') { pinnedOwner.note = undefined; pinnedOwner.rev++ }
     node.rev++
     if (!node.children!.length && !node.cursor) {
       node.hasChildren = false
@@ -1839,7 +2450,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (!root || root.lost || root.children === undefined) return
     const wires = this.bigQueryServerWiresFor(connectionId)
     if (!wires) return
-    const existing = new Map(root.children.map(child => [refKey(child.connectionId, child.ref), child]))
+    const existing = new Map(root.children.filter(child => child.syntheticKind !== 'pinnedFolder').map(child => [refKey(child.connectionId, child.ref), child]))
     const next: TreeNode[] = []
     let added = 0
     for (const wire of wires) {
@@ -1860,6 +2471,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     root.hasChildren = next.length > 0
     if (added) this.addDescendants(root, added)
     if (removed.length) this.detach(root, removed, false)
+    this.syncPinnedFolder(root)
     if (this.restoring.size && this.isBigQueryStarredLoaded(connectionId)) {
       this.restoreLoaded(root)
       this.pruneRestores()
@@ -1993,6 +2605,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       changed = true
     }
     if (changed) node.rev++
+    this.syncPinnedMetadataFromCanonical(node)
   }
   /** Drops a node's children, paging and loads, so it lists them again when expanded. */
   private forget(node: TreeNode): void {
@@ -2032,7 +2645,10 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       node.more = 'error'
     } else {
       // A refresh keeps its old rows; other loads show the static folders that did not need the failed query.
-      if (mode === 'keep' && partial.length) this.replaceChildren(node, partial)
+      if (mode === 'keep' && partial.length) {
+        this.replaceChildren(node, partial)
+        if (node.kind === 'server') this.syncPinnedFolder(node)
+      }
       state.retryMode = mode
       state.pendingMode = undefined
       node.load = 'error'
@@ -2040,6 +2656,18 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       if (mode === 'reconcile') this.restorePaging(node)
       // The rows a refresh kept are as old as their listing; the footer says so until a load succeeds.
       if (mode === 'reconcile' && node.children?.length && node.updatedAt !== undefined) node.staleSince ??= this.now()
+      const pinnedOwner = error.code === 'NOT_FOUND' ? this.missingPinnedOwner(node) : undefined
+      if (pinnedOwner && pinnedOwner.pinKey) {
+        const serverKey = this.serverKeyFor(pinnedOwner.connectionId)
+        pinnedOwner.note = { label: '(missing)', sentence: 'This pinned object could not be found or is currently inaccessible. Refresh to try again, or remove the missing pin.' }
+        if (pinnedOwner !== node) pinnedOwner.rev++
+        node.error = { ...error, action: 'removePin' }
+        node.rev++
+        this.announce(`Could not load ${node.label}: ${error.message}`)
+        if (this.pendingSelect?.folder === node.id) { this.pendingSelect = undefined; this.selected = node.id }
+        if (serverKey) this.onMissingPin?.({ label: pinnedOwner.label, serverKey, pinKey: pinnedOwner.pinKey })
+        return
+      }
     }
     node.error = error
     node.rev++
@@ -2049,7 +2677,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
 
   /** Replaces a node's children with a first page, reusing existing static folders with the same id. */
   private replaceChildren(node: TreeNode, wires: readonly WireNode[]): boolean {
-    const old = node.children ?? []
+    const old = (node.children ?? []).filter(child => child.syntheticKind !== 'pinnedFolder')
     const reuse = new Map<FolderId, TreeNode>()
     for (const child of old) if (child.folder) reuse.set(child.folder, child)
     const children: TreeNode[] = [], kept = new Set<TreeNode>()
@@ -2082,15 +2710,17 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     return false
   }
 
-  private createNode(parent: number, connectionId: string, ref: ExplorerNodeRef, kind: TreeNode['kind'], folder: FolderId | undefined, level: number, label: string, icon: TreeNode['icon']): TreeNode {
+  private createNode(parent: number, connectionId: string, ref: ExplorerNodeRef, kind: TreeNode['kind'], folder: FolderId | undefined, level: number, label: string, icon: TreeNode['icon'], underPinned = false): TreeNode {
     const node: TreeNode = {
       id: this.nextId++, parent, connectionId, ref, kind, folder, level: level + 1, label, lower: label.toLocaleLowerCase(), sublabel: undefined, detail: undefined, icon,
       subtype: undefined, status: undefined, created: undefined, hasChildren: false, expanded: false, children: undefined, staticCount: 0, total: undefined, cursor: undefined,
       load: 'none', more: 'none', error: undefined, connectionError: undefined, filtered: false, lost: false, showLoading: false, detached: false, generation: 0, rev: 0, lastUsed: 0,
-      descendants: 0
+      descendants: 0, ...(underPinned ? { underPinned: true as const } : {})
     }
     this.nodes.set(node.id, node)
-    if (kind === 'agent') this.agentNodes.set(connectionId, node.id)
+    if (kind === 'agent' && !underPinned) this.agentNodes.set(connectionId, node.id)
+    const canonicalKey = this.canonicalKeyOf(node)
+    if (canonicalKey) this.canonicalNodesByKey.set(canonicalKey, node)
     return node
   }
   /** A database row's runtime state, stamped with when it was listed, so a newer live status sample can replace it. */
@@ -2103,7 +2733,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   }
   private createChild(parent: TreeNode, wire: WireNode): TreeNode {
     const ref = this.intern(parent, wire.ref)
-    const node = this.createNode(parent.id, parent.connectionId, ref, ref.type === 'folder' ? 'folder' : ref.object.kind, ref.type === 'folder' ? ref.folder : undefined, parent.level, wire.label, wire.icon)
+    const underPinned = this.isUnderPinnedFolder(parent)
+    const node = this.createNode(parent.id, parent.connectionId, ref, ref.type === 'folder' ? 'folder' : ref.object.kind, ref.type === 'folder' ? ref.folder : undefined, parent.level, wire.label, wire.icon, underPinned)
     node.sublabel = wire.sublabel
     node.detail = wire.detail
     node.subtype = wire.subtype
@@ -2119,6 +2750,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     node.hasChildren = wire.hasChildren
     if (ref.type === 'folder' && this.filters.get(parent.connectionId)?.size) node.filtered = this.filters.get(parent.connectionId)!.has(refKey(parent.connectionId, ref))
     if (this.restoring.size) this.restoreChild(parent, node)
+    this.syncPinnedMetadataFromCanonical(node)
     return node
   }
   /**
@@ -2172,14 +2804,20 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   }
   private rootOf(node: TreeNode | undefined): TreeNode | undefined {
     let current = node
-    while (current && current.parent) current = this.nodes.get(current.parent)
-    return current
+    while (current && current.kind !== 'server' && current.parent) current = this.nodes.get(current.parent)
+    return current?.kind === 'server' ? current : undefined
   }
-  /** In the tree: not removed, evicted or replaced, below a current server. */
+  /** In the tree: not removed, evicted or replaced, below a current server or Connection Folder. */
   private attached(node: TreeNode): boolean {
     for (let current: TreeNode | undefined = node; current; current = current.parent ? this.nodes.get(current.parent) : undefined) {
       if (current.detached) return false
-      if (!current.parent) return this.rootByConnection.get(current.connectionId) === current.id
+      if (current.syntheticKind === 'connectionFolder') return this.connectionFolderNodes.get(current.connectionFolderId ?? '') === current.id
+      if (current.kind === 'server') {
+        if (this.rootByConnection.get(current.connectionId) !== current.id) return false
+        if (!current.parent) return true
+      } else if (!current.parent) {
+        return false
+      }
     }
     return false
   }
@@ -2192,6 +2830,14 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     let object = node
     while (object.kind === 'folder' && object.parent) object = this.nodes.get(object.parent) ?? object
     return (object.parent ? this.nodes.get(object.parent) : undefined) ?? object
+  }
+  /** The owning pinned object when `node` is a `pinnedItem` or a static child folder directly under one (so `missingParent` would otherwise land on `★ Pinned`). */
+  private missingPinnedOwner(node: TreeNode): TreeNode | undefined {
+    if (node.pinnedItem && node.pinKey) return node
+    if (node.kind !== 'folder') return undefined
+    let object: TreeNode | undefined = node
+    while (object && object.kind === 'folder' && object.parent) object = this.nodes.get(object.parent)
+    return object?.pinnedItem && object.pinKey ? object : undefined
   }
   private selectedNode(): TreeNode | undefined {
     const node = this.selected !== undefined && this.selected > 0 ? this.nodes.get(this.selected) : undefined
@@ -2210,6 +2856,15 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
    */
   private reconcileNode(node: TreeNode | undefined, options: ReconcileOptions, priority: LoadPriority = 'user'): void {
     if (!node || node.lost || !this.attached(node)) return
+    if (node.syntheticKind === 'pinnedFolder') {
+      const root = this.rootOf(node)
+      if (root) this.syncPinnedFolder(root)
+      return
+    }
+    if (node.syntheticKind === 'connectionFolder') {
+      for (const child of node.children ?? []) if (!child.lost) this.reconcileNode(child, options, priority)
+      return
+    }
     node.generation++
     this.abortWithin(new Set([node.id]), 'detach')
     const state = this.state(node), deep = !!options.deep
@@ -2218,6 +2873,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     // comes back if this one stops before its first page).
     this.holdPaging(node)
     node.error = undefined
+    const pinnedOwner = this.missingPinnedOwner(node)
+    if (pinnedOwner && pinnedOwner.note?.label === '(missing)') { pinnedOwner.note = undefined; pinnedOwner.rev++ }
     if (node.load === 'error') node.load = node.children?.length ? 'loaded' : 'none'
     // A node that listed nothing has no expander. Varia's own change opens the folder on what it made; a background
     // reconcile (a probe saw a change) never opens anything: the node only gets its expander back, and lists when opened.
@@ -2349,6 +3006,8 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
         if (this.nodes.get(id) !== node) continue
         this.nodes.delete(id)
         if (node.kind === 'agent' && this.agentNodes.get(node.connectionId) === id) this.agentNodes.delete(node.connectionId)
+        const canonicalKey = this.canonicalKeyOf(node)
+        if (canonicalKey && this.canonicalNodesByKey.get(canonicalKey) === node) this.canonicalNodesByKey.delete(canonicalKey)
         const state = this.states.get(id)
         if (state) { this.timers.clearTimeout(state.loadingTimer); this.states.delete(id) }
         this.stalled.delete(id)
@@ -2371,7 +3030,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const keep = new Set<number>()
     for (let node = this.selected === undefined ? undefined : this.nodes.get(rowOwner(this.selected)); node; node = node.parent ? this.nodes.get(node.parent) : undefined) keep.add(node.id)
     const candidates: TreeNode[] = []
-    for (const node of this.nodes.values()) if (!node.expanded && node.children?.length && !keep.has(node.id)) candidates.push(node)
+    for (const node of this.nodes.values()) if (!node.expanded && !node.syntheticKind && node.children?.length && !keep.has(node.id)) candidates.push(node)
     candidates.sort((a, b) => a.lastUsed - b.lastUsed)
     for (const node of candidates) {
       if (this.size <= target) break
@@ -2386,7 +3045,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private isEligibleMultiSelectServer(id: number | undefined): boolean {
     if (id === undefined || id <= 0) return false
     const node = this.nodes.get(id)
-    if (!node || node.parent !== 0 || node.kind !== 'server' || node.lost || !this.attached(node)) return false
+    if (!node || node.kind !== 'server' || node.lost || !this.attached(node)) return false
     const connection = this.connectionOf(node.connectionId)
     return !!connection && connectionAvailable(connection)
   }
@@ -2455,7 +3114,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (!this.dirty || this.disposed) return
     this.dirty = false
     const previous = this.getSnapshot()
-    const rows = flatten(this.nodes, this.roots, previous.rows.count + 64)
+    const rows = flatten(this.nodes, this.topRoots, previous.rows.count + 64)
     const renaming = this.renameStore.getSnapshot(), renamed = renaming === undefined ? undefined : this.nodes.get(renaming)
     if (renaming !== undefined && (!renamed || renamed.lost || !this.attached(renamed) || this.rootOf(renamed)?.lost)) this.renameStore.set(undefined)
     this.pruneFilterDialog()
@@ -2469,10 +3128,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
   private updateContext(): void {
     if (this.disposed) return
     const node = this.selectedNode()
+    const target = node && !node.syntheticKind ? this.targetOf(node) : undefined
     const next: ExplorerContextState = {
-      ...selectionContextOf(node && this.targetOf(node), { filtered: !!node?.filtered, insertable: !!node && (node.kind === 'server' || this.insertable(node)) }),
+      ...selectionContextOf(target, { filtered: !!node?.filtered, insertable: !!node && !node.syntheticKind && (node.kind === 'server' || this.insertable(node)) }),
       explorerLoading: this.loader.pending > 0,
-      explorerGroupBySchema: this.grouped
+      explorerGroupBySchema: this.grouped,
+      explorerGroupConnectionsByFolder: this.groupedByFolder
     }
     const current = this.contextStore.getSnapshot()
     if ((Object.keys(next) as (keyof ExplorerContextState)[]).some(key => next[key] !== current[key])) this.contextStore.set(next)

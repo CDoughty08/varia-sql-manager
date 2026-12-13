@@ -43,9 +43,9 @@ internal sealed class AgentReader(AgentCatalog? catalog = null)
     internal Func<AgentStatement, CancellationToken, Task<AgentResult>>? TestRunUntil { get; init; }
 
     /// <summary>Runs the statements in order, each after <paramref name="prologue"/> (null for a describe, whose prologue ran as
-    /// its own command), and returns what each read or why it failed.</summary>
+    /// its own command), and returns what each read or why it failed. <paramref name="maxRows"/> narrows each statement's row cap when given.</summary>
     public async Task<(Dictionary<string, AgentResult> Results, List<AgentReadError> Errors)> ReadAsync(SqlConnection? connection, string? prologue, IReadOnlyList<AgentStatement> statements,
-        Func<AgentStatement, AgentParameter, object?> values, CancellationToken token)
+        Func<AgentStatement, AgentParameter, object?> values, CancellationToken token, int? maxRows = null)
     {
         var results = new Dictionary<string, AgentResult>(StringComparer.Ordinal);
         var errors = new List<AgentReadError>();
@@ -53,7 +53,7 @@ internal sealed class AgentReader(AgentCatalog? catalog = null)
         {
             if (!AgentSql.Known(statement)) throw new RequestException("BACKEND_ERROR", "An Agent read ran a statement the lint never checked.");
             if (!AgentSql.Callers.Any(caller => caller.Prologue == prologue)) throw new RequestException("BACKEND_ERROR", "An Agent read ran after a prologue the lint never checked.");
-            var cap = (int)catalog.Limit(statement.Cap);
+            var cap = maxRows is { } limit ? Math.Max(0, Math.Min((int)catalog.Limit(statement.Cap), limit)) : (int)catalog.Limit(statement.Cap);
             var arguments = statement.Parameters.ToDictionary(parameter => parameter.Name, parameter => values(statement, parameter), StringComparer.Ordinal);
             // SqlClient cuts a longer string to the parameter's size without a word; a bound input is refused instead.
             if (statement.Parameters.Any(parameter => parameter.Size > 0 && arguments[parameter.Name] is string text && text.Length > parameter.Size))

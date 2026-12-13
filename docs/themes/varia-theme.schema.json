@@ -1116,6 +1116,16 @@
           "description": "(VS Code) Outline of other occurrences of the symbol at the caret; none by default. Default $accent/0 (Dark #8f9cff00, Light #4453d000).",
           "markdownDescription": "(VS Code) Outline of other occurrences of the symbol at the caret; none by default. Default `$accent/0` (Dark `#8f9cff00`, Light `#4453d000`)."
         },
+        "editor.statementPreviewBg": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Soft highlight of the SQL statement at the caret while holding Ctrl+Shift (⌘⇧ on macOS), and the brief execution flash. Default Dark $accent/14, Light $accent/12 (Dark #8f9cff24, Light #4453d01f).",
+          "markdownDescription": "(Varia) Soft highlight of the SQL statement at the caret while holding Ctrl+Shift (⌘⇧ on macOS), and the brief execution flash. Default Dark `$accent/14`, Light `$accent/12` (Dark `#8f9cff24`, Light `#4453d01f`)."
+        },
+        "editor.statementPreviewPreambleBg": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Soft highlight of in-scope preamble statements (DECLARE, SET, USE, TEMP FUNCTION) included with Execute Current Statement. Default Dark $teal/12, Light $teal/10 (Dark #38bdb21f, Light #0e7c741a).",
+          "markdownDescription": "(Varia) Soft highlight of in-scope preamble statements (DECLARE, SET, USE, TEMP FUNCTION) included with Execute Current Statement. Default Dark `$teal/12`, Light `$teal/10` (Dark `#38bdb21f`, Light `#0e7c741a`)."
+        },
         "editorLineNumber.foreground": {
           "$ref": "#/definitions/value",
           "description": "(VS Code) Line numbers. Made opaque over editor.background. Default $textMuted (Dark #9298a4, Light #5c6370).",

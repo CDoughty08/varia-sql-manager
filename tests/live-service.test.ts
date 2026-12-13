@@ -598,6 +598,46 @@ describe('LiveService', () => {
     expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 2, appliedSeq: 2 })
   })
 
+  it('tracks probe view/filter clear patches (clear: ["view" | "filter"]) and pre-opened setProbe in argsState', async () => {
+    makeService()
+    const handle = service.open(spec(['debug.synthetic.table']), owner().value)
+    const fake = client.last
+    const tableDesc = (id: number) => ({ table: 0, revision: id, descriptor: descriptor(id) })
+    const sendTick = (seq: number, resorted?: boolean) => deliver(fake, {
+      type: 'live.tick', seq, sampledAt: seq * 1000,
+      samples: [{ probe: 'debug.synthetic.table', costMs: resorted ? 0 : 1, effectiveIntervalMs: 1000, ...resorted ? { resorted: true } : {}, tables: [tableDesc(seq)] }]
+    })
+
+    // Queue a probe view BEFORE live.opened arrives: applyOpened must NOT prematurely advance argsAckSeq!
+    fake.hold = true
+    handle.setProbe('debug.synthetic.table', { view: 'disabled' })
+    deliver(fake, opened(fake))
+    await settle()
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 1, appliedSeq: 0 })
+    // An unrelated tick while view update is in flight must not mark seq 1 applied.
+    sendTick(1)
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 1, appliedSeq: 0 })
+    // Acknowledge view = 'disabled', then tick -> appliedSeq reaches 1.
+    fake.held.shift()!()
+    await settle()
+    sendTick(2)
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 1, appliedSeq: 1 })
+
+    // Now clear the view (`setProbe(..., { view: undefined })`) which emits `clear: ['view']` over the wire!
+    handle.setProbe('debug.synthetic.table', { view: undefined })
+    await settle()
+    expect(fake.updates.at(-1)).toEqual({ probes: [{ probe: 'debug.synthetic.table', clear: ['view'] }] })
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 2, appliedSeq: 1 })
+    // Stale in-flight non-resorted tick before clear is acked MUST NOT advance appliedSeq!
+    sendTick(3)
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 2, appliedSeq: 1 })
+    // Acknowledge the `clear: ['view']` update, then a fresh tick advances appliedSeq to 2!
+    fake.held.shift()!()
+    await settle()
+    sendTick(4)
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 2, appliedSeq: 2 })
+  })
+
   it('gives a table the keys its tracked rows answer, its departed rows, and an append segment\'s roll and restart', async () => {
     makeService()
     const handle = service.open(spec(['debug.synthetic.table', 'debug.synthetic.log']), owner().value)

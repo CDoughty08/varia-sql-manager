@@ -39,7 +39,7 @@ describe('node identity', () => {
   it('maps each kind to its scope', () => {
     const expected: Record<KindScope, NodeKind[]> = {
       server: ['server', 'agent', 'agentJobActivity'],
-      serverObject: ['login', 'serverRole', 'credential', 'cryptographicProvider', 'audit', 'serverAuditSpecification', 'backupDevice', 'linkedServer', 'serverTrigger',
+      serverObject: ['login', 'serverRole', 'credential', 'cryptographicProvider', 'audit', 'serverAuditSpecification', 'backupDevice', 'linkedServer', 'serverTrigger', 'serverErrorLog',
         'agentJob', 'agentAlert', 'agentOperator', 'agentProxySubsystem', 'agentProxy', 'agentErrorLog'],
       database: ['database'],
       databaseObject: ['user', 'databaseRole', 'applicationRole', 'schema', 'assembly', 'asymmetricKey', 'certificate', 'symmetricKey', 'columnMasterKey', 'columnEncryptionKey',
@@ -65,8 +65,8 @@ describe('node identity', () => {
     // Generated at 74d3ab7, before ObjectRef had SSIS fields: Object Explorer keys its selection, filters and expansion by these.
     const golden = JSON.parse(readFileSync('tests/fixtures/explorer/ref-keys.json', 'utf8')) as { connectionId: string; ref: ExplorerNodeRef; key: string }[]
     expect(golden.length).toBeGreaterThan(300)
-    // Every kind and folder but the SSIS ones (S1b), SQL Server Agent's (AG-1) and BigQuery's, which came after the golden keys.
-    const later = (id: string) => id.startsWith('agent') || id.startsWith('bq')
+    // Every kind and folder but the SSIS ones (S1b), SQL Server Agent's (AG-1), BigQuery's, and Management › SQL Server Logs (QOL-15), which came after the golden keys.
+    const later = (id: string) => id.startsWith('agent') || id.startsWith('bq') || id === 'serverErrorLog' || id === 'management' || id === 'sqlServerLogs'
     expect(new Set(golden.map(entry => entry.ref.type === 'object' ? entry.ref.object.kind : entry.ref.owner.kind))).toEqual(new Set(nodeKinds.filter(kind => !kindScope(kind).startsWith('ssis') && !later(kind))))
     expect(new Set(golden.flatMap(entry => entry.ref.type === 'folder' ? [entry.ref.folder] : []))).toEqual(new Set(folderIds.filter(id => id !== 'integrationServicesCatalogs' && !id.startsWith('ssis') && !later(id))))
     for (const entry of golden) expect(refKey(entry.connectionId, entry.ref), entry.key).toBe(entry.key)
@@ -120,7 +120,7 @@ describe('node identity', () => {
   })
   it('inserts each kind\'s name in its style', () => {
     const expected: Partial<Record<NodeKind, string | undefined>> = {
-      server: undefined, returnValue: undefined, parameter: '@n',
+      server: undefined, serverErrorLog: undefined, returnValue: undefined, parameter: '@n',
       // SSIS Catalog objects are not SQL objects: dragging them inserts nothing.
       ssisCatalog: undefined, ssisFolder: undefined, ssisProject: undefined, ssisPackage: undefined, ssisEnvironment: undefined,
       // SQL Server Agent's named objects insert their name unquoted, as msdb's procedures take it (@job_name = N'…'); its other rows nothing.
@@ -259,7 +259,7 @@ describe('explorer request schemas', () => {
     rejects(nodeRefSchema, { type: 'folder', owner: { kind: 'database', name: 'db' }, folder: 'tables', extra: 1 })
     for (const folder of folderIds) expect(nodeRefSchema.safeParse({ type: 'folder', owner: { kind: 'server' }, folder }).success, folder).toBe(['databases', 'systemDatabases',
       'databaseSnapshots', 'serverSecurity', 'logins', 'serverRoles', 'credentials', 'cryptographicProviders', 'audits', 'serverAuditSpecifications', 'serverObjects',
-      'backupDevices', 'linkedServers', 'serverTriggers', 'integrationServicesCatalogs'].includes(folder))
+      'backupDevices', 'linkedServers', 'serverTriggers', 'management', 'sqlServerLogs', 'integrationServicesCatalogs'].includes(folder))
     accepts(nodeRefSchema, { type: 'folder', owner: minimal('ssisFolder'), folder: 'ssisProjects' })
     accepts(nodeRefSchema, { type: 'folder', owner: minimal('ssisFolder'), folder: 'ssisEnvironments' })
     accepts(nodeRefSchema, { type: 'folder', owner: minimal('ssisProject'), folder: 'ssisPackages' })

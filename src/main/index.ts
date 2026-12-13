@@ -51,6 +51,9 @@ import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
 import { SqlFormattingProfileStore } from './sql-formatting-profiles'
 import { InspectorVitalsStore } from './inspector-vitals-store'
+import { SuspendSnapshotStore } from './suspend-snapshot'
+import { ExplorerPinsStore } from './explorer-pins-store'
+import { ConnectionFoldersStore } from './connection-folders-store'
 import { ConnectionStore } from './connection-store'
 import { SavedPasswordStore } from './saved-passwords'
 import { ProxyCredentialStore, proxyCredentialsFile } from './proxy-credentials'
@@ -1349,6 +1352,9 @@ app.whenReady().then(async () => {
     smokeProfile
   })
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
+  const suspendSnapshots = new SuspendSnapshotStore(join(app.getPath('userData'), 'agent-suspend-snapshots.json'), { smokeProfile })
+  const explorerPins = new ExplorerPinsStore(join(app.getPath('userData'), 'explorer-pins.json'), { pathsRefused })
+  const connectionFolders = new ConnectionFoldersStore(join(app.getPath('userData'), 'connection-folders.json'), { pathsRefused })
   const formattingProfiles = new SqlFormattingProfileStore(join(app.getPath('userData'), 'sql-formatting-profiles.json'), { smokeProfile })
   const connectionStore = new ConnectionStore(join(profileDirectory, profileFiles.connections.current))
   bigQueryStore = new BigQueryConnectionStore(join(profileDirectory, profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
@@ -1982,6 +1988,13 @@ app.whenReady().then(async () => {
   handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
   handle('varia:inspector-vitals-save', value => inspectorVitals.save(value))
+  handle('varia:agent-suspend-load', () => suspendSnapshots.load())
+  handle('varia:agent-suspend-save', value => suspendSnapshots.save(value))
+  handle('varia:agent-suspend-remove', value => suspendSnapshots.remove(value))
+  handle('varia:explorer-pins-load', () => explorerPins.load())
+  handle('varia:explorer-pins-save', value => explorerPins.save(value))
+  handle('varia:connection-folders-load', () => connectionFolders.load())
+  handle('varia:connection-folders-save', value => connectionFolders.save(value))
   handle('formatting:listState', () => formattingProfiles.listState())
   handle('formatting:saveProfile', value => formattingProfiles.saveProfile(value))
   handle('formatting:deleteProfile', value => formattingProfiles.deleteProfile(value))
@@ -2182,7 +2195,7 @@ app.whenReady().then(async () => {
       // An Object Explorer load, a script, an object action, an SSIS Catalog read or write, a session's Details, a waiting
       // language lookup/completion/hover with a requestId, or a connect with a requestId is registered before it is sent, so its cancel
       // channel can always find it.
-      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' ? (validated as { requestId?: string }).requestId : undefined
+      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' ? (validated as { requestId?: string }).requestId : undefined
       const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests }, prepared.context?.requestId, languageRequestId)
       const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).

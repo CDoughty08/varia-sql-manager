@@ -3418,4 +3418,934 @@ internal static class GoogleSqlScanner
         }
         return (line, col);
     }
+
+    private enum BqPreambleKind : byte { None, Declare, SetVar, SessionSet, TempFunction }
+
+    private sealed record BqStatementInfo(
+        GoogleSqlStatement Statement,
+        int SliceStartOffset,
+        int SliceStartLine,
+        int SliceStartColumn,
+        int EndColumn,
+        BqPreambleKind PreambleKind,
+        HashSet<string> DeclaredVars,
+        HashSet<string> AssignedVars,
+        string? DefinedFunction,
+        string? DefinedTempTable,
+        HashSet<string> ReferencedIdents,
+        HashSet<string> ReferencedFunctions,
+        bool IsProcedure);
+
+    /// <summary>QOL-06: Resolves the enclosing GoogleSQL statement at the 1-based caret (<paramref name="line"/>, <paramref name="column"/>),
+    /// plus referenced bare <c>DECLARE</c> variables (distinct from external <c>@named_param</c> query parameters), pure <c>SET</c>
+    /// assignments, session <c>SET @@...</c>, and <c>CREATE TEMP FUNCTION</c> definitions. Always emits <c>DECLARE</c> statements at
+    /// the top of <c>effectiveSql</c> as GoogleSQL requires.</summary>
+    internal static ResolveStatementResult ResolveStatement(
+        string sql,
+        int line,
+        int column,
+        bool includeBatchSetPreamble = true,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(sql))
+            return new ResolveStatementResult(Providers.BigQuery, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null,
+                EffectiveSql: "", LineMap: [], Summary: "No statement", Notes: []);
+
+        if (sql.Length > StatementScopeResolver.MaxScriptCharacters)
+            return StatementScopeResolver.Refused(Providers.BigQuery, "Script exceeds statement resolver limit",
+                [$"Cannot isolate statement: script exceeds the {StatementScopeResolver.MaxScriptCharacters.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)}-character limit."]);
+
+        var scan = ScanScript(sql, sourceStartLine: 1);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (scan.Statements.Count == 0)
+            return new ResolveStatementResult(Providers.BigQuery, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null,
+                EffectiveSql: "", LineMap: [], Summary: "No statement", Notes: []);
+
+        var lineStarts = BuildLineStarts(sql);
+        var caretLine = Math.Clamp(line, 1, lineStarts.Length);
+        var caretOffset = OffsetOfLineCol(sql, lineStarts, caretLine, Math.Max(1, column));
+
+        // Precompute any directly preceding valid #Name marker for each statement in a single linear pass BEFORE choosing primaryIndex,
+        // so placing the caret directly on a #Name comment resolves the following statement (matching T-SQL) while never stealing
+        // a trailing marker from prevStmtEndLine or sweeping across blank lines / unrelated comments.
+        var stmtCount = scan.Statements.Count;
+        var sliceStartOffsets = new int[stmtCount];
+        var sliceStartLines = new int[stmtCount];
+        var sliceStartCols = new int[stmtCount];
+        var validMarkers = scan.Markers.Where(m => m.Name is not null).ToList();
+        var markerCursor = 0;
+        for (var i = 0; i < stmtCount; i++)
+        {
+            var stmt = scan.Statements[i];
+            var startOffset = stmt.StartOffset;
+            var startLine = stmt.StartLine;
+            var startCol = stmt.StartColumn;
+            if (validMarkers.Count > 0)
+            {
+                var prevEndOffset = i == 0 ? 0 : scan.Statements[i - 1].EndOffset;
+                var prevEndLine = i == 0 ? 0 : scan.Statements[i - 1].EndLine;
+                while (markerCursor < validMarkers.Count && validMarkers[markerCursor].Offset < prevEndOffset)
+                    markerCursor++;
+                var rangeStart = markerCursor;
+                while (markerCursor < validMarkers.Count && validMarkers[markerCursor].End <= stmt.StartOffset)
+                    markerCursor++;
+                var anchorOffset = stmt.StartOffset;
+                for (var mIdx = markerCursor - 1; mIdx >= rangeStart; mIdx--)
+                {
+                    var m = validMarkers[mIdx];
+                    if (stmt.StartLine > prevEndLine && m.Line == prevEndLine)
+                        break;
+                    var gap = sql.AsSpan(m.End, anchorOffset - m.End);
+                    if (!IsDirectMarkerGap(gap))
+                        break;
+                    startOffset = m.Offset;
+                    startLine = m.Line;
+                    startCol = ColumnOfOffset(lineStarts, m.Line, m.Offset);
+                    anchorOffset = m.Offset;
+                }
+            }
+            sliceStartOffsets[i] = startOffset;
+            sliceStartLines[i] = startLine;
+            sliceStartCols[i] = startCol;
+        }
+
+        // Find primaryIndex directly on scan.Statements + marker start offsets first (before per-statement tokenization) so trailing statements are never tokenized.
+        var primaryIndex = FindCaretRawStatementIndex(scan.Statements, sliceStartOffsets, caretOffset);
+
+        var infos = new BqStatementInfo[primaryIndex + 1];
+        for (var i = 0; i <= primaryIndex; i++)
+        {
+            if ((i & 0xFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var stmt = scan.Statements[i];
+            var endCol = ColumnOfOffset(lineStarts, stmt.EndLine, stmt.EndOffset);
+            infos[i] = AnalyzeGoogleSqlStatement(sql, stmt, sliceStartOffsets[i], sliceStartLines[i], sliceStartCols[i], endCol);
+        }
+
+        var primary = infos[primaryIndex];
+        var notes = new List<string>();
+
+        if (scan.Unbalanced)
+            notes.Add("Unbalanced block or quote detected; verify statement boundaries.");
+
+        if (primary.IsProcedure)
+            notes.Add("Inside routine definition — executing enclosing statement.");
+        else if (primary.Statement.Kind is "BEGIN … END" or "IF" or "LOOP" or "WHILE" or "REPEAT" or "FOR" or "CASE")
+            notes.Add("Inside scripting block — executing enclosing block.");
+
+        // Single O(P) pass: build variable/function provider maps and record impure/dynamic declarations & assignments.
+        var declaredVarScope = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var tempTableDeclLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var impureDeclareLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var impureAssignLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var varProviders = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        var funcProviders = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+
+        static void AddProvider(Dictionary<string, List<int>> map, string key, int idx)
+        {
+            if (!map.TryGetValue(key, out var list))
+            {
+                list = [];
+                map[key] = list;
+            }
+            list.Add(idx);
+        }
+
+        for (var i = 0; i < primaryIndex; i++)
+        {
+            if ((i & 0xFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var info = infos[i];
+            foreach (var v in info.DeclaredVars) declaredVarScope.Add(v);
+            if (info.DefinedTempTable is { Length: > 0 } tbl && !tempTableDeclLines.ContainsKey(tbl))
+                tempTableDeclLines[tbl] = info.Statement.StartLine;
+
+            switch (info.PreambleKind)
+            {
+                case BqPreambleKind.Declare:
+                    foreach (var v in info.DeclaredVars) AddProvider(varProviders, v, i);
+                    break;
+                case BqPreambleKind.SetVar:
+                    foreach (var v in info.AssignedVars) AddProvider(varProviders, v, i);
+                    break;
+                case BqPreambleKind.SessionSet:
+                    foreach (var v in info.AssignedVars)
+                    {
+                        if (includeBatchSetPreamble) AddProvider(varProviders, v, i);
+                        else impureAssignLines[v] = info.Statement.StartLine;
+                    }
+                    break;
+                case BqPreambleKind.TempFunction:
+                    if (info.DefinedFunction is { Length: > 0 } fn) AddProvider(funcProviders, fn, i);
+                    break;
+                case BqPreambleKind.None:
+                    foreach (var v in info.DeclaredVars) impureDeclareLines[v] = info.Statement.StartLine;
+                    foreach (var v in info.AssignedVars) impureAssignLines[v] = info.Statement.StartLine;
+                    break;
+            }
+        }
+
+        // O(K + V) worklist transitive closure over bare declared variables, pure SETs, and CREATE TEMP FUNCTIONs.
+        var neededVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var neededFuncs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var neededTempTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var varWorklist = new Queue<string>();
+        var funcWorklist = new Queue<string>();
+
+        void SeedReferences(BqStatementInfo source)
+        {
+            foreach (var ident in source.ReferencedIdents)
+            {
+                if (declaredVarScope.Contains(ident) && neededVars.Add(ident))
+                    varWorklist.Enqueue(ident);
+                if (tempTableDeclLines.ContainsKey(ident))
+                    neededTempTables.Add(ident);
+            }
+            foreach (var fn in source.ReferencedFunctions)
+            {
+                if (funcProviders.ContainsKey(fn) && neededFuncs.Add(fn))
+                    funcWorklist.Enqueue(fn);
+            }
+        }
+
+        SeedReferences(primary);
+
+        var included = new HashSet<int>();
+        if (includeBatchSetPreamble)
+        {
+            for (var i = 0; i < primaryIndex; i++)
+            {
+                if (infos[i].PreambleKind == BqPreambleKind.SessionSet)
+                {
+                    included.Add(i);
+                    if (included.Count > QueryMessages.MaxLineMapSegments)
+                    {
+                        return StatementScopeResolver.Refused(Providers.BigQuery, "Statement preamble exceeds limit",
+                            [$"Cannot isolate statement: preamble exceeded {QueryMessages.MaxLineMapSegments} segments. Select the statements to execute or run the full script."]);
+                    }
+                    SeedReferences(infos[i]);
+                    foreach (var assigned in infos[i].AssignedVars)
+                    {
+                        if (declaredVarScope.Contains(assigned) && neededVars.Add(assigned))
+                            varWorklist.Enqueue(assigned);
+                    }
+                }
+            }
+        }
+
+        var worklistSteps = 0;
+        while (varWorklist.Count > 0 || funcWorklist.Count > 0)
+        {
+            if ((++worklistSteps & 0xFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (varWorklist.Count > 0)
+            {
+                var varName = varWorklist.Dequeue();
+                if (!varProviders.TryGetValue(varName, out var candidates)) continue;
+                foreach (var idx in candidates)
+                {
+                    if (!included.Add(idx)) continue;
+                    if (included.Count > QueryMessages.MaxLineMapSegments)
+                    {
+                        return StatementScopeResolver.Refused(Providers.BigQuery, "Statement preamble exceeds limit",
+                            [$"Cannot isolate statement: preamble exceeded {QueryMessages.MaxLineMapSegments} segments. Select the statements to execute or run the full script."]);
+                    }
+                    SeedReferences(infos[idx]);
+                }
+            }
+            else
+            {
+                var fnName = funcWorklist.Dequeue();
+                if (!funcProviders.TryGetValue(fnName, out var candidates)) continue;
+                foreach (var idx in candidates)
+                {
+                    if (!included.Add(idx)) continue;
+                    if (included.Count > QueryMessages.MaxLineMapSegments)
+                    {
+                        return StatementScopeResolver.Refused(Providers.BigQuery, "Statement preamble exceeds limit",
+                            [$"Cannot isolate statement: preamble exceeded {QueryMessages.MaxLineMapSegments} segments. Select the statements to execute or run the full script."]);
+                    }
+                    SeedReferences(infos[idx]);
+                }
+            }
+        }
+
+        // Fail closed whenever any needed variable has an impure DECLARE or unreplayable/conditional SET before the primary
+        // so DML/queries never execute with stale or missing variable values.
+        var refusalReasons = new List<string>();
+        foreach (var varName in neededVars.OrderBy(v => v, StringComparer.OrdinalIgnoreCase))
+        {
+            if (refusalReasons.Count >= 32) break;
+            if (impureDeclareLines.TryGetValue(varName, out var declLine))
+                refusalReasons.Add($"Cannot isolate statement: {varName} is initialized by a query or side-effecting expression at line {declLine} (not replayed). Run the full script or select the statements to execute.");
+            else if (impureAssignLines.TryGetValue(varName, out var assignLine))
+                refusalReasons.Add($"Cannot isolate statement: {varName} is assigned dynamically at line {assignLine} (not replayed). Run the full script or select the statements to execute.");
+        }
+        // Fail closed when earlier statements in this script were omitted and the primary statement itself reads
+        // statement-outcome system variables (e.g. @@row_count, @@error.*, @@last_job_id, @@script.*).
+        if (included.Count < primaryIndex && !primary.IsProcedure)
+        {
+            var primarySlice = sql.Substring(primary.Statement.StartOffset, primary.Statement.EndOffset - primary.Statement.StartOffset);
+            foreach (var sysVar in CollectStatefulSystemVariables(primarySlice).OrderBy(v => v, StringComparer.OrdinalIgnoreCase))
+            {
+                if (refusalReasons.Count >= 32) break;
+                refusalReasons.Add($"Cannot isolate statement: depends on {sysVar} from earlier statements in this script (not replayed). Run the full script or select the statements to execute.");
+            }
+        }
+        if (refusalReasons.Count > 0)
+            return StatementScopeResolver.Refused(Providers.BigQuery, "Cannot isolate statement", refusalReasons);
+
+        if (neededTempTables.Count > 0)
+        {
+            foreach (var tbl in neededTempTables.OrderBy(t => tempTableDeclLines[t]))
+            {
+                if (notes.Count >= 32) break;
+                notes.Add($"Uses temp table {tbl} from line {tempTableDeclLines[tbl]}.");
+            }
+        }
+
+        // Source-ordered preamble ranges for Monaco decorations.
+        var sortedIncluded = included.OrderBy(idx => idx).ToList();
+        var preambleRanges = new List<StatementRange>(sortedIncluded.Count);
+        int declareCount = 0, setCount = 0, funcCount = 0;
+        foreach (var idx in sortedIncluded)
+        {
+            var info = infos[idx];
+            var kind = info.PreambleKind switch
+            {
+                BqPreambleKind.Declare => "DECLARE",
+                BqPreambleKind.SetVar or BqPreambleKind.SessionSet => "SET",
+                BqPreambleKind.TempFunction => "TEMP FUNCTION",
+                _ => "PREAMBLE"
+            };
+            if (info.PreambleKind == BqPreambleKind.Declare) declareCount++;
+            else if (info.PreambleKind is BqPreambleKind.SetVar or BqPreambleKind.SessionSet) setCount++;
+            else if (info.PreambleKind == BqPreambleKind.TempFunction) funcCount++;
+            preambleRanges.Add(new StatementRange(info.SliceStartLine, info.SliceStartColumn, info.Statement.EndLine, info.EndColumn, kind));
+        }
+
+        // GoogleSQL requires ALL DECLARE statements at the very top of a script before any SET / CREATE TEMP / SELECT.
+        var emitOrder = new List<int>(sortedIncluded.Count + 1);
+        foreach (var idx in sortedIncluded)
+            if (infos[idx].PreambleKind == BqPreambleKind.Declare) emitOrder.Add(idx);
+        foreach (var idx in sortedIncluded)
+            if (infos[idx].PreambleKind != BqPreambleKind.Declare) emitOrder.Add(idx);
+        emitOrder.Add(primaryIndex);
+
+        var (effectiveSql, lineMap) = StatementScopeResolver.BuildEffectiveSqlAndLineMap(
+            sql,
+            emitOrder,
+            (idx, _) =>
+            {
+                var info = infos[idx];
+                var slice = sql.Substring(info.SliceStartOffset, info.Statement.EndOffset - info.SliceStartOffset);
+                var needsSemicolon = idx != primaryIndex && !slice.TrimEnd().EndsWith(';');
+                if (needsSemicolon) slice += ";";
+                return (slice, info.SliceStartLine, info.SliceStartColumn);
+            });
+
+        if (lineMap.Count > QueryMessages.MaxLineMapSegments || preambleRanges.Count > QueryMessages.MaxLineMapSegments)
+            return StatementScopeResolver.Refused(Providers.BigQuery, "Statement preamble exceeds limit",
+                [$"Cannot isolate statement: preamble exceeded {QueryMessages.MaxLineMapSegments} segments. Select the statements to execute or run the full script."]);
+
+        var firstStmt = scan.Statements[0];
+        var lastStmt = scan.Statements[^1];
+        var lastEndCol = ColumnOfOffset(lineStarts, lastStmt.EndLine, lastStmt.EndOffset);
+        var batchRange = new StatementRange(firstStmt.StartLine, firstStmt.StartColumn, lastStmt.EndLine, lastEndCol, "SCRIPT");
+        var primaryRange = new StatementRange(primary.SliceStartLine, primary.SliceStartColumn, primary.Statement.EndLine, primary.EndColumn, primary.Statement.Kind);
+
+        var isSingle = preambleRanges.Count == 0 && IsSingleQuery(effectiveSql);
+        var summary = StatementScopeResolver.FormatSummary(primaryRange, declareCount, setCount, 0, funcCount, 0);
+        return new ResolveStatementResult(
+            Providers.BigQuery,
+            Found: true,
+            PrimaryRange: primaryRange,
+            PreambleRanges: preambleRanges,
+            BatchRange: batchRange,
+            EffectiveSql: effectiveSql,
+            LineMap: lineMap,
+            Summary: summary,
+            Notes: notes,
+            IsSingleQuery: isSingle,
+            FallbackToBatch: false);
+    }
+
+    private static int[] BuildLineStarts(string sql)
+    {
+        var starts = new List<int> { 0 };
+        for (var i = 0; i < sql.Length; i++)
+        {
+            if (sql[i] == '\r')
+            {
+                if (i + 1 < sql.Length && sql[i + 1] == '\n') i++;
+                starts.Add(i + 1);
+            }
+            else if (sql[i] == '\n')
+            {
+                starts.Add(i + 1);
+            }
+        }
+        return [.. starts];
+    }
+
+    private static int OffsetOfLineCol(string sql, int[] lineStarts, int line, int column)
+    {
+        var start = lineStarts[Math.Clamp(line - 1, 0, lineStarts.Length - 1)];
+        var nextLineStart = line < lineStarts.Length ? lineStarts[line] : sql.Length;
+        var lineEnd = nextLineStart;
+        if (lineEnd > start && sql[lineEnd - 1] == '\n') lineEnd--;
+        if (lineEnd > start && sql[lineEnd - 1] == '\r') lineEnd--;
+        return Math.Min(start + Math.Max(0, column - 1), lineEnd);
+    }
+
+    private static int ColumnOfOffset(int[] lineStarts, int line, int offset)
+    {
+        var start = lineStarts[Math.Clamp(line - 1, 0, lineStarts.Length - 1)];
+        return Math.Max(1, offset - start + 1);
+    }
+
+    private static bool IsDirectMarkerGap(ReadOnlySpan<char> gap)
+    {
+        var lineBreaks = 0;
+        for (var i = 0; i < gap.Length; i++)
+        {
+            var c = gap[i];
+            if (c == '\r')
+            {
+                if (i + 1 < gap.Length && gap[i + 1] == '\n') i++;
+                if (++lineBreaks > 1) return false;
+            }
+            else if (c == '\n')
+            {
+                if (++lineBreaks > 1) return false;
+            }
+            else if (!char.IsWhiteSpace(c))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int FindCaretRawStatementIndex(IReadOnlyList<GoogleSqlStatement> statements, int[] sliceStartOffsets, int caretOffset)
+    {
+        var preceding = -1;
+        for (var i = 0; i < statements.Count; i++)
+        {
+            var startOffset = sliceStartOffsets[i];
+            var endOffset = statements[i].EndOffset;
+            if (caretOffset >= startOffset && caretOffset <= endOffset)
+                return i;
+            if (startOffset <= caretOffset)
+                preceding = i;
+        }
+        return preceding >= 0 ? preceding : 0;
+    }
+
+    private static BqStatementInfo AnalyzeGoogleSqlStatement(
+        string sql,
+        GoogleSqlStatement stmt,
+        int sliceStartOffset,
+        int sliceStartLine,
+        int sliceStartCol,
+        int endCol)
+    {
+        var slice = sql.Substring(stmt.StartOffset, stmt.EndOffset - stmt.StartOffset);
+        var declaredVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var assignedVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var refIdents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var refFuncs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var preambleKind = BqPreambleKind.None;
+        string? definedFunction = null;
+        string? definedTempTable = null;
+        var isProcedure = false;
+
+        if (!TryTokenizeStrict(slice, out var tokens, out _, out _) || tokens.Count == 0)
+            return new BqStatementInfo(stmt, sliceStartOffset, sliceStartLine, sliceStartCol, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+
+        // Trim trailing semicolons from token view.
+        var count = tokens.Count;
+        while (count > 0 && tokens[count - 1].Kind == StrictKind.Semicolon) count--;
+        if (count == 0)
+            return new BqStatementInfo(stmt, sliceStartOffset, sliceStartLine, sliceStartCol, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+
+        static string UnquoteIdent(string text, StrictToken tok)
+        {
+            var raw = text.Substring(tok.Start, tok.Length);
+            if (tok.Kind == StrictKind.QuotedIdentifier && raw.Length >= 2 && raw[0] == '`' && raw[^1] == '`')
+                return raw[1..^1].Replace("\\`", "`", StringComparison.Ordinal);
+            return raw;
+        }
+
+        void CollectRefs(int fromIndex, int toIndex)
+        {
+            for (var i = fromIndex; i < toIndex; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Kind is not (StrictKind.Word or StrictKind.QuotedIdentifier)) continue;
+                // Tokens preceded by '.' are member/table-qualified parts, except _SESSION.<tempTable> and temp.<fn>().
+                if (i > fromIndex && IsStrictChar(slice, tokens[i - 1], '.'))
+                {
+                    if (i >= fromIndex + 2 && tokens[i - 2].Kind == StrictKind.Word)
+                    {
+                        if (IsStrict(slice, tokens[i - 2], "_SESSION"))
+                            refIdents.Add(UnquoteIdent(slice, tok));
+                        else if (IsStrict(slice, tokens[i - 2], "TEMP") && i + 1 < toIndex && tokens[i + 1].Kind == StrictKind.OpenParen)
+                            refFuncs.Add(UnquoteIdent(slice, tok));
+                    }
+                    continue;
+                }
+                var name = UnquoteIdent(slice, tok);
+                if (i + 1 < toIndex && tokens[i + 1].Kind == StrictKind.OpenParen)
+                    refFuncs.Add(name);
+                else
+                    refIdents.Add(name);
+            }
+        }
+
+        void CollectNestedAssignments(int fromIndex, int toIndex)
+        {
+            // Detect nested `SET x = ...`, `SET (x, y) = ...`, `EXECUTE IMMEDIATE ... INTO x, y`, and `CALL proc(..., var)` OUT/INOUT args.
+            for (var i = fromIndex; i < toIndex; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Kind != StrictKind.Word) continue;
+                if (IsStrict(slice, tok, "SET") && i + 2 < toIndex)
+                {
+                    // Only treat SET as a script variable assignment at statement-start position (never UPDATE tbl SET col = ...).
+                    var isStmtStart = i == fromIndex
+                        || tokens[i - 1].Kind == StrictKind.Semicolon
+                        || (tokens[i - 1].Kind == StrictKind.Word && (
+                            IsStrict(slice, tokens[i - 1], "THEN")
+                            || IsStrict(slice, tokens[i - 1], "ELSE")
+                            || IsStrict(slice, tokens[i - 1], "DO")
+                            || IsStrict(slice, tokens[i - 1], "LOOP")
+                            || IsStrict(slice, tokens[i - 1], "BEGIN")
+                            || IsStrict(slice, tokens[i - 1], "REPEAT")
+                            || IsStrict(slice, tokens[i - 1], "END")));
+                    if (!isStmtStart) continue;
+                    var next = tokens[i + 1];
+                    if (next.Kind is StrictKind.Word or StrictKind.QuotedIdentifier && IsStrictChar(slice, tokens[i + 2], '='))
+                    {
+                        assignedVars.Add(UnquoteIdent(slice, next));
+                    }
+                    else if (next.Kind == StrictKind.OpenParen)
+                    {
+                        var p = i + 2;
+                        var tupleVars = new List<string>();
+                        while (p < toIndex && tokens[p].Kind != StrictKind.CloseParen)
+                        {
+                            if (tokens[p].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                                tupleVars.Add(UnquoteIdent(slice, tokens[p]));
+                            p++;
+                        }
+                        if (p + 1 < toIndex && tokens[p].Kind == StrictKind.CloseParen && IsStrictChar(slice, tokens[p + 1], '='))
+                        {
+                            foreach (var tv in tupleVars) assignedVars.Add(tv);
+                        }
+                    }
+                }
+                else if (IsStrict(slice, tok, "CALL") && i + 2 < toIndex)
+                {
+                    // Walk procedure name (`proj.ds.proc(...)`) to its argument list and record any top-level bare variable arguments (OUT/INOUT).
+                    var p = i + 1;
+                    while (p < toIndex && (tokens[p].Kind is StrictKind.Word or StrictKind.QuotedIdentifier || IsStrictChar(slice, tokens[p], '.')))
+                        p++;
+                    if (p < toIndex && tokens[p].Kind == StrictKind.OpenParen)
+                    {
+                        var argDepth = 1;
+                        p++;
+                        while (p < toIndex && argDepth > 0)
+                        {
+                            var at = tokens[p];
+                            if (at.Kind == StrictKind.OpenParen)
+                            {
+                                argDepth++;
+                            }
+                            else if (at.Kind == StrictKind.CloseParen)
+                            {
+                                argDepth--;
+                            }
+                            else if (argDepth == 1 && at.Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                            {
+                                var boundedLeft = tokens[p - 1].Kind == StrictKind.OpenParen || IsStrictChar(slice, tokens[p - 1], ',');
+                                var boundedRight = p + 1 < toIndex && (tokens[p + 1].Kind == StrictKind.CloseParen || IsStrictChar(slice, tokens[p + 1], ','));
+                                if (boundedLeft && boundedRight)
+                                    assignedVars.Add(UnquoteIdent(slice, at));
+                            }
+                            p++;
+                        }
+                    }
+                }
+                else if (IsStrict(slice, tok, "INTO") && i + 1 < toIndex
+                    && !(i > fromIndex && tokens[i - 1].Kind == StrictKind.Word
+                        && (IsStrict(slice, tokens[i - 1], "INSERT") || IsStrict(slice, tokens[i - 1], "MERGE"))))
+                {
+                    var p = i + 1;
+                    while (p < toIndex && tokens[p].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                    {
+                        assignedVars.Add(UnquoteIdent(slice, tokens[p]));
+                        p++;
+                        if (p < toIndex && IsStrictChar(slice, tokens[p], ',')) { p++; continue; }
+                        break;
+                    }
+                }
+            }
+        }
+
+        static bool IsImpureExprAt(string text, List<StrictToken> toks, int idx)
+        {
+            var tok = toks[idx];
+            if (tok.Kind == StrictKind.SystemVariable) return true;
+            if (tok.Kind is StrictKind.Word or StrictKind.QuotedIdentifier
+                && idx >= 2
+                && IsStrictChar(text, toks[idx - 1], '.')
+                && idx + 1 < toks.Count
+                && toks[idx + 1].Kind == StrictKind.OpenParen)
+            {
+                var isTempQualified = toks[idx - 2].Kind == StrictKind.Word
+                    && IsStrict(text, toks[idx - 2], "TEMP")
+                    && !(idx >= 3 && IsStrictChar(text, toks[idx - 3], '.'));
+                if (!isTempQualified) return true;
+            }
+            if (tok.Kind != StrictKind.Word) return false;
+            if (IsStrict(text, tok, "SELECT")
+                || IsStrict(text, tok, "WITH")
+                || IsStrict(text, tok, "EXECUTE")
+                || IsStrict(text, tok, "CALL"))
+                return true;
+            // Pipe subqueries start with FROM immediately after '(' (e.g. `(FROM ds.t |> ...)` or `ARRAY(FROM ds.t |> ...)`),
+            // whereas EXTRACT(YEAR FROM ...), TRIM('x' FROM s), SUBSTRING(s FROM 2 FOR 3), and IS DISTINCT FROM are pure.
+            return IsStrict(text, tok, "FROM") && idx > 0 && toks[idx - 1].Kind == StrictKind.OpenParen;
+        }
+
+        var first = tokens[0];
+        if (first.Kind == StrictKind.Word && IsStrict(slice, first, "DECLARE"))
+        {
+            // DECLARE name [, name ...] [type] [DEFAULT expr]
+            var pos = 1;
+            var defaultIdx = -1;
+            for (var i = 1; i < count; i++)
+            {
+                if (tokens[i].Depth == 0 && tokens[i].Kind == StrictKind.Word && IsStrict(slice, tokens[i], "DEFAULT"))
+                {
+                    defaultIdx = i;
+                    break;
+                }
+            }
+            var limit = defaultIdx >= 0 ? defaultIdx : count;
+            while (pos < limit)
+            {
+                var tok = tokens[pos];
+                if (tok.Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                {
+                    declaredVars.Add(UnquoteIdent(slice, tok));
+                    pos++;
+                    if (pos < limit && IsStrictChar(slice, tokens[pos], ',')) { pos++; continue; }
+                }
+                break;
+            }
+            var hasSubqueryOrSideEffect = false;
+            if (defaultIdx >= 0)
+            {
+                for (var i = defaultIdx + 1; i < count; i++)
+                {
+                    if (IsImpureExprAt(slice, tokens, i))
+                    {
+                        hasSubqueryOrSideEffect = true;
+                        break;
+                    }
+                }
+                CollectRefs(defaultIdx + 1, count);
+            }
+            if (declaredVars.Count > 0 && !hasSubqueryOrSideEffect)
+                preambleKind = BqPreambleKind.Declare;
+            return new BqStatementInfo(stmt, sliceStartOffset, sliceStartLine, sliceStartCol, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+        }
+
+        if (first.Kind == StrictKind.Word && IsStrict(slice, first, "SET"))
+        {
+            // Find top-level '='
+            var eqIdx = -1;
+            for (var i = 1; i < count; i++)
+            {
+                if (tokens[i].Depth == 0 && IsStrictChar(slice, tokens[i], '=')) { eqIdx = i; break; }
+            }
+            if (eqIdx > 1)
+            {
+                var isSessionSet = false;
+                for (var i = 1; i < eqIdx; i++)
+                {
+                    if (tokens[i].Kind == StrictKind.SystemVariable)
+                        isSessionSet = true;
+                    else if (tokens[i].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                        assignedVars.Add(UnquoteIdent(slice, tokens[i]));
+                }
+                var pure = true;
+                for (var i = eqIdx + 1; i < count; i++)
+                {
+                    if (IsImpureExprAt(slice, tokens, i))
+                    {
+                        pure = false;
+                        break;
+                    }
+                }
+                CollectRefs(eqIdx + 1, count);
+                if (pure)
+                    preambleKind = isSessionSet ? BqPreambleKind.SessionSet : assignedVars.Count > 0 ? BqPreambleKind.SetVar : BqPreambleKind.None;
+            }
+            return new BqStatementInfo(stmt, sliceStartOffset, sliceStartLine, sliceStartCol, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+        }
+
+        if (first.Kind == StrictKind.Word && IsStrict(slice, first, "CREATE"))
+        {
+            var pos = 1;
+            if (pos + 1 < count && tokens[pos].Kind == StrictKind.Word && IsStrict(slice, tokens[pos], "OR")
+                && tokens[pos + 1].Kind == StrictKind.Word && IsStrict(slice, tokens[pos + 1], "REPLACE"))
+                pos += 2;
+            var isTemp = false;
+            if (pos < count && tokens[pos].Kind == StrictKind.Word && (IsStrict(slice, tokens[pos], "TEMP") || IsStrict(slice, tokens[pos], "TEMPORARY")))
+            {
+                isTemp = true;
+                pos++;
+            }
+            if (pos < count && tokens[pos].Kind == StrictKind.Word && IsStrict(slice, tokens[pos], "PROCEDURE"))
+            {
+                isProcedure = true;
+                CollectRefs(pos + 1, count);
+                return new BqStatementInfo(stmt, sliceStartOffset, sliceStartLine, sliceStartCol, endCol, BqPreambleKind.None, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+            }
+            if (isTemp)
+            {
+                // CREATE [OR REPLACE] TEMP [TABLE] FUNCTION [IF NOT EXISTS] name(...)
+                var isTableFunc = pos + 1 < count && tokens[pos].Kind == StrictKind.Word && IsStrict(slice, tokens[pos], "TABLE")
+                    && tokens[pos + 1].Kind == StrictKind.Word && IsStrict(slice, tokens[pos + 1], "FUNCTION");
+                var isFunc = isTableFunc || (pos < count && tokens[pos].Kind == StrictKind.Word && IsStrict(slice, tokens[pos], "FUNCTION"));
+                if (isFunc)
+                {
+                    pos += isTableFunc ? 2 : 1;
+                    if (pos + 2 < count && IsStrict(slice, tokens[pos], "IF") && IsStrict(slice, tokens[pos + 1], "NOT") && IsStrict(slice, tokens[pos + 2], "EXISTS"))
+                        pos += 3;
+                    if (pos < count && tokens[pos].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                    {
+                        var fnName = UnquoteIdent(slice, tokens[pos]);
+                        // Skip optional qualifier (e.g. temp.fnName)
+                        if (pos + 2 < count && IsStrictChar(slice, tokens[pos + 1], '.') && tokens[pos + 2].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                        {
+                            fnName = UnquoteIdent(slice, tokens[pos + 2]);
+                            pos += 2;
+                        }
+                        definedFunction = fnName;
+                        preambleKind = BqPreambleKind.TempFunction;
+                        CollectRefs(pos + 1, count);
+                        refFuncs.Remove(fnName);
+                    }
+                    return new BqStatementInfo(stmt, sliceStartOffset, sliceStartLine, sliceStartCol, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+                }
+
+                // CREATE [OR REPLACE] TEMP TABLE [IF NOT EXISTS] name ... (recorded for calm notes; never replayed)
+                if (pos < count && tokens[pos].Kind == StrictKind.Word && IsStrict(slice, tokens[pos], "TABLE"))
+                {
+                    pos++;
+                    if (pos + 2 < count && IsStrict(slice, tokens[pos], "IF") && IsStrict(slice, tokens[pos + 1], "NOT") && IsStrict(slice, tokens[pos + 2], "EXISTS"))
+                        pos += 3;
+                    if (pos < count && tokens[pos].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                    {
+                        var tblName = UnquoteIdent(slice, tokens[pos]);
+                        if (pos + 2 < count && IsStrictChar(slice, tokens[pos + 1], '.') && tokens[pos + 2].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                        {
+                            tblName = UnquoteIdent(slice, tokens[pos + 2]);
+                            pos += 2;
+                        }
+                        definedTempTable = tblName;
+                        CollectRefs(pos + 1, count);
+                        refIdents.Remove(tblName);
+                    }
+                    return new BqStatementInfo(stmt, sliceStartOffset, sliceStartLine, sliceStartCol, endCol, BqPreambleKind.None, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+                }
+            }
+        }
+
+        CollectRefs(0, count);
+        CollectNestedAssignments(0, count);
+        return new BqStatementInfo(stmt, sliceStartOffset, sliceStartLine, sliceStartCol, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+    }
+
+    private enum BqExceptionBlockKind : byte { BeginBody, BeginException, If, Loop, While, Repeat, For, CaseStmt, CaseExpr }
+
+    private static BqExceptionBlockKind? EndExceptionBlock(string sql, StrictToken token)
+    {
+        if (IsStrict(sql, token, "IF")) return BqExceptionBlockKind.If;
+        if (IsStrict(sql, token, "CASE")) return BqExceptionBlockKind.CaseStmt;
+        if (IsStrict(sql, token, "LOOP")) return BqExceptionBlockKind.Loop;
+        if (IsStrict(sql, token, "WHILE")) return BqExceptionBlockKind.While;
+        if (IsStrict(sql, token, "REPEAT")) return BqExceptionBlockKind.Repeat;
+        if (IsStrict(sql, token, "FOR")) return BqExceptionBlockKind.For;
+        return null;
+    }
+
+    private static HashSet<string> CollectStatefulSystemVariables(string slice)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (slice.IndexOf("@@", StringComparison.Ordinal) < 0)
+            return result;
+
+        if (!TryTokenizeStrict(slice, out var tokens, out _, out _))
+        {
+            var loose = Tokens(slice);
+            for (var i = 0; i < loose.Count; i++)
+            {
+                var tok = loose[i];
+                if (tok.Kind == Kind.Word && tok.Start >= 2 && slice[tok.Start - 1] == '@' && slice[tok.Start - 2] == '@')
+                {
+                    var end = tok.Start + tok.Length;
+                    while (end + 1 < slice.Length && slice[end] == '.' && (char.IsAsciiLetter(slice[end + 1]) || slice[end + 1] == '_'))
+                    {
+                        end++;
+                        while (end < slice.Length && (char.IsAsciiLetterOrDigit(slice[end]) || slice[end] == '_')) end++;
+                    }
+                    var sysVar = slice[(tok.Start - 2)..end];
+                    if (IsStatefulBigQuerySystemVariable(sysVar, inExceptionHandler: false))
+                        result.Add(sysVar.ToLowerInvariant());
+                }
+            }
+            return result;
+        }
+
+        // Mirror ScanScript's statement-start + Depth==0 + CaseStmt/CaseExpr discipline so non-reserved column/alias
+        // identifiers (`begin`, `exception`, `END loop`) cannot spoof or leak EXCEPTION handler scope.
+        var blocks = new Stack<BqExceptionBlockKind>();
+        var exceptionDepth = 0;
+        var atStatementStart = true;
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var tok = tokens[i];
+            if (tok.Kind == StrictKind.SystemVariable)
+            {
+                var sysVar = slice.Substring(tok.Start, tok.Length);
+                if (IsStatefulBigQuerySystemVariable(sysVar, inExceptionHandler: exceptionDepth > 0))
+                    result.Add(sysVar.ToLowerInvariant());
+                atStatementStart = false;
+                continue;
+            }
+
+            if (tok.Kind == StrictKind.Semicolon)
+            {
+                atStatementStart = true;
+                continue;
+            }
+
+            if (tok.Kind != StrictKind.Word)
+            {
+                atStatementStart = false;
+                continue;
+            }
+
+            // Label on a procedural statement (`my_label: BEGIN ...` or `my_label: LOOP ...`): keep atStatementStart true.
+            if (tok.Depth == 0 && atStatementStart && i + 1 < tokens.Count && IsStrictChar(slice, tokens[i + 1], ':'))
+            {
+                i++;
+                continue;
+            }
+
+            if (tok.Depth > 0 || IsStrictQualifiedWord(slice, tokens, i))
+            {
+                atStatementStart = false;
+                continue;
+            }
+
+            if (IsStrict(slice, tok, "BEGIN"))
+            {
+                var nextIsTx = i + 1 < tokens.Count
+                    && tokens[i + 1].Kind == StrictKind.Word
+                    && (IsStrict(slice, tokens[i + 1], "TRANSACTION") || IsStrict(slice, tokens[i + 1], "TRAN"))
+                    && !(i + 2 < tokens.Count && IsStrictChar(slice, tokens[i + 2], ':'));
+                if (atStatementStart && !nextIsTx)
+                {
+                    blocks.Push(BqExceptionBlockKind.BeginBody);
+                    atStatementStart = true;
+                }
+                else
+                {
+                    atStatementStart = false;
+                }
+            }
+            else if (atStatementStart
+                && IsStrict(slice, tok, "EXCEPTION")
+                && blocks.TryPeek(out var exTop) && exTop == BqExceptionBlockKind.BeginBody
+                && i + 3 < tokens.Count
+                && tokens[i + 1].Kind == StrictKind.Word && IsStrict(slice, tokens[i + 1], "WHEN")
+                && tokens[i + 2].Kind == StrictKind.Word && IsStrict(slice, tokens[i + 2], "ERROR")
+                && tokens[i + 3].Kind == StrictKind.Word && IsStrict(slice, tokens[i + 3], "THEN"))
+            {
+                blocks.Pop();
+                blocks.Push(BqExceptionBlockKind.BeginException);
+                exceptionDepth++;
+                i += 3;
+                atStatementStart = true;
+            }
+            else if (atStatementStart && IsStrict(slice, tok, "IF")) { blocks.Push(BqExceptionBlockKind.If); atStatementStart = false; }
+            else if (atStatementStart && IsStrict(slice, tok, "LOOP")) { blocks.Push(BqExceptionBlockKind.Loop); atStatementStart = true; }
+            else if (atStatementStart && IsStrict(slice, tok, "WHILE")) { blocks.Push(BqExceptionBlockKind.While); atStatementStart = false; }
+            else if (atStatementStart && IsStrict(slice, tok, "REPEAT")) { blocks.Push(BqExceptionBlockKind.Repeat); atStatementStart = true; }
+            else if (atStatementStart && IsStrict(slice, tok, "FOR")) { blocks.Push(BqExceptionBlockKind.For); atStatementStart = false; }
+            else if (IsStrict(slice, tok, "CASE"))
+            {
+                blocks.Push(atStatementStart ? BqExceptionBlockKind.CaseStmt : BqExceptionBlockKind.CaseExpr);
+                atStatementStart = false;
+            }
+            else if (IsStrict(slice, tok, "THEN"))
+            {
+                atStatementStart = blocks.TryPeek(out var thenTop) && thenTop is BqExceptionBlockKind.If or BqExceptionBlockKind.CaseStmt;
+            }
+            else if (IsStrict(slice, tok, "ELSE"))
+            {
+                atStatementStart = blocks.TryPeek(out var elseTop) && elseTop is BqExceptionBlockKind.If or BqExceptionBlockKind.CaseStmt;
+            }
+            else if (IsStrict(slice, tok, "DO"))
+            {
+                atStatementStart = blocks.TryPeek(out var doTop) && doTop is BqExceptionBlockKind.While or BqExceptionBlockKind.For;
+            }
+            else if (IsStrict(slice, tok, "END"))
+            {
+                // A CASE expression always closes with bare END, even when followed by a non-reserved alias (e.g. "END loop").
+                if (blocks.TryPeek(out var top) && top == BqExceptionBlockKind.CaseExpr)
+                {
+                    blocks.Pop();
+                }
+                else if (i + 1 < tokens.Count && tokens[i + 1].Kind == StrictKind.Word && EndExceptionBlock(slice, tokens[i + 1]) is { } expected)
+                {
+                    if (blocks.TryPeek(out top) && top == expected) blocks.Pop();
+                    i++;
+                }
+                else if (blocks.TryPeek(out top) && top is BqExceptionBlockKind.BeginBody or BqExceptionBlockKind.BeginException)
+                {
+                    if (blocks.Pop() == BqExceptionBlockKind.BeginException)
+                        exceptionDepth--;
+                }
+                atStatementStart = false;
+            }
+            else
+            {
+                atStatementStart = false;
+            }
+        }
+
+        return result;
+    }
+
+    private static bool IsStatefulBigQuerySystemVariable(string sysVar, bool inExceptionHandler)
+    {
+        if (string.Equals(sysVar, "@@row_count", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(sysVar, "@@last_job_id", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(sysVar, "@@script", StringComparison.OrdinalIgnoreCase)
+            || sysVar.StartsWith("@@script.", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!inExceptionHandler
+            && (string.Equals(sysVar, "@@error", StringComparison.OrdinalIgnoreCase)
+                || sysVar.StartsWith("@@error.", StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        return false;
+    }
 }

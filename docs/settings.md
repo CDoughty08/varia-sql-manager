@@ -31,6 +31,7 @@ those declarations.
     - General (`textEditor.googleSql.general`)
   - Monaco Advanced (`textEditor.monacoAdvanced`)
 - Query Execution
+  - General (`queryExecution.general`)
   - SQL Server
     - General (`queryExecution.sqlServer.general`)
     - Advanced (`queryExecution.sqlServer.advanced`)
@@ -115,9 +116,9 @@ How Varia SQL Manager finds, downloads and installs new releases.
 
 ### Environment › Live Data
 
-Live views, such as the Activity Monitor: when they pause while hidden, and how much chart history they keep.
+Live views, such as the Activity Monitor and Fleet Job Activity: when they pause while hidden, how much chart history they keep, and Fleet polling bounds.
 
-Sections: **Hidden views** (Live views in tabs that are not shown, or in a minimized window), **Object Explorer**, **Charts**.
+Sections: **Hidden views** (Live views in tabs that are not shown, or in a minimized window), **Object Explorer**, **Charts**, **Fleet Job Activity** (Live-subscription cap and polling interval for Fleet Job Activity Monitor).
 
 | Section | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -126,6 +127,8 @@ Sections: **Hidden views** (Live views in tabs that are not shown, or in a minim
 | Hidden views | `liveData.stopAfterHiddenMinutes` | Stop after hidden for | Integer 1–60 minutes | 5 minutes | All | At once | How long a paused, hidden live view keeps its subscription before it ends it and frees what the backend holds for it. Showing the view again starts a new subscription; its history is kept. Greyed while `liveData.pauseWhenHidden` is False. |
 | Object Explorer | `liveData.explorerStatus` | Show live status in Object Explorer | Boolean | True | All | At once | While Object Explorer shows, reads each connected server's database states, restore progress, running SQL Server Agent jobs and availability group health every few seconds, on one session of its own per server, and each BigQuery connection's running jobs (a free job listing, never a query), and shows them as chips on the nodes. It pauses while Object Explorer or the window is hidden, and never reloads the tree. While it is False, nodes show only what their list said when it loaded. |
 | Charts | `liveData.historyMinutes` | Keep chart history for | Integer 5–120 minutes | 60 minutes | All | At once | How far back each live view's charts reach. History is kept in memory only (at most 7,200 samples a chart, 4 MiB a view and 32 MiB in all; the newest samples are kept), never on disk, and is lost when the window reloads. |
+| Fleet Job Activity | `liveData.fleetMaxServers` | Max active servers | Integer 1–24 servers | 16 servers | All | At once | Maximum number of connected Agent-capable SQL Servers that Fleet Job Activity Monitor subscribes to at once (1 to 24, default 16). Additional eligible servers wait as overflow so the live-stream budget stays protected. |
+| Fleet Job Activity | `liveData.fleetPollIntervalSeconds` | Poll interval | Integer 15–300 seconds | 15 seconds | All | At once | How often Fleet Job Activity Monitor samples each active server's jobs (15 to 300 seconds, default 15 seconds). The Agent service probe polls at 30 seconds or slower. |
 
 ### Environment › Object Explorer
 
@@ -135,6 +138,7 @@ Sections: **Hidden views** (Live views in tabs that are not shown, or in a minim
 | `objectExplorer.autoExpandSingleChild` | Auto-expand single children | Boolean | True | All | At once | When you expand a node whose only child can expand too, keep expanding down to the first node with more than one child, and select it. Each level loads as it goes; selecting another row stops it. |
 | `objectExplorer.pinnedServerHeadersTop` | Pinned server headers at top | Integer 0–10 | 2 | All | At once | Maximum number of off-screen server headers to show at the top of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers. |
 | `objectExplorer.pinnedServerHeadersBottom` | Pinned server headers at bottom | Integer 0–10 | 2 | All | At once | Maximum number of off-screen server headers to show at the bottom of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers. |
+| `objectExplorer.groupConnectionsByFolder` | Group connections by folder | Boolean | False | All | At once | Group connected and remembered servers under their Connection Folders in Object Explorer. Connections without a folder stay at the top level. |
 
 ### Environment › Network
 
@@ -302,6 +306,15 @@ Sections: **Highlights & Selection** (Matching text highlights, bracket pairs, a
 | Editing, Auto-Closing & Find | `textEditor.monaco.wordBasedSuggestions` | Document word suggestions | One of `off` (Off), `currentDocument` (Current query), `matchingDocuments` (Open queries) | Off | All | At once | Suggests plain words from your script alongside SQL IntelliSense. Off by default to keep SQL completions focused. |
 | Editing, Auto-Closing & Find | `textEditor.monaco.findLoop` | Wrap Find around document ends | Boolean | True | All | At once | Wraps Find Next and Find Previous automatically when reaching the start or end of the file. |
 | Editing, Auto-Closing & Find | `textEditor.monaco.autoFindInSelection` | Auto-scope Find to selection | One of `never` (Never), `multiline` (Multi-line), `always` (Always) | Multi-line | All | At once | Automatically turns on Find in Selection when opening Find while text is selected. |
+
+### Query Execution › General
+
+Statement-at-caret execution options shared by SQL Server and BigQuery.
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `queryExecution.statementAtCaret.withSelection` | Execute Current Statement when text is selected | One of `runSelection` (Run selection), `expandToStatement` (Expand to enclosing statement) | Run selection | All | At once | Controls what Execute Current Statement runs when the editor has a nonempty selection: run only the selected text (default), or expand to the full enclosing statement and its in-scope preamble. |
+| `queryExecution.statementAtCaret.includeBatchSetPreamble` | Include preceding USE and session SET options with current statement | Boolean | True | All | At once | Automatically prepends preceding top-level USE and safe session SET options from the same batch (or session SET @@... options on BigQuery) when executing the statement at the caret. |
 
 ### Query Execution › SQL Server › General
 
@@ -542,4 +555,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (236 today).
+A patch holds at most one entry per setting (241 today).
