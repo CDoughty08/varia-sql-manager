@@ -40,9 +40,9 @@ internal sealed partial class SqlService
     [GeneratedRegex(@"\[(?<line>\d{1,7}):(?<column>\d{1,7})\]")]
     private static partial Regex ErrorPosition();
 
-    /// <summary>Rewrites BigQuery's [line:column] positions into the editor's, adding the selection's offset (its first line,
-    /// and its first column on that line); <paramref name="firstLine"/> is the first position's editor line.</summary>
-    internal static string EditorPositions(string text, int startLine, int startColumn, out int? firstLine)
+    /// <summary>Rewrites BigQuery's [line:column] positions into the editor's, using <paramref name="lineMap"/> when provided
+    /// or adding the selection's offset (its first line, and its first column on that line); <paramref name="firstLine"/> is the first position's editor line.</summary>
+    internal static string EditorPositions(string text, int startLine, int startColumn, out int? firstLine, IReadOnlyList<LineMapSegment>? lineMap = null)
     {
         int? first = null;
         var mapped = ErrorPosition().Replace(text, match =>
@@ -50,7 +50,11 @@ internal sealed partial class SqlService
             var line = long.Parse(match.Groups["line"].Value, CultureInfo.InvariantCulture);
             var column = long.Parse(match.Groups["column"].Value, CultureInfo.InvariantCulture);
             if (line < 1 || column < 1) return match.Value;
-            var editorLine = startLine + line - 1;
+            long editorLine;
+            if (lineMap is { Count: > 0 } && line <= int.MaxValue && QueryMessages.TranslateLine(lineMap, (int)line) is { } mappedLine)
+                editorLine = mappedLine;
+            else
+                editorLine = startLine + line - 1;
             var editorColumn = line == 1 ? startColumn + column - 1 : column;
             if (editorLine > int.MaxValue || editorColumn > int.MaxValue) return match.Value;
             first ??= (int)editorLine;
@@ -127,7 +131,18 @@ internal sealed partial class SqlService
         {
             var inspection = GoogleSqlScanner.InspectReadOnlyScript(args.Sql, args.AllowDeclareInReadOnly);
             if (!inspection.Allowed)
-                throw new RequestException("READ_ONLY_VIOLATION", inspection.Message);
+            {
+                var msg = inspection.Message;
+                if (args.LineMap is { Count: > 0 } && inspection.Line > 0 && QueryMessages.TranslateLine(args.LineMap, inspection.Line) is { } mappedLine)
+                {
+                    var prefix = $"Line {inspection.Line.ToString(CultureInfo.InvariantCulture)}:";
+                    if (msg.StartsWith(prefix, StringComparison.Ordinal))
+                        msg = $"Line {mappedLine.ToString(CultureInfo.InvariantCulture)}:{msg[prefix.Length..]}";
+                    else if (!msg.StartsWith("Line ", StringComparison.Ordinal))
+                        msg = $"Line {mappedLine.ToString(CultureInfo.InvariantCulture)}: {msg}";
+                }
+                throw new RequestException("READ_ONLY_VIOLATION", msg);
+            }
         }
         // Whether the script names the session's default project or dataset (read back after it runs) or assigns the project
         // (so it goes without a default dataset BigQuery would refuse) (docs/bigquery.md, Session defaults).
@@ -810,7 +825,7 @@ internal sealed partial class SqlService
                     : await BigQueryFailureAsync(error, connection, created, cap, args.Prices != false, CancellationToken.None);
                 // A job BigQuery stopped (its timeout, or a cancel from elsewhere) ended as one Varia stopped would.
                 status = error is BigQueryJobException && mapped.Code is "TIMEOUT" or "CANCELLED" ? (mapped.Code == "TIMEOUT" ? "timedOut" : "cancelled") : "failed";
-                var text = EditorPositions(mapped.Message, args.StartLine, args.StartColumn, out var line);
+                var text = EditorPositions(mapped.Message, args.StartLine, args.StartColumn, out var line, args.LineMap);
                 messages.Add(text, MessageKind.Error, line);
                 if (sent && !text.Contains(jobId, StringComparison.Ordinal) && error is not BigQueryJobException)
                     messages.Add((created ? "The BigQuery job's id is " : "If BigQuery received the job, its id is ") + JobName(project, location, jobId) + ".");

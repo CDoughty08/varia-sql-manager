@@ -297,6 +297,8 @@ Sections: **Highlights & Selection** (Matching text highlights, bracket pairs, a
 | --- | --- | --- | --- | --- | --- | --- |
 | `queryExecution.executionTimeout` | Execution time-out | Integer 0–86,400 seconds | 0 seconds | All | Next execution | The number of seconds to wait before cancelling a query. 0 waits indefinitely. A connection whose Advanced properties set a command timeout uses that instead. |
 | `queryExecution.sqlServer.openTransactionWarningMinutes` | Warn when an open transaction stays idle for | Integer 0–240 minutes | 10 minutes | All | At once | Shows an advisory notification when a query tab holds an open transaction idle for this many minutes. Set to 0 to disable open-transaction reminders. Shown after the field: 0 = off. |
+| `queryExecution.statementAtCaret.withSelection` | Execute Current Statement when text is selected | One of `runSelection` (Run selection), `expandToStatement` (Expand to enclosing statement) | Run selection | All | At once | Controls what Execute Current Statement runs when the editor has a nonempty selection: run only the selected text (default), or expand to the full enclosing statement and its in-scope preamble. |
+| `queryExecution.statementAtCaret.includeBatchSetPreamble` | Include preceding USE and session SET options with current statement | Boolean | True | All | At once | Automatically prepends preceding top-level USE and safe session SET options from the same batch (or session SET @@... options on BigQuery) when executing the statement at the caret. |
 
 ### Query Execution › SQL Server › Advanced
 
@@ -530,4 +532,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (232 today).
+A patch holds at most one entry per setting (234 today).

@@ -145,6 +145,7 @@ const api: VariaApi = {
   agentErrorLogs: params => request('agent.errorLogs', params),
   languageParse: params => request('language.parse', params),
   classifySafety: params => request('language.classifySafety', params),
+  resolveStatement: params => request('language.resolveStatement', params),
   languageLookup: params => request('language.lookup', params),
   languageHydrate: params => request('language.hydrate', params),
   cancelSsis: requestIds => ipcRenderer.invoke('varia:ssis-cancel', { requestIds }),

@@ -53,6 +53,7 @@ import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
+import type { LineMapSegment, ResolveStatementParams, ResolveStatementResult } from './statement-scope'
 import type {
   SsisPluginEntry,
   SsisPluginProbeToolsResult,
@@ -513,6 +514,8 @@ export interface QueryOptions {
   readOnly?: boolean
   /** Permits local DECLARE / scalar variable assignments when Read-Only mode is enabled. */
   allowDeclareInReadOnly?: boolean
+  /** Optional bounded line-mapping segments (max 256) translating synthesized effective SQL lines back to source editor lines. */
+  lineMap?: LineMapSegment[]
 }
 /** A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults): its default project and dataset as
  *  Varia last read them (`defaultProjectSet` when the project is set, even to a value not shown), the temp tables its
@@ -1304,6 +1307,7 @@ export interface RpcMethods {
   'language.lookup': { params: LanguageLookupRequest; result: LanguageLookupResult }
   'language.hydrate': { params: LanguageHydrateRequest; result: LanguageHydrateResult }
   'language.classifySafety': { params: ClassifySafetyParams; result: ClassifySafetyResult }
+  'language.resolveStatement': { params: ResolveStatementParams; result: ResolveStatementResult }
 }
 export type RpcMethod = keyof RpcMethods
 /** results.visibility: distinct result ids of the backend's current generation, at most limits.visibility.maxResults.
@@ -1651,6 +1655,8 @@ export interface VariaApi {
   languageParse(params: LanguageParseRequest): Promise<ApiResult<LanguageParseResult>>
   /** Static safety & Read-Only classification for T-SQL and GoogleSQL scripts (QOL-02). */
   classifySafety(params: ClassifySafetyParams): Promise<ApiResult<ClassifySafetyResult>>
+  /** Resolves the enclosing statement at caret plus pure in-scope preamble (QOL-06). */
+  resolveStatement(params: ResolveStatementParams): Promise<ApiResult<ResolveStatementResult>>
   /** The Search Objects index by path, for the editor's completion and hover (BigQuery connections; src/shared/language-lookup.ts). */
   languageLookup(params: LanguageLookupRequest): Promise<ApiResult<LanguageLookupResult>>
   /** Free on-demand REST tables.get / routines.get schema hydration for referenced BigQuery objects (src/shared/language-lookup.ts). */

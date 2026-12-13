@@ -7,6 +7,7 @@ import {
   type ClassifiedStatement,
   type SafetyPolicySettings
 } from '../../../shared/safety/guardrails'
+import { translateLineMap, type LineMapSegment } from '../../../shared/statement-scope'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { EventBus } from '../core/events'
 import type { Disposable } from '../core/types'
@@ -123,7 +124,8 @@ export class SafetyGuardService implements Disposable {
     tabId: string,
     sql: string,
     origin: { readonly line: number; readonly column: number },
-    signal: AbortSignal
+    signal: AbortSignal,
+    lineMap?: readonly LineMapSegment[]
   ): Promise<SafetyGateResult> {
     if (this.disposed || signal.aborted) return { allowed: false }
     const doc = this.deps.documents.get(tabId)
@@ -134,13 +136,22 @@ export class SafetyGuardService implements Disposable {
     const safety = safetySettingsOf(this.deps.settings.getSnapshot().values)
     const allowDeclareInReadOnly = safety['queryExecution.safety.allowDeclareInReadOnly']
     const classifySafety = this.deps.api.classifySafety
+    const classifyStartLine = lineMap?.length ? 1 : origin.line
+    const mapStatements = (statements: readonly ClassifiedStatement[]): ClassifiedStatement[] => {
+      if (!lineMap?.length) return [...statements]
+      return statements.map(stmt => {
+        const mappedStart = translateLineMap(lineMap, stmt.startLine) ?? stmt.startLine
+        const mappedEnd = translateLineMap(lineMap, stmt.endLine) ?? mappedStart
+        return { ...stmt, startLine: mappedStart, endLine: Math.max(mappedStart, mappedEnd) }
+      })
+    }
 
     if (doc.readOnlyLock) {
       if (!classifySafety) return { allowed: true }
       const classified = await classifySafety({
         sql,
         connectionId: connection!.id,
-        startLine: origin.line,
+        startLine: classifyStartLine,
         allowDeclareInReadOnly
       })
       if (this.disposed || signal.aborted) return { allowed: false }
@@ -160,7 +171,7 @@ export class SafetyGuardService implements Disposable {
         }
         return { allowed: false, blocked: [fallback], summary: classified.error }
       }
-      const blocked = classified.value.statements.filter(stmt => !stmt.readOnlyAllowed)
+      const blocked = mapStatements(classified.value.statements.filter(stmt => !stmt.readOnlyAllowed))
       if (blocked.length > 0 || classified.value.hasSyntaxErrors) {
         const items = blocked.length > 0
           ? blocked
@@ -194,7 +205,7 @@ export class SafetyGuardService implements Disposable {
     const classified = await classifySafety({
       sql,
       connectionId: connection!.id,
-      startLine: origin.line,
+      startLine: classifyStartLine,
       allowDeclareInReadOnly
     })
     if (this.disposed || signal.aborted) return { allowed: false }
@@ -216,7 +227,7 @@ export class SafetyGuardService implements Disposable {
         summary: classified.error
       }]
     } else {
-      flagged = filterFlaggedStatements(classified.value.statements, policy, safety['queryExecution.safety.exemptTempObjects'])
+      flagged = filterFlaggedStatements(mapStatements(classified.value.statements), policy, safety['queryExecution.safety.exemptTempObjects'])
       if (flagged.length === 0 && classified.value.hasSyntaxErrors && policy.unparsed) {
         flagged = [{
           category: 'unparsed',

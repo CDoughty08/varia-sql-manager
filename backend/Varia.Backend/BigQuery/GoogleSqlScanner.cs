@@ -3418,4 +3418,504 @@ internal static class GoogleSqlScanner
         }
         return (line, col);
     }
+
+    private enum BqPreambleKind : byte { None, Declare, SetVar, SessionSet, TempFunction, TempTable }
+
+    private sealed record BqStatementInfo(
+        GoogleSqlStatement Statement,
+        int EndColumn,
+        BqPreambleKind PreambleKind,
+        HashSet<string> DeclaredVars,
+        HashSet<string> AssignedVars,
+        string? DefinedFunction,
+        string? DefinedTempTable,
+        HashSet<string> ReferencedIdents,
+        HashSet<string> ReferencedFunctions,
+        bool IsProcedure);
+
+    /// <summary>QOL-06: Resolves the enclosing GoogleSQL statement at the 1-based caret (<paramref name="line"/>, <paramref name="column"/>),
+    /// plus referenced bare <c>DECLARE</c> variables (distinct from external <c>@named_param</c> query parameters), pure <c>SET</c>
+    /// assignments, session <c>SET @@...</c>, and <c>CREATE TEMP FUNCTION</c> definitions. Always emits <c>DECLARE</c> statements at
+    /// the top of <c>effectiveSql</c> as GoogleSQL requires.</summary>
+    internal static ResolveStatementResult ResolveStatement(
+        string sql,
+        int line,
+        int column,
+        bool includeBatchSetPreamble = true,
+        bool includeTempTables = false)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+            return new ResolveStatementResult(Providers.BigQuery, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null,
+                EffectiveSql: "", LineMap: [], Summary: "No statement", Notes: []);
+
+        var scan = ScanScript(sql, sourceStartLine: 1);
+        if (scan.Statements.Count == 0)
+            return new ResolveStatementResult(Providers.BigQuery, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null,
+                EffectiveSql: "", LineMap: [], Summary: "No statement", Notes: []);
+
+        var lineStarts = BuildLineStarts(sql);
+        var caretLine = Math.Clamp(line, 1, lineStarts.Length);
+        var caretOffset = OffsetOfLineCol(sql, lineStarts, caretLine, Math.Max(1, column));
+
+        var infos = new List<BqStatementInfo>(scan.Statements.Count);
+        for (var i = 0; i < scan.Statements.Count; i++)
+        {
+            var stmt = scan.Statements[i];
+            var endCol = ColumnOfOffset(lineStarts, stmt.EndLine, stmt.EndOffset);
+            infos.Add(AnalyzeGoogleSqlStatement(sql, stmt, endCol));
+        }
+
+        var primaryIndex = FindCaretStatementIndex(infos, caretOffset);
+        var primary = infos[primaryIndex];
+        var notes = new List<string>();
+
+        if (scan.Unbalanced)
+            notes.Add("Unbalanced block or quote detected; verify statement boundaries.");
+
+        if (primary.IsProcedure)
+            notes.Add("Inside routine definition — executing enclosing statement.");
+        else if (primary.Statement.Kind is "BEGIN … END" or "IF" or "LOOP" or "WHILE" or "REPEAT" or "FOR" or "CASE")
+            notes.Add("Inside scripting block — executing enclosing block.");
+
+        // Map of all bare DECLARE variable names declared before primaryIndex (excluding @named_param),
+        // plus impure/skipped DECLARE/SET lines so we can emit calm advisory notes.
+        var declaredVarScope = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var tempTableDeclLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var impureVarLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < primaryIndex; i++)
+        {
+            var info = infos[i];
+            foreach (var v in info.DeclaredVars) declaredVarScope.Add(v);
+            if (info.DefinedTempTable is { Length: > 0 } tbl && !tempTableDeclLines.ContainsKey(tbl))
+                tempTableDeclLines[tbl] = info.Statement.StartLine;
+            if (info.PreambleKind == BqPreambleKind.None)
+            {
+                foreach (var v in info.DeclaredVars) impureVarLines[v] = info.Statement.StartLine;
+                foreach (var v in info.AssignedVars) impureVarLines[v] = info.Statement.StartLine;
+            }
+        }
+
+        // Transitive closure over bare declared variables, pure SETs on declared variables, and CREATE TEMP FUNCTIONs.
+        var neededVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var neededFuncs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var neededTempTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void SeedReferences(BqStatementInfo source)
+        {
+            foreach (var ident in source.ReferencedIdents)
+            {
+                if (declaredVarScope.Contains(ident)) neededVars.Add(ident);
+                if (tempTableDeclLines.ContainsKey(ident)) neededTempTables.Add(ident);
+            }
+            foreach (var fn in source.ReferencedFunctions) neededFuncs.Add(fn);
+        }
+
+        SeedReferences(primary);
+
+        var included = new HashSet<int>();
+        if (includeBatchSetPreamble)
+        {
+            for (var i = 0; i < primaryIndex; i++)
+            {
+                if (infos[i].PreambleKind == BqPreambleKind.SessionSet)
+                {
+                    included.Add(i);
+                    SeedReferences(infos[i]);
+                    foreach (var assigned in infos[i].AssignedVars)
+                    {
+                        if (declaredVarScope.Contains(assigned)) neededVars.Add(assigned);
+                    }
+                }
+            }
+        }
+
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (var i = 0; i < primaryIndex; i++)
+            {
+                if (included.Contains(i)) continue;
+                var info = infos[i];
+                var match = info.PreambleKind switch
+                {
+                    BqPreambleKind.Declare => info.DeclaredVars.Any(neededVars.Contains),
+                    BqPreambleKind.SetVar => info.AssignedVars.Any(neededVars.Contains),
+                    BqPreambleKind.TempFunction => info.DefinedFunction is { } fn && neededFuncs.Contains(fn),
+                    BqPreambleKind.TempTable => includeTempTables && info.DefinedTempTable is { } tbl && neededTempTables.Contains(tbl),
+                    _ => false
+                };
+                if (match)
+                {
+                    included.Add(i);
+                    SeedReferences(info);
+                    changed = true;
+                }
+            }
+        }
+
+        if (!includeTempTables && neededTempTables.Count > 0)
+        {
+            foreach (var tbl in neededTempTables.OrderBy(t => tempTableDeclLines[t]))
+            {
+                if (notes.Count >= 32) break;
+                notes.Add($"Uses temp table {tbl} from line {tempTableDeclLines[tbl]}.");
+            }
+        }
+        foreach (var varName in neededVars.OrderBy(v => v, StringComparer.OrdinalIgnoreCase))
+        {
+            if (notes.Count >= 32) break;
+            if (impureVarLines.TryGetValue(varName, out var impureLine))
+                notes.Add($"{varName} assigned at line {impureLine} (not replayed).");
+        }
+
+        // Source-ordered preamble ranges for Monaco decorations.
+        var sortedIncluded = included.OrderBy(idx => idx).ToList();
+        var preambleRanges = new List<StatementRange>(sortedIncluded.Count);
+        int declareCount = 0, setCount = 0, funcCount = 0, tempTableCount = 0;
+        foreach (var idx in sortedIncluded)
+        {
+            var info = infos[idx];
+            var kind = info.PreambleKind switch
+            {
+                BqPreambleKind.Declare => "DECLARE",
+                BqPreambleKind.SetVar or BqPreambleKind.SessionSet => "SET",
+                BqPreambleKind.TempFunction => "TEMP FUNCTION",
+                BqPreambleKind.TempTable => "TEMP TABLE",
+                _ => "PREAMBLE"
+            };
+            if (info.PreambleKind == BqPreambleKind.Declare) declareCount++;
+            else if (info.PreambleKind is BqPreambleKind.SetVar or BqPreambleKind.SessionSet) setCount++;
+            else if (info.PreambleKind == BqPreambleKind.TempFunction) funcCount++;
+            else if (info.PreambleKind == BqPreambleKind.TempTable) tempTableCount++;
+            preambleRanges.Add(new StatementRange(info.Statement.StartLine, info.Statement.StartColumn, info.Statement.EndLine, info.EndColumn, kind));
+        }
+
+        // GoogleSQL requires ALL DECLARE statements at the very top of a script before any SET / CREATE TEMP / SELECT.
+        var emitOrder = new List<int>(sortedIncluded.Count + 1);
+        foreach (var idx in sortedIncluded)
+            if (infos[idx].PreambleKind == BqPreambleKind.Declare) emitOrder.Add(idx);
+        foreach (var idx in sortedIncluded)
+            if (infos[idx].PreambleKind != BqPreambleKind.Declare) emitOrder.Add(idx);
+        emitOrder.Add(primaryIndex);
+
+        var (effectiveSql, lineMap) = StatementScopeResolver.BuildEffectiveSqlAndLineMap(
+            sql,
+            emitOrder,
+            (idx, _) =>
+            {
+                var info = infos[idx];
+                var slice = sql.Substring(info.Statement.StartOffset, info.Statement.EndOffset - info.Statement.StartOffset);
+                var needsSemicolon = idx != primaryIndex && !slice.TrimEnd().EndsWith(';');
+                if (needsSemicolon) slice += ";";
+                return (slice, info.Statement.StartLine);
+            });
+
+        var firstStmt = infos[0];
+        var lastStmt = infos[^1];
+        var batchRange = new StatementRange(firstStmt.Statement.StartLine, firstStmt.Statement.StartColumn, lastStmt.Statement.EndLine, lastStmt.EndColumn, "SCRIPT");
+        var primaryRange = new StatementRange(primary.Statement.StartLine, primary.Statement.StartColumn, primary.Statement.EndLine, primary.EndColumn, primary.Statement.Kind);
+
+        if (lineMap.Count > QueryMessages.MaxLineMapSegments || preambleRanges.Count > QueryMessages.MaxLineMapSegments)
+        {
+            var fullLineCount = lineStarts.Length;
+            notes.Add($"Statement preamble exceeded {QueryMessages.MaxLineMapSegments} segments; executing full script.");
+            return new ResolveStatementResult(
+                Providers.BigQuery,
+                Found: true,
+                PrimaryRange: batchRange,
+                PreambleRanges: [],
+                BatchRange: batchRange,
+                EffectiveSql: sql,
+                LineMap: [new LineMapSegment(1, 1, fullLineCount)],
+                Summary: StatementScopeResolver.FormatSummary(batchRange, 0, 0, 0, 0, 0),
+                Notes: notes,
+                IsSingleQuery: IsSingleQuery(sql),
+                FallbackToBatch: true);
+        }
+
+        var isSingle = preambleRanges.Count == 0 && IsSingleQuery(effectiveSql);
+        var summary = StatementScopeResolver.FormatSummary(primaryRange, declareCount, setCount, 0, funcCount, tempTableCount);
+        return new ResolveStatementResult(
+            Providers.BigQuery,
+            Found: true,
+            PrimaryRange: primaryRange,
+            PreambleRanges: preambleRanges,
+            BatchRange: batchRange,
+            EffectiveSql: effectiveSql,
+            LineMap: lineMap,
+            Summary: summary,
+            Notes: notes,
+            IsSingleQuery: isSingle,
+            FallbackToBatch: false);
+    }
+
+    private static int[] BuildLineStarts(string sql)
+    {
+        var starts = new List<int> { 0 };
+        for (var i = 0; i < sql.Length; i++)
+        {
+            if (sql[i] == '\r')
+            {
+                if (i + 1 < sql.Length && sql[i + 1] == '\n') i++;
+                starts.Add(i + 1);
+            }
+            else if (sql[i] == '\n')
+            {
+                starts.Add(i + 1);
+            }
+        }
+        return [.. starts];
+    }
+
+    private static int OffsetOfLineCol(string sql, int[] lineStarts, int line, int column)
+    {
+        var start = lineStarts[Math.Clamp(line - 1, 0, lineStarts.Length - 1)];
+        var nextLineStart = line < lineStarts.Length ? lineStarts[line] : sql.Length;
+        var lineEnd = nextLineStart;
+        if (lineEnd > start && sql[lineEnd - 1] == '\n') lineEnd--;
+        if (lineEnd > start && sql[lineEnd - 1] == '\r') lineEnd--;
+        return Math.Min(start + Math.Max(0, column - 1), lineEnd);
+    }
+
+    private static int ColumnOfOffset(int[] lineStarts, int line, int offset)
+    {
+        var start = lineStarts[Math.Clamp(line - 1, 0, lineStarts.Length - 1)];
+        return Math.Max(1, offset - start + 1);
+    }
+
+    private static int FindCaretStatementIndex(List<BqStatementInfo> infos, int caretOffset)
+    {
+        var preceding = -1;
+        for (var i = 0; i < infos.Count; i++)
+        {
+            var stmt = infos[i].Statement;
+            if (caretOffset >= stmt.StartOffset && caretOffset <= stmt.EndOffset)
+                return i;
+            if (stmt.StartOffset <= caretOffset)
+                preceding = i;
+        }
+        return preceding >= 0 ? preceding : 0;
+    }
+
+    private static BqStatementInfo AnalyzeGoogleSqlStatement(string sql, GoogleSqlStatement stmt, int endCol)
+    {
+        var slice = sql.Substring(stmt.StartOffset, stmt.EndOffset - stmt.StartOffset);
+        var declaredVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var assignedVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var refIdents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var refFuncs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var preambleKind = BqPreambleKind.None;
+        string? definedFunction = null;
+        string? definedTempTable = null;
+        var isProcedure = false;
+
+        if (!TryTokenizeStrict(slice, out var tokens, out _, out _) || tokens.Count == 0)
+            return new BqStatementInfo(stmt, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+
+        // Trim trailing semicolons from token view.
+        var count = tokens.Count;
+        while (count > 0 && tokens[count - 1].Kind == StrictKind.Semicolon) count--;
+        if (count == 0)
+            return new BqStatementInfo(stmt, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+
+        static string UnquoteIdent(string text, StrictToken tok)
+        {
+            var raw = text.Substring(tok.Start, tok.Length);
+            if (tok.Kind == StrictKind.QuotedIdentifier && raw.Length >= 2 && raw[0] == '`' && raw[^1] == '`')
+                return raw[1..^1].Replace("\\`", "`", StringComparison.Ordinal);
+            return raw;
+        }
+
+        void CollectRefs(int fromIndex, int toIndex)
+        {
+            for (var i = fromIndex; i < toIndex; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Kind is not (StrictKind.Word or StrictKind.QuotedIdentifier)) continue;
+                // Tokens preceded by '.' are member/table-qualified parts, except _SESSION.<tempTable> and temp.<fn>().
+                if (i > fromIndex && IsStrictChar(slice, tokens[i - 1], '.'))
+                {
+                    if (i >= fromIndex + 2 && tokens[i - 2].Kind == StrictKind.Word)
+                    {
+                        if (IsStrict(slice, tokens[i - 2], "_SESSION"))
+                            refIdents.Add(UnquoteIdent(slice, tok));
+                        else if (IsStrict(slice, tokens[i - 2], "TEMP") && i + 1 < toIndex && tokens[i + 1].Kind == StrictKind.OpenParen)
+                            refFuncs.Add(UnquoteIdent(slice, tok));
+                    }
+                    continue;
+                }
+                var name = UnquoteIdent(slice, tok);
+                if (i + 1 < toIndex && tokens[i + 1].Kind == StrictKind.OpenParen)
+                    refFuncs.Add(name);
+                else
+                    refIdents.Add(name);
+            }
+        }
+
+        static bool IsImpureExprAt(string text, List<StrictToken> toks, int idx)
+        {
+            var tok = toks[idx];
+            if (tok.Kind != StrictKind.Word) return false;
+            if (IsStrict(text, tok, "SELECT")
+                || IsStrict(text, tok, "WITH")
+                || IsStrict(text, tok, "EXECUTE")
+                || IsStrict(text, tok, "CALL"))
+                return true;
+            // Pipe subqueries start with FROM immediately after '(' (e.g. `(FROM ds.t |> ...)` or `ARRAY(FROM ds.t |> ...)`),
+            // whereas EXTRACT(YEAR FROM ...), TRIM('x' FROM s), SUBSTRING(s FROM 2 FOR 3), and IS DISTINCT FROM are pure.
+            return IsStrict(text, tok, "FROM") && idx > 0 && toks[idx - 1].Kind == StrictKind.OpenParen;
+        }
+
+        var first = tokens[0];
+        if (first.Kind == StrictKind.Word && IsStrict(slice, first, "DECLARE"))
+        {
+            // DECLARE name [, name ...] [type] [DEFAULT expr]
+            var pos = 1;
+            var defaultIdx = -1;
+            for (var i = 1; i < count; i++)
+            {
+                if (tokens[i].Depth == 0 && tokens[i].Kind == StrictKind.Word && IsStrict(slice, tokens[i], "DEFAULT"))
+                {
+                    defaultIdx = i;
+                    break;
+                }
+            }
+            var limit = defaultIdx >= 0 ? defaultIdx : count;
+            while (pos < limit)
+            {
+                var tok = tokens[pos];
+                if (tok.Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                {
+                    declaredVars.Add(UnquoteIdent(slice, tok));
+                    pos++;
+                    if (pos < limit && IsStrictChar(slice, tokens[pos], ',')) { pos++; continue; }
+                }
+                break;
+            }
+            var hasSubqueryOrSideEffect = false;
+            if (defaultIdx >= 0)
+            {
+                for (var i = defaultIdx + 1; i < count; i++)
+                {
+                    if (IsImpureExprAt(slice, tokens, i))
+                    {
+                        hasSubqueryOrSideEffect = true;
+                        break;
+                    }
+                }
+                CollectRefs(defaultIdx + 1, count);
+            }
+            if (declaredVars.Count > 0 && !hasSubqueryOrSideEffect)
+                preambleKind = BqPreambleKind.Declare;
+            return new BqStatementInfo(stmt, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+        }
+
+        if (first.Kind == StrictKind.Word && IsStrict(slice, first, "SET"))
+        {
+            // Find top-level '='
+            var eqIdx = -1;
+            for (var i = 1; i < count; i++)
+            {
+                if (tokens[i].Depth == 0 && IsStrictChar(slice, tokens[i], '=')) { eqIdx = i; break; }
+            }
+            if (eqIdx > 1)
+            {
+                var isSessionSet = false;
+                for (var i = 1; i < eqIdx; i++)
+                {
+                    if (tokens[i].Kind == StrictKind.SystemVariable)
+                        isSessionSet = true;
+                    else if (tokens[i].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                        assignedVars.Add(UnquoteIdent(slice, tokens[i]));
+                }
+                var pure = true;
+                for (var i = eqIdx + 1; i < count; i++)
+                {
+                    if (IsImpureExprAt(slice, tokens, i))
+                    {
+                        pure = false;
+                        break;
+                    }
+                }
+                CollectRefs(eqIdx + 1, count);
+                if (pure)
+                    preambleKind = isSessionSet ? BqPreambleKind.SessionSet : assignedVars.Count > 0 ? BqPreambleKind.SetVar : BqPreambleKind.None;
+            }
+            return new BqStatementInfo(stmt, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+        }
+
+        if (first.Kind == StrictKind.Word && IsStrict(slice, first, "CREATE"))
+        {
+            var pos = 1;
+            if (pos + 1 < count && tokens[pos].Kind == StrictKind.Word && IsStrict(slice, tokens[pos], "OR")
+                && tokens[pos + 1].Kind == StrictKind.Word && IsStrict(slice, tokens[pos + 1], "REPLACE"))
+                pos += 2;
+            var isTemp = false;
+            if (pos < count && tokens[pos].Kind == StrictKind.Word && (IsStrict(slice, tokens[pos], "TEMP") || IsStrict(slice, tokens[pos], "TEMPORARY")))
+            {
+                isTemp = true;
+                pos++;
+            }
+            if (pos < count && tokens[pos].Kind == StrictKind.Word && IsStrict(slice, tokens[pos], "PROCEDURE"))
+            {
+                isProcedure = true;
+                CollectRefs(pos + 1, count);
+                return new BqStatementInfo(stmt, endCol, BqPreambleKind.None, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+            }
+            if (isTemp)
+            {
+                // CREATE [OR REPLACE] TEMP [TABLE] FUNCTION [IF NOT EXISTS] name(...)
+                var isTableFunc = pos + 1 < count && tokens[pos].Kind == StrictKind.Word && IsStrict(slice, tokens[pos], "TABLE")
+                    && tokens[pos + 1].Kind == StrictKind.Word && IsStrict(slice, tokens[pos + 1], "FUNCTION");
+                var isFunc = isTableFunc || (pos < count && tokens[pos].Kind == StrictKind.Word && IsStrict(slice, tokens[pos], "FUNCTION"));
+                if (isFunc)
+                {
+                    pos += isTableFunc ? 2 : 1;
+                    if (pos + 2 < count && IsStrict(slice, tokens[pos], "IF") && IsStrict(slice, tokens[pos + 1], "NOT") && IsStrict(slice, tokens[pos + 2], "EXISTS"))
+                        pos += 3;
+                    if (pos < count && tokens[pos].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                    {
+                        var fnName = UnquoteIdent(slice, tokens[pos]);
+                        // Skip optional qualifier (e.g. temp.fnName)
+                        if (pos + 2 < count && IsStrictChar(slice, tokens[pos + 1], '.') && tokens[pos + 2].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                        {
+                            fnName = UnquoteIdent(slice, tokens[pos + 2]);
+                            pos += 2;
+                        }
+                        definedFunction = fnName;
+                        preambleKind = BqPreambleKind.TempFunction;
+                        CollectRefs(pos + 1, count);
+                        refFuncs.Remove(fnName);
+                    }
+                    return new BqStatementInfo(stmt, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+                }
+
+                // CREATE [OR REPLACE] TEMP TABLE [IF NOT EXISTS] name ...
+                if (pos < count && tokens[pos].Kind == StrictKind.Word && IsStrict(slice, tokens[pos], "TABLE"))
+                {
+                    pos++;
+                    if (pos + 2 < count && IsStrict(slice, tokens[pos], "IF") && IsStrict(slice, tokens[pos + 1], "NOT") && IsStrict(slice, tokens[pos + 2], "EXISTS"))
+                        pos += 3;
+                    if (pos < count && tokens[pos].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                    {
+                        var tblName = UnquoteIdent(slice, tokens[pos]);
+                        if (pos + 2 < count && IsStrictChar(slice, tokens[pos + 1], '.') && tokens[pos + 2].Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                        {
+                            tblName = UnquoteIdent(slice, tokens[pos + 2]);
+                            pos += 2;
+                        }
+                        definedTempTable = tblName;
+                        preambleKind = BqPreambleKind.TempTable;
+                        CollectRefs(pos + 1, count);
+                        refIdents.Remove(tblName);
+                    }
+                    return new BqStatementInfo(stmt, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+                }
+            }
+        }
+
+        CollectRefs(0, count);
+        return new BqStatementInfo(stmt, endCol, preambleKind, declaredVars, assignedVars, definedFunction, definedTempTable, refIdents, refFuncs, isProcedure);
+    }
 }

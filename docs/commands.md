@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (637)
+## Commands (638)
 
 ### File
 
@@ -58,7 +58,7 @@ keys it uses are listed below.
 | Copy Line Down | `edit.copyLinesDown` | Shift+Alt+Down * | Ctrl+Shift+Alt+Down * | ⌥⇧↓ * | `activeDocumentIsText` | Edit › Advanced › Copy Line Down |
 | Delete Line | `edit.deleteLines` | Ctrl+Shift+K * | Ctrl+Shift+K * | ⇧⌘K * | `activeDocumentIsText` | — |
 | Duplicate Selection | `edit.duplicateSelection` | — | — | — | `activeDocumentIsText` | — |
-| Insert Line Above | `edit.insertLineAbove` | Ctrl+Shift+Enter * | Ctrl+Shift+Enter * | ⇧⌘↩ * | `activeDocumentIsText` | — |
+| Insert Line Above | `edit.insertLineAbove` | — | — | — | `activeDocumentIsText` | — |
 | Insert Line Below | `edit.insertLineBelow` | — | — | — | `activeDocumentIsText` | — |
 | Join Lines | `edit.joinLines` | — | — | ⌃J * | `activeDocumentIsText` | — |
 | Sort Lines Ascending | `edit.sortLinesAscending` | — | — | — | `activeDocumentIsText` | — |
@@ -189,6 +189,7 @@ keys it uses are listed below.
 | Command | Id | Windows | Linux | macOS | Available when | Menus |
 | --- | --- | --- | --- | --- | --- | --- |
 | Execute | `query.execute` | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), ⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected \|\| backendReady)` | Query › Execute; Editor context menu › Execute |
+| Execute Current Statement | `query.executeStatementAtCaret` | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | ⇧⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && (activeDocumentConnected \|\| backendReady)` | Query › Execute Current Statement; Editor context menu › Execute Current Statement |
 | Cancel Executing Query | `query.cancel` | Alt+Pause | Alt+Pause | — | `queryRunning` | Query › Cancel Executing Query; Editor context menu › Cancel Executing Query |
 | Parse | `query.parse` | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | ⌥⌘F5 (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Parse; Editor context menu › Parse |
 | Include Actual Execution Plan | `query.includeActualPlan` | Ctrl+M (`editorFocus \|\| queryBarFocus`) | Ctrl+M (`editorFocus \|\| queryBarFocus`) | — | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer`; checked when `includeActualPlan` | Query › Include Actual Execution Plan |
@@ -902,6 +903,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_connection` | C**o**nnection › | Submenu: Query › Connection | Always |
 | `0_connection` | Change **D**atabase… | `query.changeDatabase` | Always |
 | `1_execute` | E**x**ecute | `query.execute` | Always |
+| `1_execute` | Exec**u**te Current Statement | `query.executeStatementAtCaret` | Always |
 | `1_execute` | **C**ancel Executing Query | `query.cancel` | Always |
 | `1_execute` | **P**arse | `query.parse` | Always |
 | `1_execute` | **I**nclude Actual Execution Plan | `query.includeActualPlan` | Always |
@@ -989,6 +991,7 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | `2_definition` | Pee**k** Definition | `edit.peekDefinition` | Always |
 | `2_definition` | Open De**f**inition in Peek Tab | `edit.openPeekTab` | Always |
 | `2_execute` | E**x**ecute | `query.execute` | Always |
+| `2_execute` | Exec**u**te Current Statement | `query.executeStatementAtCaret` | Always |
 | `2_execute` | Ca**n**cel Executing Query | `query.cancel` | Always |
 | `2_execute` | Pa**r**se | `query.parse` | Always |
 | `2_execute` | **D**isplay Estimated Execution Plan | `query.estimatePlan` | Always |

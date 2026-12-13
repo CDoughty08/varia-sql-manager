@@ -17,6 +17,7 @@ editor.context, for the query editor
   Open De&finition in Peek Tab  ----
   ---
   E&xecute  F5  ++--
+  Exec&ute Current Statement  ⇧⌘↩  ++--
   Ca&ncel Executing Query  --+-
   Pa&rse  ⌥⌘F5  -+--
   &Display Estimated Execution Plan  ⌘L  -+--

@@ -8,6 +8,7 @@ import type { ProviderId } from '../../../shared/providers'
 import { cancelNotesText, sessionCloseNoteText, sessionPromptLimits, type SessionAction, type SessionCloseNote, type SessionJob, type SessionLocationSwitch, type SessionPlanEntry } from '../../../shared/sessions'
 import { defaultSettings, type SettingsValues } from '../../../shared/settings/catalog'
 import type { ClassifiedStatement } from '../../../shared/safety/guardrails'
+import type { LineMapSegment } from '../../../shared/statement-scope'
 import { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -223,12 +224,20 @@ export const restoredJobRunning = (ids: readonly string[]) => `${ids.length === 
 export const failedAbortsText = (count: number, retried = true) => `Varia could not end ${count === 1 ? 'an idle BigQuery session' : `${count} idle BigQuery sessions`}. Any transaction in ${count === 1 ? 'it' : 'them'} stays open until ${count === 1 ? 'it expires' : 'they expire'}, other transactions on ${count === 1 ? 'its' : 'their'} tables fail meanwhile, and ${count === 1 ? 'its' : 'their'} temporary tables are billed as storage.${retried ? ' Varia tries again the next time the connection reaches BigQuery.' : ''}`
 /** BigQuery's estimate and prompts before a run: the text, where it starts in the document (a selection's line and
  *  column, for dry-run markers), and a signal Cancel aborts. Resolves whether to run. */
+/** Explicit SQL slice & bounded line-map override for Execute Current Statement (`query.executeStatementAtCaret`). */
+export interface StatementExecuteOverride {
+  readonly sql: string
+  readonly startLine: number
+  readonly startColumn: number
+  readonly lineMap?: readonly LineMapSegment[]
+  readonly notes?: readonly string[]
+}
 /** `rerunOf`: the job a Job History Re-run runs again, which the prompts name. */
-export type CostGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, rerunOf?: string) => Promise<boolean>
+export type CostGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[]) => Promise<boolean>
 export type SafetyGateResult =
   | { readonly allowed: true }
   | { readonly allowed: false; readonly blocked?: readonly ClassifiedStatement[]; readonly summary?: string }
-export type SafetyGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal) => Promise<SafetyGateResult>
+export type SafetyGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, lineMap?: readonly LineMapSegment[]) => Promise<SafetyGateResult>
 export class QueryService extends SnapshotStore<QuerySnapshot> implements Disposable {
   readonly statistics = new ClientStatisticsService()
   private disposed = false
@@ -1213,10 +1222,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** Runs the active query, or the query `tabId` names. `preview`: a BigQuery tab's Preview Rows, read with tabledata.list
    *  (free, no job, so no cost prompt) instead of running the text, which is the SELECT it stands for. `rerunOf`: the
    *  BigQuery job Job History's Re-run runs again, which the cost prompts name. */
-  execute(tabId = this.documents.getSnapshot().activeId, preview?: BigQueryPreviewTarget, rerunOf?: string): Promise<void> {
+  execute(tabId = this.documents.getSnapshot().activeId, preview?: BigQueryPreviewTarget, rerunOf?: string, override?: StatementExecuteOverride): Promise<void> {
     if (!this.canExecute(tabId) || this.documents.get(tabId)?.multiMode) return Promise.resolve()
     this.executionVersions.set(tabId, (this.executionVersions.get(tabId) ?? 0) + 1)
-    const run = this.run(tabId, preview, undefined, true, rerunOf)
+    const run = this.run(tabId, preview, undefined, true, rerunOf, override)
     this.runs.set(tabId, run)
     return run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
   }
@@ -1335,13 +1344,18 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   }
   /** Runs the tab's text, or re-attaches it to one of its BigQuery jobs (`attach`, query.attach): the same lifecycle, events
    *  and results, without the text, its cost gate or plans. */
-  private async run(tabId: string, preview?: BigQueryPreviewTarget, attach?: TabJob, follow = true, rerunOf?: string): Promise<void> {
+  private async run(tabId: string, preview?: BigQueryPreviewTarget, attach?: TabJob, follow = true, rerunOf?: string, override?: StatementExecuteOverride): Promise<void> {
     const document = this.documents.get(tabId)
     if (!document || document.multiMode || !document.connectionId) return
     const connection = this.getConnection(document.connectionId)
     if (!connection) return
     if ((preview || attach) && connection.providerId !== 'bigquery') return
-    const { sql, startLine, startColumn } = attach ? { sql: '', startLine: 1, startColumn: 1 } : this.documents.getExecuteText(tabId)
+    const { sql, startLine, startColumn } = attach
+      ? { sql: '', startLine: 1, startColumn: 1 }
+      : override
+        ? { sql: override.sql, startLine: override.startLine, startColumn: override.startColumn }
+        : this.documents.getExecuteText(tabId)
+    const lineMap = !attach && override?.lineMap?.length ? [...override.lineMap] : undefined
     if (!attach && !sql.trim()) return
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...connection.targetId ? { targetId: connection.targetId } : {} })
@@ -1375,7 +1389,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       this.gated.set(tabId, { queryId, stop, before })
       const stopped = new Promise<SafetyGateResult>(resolve => { stop.signal.addEventListener('abort', () => resolve({ allowed: false }), { once: true }) })
       let safetyResult: SafetyGateResult = { allowed: true }
-      try { safetyResult = await Promise.race([this.safetyGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal), stopped]) } catch { safetyResult = { allowed: false } }
+      try { safetyResult = await Promise.race([lineMap ? this.safetyGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, lineMap) : this.safetyGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal), stopped]) } catch { safetyResult = { allowed: false } }
       if (stop.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
         return
@@ -1396,7 +1410,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       this.gated.set(tabId, { queryId, stop, before })
       const stopped = new Promise<false>(resolve => { stop.signal.addEventListener('abort', () => resolve(false), { once: true }) })
       let run = false
-      try { run = await Promise.race([this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf), stopped]) } catch { run = true }
+      try { run = await Promise.race([lineMap ? this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf, lineMap) : this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf), stopped]) } catch { run = true }
       if (stop.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
         return
@@ -1440,7 +1454,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         : await this.api.execute({ connectionId: connection.id, sessionId: tabId, ...target, sql, startLine, ...bigQuery && startColumn > 1 ? { startColumn } : {}, queryId, ...jobKey ? { jobKey } : {},
         ...options, ...sqlServerOnly.includeActualPlan ? { includeActualPlan: true } : {},
         ...sqlServerOnly.includeClientStatistics ? { includeClientStatistics: true } : {}, ...sqlServerOnly.includeLivePlan ? { includeLivePlan: true } : {}, ...preview ? { preview } : {}, ...fresh ? { noSession: true as const } : {},
-        ...readOnly ? { readOnly: true, ...allowDeclareInReadOnly ? { allowDeclareInReadOnly: true } : {} } : {} })
+        ...readOnly ? { readOnly: true, ...allowDeclareInReadOnly ? { allowDeclareInReadOnly: true } : {} } : {},
+        ...lineMap ? { lineMap } : {} })
       if (response.ok) {
         summary = response.value
         if (summary.status === 'failed' && summary.error?.code === 'READ_ONLY_VIOLATION' && readOnly) {
@@ -1472,6 +1487,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (summary && reason) {
       notice = bigQuery && reason === 'lost' ? bigQueryLostSessionMessage : noticeMessages[reason]
       this.documents.update(tabId, { sessionNotice: undefined })
+    }
+    if (override?.notes?.length) {
+      const notesText = override.notes.join(' ')
+      notice = notice ? `${notice} ${notesText}` : notesText
     }
     // A summary carries the session's SPID and login while it is open (none when it was lost or never opened); a failure
     // that left no session ends it, and any other failure leaves the session as it was.

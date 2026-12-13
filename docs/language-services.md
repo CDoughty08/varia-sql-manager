@@ -390,6 +390,15 @@ before promoting any SQL Server-specific assumption into the common contract.
 - Credentials stay in the backend. Language services read only the in-memory Search Objects index and never execute
   user query buffers or spawn external language-server processes.
 
+### Execute Current Statement at Caret
+
+**Ctrl+Shift+Enter** (**⌘⇧⏎** on macOS) executes only the SQL statement at the caret (`query.executeStatementAtCaret`), calling `language.resolveStatement` on the slotless `lookup` lane (`StatementScopeResolver` in the backend):
+
+- **Hold-to-preview (`Ctrl+Shift` / `⌘⇧`).** Holding `Ctrl+Shift` (`⌘⇧`) inside a writable SQL editor previews the resolved statement (`editor.statementPreviewBg`) and any prepended pure preambles (`editor.statementPreviewPreambleBg`) via Monaco decorations, morphs the QueryBar's fixed-width Execution Scope Pill (`Statement · Lines X–Y (+N DECLARE)`), and on BigQuery tabs triggers a free dry-run estimate for the resolved slice. Highlights clear on key release, blur, visibility change, mouse interaction, or scroll so previews never stick.
+- **SQL Server (T-SQL).** `SqlScript.Parse` partitions batches by `GO` so resolution never crosses a `GO` boundary (placing the caret on `GO` reports no statement). `TSql180Parser` keeps `WITH ... <consuming statement>` atomic, snaps to the preceding statement on blank lines or comments, and preserves enclosing `IF`/`WHILE`/`TRY...CATCH` control-flow guards and `CREATE`/`ALTER PROCEDURE`/`FUNCTION`/`TRIGGER`/`VIEW` bodies rather than silently stripping them. Pure in-scope preamble closure includes preceding top-level, unconditional, side-effect-free `DECLARE @var`, pure literal/expression `SET @var = ...` (with transitive `@var` dependencies), batch-local `USE [db]`, and safe `SET <session option>` statements (controlled by `queryExecution.statementAtCaret.includeBatchSetPreamble`). Side-effecting DML (`INSERT`/`UPDATE`/`DELETE`/`EXEC`) and `#temp` table creation are never replayed; `#temp` references emit a calm note (`Uses #temp from line N`).
+- **BigQuery (GoogleSQL).** `GoogleSqlScanner.ResolveStatement` splits top-level statements by `;` (respecting strings, comments, pipe queries, and `BEGIN...END` scripting blocks), hoists referenced bare `DECLARE` variables to the top of `effectiveSql` separately from external `@named_param` query parameters, includes transitive `CREATE TEMP FUNCTION` definitions, and omits `CREATE TEMP TABLE` by default with a calm note so single-query dry-run estimation remains intact.
+- **Selection handling & error line mapping.** `queryExecution.statementAtCaret.withSelection` defaults to `'runSelection'` (or `'expandToStatement'`). `effectiveSql` is accompanied by a bounded `lineMap` (at most 256 range segments) threaded through `query.execute`, `bigquery.dryRun`, Safety Guardrails, and Read-Only validation so errors and warnings report their original editor line numbers.
+
 ## Scope and limits
 
 - Implemented: 100% in-process `ScriptDom` + `IndexLookup` SQL Server completion, 3-level hover, and live syntax +

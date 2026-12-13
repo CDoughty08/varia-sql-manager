@@ -151,6 +151,7 @@
   {"accelerator":"Cmd+U","id":"query.changeDatabase","label":"Change Database…","registerAccelerator":false,"type":"normal","click":[["command","query.changeDatabase"]]}
   {"type":"separator"}
   {"id":"query.execute","label":"Execute","registerAccelerator":false,"type":"normal","click":[["command","query.execute"]]}
+  {"accelerator":"Cmd+Shift+Enter","id":"query.executeStatementAtCaret","label":"Execute Current Statement","registerAccelerator":false,"type":"normal","click":[["command","query.executeStatementAtCaret"]]}
   {"id":"query.cancel","label":"Cancel Executing Query","registerAccelerator":false,"type":"normal","click":[["command","query.cancel"]]}
   {"accelerator":"Cmd+Alt+F5","id":"query.parse","label":"Parse","registerAccelerator":false,"type":"normal","click":[["command","query.parse"]]}
   {"id":"query.includeActualPlan","label":"Include Actual Execution Plan","registerAccelerator":false,"type":"checkbox","click":[["command","query.includeActualPlan"]],"checkedAfterClick":false}

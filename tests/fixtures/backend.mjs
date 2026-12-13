@@ -2708,6 +2708,30 @@ async function workbench(id, method, params, credit) {
       }
       return respond(id, { index: 'ready', answers: params.requests.map(sqlServerLookup) })
     }
+    case 'language.resolveStatement': {
+      const sql = String(params?.sql ?? '')
+      const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+      const lines = sql.split(/\r?\n/)
+      const line = Math.max(1, Math.min(Number(params?.line) || 1, lines.length))
+      if (!sql.trim()) {
+        return respond(id, { dialect, found: false, preambleRanges: [], effectiveSql: '', lineMap: [], summary: 'No statement', notes: [] })
+      }
+      const lineText = lines[line - 1] ?? ''
+      const range = { startLine: line, startColumn: 1, endLine: line, endColumn: Math.max(1, lineText.length + 1), kind: 'SELECT' }
+      return respond(id, {
+        dialect,
+        found: true,
+        primaryRange: range,
+        preambleRanges: [],
+        batchRange: { startLine: 1, startColumn: 1, endLine: lines.length, endColumn: Math.max(1, (lines.at(-1) ?? '').length + 1), kind: 'BATCH' },
+        effectiveSql: lineText || sql,
+        lineMap: [{ effectiveStartLine: 1, sourceStartLine: line, lineCount: 1 }],
+        summary: `Line ${line}`,
+        notes: [],
+        isSingleQuery: true,
+        fallbackToBatch: false
+      })
+    }
     case 'language.classifySafety': {
       const sql = String(params?.sql ?? '')
       const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'

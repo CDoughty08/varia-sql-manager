@@ -78,7 +78,7 @@ internal sealed record QueryArgs(string ConnectionId, string SessionId, string? 
     bool StopOnError = false, bool IncludeActualPlan = false, bool IncludeClientStatistics = false, bool IncludeLivePlan = false, bool DiscardResults = false, string? Dataset = null,
     long? MaximumBytesBilled = null, bool? Prices = null, int StartColumn = 1, string? Residence = null, int? WindowCacheMiB = null, BigQuery.BigQueryPreviewTarget? Preview = null,
     string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null, bool ProbeTransactionFallback = false,
-    bool ReadOnly = false, bool AllowDeclareInReadOnly = false);
+    bool ReadOnly = false, bool AllowDeclareInReadOnly = false, IReadOnlyList<LineMapSegment>? LineMap = null);
 /// <summary>query.parse: SQL Server syntax-only parse (SET PARSEONLY ON) on an isolated non-pooled connection.</summary>
 internal sealed record QueryParseArgs(string ConnectionId, string SessionId, string RequestId, string Database, string Sql, int StartLine = 1);
 internal sealed record QueryParseResult(string Status, List<MessageEntry> Messages, bool MessagesTruncated, int CompletedBatches, int TotalBatches,
@@ -905,6 +905,37 @@ internal sealed record ClassifiedStatement(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetName = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReadOnlyReason = null);
 internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe);
+/// <summary>Compact line-mapping segment translating effective (synthesized) SQL lines back to 1-based source editor lines.
+/// Bounded to <see cref="QueryMessages.MaxLineMapSegments"/> (256) segments in both Zod and C#.</summary>
+internal sealed record LineMapSegment(int EffectiveStartLine, int SourceStartLine, int LineCount);
+/// <summary>1-based inclusive range in the source editor document for a resolved statement, preamble, or batch.</summary>
+internal sealed record StatementRange(
+    int StartLine,
+    int StartColumn,
+    int EndLine,
+    int EndColumn,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Kind = null);
+/// <summary>language.resolveStatement (QOL-06): resolves the enclosing statement at caret plus pure in-scope preamble.</summary>
+internal sealed record ResolveStatementArgs(
+    string Sql,
+    int Line,
+    int Column,
+    string? Dialect = null,
+    string? ConnectionId = null,
+    bool IncludeBatchSetPreamble = true,
+    bool IncludeTempTables = false);
+internal sealed record ResolveStatementResult(
+    string Dialect,
+    bool Found,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StatementRange? PrimaryRange,
+    IReadOnlyList<StatementRange> PreambleRanges,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StatementRange? BatchRange,
+    string EffectiveSql,
+    IReadOnlyList<LineMapSegment> LineMap,
+    string Summary,
+    IReadOnlyList<string> Notes,
+    bool IsSingleQuery = false,
+    bool FallbackToBatch = false);
 /// <summary>One step's whole content (src/shared/agent/steps.ts AgentStepWrite): strings '' for none, ProxyId 0 for the service account.</summary>
 internal sealed record AgentStepWriteDto(int Id, string Name, string Subsystem, string Command, string DatabaseName, string DatabaseUserName, int OnSuccessAction, int OnSuccessStepId,
     int OnFailAction, int OnFailStepId, int RetryAttempts, int RetryInterval, string OutputFileName, int Flags, int CmdexecSuccessCode, int ProxyId, string Server, int OsRunPriority);
