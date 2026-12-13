@@ -269,14 +269,45 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     {
         var tokens = SqlFormatLexer.Tokenize(batchText, SqlFormatDialect.Tsql, cancellationToken);
         var splitPoints = new List<int>();
-        var depth = 0;
-        foreach (var t in tokens)
+        var parenDepth = 0;
+        var blockDepth = 0;
+        for (var idx = 0; idx < tokens.Count; idx++)
         {
+            var t = tokens[idx];
             if (t.Kind == SqlTokenKind.Punctuation)
             {
-                if (t.Text == "(") depth++;
-                else if (t.Text == ")" && depth > 0) depth--;
-                else if (t.Text == ";" && depth == 0) splitPoints.Add(t.Start + t.Length);
+                if (t.Text == "(") parenDepth++;
+                else if (t.Text == ")" && parenDepth > 0) parenDepth--;
+                else if (t.Text == ";" && parenDepth == 0 && blockDepth == 0) splitPoints.Add(t.Start + t.Length);
+            }
+            else if (t.Kind == SqlTokenKind.Word)
+            {
+                if (t.Text.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+                {
+                    // BEGIN TRAN / TRANSACTION / DISTRIBUTED / CONVERSATION / DIALOG do not close with END.
+                    var nextWord = FindNextWord(tokens, idx + 1);
+                    if (nextWord is null
+                        || (!nextWord.Equals("TRAN", StringComparison.OrdinalIgnoreCase)
+                            && !nextWord.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase)
+                            && !nextWord.Equals("DISTRIBUTED", StringComparison.OrdinalIgnoreCase)
+                            && !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase)
+                            && !nextWord.Equals("DIALOG", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        blockDepth++;
+                    }
+                }
+                else if (t.Text.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+                {
+                    blockDepth++;
+                }
+                else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
+                {
+                    var nextWord = FindNextWord(tokens, idx + 1);
+                    if (nextWord is null || !nextWord.Equals("CONVERSATION", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (blockDepth > 0) blockDepth--;
+                    }
+                }
             }
         }
 
@@ -395,7 +426,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 {
                     validGo = true;
                 }
-                else if (sig.Count == 2 && sig[1].Kind == SqlTokenKind.Number)
+                else if (sig.Count == 2 && sig[1].Kind == SqlTokenKind.Number && IsAsciiDigits(sig[1].Text))
                 {
                     count = sig[1].Text;
                     validGo = true;
@@ -405,7 +436,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     comment = sig[1].Text;
                     validGo = true;
                 }
-                else if (sig.Count == 3 && sig[1].Kind == SqlTokenKind.Number && sig[2].IsComment)
+                else if (sig.Count == 3 && sig[1].Kind == SqlTokenKind.Number && IsAsciiDigits(sig[1].Text) && sig[2].IsComment)
                 {
                     count = sig[1].Text;
                     comment = sig[2].Text;
@@ -468,25 +499,39 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         if (string.IsNullOrEmpty(seg.GoTrailingComment))
             return Doc.Text(text);
 
-        var comment = seg.GoTrailingComment;
-        var isSentinel = !string.IsNullOrEmpty(sentinelPrefix) && comment.Contains(sentinelPrefix, StringComparison.Ordinal);
-        if (classes.Normalize
-            && !isSentinel
-            && options.NormCommentSpace
-            && !disabledRules.Contains("normCommentSpace")
-            && comment.StartsWith("--", StringComparison.Ordinal)
-            && !TsqlTokenStream.IsBannerComment(comment)
-            && comment.Length > 2
-            && !char.IsWhiteSpace(comment[2]))
-        {
-            var updated = "-- " + comment[2..];
-            declaredEdits.Add(new DeclaredTokenEdit("normalize", "normCommentSpace", comment, updated));
-            comment = updated;
-        }
+        var comment = TsqlTokenStream.NormalizeStandaloneComment(
+            seg.GoTrailingComment,
+            isBlockComment: seg.GoTrailingComment.StartsWith("/*", StringComparison.Ordinal),
+            allowStyleConversion: true,
+            options,
+            classes,
+            disabledRules,
+            sentinelPrefix,
+            declaredEdits);
 
         return Doc.Concat(
             Doc.Text(text),
             Doc.LineSuffix(comment, options.TrailCommentGap, comment.StartsWith("--", StringComparison.Ordinal)));
+    }
+
+    private static string? FindNextWord(IReadOnlyList<SqlFormatToken> tokens, int start)
+    {
+        for (var i = start; i < tokens.Count; i++)
+        {
+            if (tokens[i].IsTrivia || tokens[i].IsComment) continue;
+            return tokens[i].Kind == SqlTokenKind.Word ? tokens[i].Text : null;
+        }
+        return null;
+    }
+
+    private static bool IsAsciiDigits(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] is < '0' or > '9') return false;
+        }
+        return true;
     }
 
     private static int CountNewlines(ReadOnlySpan<char> text)

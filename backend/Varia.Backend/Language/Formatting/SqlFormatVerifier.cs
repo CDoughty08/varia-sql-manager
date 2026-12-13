@@ -549,8 +549,23 @@ internal static class SqlFormatVerifier
             }
             else
             {
-                expectedRemovedCode.AddRange(origParts);
-                expectedInsertedCode.AddRange(newParts);
+                // Compute per-edit minimal code-token delta so 1-to-1 case-only edits (e.g. `identCase` when Casing is ON)
+                // and token-reorder edits (e.g. `colAliasStyle`: `a AS b` -> `b = a`) verify strictly without leaking
+                // unchanged expression tokens into a global cancellation pool.
+                if (origParts.Count == 0)
+                {
+                    expectedInsertedCode.AddRange(newParts);
+                }
+                else if (newParts.Count == 0)
+                {
+                    expectedRemovedCode.AddRange(origParts);
+                }
+                else
+                {
+                    var (_, editRem, editIns) = DiffCodeTokens(origParts, newParts, classes.Casing, cancellationToken);
+                    expectedRemovedCode.AddRange(editRem);
+                    expectedInsertedCode.AddRange(editIns);
+                }
                 if (origParts.Count != newParts.Count) structuralInsertDeleteCount++;
             }
         }
@@ -607,12 +622,13 @@ internal static class SqlFormatVerifier
             }
         }
 
-        //    5e. Anchor-resyncing diff over code tokens (`!IsTrivia && !IsComment`) matched against exact declared (OriginalText, NewText) edits!
+        //    5e. Anchor-resyncing diff over code tokens (`!IsTrivia && !IsComment`) matched against exact per-edit deltas!
         var origCode = origTokens.Where(t => !t.IsTrivia && !t.IsComment).ToList();
         var fmtCode = fmtTokens.Where(t => !t.IsTrivia && !t.IsComment).ToList();
         var (casingCount, actualRemoved, actualInserted) = DiffCodeTokens(origCode, fmtCode, classes.Casing, cancellationToken);
 
-        if (!TokenEditsMatch(actualRemoved, actualInserted, expectedRemovedCode, expectedInsertedCode, classes.Casing, cancellationToken))
+        if (!TokenBagsMatch(actualRemoved, expectedRemovedCode, classes.Casing, cancellationToken)
+            || !TokenBagsMatch(actualInserted, expectedInsertedCode, classes.Casing, cancellationToken))
         {
             return new SqlVerificationResult(
                 false,
@@ -794,71 +810,6 @@ internal static class SqlFormatVerifier
         while (i < orig.Count) removed.Add(orig[i++]);
         while (j < fmt.Count) inserted.Add(fmt[j++]);
         return (casing, removed, inserted);
-    }
-
-    /// <summary>
-    /// Verifies that every actually removed/inserted code token is covered by the declared edits
-    /// (<c>actualRemoved ⊆ declaredRemoved</c> and <c>actualInserted ⊆ declaredInserted</c>) and that any
-    /// declared tokens matched in place by LCS cancel out identically on both sides (supporting clean
-    /// token-reordering normalizations like <c>a AS b</c> → <c>b = a</c> and case-only rewrites like
-    /// <c>identCase</c> while strictly rejecting any undeclared mutation or phantom edit).
-    /// </summary>
-    private static bool TokenEditsMatch(
-        List<SqlFormatToken> actualRemoved,
-        List<SqlFormatToken> actualInserted,
-        List<SqlFormatToken> declaredRemoved,
-        List<SqlFormatToken> declaredInserted,
-        bool allowCaseDiff,
-        CancellationToken cancellationToken)
-    {
-        if (actualRemoved.Count > declaredRemoved.Count || actualInserted.Count > declaredInserted.Count)
-            return false;
-
-        if (actualRemoved.Count == declaredRemoved.Count && actualInserted.Count == declaredInserted.Count)
-        {
-            return TokenBagsMatch(actualRemoved, declaredRemoved, allowCaseDiff, cancellationToken)
-                && TokenBagsMatch(actualInserted, declaredInserted, allowCaseDiff, cancellationToken);
-        }
-
-        var remExcess = SubtractBag(declaredRemoved, actualRemoved, allowCaseDiff, cancellationToken);
-        if (remExcess is null) return false;
-
-        var insExcess = SubtractBag(declaredInserted, actualInserted, allowCaseDiff, cancellationToken);
-        if (insExcess is null) return false;
-
-        if (remExcess.Count != insExcess.Count) return false;
-        foreach (var (key, count) in remExcess)
-        {
-            if (!insExcess.TryGetValue(key, out var otherCount) || otherCount != count)
-                return false;
-        }
-        return true;
-    }
-
-    private static Dictionary<(SqlTokenKind Kind, string Key), int>? SubtractBag(
-        List<SqlFormatToken> superset,
-        List<SqlFormatToken> subset,
-        bool allowCaseDiff,
-        CancellationToken cancellationToken)
-    {
-        var counts = new Dictionary<(SqlTokenKind Kind, string Key), int>(superset.Count);
-        for (var i = 0; i < superset.Count; i++)
-        {
-            if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
-            var tok = superset[i];
-            var key = (tok.Kind, allowCaseDiff && IsCaseable(tok.Kind) ? tok.Text.ToUpperInvariant() : tok.Text);
-            counts[key] = counts.TryGetValue(key, out var n) ? n + 1 : 1;
-        }
-        for (var i = 0; i < subset.Count; i++)
-        {
-            if ((i & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
-            var tok = subset[i];
-            var key = (tok.Kind, allowCaseDiff && IsCaseable(tok.Kind) ? tok.Text.ToUpperInvariant() : tok.Text);
-            if (!counts.TryGetValue(key, out var n) || n <= 0) return null;
-            if (n == 1) counts.Remove(key);
-            else counts[key] = n - 1;
-        }
-        return counts;
     }
 
     private static bool TokenBagsMatch(

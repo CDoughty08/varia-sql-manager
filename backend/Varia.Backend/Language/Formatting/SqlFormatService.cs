@@ -292,10 +292,12 @@ internal sealed class SqlFormatService
         var declaredEdits = new List<DeclaredTokenEdit>();
         var casingCount = 0;
 
-        var whereAnchorActiveForDialect = options.WhereAnchor == "1=1"
-            || (dialect == SqlFormatDialect.BigQuery && options.WhereAnchor == "TRUE");
-        var havingAnchorActiveForDialect = options.HavingAnchor == "1=1"
-            || (dialect == SqlFormatDialect.BigQuery && options.HavingAnchor == "TRUE");
+        var whereAnchorActiveForDialect = !effectiveDisabledRules.Contains("whereAnchor")
+            && (options.WhereAnchor == "1=1"
+                || (dialect == SqlFormatDialect.BigQuery && options.WhereAnchor == "TRUE"));
+        var havingAnchorActiveForDialect = !effectiveDisabledRules.Contains("havingAnchor")
+            && (options.HavingAnchor == "1=1"
+                || (dialect == SqlFormatDialect.BigQuery && options.HavingAnchor == "TRUE"));
         if (classes.Rewrite && (whereAnchorActiveForDialect || havingAnchorActiveForDialect) && classes.Layout && options.BoolPos == "after")
         {
             conflicts.Add(new FormatSqlConflict(

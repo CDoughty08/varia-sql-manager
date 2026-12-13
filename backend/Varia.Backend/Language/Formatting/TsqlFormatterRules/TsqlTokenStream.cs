@@ -43,6 +43,25 @@ internal sealed class TsqlTokenStream
     }
 
     public int Count => tokens.Count;
+
+    public bool[] SnapshotConsumedComments() => (bool[])consumedComments.Clone();
+
+    public void RestoreConsumedComments(bool[] snapshot) => Array.Copy(snapshot, consumedComments, Math.Min(snapshot.Length, consumedComments.Length));
+
+    public List<TsqlCommentInfo> TakeLeadingComments(int startIdx, int endExclusive) => TakeCommentsInRange(startIdx, endExclusive);
+
+    public int FindWordTokenIndex(string word, int startIdx, int endInclusive)
+    {
+        var hi = Math.Min(endInclusive, tokens.Count - 1);
+        for (var i = Math.Max(0, startIdx); i <= hi; i++)
+        {
+            var tok = tokens[i];
+            if (IsTrivia(tok.TokenType) || IsComment(tok.TokenType)) continue;
+            if (tok.Text is not null && tok.Text.Equals(word, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        return -1;
+    }
     public TSqlParserToken this[int index] => tokens[index];
 
     public static bool IsComment(TSqlTokenType type) =>
@@ -195,17 +214,67 @@ internal sealed class TsqlTokenStream
         return null;
     }
 
+    /// <summary>
+    /// Takes an inline block comment immediately following <paramref name="afterTokIdx"/> (before the next item's
+    /// code token), even when more items follow on the same line (e.g. <c>IN (1 /* a */, 2, 3)</c>).
+    /// </summary>
+    public TsqlCommentInfo? TryTakeInlineBlockComment(int afterTokIdx, int stopBeforeIdx)
+    {
+        if (afterTokIdx < 0) return null;
+        var limit = Math.Min(stopBeforeIdx, tokens.Count);
+        for (var i = afterTokIdx + 1; i < limit; i++)
+        {
+            var tok = tokens[i];
+            if (tok.TokenType == TSqlTokenType.EndOfFile) break;
+            if (tok.TokenType == TSqlTokenType.WhiteSpace) continue;
+            if (tok.TokenType == TSqlTokenType.MultilineComment)
+            {
+                if (consumedComments[i]) continue;
+                consumedComments[i] = true;
+                var formatted = FormatCommentToken(tok, allowStyleConversion: false);
+                return new TsqlCommentInfo(i, formatted, IsLineComment: false, IsSentinelToken(tok), 0, 0);
+            }
+            break;
+        }
+        return null;
+    }
+
     public string FormatCommentToken(TSqlParserToken tok, bool allowStyleConversion)
     {
         var orig = tok.Text ?? string.Empty;
-        if (!classes.Normalize || IsSentinelToken(tok) || orig.Length == 0)
+        if (IsSentinelToken(tok) || orig.Length == 0)
+            return orig;
+        return NormalizeStandaloneComment(
+            orig,
+            isBlockComment: tok.TokenType == TSqlTokenType.MultilineComment,
+            allowStyleConversion,
+            options,
+            classes,
+            disabledRules,
+            sentinelPrefix,
+            declaredEdits);
+    }
+
+    public static string NormalizeStandaloneComment(
+        string orig,
+        bool isBlockComment,
+        bool allowStyleConversion,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses classes,
+        IReadOnlySet<string> disabledRules,
+        string sentinelPrefix,
+        List<DeclaredTokenEdit> declaredEdits)
+    {
+        if (!classes.Normalize || orig.Length == 0)
+            return orig;
+        if (!string.IsNullOrEmpty(sentinelPrefix) && orig.Contains(sentinelPrefix, StringComparison.Ordinal))
             return orig;
 
         var updated = orig;
         var rules = new List<string>(3);
 
         // 1. T-SQL nested block comments (`nestedBlockComments: flatten`)
-        if (tok.TokenType == TSqlTokenType.MultilineComment
+        if (isBlockComment
             && options.NestedBlockComments == "flatten"
             && !disabledRules.Contains("nestedBlockComments"))
         {

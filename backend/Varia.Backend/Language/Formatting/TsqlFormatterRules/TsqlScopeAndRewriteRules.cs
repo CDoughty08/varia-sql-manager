@@ -23,12 +23,25 @@ internal sealed record TsqlSourceBinding(
 internal sealed class TsqlQueryScope
 {
     public List<TsqlSourceBinding> Sources { get; } = [];
-    public Dictionary<NamedTableReference, string> GeneratedAliasesByNode { get; } = [];
+    public Dictionary<TableReference, string> GeneratedAliasesByNode { get; } = [];
     public Dictionary<string, string> TableNameToGeneratedAlias { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<(string Schema, string Table), string> SchemaTableToGeneratedAlias { get; } = new(new SchemaTableKeyComparer());
     public Dictionary<string, TsqlSourceBinding> ByQualifier { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> ActiveCtes { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public TsqlQueryScope? Parent { get; init; }
+
+    private sealed class SchemaTableKeyComparer : IEqualityComparer<(string Schema, string Table)>
+    {
+        public bool Equals((string Schema, string Table) x, (string Schema, string Table) y) =>
+            string.Equals(x.Schema, y.Schema, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(x.Table, y.Table, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string Schema, string Table) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Schema),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Table));
+    }
 }
 
 internal enum TsqlAnchorAction
@@ -77,6 +90,29 @@ internal sealed class TsqlScopeAndRewriteRules
     }
 
     public IReadOnlyList<string> AmbiguousColumns => ambiguousOrdered;
+
+    public void RollbackAmbiguousTo(int count)
+    {
+        if (count < 0 || count >= ambiguousOrdered.Count) return;
+        for (var i = ambiguousOrdered.Count - 1; i >= count; i--)
+        {
+            ambiguousSeen.Remove(ambiguousOrdered[i]);
+            ambiguousOrdered.RemoveAt(i);
+        }
+    }
+
+    public static readonly HashSet<string> LegacyTableHintNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NOLOCK", "READUNCOMMITTED", "READCOMMITTED", "READCOMMITTEDLOCK", "REPEATABLEREAD",
+        "SERIALIZABLE", "UPDLOCK", "XLOCK", "HOLDLOCK", "TABLOCK", "TABLOCKX", "PAGLOCK",
+        "ROWLOCK", "READPAST", "NOWAIT", "FORCESEEK", "FORCESCAN", "SNAPSHOT", "NOEXPAND",
+        "FASTFIRSTROW", "KEEPIDENTITY", "KEEPDEFAULTS", "IGNORE_CONSTRAINTS", "IGNORE_TRIGGERS"
+    };
+
+    public static bool IsLegacyTableHintCall(SchemaObjectFunctionTableReference tvf) =>
+        tvf.Parameters.Count > 0
+        && tvf.Parameters.All(p => p is ColumnReferenceExpression { MultiPartIdentifier.Identifiers.Count: 1 } col
+            && LegacyTableHintNames.Contains(col.MultiPartIdentifier.Identifiers[0].Value));
 
     public bool CanQualifyDefaultSchema =>
         classes.Rewrite
@@ -171,75 +207,26 @@ internal sealed class TsqlScopeAndRewriteRules
             switch (tr)
             {
                 case NamedTableReference named:
-                {
-                    var bareName = named.SchemaObject.BaseIdentifier?.Value ?? string.Empty;
-                    var schemaName = named.SchemaObject.SchemaIdentifier?.Value;
-                    var hasExplicitQualifier = schemaName is not null || named.SchemaObject.DatabaseIdentifier is not null;
-                    var isTemp = TsqlIdentifierRules.IsTempName(bareName);
-                    var isCte = !hasExplicitQualifier && !isTemp && scope.ActiveCtes.Contains(bareName);
-                    var explicitAlias = named.Alias?.Value;
-
-                    string? generatedAlias = null;
-                    if (CanAutoGenAliases && string.IsNullOrEmpty(explicitAlias) && !string.IsNullOrEmpty(bareName) && !ReferenceEquals(named, dmlTarget))
-                    {
-                        generatedAlias = GenerateAlias(bareName, options.AutoGenAliases, usedAliases);
-                        usedAliases.Add(generatedAlias);
-                        scope.GeneratedAliasesByNode[named] = generatedAlias;
-                        if (!scope.TableNameToGeneratedAlias.ContainsKey(bareName))
-                            scope.TableNameToGeneratedAlias[bareName] = generatedAlias;
-                    }
-
-                    IReadOnlyList<string> cols = [];
-                    var complete = false;
-                    string? catalogName = null;
-                    string? resolvedSchema = schemaName;
-
-                    if (isCte)
-                    {
-                        if (cteColumns is not null && cteColumns.TryGetValue(bareName, out var cteCols))
-                        {
-                            cols = cteCols;
-                            complete = cteCols.Count > 0;
-                        }
-                    }
-                    else if (isTemp)
-                    {
-                        if (batchLocalTables.TryGetValue(bareName, out var localDef))
-                        {
-                            cols = localDef.Columns;
-                            complete = localDef.Columns.Count > 0;
-                        }
-                    }
-                    else if (metadata is not null)
-                    {
-                        var cat = metadata.FindTable(schemaName, bareName);
-                        if (cat is not null)
-                        {
-                            cols = cat.Columns;
-                            complete = true;
-                            catalogName = cat.Name;
-                            resolvedSchema = cat.Schema;
-                        }
-                    }
-
-                    var binding = new TsqlSourceBinding(
-                        DisplayName: bareName,
-                        ExplicitAlias: explicitAlias,
-                        GeneratedAlias: generatedAlias,
-                        SchemaName: resolvedSchema,
-                        CatalogTableName: catalogName,
-                        IsCte: isCte,
-                        IsTempOrVar: isTemp,
-                        IsDerived: false,
-                        Columns: cols,
-                        ColumnsComplete: complete);
-
-                    scope.Sources.Add(binding);
-                    scope.ByQualifier[binding.EffectiveQualifier] = binding;
-                    if (!binding.IsAliased && !scope.ByQualifier.ContainsKey(bareName))
-                        scope.ByQualifier[bareName] = binding;
+                    AddSchemaObjectSource(
+                        scope,
+                        named,
+                        named.SchemaObject,
+                        named.Alias?.Value,
+                        skipAutoAlias: dmlTarget is not null && (ReferenceEquals(named, dmlTarget) || SameTableRef(named, dmlTarget)),
+                        usedAliases,
+                        cteColumns);
                     break;
-                }
+
+                case SchemaObjectFunctionTableReference tvf when IsLegacyTableHintCall(tvf):
+                    AddSchemaObjectSource(
+                        scope,
+                        tvf,
+                        tvf.SchemaObject,
+                        tvf.Alias?.Value,
+                        skipAutoAlias: dmlTarget is not null && SameSchemaObject(tvf.SchemaObject, dmlTarget.SchemaObject),
+                        usedAliases,
+                        cteColumns);
+                    break;
 
                 case VariableTableReference varTbl:
                 {
@@ -315,60 +302,169 @@ internal sealed class TsqlScopeAndRewriteRules
         return scope;
     }
 
-    public bool ShouldQualifyDefaultSchema(NamedTableReference named, TsqlQueryScope? scope)
+    private void AddSchemaObjectSource(
+        TsqlQueryScope scope,
+        TableReference node,
+        SchemaObjectName schemaObject,
+        string? explicitAlias,
+        bool skipAutoAlias,
+        HashSet<string> usedAliases,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? cteColumns)
+    {
+        var bareName = schemaObject.BaseIdentifier?.Value ?? string.Empty;
+        var schemaName = schemaObject.SchemaIdentifier?.Value;
+        var hasExplicitQualifier = schemaName is not null || schemaObject.DatabaseIdentifier is not null;
+        var isTemp = TsqlIdentifierRules.IsTempName(bareName);
+        var isCte = !hasExplicitQualifier && !isTemp && scope.ActiveCtes.Contains(bareName);
+
+        IReadOnlyList<string> cols = [];
+        var complete = false;
+        string? catalogName = null;
+        string? resolvedSchema = schemaName;
+
+        if (isCte)
+        {
+            if (cteColumns is not null && cteColumns.TryGetValue(bareName, out var cteCols))
+            {
+                cols = cteCols;
+                complete = cteCols.Count > 0;
+            }
+        }
+        else if (isTemp)
+        {
+            if (batchLocalTables.TryGetValue(bareName, out var localDef))
+            {
+                cols = localDef.Columns;
+                complete = localDef.Columns.Count > 0;
+            }
+        }
+        else if (metadata is not null)
+        {
+            var cat = metadata.FindTable(schemaName, bareName);
+            if (cat is not null)
+            {
+                cols = cat.Columns;
+                complete = true;
+                catalogName = cat.Name;
+                resolvedSchema = cat.Schema;
+            }
+        }
+
+        string? generatedAlias = null;
+        if (CanAutoGenAliases && string.IsNullOrEmpty(explicitAlias) && !string.IsNullOrEmpty(bareName) && !skipAutoAlias)
+        {
+            generatedAlias = GenerateAlias(bareName, options.AutoGenAliases, usedAliases);
+            usedAliases.Add(generatedAlias);
+            scope.GeneratedAliasesByNode[node] = generatedAlias;
+            if (!scope.TableNameToGeneratedAlias.ContainsKey(bareName))
+                scope.TableNameToGeneratedAlias[bareName] = generatedAlias;
+            var effSchema = schemaName ?? resolvedSchema ?? metadata?.DefaultSchema;
+            if (!string.IsNullOrEmpty(effSchema) && !scope.SchemaTableToGeneratedAlias.ContainsKey((effSchema, bareName)))
+                scope.SchemaTableToGeneratedAlias[(effSchema, bareName)] = generatedAlias;
+        }
+
+        var binding = new TsqlSourceBinding(
+            DisplayName: bareName,
+            ExplicitAlias: explicitAlias,
+            GeneratedAlias: generatedAlias,
+            SchemaName: resolvedSchema,
+            CatalogTableName: catalogName,
+            IsCte: isCte,
+            IsTempOrVar: isTemp,
+            IsDerived: false,
+            Columns: cols,
+            ColumnsComplete: complete);
+
+        scope.Sources.Add(binding);
+        scope.ByQualifier[binding.EffectiveQualifier] = binding;
+        if (!binding.IsAliased && !scope.ByQualifier.ContainsKey(bareName))
+            scope.ByQualifier[bareName] = binding;
+    }
+
+    public bool ShouldQualifyDefaultSchema(NamedTableReference named, TsqlQueryScope? scope) =>
+        ShouldQualifyDefaultSchema(named.SchemaObject, scope);
+
+    public bool ShouldQualifyDefaultSchema(SchemaObjectName schemaObject, TsqlQueryScope? scope)
     {
         if (!CanQualifyDefaultSchema) return false;
-        if (named.SchemaObject.SchemaIdentifier is not null
-            || named.SchemaObject.DatabaseIdentifier is not null
-            || named.SchemaObject.ServerIdentifier is not null)
+        if (schemaObject.SchemaIdentifier is not null
+            || schemaObject.DatabaseIdentifier is not null
+            || schemaObject.ServerIdentifier is not null)
         {
             return false;
         }
-        var bare = named.SchemaObject.BaseIdentifier?.Value;
+        var bare = schemaObject.BaseIdentifier?.Value;
         if (string.IsNullOrEmpty(bare)) return false;
         if (TsqlIdentifierRules.IsTempName(bare) || bare[0] == '@') return false;
         if (scope is not null && scope.ActiveCtes.Contains(bare)) return false;
         return true;
     }
 
-    public string? FindCatalogTableSpelling(NamedTableReference named)
+    public string? FindCatalogTableSpelling(NamedTableReference named) => FindCatalogTableSpelling(named.SchemaObject);
+
+    public string? FindCatalogTableSpelling(SchemaObjectName schemaObject)
     {
         if (metadata is null) return null;
-        var bare = named.SchemaObject.BaseIdentifier?.Value;
+        var bare = schemaObject.BaseIdentifier?.Value;
         if (string.IsNullOrEmpty(bare)) return null;
-        return metadata.FindTable(named.SchemaObject.SchemaIdentifier?.Value, bare)?.Name;
+        return metadata.FindTable(schemaObject.SchemaIdentifier?.Value, bare)?.Name;
     }
 
-    public string? FindCatalogSchemaSpelling(NamedTableReference named)
+    public string? FindCatalogSchemaSpelling(NamedTableReference named) => FindCatalogSchemaSpelling(named.SchemaObject);
+
+    public string? FindCatalogSchemaSpelling(SchemaObjectName schemaObject)
     {
         if (metadata is null) return null;
-        var bare = named.SchemaObject.BaseIdentifier?.Value;
-        var schema = named.SchemaObject.SchemaIdentifier?.Value;
+        var bare = schemaObject.BaseIdentifier?.Value;
+        var schema = schemaObject.SchemaIdentifier?.Value;
         if (string.IsNullOrEmpty(bare) || string.IsNullOrEmpty(schema)) return null;
         return metadata.FindTable(schema, bare)?.Schema;
     }
 
-    public (string? InsertQualifier, string? ReplaceQualifier, string? CatalogColumnSpelling) ResolveColumn(
+    public string? TryResolveGeneratedAliasForQualifier(MultiPartIdentifier qualifier, TsqlQueryScope? scope)
+    {
+        if (scope is null || qualifier.Identifiers.Count == 0) return null;
+        if (qualifier.Identifiers.Count == 1)
+        {
+            return scope.TableNameToGeneratedAlias.TryGetValue(qualifier.Identifiers[0].Value, out var alias) ? alias : null;
+        }
+        if (qualifier.Identifiers.Count == 2)
+        {
+            var schema = qualifier.Identifiers[0].Value;
+            var tbl = qualifier.Identifiers[1].Value;
+            return scope.SchemaTableToGeneratedAlias.TryGetValue((schema, tbl), out var alias) ? alias : null;
+        }
+        return null;
+    }
+
+    public (string? InsertQualifier, string? ReplaceQualifier, bool StripSchemaQualifier, string? CatalogColumnSpelling) ResolveColumn(
         ColumnReferenceExpression colRef,
         TsqlQueryScope? scope)
     {
         if (scope is null || colRef.MultiPartIdentifier is null || colRef.MultiPartIdentifier.Identifiers.Count == 0)
-            return (null, null, null);
+            return (null, null, false, null);
 
         var idents = colRef.MultiPartIdentifier.Identifiers;
         var cmp = metadata?.IsCaseSensitiveOrBinary == true ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
         if (idents.Count >= 2)
         {
-            // Already qualified (`t.Col` or `Orders.Col`)
+            // Already qualified (`t.Col`, `Orders.Col`, or `dbo.Orders.Col`)
             var qualIdent = idents[^2];
             var colIdent = idents[^1];
             string? replaceQual = null;
+            var stripSchema = false;
 
-            // If autoGenAliases assigned an alias to an unaliased table, update existing table-qualified references!
+            // If autoGenAliases assigned an alias to an unaliased table, update existing table- or schema.table-qualified references!
             if (idents.Count == 2 && scope.TableNameToGeneratedAlias.TryGetValue(qualIdent.Value, out var newAlias))
             {
                 replaceQual = newAlias;
+            }
+            else if (idents.Count == 3
+                && scope.SchemaTableToGeneratedAlias.TryGetValue((idents[0].Value, idents[1].Value), out var schemaAlias))
+            {
+                replaceQual = schemaAlias;
+                stripSchema = true;
             }
 
             string? catSpelling = null;
@@ -377,7 +473,7 @@ internal sealed class TsqlScopeAndRewriteRules
             {
                 catSpelling = FindMatchingColumn(src.Columns, colIdent.Value, cmp);
             }
-            return (null, replaceQual, catSpelling);
+            return (null, replaceQual, stripSchema, catSpelling);
         }
 
         // Unqualified single-part column (`Col`)
@@ -396,7 +492,7 @@ internal sealed class TsqlScopeAndRewriteRules
         {
             if (CanQualifyColumns)
                 RecordAmbiguousColumn(bareCol);
-            return (null, null, null);
+            return (null, null, false, null);
         }
 
         if (matches.Count == 1)
@@ -409,10 +505,10 @@ internal sealed class TsqlScopeAndRewriteRules
                 if (scope.Sources.Count == 1 || !anyIncomplete)
                     insertQual = src.EffectiveQualifier;
             }
-            return (insertQual, null, spelling);
+            return (insertQual, null, false, spelling);
         }
 
-        return (null, null, null);
+        return (null, null, false, null);
     }
 
     /// <summary>
@@ -464,7 +560,7 @@ internal sealed class TsqlScopeAndRewriteRules
 
     // ── WHERE / HAVING Anchor Planner ──
 
-    public TsqlAnchorPlan PlanWhereAnchor(BooleanExpression searchCondition, bool isSelectStatement)
+    public TsqlAnchorPlan PlanWhereAnchor(BooleanExpression searchCondition, bool isSelectStatement, TsqlTokenStream? stream = null)
     {
         if (!classes.Rewrite || disabledRules.Contains("whereAnchor"))
             return new TsqlAnchorPlan(TsqlAnchorAction.None);
@@ -476,10 +572,10 @@ internal sealed class TsqlScopeAndRewriteRules
         if (mode == "1=1" && options.WhereAnchorScope == "selectOnly" && !isSelectStatement)
             return new TsqlAnchorPlan(TsqlAnchorAction.None);
 
-        return PlanAnchorCore(searchCondition, mode);
+        return PlanAnchorCore(searchCondition, mode, stream);
     }
 
-    public TsqlAnchorPlan PlanHavingAnchor(BooleanExpression searchCondition)
+    public TsqlAnchorPlan PlanHavingAnchor(BooleanExpression searchCondition, TsqlTokenStream? stream = null)
     {
         if (!classes.Rewrite || disabledRules.Contains("havingAnchor"))
             return new TsqlAnchorPlan(TsqlAnchorAction.None);
@@ -488,10 +584,10 @@ internal sealed class TsqlScopeAndRewriteRules
         if (mode is "preserve" or "TRUE")
             return new TsqlAnchorPlan(TsqlAnchorAction.None);
 
-        return PlanAnchorCore(searchCondition, mode);
+        return PlanAnchorCore(searchCondition, mode, stream);
     }
 
-    private TsqlAnchorPlan PlanAnchorCore(BooleanExpression root, string mode)
+    private TsqlAnchorPlan PlanAnchorCore(BooleanExpression root, string mode, TsqlTokenStream? stream)
     {
         if (mode == "1=1")
         {
@@ -524,12 +620,28 @@ internal sealed class TsqlScopeAndRewriteRules
 
             var remaining = new List<BooleanExpression>();
             var removed = new List<(BooleanExpression, string)>();
-            foreach (var c in conjuncts)
+            for (var i = 0; i < conjuncts.Count; i++)
             {
+                var c = conjuncts[i];
                 if (IsOneEqualsOne(c))
-                    removed.Add((c, "AND"));
+                {
+                    var andText = "AND";
+                    if (stream is not null)
+                    {
+                        int andIdx;
+                        if (i + 1 < conjuncts.Count)
+                            andIdx = stream.FindTokenIndex(TSqlTokenType.And, c.LastTokenIndex + 1, conjuncts[i + 1].FirstTokenIndex - 1);
+                        else
+                            andIdx = stream.FindTokenIndex(TSqlTokenType.And, conjuncts[i - 1].LastTokenIndex + 1, c.FirstTokenIndex - 1);
+                        if (andIdx >= 0 && !string.IsNullOrEmpty(stream[andIdx].Text))
+                            andText = stream[andIdx].Text!;
+                    }
+                    removed.Add((c, andText));
+                }
                 else
+                {
                     remaining.Add(c);
+                }
             }
 
             if (removed.Count == 0 || remaining.Count == 0)
@@ -551,23 +663,39 @@ internal sealed class TsqlScopeAndRewriteRules
 
     public static bool HasTopLevelOr(BooleanExpression expr)
     {
-        if (expr is BooleanBinaryExpression bin)
+        var stack = new Stack<BooleanExpression>();
+        stack.Push(expr);
+        while (stack.Count > 0)
         {
-            if (bin.BinaryExpressionType == BooleanBinaryExpressionType.Or) return true;
-            return HasTopLevelOr(bin.FirstExpression) || HasTopLevelOr(bin.SecondExpression);
+            var cur = stack.Pop();
+            if (cur is BooleanBinaryExpression bin)
+            {
+                if (bin.BinaryExpressionType == BooleanBinaryExpressionType.Or) return true;
+                stack.Push(bin.SecondExpression);
+                stack.Push(bin.FirstExpression);
+            }
         }
         return false;
     }
 
     public static bool TryFlattenTopLevelAnd(BooleanExpression expr, List<BooleanExpression> output)
     {
-        if (expr is BooleanBinaryExpression bin)
+        var stack = new Stack<BooleanExpression>();
+        stack.Push(expr);
+        while (stack.Count > 0)
         {
-            if (bin.BinaryExpressionType == BooleanBinaryExpressionType.Or) return false;
-            return TryFlattenTopLevelAnd(bin.FirstExpression, output)
-                && TryFlattenTopLevelAnd(bin.SecondExpression, output);
+            var cur = stack.Pop();
+            if (cur is BooleanBinaryExpression bin)
+            {
+                if (bin.BinaryExpressionType == BooleanBinaryExpressionType.Or) return false;
+                stack.Push(bin.SecondExpression);
+                stack.Push(bin.FirstExpression);
+            }
+            else
+            {
+                output.Add(cur);
+            }
         }
-        output.Add(expr);
         return true;
     }
 
@@ -583,28 +711,37 @@ internal sealed class TsqlScopeAndRewriteRules
 
     private static void FlattenTableReferences(TableReference tr, List<TableReference> output)
     {
-        switch (tr)
+        var stack = new Stack<TableReference>();
+        stack.Push(tr);
+        while (stack.Count > 0)
         {
-            case QualifiedJoin qj:
-                FlattenTableReferences(qj.FirstTableReference, output);
-                FlattenTableReferences(qj.SecondTableReference, output);
-                break;
-            case UnqualifiedJoin uj:
-                FlattenTableReferences(uj.FirstTableReference, output);
-                FlattenTableReferences(uj.SecondTableReference, output);
-                break;
-            case JoinParenthesisTableReference jpt:
-                FlattenTableReferences(jpt.Join, output);
-                break;
-            default:
-                output.Add(tr);
-                break;
+            var cur = stack.Pop();
+            switch (cur)
+            {
+                case QualifiedJoin qj:
+                    stack.Push(qj.SecondTableReference);
+                    stack.Push(qj.FirstTableReference);
+                    break;
+                case UnqualifiedJoin uj:
+                    stack.Push(uj.SecondTableReference);
+                    stack.Push(uj.FirstTableReference);
+                    break;
+                case JoinParenthesisTableReference jpt:
+                    stack.Push(jpt.Join);
+                    break;
+                default:
+                    output.Add(cur);
+                    break;
+            }
         }
     }
 
     private static bool SameTableRef(NamedTableReference a, NamedTableReference b) =>
-        string.Equals(a.SchemaObject.BaseIdentifier?.Value, b.SchemaObject.BaseIdentifier?.Value, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(a.SchemaObject.SchemaIdentifier?.Value, b.SchemaObject.SchemaIdentifier?.Value, StringComparison.OrdinalIgnoreCase);
+        SameSchemaObject(a.SchemaObject, b.SchemaObject);
+
+    private static bool SameSchemaObject(SchemaObjectName a, SchemaObjectName b) =>
+        string.Equals(a.BaseIdentifier?.Value, b.BaseIdentifier?.Value, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(a.SchemaIdentifier?.Value, b.SchemaIdentifier?.Value, StringComparison.OrdinalIgnoreCase);
 
     private static List<string> InferQueryOutputColumns(
         QueryExpression? query,

@@ -3,6 +3,12 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace Varia.Backend.Language.Formatting.TsqlFormatterRules;
 
+internal sealed record TsqlContextSnapshot(
+    int DeclaredEditsCount,
+    int ConflictsCount,
+    int AmbiguousCount,
+    bool[] ConsumedComments);
+
 internal sealed record TsqlListItem(
     Doc Content,
     int FirstTokenIndex,
@@ -74,8 +80,74 @@ internal sealed class TsqlDocContext
 
     public bool IsRuleEnabled(string ruleKey) => !DisabledRules.Contains(ruleKey);
 
+    public TsqlContextSnapshot Snapshot() => new(
+        DeclaredEdits.Count,
+        Conflicts.Count,
+        Scope.AmbiguousColumns.Count,
+        Stream.SnapshotConsumedComments());
+
+    public void Restore(TsqlContextSnapshot snap)
+    {
+        if (DeclaredEdits.Count > snap.DeclaredEditsCount)
+            DeclaredEdits.RemoveRange(snap.DeclaredEditsCount, DeclaredEdits.Count - snap.DeclaredEditsCount);
+        if (Conflicts.Count > snap.ConflictsCount)
+            Conflicts.RemoveRange(snap.ConflictsCount, Conflicts.Count - snap.ConflictsCount);
+        Scope.RollbackAmbiguousTo(snap.AmbiguousCount);
+        Stream.RestoreConsumedComments(snap.ConsumedComments);
+    }
+
     public bool IsRiver => Options.ClauseAlign is "river" or "riverIndent";
     public bool IsRiverIndent => Options.ClauseAlign == "riverIndent";
+
+    /// <summary>
+    /// Formats a multi-word keyword phrase (e.g. <c>"CREATE TABLE"</c>, <c>"ORDER BY"</c>, <c>"END TRY"</c>)
+    /// by reading each word's actual source spelling inside <c>[searchStart..searchEnd]</c> so <c>Casing: OFF</c>
+    /// and <c>kwCase: preserve</c> never emit hardcoded uppercase keywords.
+    /// </summary>
+    public string KwPhrase(int searchStart, int searchEnd, string fallbackPhrase)
+    {
+        var words = fallbackPhrase.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0) return string.Empty;
+        var cursor = Math.Max(0, searchStart);
+        var hi = Math.Min(searchEnd, Stream.Count - 1);
+        var formatted = new string[words.Length];
+        for (var w = 0; w < words.Length; w++)
+        {
+            var foundRaw = words[w];
+            for (var i = cursor; i <= hi; i++)
+            {
+                var tok = Stream[i];
+                if (TsqlTokenStream.IsTrivia(tok.TokenType) || TsqlTokenStream.IsComment(tok.TokenType))
+                    continue;
+                if (tok.Text is not null && tok.Text.Equals(words[w], StringComparison.OrdinalIgnoreCase))
+                {
+                    foundRaw = tok.Text;
+                    cursor = i + 1;
+                    break;
+                }
+            }
+            formatted[w] = Casing.Keyword(foundRaw, isInserted: false);
+        }
+        return string.Join(' ', formatted);
+    }
+
+    /// <summary>
+    /// Formats a source word token (keyword or contextual word) matched by case-insensitive text inside
+    /// <c>[searchStart..searchEnd]</c>.
+    /// </summary>
+    public string KwWord(string word, int searchStart, int searchEnd)
+    {
+        var hi = Math.Min(searchEnd, Stream.Count - 1);
+        for (var i = Math.Max(0, searchStart); i <= hi; i++)
+        {
+            var tok = Stream[i];
+            if (TsqlTokenStream.IsTrivia(tok.TokenType) || TsqlTokenStream.IsComment(tok.TokenType))
+                continue;
+            if (tok.Text is not null && tok.Text.Equals(word, StringComparison.OrdinalIgnoreCase))
+                return Casing.Keyword(tok.Text, isInserted: false);
+        }
+        return Casing.Keyword(word, isInserted: false);
+    }
 
     /// <summary>
     /// Formats a source keyword token preserving its exact original spelling when <c>Casing</c> is OFF
@@ -226,6 +298,7 @@ internal sealed class TsqlDocContext
         {
             if (items[i].Content.HasForcedBreak
                 || items[i].TrailingComment is { IsLineComment: true }
+                || (items[i].TrailingComment is { } tc && tc.FormattedText.IndexOf('\n') >= 0)
                 || (items[i].LeadingComments is { Count: > 0 })
                 || items[i].HasBlankLineBefore)
             {
@@ -254,9 +327,12 @@ internal sealed class TsqlDocContext
             {
                 var item = items[i];
                 var isLast = i == items.Count - 1;
+                var core = item.TrailingComment is { } tc
+                    ? Doc.Concat(item.Content, Doc.Text(" " + tc.FormattedText))
+                    : item.Content;
                 var piece = isLast
-                    ? item.Content
-                    : Doc.Concat(item.Content, Doc.Text(","));
+                    ? core
+                    : Doc.Concat(core, Doc.Text(","));
                 fillParts.Add(piece);
                 if (!isLast)
                 {
@@ -344,6 +420,8 @@ internal sealed class TsqlDocContext
             {
                 if (i > 0) flatParts.Add(Doc.Text(inlineSep));
                 flatParts.Add(items[i].Content);
+                if (items[i].TrailingComment is { } tc)
+                    flatParts.Add(Doc.Text(" " + tc.FormattedText));
             }
             var flatDoc = Doc.Concat(flatParts);
             var flatPrinted = SqlFormatCore.Print(flatDoc, PrintConfig with { BaseIndent = "", InsertFinalNewline = false }, CancellationToken);
@@ -533,11 +611,20 @@ internal sealed class TsqlDocContext
                 if (Stream.IsCommentConsumed(i)) continue;
                 Stream.MarkCommentConsumed(i);
                 var formatted = Stream.FormatCommentToken(tok, allowStyleConversion: false);
+                var isLineComment = formatted.StartsWith("--", StringComparison.Ordinal);
                 if (pendingSpace && parts.Count > 0) parts.Add(Doc.Text(" "));
                 parts.Add(Stream.IsSentinelToken(tok)
                     ? Doc.Verbatim(formatted)
-                    : Doc.Text(formatted, formatted.StartsWith("--", StringComparison.Ordinal)));
-                pendingSpace = true;
+                    : Doc.Text(formatted, isLineComment));
+                if (isLineComment && HasMoreVisibleTokens(i + 1, hi))
+                {
+                    parts.Add(Doc.HardLine);
+                    pendingSpace = false;
+                }
+                else
+                {
+                    pendingSpace = true;
+                }
                 continue;
             }
 
@@ -611,17 +698,32 @@ internal sealed class TsqlDocContext
 
         if (tok.TokenType == TSqlTokenType.Exec || tok.TokenType == TSqlTokenType.Execute)
         {
+            var nextCode = Stream.FindNextCodeToken(idx + 1, maxIdx + 1);
+            var nextIsAs = nextCode >= 0 && Stream[nextCode].TokenType == TSqlTokenType.As;
+            var isSecurityOrOptionContext = nextIsAs
+                || prevType is TSqlTokenType.With or TSqlTokenType.Grant or TSqlTokenType.Revoke
+                    or TSqlTokenType.Deny or TSqlTokenType.Comma or TSqlTokenType.On;
+            if (isSecurityOrOptionContext)
+                return Doc.Text(Casing.Keyword(text));
             return Doc.Text(NormalizeSynonym(text, Options.TsqlSynExec, "tsqlSynExec", "EXECUTE", "EXEC"));
         }
 
-        // Built-in functions followed by `(`
-        if (tok.TokenType == TSqlTokenType.Identifier && prevType != TSqlTokenType.Dot)
+        // Function-like keywords (`CAST`, `CONVERT`, `TRY_CAST`, `TRY_CONVERT`, `COALESCE`, `NULLIF`, `IIF`)
+        // and `LEFT`/`RIGHT` followed by `(` must be checked BEFORE `IsScriptDomKeyword`!
+        if (prevType != TSqlTokenType.Dot)
         {
             var nextCode = Stream.FindNextCodeToken(idx + 1, maxIdx + 1);
             var nextIsParen = nextCode >= 0 && Stream[nextCode].TokenType == TSqlTokenType.LeftParenthesis;
-            if (nextIsParen && (TsqlCasingRules.IsBuiltInFunction(text) || TsqlCasingRules.IsFunctionLikeKeyword(text)))
-                return Doc.Text(Casing.FunctionName(text));
-            return Doc.Text(text);
+            if (nextIsParen)
+            {
+                if (TsqlCasingRules.IsFunctionLikeKeyword(text))
+                    return Doc.Text(Casing.FunctionLikeKeyword(text));
+                if (tok.TokenType is TSqlTokenType.Left or TSqlTokenType.Right
+                    || (tok.TokenType == TSqlTokenType.Identifier && TsqlCasingRules.IsBuiltInFunction(text)))
+                    return Doc.Text(Casing.FunctionName(text));
+            }
+            if (tok.TokenType == TSqlTokenType.Identifier)
+                return Doc.Text(text);
         }
 
         if (tok.TokenType != TSqlTokenType.Identifier && IsScriptDomKeyword(tok.TokenType))
@@ -630,6 +732,19 @@ internal sealed class TsqlDocContext
         }
 
         return Doc.Text(text);
+    }
+
+    private bool HasMoreVisibleTokens(int startIdx, int endIdx)
+    {
+        for (var k = startIdx; k <= endIdx && k < Stream.Count; k++)
+        {
+            var tt = Stream[k].TokenType;
+            if (tt == TSqlTokenType.EndOfFile) return false;
+            if (TsqlTokenStream.IsTrivia(tt)) continue;
+            if (TsqlTokenStream.IsComment(tt) && Stream.IsCommentConsumed(k)) continue;
+            return true;
+        }
+        return false;
     }
 
     public string NormalizeSynonym(string origText, string mode, string ruleKey, string longForm, string shortForm)

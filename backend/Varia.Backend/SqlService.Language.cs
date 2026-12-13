@@ -2,6 +2,7 @@ using System.Text.Json;
 using Varia.Backend.Explorer;
 using Varia.Backend.Language;
 using Varia.Backend.Language.Formatting;
+using Varia.Backend.Search;
 
 namespace Varia.Backend;
 
@@ -38,7 +39,70 @@ internal sealed partial class SqlService
             throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.");
         }
 
-        return sqlFormatter.Format(args with { Dialect = dialect }, token);
+        var catalog = dialect == Providers.SqlServer && !string.IsNullOrEmpty(args.ConnectionId)
+            ? TryBuildTsqlFormatCatalog(args.ConnectionId)
+            : null;
+
+        return sqlFormatter.Format(args with { Dialect = dialect }, token, catalog);
+    }
+
+    private const int MaxFormatCatalogTables = 8_192;
+
+    /// <summary>Builds a bounded, strictly in-memory <see cref="SqlFormatCatalogMetadata"/> snapshot from the active
+    /// database's hot Search Objects index tiers without issuing any SQL Server queries or blocking on cold disk loads.</summary>
+    private SqlFormatCatalogMetadata? TryBuildTsqlFormatCatalog(string connectionId)
+    {
+        if (!connections.TryGetValue(connectionId, out var connText)) return null;
+        var database = DatabaseOf(connectionId, connText);
+        if (string.IsNullOrEmpty(database)) return null;
+
+        var lookup = search.Lookup(connectionId);
+        if (lookup is null) return null;
+
+        using var leaseScope = lookup.LeaseScope();
+        var db = lookup.Database(database);
+        if (db.Held is null || db.NamesCold || db.State == LookupState.Absent) return null;
+
+        var lease = lookup.LeaseDatabase(database, IndexLedgerTier.Names | IndexLedgerTier.Children);
+        if (lease is null || (lease.Hot & IndexLedgerTier.Names) == 0) return null;
+
+        var table = lease.Table;
+        var hasChildren = (lease.Hot & IndexLedgerTier.Children) != 0 && !table.ChildrenCold;
+        var indexToTable = new Dictionary<int, (string Schema, string Name, List<string> Columns)>();
+
+        for (var at = 0; at < table.NamesCount && indexToTable.Count < MaxFormatCatalogTables; at++)
+        {
+            if (table.Parent(at) >= 0) continue;
+            var kind = table.Kind(at);
+            if (kind is not ("table" or "view" or "synonym")) continue;
+            var schema = table.Schema(at);
+            var name = table.Name(at);
+            if (string.IsNullOrEmpty(name)) continue;
+            indexToTable[at] = (string.IsNullOrEmpty(schema) ? "dbo" : schema, name, []);
+        }
+
+        if (hasChildren && indexToTable.Count > 0)
+        {
+            for (var at = 0; at < table.Count; at++)
+            {
+                var parent = table.Parent(at);
+                if (parent < 0 || !indexToTable.TryGetValue(parent, out var entry)) continue;
+                if (table.Kind(at) != "column") continue;
+                var colName = table.Name(at);
+                if (!string.IsNullOrEmpty(colName)) entry.Columns.Add(colName);
+            }
+        }
+
+        var catalogTables = new List<SqlFormatCatalogTable>(indexToTable.Count);
+        foreach (var (_, (schema, name, cols)) in indexToTable)
+        {
+            catalogTables.Add(new SqlFormatCatalogTable(schema, name, cols));
+        }
+
+        return new SqlFormatCatalogMetadata(
+            DefaultSchema: "dbo",
+            IsCaseSensitiveOrBinary: db.CaseSensitive == true,
+            Tables: catalogTables);
     }
 
     private LanguageStatus GetLanguageStatus(JsonElement parameters, JsonSerializerOptions json)

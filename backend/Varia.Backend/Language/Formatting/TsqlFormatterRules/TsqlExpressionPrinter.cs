@@ -74,10 +74,24 @@ internal sealed class TsqlExpressionPrinter
         {
             if (col.MultiPartIdentifier is { Identifiers.Count: > 0 } starIds)
             {
+                var genAlias = ctx.Scope.TryResolveGeneratedAliasForQualifier(col.MultiPartIdentifier, scope);
+                if (genAlias is not null)
+                {
+                    var origQual = string.Join(".", starIds.Identifiers.Select(id => TsqlIdentifierRules.RawIdentifierText(id)));
+                    var newAlias = ctx.Identifiers.FormatInsertedIdentifier(genAlias, TsqlIdentifierRole.Alias);
+                    if (!string.Equals(origQual, newAlias, StringComparison.Ordinal))
+                        ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", "autoGenAliases", origQual, newAlias));
+                    return Doc.Text(newAlias + ".*");
+                }
                 var parts = new List<Doc>(starIds.Count * 2 + 2);
                 for (var i = 0; i < starIds.Count; i++)
                 {
-                    var role = (i == starIds.Count - 1) ? TsqlIdentifierRole.Alias : TsqlIdentifierRole.Table;
+                    var isAliasQual = i == starIds.Count - 1
+                        && scope is not null
+                        && scope.ByQualifier.TryGetValue(starIds[i].Value, out var qSrc)
+                        && qSrc.IsAliased;
+                    var role = isAliasQual ? TsqlIdentifierRole.Alias
+                        : (starIds.Count >= 2 && i == starIds.Count - 2 ? TsqlIdentifierRole.Schema : TsqlIdentifierRole.Table);
                     if (i > 0) parts.Add(Doc.Text("."));
                     parts.Add(Doc.Text(ctx.Identifiers.FormatIdentifier(starIds[i], role)));
                 }
@@ -103,7 +117,7 @@ internal sealed class TsqlExpressionPrinter
         if (col.MultiPartIdentifier is null || col.MultiPartIdentifier.Identifiers.Count == 0)
             return ctx.EmitFragmentTokensPreserving(col, preserveOriginalLineBreaks: false);
 
-        var (insertQual, replaceQual, catColSpelling) = ctx.Scope.ResolveColumn(col, scope);
+        var (insertQual, replaceQual, stripSchema, catColSpelling) = ctx.Scope.ResolveColumn(col, scope);
         var idents = col.MultiPartIdentifier.Identifiers;
         var outParts = new List<Doc>(idents.Count * 2 + 2);
 
@@ -113,6 +127,17 @@ internal sealed class TsqlExpressionPrinter
             ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", "qualifyColumns", null, qualFormatted + "."));
             outParts.Add(Doc.Text(qualFormatted));
             outParts.Add(Doc.Text("."));
+        }
+
+        if (stripSchema && replaceQual is not null && idents.Count == 3)
+        {
+            var origQual = $"{TsqlIdentifierRules.RawIdentifierText(idents[0])}.{TsqlIdentifierRules.RawIdentifierText(idents[1])}";
+            var newAlias = ctx.Identifiers.FormatInsertedIdentifier(replaceQual, TsqlIdentifierRole.Alias);
+            ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", "autoGenAliases", origQual, newAlias));
+            outParts.Add(Doc.Text(newAlias));
+            outParts.Add(Doc.Text("."));
+            outParts.Add(Doc.Text(ctx.Identifiers.FormatIdentifier(idents[2], TsqlIdentifierRole.Column, catalogSpelling: catColSpelling)));
+            return Doc.Concat(outParts);
         }
 
         for (var i = 0; i < idents.Count; i++)
@@ -155,7 +180,7 @@ internal sealed class TsqlExpressionPrinter
     {
         var op = unary.UnaryExpressionType switch
         {
-            UnaryExpressionType.Negative => "-",
+            UnaryExpressionType.Negative => StartsWithUnaryMinus(unary.Expression) ? "- " : "-",
             UnaryExpressionType.Positive => "+",
             UnaryExpressionType.BitwiseNot => "~",
             _ => "-"
@@ -185,7 +210,27 @@ internal sealed class TsqlExpressionPrinter
         return Doc.Concat(left, ctx.FormatBinaryOp(op, category, rhsStartsMinus, opTokIdx), right);
     }
 
-    private static bool IsStringLike(ScalarExpression expr) => expr is StringLiteral;
+    private static bool IsStringLike(ScalarExpression expr)
+    {
+        var stack = new Stack<ScalarExpression>();
+        stack.Push(expr);
+        var budget = 64;
+        while (stack.Count > 0 && budget-- > 0)
+        {
+            var cur = stack.Pop();
+            if (cur is StringLiteral) return true;
+            if (cur is ParenthesisExpression paren)
+            {
+                stack.Push(paren.Expression);
+            }
+            else if (cur is BinaryExpression { BinaryExpressionType: BinaryExpressionType.Add } add)
+            {
+                stack.Push(add.SecondExpression);
+                stack.Push(add.FirstExpression);
+            }
+        }
+        return false;
+    }
 
     private static bool StartsWithUnaryMinus(ScalarExpression expr) => expr switch
     {
@@ -315,17 +360,26 @@ internal sealed class TsqlExpressionPrinter
 
     private Doc FormatFunctionCall(FunctionCall fn, TsqlQueryScope? scope)
     {
-        // Complex calls with collation/XML/WITHIN GROUP fall back cleanly if needed
+        // Preserve COLLATE, IGNORE/RESPECT NULLS, WITHIN GROUP (ORDER BY ...), and any trailing clauses cleanly
         if (fn.Collation is not null || fn.IgnoreRespectNulls is not null)
         {
-            if (fn.OverClause is null)
-                return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
+            return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
         }
 
-        // Guard against unhandled trailing clauses after `)` (e.g. `WITHIN GROUP (ORDER BY ...)`)
-        if (fn.OverClause is null && fn.LastTokenIndex >= fn.FirstTokenIndex && ctx.Stream[fn.LastTokenIndex].TokenType != TSqlTokenType.RightParenthesis)
+        if (fn.OverClause is null)
         {
-            return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
+            if (fn.LastTokenIndex >= fn.FirstTokenIndex && ctx.Stream[fn.LastTokenIndex].TokenType != TSqlTokenType.RightParenthesis)
+                return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
+        }
+        else
+        {
+            // If anything sits between the closing `)` of the call and `OVER`, or after `OVER` (e.g. `WITHIN GROUP` or `COLLATE`), fall back cleanly.
+            var prevBeforeOver = ctx.Stream.FindPrevCodeToken(fn.OverClause.FirstTokenIndex - 1, fn.FirstTokenIndex);
+            if (prevBeforeOver < 0 || ctx.Stream[prevBeforeOver].TokenType != TSqlTokenType.RightParenthesis)
+                return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
+            if (fn.LastTokenIndex > fn.OverClause.LastTokenIndex
+                && ctx.Stream.FindNextCodeToken(fn.OverClause.LastTokenIndex + 1, fn.LastTokenIndex + 1) >= 0)
+                return ctx.EmitFragmentTokensPreserving(fn, preserveOriginalLineBreaks: false);
         }
 
         var parts = new List<Doc>();
@@ -465,38 +519,58 @@ internal sealed class TsqlExpressionPrinter
             return Doc.Text($"{overKw} {ctx.Identifiers.FormatIdentifier(over.WindowName, TsqlIdentifierRole.Other)}");
         }
 
-        var clauses = new List<Doc>();
+        var clauses = new List<(Doc Body, int FirstTok, int LastTok, IReadOnlyList<TsqlCommentInfo> Leading, TsqlCommentInfo? Trail)>();
+        var cursor = openParenIdx + 1;
+
         if (over.WindowName is not null)
         {
-            clauses.Add(Doc.Text(ctx.Identifiers.FormatIdentifier(over.WindowName, TsqlIdentifierRole.Other)));
+            var lead = ctx.Stream.TakeLeadingComments(cursor, over.WindowName.FirstTokenIndex);
+            var trail = ctx.Stream.TryTakeTrailingLineComment(over.WindowName.LastTokenIndex, over.LastTokenIndex);
+            clauses.Add((Doc.Text(ctx.Identifiers.FormatIdentifier(over.WindowName, TsqlIdentifierRole.Other)), over.WindowName.FirstTokenIndex, over.WindowName.LastTokenIndex, lead, trail));
+            cursor = over.WindowName.LastTokenIndex + 1;
         }
         if (over.Partitions is { Count: > 0 })
         {
+            var partIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.Identifier, cursor, over.Partitions[0].FirstTokenIndex - 1);
+            var clauseStart = partIdx >= 0 ? partIdx : over.Partitions[0].FirstTokenIndex;
+            var lead = ctx.Stream.TakeLeadingComments(cursor, clauseStart);
             var comma = ctx.InlineCommaSeparator();
-            var partKw = ctx.Kw(TSqlTokenType.Identifier, openParenIdx + 1, over.Partitions[0].FirstTokenIndex - 1, "PARTITION");
-            var byKw = ctx.Kw(TSqlTokenType.By, openParenIdx + 1, over.Partitions[0].FirstTokenIndex - 1, "BY");
+            var partKw = partIdx >= 0 ? ctx.KwAt(partIdx, "PARTITION") : ctx.KwWord("PARTITION", cursor, over.Partitions[0].FirstTokenIndex - 1);
+            var byKw = ctx.Kw(TSqlTokenType.By, cursor, over.Partitions[0].FirstTokenIndex - 1, "BY");
             var pParts = new List<Doc> { Doc.Text($"{partKw} {byKw} ") };
             for (var i = 0; i < over.Partitions.Count; i++)
             {
                 if (i > 0) pParts.Add(Doc.Text(comma));
                 pParts.Add(FormatScalar(over.Partitions[i], scope));
             }
-            clauses.Add(Doc.Concat(pParts));
+            var lastTok = over.Partitions[^1].LastTokenIndex;
+            var trail = ctx.Stream.TryTakeTrailingLineComment(lastTok, over.LastTokenIndex);
+            clauses.Add((Doc.Concat(pParts), clauseStart, lastTok, lead, trail));
+            cursor = lastTok + 1;
         }
         if (over.OrderByClause is not null)
         {
-            clauses.Add(FormatOrderByElementsInline(over.OrderByClause, scope));
+            var lead = ctx.Stream.TakeLeadingComments(cursor, over.OrderByClause.FirstTokenIndex);
+            var trail = ctx.Stream.TryTakeTrailingLineComment(over.OrderByClause.LastTokenIndex, over.LastTokenIndex);
+            clauses.Add((FormatOrderByElementsInline(over.OrderByClause, scope), over.OrderByClause.FirstTokenIndex, over.OrderByClause.LastTokenIndex, lead, trail));
+            cursor = over.OrderByClause.LastTokenIndex + 1;
         }
         if (over.WindowFrameClause is not null)
         {
-            clauses.Add(FormatWindowFrame(over.WindowFrameClause, scope));
+            var lead = ctx.Stream.TakeLeadingComments(cursor, over.WindowFrameClause.FirstTokenIndex);
+            var trail = ctx.Stream.TryTakeTrailingLineComment(over.WindowFrameClause.LastTokenIndex, over.LastTokenIndex);
+            clauses.Add((FormatWindowFrame(over.WindowFrameClause, scope), over.WindowFrameClause.FirstTokenIndex, over.WindowFrameClause.LastTokenIndex, lead, trail));
+            cursor = over.WindowFrameClause.LastTokenIndex + 1;
         }
 
-        if (clauses.Count == 0)
+        var trailingBeforeClose = ctx.Stream.TakeLeadingComments(cursor, over.LastTokenIndex);
+        if (clauses.Count == 0 && trailingBeforeClose.Count == 0)
             return Doc.Text($"{overKw}{gap}()");
 
         var mode = ctx.Options.WindowLayout;
-        var hasComments = ctx.Stream.HasCommentsInRange(over.FirstTokenIndex, over.LastTokenIndex);
+        var hasComments = trailingBeforeClose.Count > 0
+            || clauses.Any(c => c.Leading.Count > 0 || c.Trail is not null)
+            || ctx.Stream.HasCommentsInRange(over.FirstTokenIndex, over.LastTokenIndex);
         var forceBreak = mode == "alwaysBreak"
             || (mode == "breakOverN" && clauses.Count > 1)
             || (mode == "respectFirstBreak" && openParenIdx >= 0 && ctx.Stream.HasNewlineBetween(openParenIdx, over.LastTokenIndex))
@@ -507,15 +581,34 @@ internal sealed class TsqlExpressionPrinter
         {
             return Doc.Concat(
                 Doc.Text($"{overKw}{gap}("),
-                JoinWith(clauses, Doc.Text(" ")),
+                JoinWith(clauses.Select(c => c.Body).ToList(), Doc.Text(" ")),
                 Doc.Text(")"));
         }
 
         if (forceBreak)
         {
+            var innerLines = new List<Doc>();
+            for (var i = 0; i < clauses.Count; i++)
+            {
+                var c = clauses[i];
+                if (i > 0) innerLines.Add(Doc.HardLine);
+                foreach (var lc in c.Leading)
+                {
+                    innerLines.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
+                    innerLines.Add(Doc.HardLine);
+                }
+                innerLines.Add(c.Body);
+                if (c.Trail is { } tr)
+                    innerLines.Add(Doc.LineSuffix(tr.FormattedText, ctx.Options.TrailCommentGap, tr.IsLineComment));
+            }
+            foreach (var tc in trailingBeforeClose)
+            {
+                if (innerLines.Count > 0) innerLines.Add(Doc.HardLine);
+                innerLines.Add(Doc.Text(tc.FormattedText, tc.IsLineComment));
+            }
             return Doc.Concat(
                 Doc.Text($"{overKw}{gap}("),
-                Doc.Indent(Doc.Concat(Doc.HardLine, JoinWith(clauses, Doc.HardLine))),
+                Doc.Indent(Doc.Concat(Doc.HardLine, Doc.Concat(innerLines))),
                 Doc.HardLine,
                 Doc.Text(")"));
         }
@@ -523,31 +616,33 @@ internal sealed class TsqlExpressionPrinter
         // inlineIfFits
         return Doc.Group(Doc.Concat(
             Doc.Text($"{overKw}{gap}("),
-            Doc.Indent(Doc.Concat(Doc.SoftLine, JoinWith(clauses, Doc.Line))),
+            Doc.Indent(Doc.Concat(Doc.SoftLine, JoinWith(clauses.Select(c => c.Body).ToList(), Doc.Line))),
             Doc.SoftLine,
             Doc.Text(")")));
     }
 
     private Doc FormatWindowFrame(WindowFrameClause frame, TsqlQueryScope? scope)
     {
-        var typeKw = ctx.Casing.Keyword(frame.WindowFrameType == WindowFrameType.Range ? "RANGE" : "ROWS");
+        var typeKw = ctx.KwWord(frame.WindowFrameType == WindowFrameType.Range ? "RANGE" : "ROWS", frame.FirstTokenIndex, frame.Top.FirstTokenIndex - 1);
         if (frame.Bottom is null)
             return Doc.Concat(Doc.Text(typeKw + " "), FormatWindowDelimiter(frame.Top, scope));
 
+        var betweenKw = ctx.Kw(TSqlTokenType.Between, frame.FirstTokenIndex, frame.Top.FirstTokenIndex - 1, "BETWEEN");
+        var andKw = ctx.Kw(TSqlTokenType.And, frame.Top.LastTokenIndex + 1, frame.Bottom.FirstTokenIndex - 1, "AND");
         return Doc.Concat(
-            Doc.Text(typeKw + " " + ctx.Casing.Keyword("BETWEEN") + " "),
+            Doc.Text($"{typeKw} {betweenKw} "),
             FormatWindowDelimiter(frame.Top, scope),
-            Doc.Text(" " + ctx.Casing.Keyword("AND") + " "),
+            Doc.Text($" {andKw} "),
             FormatWindowDelimiter(frame.Bottom, scope));
     }
 
     private Doc FormatWindowDelimiter(WindowDelimiter delim, TsqlQueryScope? scope) => delim.WindowDelimiterType switch
     {
-        WindowDelimiterType.CurrentRow => Doc.Text(ctx.Casing.Keyword("CURRENT ROW")),
-        WindowDelimiterType.UnboundedPreceding => Doc.Text(ctx.Casing.Keyword("UNBOUNDED PRECEDING")),
-        WindowDelimiterType.UnboundedFollowing => Doc.Text(ctx.Casing.Keyword("UNBOUNDED FOLLOWING")),
-        WindowDelimiterType.ValuePreceding => Doc.Concat(FormatScalar(delim.OffsetValue, scope), Doc.Text(" " + ctx.Casing.Keyword("PRECEDING"))),
-        WindowDelimiterType.ValueFollowing => Doc.Concat(FormatScalar(delim.OffsetValue, scope), Doc.Text(" " + ctx.Casing.Keyword("FOLLOWING"))),
+        WindowDelimiterType.CurrentRow => Doc.Text(ctx.KwPhrase(delim.FirstTokenIndex, delim.LastTokenIndex, "CURRENT ROW")),
+        WindowDelimiterType.UnboundedPreceding => Doc.Text(ctx.KwPhrase(delim.FirstTokenIndex, delim.LastTokenIndex, "UNBOUNDED PRECEDING")),
+        WindowDelimiterType.UnboundedFollowing => Doc.Text(ctx.KwPhrase(delim.FirstTokenIndex, delim.LastTokenIndex, "UNBOUNDED FOLLOWING")),
+        WindowDelimiterType.ValuePreceding => Doc.Concat(FormatScalar(delim.OffsetValue, scope), Doc.Text(" " + ctx.KwWord("PRECEDING", delim.OffsetValue.LastTokenIndex + 1, delim.LastTokenIndex))),
+        WindowDelimiterType.ValueFollowing => Doc.Concat(FormatScalar(delim.OffsetValue, scope), Doc.Text(" " + ctx.KwWord("FOLLOWING", delim.OffsetValue.LastTokenIndex + 1, delim.LastTokenIndex))),
         _ => ctx.EmitFragmentTokensPreserving(delim, preserveOriginalLineBreaks: false)
     };
 
@@ -595,42 +690,75 @@ internal sealed class TsqlExpressionPrinter
 
     // ── CASE Expressions ──
 
+    private sealed record CaseBranchItem(
+        string WhenKw,
+        string ThenKw,
+        Doc WhenDoc,
+        Doc ThenDoc,
+        IReadOnlyList<TsqlCommentInfo> LeadingComments,
+        TsqlCommentInfo? TrailingComment,
+        bool HasBlankBefore);
+
     private Doc FormatSearchedCase(SearchedCaseExpression sc, TsqlQueryScope? scope)
     {
         var caseKw = ctx.KwAt(sc.FirstTokenIndex, "CASE");
-        var whenKw = ctx.Kw(TSqlTokenType.When, sc.FirstTokenIndex, sc.LastTokenIndex, "WHEN");
-        var thenKw = ctx.Kw(TSqlTokenType.Then, sc.FirstTokenIndex, sc.LastTokenIndex, "THEN");
-        var elseKw = ctx.Kw(TSqlTokenType.Else, sc.FirstTokenIndex, sc.LastTokenIndex, "ELSE");
+        var elseIdx = sc.ElseExpression is not null
+            ? ctx.Stream.FindTokenIndex(TSqlTokenType.Else, sc.WhenClauses[^1].LastTokenIndex + 1, sc.ElseExpression.FirstTokenIndex - 1)
+            : -1;
+        var elseKw = elseIdx >= 0 ? ctx.KwAt(elseIdx, "ELSE") : ctx.Kw(TSqlTokenType.Else, sc.FirstTokenIndex, sc.LastTokenIndex, "ELSE");
         var endKw = ctx.KwAt(sc.LastTokenIndex, "END");
 
         var hasNestedCase = sc.WhenClauses.Any(w => ContainsCase(w.WhenExpression) || ContainsCase(w.ThenExpression))
             || (sc.ElseExpression is not null && ContainsCase(sc.ElseExpression));
         var hasComments = ctx.Stream.HasCommentsInRange(sc.FirstTokenIndex, sc.LastTokenIndex);
 
-        var clausePairs = new List<(Doc WhenDoc, Doc ThenDoc)>(sc.WhenClauses.Count);
-        foreach (var wc in sc.WhenClauses)
+        var branches = new List<CaseBranchItem>(sc.WhenClauses.Count);
+        var cursor = sc.FirstTokenIndex + 1;
+        for (var i = 0; i < sc.WhenClauses.Count; i++)
         {
-            clausePairs.Add((FormatBoolean(wc.WhenExpression, scope, allowMultiline: false), FormatScalar(wc.ThenExpression, scope)));
+            var wc = sc.WhenClauses[i];
+            var leading = ctx.Stream.TakeLeadingComments(cursor, wc.FirstTokenIndex);
+            var hasBlank = i > 0 && ctx.Stream.CountBlankLinesBetween(sc.WhenClauses[i - 1].LastTokenIndex, wc.FirstTokenIndex) > 0;
+            var wKw = ctx.KwAt(wc.FirstTokenIndex, "WHEN");
+            var tKw = ctx.Kw(TSqlTokenType.Then, wc.WhenExpression.LastTokenIndex + 1, wc.ThenExpression.FirstTokenIndex - 1, "THEN");
+            var wDoc = FormatBoolean(wc.WhenExpression, scope, allowMultiline: false);
+            var tDoc = FormatScalar(wc.ThenExpression, scope);
+            var trail = ctx.Stream.TryTakeTrailingLineComment(wc.LastTokenIndex, sc.LastTokenIndex);
+            branches.Add(new CaseBranchItem(wKw, tKw, wDoc, tDoc, leading, trail, hasBlank));
+            cursor = wc.LastTokenIndex + 1;
         }
-        var elseDoc = sc.ElseExpression is not null ? FormatScalar(sc.ElseExpression, scope) : null;
 
-        if (ctx.Options.InlineShortCase && !hasNestedCase && !hasComments && clausePairs.Count <= 2)
+        IReadOnlyList<TsqlCommentInfo> elseLeading = [];
+        TsqlCommentInfo? elseTrail = null;
+        Doc? elseDoc = null;
+        if (sc.ElseExpression is not null)
         {
-            var inline = BuildInlineCase(caseKw, null, whenKw, thenKw, elseKw, endKw, clausePairs, elseDoc);
+            var elseAnchor = elseIdx >= 0 ? elseIdx : sc.ElseExpression.FirstTokenIndex;
+            elseLeading = ctx.Stream.TakeLeadingComments(cursor, elseAnchor);
+            elseDoc = FormatScalar(sc.ElseExpression, scope);
+            elseTrail = ctx.Stream.TryTakeTrailingLineComment(sc.ElseExpression.LastTokenIndex, sc.LastTokenIndex);
+            cursor = sc.ElseExpression.LastTokenIndex + 1;
+        }
+        var endLeading = ctx.Stream.TakeLeadingComments(cursor, sc.LastTokenIndex);
+
+        if (ctx.Options.InlineShortCase && !hasNestedCase && !hasComments && branches.Count <= 2)
+        {
+            var inline = BuildInlineCase(caseKw, null, elseKw, endKw, branches, elseDoc);
             var flatText = ctx.PrintInline(inline);
             if (!flatText.Contains('\n') && flatText.Length <= ctx.Options.CaseInlineMaxChars)
                 return inline;
         }
 
-        return BuildMultilineCase(caseKw, null, whenKw, thenKw, elseKw, endKw, clausePairs, elseDoc);
+        return BuildMultilineCase(caseKw, null, elseKw, endKw, branches, elseDoc, elseLeading, elseTrail, endLeading);
     }
 
     private Doc FormatSimpleCase(SimpleCaseExpression sc, TsqlQueryScope? scope)
     {
         var caseKw = ctx.KwAt(sc.FirstTokenIndex, "CASE");
-        var whenKw = ctx.Kw(TSqlTokenType.When, sc.FirstTokenIndex, sc.LastTokenIndex, "WHEN");
-        var thenKw = ctx.Kw(TSqlTokenType.Then, sc.FirstTokenIndex, sc.LastTokenIndex, "THEN");
-        var elseKw = ctx.Kw(TSqlTokenType.Else, sc.FirstTokenIndex, sc.LastTokenIndex, "ELSE");
+        var elseIdx = sc.ElseExpression is not null
+            ? ctx.Stream.FindTokenIndex(TSqlTokenType.Else, sc.WhenClauses[^1].LastTokenIndex + 1, sc.ElseExpression.FirstTokenIndex - 1)
+            : -1;
+        var elseKw = elseIdx >= 0 ? ctx.KwAt(elseIdx, "ELSE") : ctx.Kw(TSqlTokenType.Else, sc.FirstTokenIndex, sc.LastTokenIndex, "ELSE");
         var endKw = ctx.KwAt(sc.LastTokenIndex, "END");
 
         var inputDoc = FormatScalar(sc.InputExpression, scope);
@@ -639,42 +767,62 @@ internal sealed class TsqlExpressionPrinter
             || (sc.ElseExpression is not null && ContainsCase(sc.ElseExpression));
         var hasComments = ctx.Stream.HasCommentsInRange(sc.FirstTokenIndex, sc.LastTokenIndex);
 
-        var clausePairs = new List<(Doc WhenDoc, Doc ThenDoc)>(sc.WhenClauses.Count);
-        foreach (var wc in sc.WhenClauses)
+        var branches = new List<CaseBranchItem>(sc.WhenClauses.Count);
+        var cursor = sc.InputExpression.LastTokenIndex + 1;
+        for (var i = 0; i < sc.WhenClauses.Count; i++)
         {
-            clausePairs.Add((FormatScalar(wc.WhenExpression, scope), FormatScalar(wc.ThenExpression, scope)));
+            var wc = sc.WhenClauses[i];
+            var leading = ctx.Stream.TakeLeadingComments(cursor, wc.FirstTokenIndex);
+            var hasBlank = i > 0 && ctx.Stream.CountBlankLinesBetween(sc.WhenClauses[i - 1].LastTokenIndex, wc.FirstTokenIndex) > 0;
+            var wKw = ctx.KwAt(wc.FirstTokenIndex, "WHEN");
+            var tKw = ctx.Kw(TSqlTokenType.Then, wc.WhenExpression.LastTokenIndex + 1, wc.ThenExpression.FirstTokenIndex - 1, "THEN");
+            var wDoc = FormatScalar(wc.WhenExpression, scope);
+            var tDoc = FormatScalar(wc.ThenExpression, scope);
+            var trail = ctx.Stream.TryTakeTrailingLineComment(wc.LastTokenIndex, sc.LastTokenIndex);
+            branches.Add(new CaseBranchItem(wKw, tKw, wDoc, tDoc, leading, trail, hasBlank));
+            cursor = wc.LastTokenIndex + 1;
         }
-        var elseDoc = sc.ElseExpression is not null ? FormatScalar(sc.ElseExpression, scope) : null;
 
-        if (ctx.Options.InlineShortCase && !hasNestedCase && !hasComments && clausePairs.Count <= 2)
+        IReadOnlyList<TsqlCommentInfo> elseLeading = [];
+        TsqlCommentInfo? elseTrail = null;
+        Doc? elseDoc = null;
+        if (sc.ElseExpression is not null)
         {
-            var inline = BuildInlineCase(caseKw, inputDoc, whenKw, thenKw, elseKw, endKw, clausePairs, elseDoc);
+            var elseAnchor = elseIdx >= 0 ? elseIdx : sc.ElseExpression.FirstTokenIndex;
+            elseLeading = ctx.Stream.TakeLeadingComments(cursor, elseAnchor);
+            elseDoc = FormatScalar(sc.ElseExpression, scope);
+            elseTrail = ctx.Stream.TryTakeTrailingLineComment(sc.ElseExpression.LastTokenIndex, sc.LastTokenIndex);
+            cursor = sc.ElseExpression.LastTokenIndex + 1;
+        }
+        var endLeading = ctx.Stream.TakeLeadingComments(cursor, sc.LastTokenIndex);
+
+        if (ctx.Options.InlineShortCase && !hasNestedCase && !hasComments && branches.Count <= 2)
+        {
+            var inline = BuildInlineCase(caseKw, inputDoc, elseKw, endKw, branches, elseDoc);
             var flatText = ctx.PrintInline(inline);
             if (!flatText.Contains('\n') && flatText.Length <= ctx.Options.CaseInlineMaxChars)
                 return inline;
         }
 
-        return BuildMultilineCase(caseKw, inputDoc, whenKw, thenKw, elseKw, endKw, clausePairs, elseDoc);
+        return BuildMultilineCase(caseKw, inputDoc, elseKw, endKw, branches, elseDoc, elseLeading, elseTrail, endLeading);
     }
 
     private static Doc BuildInlineCase(
         string caseKw,
         Doc? inputDoc,
-        string whenKw,
-        string thenKw,
         string elseKw,
         string endKw,
-        List<(Doc WhenDoc, Doc ThenDoc)> clauses,
+        List<CaseBranchItem> branches,
         Doc? elseDoc)
     {
         var parts = new List<Doc> { Doc.Text(caseKw) };
         if (inputDoc is not null) { parts.Add(Doc.Text(" ")); parts.Add(inputDoc); }
-        foreach (var (w, t) in clauses)
+        foreach (var b in branches)
         {
-            parts.Add(Doc.Text($" {whenKw} "));
-            parts.Add(w);
-            parts.Add(Doc.Text($" {thenKw} "));
-            parts.Add(t);
+            parts.Add(Doc.Text($" {b.WhenKw} "));
+            parts.Add(b.WhenDoc);
+            parts.Add(Doc.Text($" {b.ThenKw} "));
+            parts.Add(b.ThenDoc);
         }
         if (elseDoc is not null)
         {
@@ -688,38 +836,72 @@ internal sealed class TsqlExpressionPrinter
     private Doc BuildMultilineCase(
         string caseKw,
         Doc? inputDoc,
-        string whenKw,
-        string thenKw,
         string elseKw,
         string endKw,
-        List<(Doc WhenDoc, Doc ThenDoc)> clauses,
-        Doc? elseDoc)
+        List<CaseBranchItem> branches,
+        Doc? elseDoc,
+        IReadOnlyList<TsqlCommentInfo> elseLeading,
+        TsqlCommentInfo? elseTrail,
+        IReadOnlyList<TsqlCommentInfo> endLeading)
     {
         var bodyLines = new List<Doc>();
-        var canAlignThen = ctx.Options.AlignCaseThen && clauses.Count > 1 && clauses.All(c => !c.WhenDoc.HasForcedBreak && !c.ThenDoc.HasForcedBreak);
+        var canAlignThen = ctx.Options.AlignCaseThen
+            && branches.Count > 1
+            && branches.All(c => !c.WhenDoc.HasForcedBreak && !c.ThenDoc.HasForcedBreak);
 
         if (canAlignThen)
         {
-            var rows = new List<AlignRow>(clauses.Count);
-            foreach (var (w, t) in clauses)
+            var rows = new List<AlignRow>(branches.Count + 4);
+            for (var i = 0; i < branches.Count; i++)
             {
-                rows.Add(new AlignDataRow($"{whenKw} {ctx.PrintInline(w)}", thenKw, ctx.PrintInline(t)));
+                var b = branches[i];
+                if (b.HasBlankBefore && ctx.Options.MaxBlankLines > 0)
+                    rows.Add(new AlignBreakRow(IsBlankLine: true));
+                foreach (var lc in b.LeadingComments)
+                {
+                    rows.Add(new AlignBreakRow(IsBlankLine: false));
+                    rows.Add(new AlignDataRow(lc.FormattedText, "", ""));
+                    rows.Add(new AlignBreakRow(IsBlankLine: false));
+                }
+                rows.Add(new AlignDataRow($"{b.WhenKw} {ctx.PrintInline(b.WhenDoc)}", b.ThenKw, ctx.PrintInline(b.ThenDoc), b.TrailingComment?.FormattedText, ctx.Options.TrailCommentGap));
             }
             bodyLines.Add(Doc.AlignTable(rows));
         }
         else
         {
-            for (var i = 0; i < clauses.Count; i++)
+            for (var i = 0; i < branches.Count; i++)
             {
-                if (i > 0) bodyLines.Add(Doc.HardLine);
-                bodyLines.Add(Doc.Concat(Doc.Text(whenKw + " "), clauses[i].WhenDoc, Doc.Text(" " + thenKw + " "), clauses[i].ThenDoc));
+                var b = branches[i];
+                if (i > 0)
+                    bodyLines.Add(b.HasBlankBefore && ctx.Options.MaxBlankLines > 0 ? Doc.BlankLines(1) : Doc.HardLine);
+                foreach (var lc in b.LeadingComments)
+                {
+                    bodyLines.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
+                    bodyLines.Add(Doc.HardLine);
+                }
+                bodyLines.Add(Doc.Concat(Doc.Text(b.WhenKw + " "), b.WhenDoc, Doc.Text(" " + b.ThenKw + " "), b.ThenDoc));
+                if (b.TrailingComment is { } tr)
+                    bodyLines.Add(Doc.LineSuffix(tr.FormattedText, ctx.Options.TrailCommentGap, tr.IsLineComment));
             }
         }
 
         if (elseDoc is not null)
         {
             bodyLines.Add(Doc.HardLine);
+            foreach (var lc in elseLeading)
+            {
+                bodyLines.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
+                bodyLines.Add(Doc.HardLine);
+            }
             bodyLines.Add(Doc.Concat(Doc.Text(elseKw + " "), elseDoc));
+            if (elseTrail is { } et)
+                bodyLines.Add(Doc.LineSuffix(et.FormattedText, ctx.Options.TrailCommentGap, et.IsLineComment));
+        }
+
+        foreach (var lc in endLeading)
+        {
+            bodyLines.Add(Doc.HardLine);
+            bodyLines.Add(Doc.Text(lc.FormattedText, lc.IsLineComment));
         }
 
         var header = inputDoc is not null ? Doc.Concat(Doc.Text(caseKw + " "), inputDoc) : Doc.Text(caseKw);
@@ -824,9 +1006,11 @@ internal sealed class TsqlExpressionPrinter
             boolPos = (opIdx >= 0 && ctx.Stream.HasNewlineBetween(opIdx, secondExprStart)) ? "after" : "before";
         }
 
+        var hasInteriorComments = ctx.Stream.HasCommentsInRange(root.FirstTokenIndex, root.LastTokenIndex);
         var forceBreak = breakPolicy == "alwaysBreak"
             || (breakPolicy == "breakOverN" && items.Count > 2)
-            || (breakPolicy == "respectFirstBreak" && items.Count >= 2 && ctx.Stream.HasNewlineBetween(items[0].Expr.LastTokenIndex, items[1].Expr.FirstTokenIndex));
+            || (breakPolicy == "respectFirstBreak" && items.Count >= 2 && ctx.Stream.HasNewlineBetween(items[0].Expr.LastTokenIndex, items[1].Expr.FirstTokenIndex))
+            || hasInteriorComments;
 
         if (breakPolicy == "preserve")
         {
@@ -837,10 +1021,15 @@ internal sealed class TsqlExpressionPrinter
                 if (i == 0)
                 {
                     parts.Add(formatted);
+                    if (ctx.Stream.TryTakeTrailingLineComment(items[i].Expr.LastTokenIndex, root.LastTokenIndex) is { } firstTrail)
+                        parts.Add(Doc.LineSuffix(firstTrail.FormattedText, ctx.Options.TrailCommentGap, firstTrail.IsLineComment));
                     continue;
                 }
+                var gapStart = items[i - 1].Expr.LastTokenIndex + 1;
+                var gapEnd = items[i].Expr.FirstTokenIndex;
+                var betweenComments = ctx.Stream.TakeLeadingComments(gapStart, gapEnd);
                 var opKw = FindChainOpKw(items[i - 1].Expr.LastTokenIndex, items[i].Expr.FirstTokenIndex, items[i].Op!);
-                var broke = ctx.Stream.HasNewlineBetween(items[i - 1].Expr.LastTokenIndex, items[i].Expr.FirstTokenIndex);
+                var broke = betweenComments.Count > 0 || ctx.Stream.HasNewlineBetween(items[i - 1].Expr.LastTokenIndex, items[i].Expr.FirstTokenIndex);
                 if (!broke)
                 {
                     parts.Add(Doc.Text($" {opKw} "));
@@ -849,20 +1038,32 @@ internal sealed class TsqlExpressionPrinter
                 else if (boolPos == "after")
                 {
                     parts.Add(Doc.Text($" {opKw}"));
+                    foreach (var c in betweenComments)
+                    {
+                        parts.Add(Doc.HardLine);
+                        parts.Add(Doc.Text(c.FormattedText, c.IsLineComment));
+                    }
                     parts.Add(Doc.HardLine);
                     parts.Add(formatted);
                 }
                 else
                 {
+                    foreach (var c in betweenComments)
+                    {
+                        parts.Add(Doc.HardLine);
+                        parts.Add(Doc.Text(c.FormattedText, c.IsLineComment));
+                    }
                     parts.Add(Doc.HardLine);
                     parts.Add(Doc.Text($"{opKw} "));
                     parts.Add(formatted);
                 }
+                if (i + 1 < items.Count && ctx.Stream.TryTakeTrailingLineComment(items[i].Expr.LastTokenIndex, items[i + 1].Expr.FirstTokenIndex) is { } trail)
+                    parts.Add(Doc.LineSuffix(trail.FormattedText, ctx.Options.TrailCommentGap, trail.IsLineComment));
             }
             return Doc.Concat(parts);
         }
 
-        if (breakPolicy == "inline" && !ctx.Stream.HasLineCommentInRange(root.FirstTokenIndex, root.LastTokenIndex))
+        if (breakPolicy == "inline" && !hasInteriorComments)
         {
             var parts = new List<Doc>();
             for (var i = 0; i < items.Count; i++)
@@ -881,52 +1082,62 @@ internal sealed class TsqlExpressionPrinter
             if (i == 0)
             {
                 chainParts.Add(exprDoc);
+                if (items.Count > 1 && ctx.Stream.TryTakeTrailingLineComment(items[0].Expr.LastTokenIndex, items[1].Expr.FirstTokenIndex) is { } firstTrail)
+                    chainParts.Add(Doc.LineSuffix(firstTrail.FormattedText, ctx.Options.TrailCommentGap, firstTrail.IsLineComment));
                 continue;
             }
+            var betweenComments = ctx.Stream.TakeLeadingComments(items[i - 1].Expr.LastTokenIndex + 1, items[i].Expr.FirstTokenIndex);
             var opKw = FindChainOpKw(items[i - 1].Expr.LastTokenIndex, items[i].Expr.FirstTokenIndex, items[i].Op!);
             if (boolPos == "after")
             {
                 chainParts.Add(Doc.Text($" {opKw}"));
+                foreach (var c in betweenComments)
+                {
+                    chainParts.Add(Doc.HardLine);
+                    chainParts.Add(Doc.Text(c.FormattedText, c.IsLineComment));
+                }
                 chainParts.Add(lineDoc);
                 chainParts.Add(exprDoc);
             }
             else
             {
+                foreach (var c in betweenComments)
+                {
+                    chainParts.Add(Doc.HardLine);
+                    chainParts.Add(Doc.Text(c.FormattedText, c.IsLineComment));
+                }
                 chainParts.Add(lineDoc);
                 chainParts.Add(Doc.Text($"{opKw} "));
                 chainParts.Add(exprDoc);
             }
+            if (i + 1 < items.Count && ctx.Stream.TryTakeTrailingLineComment(items[i].Expr.LastTokenIndex, items[i + 1].Expr.FirstTokenIndex) is { } trail)
+                chainParts.Add(Doc.LineSuffix(trail.FormattedText, ctx.Options.TrailCommentGap, trail.IsLineComment));
         }
 
         var combined = Doc.Concat(chainParts);
         return forceBreak ? combined : Doc.Group(combined);
     }
 
-    private static void FlattenSameChain(BooleanBinaryExpression node, List<(string? Op, BooleanExpression Expr)> output)
+    private static void FlattenSameChain(BooleanBinaryExpression root, List<(string? Op, BooleanExpression Expr)> output)
     {
-        var opStr = node.BinaryExpressionType == BooleanBinaryExpressionType.Or ? "OR" : "AND";
-        if (node.FirstExpression is BooleanBinaryExpression leftBin && leftBin.BinaryExpressionType == node.BinaryExpressionType)
+        var kind = root.BinaryExpressionType;
+        var opStr = kind == BooleanBinaryExpressionType.Or ? "OR" : "AND";
+        var stack = new Stack<BooleanExpression>();
+        stack.Push(root);
+        var first = true;
+        while (stack.Count > 0)
         {
-            FlattenSameChain(leftBin, output);
-        }
-        else
-        {
-            output.Add((null, node.FirstExpression));
-        }
-
-        if (node.SecondExpression is BooleanBinaryExpression rightBin && rightBin.BinaryExpressionType == node.BinaryExpressionType)
-        {
-            var sub = new List<(string? Op, BooleanExpression Expr)>();
-            FlattenSameChain(rightBin, sub);
-            if (sub.Count > 0)
+            var cur = stack.Pop();
+            if (cur is BooleanBinaryExpression bin && bin.BinaryExpressionType == kind)
             {
-                output.Add((opStr, sub[0].Expr));
-                for (var i = 1; i < sub.Count; i++) output.Add(sub[i]);
+                stack.Push(bin.SecondExpression);
+                stack.Push(bin.FirstExpression);
             }
-        }
-        else
-        {
-            output.Add((opStr, node.SecondExpression));
+            else
+            {
+                output.Add((first ? null : opStr, cur));
+                first = false;
+            }
         }
     }
 
@@ -1093,7 +1304,9 @@ internal sealed class TsqlExpressionPrinter
         for (var i = 0; i < inPred.Values.Count; i++)
         {
             var val = inPred.Values[i];
-            var trail = ctx.Stream.TryTakeTrailingLineComment(val.LastTokenIndex, inPred.LastTokenIndex);
+            var nextBound = i + 1 < inPred.Values.Count ? inPred.Values[i + 1].FirstTokenIndex : inPred.LastTokenIndex;
+            var trail = ctx.Stream.TryTakeTrailingLineComment(val.LastTokenIndex, nextBound)
+                ?? ctx.Stream.TryTakeInlineBlockComment(val.LastTokenIndex, nextBound);
             items.Add(new TsqlListItem(FormatScalar(val, scope), val.FirstTokenIndex, val.LastTokenIndex, trail));
         }
 
@@ -1104,6 +1317,15 @@ internal sealed class TsqlExpressionPrinter
             commaContext: "inList",
             openAnchorTokIdx: openParenIdx,
             allowFill: true);
+
+        if (ctx.Options.InListLayout == "inline" && !listDoc.HasForcedBreak)
+        {
+            return Doc.Concat(
+                lhs,
+                Doc.Text($" {inKw}{gap}("),
+                listDoc,
+                Doc.Text(")"));
+        }
 
         if (ctx.Options.InListLayout == "fill" && !listDoc.HasForcedBreak)
         {
@@ -1175,11 +1397,25 @@ internal sealed class TsqlExpressionPrinter
             BooleanComparisonType.NotEqualToExclamation => ctx.NormalizeInequality("!="),
             _ => "="
         };
-        var quant = subCmp.SubqueryComparisonPredicateType == SubqueryComparisonPredicateType.All ? "ALL" : "ANY";
+        var qStart = subCmp.Expression.LastTokenIndex + 1;
+        var qEnd = subCmp.Subquery.FirstTokenIndex - 1;
+        string quantKw;
+        if (subCmp.SubqueryComparisonPredicateType == SubqueryComparisonPredicateType.All)
+        {
+            quantKw = ctx.Kw(TSqlTokenType.All, qStart, qEnd, "ALL");
+        }
+        else
+        {
+            var someIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.Some, qStart, qEnd);
+            quantKw = someIdx >= 0
+                ? ctx.KwAt(someIdx, "SOME")
+                : ctx.Kw(TSqlTokenType.Any, qStart, qEnd, "ANY");
+        }
+        var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, qStart, subCmp.Subquery.LastTokenIndex);
         return Doc.Concat(
             FormatScalar(subCmp.Expression, scope),
             ctx.FormatBinaryOp(op, "comparison", rightStartsWithUnaryMinus: false),
-            Doc.Text(ctx.Casing.Keyword(quant) + ctx.KwBeforeParenGap()),
+            Doc.Text(quantKw + ctx.KwBeforeParenGap(openParenIdx - 1, openParenIdx)),
             FormatSubquery(subCmp.Subquery.QueryExpression, subCmp.Subquery.FirstTokenIndex, subCmp.Subquery.LastTokenIndex, scope));
     }
 

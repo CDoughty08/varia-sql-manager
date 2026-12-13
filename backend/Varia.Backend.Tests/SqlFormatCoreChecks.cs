@@ -1563,6 +1563,33 @@ internal static class SqlFormatCoreChecks
             overlongProfileThrew = true;
         }
         check(overlongProfileThrew, "language.formatSql RPC rejects profileName exceeding 64 characters with INVALID_PARAMS");
+
+        // C5: Per-edit token-delta verification rejects tampering even when colAliasStyle declares ("a AS b", "b = a")
+        var normClasses = new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: false);
+        var swapEdit = new DeclaredTokenEdit("normalize", "colAliasStyle", "a AS b", "b = a");
+        var validSwap = SqlFormatVerifier.Verify(
+            "SELECT a AS b FROM dbo.T;",
+            "SELECT b = a FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapEdit]);
+        check(validSwap.Verified, $"C5: Legitimate colAliasStyle reorder verifies cleanly: {validSwap.AbortReason}");
+
+        var tamperedKeepOrder = SqlFormatVerifier.Verify(
+            "SELECT a AS b FROM dbo.T;",
+            "SELECT a = b FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapEdit]);
+        check(!tamperedKeepOrder.Verified, "C5: Tampered `SELECT a AS b` -> `SELECT a = b` is REJECTED despite declared reorder edit");
+
+        var tamperedCast = SqlFormatVerifier.Verify(
+            "SELECT a AS b, CAST(x AS int) FROM dbo.T;",
+            "SELECT a AS b, CAST(x = int) FROM dbo.T;",
+            SqlFormatDialect.Tsql,
+            normClasses,
+            declaredEdits: [swapEdit]);
+        check(!tamperedCast.Verified, "C5: Unrelated tampering `CAST(x AS int)` -> `CAST(x = int)` is REJECTED despite declared reorder edit");
     }
 
     private sealed class RogueDialectFormatter(SqlFormatDialect dialect, Func<string, string> transform) : ISqlDialectFormatter

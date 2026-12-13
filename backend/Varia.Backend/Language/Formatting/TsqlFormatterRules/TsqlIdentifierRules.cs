@@ -148,13 +148,7 @@ internal sealed class TsqlIdentifierRules
         var identCaseChanged = false;
         if (IdentCaseActive && !isQuoted && IsIdentCaseTargetEnabled(role))
         {
-            var cased = options.IdentCase switch
-            {
-                "lower" => bare.ToLowerInvariant(),
-                "upper" => bare.ToUpperInvariant(),
-                "matchCatalog" => !string.IsNullOrEmpty(catalogSpelling) ? catalogSpelling : bare,
-                _ => bare
-            };
+            var cased = ComputeIdentCase(bare, catalogSpelling);
             if (!string.Equals(cased, bare, StringComparison.Ordinal))
             {
                 updatedBare = cased;
@@ -172,7 +166,14 @@ internal sealed class TsqlIdentifierRules
             {
                 if (isQuoted)
                 {
-                    if (IsLegalUnquotedIdentifier(updatedBare))
+                    // Guard 2nd-pass idempotence: never strip brackets when identCase is active for this role
+                    // and stripping would expose an unquoted identifier whose spelling differs from identCase
+                    // (pass 1 protects quoted identifiers from identCase, whereas pass 2 would mutate it!).
+                    var wouldMutateOnPass2 = IdentCaseActive
+                        && IsIdentCaseTargetEnabled(role)
+                        && !string.Equals(ComputeIdentCase(updatedBare, catalogSpelling), updatedBare, StringComparison.Ordinal);
+
+                    if (IsLegalUnquotedIdentifier(updatedBare) && !wouldMutateOnPass2)
                     {
                         finalText = updatedBare;
                         bracketsChanged = true;
@@ -223,6 +224,14 @@ internal sealed class TsqlIdentifierRules
 
         return finalText;
     }
+
+    private string ComputeIdentCase(string bare, string? catalogSpelling) => options.IdentCase switch
+    {
+        "lower" => bare.ToLowerInvariant(),
+        "upper" => bare.ToUpperInvariant(),
+        "matchCatalog" => !string.IsNullOrEmpty(catalogSpelling) ? catalogSpelling : bare,
+        _ => bare
+    };
 
     /// <summary>Formats a newly synthesized identifier (e.g. from <c>qualifyDefaultSchema</c> or <c>autoGenAliases</c>).</summary>
     public string FormatInsertedIdentifier(string bare, TsqlIdentifierRole role)

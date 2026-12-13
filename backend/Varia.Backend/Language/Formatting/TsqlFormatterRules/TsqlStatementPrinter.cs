@@ -37,7 +37,9 @@ internal sealed class TsqlStatementPrinter
         IList<TSqlStatement> statements,
         int rangeStartTokIdx,
         int rangeEndTokIdx,
-        bool isBatchLevel)
+        bool isBatchLevel,
+        bool requireFinalSemicolon = false,
+        bool transferredFinalSemicolon = false)
     {
         var parts = new List<Doc>();
         var cursorTok = rangeStartTokIdx;
@@ -48,6 +50,8 @@ internal sealed class TsqlStatementPrinter
         var origLeadingSemiBeforeWith = new bool[count];
         var emitTrailingSemi = new bool[count];
         var emitLeadingSemiWith = new bool[count];
+        var passRequireTrailingSemi = new bool[count];
+        var passTransferredSemi = new bool[count];
 
         for (var i = 0; i < count; i++)
         {
@@ -59,7 +63,16 @@ internal sealed class TsqlStatementPrinter
             origLeadingSemiBeforeWith[i] = HasWithCte(stmt) && HasLeadingSemicolonBeforeStmt(prevEnd, stmt.FirstTokenIndex, i > 0 && origTrailingSemi[i - 1]);
         }
 
-        PlanSemicolons(statements, origTrailingSemi, origLeadingSemiBeforeWith, emitTrailingSemi, emitLeadingSemiWith);
+        PlanSemicolons(
+            statements,
+            origTrailingSemi,
+            origLeadingSemiBeforeWith,
+            emitTrailingSemi,
+            emitLeadingSemiWith,
+            passRequireTrailingSemi,
+            passTransferredSemi,
+            requireFinalSemicolon,
+            transferredFinalSemicolon);
 
         for (var i = 0; i < count; i++)
         {
@@ -90,22 +103,31 @@ internal sealed class TsqlStatementPrinter
 
             var nextStmt = i + 1 < count ? statements[i + 1] : null;
             var nextStart = nextStmt?.FirstTokenIndex ?? rangeEndTokIdx;
-            var nextIsThrow = nextStmt is ThrowStatement;
 
             var stmtDoc = FormatSingleStatement(
                 stmt,
                 leadingSemicolonWith: emitLeadingSemiWith[i],
                 appendSemicolon: emitTrailingSemi[i],
-                followedByThrow: nextIsThrow);
+                requireTrailingSemicolon: passRequireTrailingSemi[i],
+                transferredOuterSemicolon: passTransferredSemi[i]);
 
-            // Consume any comments inside statement that weren't explicitly attached
+            // Consume any comments inside statement that weren't explicitly attached (emit each line comment on its own line!)
             var strayInside = ctx.Stream.TakeCommentsInRange(stmt.FirstTokenIndex, stmt.LastTokenIndex + 1);
             if (strayInside.Count > 0)
             {
                 var strayDocs = new List<Doc> { stmtDoc };
-                foreach (var sc in strayInside)
+                for (var s = 0; s < strayInside.Count; s++)
                 {
-                    strayDocs.Add(Doc.LineSuffix(sc.FormattedText, ctx.Options.TrailCommentGap, sc.IsLineComment));
+                    var sc = strayInside[s];
+                    if (s == 0 && !sc.IsLineComment && strayInside.Count == 1)
+                    {
+                        strayDocs.Add(Doc.LineSuffix(sc.FormattedText, ctx.Options.TrailCommentGap, isLineComment: false));
+                    }
+                    else
+                    {
+                        strayDocs.Add(Doc.HardLine);
+                        strayDocs.Add(sc.IsSentinel ? Doc.Verbatim(sc.FormattedText) : Doc.Text(sc.FormattedText, sc.IsLineComment));
+                    }
                 }
                 stmtDoc = Doc.Concat(strayDocs);
             }
@@ -148,7 +170,11 @@ internal sealed class TsqlStatementPrinter
         bool[] origTrailing,
         bool[] origLeadingWith,
         bool[] emitTrailing,
-        bool[] emitLeadingWith)
+        bool[] emitLeadingWith,
+        bool[] passRequireTrailingSemi,
+        bool[] passTransferredSemi,
+        bool requireFinalSemicolon,
+        bool transferredFinalSemicolon)
     {
         var n = statements.Count;
         var semiMode = ctx.Classes.Normalize && ctx.IsRuleEnabled("semicolons") ? ctx.Options.Semicolons : "preserve";
@@ -161,8 +187,8 @@ internal sealed class TsqlStatementPrinter
         {
             var stmt = statements[i];
             var next = i + 1 < n ? statements[i + 1] : null;
-            var canTerminate = CanHaveTrailingSemicolon(stmt, next);
-            var requiredAfter = IsSemicolonRequiredAfter(stmt, next);
+            var requiredAfter = IsSemicolonRequiredAfter(stmt, next) || (i == n - 1 && requireFinalSemicolon);
+            var canTerminate = CanHaveTrailingSemicolon(stmt, next, requiredAfter, origTrailing[i]);
 
             if (!canTerminate)
             {
@@ -174,7 +200,7 @@ internal sealed class TsqlStatementPrinter
             {
                 "always" => true,
                 "onlyWhereRequired" => requiredAfter,
-                _ => origTrailing[i] || (requiredAfter && !origLeadingWith[Math.Min(i + 1, n - 1)])
+                _ => origTrailing[i] || (requiredAfter && !(i + 1 < n && origLeadingWith[i + 1]))
             };
         }
 
@@ -202,17 +228,22 @@ internal sealed class TsqlStatementPrinter
             else if (withMode == "never")
             {
                 emitLeadingWith[i] = false;
-                if (hasPrev && !emitTrailing[i - 1] && CanHaveTrailingSemicolon(statements[i - 1], statements[i]))
+                if (hasPrev && !emitTrailing[i - 1])
                 {
-                    // Yield where required: previous statement MUST be terminated before WITH!
-                    emitTrailing[i - 1] = true;
+                    var prevStmt = statements[i - 1];
+                    if (CanHaveTrailingSemicolon(prevStmt, statements[i], requiredAfter: true, origTrailing[i - 1]))
+                    {
+                        // Yield where required: previous statement MUST be terminated before WITH!
+                        emitTrailing[i - 1] = true;
+                    }
+                    // If previous statement is an unblocked IF/WHILE, passRequireTrailingSemi[i - 1] handles it below!
                 }
             }
             else // onlyWhenPreviousUnterminated
             {
                 if (hasPrev)
                 {
-                    if (emitTrailing[i - 1])
+                    if (emitTrailing[i - 1] || (statements[i - 1] is IfStatement or WhileStatement && !FinalControlFlowBranchEndsWithBlock(statements[i - 1]) && LeafHasTrailingSemicolon(statements[i - 1])))
                     {
                         emitLeadingWith[i] = false;
                     }
@@ -229,43 +260,84 @@ internal sealed class TsqlStatementPrinter
             }
         }
 
-        // Reconcile exact original vs emitted semicolon token counts per boundary so DeclaredTokenEdits are 100% exact!
-        var origCount = 0;
-        var emitCount = 0;
+        // Propagate required trailing semicolons into IF/WHILE whose final branch is a single statement (no BEGIN...END)
         for (var i = 0; i < n; i++)
         {
-            if (origTrailing[i]) origCount++;
+            var stmt = statements[i];
+            if (stmt is not (IfStatement or WhileStatement)) continue;
+            var next = i + 1 < n ? statements[i + 1] : null;
+            var requiredAfter = IsSemicolonRequiredAfter(stmt, next) || (i == n - 1 && requireFinalSemicolon);
+            var satisfiedByNextWith = i + 1 < n && emitLeadingWith[i + 1];
+            if (requiredAfter && !satisfiedByNextWith && !emitTrailing[i])
+            {
+                passRequireTrailingSemi[i] = true;
+                // If `forceBeginEnd: removeRedundant` unwrapped `BEGIN <single> END;` and removed outer `END`'s `;`,
+                // transfer that outer `;` to the unwrapped single statement so net delta stays 0!
+                if (origTrailing[i])
+                    passTransferredSemi[i] = true;
+            }
+        }
+
+        // Reconcile exact original vs emitted semicolon token counts per boundary so DeclaredTokenEdits are 100% exact!
+        var origCount = transferredFinalSemicolon ? 1 : 0;
+        var emitCount = 0;
+        var hasForceBeginEndRewrite = false;
+        for (var i = 0; i < n; i++)
+        {
+            if (origTrailing[i] && !passTransferredSemi[i]) origCount++;
             if (origLeadingWith[i]) origCount++;
             if (emitTrailing[i]) emitCount++;
             if (emitLeadingWith[i]) emitCount++;
+            if ((statements[i] is IfStatement or WhileStatement)
+                && ctx.Classes.Rewrite
+                && ctx.IsRuleEnabled("forceBeginEnd")
+                && ctx.Options.ForceBeginEnd is "on" or "removeRedundant")
+            {
+                hasForceBeginEndRewrite = true;
+            }
         }
 
-        // Also count any standalone extra `;` tokens in the batch (e.g. `;;WITH` in input)
+        var editClass = !ctx.Classes.Normalize && (hasForceBeginEndRewrite || requireFinalSemicolon) ? "rewrite" : "normalize";
+        var editRule = editClass == "rewrite" ? "forceBeginEnd" : (semiMode == "preserve" ? "semicolonWith" : "semicolons");
+
         if (emitCount > origCount)
         {
             for (var k = 0; k < emitCount - origCount; k++)
-                ctx.DeclaredEdits.Add(new DeclaredTokenEdit("normalize", semiMode == "preserve" ? "semicolonWith" : "semicolons", null, ";"));
+                ctx.DeclaredEdits.Add(new DeclaredTokenEdit(editClass, editRule, null, ";"));
         }
         else if (origCount > emitCount)
         {
             for (var k = 0; k < origCount - emitCount; k++)
-                ctx.DeclaredEdits.Add(new DeclaredTokenEdit("normalize", semiMode == "preserve" ? "semicolonWith" : "semicolons", ";", null));
+                ctx.DeclaredEdits.Add(new DeclaredTokenEdit(editClass, editRule, ";", null));
         }
     }
 
-    private bool CanHaveTrailingSemicolon(TSqlStatement stmt, TSqlStatement? next) => stmt switch
+    private bool CanHaveTrailingSemicolon(TSqlStatement stmt, TSqlStatement? next, bool requiredAfter, bool origHadTrailing) => stmt switch
     {
         LabelStatement => false,
-        TryCatchStatement => false,
-        BeginEndBlockStatement => IsSemicolonRequiredAfter(stmt, next) || HasOwnEndingSemicolon(stmt),
-        IfStatement ifStmt => IsSemicolonRequiredAfter(stmt, next) && FinalControlFlowBranchEndsWithBlock(ifStmt),
-        WhileStatement whileStmt => IsSemicolonRequiredAfter(stmt, next) && FinalControlFlowBranchEndsWithBlock(whileStmt),
-        CreateProcedureStatement or AlterProcedureStatement or CreateOrAlterProcedureStatement => false,
-        CreateViewStatement or AlterViewStatement or CreateOrAlterViewStatement => false,
-        CreateFunctionStatement or AlterFunctionStatement or CreateOrAlterFunctionStatement => false,
-        CreateTriggerStatement or AlterTriggerStatement or CreateOrAlterTriggerStatement => false,
+        TryCatchStatement => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
+        BeginEndBlockStatement => requiredAfter || origHadTrailing || HasOwnEndingSemicolon(stmt),
+        IfStatement ifStmt => requiredAfter && FinalControlFlowBranchEndsWithBlock(ifStmt),
+        WhileStatement whileStmt => requiredAfter && FinalControlFlowBranchEndsWithBlock(whileStmt),
+        CreateProcedureStatement or AlterProcedureStatement or CreateOrAlterProcedureStatement => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
+        CreateViewStatement or AlterViewStatement or CreateOrAlterViewStatement => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
+        CreateFunctionStatement or AlterFunctionStatement or CreateOrAlterFunctionStatement => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
+        CreateTriggerStatement or AlterTriggerStatement or CreateOrAlterTriggerStatement => origHadTrailing && (!ctx.Classes.Normalize || ctx.Options.Semicolons == "preserve"),
         _ => true
     };
+
+    private bool LeafHasTrailingSemicolon(TSqlStatement stmt)
+    {
+        var leaf = stmt switch
+        {
+            IfStatement ifs => ifs.ElseStatement ?? ifs.ThenStatement,
+            WhileStatement ws => ws.Statement,
+            _ => stmt
+        };
+        while (leaf is IfStatement nestedIf)
+            leaf = nestedIf.ElseStatement ?? nestedIf.ThenStatement;
+        return HasOwnEndingSemicolon(leaf);
+    }
 
     private bool FinalControlFlowBranchEndsWithBlock(TSqlStatement stmt)
     {
@@ -312,6 +384,13 @@ internal sealed class TsqlStatementPrinter
             var leaf = stmt is IfStatement ifs ? (ifs.ElseStatement ?? ifs.ThenStatement) : ((WhileStatement)stmt).Statement;
             while (leaf is IfStatement nestedIf) leaf = nestedIf.ElseStatement ?? nestedIf.ThenStatement;
             if (leaf is not BeginEndBlockStatement) return false;
+        }
+        // For CREATE/ALTER PROCEDURE whose body ends with the same token as the procedure itself,
+        // the trailing `;` belongs to the final inner statement inside `StatementList`, not the proc wrapper.
+        if (stmt is ProcedureStatementBody { StatementList.Statements.Count: > 0 } procBody)
+        {
+            var lastInner = procBody.StatementList.Statements[^1];
+            if (lastInner.LastTokenIndex == stmt.LastTokenIndex) return false;
         }
         if (stmt.LastTokenIndex >= 0 && stmt.LastTokenIndex < ctx.Stream.Count
             && ctx.Stream[stmt.LastTokenIndex].TokenType == TSqlTokenType.Semicolon)
@@ -364,42 +443,57 @@ internal sealed class TsqlStatementPrinter
         TSqlStatement stmt,
         bool leadingSemicolonWith,
         bool appendSemicolon,
-        bool followedByThrow)
+        bool requireTrailingSemicolon,
+        bool transferredOuterSemicolon)
     {
         ctx.CancellationToken.ThrowIfCancellationRequested();
-        var body = stmt switch
+        if (ctx.Depth >= TsqlDocContext.MaxRecursionDepth)
         {
-            SelectStatement sel => FormatSelectStatement(sel, leadingSemicolonWith),
-            InsertStatement ins => dmlDdl.FormatInsertStatement(ins, leadingSemicolonWith),
-            UpdateStatement upd => dmlDdl.FormatUpdateStatement(upd, leadingSemicolonWith),
-            DeleteStatement del => dmlDdl.FormatDeleteStatement(del, leadingSemicolonWith),
-            MergeStatement mrg => dmlDdl.FormatMergeStatement(mrg, leadingSemicolonWith),
-            DeclareVariableStatement decl => dmlDdl.FormatDeclareVariableStatement(decl),
-            DeclareTableVariableStatement declTbl => dmlDdl.FormatDeclareTableVariableStatement(declTbl),
-            SetVariableStatement setVar => dmlDdl.FormatSetVariableStatement(setVar),
-            PredicateSetStatement predSet => dmlDdl.FormatPredicateSetStatement(predSet),
-            IfStatement ifStmt => dmlDdl.FormatIfStatement(ifStmt, appendSemicolon, followedByThrow),
-            WhileStatement whileStmt => dmlDdl.FormatWhileStatement(whileStmt, appendSemicolon, followedByThrow),
-            BeginEndBlockStatement block => dmlDdl.FormatBeginEndBlock(block, appendSemicolon),
-            TryCatchStatement tryCatch => dmlDdl.FormatTryCatchStatement(tryCatch),
-            BeginTransactionStatement beginTran => dmlDdl.FormatTransactionStatement(beginTran, "BEGIN"),
-            CommitTransactionStatement commitTran => dmlDdl.FormatTransactionStatement(commitTran, "COMMIT"),
-            RollbackTransactionStatement rollbackTran => dmlDdl.FormatTransactionStatement(rollbackTran, "ROLLBACK"),
-            ExecuteStatement execStmt => dmlDdl.FormatExecuteStatement(execStmt),
-            CreateTableStatement createTbl => dmlDdl.FormatCreateTableStatement(createTbl),
-            ProcedureStatementBody proc => dmlDdl.FormatProcedureStatement(proc),
-            ThrowStatement throwStmt => dmlDdl.FormatThrowStatement(throwStmt),
-            ReturnStatement retStmt => dmlDdl.FormatReturnStatement(retStmt),
-            PrintStatement printStmt => dmlDdl.FormatPrintStatement(printStmt),
-            UseStatement useStmt => dmlDdl.FormatUseStatement(useStmt),
-            _ => FormatFallbackStatement(stmt)
-        };
+            var fb = FormatFallbackStatement(stmt);
+            return appendSemicolon ? Doc.Concat(fb, Doc.Text(";")) : fb;
+        }
 
-        var handledSemiInternally = stmt is IfStatement or WhileStatement or BeginEndBlockStatement;
-        if (appendSemicolon && !handledSemiInternally)
-            return Doc.Concat(body, Doc.Text(";"));
+        ctx.Depth++;
+        try
+        {
+            var body = stmt switch
+            {
+                SelectStatement sel => FormatSelectStatement(sel, leadingSemicolonWith),
+                InsertStatement ins => dmlDdl.FormatInsertStatement(ins, leadingSemicolonWith),
+                UpdateStatement upd => dmlDdl.FormatUpdateStatement(upd, leadingSemicolonWith),
+                DeleteStatement del => dmlDdl.FormatDeleteStatement(del, leadingSemicolonWith),
+                MergeStatement mrg => dmlDdl.FormatMergeStatement(mrg, leadingSemicolonWith),
+                DeclareVariableStatement decl => dmlDdl.FormatDeclareVariableStatement(decl),
+                DeclareTableVariableStatement declTbl => dmlDdl.FormatDeclareTableVariableStatement(declTbl),
+                SetVariableStatement setVar => dmlDdl.FormatSetVariableStatement(setVar),
+                PredicateSetStatement predSet => dmlDdl.FormatPredicateSetStatement(predSet),
+                IfStatement ifStmt => dmlDdl.FormatIfStatement(ifStmt, appendSemicolon, requireTrailingSemicolon, transferredOuterSemicolon),
+                WhileStatement whileStmt => dmlDdl.FormatWhileStatement(whileStmt, appendSemicolon, requireTrailingSemicolon, transferredOuterSemicolon),
+                BeginEndBlockStatement block => dmlDdl.FormatBeginEndBlock(block, appendSemicolon),
+                TryCatchStatement tryCatch => dmlDdl.FormatTryCatchStatement(tryCatch, appendSemicolon),
+                BeginTransactionStatement beginTran => dmlDdl.FormatTransactionStatement(beginTran, "BEGIN"),
+                CommitTransactionStatement commitTran => dmlDdl.FormatTransactionStatement(commitTran, "COMMIT"),
+                RollbackTransactionStatement rollbackTran => dmlDdl.FormatTransactionStatement(rollbackTran, "ROLLBACK"),
+                ExecuteStatement execStmt => dmlDdl.FormatExecuteStatement(execStmt),
+                CreateTableStatement createTbl => dmlDdl.FormatCreateTableStatement(createTbl),
+                ProcedureStatementBody proc => dmlDdl.FormatProcedureStatement(proc),
+                ThrowStatement throwStmt => dmlDdl.FormatThrowStatement(throwStmt),
+                ReturnStatement retStmt => dmlDdl.FormatReturnStatement(retStmt),
+                PrintStatement printStmt => dmlDdl.FormatPrintStatement(printStmt),
+                UseStatement useStmt => dmlDdl.FormatUseStatement(useStmt),
+                _ => FormatFallbackStatement(stmt)
+            };
 
-        return body;
+            var handledSemiInternally = stmt is IfStatement or WhileStatement or BeginEndBlockStatement or TryCatchStatement;
+            if (appendSemicolon && !handledSemiInternally)
+                return Doc.Concat(body, Doc.Text(";"));
+
+            return body;
+        }
+        finally
+        {
+            ctx.Depth--;
+        }
     }
 
     private Doc FormatFallbackStatement(TSqlStatement stmt)
@@ -422,18 +516,42 @@ internal sealed class TsqlStatementPrinter
         var withKw = (leadingSemicolon ? ";" : "") + ctx.Kw(TSqlTokenType.With, withClause.FirstTokenIndex, withClause.LastTokenIndex, "WITH");
 
         var ctes = withClause.CommonTableExpressions;
+        var emittedWithKeyword = false;
+
+        if (withClause.XmlNamespaces is not null)
+        {
+            var xmlStart = ctx.Stream.FindWordTokenIndex("XMLNAMESPACES", withClause.FirstTokenIndex, withClause.XmlNamespaces.FirstTokenIndex);
+            var commaAfterXml = ctes.Count > 0
+                ? ctx.Stream.FindTokenIndex(TSqlTokenType.Comma, withClause.XmlNamespaces.LastTokenIndex, ctes[0].FirstTokenIndex - 1)
+                : -1;
+            var xmlEnd = commaAfterXml > 0
+                ? ctx.Stream.FindPrevCodeToken(commaAfterXml - 1, withClause.FirstTokenIndex)
+                : withClause.LastTokenIndex;
+            if (xmlEnd < withClause.XmlNamespaces.LastTokenIndex) xmlEnd = withClause.XmlNamespaces.LastTokenIndex;
+
+            parts.Add(Doc.Text(withKw + " "));
+            parts.Add(ctx.EmitTokenRangePreserving(xmlStart >= 0 ? xmlStart : withClause.XmlNamespaces.FirstTokenIndex, xmlEnd, preserveOriginalLineBreaks: false));
+            emittedWithKeyword = true;
+            if (ctes.Count > 0)
+            {
+                parts.Add(Doc.Text(","));
+                var blanks = Math.Min(ctx.Options.BlankBetweenCtes, ctx.Options.MaxBlankLines);
+                parts.Add(blanks > 0 ? Doc.BlankLines(blanks) : Doc.HardLine);
+            }
+        }
+
         for (var i = 0; i < ctes.Count; i++)
         {
             var cte = ctes[i];
-            var isFirst = i == 0;
             var cteName = ctx.Identifiers.FormatIdentifier(cte.ExpressionName, TsqlIdentifierRole.CteDefinition);
 
             var headerParts = new List<Doc>();
-            if (isFirst)
+            if (!emittedWithKeyword)
             {
                 headerParts.Add(Doc.Text(withKw + " "));
+                emittedWithKeyword = true;
             }
-            else
+            else if (i > 0)
             {
                 var blanks = Math.Min(ctx.Options.BlankBetweenCtes, ctx.Options.MaxBlankLines);
                 parts.Add(blanks > 0 ? Doc.BlankLines(blanks) : Doc.HardLine);
@@ -509,56 +627,66 @@ internal sealed class TsqlStatementPrinter
         SchemaObjectName? intoTarget = null)
     {
         ctx.CancellationToken.ThrowIfCancellationRequested();
+        if (ctx.Depth >= TsqlDocContext.MaxRecursionDepth)
+            return ctx.EmitFragmentTokensPreserving(query);
 
-        if (query is QueryParenthesisExpression paren)
+        ctx.Depth++;
+        try
         {
-            var inner = FormatQueryExpression(paren.QueryExpression, outerScope, isCteOrSubquery: true, cteColumns, intoTarget);
-            var parts = new List<Doc>
+            if (query is QueryParenthesisExpression paren)
             {
-                Doc.Text("("),
-                Doc.Indent(Doc.Concat(Doc.HardLine, inner)),
-                Doc.HardLine,
-                Doc.Text(")")
-            };
-            AppendQueryTrailingClauses(parts, paren.OrderByClause, paren.OffsetClause, paren.ForClause, outerScope);
-            return Doc.Concat(parts);
-        }
+                var inner = FormatQueryExpression(paren.QueryExpression, outerScope, isCteOrSubquery: true, cteColumns, intoTarget);
+                var parts = new List<Doc>
+                {
+                    Doc.Text("("),
+                    Doc.Indent(Doc.Concat(Doc.HardLine, inner)),
+                    Doc.HardLine,
+                    Doc.Text(")")
+                };
+                AppendQueryTrailingClauses(parts, paren.OrderByClause, paren.OffsetClause, paren.ForClause, outerScope);
+                return Doc.Concat(parts);
+            }
 
-        if (query is BinaryQueryExpression bin)
+            if (query is BinaryQueryExpression bin)
+            {
+                var left = FormatQueryExpression(bin.FirstQueryExpression, outerScope, isCteOrSubquery, cteColumns, intoTarget);
+                var right = FormatQueryExpression(bin.SecondQueryExpression, outerScope, isCteOrSubquery, cteColumns);
+                var opStart = bin.FirstQueryExpression.LastTokenIndex + 1;
+                var opEnd = bin.SecondQueryExpression.FirstTokenIndex - 1;
+                var opKw = bin.BinaryQueryExpressionType switch
+                {
+                    BinaryQueryExpressionType.Union => bin.All
+                        ? $"{ctx.Kw(TSqlTokenType.Union, opStart, opEnd, "UNION")} {ctx.Kw(TSqlTokenType.All, opStart, opEnd, "ALL")}"
+                        : ctx.Kw(TSqlTokenType.Union, opStart, opEnd, "UNION"),
+                    BinaryQueryExpressionType.Except => ctx.Kw(TSqlTokenType.Except, opStart, opEnd, "EXCEPT"),
+                    BinaryQueryExpressionType.Intersect => ctx.Kw(TSqlTokenType.Intersect, opStart, opEnd, "INTERSECT"),
+                    _ => ctx.Kw(TSqlTokenType.Union, opStart, opEnd, "UNION")
+                };
+                var blanks = Math.Min(ctx.Options.SetOpBlankLines, ctx.Options.MaxBlankLines);
+                var sep = blanks > 0 ? Doc.BlankLines(blanks) : Doc.HardLine;
+                var parts = new List<Doc>
+                {
+                    left,
+                    sep,
+                    Doc.Text(opKw),
+                    sep,
+                    right
+                };
+                AppendQueryTrailingClauses(parts, bin.OrderByClause, bin.OffsetClause, bin.ForClause, outerScope);
+                return Doc.Concat(parts);
+            }
+
+            if (query is QuerySpecification spec)
+            {
+                return FormatQuerySpecification(spec, outerScope, isCteOrSubquery, cteColumns, intoTarget);
+            }
+
+            return ctx.EmitFragmentTokensPreserving(query);
+        }
+        finally
         {
-            var left = FormatQueryExpression(bin.FirstQueryExpression, outerScope, isCteOrSubquery, cteColumns, intoTarget);
-            var right = FormatQueryExpression(bin.SecondQueryExpression, outerScope, isCteOrSubquery, cteColumns);
-            var opStart = bin.FirstQueryExpression.LastTokenIndex + 1;
-            var opEnd = bin.SecondQueryExpression.FirstTokenIndex - 1;
-            var opKw = bin.BinaryQueryExpressionType switch
-            {
-                BinaryQueryExpressionType.Union => bin.All
-                    ? $"{ctx.Kw(TSqlTokenType.Union, opStart, opEnd, "UNION")} {ctx.Kw(TSqlTokenType.All, opStart, opEnd, "ALL")}"
-                    : ctx.Kw(TSqlTokenType.Union, opStart, opEnd, "UNION"),
-                BinaryQueryExpressionType.Except => ctx.Kw(TSqlTokenType.Except, opStart, opEnd, "EXCEPT"),
-                BinaryQueryExpressionType.Intersect => ctx.Kw(TSqlTokenType.Intersect, opStart, opEnd, "INTERSECT"),
-                _ => ctx.Kw(TSqlTokenType.Union, opStart, opEnd, "UNION")
-            };
-            var blanks = Math.Min(ctx.Options.SetOpBlankLines, ctx.Options.MaxBlankLines);
-            var sep = blanks > 0 ? Doc.BlankLines(blanks) : Doc.HardLine;
-            var parts = new List<Doc>
-            {
-                left,
-                sep,
-                Doc.Text(opKw),
-                sep,
-                right
-            };
-            AppendQueryTrailingClauses(parts, bin.OrderByClause, bin.OffsetClause, bin.ForClause, outerScope);
-            return Doc.Concat(parts);
+            ctx.Depth--;
         }
-
-        if (query is QuerySpecification spec)
-        {
-            return FormatQuerySpecification(spec, outerScope, isCteOrSubquery, cteColumns, intoTarget);
-        }
-
-        return ctx.EmitFragmentTokensPreserving(query);
     }
 
     private Doc FormatQuerySpecification(
@@ -703,6 +831,12 @@ internal sealed class TsqlStatementPrinter
             AppendPredicateRiverEntries(entries, spec.HavingClause, "HAVING", spec.HavingClause.SearchCondition, scope, isWhere: false, isSelect: true);
         }
 
+        if (spec.WindowClause is not null)
+        {
+            var winKw = ctx.KwWord("WINDOW", Math.Max(spec.FirstTokenIndex, spec.WindowClause.FirstTokenIndex - 4), spec.WindowClause.FirstTokenIndex);
+            entries.Add(new RiverEntry(winKw, FormatWindowClauseBody(spec.WindowClause)));
+        }
+
         if (spec.OrderByClause is not null)
         {
             var obKw = $"{ctx.Kw(TSqlTokenType.Order, spec.OrderByClause.FirstTokenIndex, spec.OrderByClause.LastTokenIndex, "ORDER")} {ctx.Kw(TSqlTokenType.By, spec.OrderByClause.FirstTokenIndex, spec.OrderByClause.LastTokenIndex, "BY")}";
@@ -742,7 +876,7 @@ internal sealed class TsqlStatementPrinter
     {
         if (spec.WhereClause is not null)
         {
-            var plan = ctx.Scope.PlanWhereAnchor(spec.WhereClause.SearchCondition, isSelectStatement: true);
+            var plan = ctx.Scope.PlanWhereAnchor(spec.WhereClause.SearchCondition, isSelectStatement: true, ctx.Stream);
             if (plan.Action != TsqlAnchorAction.None) return null;
         }
 
@@ -750,13 +884,14 @@ internal sealed class TsqlStatementPrinter
         if (spec.SelectElements.Count > 1 && ctx.Options.ColLayout == "alwaysBreak" && ctx.Options.ShortStatementInline != "inlineIfFits")
             return null;
 
+        var snap = ctx.Snapshot();
         var parts = new List<Doc> { Doc.Text(selectHeaderKw + " ") };
         var comma = ctx.InlineCommaSeparator();
         for (var i = 0; i < spec.SelectElements.Count; i++)
         {
             if (i > 0) parts.Add(Doc.Text(comma));
             var itemDoc = FormatSelectElement(spec.SelectElements[i], scope, out _, out _, out _);
-            if (itemDoc.HasForcedBreak) return null;
+            if (itemDoc.HasForcedBreak) { ctx.Restore(snap); return null; }
             parts.Add(itemDoc);
         }
 
@@ -764,7 +899,7 @@ internal sealed class TsqlStatementPrinter
         {
             parts.Add(Doc.Text(" " + ctx.KwAt(spec.FromClause.FirstTokenIndex, "FROM") + " "));
             var tblDoc = FormatTableReference(spec.FromClause.TableReferences[0], scope);
-            if (tblDoc.HasForcedBreak) return null;
+            if (tblDoc.HasForcedBreak) { ctx.Restore(snap); return null; }
             parts.Add(tblDoc);
         }
 
@@ -772,19 +907,23 @@ internal sealed class TsqlStatementPrinter
         {
             parts.Add(Doc.Text(" " + ctx.KwAt(spec.WhereClause.FirstTokenIndex, "WHERE") + " "));
             var predDoc = expr.FormatBoolean(spec.WhereClause.SearchCondition, scope, allowMultiline: false);
-            if (predDoc.HasForcedBreak) return null;
+            if (predDoc.HasForcedBreak) { ctx.Restore(snap); return null; }
             parts.Add(predDoc);
         }
 
         var candidate = Doc.Concat(parts);
         var flat = ctx.PrintInline(candidate);
-        if (flat.Contains('\n')) return null;
+        if (flat.Contains('\n')) { ctx.Restore(snap); return null; }
 
         var limit = ctx.Options.ShortStatementInline == "inlineIfFits"
             ? Math.Min(ctx.Options.ShortStatementMaxChars, ctx.PrintConfig.MaxLineWidth > 0 ? ctx.PrintConfig.MaxLineWidth : ctx.Options.ShortStatementMaxChars)
             : (ctx.PrintConfig.MaxLineWidth > 0 ? ctx.PrintConfig.MaxLineWidth : 100);
 
-        return flat.Length <= limit ? candidate : null;
+        if (flat.Length <= limit)
+            return candidate;
+
+        ctx.Restore(snap);
+        return null;
     }
 
     private string BuildSelectHeaderKeyword(QuerySpecification spec, out bool breakAfterDistinctTop)
@@ -909,7 +1048,10 @@ internal sealed class TsqlStatementPrinter
                 {
                     var leftCell = commaPos == "leading" && i > 0 ? (ctx.Options.CommaSpacing == "none" ? "," : ", ") + flat : flat;
                     if (commaPos != "leading" && !isLast) leftCell += ",";
+                    // Unaliased rows break the `AS`/`=` alignment group cleanly!
+                    alignableRows.Add(new AlignBreakRow(IsBlankLine: false));
                     alignableRows.Add(new AlignDataRow(leftCell, "", "", trail?.FormattedText, ctx.Options.TrailCommentGap));
+                    alignableRows.Add(new AlignBreakRow(IsBlankLine: false));
                 }
             }
         }
@@ -929,7 +1071,8 @@ internal sealed class TsqlStatementPrinter
             && items.All(it => !it.Content.HasForcedBreak))
         {
             var commaPos = ctx.ResolveCommaPos("select");
-            var trailRows = new List<AlignRow>(items.Count);
+            var trailRows = new List<AlignRow>(items.Count * 2);
+            var extraGap = new string(' ', Math.Max(0, ctx.Options.TrailCommentGap - 1));
             for (var i = 0; i < items.Count; i++)
             {
                 var it = items[i];
@@ -939,7 +1082,18 @@ internal sealed class TsqlStatementPrinter
                 var flat = ctx.PrintInline(it.Content);
                 if (commaPos == "leading" && i > 0) flat = (ctx.Options.CommaSpacing == "none" ? "," : ", ") + flat;
                 if (commaPos != "leading" && i < items.Count - 1) flat += ",";
-                trailRows.Add(new AlignDataRow(flat, "", it.TrailingComment?.FormattedText ?? ""));
+                if (it.TrailingComment is { } tc)
+                {
+                    // Align commented rows together while honoring TrailCommentGap (1 base space + extraGap + pad)
+                    trailRows.Add(new AlignDataRow(flat, "", extraGap + tc.FormattedText));
+                }
+                else
+                {
+                    // Exclude uncommented rows from width calculation
+                    trailRows.Add(new AlignBreakRow(IsBlankLine: false));
+                    trailRows.Add(new AlignDataRow(flat, "", ""));
+                    trailRows.Add(new AlignBreakRow(IsBlankLine: false));
+                }
             }
             isSingleLine = false;
             return Doc.AlignTable(trailRows);
@@ -971,11 +1125,25 @@ internal sealed class TsqlStatementPrinter
         {
             if (star.Qualifier is { Identifiers.Count: > 0 } q)
             {
+                var genAlias = ctx.Scope.TryResolveGeneratedAliasForQualifier(q, scope);
+                if (genAlias is not null)
+                {
+                    var origQual = string.Join(".", q.Identifiers.Select(id => TsqlIdentifierRules.RawIdentifierText(id)));
+                    var newAlias = ctx.Identifiers.FormatInsertedIdentifier(genAlias, TsqlIdentifierRole.Alias);
+                    if (!string.Equals(origQual, newAlias, StringComparison.Ordinal))
+                        ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", "autoGenAliases", origQual, newAlias));
+                    return Doc.Text(newAlias + ".*");
+                }
                 var parts = new List<Doc>();
                 for (var i = 0; i < q.Identifiers.Count; i++)
                 {
                     if (i > 0) parts.Add(Doc.Text("."));
-                    parts.Add(Doc.Text(ctx.Identifiers.FormatIdentifier(q.Identifiers[i], i == q.Identifiers.Count - 1 ? TsqlIdentifierRole.Alias : TsqlIdentifierRole.Table)));
+                    var isAliasQual = i == q.Identifiers.Count - 1
+                        && scope.ByQualifier.TryGetValue(q.Identifiers[i].Value, out var qSrc)
+                        && qSrc.IsAliased;
+                    var role = isAliasQual ? TsqlIdentifierRole.Alias
+                        : (q.Identifiers.Count >= 2 && i == q.Identifiers.Count - 2 ? TsqlIdentifierRole.Schema : TsqlIdentifierRole.Table);
+                    parts.Add(Doc.Text(ctx.Identifiers.FormatIdentifier(q.Identifiers[i], role)));
                 }
                 parts.Add(Doc.Text(".*"));
                 return Doc.Concat(parts);
@@ -1006,23 +1174,37 @@ internal sealed class TsqlStatementPrinter
 
         if (elem is SelectScalarExpression scalar)
         {
-            var exprDoc = expr.FormatScalar(scalar.Expression, scope);
-            if (scalar.ColumnName is null) return exprDoc;
+            if (scalar.ColumnName is null)
+                return expr.FormatScalar(scalar.Expression, scope);
 
             var isOriginallyEqualsLeft = scalar.ColumnName.FirstTokenIndex < scalar.Expression.FirstTokenIndex;
-            var aliasText = FormatColumnAliasIdentifier(scalar.ColumnName);
             var style = ctx.Classes.Normalize && ctx.IsRuleEnabled("colAliasStyle") ? ctx.Options.ColAliasStyle : "preserve";
             var wantEqualsLeft = style == "equalsLeft" || (style == "preserve" && isOriginallyEqualsLeft);
+            var willSwapStyle = wantEqualsLeft != isOriginallyEqualsLeft;
+
+            // Snapshot edits before formatting sub-expressions so inner edits (e.g. sqlBrackets or != -> <>)
+            // are coalesced cleanly into ONE net edit when swapping alias style (`a AS b` <-> `b = a`).
+            var editsBefore = ctx.DeclaredEdits.Count;
+            var exprDoc = expr.FormatScalar(scalar.Expression, scope);
+            var aliasText = FormatColumnAliasIdentifier(scalar.ColumnName);
 
             if (wantEqualsLeft)
             {
                 var exprFlat = ctx.PrintInline(exprDoc);
                 var result = Doc.Concat(Doc.Text(aliasText), ctx.FormatBinaryOp("=", "assignment", rightStartsWithUnaryMinus: false), exprDoc);
-                if (!isOriginallyEqualsLeft)
+                if (willSwapStyle)
                 {
+                    var hasInnerRewrite = false;
+                    for (var k = editsBefore; k < ctx.DeclaredEdits.Count; k++)
+                    {
+                        if (ctx.DeclaredEdits[k].ChangeClass == "rewrite") hasInnerRewrite = true;
+                    }
+                    if (ctx.DeclaredEdits.Count > editsBefore)
+                        ctx.DeclaredEdits.RemoveRange(editsBefore, ctx.DeclaredEdits.Count - editsBefore);
+
                     var origSpan = ctx.Stream.GetRawSlice(scalar.FirstTokenIndex, scalar.LastTokenIndex);
                     var newSpan = ctx.PrintInline(result);
-                    ctx.DeclaredEdits.Add(new DeclaredTokenEdit("normalize", "colAliasStyle", origSpan, newSpan));
+                    ctx.DeclaredEdits.Add(new DeclaredTokenEdit(hasInnerRewrite ? "rewrite" : "normalize", "colAliasStyle", origSpan, newSpan));
                 }
                 if (!exprFlat.Contains('\n'))
                 {
@@ -1063,11 +1245,19 @@ internal sealed class TsqlStatementPrinter
                 rightResult = Doc.Concat(exprDoc, Doc.Text($" {aliasText}"));
             }
 
-            if (isOriginallyEqualsLeft)
+            if (willSwapStyle)
             {
+                var hasInnerRewrite = false;
+                for (var k = editsBefore; k < ctx.DeclaredEdits.Count; k++)
+                {
+                    if (ctx.DeclaredEdits[k].ChangeClass == "rewrite") hasInnerRewrite = true;
+                }
+                if (ctx.DeclaredEdits.Count > editsBefore)
+                    ctx.DeclaredEdits.RemoveRange(editsBefore, ctx.DeclaredEdits.Count - editsBefore);
+
                 var origSpan = ctx.Stream.GetRawSlice(scalar.FirstTokenIndex, scalar.LastTokenIndex);
                 var newSpan = ctx.PrintInline(rightResult);
-                ctx.DeclaredEdits.Add(new DeclaredTokenEdit("normalize", "colAliasStyle", origSpan, newSpan));
+                ctx.DeclaredEdits.Add(new DeclaredTokenEdit(hasInnerRewrite ? "rewrite" : "normalize", "colAliasStyle", origSpan, newSpan));
             }
             else if (emitAs && !hadAs)
             {
@@ -1113,7 +1303,8 @@ internal sealed class TsqlStatementPrinter
     {
         var joinSteps = new List<(string Keyword, Doc Body, bool IsJoin)>();
         var first = from.TableReferences[0];
-        CollectRiverTableSteps(first, scope, joinSteps, isFirstInFrom: true);
+        var fromKw = ctx.KwAt(from.FirstTokenIndex, "FROM");
+        CollectRiverTableSteps(first, fromKw, scope, joinSteps);
 
         if (from.TableReferences.Count > 1)
         {
@@ -1133,66 +1324,107 @@ internal sealed class TsqlStatementPrinter
 
     private void CollectRiverTableSteps(
         TableReference tr,
+        string fromKw,
         TsqlQueryScope scope,
-        List<(string Keyword, Doc Body, bool IsJoin)> steps,
-        bool isFirstInFrom)
+        List<(string Keyword, Doc Body, bool IsJoin)> steps)
     {
-        if (tr is QualifiedJoin qj)
+        // Iterative left-spine unwind (zero recursion depth even on 1,000+ chained JOINs)
+        var chain = new Stack<TableReference>();
+        var cur = tr;
+        while (cur is QualifiedJoin or UnqualifiedJoin)
         {
-            CollectRiverTableSteps(qj.FirstTableReference, scope, steps, isFirstInFrom);
-            var joinKw = FormatQualifiedJoinKeyword(qj);
-            var rhsTable = FormatTableReference(qj.SecondTableReference, scope);
-            var onDoc = FormatJoinOnClauseRiver(qj, scope, out var separateOnEntry);
-            if (separateOnEntry is not null)
-            {
-                steps.Add((joinKw, rhsTable, IsJoin: true));
-                steps.Add((ctx.Casing.Keyword("ON"), separateOnEntry, IsJoin: true));
-            }
-            else
-            {
-                steps.Add((joinKw, Doc.Concat(rhsTable, onDoc), IsJoin: true));
-            }
-            return;
+            chain.Push(cur);
+            cur = cur is QualifiedJoin qj ? qj.FirstTableReference : ((UnqualifiedJoin)cur).FirstTableReference;
         }
 
-        if (tr is UnqualifiedJoin uj)
-        {
-            CollectRiverTableSteps(uj.FirstTableReference, scope, steps, isFirstInFrom);
-            var kw = FormatUnqualifiedJoinKeyword(uj);
-            steps.Add((kw, FormatTableReference(uj.SecondTableReference, scope), IsJoin: true));
-            return;
-        }
+        steps.Add((fromKw, FormatTableReference(cur, scope), IsJoin: false));
 
-        steps.Add((ctx.Casing.Keyword("FROM"), FormatTableReference(tr, scope), IsJoin: false));
+        while (chain.Count > 0)
+        {
+            var joinNode = chain.Pop();
+            if (joinNode is QualifiedJoin qj)
+            {
+                var joinKw = FormatQualifiedJoinKeyword(qj);
+                var rhsTable = FormatTableReference(qj.SecondTableReference, scope);
+                var onDoc = FormatJoinOnClauseRiver(qj, scope, out var separateOnEntry);
+                if (separateOnEntry is not null)
+                {
+                    var onKw = qj.SearchCondition is not null
+                        ? ctx.Kw(TSqlTokenType.On, qj.SecondTableReference.LastTokenIndex + 1, qj.SearchCondition.FirstTokenIndex - 1, "ON")
+                        : ctx.Casing.Keyword("ON");
+                    steps.Add((joinKw, rhsTable, IsJoin: true));
+                    steps.Add((onKw, separateOnEntry, IsJoin: true));
+                }
+                else
+                {
+                    steps.Add((joinKw, Doc.Concat(rhsTable, onDoc), IsJoin: true));
+                }
+            }
+            else if (joinNode is UnqualifiedJoin uj)
+            {
+                var kw = FormatUnqualifiedJoinKeyword(uj);
+                steps.Add((kw, FormatTableReference(uj.SecondTableReference, scope), IsJoin: true));
+            }
+        }
     }
 
     internal Doc FormatTableReference(TableReference tr, TsqlQueryScope scope)
     {
-        return tr switch
+        ctx.CancellationToken.ThrowIfCancellationRequested();
+        if (ctx.Depth >= TsqlDocContext.MaxRecursionDepth)
+            return ctx.EmitFragmentTokensPreserving(tr, preserveOriginalLineBreaks: false);
+
+        ctx.Depth++;
+        try
         {
-            NamedTableReference named => FormatNamedTableReference(named, scope),
-            QualifiedJoin qj => FormatQualifiedJoin(qj, scope),
-            UnqualifiedJoin uj => FormatUnqualifiedJoin(uj, scope),
-            QueryDerivedTable derived => FormatDerivedTable(derived, scope),
-            VariableTableReference varTbl => FormatVariableTableRef(varTbl),
-            PivotedTableReference pivot => FormatPivotedTable(pivot, scope),
-            UnpivotedTableReference unpivot => FormatUnpivotedTable(unpivot, scope),
-            OpenJsonTableReference openJson => FormatOpenJsonTable(openJson, scope),
-            SchemaObjectFunctionTableReference tvf => FormatSchemaObjectFunctionTable(tvf, scope),
-            JoinParenthesisTableReference jpt => Doc.Concat(Doc.Text("("), FormatTableReference(jpt.Join, scope), Doc.Text(")")),
-            _ => ctx.EmitFragmentTokensPreserving(tr, preserveOriginalLineBreaks: false)
-        };
+            return tr switch
+            {
+                NamedTableReference named => FormatNamedTableReference(named, scope),
+                QualifiedJoin qj => FormatQualifiedJoin(qj, scope),
+                UnqualifiedJoin uj => FormatUnqualifiedJoin(uj, scope),
+                QueryDerivedTable derived => FormatDerivedTable(derived, scope),
+                VariableTableReference varTbl => FormatVariableTableRef(varTbl),
+                PivotedTableReference pivot => FormatPivotedTable(pivot, scope),
+                UnpivotedTableReference unpivot => FormatUnpivotedTable(unpivot, scope),
+                OpenJsonTableReference openJson => FormatOpenJsonTable(openJson, scope),
+                SchemaObjectFunctionTableReference tvf => FormatSchemaObjectFunctionTable(tvf, scope),
+                JoinParenthesisTableReference jpt => Doc.Concat(Doc.Text("("), FormatTableReference(jpt.Join, scope), Doc.Text(")")),
+                _ => ctx.EmitFragmentTokensPreserving(tr, preserveOriginalLineBreaks: false)
+            };
+        }
+        finally
+        {
+            ctx.Depth--;
+        }
     }
 
     internal Doc FormatNamedTableReference(NamedTableReference named, TsqlQueryScope scope)
     {
+        var hintsBeforeAlias = named.Alias is not null
+            && named.TableHints is { Count: > 0 }
+            && named.TableHints[0].FirstTokenIndex < named.Alias.FirstTokenIndex;
+        var editsBefore = ctx.DeclaredEdits.Count;
+
         var parts = new List<Doc>();
-        parts.Add(Doc.Text(FormatSchemaObjectName(named.SchemaObject, isDdl: false, scope, named)));
+        parts.Add(Doc.Text(FormatSchemaObjectName(named.SchemaObject, isDdl: false, scope, named.SchemaObject)));
+
+        var beforeAliasIdx = named.SchemaObject.LastTokenIndex;
+        if (named.TemporalClause is not null)
+        {
+            var forIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.For, named.SchemaObject.LastTokenIndex + 1, named.TemporalClause.FirstTokenIndex);
+            var tempStart = forIdx >= 0 ? forIdx : named.TemporalClause.FirstTokenIndex;
+            parts.Add(Doc.Text(" "));
+            parts.Add(ctx.EmitTokenRangePreserving(tempStart, named.TemporalClause.LastTokenIndex, preserveOriginalLineBreaks: false));
+            beforeAliasIdx = Math.Max(beforeAliasIdx, named.TemporalClause.LastTokenIndex);
+        }
 
         // Alias (explicit or auto-generated)
+        var afterAliasIdx = beforeAliasIdx;
         if (named.Alias is not null)
         {
-            parts.Add(Doc.Text(FormatTableAlias(named.Alias, named.SchemaObject.LastTokenIndex, named.Alias.FirstTokenIndex)));
+            var aliasSearchStart = hintsBeforeAlias ? named.TableHints![^1].LastTokenIndex : beforeAliasIdx;
+            parts.Add(Doc.Text(FormatTableAlias(named.Alias, aliasSearchStart, named.Alias.FirstTokenIndex)));
+            afterAliasIdx = Math.Max(afterAliasIdx, named.Alias.LastTokenIndex);
         }
         else if (scope.GeneratedAliasesByNode.TryGetValue(named, out var genAlias))
         {
@@ -1203,19 +1435,47 @@ internal sealed class TsqlStatementPrinter
             parts.Add(Doc.Text(" " + inserted));
         }
 
+        if (named.TableSampleClause is not null)
+        {
+            var tsIdx = ctx.Stream.FindWordTokenIndex("TABLESAMPLE", afterAliasIdx + 1, named.TableSampleClause.FirstTokenIndex);
+            var tsStart = tsIdx >= 0 ? tsIdx : named.TableSampleClause.FirstTokenIndex;
+            parts.Add(Doc.Text(" "));
+            parts.Add(ctx.EmitTokenRangePreserving(tsStart, named.TableSampleClause.LastTokenIndex, preserveOriginalLineBreaks: false));
+        }
+
         // Table hints (`nolockWith`: multi-hint safe, never `WITH WITH`)
         if (named.TableHints is { Count: > 0 })
         {
-            parts.Add(FormatTableHints(named));
+            parts.Add(FormatTableHints(named, hintsBeforeAlias));
         }
 
-        return Doc.Concat(parts);
+        var result = Doc.Concat(parts);
+        if (hintsBeforeAlias)
+        {
+            var hasRewrite = false;
+            for (var k = editsBefore; k < ctx.DeclaredEdits.Count; k++)
+                if (ctx.DeclaredEdits[k].ChangeClass == "rewrite") hasRewrite = true;
+            if (ctx.DeclaredEdits.Count > editsBefore)
+                ctx.DeclaredEdits.RemoveRange(editsBefore, ctx.DeclaredEdits.Count - editsBefore);
+            ctx.DeclaredEdits.Add(new DeclaredTokenEdit(
+                hasRewrite ? "rewrite" : "normalize",
+                "nolockWith",
+                ctx.Stream.GetRawSlice(named.FirstTokenIndex, named.LastTokenIndex),
+                ctx.PrintInline(result)));
+        }
+
+        return result;
     }
 
-    private Doc FormatTableHints(NamedTableReference named)
+    private Doc FormatTableHints(NamedTableReference named, bool hintsBeforeAlias = false)
     {
         var firstHintTok = named.TableHints[0].FirstTokenIndex;
-        var searchFrom = named.Alias?.LastTokenIndex ?? named.SchemaObject.LastTokenIndex;
+        var searchFrom = hintsBeforeAlias
+            ? (named.TemporalClause?.LastTokenIndex ?? named.SchemaObject.LastTokenIndex)
+            : (named.TableSampleClause?.LastTokenIndex
+                ?? named.Alias?.LastTokenIndex
+                ?? named.TemporalClause?.LastTokenIndex
+                ?? named.SchemaObject.LastTokenIndex);
         var withIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.With, searchFrom + 1, firstHintTok - 1);
         var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, searchFrom + 1, firstHintTok - 1);
         var hadWith = withIdx >= 0;
@@ -1252,48 +1512,89 @@ internal sealed class TsqlStatementPrinter
                     hintSb.Append(' ');
                 }
             }
-            var raw = ctx.Stream.GetRawSlice(h.FirstTokenIndex, h.LastTokenIndex).Trim();
-            hintSb.Append(ctx.Casing.Keyword(raw));
+            hintSb.Append(FormatSingleTableHint(h));
         }
 
         var prefix = wantWith ? $" {withKw}{ctx.KwBeforeParenGap(withIdx, openParenIdx)}" : " ";
         return Doc.Text($"{prefix}({hintSb})");
     }
 
-    private static readonly HashSet<string> LegacyTableHintNames = new(StringComparer.OrdinalIgnoreCase)
+    private string FormatSingleTableHint(TableHint h)
     {
-        "NOLOCK", "READUNCOMMITTED", "READCOMMITTED", "READCOMMITTEDLOCK", "REPEATABLEREAD",
-        "SERIALIZABLE", "UPDLOCK", "XLOCK", "HOLDLOCK", "TABLOCK", "TABLOCKX", "PAGLOCK",
-        "ROWLOCK", "READPAST", "NOWAIT", "FORCESEEK", "FORCESCAN", "SNAPSHOT", "NOEXPAND",
-        "FASTFIRSTROW", "KEEPIDENTITY", "KEEPDEFAULTS", "IGNORE_CONSTRAINTS", "IGNORE_TRIGGERS"
-    };
+        // Only case the hint keyword token; preserve index/column identifiers inside INDEX(...) / FORCESEEK(...)!
+        if (h.FirstTokenIndex < 0 || h.FirstTokenIndex >= ctx.Stream.Count)
+            return ctx.Casing.Keyword(h.HintKind.ToString());
+
+        var kwText = ctx.KwAt(h.FirstTokenIndex, ctx.Stream[h.FirstTokenIndex].Text ?? h.HintKind.ToString());
+        if (h.LastTokenIndex <= h.FirstTokenIndex)
+            return kwText;
+
+        var tail = ctx.PrintInline(ctx.EmitTokenRangePreserving(h.FirstTokenIndex + 1, h.LastTokenIndex, preserveOriginalLineBreaks: false));
+        if (tail.Length == 0) return kwText;
+        var nextCode = ctx.Stream.FindNextCodeToken(h.FirstTokenIndex + 1, h.LastTokenIndex + 1);
+        var sep = (nextCode >= 0 && ctx.Stream[nextCode].TokenType == TSqlTokenType.LeftParenthesis) ? "" : " ";
+        return kwText + sep + tail;
+    }
 
     private Doc FormatSchemaObjectFunctionTable(SchemaObjectFunctionTableReference tvf, TsqlQueryScope scope)
     {
         // Legacy T-SQL `FROM dbo.Orders (NOLOCK, READPAST)` without an alias parses in ScriptDom as a TVF call.
-        // Detect when every parameter is a known table hint and apply `nolockWith: addWith` cleanly!
-        var isLegacyHints = tvf.Parameters.Count > 0
-            && tvf.Parameters.All(p => p is ColumnReferenceExpression { MultiPartIdentifier.Identifiers.Count: 1 } col
-                && LegacyTableHintNames.Contains(col.MultiPartIdentifier.Identifiers[0].Value));
-
-        if (isLegacyHints)
+        // Detect when every parameter is a known table hint and share schema/alias/nolockWith rules with NamedTableReference!
+        if (TsqlScopeAndRewriteRules.IsLegacyTableHintCall(tvf))
         {
-            var tblName = FormatSchemaObjectName(tvf.SchemaObject, isDdl: false, scope);
+            var editsBefore = ctx.DeclaredEdits.Count;
+            var tblName = FormatSchemaObjectName(tvf.SchemaObject, isDdl: false, scope, tvf.SchemaObject);
             var comma = ctx.InlineCommaSeparator();
-            var hintTexts = tvf.Parameters.Select(p =>
-                ctx.Casing.Keyword(((ColumnReferenceExpression)p).MultiPartIdentifier.Identifiers[0].Value)).ToList();
+            var hintTexts = tvf.Parameters.Select(p => ctx.KwAt(p.FirstTokenIndex, ((ColumnReferenceExpression)p).MultiPartIdentifier.Identifiers[0].Value)).ToList();
 
-            var aliasPart = tvf.Alias is not null
-                ? FormatTableAlias(tvf.Alias, tvf.LastTokenIndex - 1, tvf.Alias.FirstTokenIndex)
-                : "";
+            var closeParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.RightParenthesis, tvf.Parameters[^1].LastTokenIndex + 1, tvf.LastTokenIndex);
+            var aliasPart = "";
+            if (tvf.Alias is not null)
+            {
+                aliasPart = FormatTableAlias(tvf.Alias, closeParenIdx >= 0 ? closeParenIdx : tvf.Parameters[^1].LastTokenIndex, tvf.Alias.FirstTokenIndex);
+            }
+            else if (scope.GeneratedAliasesByNode.TryGetValue(tvf, out var genAlias))
+            {
+                var aliasRendered = ctx.Identifiers.FormatInsertedIdentifier(genAlias, TsqlIdentifierRole.Alias);
+                var useAs = ctx.Options.TableAliasAs == "always";
+                var inserted = useAs ? $"{ctx.Casing.AsKeyword("AS", isInserted: true)} {aliasRendered}" : aliasRendered;
+                ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", "autoGenAliases", null, inserted));
+                aliasPart = " " + inserted;
+            }
 
-            if (ctx.Classes.Normalize && ctx.IsRuleEnabled("nolockWith") && ctx.Options.NolockWith == "addWith")
+            var wantWith = ctx.Classes.Normalize && ctx.IsRuleEnabled("nolockWith") && ctx.Options.NolockWith == "addWith";
+            string rendered;
+            if (wantWith)
             {
                 var withKw = ctx.Casing.Keyword("WITH", isInserted: true);
-                ctx.DeclaredEdits.Add(new DeclaredTokenEdit("normalize", "nolockWith", null, withKw));
-                return Doc.Text($"{tblName}{aliasPart} {withKw}{ctx.KwBeforeParenGap()}({string.Join(comma, hintTexts)})");
+                rendered = $"{tblName}{aliasPart} {withKw}{ctx.KwBeforeParenGap()}({string.Join(comma, hintTexts)})";
+                if (tvf.Alias is not null)
+                {
+                    // Reordered `tbl (NOLOCK) alias` -> `tbl alias WITH (NOLOCK)`: coalesce edits into one net edit!
+                    var hasRewrite = false;
+                    for (var k = editsBefore; k < ctx.DeclaredEdits.Count; k++)
+                        if (ctx.DeclaredEdits[k].ChangeClass == "rewrite") hasRewrite = true;
+                    if (ctx.DeclaredEdits.Count > editsBefore)
+                        ctx.DeclaredEdits.RemoveRange(editsBefore, ctx.DeclaredEdits.Count - editsBefore);
+                    ctx.DeclaredEdits.Add(new DeclaredTokenEdit(
+                        hasRewrite ? "rewrite" : "normalize",
+                        "nolockWith",
+                        ctx.Stream.GetRawSlice(tvf.FirstTokenIndex, tvf.LastTokenIndex),
+                        rendered));
+                }
+                else
+                {
+                    ctx.DeclaredEdits.Add(new DeclaredTokenEdit("normalize", "nolockWith", null, withKw));
+                }
             }
-            return Doc.Text($"{tblName}{aliasPart} ({string.Join(comma, hintTexts)})");
+            else
+            {
+                // Preserve original ordering when nolockWith is not adding WITH
+                rendered = tvf.Alias is not null
+                    ? $"{tblName} ({string.Join(comma, hintTexts)}){aliasPart}"
+                    : $"{tblName}{aliasPart} ({string.Join(comma, hintTexts)})";
+            }
+            return Doc.Text(rendered);
         }
 
         return ctx.EmitFragmentTokensPreserving(tvf, preserveOriginalLineBreaks: false);
@@ -1463,7 +1764,8 @@ internal sealed class TsqlStatementPrinter
             separateOnEntry = FormatOnPredicate(qj.SearchCondition, scope, allowAlign: ctx.Options.AlignOnEquals);
             return Doc.Empty;
         }
-        return Doc.Concat(Doc.Text($" {ctx.Casing.Keyword("ON")} "), expr.FormatBoolean(qj.SearchCondition, scope, allowMultiline: false));
+        var onKw = ctx.Kw(TSqlTokenType.On, qj.SecondTableReference.LastTokenIndex + 1, qj.SearchCondition.FirstTokenIndex - 1, "ON");
+        return Doc.Concat(Doc.Text($" {onKw} "), expr.FormatBoolean(qj.SearchCondition, scope, allowMultiline: false));
     }
 
     private Doc FormatOnPredicate(BooleanExpression cond, TsqlQueryScope scope, bool allowAlign)
@@ -1475,12 +1777,20 @@ internal sealed class TsqlStatementPrinter
                 && conjuncts.Count > 1
                 && conjuncts.All(c => c is BooleanComparisonExpression))
             {
-                var rows = new List<AlignRow>(conjuncts.Count);
+                var rows = new List<AlignRow>(conjuncts.Count + 4);
                 for (var i = 0; i < conjuncts.Count; i++)
                 {
                     var cmp = (BooleanComparisonExpression)conjuncts[i];
-                    var prefix = i == 0 ? "" : ctx.Casing.Keyword("AND") + " ";
-                    var lhs = prefix + ctx.PrintInline(expr.FormatScalar(cmp.FirstExpression, scope));
+                    if (i > 0)
+                    {
+                        var prevEnd = conjuncts[i - 1].LastTokenIndex;
+                        if (ctx.Stream.CountBlankLinesBetween(prevEnd, cmp.FirstTokenIndex) > 0 && ctx.Options.MaxBlankLines > 0)
+                            rows.Add(new AlignBreakRow(IsBlankLine: true));
+                        foreach (var lc in ctx.Stream.TakeLeadingComments(prevEnd + 1, cmp.FirstTokenIndex))
+                            rows.Add(new AlignBreakRow(IsBlankLine: false, CommentText: lc.FormattedText));
+                    }
+                    var andKw = i == 0 ? "" : ctx.Kw(TSqlTokenType.And, conjuncts[i - 1].LastTokenIndex + 1, cmp.FirstTokenIndex - 1, "AND") + " ";
+                    var lhs = andKw + ctx.PrintInline(expr.FormatScalar(cmp.FirstExpression, scope));
                     var rhs = ctx.PrintInline(expr.FormatScalar(cmp.SecondExpression, scope));
                     var op = cmp.ComparisonType switch
                     {
@@ -1493,7 +1803,8 @@ internal sealed class TsqlStatementPrinter
                         BooleanComparisonType.LessThanOrEqualTo => "<=",
                         _ => "="
                     };
-                    rows.Add(new AlignDataRow(lhs, op, rhs));
+                    var trail = ctx.Stream.TryTakeTrailingLineComment(cmp.LastTokenIndex, cond.LastTokenIndex + 1);
+                    rows.Add(new AlignDataRow(lhs, op, rhs, trail?.FormattedText, ctx.Options.TrailCommentGap));
                 }
                 return Doc.AlignTable(rows);
             }
@@ -1517,13 +1828,18 @@ internal sealed class TsqlStatementPrinter
         return Doc.Concat(left, Doc.HardLine, joinLine);
     }
 
-    private string FormatUnqualifiedJoinKeyword(UnqualifiedJoin uj) => uj.UnqualifiedJoinType switch
+    private string FormatUnqualifiedJoinKeyword(UnqualifiedJoin uj)
     {
-        UnqualifiedJoinType.CrossJoin => ctx.Casing.Keyword("CROSS JOIN"),
-        UnqualifiedJoinType.CrossApply => ctx.Casing.Keyword("CROSS APPLY"),
-        UnqualifiedJoinType.OuterApply => ctx.Casing.Keyword("OUTER APPLY"),
-        _ => ctx.Casing.Keyword("CROSS JOIN")
-    };
+        var s = uj.FirstTableReference.LastTokenIndex + 1;
+        var e = uj.SecondTableReference.FirstTokenIndex - 1;
+        return uj.UnqualifiedJoinType switch
+        {
+            UnqualifiedJoinType.CrossJoin => ctx.KwPhrase(s, e, "CROSS JOIN"),
+            UnqualifiedJoinType.CrossApply => ctx.KwPhrase(s, e, "CROSS APPLY"),
+            UnqualifiedJoinType.OuterApply => ctx.KwPhrase(s, e, "OUTER APPLY"),
+            _ => ctx.KwPhrase(s, e, "CROSS JOIN")
+        };
+    }
 
     private Doc FormatDerivedTable(QueryDerivedTable derived, TsqlQueryScope scope)
     {
@@ -1550,8 +1866,6 @@ internal sealed class TsqlStatementPrinter
     private Doc FormatPivotedTable(PivotedTableReference pivot, TsqlQueryScope scope)
     {
         var baseTbl = FormatTableReference(pivot.TableReference, scope);
-        var agg = expr.FormatScalar(pivot.AggregateFunctionIdentifier is not null ? null : null, scope);
-        _ = agg;
         var pivotStart = ctx.Stream.FindTokenIndex(TSqlTokenType.Pivot, pivot.TableReference.LastTokenIndex + 1, pivot.LastTokenIndex);
         if (pivotStart < 0) return ctx.EmitFragmentTokensPreserving(pivot);
         var pivotBody = ctx.EmitTokenRangePreserving(pivotStart, pivot.LastTokenIndex, preserveOriginalLineBreaks: false);
@@ -1569,9 +1883,11 @@ internal sealed class TsqlStatementPrinter
 
     private Doc FormatOpenJsonTable(OpenJsonTableReference openJson, TsqlQueryScope scope)
     {
+        var fnText = ctx.Casing.FunctionName(ctx.Stream[openJson.FirstTokenIndex].Text ?? "OPENJSON");
+        var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, openJson.FirstTokenIndex + 1, openJson.LastTokenIndex);
         var parts = new List<Doc>
         {
-            Doc.Text(ctx.Casing.FunctionName("OPENJSON") + ctx.FnParenGap() + "("),
+            Doc.Text(fnText + ctx.FnParenGap(openJson.FirstTokenIndex, openParenIdx) + "("),
             expr.FormatScalar(openJson.Variable, scope)
         };
         if (openJson.RowPattern is not null)
@@ -1581,10 +1897,14 @@ internal sealed class TsqlStatementPrinter
         }
         parts.Add(Doc.Text(")"));
 
+        var lastBodyTok = openJson.RowPattern?.LastTokenIndex ?? openJson.Variable.LastTokenIndex;
         if (openJson.SchemaDeclarationItems is { Count: > 0 })
         {
+            var withIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.With, lastBodyTok + 1, openJson.SchemaDeclarationItems[0].FirstTokenIndex - 1);
+            var withOpenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, Math.Max(withIdx + 1, lastBodyTok + 1), openJson.SchemaDeclarationItems[0].FirstTokenIndex - 1);
+            var withKw = withIdx >= 0 ? ctx.KwAt(withIdx, "WITH") : ctx.Casing.Keyword("WITH");
             parts.Add(Doc.HardLine);
-            parts.Add(Doc.Text(ctx.Casing.Keyword("WITH") + ctx.KwBeforeParenGap() + "("));
+            parts.Add(Doc.Text(withKw + ctx.KwBeforeParenGap(withIdx, withOpenIdx) + "("));
             var items = new List<TsqlListItem>(openJson.SchemaDeclarationItems.Count);
             foreach (var item in openJson.SchemaDeclarationItems)
             {
@@ -1593,11 +1913,13 @@ internal sealed class TsqlStatementPrinter
             parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, ctx.FormatCanonicalList(items, "alwaysBreak", 1, "ddl", openJson.FirstTokenIndex))));
             parts.Add(Doc.HardLine);
             parts.Add(Doc.Text(")"));
+            lastBodyTok = openJson.SchemaDeclarationItems[^1].LastTokenIndex;
         }
 
         if (openJson.Alias is not null)
         {
-            parts.Add(Doc.Text(FormatTableAlias(openJson.Alias, openJson.Alias.FirstTokenIndex - 2, openJson.Alias.FirstTokenIndex)));
+            var closeParenBeforeAlias = ctx.Stream.FindTokenIndex(TSqlTokenType.RightParenthesis, lastBodyTok + 1, openJson.Alias.FirstTokenIndex - 1);
+            parts.Add(Doc.Text(FormatTableAlias(openJson.Alias, closeParenBeforeAlias >= 0 ? closeParenBeforeAlias : lastBodyTok, openJson.Alias.FirstTokenIndex)));
         }
 
         return Doc.Concat(parts);
@@ -1614,7 +1936,7 @@ internal sealed class TsqlStatementPrinter
             ctx.KwAt(where.FirstTokenIndex, "WHERE"),
             where.SearchCondition,
             scope,
-            ctx.Scope.PlanWhereAnchor(where.SearchCondition, isSelectStatement),
+            ctx.Scope.PlanWhereAnchor(where.SearchCondition, isSelectStatement, ctx.Stream),
             ruleKey: "whereAnchor");
     }
 
@@ -1623,7 +1945,7 @@ internal sealed class TsqlStatementPrinter
             ctx.KwAt(having.FirstTokenIndex, "HAVING"),
             having.SearchCondition,
             scope,
-            ctx.Scope.PlanHavingAnchor(having.SearchCondition),
+            ctx.Scope.PlanHavingAnchor(having.SearchCondition, ctx.Stream),
             ruleKey: "havingAnchor");
 
     private Doc FormatAnchoredPredicateClause(
@@ -1670,7 +1992,8 @@ internal sealed class TsqlStatementPrinter
                 for (var i = 1; i < conjuncts.Count; i++)
                 {
                     if (i > 1) restParts.Add(Doc.HardLine);
-                    restParts.Add(Doc.Text($"{ctx.Casing.Keyword("AND")} "));
+                    var srcAnd = ctx.Kw(TSqlTokenType.And, conjuncts[i - 1].LastTokenIndex + 1, conjuncts[i].FirstTokenIndex - 1, "AND");
+                    restParts.Add(Doc.Text($"{srcAnd} "));
                     restParts.Add(expr.FormatBoolean(conjuncts[i], scope, allowMultiline: true, forceLeadingBool: true));
                 }
                 var rest = Doc.Concat(restParts);
@@ -1698,16 +2021,17 @@ internal sealed class TsqlStatementPrinter
             {
                 var cDoc = expr.FormatBoolean(remaining[i], scope, allowMultiline: true);
                 if (i == 0) { chainParts.Add(cDoc); continue; }
+                var srcAnd = ctx.Kw(TSqlTokenType.And, remaining[i - 1].LastTokenIndex + 1, remaining[i].FirstTokenIndex - 1, "AND");
                 if (ctx.Options.BoolPos == "after")
                 {
-                    chainParts.Add(Doc.Text($" {ctx.Casing.Keyword("AND")}"));
+                    chainParts.Add(Doc.Text($" {srcAnd}"));
                     chainParts.Add(Doc.HardLine);
                     chainParts.Add(cDoc);
                 }
                 else
                 {
                     chainParts.Add(Doc.HardLine);
-                    chainParts.Add(Doc.Text($"{ctx.Casing.Keyword("AND")} "));
+                    chainParts.Add(Doc.Text($"{srcAnd} "));
                     chainParts.Add(cDoc);
                 }
             }
@@ -1741,7 +2065,7 @@ internal sealed class TsqlStatementPrinter
             : Doc.Concat(Doc.Text(kw + " "), body);
     }
 
-    private void AppendPredicateRiverEntries(
+    internal void AppendPredicateRiverEntries(
         List<RiverEntry> entries,
         TSqlFragment clauseFragment,
         string clauseKeyword,
@@ -1751,7 +2075,7 @@ internal sealed class TsqlStatementPrinter
         bool isSelect)
     {
         var kw = ctx.KwAt(clauseFragment.FirstTokenIndex, clauseKeyword);
-        var plan = isWhere ? ctx.Scope.PlanWhereAnchor(condition, isSelect) : ctx.Scope.PlanHavingAnchor(condition);
+        var plan = isWhere ? ctx.Scope.PlanWhereAnchor(condition, isSelect, ctx.Stream) : ctx.Scope.PlanHavingAnchor(condition, ctx.Stream);
         var ruleKey = isWhere ? "whereAnchor" : "havingAnchor";
         var anchorText = ctx.Options.AnchorSpacing == "compact" ? "1=1" : "1 = 1";
         var andKw = ctx.Casing.Keyword("AND", isInserted: plan.Action is TsqlAnchorAction.AddLeading or TsqlAnchorAction.AddAndParenthesize);
@@ -1760,7 +2084,7 @@ internal sealed class TsqlStatementPrinter
         {
             ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", ruleKey, null, $"{anchorText} {andKw}"));
             entries.Add(new RiverEntry(kw, Doc.Text(anchorText)));
-            AppendRiverConjuncts(entries, condition, scope, startWithAnd: true);
+            AppendRiverConjuncts(entries, condition, scope, startWithAnd: true, insertedAndKw: andKw);
             return;
         }
 
@@ -1786,7 +2110,10 @@ internal sealed class TsqlStatementPrinter
             {
                 entries.Add(new RiverEntry(kw, Doc.Text(anchorText)));
                 for (var i = 1; i < conjuncts.Count; i++)
-                    entries.Add(new RiverEntry(ctx.Casing.Keyword("AND"), expr.FormatBoolean(conjuncts[i], scope, allowMultiline: false)));
+                {
+                    var srcAnd = ctx.Kw(TSqlTokenType.And, conjuncts[i - 1].LastTokenIndex + 1, conjuncts[i].FirstTokenIndex - 1, "AND");
+                    entries.Add(new RiverEntry(srcAnd, expr.FormatBoolean(conjuncts[i], scope, allowMultiline: false)));
+                }
                 return;
             }
         }
@@ -1799,7 +2126,10 @@ internal sealed class TsqlStatementPrinter
                 ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", ruleKey, $"{rawAnchor} {andTok}", null));
             }
             for (var i = 0; i < remaining.Count; i++)
-                entries.Add(new RiverEntry(i == 0 ? kw : ctx.Casing.Keyword("AND"), expr.FormatBoolean(remaining[i], scope, allowMultiline: false)));
+            {
+                var k = i == 0 ? kw : ctx.Kw(TSqlTokenType.And, remaining[i - 1].LastTokenIndex + 1, remaining[i].FirstTokenIndex - 1, "AND");
+                entries.Add(new RiverEntry(k, expr.FormatBoolean(remaining[i], scope, allowMultiline: false)));
+            }
             return;
         }
 
@@ -1811,20 +2141,25 @@ internal sealed class TsqlStatementPrinter
         BooleanExpression condition,
         TsqlQueryScope scope,
         bool startWithAnd,
-        string? firstKeyword = null)
+        string? firstKeyword = null,
+        string? insertedAndKw = null)
     {
         var conjuncts = new List<BooleanExpression>();
         if (TsqlScopeAndRewriteRules.TryFlattenTopLevelAnd(condition, conjuncts) && conjuncts.Count > 1 && ctx.Options.AndBreakPolicy != "inline")
         {
             for (var i = 0; i < conjuncts.Count; i++)
             {
-                var k = (i == 0 && !startWithAnd && firstKeyword is not null) ? firstKeyword : ctx.Casing.Keyword("AND");
+                string k;
+                if (i == 0)
+                    k = !startWithAnd && firstKeyword is not null ? firstKeyword : (insertedAndKw ?? ctx.Casing.Keyword("AND"));
+                else
+                    k = ctx.Kw(TSqlTokenType.And, conjuncts[i - 1].LastTokenIndex + 1, conjuncts[i].FirstTokenIndex - 1, "AND");
                 entries.Add(new RiverEntry(k, expr.FormatBoolean(conjuncts[i], scope, allowMultiline: false)));
             }
         }
         else
         {
-            var k = startWithAnd ? ctx.Casing.Keyword("AND") : (firstKeyword ?? ctx.Casing.Keyword("WHERE"));
+            var k = startWithAnd ? (insertedAndKw ?? ctx.Casing.Keyword("AND")) : (firstKeyword ?? ctx.Casing.Keyword("WHERE"));
             entries.Add(new RiverEntry(k, expr.FormatBoolean(condition, scope, allowMultiline: true)));
         }
     }
@@ -1874,30 +2209,61 @@ internal sealed class TsqlStatementPrinter
 
     private Doc FormatOffsetBody(OffsetClause offset, TsqlQueryScope scope)
     {
+        var afterOffsetEnd = offset.FetchExpression is not null ? offset.FetchExpression.FirstTokenIndex - 1 : offset.LastTokenIndex;
+        var rowOrRows1 = ctx.Stream.FindWordTokenIndex("ROW", offset.OffsetExpression.LastTokenIndex + 1, afterOffsetEnd) >= 0
+            ? ctx.KwWord("ROW", offset.OffsetExpression.LastTokenIndex + 1, afterOffsetEnd)
+            : ctx.KwWord("ROWS", offset.OffsetExpression.LastTokenIndex + 1, afterOffsetEnd);
         var parts = new List<Doc>
         {
             expr.FormatScalar(offset.OffsetExpression, scope),
-            Doc.Text(" " + ctx.Casing.Keyword("ROWS"))
+            Doc.Text(" " + rowOrRows1)
         };
         if (offset.FetchExpression is not null)
         {
-            parts.Add(Doc.Text(" " + ctx.Casing.Keyword("FETCH NEXT") + " "));
+            var fetchStart = offset.OffsetExpression.LastTokenIndex + 1;
+            var fetchEnd = offset.FetchExpression.FirstTokenIndex - 1;
+            var fetchKw = ctx.Kw(TSqlTokenType.Fetch, fetchStart, fetchEnd, "FETCH");
+            var firstOrNext = ctx.Stream.FindWordTokenIndex("FIRST", fetchStart, fetchEnd) >= 0
+                ? ctx.KwWord("FIRST", fetchStart, fetchEnd)
+                : ctx.KwWord("NEXT", fetchStart, fetchEnd);
+            var tailStart = offset.FetchExpression.LastTokenIndex + 1;
+            var rowOrRows2 = ctx.Stream.FindWordTokenIndex("ROW", tailStart, offset.LastTokenIndex) >= 0
+                ? ctx.KwWord("ROW", tailStart, offset.LastTokenIndex)
+                : ctx.KwWord("ROWS", tailStart, offset.LastTokenIndex);
+            var onlyKw = ctx.KwWord("ONLY", tailStart, offset.LastTokenIndex);
+            parts.Add(Doc.Text($" {fetchKw} {firstOrNext} "));
             parts.Add(expr.FormatScalar(offset.FetchExpression, scope));
-            parts.Add(Doc.Text(" " + ctx.Casing.Keyword("ROWS ONLY")));
+            parts.Add(Doc.Text($" {rowOrRows2} {onlyKw}"));
         }
         return Doc.Concat(parts);
     }
 
     private Doc FormatWindowClause(WindowClause windowClause, TsqlQueryScope scope)
     {
-        var parts = new List<Doc> { Doc.Text(ctx.Casing.Keyword("WINDOW") + " ") };
+        _ = scope;
+        var winKw = ctx.KwWord("WINDOW", Math.Max(0, windowClause.FirstTokenIndex - 4), windowClause.FirstTokenIndex);
+        return Doc.Concat(Doc.Text(winKw + " "), FormatWindowClauseBody(windowClause));
+    }
+
+    private Doc FormatWindowClauseBody(WindowClause windowClause)
+    {
+        var parts = new List<Doc>();
         var comma = ctx.InlineCommaSeparator();
         for (var i = 0; i < windowClause.WindowDefinition.Count; i++)
         {
             if (i > 0) parts.Add(Doc.Text(comma));
             var def = windowClause.WindowDefinition[i];
-            parts.Add(Doc.Text(ctx.Identifiers.FormatIdentifier(def.WindowName, TsqlIdentifierRole.Other) + " " + ctx.Casing.AsKeyword("AS") + " "));
-            parts.Add(ctx.EmitFragmentTokensPreserving(def, preserveOriginalLineBreaks: false));
+            var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, def.WindowName.LastTokenIndex + 1, def.LastTokenIndex);
+            if (openParenIdx >= 0)
+            {
+                var asKw = ctx.AsAt(def.WindowName.LastTokenIndex + 1, openParenIdx - 1);
+                parts.Add(Doc.Text($"{ctx.Identifiers.FormatIdentifier(def.WindowName, TsqlIdentifierRole.Other)} {asKw} "));
+                parts.Add(ctx.EmitTokenRangePreserving(openParenIdx, def.LastTokenIndex, preserveOriginalLineBreaks: false));
+            }
+            else
+            {
+                parts.Add(ctx.EmitFragmentTokensPreserving(def, preserveOriginalLineBreaks: false));
+            }
         }
         return Doc.Concat(parts);
     }
@@ -1924,19 +2290,21 @@ internal sealed class TsqlStatementPrinter
         if (offset is not null)
         {
             parts.Add(Doc.HardLine);
-            parts.Add(Doc.Concat(Doc.Text(ctx.Casing.Keyword("OFFSET") + " "), FormatOffsetBody(offset, scope ?? new TsqlQueryScope())));
+            parts.Add(Doc.Concat(Doc.Text(ctx.KwAt(offset.FirstTokenIndex, "OFFSET") + " "), FormatOffsetBody(offset, scope ?? new TsqlQueryScope())));
         }
         if (forClause is not null)
         {
             parts.Add(Doc.HardLine);
-            parts.Add(Doc.Concat(Doc.Text(ctx.Casing.Keyword("FOR") + " "), FormatForClauseBody(forClause)));
+            parts.Add(Doc.Concat(Doc.Text(ctx.KwAt(forClause.FirstTokenIndex, "FOR") + " "), FormatForClauseBody(forClause)));
         }
     }
 
     internal Doc FormatOptionClause(IList<OptimizerHint> hints)
     {
-        var optionKw = ctx.Casing.Keyword("OPTION");
-        var gap = ctx.KwBeforeParenGap();
+        var optIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.Option, Math.Max(0, hints[0].FirstTokenIndex - 8), hints[0].FirstTokenIndex - 1);
+        var openParenIdx = ctx.Stream.FindTokenIndex(TSqlTokenType.LeftParenthesis, Math.Max(0, optIdx + 1), hints[0].FirstTokenIndex - 1);
+        var optionKw = optIdx >= 0 ? ctx.KwAt(optIdx, "OPTION") : ctx.Casing.Keyword("OPTION");
+        var gap = ctx.KwBeforeParenGap(optIdx, openParenIdx);
         var comma = ctx.InlineCommaSeparator();
         var rendered = hints.Select(h => ctx.PrintInline(ctx.EmitFragmentTokensPreserving(h, preserveOriginalLineBreaks: false))).ToList();
         var clause = Doc.Text($"{optionKw}{gap}({string.Join(comma, rendered)})");
@@ -1945,7 +2313,7 @@ internal sealed class TsqlStatementPrinter
         {
             "sameLine" => false,
             "newLine" => true,
-            _ => hints[0].FirstTokenIndex > 0 && ctx.Stream.HasNewlineBetween(hints[0].FirstTokenIndex - 3, hints[0].FirstTokenIndex)
+            _ => hints[0].FirstTokenIndex > 0 && ctx.Stream.HasNewlineBetween(Math.Max(0, optIdx - 1), Math.Max(0, optIdx))
         };
 
         return onNewLine ? Doc.Concat(Doc.HardLine, clause) : Doc.Concat(Doc.Text(" "), clause);
@@ -1955,20 +2323,33 @@ internal sealed class TsqlStatementPrinter
         SchemaObjectName name,
         bool isDdl,
         TsqlQueryScope? scope,
-        NamedTableReference? namedRef = null)
+        SchemaObjectName? tableRefObject = null)
     {
         var segs = new List<string>(4);
-        if (name.ServerIdentifier is not null)
-            segs.Add(ctx.Identifiers.FormatIdentifier(name.ServerIdentifier, TsqlIdentifierRole.Other));
-        if (name.DatabaseIdentifier is not null)
-            segs.Add(ctx.Identifiers.FormatIdentifier(name.DatabaseIdentifier, TsqlIdentifierRole.Other));
+        var hasServer = name.ServerIdentifier is not null;
+        var hasDb = name.DatabaseIdentifier is not null;
+
+        if (hasServer)
+        {
+            segs.Add(ctx.Identifiers.FormatIdentifier(name.ServerIdentifier!, TsqlIdentifierRole.Other));
+            segs.Add(hasDb ? ctx.Identifiers.FormatIdentifier(name.DatabaseIdentifier!, TsqlIdentifierRole.Other) : string.Empty);
+        }
+        else if (hasDb)
+        {
+            segs.Add(ctx.Identifiers.FormatIdentifier(name.DatabaseIdentifier!, TsqlIdentifierRole.Other));
+        }
 
         if (name.SchemaIdentifier is not null)
         {
-            var catSchema = !isDdl && namedRef is not null ? ctx.Scope.FindCatalogSchemaSpelling(namedRef) : null;
+            var catSchema = !isDdl && tableRefObject is not null ? ctx.Scope.FindCatalogSchemaSpelling(tableRefObject) : null;
             segs.Add(ctx.Identifiers.FormatIdentifier(name.SchemaIdentifier, isDdl ? TsqlIdentifierRole.DdlDefinition : TsqlIdentifierRole.Schema, catalogSpelling: catSchema));
         }
-        else if (!isDdl && namedRef is not null && ctx.Scope.ShouldQualifyDefaultSchema(namedRef, scope))
+        else if (hasServer || hasDb)
+        {
+            // Preserve omitted intermediate schema segment (`MyDb..Orders`, `LinkedSrv...Orders`)!
+            segs.Add(string.Empty);
+        }
+        else if (!isDdl && tableRefObject is not null && ctx.Scope.ShouldQualifyDefaultSchema(tableRefObject, scope))
         {
             var defSchema = ctx.Identifiers.FormatInsertedIdentifier(ctx.Scope.DefaultSchema!, TsqlIdentifierRole.Schema);
             ctx.DeclaredEdits.Add(new DeclaredTokenEdit("rewrite", "qualifyDefaultSchema", null, defSchema + "."));
@@ -1979,8 +2360,8 @@ internal sealed class TsqlStatementPrinter
         {
             var role = isDdl ? TsqlIdentifierRole.DdlDefinition
                 : (TsqlIdentifierRules.IsTempName(name.BaseIdentifier.Value) ? TsqlIdentifierRole.TempTable
-                : (scope is not null && name.SchemaIdentifier is null && scope.ActiveCtes.Contains(name.BaseIdentifier.Value) ? TsqlIdentifierRole.Other : TsqlIdentifierRole.Table));
-            var catTable = !isDdl && namedRef is not null && role == TsqlIdentifierRole.Table ? ctx.Scope.FindCatalogTableSpelling(namedRef) : null;
+                : (scope is not null && name.SchemaIdentifier is null && !hasDb && !hasServer && scope.ActiveCtes.Contains(name.BaseIdentifier.Value) ? TsqlIdentifierRole.Other : TsqlIdentifierRole.Table));
+            var catTable = !isDdl && tableRefObject is not null && role == TsqlIdentifierRole.Table ? ctx.Scope.FindCatalogTableSpelling(tableRefObject) : null;
             segs.Add(ctx.Identifiers.FormatIdentifier(name.BaseIdentifier, role, catalogSpelling: catTable));
         }
 

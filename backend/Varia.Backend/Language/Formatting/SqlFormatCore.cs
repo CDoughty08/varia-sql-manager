@@ -563,6 +563,11 @@ internal static class SqlFormatCore
         {
             if (segment is AlignBreakRow br)
             {
+                if (!br.IsBlankLine && string.IsNullOrEmpty(br.CommentText))
+                {
+                    // Pure alignment-group separator: splits groups without emitting an extra blank line.
+                    continue;
+                }
                 if (emittedAny)
                 {
                     FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
