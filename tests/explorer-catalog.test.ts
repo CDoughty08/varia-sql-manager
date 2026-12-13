@@ -31,6 +31,7 @@ const server = [
   'Databases', '  System Databases', '  Database Snapshots',
   'Security', '  Logins', '  Server Roles', '  Credentials', '  Cryptographic Providers', '  Audits', '  Server Audit Specifications',
   'Server Objects', '  Backup Devices', '  Linked Servers', '  Triggers',
+  'Management', '  SQL Server Logs',
   'Integration Services Catalogs'
 ]
 const database17 = [
@@ -59,8 +60,8 @@ describe('Object Explorer catalogue', () => {
     for (const [name, values] of Object.entries({ nodeKinds, folderIds, nodeSubtypes, queryIds, explorerIcons, kindScopes, parentKinds, filterProperties })) {
       expect(unique(values), name).toBe(true)
     }
-    expect(nodeKinds).toHaveLength(73)
-    expect(folderIds).toHaveLength(89)
+    expect(nodeKinds).toHaveLength(74)
+    expect(folderIds).toHaveLength(91)
     for (const id of folderIds) expect(folderSpecs[id].id).toBe(id)
     for (const kind of nodeKinds) expect(kindSpecs[kind].kind).toBe(kind)
     expect(Object.keys(folderSpecs)).toEqual([...folderIds])
@@ -185,10 +186,10 @@ describe('Object Explorer catalogue', () => {
     const agentKinds = ['agent', 'agentJobActivity', 'agentProxySubsystem', 'agentErrorLog']
     const bqKinds = ['bqProject', 'bqDataset', 'bqTable', 'bqView', 'bqMaterializedView', 'bqExternalTable', 'bqRoutine', 'bqModel', 'bqColumn'] as const
     // BigQuery scripts tables, views and routines; projects, datasets, models and columns have no script.
-    expect(nodeKinds.filter(kind => !kindSpecs[kind].scriptable)).toEqual(['server', 'column', 'parameter', 'returnValue', ...ssisKinds, ...agentKinds, 'bqProject', 'bqDataset', 'bqModel', 'bqColumn'])
+    expect(nodeKinds.filter(kind => !kindSpecs[kind].scriptable)).toEqual(['server', 'serverErrorLog', 'column', 'parameter', 'returnValue', ...ssisKinds, ...agentKinds, 'bqProject', 'bqDataset', 'bqModel', 'bqColumn'])
     // Schema-scoped objects insert [schema].[name]; the rest a one-part name, except parameters, the server and return values.
     for (const kind of nodeKinds) expect(kindSpecs[kind].insert === 'twoPart', kind).toBe(kindSpecs[kind].scope === 'schemaObject')
-    expect(nodeKinds.filter(kind => kindSpecs[kind].insert === 'none')).toEqual(['server', 'returnValue', ...ssisKinds, 'agent', 'agentJobActivity', 'agentProxySubsystem', 'agentErrorLog'])
+    expect(nodeKinds.filter(kind => kindSpecs[kind].insert === 'none')).toEqual(['server', 'serverErrorLog', 'returnValue', ...ssisKinds, 'agent', 'agentJobActivity', 'agentProxySubsystem', 'agentErrorLog'])
     expect(nodeKinds.filter(kind => kindSpecs[kind].scope.startsWith('ssis'))).toEqual(ssisKinds)
     expect(nodeKinds.filter(kind => kindSpecs[kind].insert === 'raw')).toEqual(['parameter', 'agentJob', 'agentAlert', 'agentOperator', 'agentProxy'])
     // BigQuery's kinds insert their backtick-quoted path, and only they do; each declares BigQuery alone.
@@ -342,7 +343,7 @@ describe('Object Explorer catalogue', () => {
     for (const subtype of [undefined, 'scalar', 'clrScalar', 'aggregate'] as const) expect(labels('function', subtype)).toEqual(['Parameters'])
     expect(labels('ssisFolder')).toEqual(['Projects', 'Environments'])
     expect(labels('ssisProject')).toEqual(['Packages'])
-    expect(labels('server')).toEqual(['Databases', 'Security', 'Server Objects', 'Integration Services Catalogs'])
+    expect(labels('server')).toEqual(['Databases', 'Security', 'Server Objects', 'Management', 'Integration Services Catalogs'])
     expect(labels('agent')).toEqual(['Jobs', 'Alerts', 'Operators', 'Proxies', 'Error Logs'])
     expect(labels('bqDataset')).toEqual(['Tables', 'Views', 'Materialized Views', 'External Tables', 'Routines', 'Models'])
     for (const kind of ['bqTable', 'bqView', 'bqMaterializedView', 'bqExternalTable'] as const) expect(labels(kind), kind).toEqual(['Columns'])
@@ -355,7 +356,7 @@ describe('Object Explorer catalogue', () => {
     const express: ExplorerProfile = { ...box(17), edition: 4 }, azure = cloud(17)
     const label = (item: { readonly folder: FolderId } | { readonly singleton: NodeKind }) => 'folder' in item ? folderSpecs[item.folder].label : kindSpecs[item.singleton].title
     // The server's Agent node follows its folders (SSMS: after Integration Services Catalogs), only where Agent runs.
-    expect(childrenFor('server', undefined, windows).map(label)).toEqual(['Databases', 'Security', 'Server Objects', 'Integration Services Catalogs', 'SQL Server Agent'])
+    expect(childrenFor('server', undefined, windows).map(label)).toEqual(['Databases', 'Security', 'Server Objects', 'Management', 'Integration Services Catalogs', 'SQL Server Agent'])
     expect(childrenFor('server', undefined, managed).map(label).at(-1)).toBe('SQL Server Agent')
     for (const profile of [express, azure]) expect(childrenFor('server', undefined, profile).map(label), String(profile.edition)).not.toContain('SQL Server Agent')
     // Job Activity Monitor sits between Jobs and Alerts; Linux has no alerts, Managed Instance no alerts or proxies.

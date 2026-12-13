@@ -4,22 +4,26 @@ using Varia.Backend.Agent;
 
 namespace Varia.Backend.Actions;
 
-/// <summary>SQL Server Agent's error logs in the Log File Viewer (AG-5b, docs/sql-server-agent.md). agent.errorLogs lists them (xp_enumerrorlogs 2,
-/// sysadmin) for the viewer's sources; where the server answers with no list (SQL Server on Linux) the current log is listed alone. Recycle is
-/// actions.execute's recycleAgentErrorLog, no catalogue action (no row verb or Script), on the Agent node: one call of sp_cycle_agent_errorlog on a
-/// SQL Server box (Managed Instance reads its log through sp_readmierrorlog and is not offered Recycle). msdb grants it to sysadmin alone (229,
-/// PERMISSION_DENIED); 22022 (Agent not running, so it cannot be told) and 15281 (Agent XPs off) are AGENT_STOPPED.</summary>
+/// <summary>SQL Server and SQL Server Agent error logs in the Log File Viewer (AG-5b, QOL-15, docs/sql-server-agent.md).
+/// agent.errorLogs lists them (xp_enumerrorlogs 2 for Agent, 1 for SQL Server, sysadmin) for the viewer's sources; where the
+/// server answers with no list (SQL Server on Linux) the current log is listed alone. Recycle is actions.execute's
+/// recycleAgentErrorLog (target agent, sp_cycle_agent_errorlog) or recycleServerErrorLog (target server, master.dbo.sp_cycle_errorlog),
+/// no catalogue action (no row verb or Script), gated strictly to SQL Server box (Managed Instance manages its logs itself and
+/// Azure SQL Database is refused).</summary>
 internal sealed partial class ActionService
 {
     internal const string RecycleErrorLogAction = "recycleAgentErrorLog";
+    internal const string RecycleServerErrorLogAction = "recycleServerErrorLog";
     internal const string RecycleStep = "Recycle the SQL Server Agent error log";
+    internal const string RecycleServerStep = "Recycle the SQL Server error log";
 
-    /// <summary>Re-validates recycleAgentErrorLogRequestSchema (src/shared/agent/error-log.ts): the Agent node and nothing else. Null for any other action.</summary>
+    /// <summary>Re-validates recycleAgentErrorLogRequestSchema / recycleServerErrorLogRequestSchema (src/shared/agent/error-log.ts). Null for any other action.</summary>
     private ObjectRefDto? ValidateAgentErrorLog(ActionArgs args, bool script)
     {
-        if (args.Action != RecycleErrorLogAction) return null;
+        if (args.Action is not (RecycleErrorLogAction or RecycleServerErrorLogAction)) return null;
         if (script) throw Invalid(args.Action + " has no script.");
-        if (args.Target != new ObjectRefDto("agent")) throw Invalid("target.");
+        var expectedTarget = args.Action == RecycleServerErrorLogAction ? new ObjectRefDto("server") : new ObjectRefDto("agent");
+        if (args.Target != expectedTarget) throw Invalid("target.");
         if (args != new ActionArgs(args.Action, args.ConnectionId, args.RequestId, args.Target)) throw Invalid(args.Action + " takes no other arguments.");
         return args.Target;
     }
@@ -27,44 +31,52 @@ internal sealed partial class ActionService
     private Task<ActionExecuteResult> ExecuteRecycleErrorLogAsync(ActionArgs args, CancellationToken token)
     {
         var watch = Stopwatch.StartNew();
+        var isServer = args.Action == RecycleServerErrorLogAction;
         var engine = host.Profile(args.ConnectionId).Explorer(explorer).ServerEngine;
-        if (engine != "box") return Task.FromResult(new ActionExecuteResult([], [], 0, Error("NOT_SUPPORTED", engine == "managedInstance" ? RecycleManagedInstanceMessage : EngineMessage(engine))));
+        if (engine != "box")
+        {
+            var miMessage = isServer ? RecycleServerManagedInstanceMessage : RecycleManagedInstanceMessage;
+            return Task.FromResult(new ActionExecuteResult([], [], 0, Error("NOT_SUPPORTED", engine == "managedInstance" ? miMessage : EngineMessage(engine))));
+        }
         return RunAsync(args.ConnectionId, args.RequestId, null, read: false, null, token,
             async (connection, profile, band, job) =>
             {
                 var messages = CollectMessages(connection);
-                var step = new RunStep(RecycleStep, async context =>
+                var step = new RunStep(isServer ? RecycleServerStep : RecycleStep, async context =>
                 {
                     try
                     {
                         await using var command = connection.CreateCommand();
-                        command.CommandText = AgentSql.Recycle;
+                        command.CommandText = isServer ? AgentSql.ServerRecycle : AgentSql.Recycle;
                         command.CommandTimeout = 0;
                         await ReadAllAsync(command, context.Token);
                     }
-                    catch (Microsoft.Data.SqlClient.SqlException error) when (!context.Token.IsCancellationRequested && FirstNumber(error) is 15281 or 22022)
+                    catch (Microsoft.Data.SqlClient.SqlException error) when (!isServer && !context.Token.IsCancellationRequested && FirstNumber(error) is 15281 or 22022)
                     {
                         throw new StepRefusedException(Error("AGENT_STOPPED", AgentStoppedMessage));
                     }
                 });
-                var (steps, failure, _) = await RunStepsAsync(connection, [step], null, job, CleanupBudget(RecycleErrorLogAction));
+                var (steps, failure, _) = await RunStepsAsync(connection, [step], null, job, CleanupBudget(args.Action));
                 return new ActionExecuteResult(steps, messages.Collected(), watch.ElapsedMilliseconds, failure);
             },
             error => new ActionExecuteResult([], [], watch.ElapsedMilliseconds, error));
     }
 
     internal const string RecycleManagedInstanceMessage = "Azure SQL Managed Instance manages SQL Server Agent's error log itself: Recycle is not offered there.";
+    internal const string RecycleServerManagedInstanceMessage = "Azure SQL Managed Instance manages the SQL Server error log itself: Recycle is not offered there.";
 
     // --- agent.errorLogs -----------------------------------------------------------------------------------------------------
 
     public Task<AgentErrorLogsResult> ErrorLogsAsync(AgentErrorLogsArgs args, CancellationToken token)
     {
         Ids(args.ConnectionId, args.RequestId);
+        if (args.Source is not (null or "agent" or "server")) throw Invalid("source.");
+        var server = args.Source == "server";
         var watch = Stopwatch.StartNew();
         var engine = host.Profile(args.ConnectionId).Explorer(explorer).ServerEngine;
         if (engine is not ("box" or "managedInstance")) return Task.FromResult(new AgentErrorLogsResult([], false, 0, Error("NOT_SUPPORTED", EngineMessage(engine))));
         return RunAsync(args.ConnectionId, args.RequestId, null, read: true, Options.DescribeBudget, token,
-            async (connection, profile, band, job) => await ReadErrorLogsAsync(new AgentReader(), connection, job) with { ElapsedMs = watch.ElapsedMilliseconds },
+            async (connection, profile, band, job) => await ReadErrorLogsAsync(new AgentReader(), connection, job, server) with { ElapsedMs = watch.ElapsedMilliseconds },
             error => new AgentErrorLogsResult([], false, watch.ElapsedMilliseconds, error), "Listing the error logs");
     }
 
@@ -83,11 +95,12 @@ internal sealed partial class ActionService
     }
 
     /// <summary>The logs in archive order, Current (0) first. No list at all (SQL Server on Linux) is Current alone with Archives false.</summary>
-    internal async Task<AgentErrorLogsResult> ReadErrorLogsAsync(AgentReader reader, Microsoft.Data.SqlClient.SqlConnection? connection, CancellationToken token)
+    internal async Task<AgentErrorLogsResult> ReadErrorLogsAsync(AgentReader reader, Microsoft.Data.SqlClient.SqlConnection? connection, CancellationToken token, bool server = false)
     {
-        var (results, errors) = await reader.ReadAsync(connection, null, [AgentSql.ErrorLogs], (_, _) => null, token);
+        var statement = server ? AgentSql.ServerErrorLogs : AgentSql.ErrorLogs;
+        var (results, errors) = await reader.ReadAsync(connection, null, [statement], (_, _) => null, token);
         if (errors is [{ Code: "NOT_SUPPORTED" }]) return new([new(0)], false, 0);
-        if (!results.TryGetValue(AgentSql.ErrorLogs.Id, out var logs)) return new([], false, 0, HistoryReadError(errors[0]));
+        if (!results.TryGetValue(statement.Id, out var logs)) return new([], false, 0, HistoryReadError(server ? ServerLogReader.NormalizeError(errors[0]) : errors[0]));
         var listed = logs.Rows.Select(row => new AgentErrorLogDto(Convert.ToInt32(logs.Value(row, "Archive #"), CultureInfo.InvariantCulture),
                 ErrorLogDate(logs.Value(row, "Date")),
                 logs.Value(row, "Log File Size (Byte)") is { } size and not DBNull ? Convert.ToInt64(size, CultureInfo.InvariantCulture) : null))

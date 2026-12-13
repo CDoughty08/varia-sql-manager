@@ -37,8 +37,10 @@ internal static class AgentErrorLogChecks
     private static void Lint(Action<bool, string> check)
     {
         var recycle = AgentSql.LintRecycleWrites().ToList();
-        check(recycle is [{ Problems.Count: 0 }] && AgentSql.LintWrites().Any(item => item.Name == "recycle error log"),
-            "Recycle's batch passes its lint, which the Agent write lint (and so the object actions' lint) runs: " + string.Join(", ", recycle.SelectMany(item => item.Problems)));
+        check(recycle.Count == 2 && recycle.All(item => item.Problems.Count == 0)
+            && AgentSql.LintWrites().Any(item => item.Name == "recycle error log")
+            && AgentSql.LintWrites().Any(item => item.Name == "recycle server error log"),
+            "Recycle's batches pass their lints, which the Agent write lint (and so the object actions' lint) runs: " + string.Join(", ", recycle.SelectMany(item => item.Problems)));
         bool Refuses(string text) => AgentSql.LintRecycle(text).Count > 0;
         check(Refuses(AgentSql.Recycle.Replace("sp_cycle_agent_errorlog", "sp_cycle_errorlog", StringComparison.Ordinal))
             && Refuses(AgentSql.Recycle.Replace("sp_cycle_agent_errorlog;", "sp_cycle_agent_errorlog @x = @x;", StringComparison.Ordinal))
@@ -59,7 +61,7 @@ internal static class AgentErrorLogChecks
         check(AgentSql.Lint(AgentSql.ErrorLog, LiveSql.UncommittedPrologue).Count == 0 && AgentSql.Lint(AgentSql.ErrorLogMi, LiveSql.UncommittedPrologue).Count == 0
             && AgentSql.Lint(AgentSql.ServerClock, LiveSql.UncommittedPrologue).Count == 0 && AgentSql.Lint(AgentSql.ErrorLogs, null).Count == 0
             && AgentSql.Known(AgentSql.ErrorLogMi)
-            && AgentSql.Lint(AgentSql.ErrorLogMi with { Text = "EXEC master.dbo.sp_readmierrorlog @log, 1, @search1, @search2;" }, LiveSql.UncommittedPrologue).Count > 0
+            && AgentSql.Lint(AgentSql.ErrorLogMi with { Text = "EXEC master.dbo.sp_readmierrorlog @log, 3, @search1, @search2;" }, LiveSql.UncommittedPrologue).Count > 0
             && AgentSql.Lint(AgentSql.ErrorLogMi with { Text = "EXEC master.dbo.sp_readmierrorlog @log, 2, @search1, @search2, NULL, NULL, N'desc';" }, LiveSql.UncommittedPrologue).Count > 0,
             "the error log reads pass the Agent read lint (Managed Instance's in its own master shape), and its near misses (another log type, xp_readerrorlog's arguments) do not");
     }

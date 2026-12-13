@@ -8,13 +8,17 @@
 // Failures are values in the snapshot; nothing throws into React.
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ActionExecuteResult } from '../../../shared/actions/schema'
-import { agentLimits, runStatuses } from '../../../shared/agent/catalog'
+import { agentLimits, agentPlatform, runStatuses } from '../../../shared/agent/catalog'
+import { serverEngineOf, type ServerEngine } from '../../../shared/explorer/catalog'
 import {
   agentHistoryProbe, agentHistorySource, deleteHistoryUnavailable, historyActiveFilters, historyArgs, historyDefaultDays, historyRunKeyText, historyUnitLabels, isHistoryMessageCut, logViewerTabName,
   parseHistoryRunDate, parseHistoryRunKey, type AgentHistoryDelete, type AgentPurgeUnit, type HistoryFilters, type HistoryOutcome, type HistoryRunKey
 } from '../../../shared/agent/history'
 import { agentAvailability, agentJobsSource, agentServiceProbe, type AgentAvailability, type AgentServiceSample } from '../../../shared/agent/jobs'
-import { agentErrorLogProbe, agentErrorLogSource, errorLogArgs, errorLogsUnavailable, recycleText, recycleUnavailable, type AgentErrorLog } from '../../../shared/agent/error-log'
+import {
+  agentErrorLogProbe, agentErrorLogSource, errorLogArgs, errorLogsUnavailable, recycleText, recycleUnavailable,
+  serverErrorLogProbe, serverErrorLogSource, serverRecycleText, serverRecycleUnavailable, type AgentErrorLog
+} from '../../../shared/agent/error-log'
 import { agentRoleOf, type AgentProfileState, type AgentRole } from '../../../shared/agent/profile'
 import { liveProbes } from '../../../shared/live/catalog'
 import { onUnexpectedError } from '../core/errors'
@@ -36,6 +40,9 @@ const stepColumns = columnsOf(1)
 const outcomeLabels = new Set<string>(runStatuses.map(status => status.label))
 const errorLogSpec = liveProbes[agentErrorLogProbe]
 const entryColumns = Object.fromEntries(errorLogSpec.tables![0].columns.map((column, index) => [column.id, index])) as Record<string, number>
+const serverLogSpec = liveProbes[serverErrorLogProbe]
+const serverEntryColumns = Object.fromEntries(serverLogSpec.tables![0].columns.map((column, index) => [column.id, index])) as Record<string, number>
+const cloudServerLogNote = 'SQL Server error logs are not available on Azure SQL Database.'
 
 /** A job the login may see, from the source's third table: the viewer's sources. */
 export interface HistoryJob { readonly id: string; readonly name: string; readonly owner: string; readonly running: boolean }
@@ -57,6 +64,10 @@ export interface LogViewerState extends HistoryFilters {
   readonly connectionId?: string
   readonly server: string
   readonly label: string
+  /** Server engine kind (`box`, `managedInstance`, `cloud`): gates SQL Server error logs and Recycle. */
+  readonly engine: ServerEngine
+  /** Whether this server edition has SQL Server Agent (false on SQL Server Express and cloud editions). */
+  readonly hasAgent: boolean
   /** A job named by its menu (a job node's View History), checked once the jobs list names its id. */
   readonly pendingJob?: string
   readonly jobs: readonly HistoryJob[]
@@ -89,15 +100,25 @@ export interface LogViewerState extends HistoryFilters {
   readonly errorLogs?: ErrorLogList
   /** The selected error log row, for the details pane. */
   readonly entry?: ErrorLogEntry
-  /** Recycle's confirmation: its request on its way, or how it failed. */
+  /** Recycle's confirmation (Agent error log): its request on its way, or how it failed. */
   readonly recycle?: { readonly running: boolean; readonly error?: { readonly code?: string; readonly message: string } }
+  /** The checked SQL Server error logs by archive number (0 is Current), in the order they were checked (QOL-15). */
+  readonly serverLogs: readonly number[]
+  /** The SQL Server error logs Select logs lists (agent.errorLogs source: 'server'). */
+  readonly serverErrorLogs?: ErrorLogList
+  /** The selected SQL Server error log row, for the details pane. */
+  readonly serverEntry?: ServerLogEntry
+  /** Recycle's confirmation (SQL Server error log): its request on its way, or how it failed. */
+  readonly serverRecycle?: { readonly running: boolean; readonly error?: { readonly code?: string; readonly message: string } }
   /** The last Recycle's outcome line, until the next one or Close. */
   readonly recycled?: string
 }
 /** The error logs Select logs lists. */
 export interface ErrorLogList { readonly state: 'reading' | 'ready' | 'failed'; readonly logs: readonly AgentErrorLog[]; readonly archives?: boolean; readonly error?: string }
-/** An error log row as its cells read. */
+/** An Agent error log row as its cells read. */
 export interface ErrorLogEntry { readonly key: string; readonly date: string; readonly source: string; readonly type: string; readonly message: string }
+/** A SQL Server error log row as its cells read (ProcessInfo instead of numeric ErrorLevel). */
+export interface ServerLogEntry { readonly key: string; readonly date: string; readonly source: string; readonly processInfo: string; readonly message: string }
 export interface LogViewerSnapshot { readonly documents: Readonly<Record<string, LogViewerState>> }
 
 export interface LogViewerServiceOptions extends CustomDocumentTargetOptions {
@@ -109,8 +130,10 @@ export interface LogViewerServiceOptions extends CustomDocumentTargetOptions {
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly focus?: (id: string) => void
   readonly newId?: () => string
-  /** After a Recycle: Object Explorer reloads the server's Error Logs folder, whose labels changed. */
+  /** After an Agent Recycle: Object Explorer reloads the server's Error Logs folder, whose labels changed. */
   readonly recycled?: (connectionId: string) => void
+  /** After a SQL Server Recycle: Object Explorer reloads Management › SQL Server Logs, whose labels changed. */
+  readonly serverRecycled?: (connectionId: string) => void
   /** Opens SQL Server Agent Properties on History for a connection (the removed runs' bar); throws when it cannot. */
   readonly agentProperties?: (connectionId: string) => void
 }
@@ -149,9 +172,17 @@ export const logViewerText = {
   recycleLost: 'The connection closed; whether the error log was recycled is unknown. Refresh to check.'
 } as const
 
-/** Where a viewer opens: every job, the jobs given by id (Job Activity Monitor's selection), or one job by name (its node's menu); or (AG-5b)
- *  one Agent error log with no job checked (View Agent Log), with Recycle's confirmation open (`recycle`). */
-export type LogViewerOpen = { readonly jobs?: readonly string[]; readonly jobName?: string; readonly errorLog?: number; readonly recycle?: true }
+/** Where a viewer opens: every job, the jobs given by id (Job Activity Monitor's selection), or one job by name (its node's menu);
+ *  one Agent error log with no job checked (View Agent Log), one SQL Server error log with no job checked (View SQL Server Log),
+ *  or with Recycle's confirmation open (`recycle` / `recycleServer`). */
+export type LogViewerOpen = {
+  readonly jobs?: readonly string[]
+  readonly jobName?: string
+  readonly errorLog?: number
+  readonly serverLog?: number
+  readonly recycle?: true
+  readonly recycleServer?: true
+}
 
 /** A Delete History request's outcome line, or its failure. */
 export function deleteOutcome(result: ApiResult<ActionExecuteResult> | undefined, jobs: number, thrown?: unknown, olderThan?: { readonly count: number; readonly unit: AgentPurgeUnit }): { readonly ok: true; readonly line: string } | { readonly ok: false; readonly code?: string; readonly message: string } {
@@ -191,6 +222,9 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   private readonly errorHandles = new Map<string, { readonly handle: LiveHandle; args: string; sqlKey: string; hadDays: boolean }>()
   private readonly entryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
   private readonly logReads = new Map<string, number>()
+  private readonly serverErrorHandles = new Map<string, { readonly handle: LiveHandle; args: string; sqlKey: string; hadDays: boolean }>()
+  private readonly serverEntryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
+  private readonly serverLogReads = new Map<string, number>()
   private readonly targetBindings: CustomDocumentTargets
   private disposed = false
 
@@ -206,7 +240,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
 
   get(id: string | undefined): LogViewerState | undefined { return id === undefined ? undefined : this.getSnapshot().documents[id] }
   handle(id: string): LiveHandle | undefined { return this.handles.get(id) }
-  gridState(id: string, table: number | 'log'): LiveGridState {
+  gridState(id: string, table: number | 'log' | 'serverLog'): LiveGridState {
     const key = `${id}:${table}`
     let state = this.gridStates.get(key)
     if (!state) this.gridStates.set(key, state = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false })
@@ -223,7 +257,11 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const connection = this.options.connections.getSnapshot().find(item => item.id === connectionId && !item.lost && (!item.lifecycle || item.lifecycle.state === 'connected'))
     if (!connection) throw new Error('Connect to the server first.')
     if (where.jobs && where.jobs.length > agentLimits.historyJobs) throw new Error(logViewerText.tooMany)
-    const checked = where.jobs ? where.jobs.map(id => id.toLowerCase()) : where.jobName !== undefined || where.errorLog !== undefined ? [] : undefined
+    const engine = serverEngineOf(connection.engineEdition)
+    const hasAgent = connection.engineEdition === undefined ? true : agentPlatform(connection.engineEdition, !!connection.linux) !== null
+    const expressDefaultServer = !hasAgent && engine !== 'cloud' && where.serverLog === undefined && where.errorLog === undefined && !where.jobs && where.jobName === undefined
+    const requestedServerLog = engine === 'cloud' ? [] : where.serverLog !== undefined ? [where.serverLog] : expressDefaultServer ? [0] : []
+    const checked = !hasAgent ? [] : where.jobs ? where.jobs.map(id => id.toLowerCase()) : where.jobName !== undefined || where.errorLog !== undefined || where.serverLog !== undefined ? [] : undefined
     const existing = Object.values(this.getSnapshot().documents).find(state => state.connectionId === connectionId)
     if (existing) {
       this.options.documents.activate(existing.id)
@@ -234,22 +272,44 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
         if (this.get(existing.id)?.recycle && !this.get(existing.id)?.logs.length) { this.patch(existing.id, { logs: [0] }); this.syncErrorLog(existing.id) }
         return existing.id
       }
-      this.setFilters(existing.id, { checked, run: undefined }, { pendingJob: where.jobName, note: undefined, ...where.errorLog !== undefined ? { logs: [where.errorLog], entry: undefined } : {} })
+      if (where.recycleServer) {
+        this.askServerRecycle(existing.id)
+        if (this.get(existing.id)?.serverRecycle && !this.get(existing.id)?.serverLogs.length && engine !== 'cloud') { this.patch(existing.id, { serverLogs: [0] }); this.syncServerErrorLog(existing.id) }
+        if (!this.get(existing.id)?.serverErrorLogs && engine !== 'cloud') void this.readServerErrorLogs(existing.id)
+        return existing.id
+      }
+      if (where.serverLog !== undefined) {
+        if (engine === 'cloud') {
+          this.setFilters(existing.id, { checked: [], run: undefined }, { pendingJob: undefined, note: cloudServerLogNote, logs: [], entry: undefined, serverLogs: [], serverEntry: undefined })
+          return existing.id
+        }
+        this.setFilters(existing.id, { checked: [], run: undefined }, { pendingJob: undefined, note: undefined, logs: [], entry: undefined, serverLogs: [where.serverLog], serverEntry: undefined })
+        if (!this.get(existing.id)?.serverErrorLogs) void this.readServerErrorLogs(existing.id)
+        return existing.id
+      }
+      this.setFilters(existing.id, { checked, run: undefined }, { pendingJob: where.jobName, note: undefined, ...where.errorLog !== undefined ? { logs: [where.errorLog], entry: undefined, serverLogs: [], serverEntry: undefined } : {} })
       return existing.id
     }
     const label = connection.displayName || connection.server
-    const document = this.options.documents.openCustom('agentLogViewer', logViewerTabName(label), connection.id, 'msdb')
+    const document = this.options.documents.openCustom('agentLogViewer', logViewerTabName(label), connection.id, hasAgent ? 'msdb' : 'master')
     this.targetBindings.bind(document.id, connection.id)
     const state: LogViewerState = {
-      id: document.id, connectionId: connection.id, server: connection.server, label, text: '', days: historyDefaultDays, jobs: [], profile: { status: 'unknown' },
-      logs: where.errorLog !== undefined ? [where.errorLog] : [],
-      ...checked ? { checked } : {}, ...where.jobName !== undefined ? { pendingJob: where.jobName } : {}
+      id: document.id, connectionId: connection.id, server: connection.server, label, engine, hasAgent, text: '', days: historyDefaultDays, jobs: [], profile: { status: 'unknown' },
+      logs: hasAgent && where.errorLog !== undefined ? [where.errorLog] : [],
+      serverLogs: requestedServerLog,
+      ...engine === 'cloud' && where.serverLog !== undefined ? { note: cloudServerLogNote } : {},
+      ...checked ? { checked } : {}, ...hasAgent && where.jobName !== undefined ? { pendingJob: where.jobName } : {}
     }
     this.put(state)
-    this.subscribeLive(state)
-    this.syncErrorLog(state.id)
-    void this.readProfile(state.id)
+    if (hasAgent) {
+      this.subscribeLive(state)
+      this.syncErrorLog(state.id)
+      void this.readProfile(state.id)
+    }
+    this.syncServerErrorLog(state.id)
+    if (engine !== 'cloud' && (!hasAgent || requestedServerLog.length > 0)) void this.readServerErrorLogs(state.id)
     if (where.recycle) this.askRecycle(state.id)
+    if (where.recycleServer) this.askServerRecycle(state.id)
     return document.id
   }
 
@@ -314,7 +374,11 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (this.get(id)?.connectionId !== connectionId) return
     this.patch(id, { profile })
     const role = agentRoleOf(profile)
-    if (role === 'sysadmin') { void this.readErrorLogs(id); return }
+    if (role === 'sysadmin') {
+      void this.readErrorLogs(id)
+      if (this.get(id)?.engine !== 'cloud' && !this.get(id)?.serverErrorLogs) void this.readServerErrorLogs(id)
+      return
+    }
     // A login below sysadmin cannot read the error logs and Select logs lists none for it to uncheck: a log checked by View Agent Log
     // (from the palette) is unchecked, and the note says why.
     const why = errorLogsUnavailable(role)
@@ -358,30 +422,72 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     }
   }
 
+  private disposeAgentLive(id: string): void {
+    this.attachRuns(id, undefined)
+    this.attachSteps(id, undefined)
+    this.closeErrorLog(id)
+    this.watches.get(id)?.()
+    this.watches.delete(id)
+    this.handles.get(id)?.dispose()
+    this.handles.delete(id)
+    this.services.get(id)?.dispose()
+    this.services.delete(id)
+  }
+
   private following(): void {
+    const snapshot = this.options.connections.getSnapshot()
     for (const state of Object.values(this.getSnapshot().documents)) {
       const connectionId = this.options.documents.get(state.id)?.connectionId
       if (connectionId === state.connectionId) continue
+      const connection = connectionId ? snapshot.find(item => item.id === connectionId) : undefined
+      const nextEngine = connection ? serverEngineOf(connection.engineEdition) : state.engine
+      const nextHasAgent = connection ? (connection.engineEdition === undefined ? true : agentPlatform(connection.engineEdition, !!connection.linux) !== null) : state.hasAgent
+      const nextServer = connection?.server ?? state.server
+      const nextLabel = connection ? (connection.displayName || connection.server) : state.label
       // A new connection (a reconnect, or another server): its jobs, caps and the login's role are read again, so the old connection's checked
       // jobs and run go (not when the document only lost its connection). An open Delete History confirmation closes: its jobs were the old
       // connection's, and All jobs would otherwise widen it to every job listed next.
       const moved = connectionId !== undefined && state.connectionId !== undefined
       const confirm = state.confirm?.running ? state.confirm : undefined
       const recycle = state.recycle?.running ? state.recycle : undefined
+      const serverRecycle = state.serverRecycle?.running ? state.serverRecycle : undefined
       this.patch(state.id, {
-        connectionId, confirm, recycle, selectedStep: undefined, headStep: undefined, stepsFor: undefined, message: undefined, profile: { status: 'unknown' },
-        ...moved ? { jobs: [], caps: undefined, note: undefined, pendingJob: undefined, logs: [], errorLogs: undefined, entry: undefined, removed: undefined, removedRun: undefined, propertiesError: undefined, deleted: undefined } : {}
+        connectionId, server: nextServer, label: nextLabel, engine: nextEngine, hasAgent: nextHasAgent,
+        confirm, recycle, serverRecycle, selectedStep: undefined, headStep: undefined, stepsFor: undefined, message: undefined, profile: { status: 'unknown' },
+        ...!nextHasAgent ? { jobs: [], caps: undefined, logs: [], errorLogs: undefined, entry: undefined, removed: undefined, removedRun: undefined, service: undefined, propertiesError: undefined } : {},
+        ...nextEngine === 'cloud' ? { serverLogs: [], serverErrorLogs: undefined, serverEntry: undefined } : {},
+        ...moved ? { jobs: [], caps: undefined, note: undefined, pendingJob: undefined, logs: [], errorLogs: undefined, entry: undefined, serverLogs: [], serverErrorLogs: undefined, serverEntry: undefined, removed: undefined, removedRun: undefined, propertiesError: undefined, deleted: undefined } : {}
       })
+      if (state.hasAgent && !nextHasAgent) this.disposeAgentLive(state.id)
+      if (!state.hasAgent && nextHasAgent && connectionId) this.subscribeLive(this.get(state.id)!)
+      if (nextEngine === 'cloud') this.closeServerErrorLog(state.id)
       this.stepChecks.set(state.id, (this.stepChecks.get(state.id) ?? 0) + 1)
       this.sameJobSwitch.delete(state.id)
       this.truncatedSkipped.delete(state.id)
       this.emptySkipped.delete(state.id)
-      if (!moved && connectionId && state.run) this.waitingStepTables.set(state.id, this.handles.get(state.id)?.table(agentHistoryProbe, 1))
+      if (!moved && connectionId && nextHasAgent && state.run) this.waitingStepTables.set(state.id, this.handles.get(state.id)?.table(agentHistoryProbe, 1))
       else this.waitingStepTables.delete(state.id)
-      if (moved) this.setFilters(state.id, { checked: undefined, run: undefined })
-      if (connectionId) void this.readProfile(state.id)
+      if (moved) {
+        if (nextHasAgent) this.setFilters(state.id, { checked: undefined, run: undefined })
+        else if (nextEngine !== 'cloud') {
+          this.patch(state.id, { checked: [], run: undefined, serverLogs: [0] })
+          this.syncServerErrorLog(state.id)
+        } else {
+          this.patch(state.id, { checked: [], run: undefined, serverLogs: [] })
+          this.closeServerErrorLog(state.id)
+        }
+      } else if (connectionId && !state.hasAgent && nextHasAgent) {
+        this.setFilters(state.id, { checked: undefined, run: undefined })
+      } else if (connectionId && state.hasAgent && !nextHasAgent && nextEngine !== 'cloud' && !this.get(state.id)?.serverLogs.length) {
+        this.patch(state.id, { checked: [], run: undefined, serverLogs: [0] })
+        this.syncServerErrorLog(state.id)
+      }
+      if (connectionId) {
+        if (nextHasAgent) void this.readProfile(state.id)
+        else if (nextEngine !== 'cloud') void this.readServerErrorLogs(state.id)
+      }
       // A run kept through a lost connection reads its message again on the new one (nothing else would, as the run did not change).
-      void this.readMessage(state.id)
+      if (nextHasAgent) void this.readMessage(state.id)
     }
   }
 
@@ -466,6 +572,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     const sources = 'checked' in patch ? { removedRun: undefined } : {}
     this.patch(id, { ...patch, ...extra, ...sources, ...runChanged ? { selectedStep: undefined, headStep: undefined, stepsFor: undefined, message: undefined } : {} })
     this.syncErrorLog(id)
+    this.syncServerErrorLog(id)
     if (runChanged) {
       if (!deferMessage) void this.readMessage(id)
       // Only check the existing table 1 immediately when it is not already known to belong to another run.
@@ -851,10 +958,18 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
 
   refresh(id: string): void {
     if (!this.live(id)) return
+    const state = this.get(id)
+    if (!state) return
     this.handles.get(id)?.refresh()
     this.errorHandles.get(id)?.handle.refresh()
-    if (this.get(id)?.profile.status !== 'ready') void this.readProfile(id)
-    else if (this.role(id) === 'sysadmin') void this.readErrorLogs(id)
+    this.serverErrorHandles.get(id)?.handle.refresh()
+    if (state.hasAgent) {
+      if (state.profile.status !== 'ready') void this.readProfile(id)
+      else if (this.role(id) === 'sysadmin') void this.readErrorLogs(id)
+      if (state.engine !== 'cloud' && (state.serverErrorLogs !== undefined || state.serverLogs.length > 0)) void this.readServerErrorLogs(id)
+    } else if (state.engine !== 'cloud') {
+      void this.readServerErrorLogs(id)
+    }
   }
 
   private live(id: string): boolean {
@@ -902,10 +1017,11 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   /** Opens, re-aims or closes the error log view to match the checked logs and the shared window and text filters. */
   private syncErrorLog(id: string): void {
     const state = this.get(id)
-    if (!state?.connectionId) return
+    if (!state) return
     const args = errorLogArgs(state.logs, state)
     const entry = this.errorHandles.get(id)
     if (!args) { if (entry) this.closeErrorLog(id); return }
+    if (!state.connectionId) return
     const text = JSON.stringify(args)
     const sqlKey = JSON.stringify({ logs: args.logs, text: args.text })
     const hadDays = args.days !== undefined
@@ -1028,9 +1144,221 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.patch(id, { recycle: undefined, recycled: recycleText.done, entry: undefined })
     this.options.focus?.(id)
     this.options.recycled?.(connectionId)
-    this.refresh(id)
+    if (this.live(id)) {
+      this.handles.get(id)?.refresh()
+      this.errorHandles.get(id)?.handle.refresh()
+      if (this.role(id) === 'sysadmin') void this.readErrorLogs(id)
+    }
   }
   closeRecycled(id: string): void { if (this.get(id)?.recycled) this.patch(id, { recycled: undefined }) }
+
+  // --- SQL Server error logs (QOL-15) ---------------------------------------------------------------------------------------
+
+  /** The checked SQL Server error logs' live view, while one is checked. */
+  serverErrorLogHandle(id: string): LiveHandle | undefined { return this.serverErrorHandles.get(id)?.handle }
+
+  /** Why the SQL Server error log view has no rows to show. */
+  serverErrorLogFailure(id: string): { readonly code?: string; readonly message: string } | undefined {
+    const snapshot = this.serverErrorHandles.get(id)?.handle.getSnapshot()
+    if (!snapshot) return undefined
+    const probe = snapshot.probes[serverErrorLogProbe]
+    if (probe?.state === 'unavailable') return { code: probe.reason ?? 'NOT_SUPPORTED', message: probe.note ?? 'SQL Server error logs are not available on this server.' }
+    if (probe?.error && probe.state !== 'fresh' && probe.state !== 'limited') return { code: probe.error.code, message: probe.error.message }
+    if (snapshot.status === 'ended' && (snapshot.ended ? snapshot.ended.ended === 'failed' : !!snapshot.error)) {
+      const code = snapshot.ended?.code ?? snapshot.error?.code
+      return { ...code ? { code } : {}, message: snapshot.ended?.message ?? snapshot.error?.message ?? logViewerText.failed }
+    }
+    return undefined
+  }
+
+  /** Unchecks every SQL Server error log. */
+  clearServerLogs(id: string): void {
+    if (!this.get(id)?.serverLogs.length) return
+    this.patch(id, { serverLogs: [], serverEntry: undefined })
+    this.syncServerErrorLog(id)
+  }
+
+  /** A SQL Server error log's checkbox. */
+  toggleServerLog(id: string, archive: number): void {
+    const state = this.get(id)
+    if (!state || state.engine === 'cloud') return
+    const serverLogs = state.serverLogs.includes(archive) ? state.serverLogs.filter(log => log !== archive) : [...state.serverLogs, archive]
+    this.patch(id, { serverLogs, ...serverLogs.length ? {} : { serverEntry: undefined } })
+    this.syncServerErrorLog(id)
+  }
+  isServerLogChecked(id: string, archive: number): boolean { return !!this.get(id)?.serverLogs.includes(archive) }
+
+  /** High-level source category toggle in the Log Source rail: SQL Server, SQL Server Agent, or Job History. */
+  toggleSourceCategory(id: string, source: 'server' | 'agent' | 'jobs'): void {
+    const state = this.get(id)
+    if (!state) return
+    if (source === 'jobs') {
+      if (!state.hasAgent) return
+      const anyJobs = state.checked === undefined || state.checked.length > 0
+      this.setFilters(id, { checked: anyJobs ? [] : undefined, run: undefined }, { note: undefined })
+      return
+    }
+    if (source === 'agent') {
+      if (!state.hasAgent || this.errorLogsUnavailable(id)) return
+      if (state.logs.length > 0) this.clearLogs(id)
+      else {
+        const first = state.errorLogs?.state === 'ready' && state.errorLogs.logs.length > 0 ? state.errorLogs.logs[0].archive : 0
+        this.patch(id, { logs: [first] })
+        this.syncErrorLog(id)
+      }
+      return
+    }
+    if (state.engine === 'cloud') return
+    if (state.serverLogs.length > 0) this.clearServerLogs(id)
+    else {
+      const first = state.serverErrorLogs?.state === 'ready' && state.serverErrorLogs.logs.length > 0 ? state.serverErrorLogs.logs[0].archive : 0
+      this.patch(id, { serverLogs: [first] })
+      this.syncServerErrorLog(id)
+      if (!state.serverErrorLogs) void this.readServerErrorLogs(id)
+    }
+  }
+
+  /** Opens, re-aims or closes the SQL Server error log live view to match the checked server logs and shared filters. */
+  private syncServerErrorLog(id: string): void {
+    const state = this.get(id)
+    if (!state) return
+    const args = state.engine === 'cloud' ? undefined : errorLogArgs(state.serverLogs, state)
+    const entry = this.serverErrorHandles.get(id)
+    if (!args) { if (entry) this.closeServerErrorLog(id); return }
+    if (!state.connectionId) return
+    const text = JSON.stringify(args)
+    const sqlKey = JSON.stringify({ logs: args.logs, text: args.text })
+    const hadDays = args.days !== undefined
+    if (entry) {
+      if (entry.args === text) return
+      const sqlChanged = entry.sqlKey !== sqlKey || (!entry.hadDays && hadDays) || !!entry.handle.table(serverErrorLogProbe, 0)?.descriptor.truncated
+      entry.args = text
+      entry.sqlKey = sqlKey
+      entry.hadDays = hadDays
+      entry.handle.setArgs(args, sqlChanged && this.live(id) ? { refresh: true } : undefined)
+      if (this.live(id)) {
+        const status = entry.handle.getSnapshot().status
+        if (status === 'ended' || status === 'dormant') entry.handle.refresh()
+      }
+      return
+    }
+    const owner = documentOwner(id, this.options.documents, this.options.panes, this.options.groups)
+    const connectionId = () => this.live(id) ? this.options.documents.get(id)?.connectionId : undefined
+    const handle = this.options.live.open({
+      connectionId: state.connectionId, source: serverErrorLogSource, args, probes: [{ probe: serverErrorLogProbe, intervalMs: serverLogSpec.intervalMs.default }]
+    }, { ...owner, connectionId })
+    this.serverErrorHandles.set(id, { handle, args: text, sqlKey, hadDays })
+  }
+  private closeServerErrorLog(id: string): void {
+    this.attachServerEntries(id, undefined)
+    this.serverErrorHandles.get(id)?.handle.dispose()
+    this.serverErrorHandles.delete(id)
+    this.gridStates.delete(`${id}:serverLog`)
+  }
+
+  /** agent.errorLogs (source: 'server'): the SQL Server error logs Select logs lists (Current alone where the server lists none). */
+  private async readServerErrorLogs(id: string): Promise<void> {
+    const state = this.get(id)
+    const connectionId = state?.connectionId
+    if (!connectionId || state.engine === 'cloud') return
+    const read = (this.serverLogReads.get(id) ?? 0) + 1
+    this.serverLogReads.set(id, read)
+    const before = this.get(id)?.serverErrorLogs
+    this.patch(id, { serverErrorLogs: { state: 'reading', logs: before?.logs ?? [], ...before?.archives !== undefined ? { archives: before.archives } : {} } })
+    let list: ErrorLogList
+    try {
+      const result = await this.options.api.agentErrorLogs({ connectionId, requestId: this.newId(), source: 'server' })
+      list = !result.ok ? { state: 'failed', logs: [], error: result.error }
+        : result.value.error ? { state: 'failed', logs: [], error: result.value.error.message }
+        : { state: 'ready', logs: result.value.logs, archives: result.value.archives }
+    } catch (failure) { list = { state: 'failed', logs: [], error: failure instanceof Error ? failure.message : String(failure) } }
+    if (this.serverLogReads.get(id) === read && this.get(id)?.connectionId === connectionId) this.patch(id, { serverErrorLogs: list })
+  }
+  retryServerErrorLogs(id: string): void { void this.readServerErrorLogs(id) }
+
+  attachServerEntries(id: string, grid: LiveGrid | undefined): void {
+    this.serverEntryGrids.get(id)?.stop()
+    this.serverEntryGrids.delete(id)
+    if (!grid) return
+    const entry = { grid, stop: grid.subscribe(() => this.serverEntryChanged(id)), read: 0 }
+    this.serverEntryGrids.set(id, entry)
+    this.serverEntryChanged(id)
+  }
+
+  /** The selected SQL Server error log row's cells, for the details pane. */
+  private serverEntryChanged(id: string): void {
+    const entry = this.serverEntryGrids.get(id)
+    if (!entry) return
+    const snapshot = entry.grid.getSnapshot()
+    const read = ++entry.read
+    const table = snapshot.table, row = snapshot.selection?.active.row
+    if (!table || row === undefined || row < 0 || row >= table.descriptor.rowsAvailable || snapshot.activeKey === undefined) {
+      if (this.get(id)?.serverEntry) this.patch(id, { serverEntry: undefined })
+      return
+    }
+    const columns = serverLogSpec.tables![0].columns.length
+    void (async () => {
+      const window = await table.handle.getWindow(row, 1, { colStart: 0, colEnd: columns, display: true })
+      if (this.serverEntryGrids.get(id) !== entry || entry.read !== read || !window.count) return
+      const cell = (column: string) => window.text[serverEntryColumns[column]] ?? ''
+      const next: ServerLogEntry = { key: cell('logKey'), date: cell('logDate'), source: cell('logSource'), processInfo: cell('logProcessInfo'), message: cell('logMessage') }
+      if (JSON.stringify(this.get(id)?.serverEntry) !== JSON.stringify(next)) this.patch(id, { serverEntry: next })
+    })().catch(error => { if (this.serverEntryGrids.get(id) === entry && entry.read === read && !this.disposed && !isTransientResultError(error)) onUnexpectedError(error) })
+  }
+
+  serverRecycleUnavailable(id: string): string | undefined {
+    const state = this.get(id)
+    if (!state) return 'Open the Log File Viewer first.'
+    if (state.serverRecycle?.running) return 'Recycle is running.'
+    const managedInstance = state.engine === 'managedInstance' || (state.profile.status === 'ready' && state.profile.profile.platform === 'managedInstance')
+    const engine = managedInstance ? 'managedInstance' : state.engine
+    return serverRecycleUnavailable({ role: state.hasAgent ? this.role(id) : undefined, live: this.live(id), engine, hasAgent: state.hasAgent })
+  }
+  canServerRecycle(id: string): boolean { return this.serverRecycleUnavailable(id) === undefined }
+  canShowServerRecycle(id: string): boolean {
+    const state = this.get(id)
+    if (!state || state.engine !== 'box') return false
+    if (state.profile.status === 'ready' && state.profile.profile.platform === 'managedInstance') return false
+    return !state.hasAgent || (this.role(id) === 'sysadmin' && state.serverLogs.length > 0)
+  }
+
+  askServerRecycle(id: string): void {
+    const state = this.get(id)
+    if (!state || state.serverRecycle) return
+    const why = this.serverRecycleUnavailable(id)
+    if (why && (!state.hasAgent || this.role(id) !== 'unknown')) { this.patch(id, { note: why }); return }
+    this.patch(id, { serverRecycle: { running: false } })
+  }
+  cancelServerRecycle(id: string): void {
+    if (this.get(id)?.serverRecycle && !this.get(id)?.serverRecycle?.running) { this.patch(id, { serverRecycle: undefined }); this.options.focus?.(id) }
+  }
+
+  async confirmServerRecycle(id: string): Promise<void> {
+    const state = this.get(id)
+    const recycle = state?.serverRecycle
+    if (!state?.connectionId || !recycle || recycle.running) return
+    const why = this.serverRecycleUnavailable(id)
+    if (why) { this.patch(id, { serverRecycle: { running: false, error: { message: why } } }); return }
+    const connectionId = state.connectionId
+    this.patch(id, { serverRecycle: { running: true } })
+    let result: ApiResult<ActionExecuteResult> | undefined, thrown: unknown
+    try {
+      result = await this.options.api.executeObjectAction({ action: 'recycleServerErrorLog', connectionId, requestId: this.newId(), target: { kind: 'server' } })
+    } catch (failure) { thrown = failure }
+    if (!this.get(id)) return
+    const failed = thrown !== undefined ? { message: thrown instanceof Error ? thrown.message : String(thrown) }
+      : !result ? { message: logViewerText.recycleLost }
+      : !result.ok ? { code: result.code, message: result.code === 'BACKEND_LOST' || result.code === 'CONNECTION_LOST' ? logViewerText.recycleLost : result.error }
+      : result.value.error ? { code: result.value.error.code, message: result.value.error.message } : undefined
+    if (failed) { this.patch(id, { serverRecycle: { running: false, error: failed } }); return }
+    this.patch(id, { serverRecycle: undefined, recycled: serverRecycleText.done, serverEntry: undefined })
+    this.options.focus?.(id)
+    this.options.serverRecycled?.(connectionId)
+    if (this.live(id)) {
+      this.serverErrorHandles.get(id)?.handle.refresh()
+      void this.readServerErrorLogs(id)
+    }
+  }
 
   // --- CustomDocumentProvider ------------------------------------------------------------------------------------------
 
@@ -1048,6 +1376,9 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.attachEntries(id, undefined)
     this.closeErrorLog(id)
     this.logReads.delete(id)
+    this.attachServerEntries(id, undefined)
+    this.closeServerErrorLog(id)
+    this.serverLogReads.delete(id)
     this.watches.get(id)?.()
     this.watches.delete(id)
     this.handles.get(id)?.dispose()
@@ -1065,6 +1396,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.gridStates.delete(`${id}:0`)
     this.gridStates.delete(`${id}:1`)
     this.gridStates.delete(`${id}:log`)
+    this.gridStates.delete(`${id}:serverLog`)
     this.publish({ documents: Object.fromEntries(Object.entries(this.getSnapshot().documents).filter(([key]) => key !== id)) })
   }
 

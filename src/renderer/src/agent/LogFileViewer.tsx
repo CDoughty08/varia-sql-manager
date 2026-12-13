@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { agentHistoryProbe, historyMaxStep, historyOutcomeLabels, historyOutcomes, historyRunKeyText, historyUnitLabels, historyWindows, logViewerTitle, type AgentPurgeUnit, type HistoryOutcome } from '../../../shared/agent/history'
 import { agentBanner } from '../../../shared/agent/jobs'
 import { agentLimits } from '../../../shared/agent/catalog'
-import { agentErrorLogProbe, errorLogLabel, recycleText } from '../../../shared/agent/error-log'
+import { agentErrorLogProbe, errorLogLabel, recycleText, serverErrorLogProbe, serverRecycleText } from '../../../shared/agent/error-log'
 import { liveProbes, type LiveTone } from '../../../shared/live/catalog'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
@@ -26,6 +26,7 @@ import { formatCount, plural } from '../results/status'
 import { removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
 
 const historySpec = liveProbes[agentHistoryProbe]
+const serverLogSpec = liveProbes[serverErrorLogProbe]
 const noSubscribe = () => () => {}
 const noLive: LiveSnapshot = { status: 'connecting', probes: {}, connectionId: '' }
 const noLiveSnapshot = () => noLive
@@ -64,7 +65,7 @@ function TextBox({ id, value, clearSeq, onCommit, onDraft }: {
   return <span className="activity-filter-box">
     <Icon name="search" />
     <label htmlFor={inputId} className="visually-hidden">Job, step or message contains</label>
-    <input id={inputId} type="search" spellCheck={false} placeholder="Job, step or message" title="Keeps runs whose job name, a step name or a message contains this text; the Agent error logs match their messages" value={draft} maxLength={agentLimits.searchChars} onChange={event => change(event.target.value)} onKeyDown={keyDown}
+    <input id={inputId} type="search" spellCheck={false} placeholder="Job, step or message" title="Keeps runs whose job name, a step name or a message contains this text; error logs match their messages" value={draft} maxLength={agentLimits.searchChars} onChange={event => change(event.target.value)} onKeyDown={keyDown}
       onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
 }
@@ -150,25 +151,42 @@ function Sources({ documentId, state, railRef, onFocusCapture, onBlurCapture }: 
       </span>
     </div>
     <div className="lfv-rail-scroll">
-      <div className="lfv-group-hdr">
-        <h3 className="agent-eyebrow">Jobs</h3>
-        {state.jobs.length > 0 && <span className="agent-mono lfv-sources-count">{`${formatCount(checkedJobCount)} / ${formatCount(state.jobs.length)}`}</span>}
+      <div className="lfv-source-kinds" role="group" aria-label="Log sources">
+        <label className="lfv-source-kind" title={state.engine === 'cloud' ? 'SQL Server error logs are not available on Azure SQL Database.' : 'Include SQL Server error logs'}>
+          <input type="checkbox" checked={state.serverLogs.length > 0} disabled={state.engine === 'cloud'} onChange={() => service.toggleSourceCategory(documentId, 'server')} />
+          <span>SQL Server</span>
+        </label>
+        <label className="lfv-source-kind" title={!state.hasAgent ? 'SQL Server Agent is not available on this server edition.' : service.errorLogsUnavailable(documentId) ?? 'Include SQL Server Agent error logs'}>
+          <input type="checkbox" checked={state.logs.length > 0} disabled={!state.hasAgent || !!service.errorLogsUnavailable(documentId)} onChange={() => service.toggleSourceCategory(documentId, 'agent')} />
+          <span>SQL Server Agent</span>
+        </label>
+        <label className="lfv-source-kind" title={!state.hasAgent ? 'SQL Server Agent is not available on this server edition.' : 'Include SQL Server Agent job history'}>
+          <input type="checkbox" checked={state.hasAgent && all !== false} disabled={!state.hasAgent} onChange={() => service.toggleSourceCategory(documentId, 'jobs')} />
+          <span>Job History</span>
+        </label>
       </div>
-      <label className="lfv-source all">
-        <input ref={allBox} type="checkbox" checked={all === true} aria-checked={all === 'mixed' ? 'mixed' : all} onChange={() => service.toggleJob(documentId, undefined)} />
-        <span>All jobs</span>
-      </label>
-      <ul>
-        {filteredJobs.map(job => <li key={job.id}>
-          <label className="lfv-source" title={job.owner ? `Owner: ${job.owner}` : undefined}>
-            <input type="checkbox" checked={checkedSet === undefined || checkedSet.has(job.id.toLowerCase())} onChange={() => service.toggleJob(documentId, job.id)} />
-            <span>{job.name}</span>
-            {job.running && <span className="lfv-running" aria-label="running"><Icon name="loading" /></span>}
-          </label>
-        </li>)}
-      </ul>
-      {needle && filteredJobs.length === 0 && <p className="lfv-note">No jobs match the filter.</p>}
-      <ErrorLogSources documentId={documentId} state={state} query={needle} />
+      {state.hasAgent && <>
+        <div className="lfv-group-hdr">
+          <h3 className="agent-eyebrow">Jobs</h3>
+          {state.jobs.length > 0 && <span className="agent-mono lfv-sources-count">{`${formatCount(checkedJobCount)} / ${formatCount(state.jobs.length)}`}</span>}
+        </div>
+        <label className="lfv-source all">
+          <input ref={allBox} type="checkbox" checked={all === true} aria-checked={all === 'mixed' ? 'mixed' : all} onChange={() => service.toggleJob(documentId, undefined)} />
+          <span>All jobs</span>
+        </label>
+        <ul>
+          {filteredJobs.map(job => <li key={job.id}>
+            <label className="lfv-source" title={job.owner ? `Owner: ${job.owner}` : undefined}>
+              <input type="checkbox" checked={checkedSet === undefined || checkedSet.has(job.id.toLowerCase())} onChange={() => service.toggleJob(documentId, job.id)} />
+              <span>{job.name}</span>
+              {job.running && <span className="lfv-running" aria-label="running"><Icon name="loading" /></span>}
+            </label>
+          </li>)}
+        </ul>
+        {needle && filteredJobs.length === 0 && <p className="lfv-note">No jobs match the filter.</p>}
+        <ErrorLogSources documentId={documentId} state={state} query={needle} />
+      </>}
+      <ServerLogSources documentId={documentId} state={state} query={needle} />
       {state.note && <p className="lfv-note" role="status">{state.note}</p>}
     </div>
     {(maxRows !== undefined || perJob !== undefined) && <p className="lfv-rail-foot" role="note" title={retentionTitle}>
@@ -218,6 +236,114 @@ function ErrorLogSources({ documentId, state, query }: { readonly documentId: st
       </>}
     {list?.state === 'ready' && list.archives === false && <p className="lfv-note" role="note">This server lists no archived logs, so only the current one shows.</p>}
   </>
+}
+
+/** Select logs' SQL Server Error Logs group (QOL-15): available on SQL Server box (including Express) and Managed Instance. */
+function ServerLogSources({ documentId, state, query }: { readonly documentId: string; readonly state: LogViewerState; readonly query: string }) {
+  const service = useWorkbench().logViewer
+  const list = state.serverErrorLogs
+  const checkedLogs = useMemo(() => new Set(state.serverLogs), [state.serverLogs])
+  const checkedLogCount = useMemo(() => {
+    if (list?.state !== 'ready') return 0
+    let count = 0
+    for (const log of list.logs) if (checkedLogs.has(log.archive)) count++
+    return count
+  }, [list, checkedLogs])
+  const filteredLogs = useMemo(() => list?.state === 'ready' ? (query ? list.logs.filter(log => errorLogLabel(log).toLowerCase().includes(query)) : list.logs) : [], [list, query])
+  if (state.engine === 'cloud') return null
+  // Show when Express (no Agent), when already fetched/checked, or when sysadmin.
+  if (state.hasAgent && !list && !state.serverLogs.length && service.role(documentId) !== 'sysadmin') return null
+  return <>
+    <div className="lfv-group-hdr">
+      <h3 className="agent-eyebrow">SQL Server Logs</h3>
+      {list?.state === 'ready' && <span className="agent-mono lfv-sources-count">{`${formatCount(checkedLogCount)} / ${formatCount(list.logs.length)}`}</span>}
+    </div>
+    {list?.state === 'failed' ? <InlineError role="status" message={list.error ?? 'The SQL Server error logs could not be listed.'} actions={[{ label: 'Retry', run: () => service.retryServerErrorLogs(documentId) }]} />
+      : !list || (list.state === 'reading' && !list.logs.length) ? <p className="lfv-note" role="status">Reading the SQL Server error logs…</p>
+      : <>
+        <ul aria-label="SQL Server error logs">
+          {filteredLogs.map(log => <li key={log.archive}>
+            <label className="lfv-source" title={log.bytes !== undefined ? `${formatCount(log.bytes)} bytes` : undefined}>
+              <input type="checkbox" checked={checkedLogs.has(log.archive)} onChange={() => service.toggleServerLog(documentId, log.archive)} />
+              <span>{errorLogLabel(log)}</span>
+            </label>
+          </li>)}
+        </ul>
+        {query && filteredLogs.length === 0 && <p className="lfv-note">No SQL Server logs match the filter.</p>}
+      </>}
+    {list?.state === 'ready' && list.archives === false && <p className="lfv-note" role="note">This server lists no archived logs, so only the current one shows.</p>}
+  </>
+}
+
+/** Recycle's confirmation (SQL Server error log): what it does, and that the oldest archive goes. Cancel takes focus. */
+export function ServerRecycleDialog({ documentId, state }: { readonly documentId: string; readonly state: LogViewerState }) {
+  const service = useWorkbench().logViewer
+  const recycle = state.serverRecycle
+  if (!recycle) return null
+  const textId = `lfv-${documentId}-server-recycle-text`
+  return <SubDialog title={serverRecycleText.title} okLabel={recycle.running ? 'Recycling…' : 'Recycle'} okDisabled={recycle.running || (state.hasAgent && service.role(documentId) === 'unknown')} destructive alert describedBy={textId}
+    onOk={() => void service.confirmServerRecycle(documentId)} onCancel={() => service.cancelServerRecycle(documentId)}
+    status={recycle.error && <span role="alert">{recycle.error.message}</span>}>
+    <p id={textId}>{serverRecycleText.question}</p>
+    <p className="lfv-delete-note">Server: {state.label}</p>
+  </SubDialog>
+}
+
+/** The checked SQL Server error logs' rows and the selected row's message (QOL-15). */
+function ServerLogPane({ documentId, state }: { readonly documentId: string; readonly state: LogViewerState }) {
+  const service = useWorkbench().logViewer
+  const handle = service.serverErrorLogHandle(documentId)
+  useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
+  const [copied, setCopied] = useState(false)
+  const entryKey = state.serverEntry?.key
+  const activeEntryKeyRef = useRef(entryKey)
+  useEffect(() => {
+    activeEntryKeyRef.current = entryKey
+    return () => { activeEntryKeyRef.current = undefined }
+  }, [entryKey])
+  useEffect(() => setCopied(false), [entryKey])
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1500)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+  if (!handle) return null
+  const table = handle.table(serverErrorLogProbe, 0)
+  const rows = table?.descriptor.rowsAvailable
+  const oldestFirst = state.engine === 'managedInstance' || (state.profile.status === 'ready' && state.profile.profile.platform === 'managedInstance')
+  const failed = service.serverErrorLogFailure(documentId)
+  const entry = state.serverEntry
+  const copy = () => {
+    if (!entry) return
+    const keyAtCopy = entry.key
+    void window.varia.writeClipboardText(entry.message).then(
+      result => { if (activeEntryKeyRef.current === keyAtCopy) setCopied(result.ok) },
+      () => { if (activeEntryKeyRef.current === keyAtCopy) setCopied(false) }
+    )
+  }
+  return <section className="lfv-errorlog lfv-serverlog" aria-label="SQL Server error log">
+    <div className="lfv-grid">
+      {failed ? <InlineError role="status" message={failed.message} code={failed.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
+        : <>
+          <LiveGridPane live={handle} probe={serverErrorLogProbe} label="SQL Server log" toneLabel={toneLabel} state={service.gridState(documentId, 'serverLog')} onGrid={grid => service.attachServerEntries(documentId, grid)} />
+          {rows === 0 && <EmptyState className="lfv-empty" icon="output" title={state.text.trim() ? 'No log rows match the filters' : 'No log rows'}
+            detail={state.text.trim() || state.days !== undefined ? 'Widen the window or clear the message text to see more of the log.' : 'The checked SQL Server logs are empty.'} />}
+        </>}
+    </div>
+    {table?.descriptor.truncated && <p className="lfv-note" role="note">{oldestFirst
+      ? `Only the oldest ${formatCount(agentLimits.logRows)} SQL Server log rows were read (Managed Instance reads its log oldest first): narrow the window or the message text to see newer rows.`
+      : `Only the newest ${formatCount(agentLimits.logRows)} SQL Server log rows were read: narrow the window or the message text, or check fewer logs, to see older rows.`}</p>}
+    {entry && <div className="lfv-details" role="region" aria-label="SQL Server log row details">
+      <div className="lfv-details-head">
+        <strong>{entry.processInfo || 'Server'}</strong>
+        <span className="lfv-details-meta agent-mono">{[entry.source, entry.date].filter(Boolean).join(' · ')}</span>
+        <button type="button" className="lfv-copy-btn" data-copied={copied || undefined} onClick={copy} aria-label="Copy the SQL Server log message" title="Copy the SQL Server log message">
+          <Icon name={copied ? 'check' : 'copy'} />{copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre className="lfv-message" tabIndex={0}>{entry.message || '(No message)'}</pre>
+    </div>}
+  </section>
 }
 
 /** Recycle's confirmation: what it does, and that the oldest archive goes. Cancel takes focus. */
@@ -332,7 +458,9 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const { documents } = useServiceSnapshot(service)
   const state = documents[documentId]
   const handle = service.handle(documentId)
+  const serverHandle = service.serverErrorLogHandle(documentId)
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
+  const serverLive = useSyncExternalStore(serverHandle?.subscribe ?? noSubscribe, serverHandle?.getSnapshot ?? noLiveSnapshot, serverHandle?.getSnapshot ?? noLiveSnapshot)
   const [copied, setCopied] = useState(false)
   const [sourcesOpen, setSourcesOpen] = useState(true)
   const [textDrafting, setTextDrafting] = useState(false)
@@ -369,35 +497,37 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
       if (!active || active === doc?.body) sourcesToggleRef.current?.focus({ preventScroll: true })
     }
   }, [sourcesOpen])
-  if (!state || !handle) return <EmptyState className="workspace-empty" icon="history" title={logViewerTitle} detail="This document has closed." />
+  if (!state || (state.hasAgent && !handle)) return <EmptyState className="workspace-empty" icon="history" title={logViewerTitle} detail="This document has closed." />
   const probe = live.probes[agentHistoryProbe]
-  const runs = handle.table(agentHistoryProbe, 0)
+  const runs = handle?.table(agentHistoryProbe, 0)
   const rows = runs?.descriptor.rowsAvailable
-  const end = service.ended(documentId)
-  const banner = agentBanner(service.availability(documentId), state.service, false, false)
+  const end = state.hasAgent ? service.ended(documentId) : undefined
+  const banner = state.hasAgent ? agentBanner(service.availability(documentId), state.service, false, false) : undefined
   const historyError = probe?.error?.tables?.includes(0) ? probe.error : undefined
-  const failure = !end && probe?.error && !probe.error.tables && probe.error.code !== 'AGENT_DISABLED' && (probe.state === 'failing' || probe.state === 'stale') ? probe.error : undefined
+  const failure = state.hasAgent && !end && probe?.error && !probe.error.tables && probe.error.code !== 'AGENT_DISABLED' && (probe.state === 'failing' || probe.state === 'stale') ? probe.error : undefined
   const unavailable = probe?.state === 'unavailable' ? probe.note ?? 'The Log File Viewer is not available on this server.' : undefined
-  const stale = !end && (probe?.state === 'stale' || (probe?.state === 'failing' && !probe.error?.tables)) ? { since: probe?.lastSampleAt ?? Date.now() } : undefined
   const filtersOn = service.activeFilters(documentId)
-  const none = state.checked?.length === 0
+  const none = !state.hasAgent || state.checked?.length === 0
   const removed = !none && state.removed ? removedRunsText(state.removed, state.caps) : undefined
   // The runs grid shows (not no job, an unavailable source or a failed read): only then can a removed last run be selected.
-  const runsShown = !none && !unavailable && !historyError
+  const runsShown = state.hasAgent && !end && !none && !unavailable && !historyError
   const message = state.message
-  const logs = state.logs.length > 0
-  const errorLogOnly = none && logs
-  const drafting = textDrafting || (!errorLogOnly && stepDrafting)
+  const logs = state.hasAgent && state.logs.length > 0
+  const serverLogs = state.serverLogs.length > 0
+  const anyErrorLogs = logs || serverLogs
+  const drafting = textDrafting || (!none && stepDrafting)
   const detailStep = state.selectedStep ?? state.headStep
   const runKey = state.run ? historyRunKeyText(state.run) : undefined
   const stepsWaiting = service.stepsWaiting(documentId)
-  const stepsTable = handle.table(agentHistoryProbe, 1)
+  const stepsTable = handle?.table(agentHistoryProbe, 1)
   const windowId = `lfv-${documentId}-window`
   const verbs = [
     { command: 'agent.refreshHistory' as const, args: { tabId: documentId }, label: 'Refresh' },
-    { command: 'agent.deleteHistory' as const, args: { tabId: documentId }, label: 'Delete History…' },
-    // Recycle (AG-5b) is sysadmin's alone: other logins never see the error logs, so the verb is not shown to them.
-    ...service.role(documentId) === 'sysadmin' ? [{ command: 'agent.recycleErrorLog' as const, args: { tabId: documentId }, label: 'Recycle…' }] : []
+    ...state.hasAgent ? [{ command: 'agent.deleteHistory' as const, args: { tabId: documentId }, label: 'Delete History…' }] : [],
+    // Recycle (AG-5b) is sysadmin's alone: other logins never see the Agent error logs, so the verb is not shown to them.
+    ...state.hasAgent && service.role(documentId) === 'sysadmin' ? [{ command: 'agent.recycleErrorLog' as const, args: { tabId: documentId }, label: 'Recycle…' }] : [],
+    // SQL Server Recycle (QOL-15): offered on box SQL Server (including Express) when viewing SQL Server logs.
+    ...service.canShowServerRecycle(documentId) ? [{ command: 'server.recycleErrorLog' as const, args: { tabId: documentId }, label: 'Recycle SQL Server Log…' }] : []
   ]
   const copy = () => {
     if (message?.state !== 'ready') return
@@ -425,13 +555,26 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
     setSourcesOpen(open => !open)
   }
   const hasBanners = !!(banner || state.recycled || state.deleted)
-  const subtitle = none && logs ? 'Agent error log' : logs ? 'Job history & error log' : 'Job history'
+  const subtitle = none && serverLogs && !logs ? 'SQL Server error log'
+    : none && logs && !serverLogs ? 'Agent error log'
+    : none && logs && serverLogs ? 'SQL Server & Agent error logs'
+    : anyErrorLogs ? 'Job history & error log'
+    : !state.hasAgent ? 'SQL Server error log'
+    : 'Job history'
+  const usingServerProbe = !state.hasAgent || (none && serverLogs && !logs)
+  const activeProbe = usingServerProbe ? serverLive.probes[serverErrorLogProbe] : probe
+  const activeEnded = usingServerProbe ? false : !!end
+  const stale = !activeEnded && (activeProbe?.state === 'stale' || (activeProbe?.state === 'failing' && !activeProbe.error?.tables)) ? { since: activeProbe?.lastSampleAt ?? Date.now() } : undefined
+  const pill = usingServerProbe
+    ? (serverHandle ? probePillStatus(serverLive, serverErrorLogProbe, serverLogSpec.intervalMs.default) : { state: 'paused' as const, intervalMs: serverLogSpec.intervalMs.default })
+    : probePillStatus(live, agentHistoryProbe, historySpec.intervalMs.default)
+  const crumbArea = usingServerProbe ? 'Management' : 'SQL Server Agent'
   const tools = <>
     <button ref={sourcesToggleRef} type="button" className="document-verb lfv-sources-toggle" aria-pressed={sourcesOpen}
       title={sourcesOpen ? 'Hide Select logs' : 'Show Select logs'} onPointerDown={handleSourcesTogglePointerDown} onClick={handleSourcesToggleClick}>
       <Icon name="layout" /><span className="document-verb-label">Sources</span>
     </button>
-    {stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />}
+    {stale && <StaleBadge updatedAt={activeProbe?.lastSampleAt} stale={stale} />}
   </>
   const body = <div className="document-body lfv">
     {hasBanners && <div className="lfv-banners">
@@ -445,7 +588,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
         <button type="button" aria-label="Close the Delete History result" onClick={() => service.closeDeleted(documentId)}><Icon name="close" /></button>
       </div>}
     </div>}
-    {end ? <div className="lfv-ended">
+    {end && state.engine === 'cloud' ? <div className="lfv-ended">
       {end.denied ? <div role="status"><EmptyState icon="lock" title="No access to SQL Server Agent" detail={end.message} /></div>
         : <InlineError role="status" message={end.message} code={end.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
     </div> : <ResizableSplit className="lfv-body" side="left" storageKey="agent.lfv.sources" defaultWidth={236} minWidth={188} maxWidth={380} minOtherWidth={460}
@@ -458,14 +601,14 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
           segments={historyWindows.map(window => ({ value: window.days === undefined ? 'all' : String(window.days), label: window.label }))}
           value={state.days === undefined ? 'all' : String(state.days)}
           onChange={value => service.setDays(documentId, value === 'all' ? undefined : Number(value))} />
-        <select aria-label="Outcome" className="activity-select lfv-outcome" value={state.outcome ?? ''} disabled={errorLogOnly}
-          title={errorLogOnly ? 'Outcome filters job history only' : 'Filter runs by outcome'}
+        <select aria-label="Outcome" className="activity-select lfv-outcome" value={state.outcome ?? ''} disabled={none}
+          title={none ? 'Outcome filters job history only' : 'Filter runs by outcome'}
           onChange={event => service.setOutcome(documentId, (event.target.value || undefined) as HistoryOutcome | undefined)}>
           <option value="">Outcome: All</option>
           {historyOutcomes.map(outcome => <option key={outcome} value={outcome}>{historyOutcomeLabels[outcome]}</option>)}
         </select>
         <TextBox id={documentId} value={state.text} clearSeq={clearSeq} onCommit={text => service.setText(documentId, text)} onDraft={setTextDrafting} />
-        <StepBox value={state.step} clearSeq={clearSeq} disabled={errorLogOnly} onCommit={step => service.setStep(documentId, step)} onDraft={setStepDrafting} />
+        <StepBox value={state.step} clearSeq={clearSeq} disabled={none} onCommit={step => service.setStep(documentId, step)} onDraft={setStepDrafting} />
         <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0 && !drafting}
           onMouseDown={event => event.preventDefault()}
           onClick={() => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }}
@@ -478,18 +621,23 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
           onClick={() => service.openAgentProperties(documentId)}>Agent Properties…</button>}
         {state.propertiesError && <span className="lfv-removed-error" role="alert">{state.propertiesError}</span>}
       </div>}
-      {!(none && logs) && <div className="lfv-grid">
-        {unavailable ? <EmptyState icon="history" title="The Log File Viewer is not available" detail={unavailable} />
-          : none ? <EmptyState icon="history" title="No job checked" detail="Check one or more jobs in Select logs to see their history." />
+      {!(none && anyErrorLogs) && <div className="lfv-grid">
+        {state.engine === 'cloud' && !state.hasAgent ? <EmptyState icon="output" title="SQL Server error logs are not available" detail={state.note ?? 'Azure SQL Database does not expose SQL Server error logs or SQL Server Agent.'} />
+          : !state.hasAgent ? <EmptyState icon="output" title="No SQL Server log checked" detail="Check one or more SQL Server logs in Select logs to view them." />
+          : end ? (end.denied ? <div role="status"><EmptyState icon="lock" title="No access to SQL Server Agent" detail={end.message} /></div>
+            : <InlineError role="status" message={end.message} code={end.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />)
+          : unavailable ? <EmptyState icon="history" title="The Log File Viewer is not available" detail={unavailable} />
+          : none ? <EmptyState icon="history" title="No job checked" detail="Check one or more jobs or error logs in Select logs to see their entries." />
           : historyError ? <InlineError role="status" message={historyError.message} code={historyError.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
           : <>
-            <LiveGridPane live={handle} probe={agentHistoryProbe} label="Runs" toneLabel={toneLabel} state={service.gridState(documentId, 0)} onGrid={grid => service.attachRuns(documentId, grid)} />
+            <LiveGridPane live={handle!} probe={agentHistoryProbe} label="Runs" toneLabel={toneLabel} state={service.gridState(documentId, 0)} onGrid={grid => service.attachRuns(documentId, grid)} />
             {rows === 0 && <EmptyState className="lfv-empty" icon="history"
               title={filtersOn ? 'No runs match the filters' : 'No runs'}
               detail={filtersOn ? 'Clear the filters to see every run in the history.' : 'The checked jobs have no history in this window.'}
               actions={filtersOn ? [{ label: 'Clear filters', run: () => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }, primary: true }] : []} />}
           </>}
       </div>}
+      {serverLogs && <ServerLogPane documentId={documentId} state={state} />}
       {logs && <ErrorLogPane documentId={documentId} state={state} />}
       {!none && runs?.descriptor.truncated && <p className="lfv-note" role="note">{state.skipped
         ? `The checked jobs read first filled the ${formatCount(agentLimits.historyRows)}-row limit, so ${formatCount(state.skipped)} checked ${state.skipped === 1 ? 'job was' : 'jobs were'} not read: check fewer jobs or narrow the window.`
@@ -525,15 +673,16 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
             : stepsWaiting?.kind === 'loading' ? <div className="lfv-run-loading"><Skeleton rows={3} label="Reading the run's steps" /></div>
             : stepsWaiting ? <p className="lfv-message-empty" role="status">{stepsWaiting.text}</p>
             : stepsTable && stepsTable.descriptor.rowsAvailable === 0 ? <p className="lfv-message-empty" role="status">No step rows for this run.</p>
-            : <LiveGridPane key={runKey} live={handle} probe={agentHistoryProbe} table={1} label="Run steps" toneLabel={toneLabel} state={service.gridState(documentId, 1)} onGrid={grid => service.attachSteps(documentId, grid)} />}
+            : <LiveGridPane key={runKey} live={handle!} probe={agentHistoryProbe} table={1} label="Run steps" toneLabel={toneLabel} state={service.gridState(documentId, 1)} onGrid={grid => service.attachSteps(documentId, grid)} />}
         </ResizableSplit>
       </section>}
     </ResizableSplit>}
     <DeleteDialog documentId={documentId} state={state} />
     <RecycleDialog documentId={documentId} state={state} />
+    <ServerRecycleDialog documentId={documentId} state={state} />
   </div>
   return <DocumentFrame id={`lfv-${documentId}`} title={logViewerTitle} subtitle={subtitle}
-    crumbs={[{ label: state.label }, { label: 'SQL Server Agent' }]}
-    state={<LivePill {...probePillStatus(live, agentHistoryProbe, historySpec.intervalMs.default)} />}
+    crumbs={[{ label: state.label }, { label: crumbArea }]}
+    state={<LivePill {...pill} />}
     tools={tools} verbs={verbs} attributes={{ 'data-lfv': documentId }} body={body} />
 }

@@ -1261,6 +1261,7 @@ internal static class SearchChecks
         Refused(Args(limit: ObjectSearchService.MaxLimit + 1), "a limit past 1000 is refused");
         Refused(Args(kinds: ["ssisCatalog"]), "a kind the index does not hold is refused");
         Refused(Args(kinds: ["agentErrorLog"]), "an unindexed Agent kind is refused");
+        Refused(Args(kinds: ["serverErrorLog"]), "an unindexed SQL Server error log kind is refused");
         check(ObjectSearchService.Validate(Args(kinds: ["agentJobStep", "agentSchedule", "ssisPackage", "ssisParameter"])).Kinds!.Count == 4, "a search may narrow to Agent and SSIS kinds");
         Refused(Args(kinds: [.. Enumerable.Repeat("table", ObjectSearchService.MaxKinds + 1)]), "more kinds than a search may name are refused");
         check(ObjectSearchService.Validate(Args(kinds: ["login", "column", "schema"])).Kinds!.Count == 3, "a search may narrow to server objects, children and database objects");

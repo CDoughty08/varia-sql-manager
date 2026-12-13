@@ -6151,6 +6151,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .lfv-rail-top { flex: none; padding: var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 .lfv-rail-search { width: 100%; flex: none; min-width: 0; max-width: none; margin-left: 0; }
 .lfv-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--varia-space-1) 0; }
+.lfv-source-kinds { display: flex; flex-direction: column; gap: 2px; padding: var(--varia-space-1) var(--varia-space-2) var(--varia-space-2); margin-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-panel-border); }
+.lfv-source-kind { display: flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); font-weight: 500; cursor: default; }
+.lfv-source-kind:has(input:disabled) { color: var(--varia-disabledForeground); }
 .lfv-rail-scroll > ul { margin: 0; padding: 0 0 var(--varia-space-1) var(--varia-space-4); list-style: none; }
 .lfv-rail-scroll > .inline-error, .lfv-rail-scroll > .lfv-note { margin: var(--varia-space-1) var(--varia-space-2); }
 .lfv-group-hdr { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); }
@@ -6178,7 +6181,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .lfv-run-removed .lfv-details-head { flex-wrap: wrap; row-gap: 0; }
 .lfv-removed-error { flex-basis: 100%; color: var(--varia-errorForeground); }
 .lfv-errorlog { flex: 1 1 168px; gap: 0; min-height: 168px; }
-.lfv-grid + .lfv-errorlog { border-top: 1px solid var(--varia-panel-border); }
+.lfv-grid + .lfv-errorlog, .lfv-errorlog + .lfv-errorlog { border-top: 1px solid var(--varia-panel-border); }
 .lfv-errorlog > .lfv-details { flex: 0 1 140px; min-height: 80px; border: 0; border-top: 2px solid var(--varia-panel-border); }
 .lfv-run { flex: 0 1 220px; display: flex; height: auto; min-height: 140px; gap: 0; border-top: 2px solid var(--varia-panel-border); overflow: hidden; }
 .lfv-run > :first-child { border: 0; }

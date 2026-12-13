@@ -213,7 +213,7 @@ internal static class AgentChecks
     private static void Catalog(Action<bool, string> check)
     {
         var catalog = AgentCatalog.Current;
-        check(AgentCatalog.Version == 1 && catalog.EngineEditions.SetEquals([1, 2, 3, 8]) && catalog.ReadProcedures.Count == 16 && catalog.ReadProcedures.ContainsKey("sysmail_help_profile_sp") && catalog.MasterReadShapes.Count == 4
+        check(AgentCatalog.Version == 1 && catalog.EngineEditions.SetEquals([1, 2, 3, 8]) && catalog.ReadProcedures.Count == 16 && catalog.ReadProcedures.ContainsKey("sysmail_help_profile_sp") && catalog.MasterReadShapes.Count == 4 && catalog.MasterReadShapes.Values.Sum(list => list.Count) == 7
             && !catalog.WriteProcedures.ContainsKey("xp_servicecontrol") && catalog.WriteProcedures.Values.All(database => database == "msdb") && catalog.WriteProcedures["sp_start_job"] == "msdb" && !catalog.ReadProcedures.ContainsKey("sp_purge_jobhistory")
             && catalog.ReadProcedures["sp_help_jobhistory"].Arguments["@mode"].SetEquals(["N'FULL'"]) && catalog.ReadProcedures["sp_help_job"].Arguments["@job_id"].Count == 0
             && catalog.Limit("historyRows") == 10_000 && catalog.Limit("serviceWaitMs") == 60_000 && catalog.RunStatuses[4] == "In Progress" && catalog.ExecutionStatuses[3] == "Between retries"
@@ -271,7 +271,7 @@ internal static class AgentChecks
             foreach (var (argument, constants) in procedure.Arguments)
                 foreach (var constant in constants) Pass("EXEC msdb.dbo." + procedure.Name + " " + argument + " = " + constant + ";");
         }
-        foreach (var shape in catalog.MasterReadShapes.Values) Pass((shape.StartsWith("EXEC @rc", StringComparison.Ordinal) ? "DECLARE @rc int;\n" : "") + shape.Replace("@p", "@value", StringComparison.Ordinal));
+        foreach (var shape in catalog.MasterReadShapes.Values.SelectMany(list => list)) Pass((shape.StartsWith("EXEC @rc", StringComparison.Ordinal) ? "DECLARE @rc int;\n" : "") + shape.Replace("@p", "@value", StringComparison.Ordinal));
         check(failures.Count == 0, "LintRead admits every allowlisted msdb read procedure with named parameter and constant arguments, and every master shape: " + string.Join(" | ", failures));
     }
 
@@ -326,13 +326,13 @@ internal static class AgentChecks
             "EXEC msdb.dbo.sp_help_job; -- note",
             "EXEC (N'SELECT 1');",
             "EXEC msdb.dbo.sp_executesql @stmt = @stmt;",
-            "EXEC master.dbo.xp_enumerrorlogs 1;",
+            "EXEC master.dbo.xp_enumerrorlogs 3;",
             "EXEC master.dbo.xp_enumerrorlogs @type;",
-            "EXEC master.dbo.xp_readerrorlog @log, 1, @a, @b, NULL, NULL, N'desc';",
+            "EXEC master.dbo.xp_readerrorlog @log, 3, @a, @b, NULL, NULL, N'desc';",
             "EXEC master.dbo.xp_readerrorlog @log, 2, @a, @b, NULL, NULL, N'asc';",
             "EXEC master.dbo.xp_readerrorlog @log, 2, @a, @b, @start, NULL, N'desc';",
             "EXEC master.dbo.xp_readerrorlog @log, 2, N'x', @b, NULL, NULL, N'desc';",
-            "EXEC master.dbo.sp_readmierrorlog @log, 1, @a, @b;",
+            "EXEC master.dbo.sp_readmierrorlog @log, 3, @a, @b;",
             "DECLARE @rc int;\nEXEC @rc = master.dbo.xp_servicecontrol N'Start', N'SQLServerAgent';",
             "DECLARE @rc int;\nEXEC @rc = master.dbo.xp_servicecontrol N'Stop', N'SQLServerAgent';",
             "DECLARE @rc int;\nEXEC @rc = master.dbo.xp_servicecontrol @action, N'SQLServerAgent';",

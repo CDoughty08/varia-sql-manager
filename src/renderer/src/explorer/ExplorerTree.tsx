@@ -294,6 +294,9 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
     if (node?.kind === 'agentJob' || node?.kind === 'agentAlert' || node?.kind === 'agentOperator') { run('explorer.properties', rowId); return }
     // A proxy and a credential open their documents (AG-8b).
     if (node?.kind === 'agentProxy' || node?.kind === 'credential') { run('explorer.properties', rowId); return }
+    // Error log archive nodes open the unified Log File Viewer on that archive (AG-5b, QOL-15).
+    if (node?.kind === 'agentErrorLog') { run('agent.viewAgentLog', rowId); return }
+    if (node?.kind === 'serverErrorLog') { run('server.viewErrorLog', rowId); return }
     const verb = ssisDefaultVerb(node?.kind)
     if (verb) run(ssisVerbSpecs[verb].command, rowId)
   }, [explorer, run])
