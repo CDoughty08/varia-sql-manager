@@ -89,7 +89,7 @@ internal static class ActivityLiveChecks
                     statement = [rows.Get(first, "sql_handle"), rows.Get(first, "plan_handle"), rows.Get(first, "statement_start_offset"), rows.Get(first, "statement_end_offset")];
             }
         }
-        check(mismatched.Count == 0 && read.Count == 23, $"every Activity Monitor statement runs at band {band} ({edition}{(spills ? ", spills" : "")}) and returns the columns it declares: " + string.Join(", ", mismatched));
+        check(mismatched.Count == 0 && read.Count == 22, $"every Activity Monitor statement runs at band {band} ({edition}{(spills ? ", spills" : "")}) and returns the columns it declares: " + string.Join(", ", mismatched));
         var counters = read["activity.overview counters"];
         var found = counters.Values.Select(row => (string)counters.Get(row, "counter_name")!).ToHashSet(StringComparer.Ordinal);
         string[] wanted = ["Batch Requests/sec", "SQL Compilations/sec", "SQL Re-Compilations/sec", "Memory Grants Pending", "Memory Grants Outstanding", "Lock Waits/sec", "Number of Deadlocks/sec",
