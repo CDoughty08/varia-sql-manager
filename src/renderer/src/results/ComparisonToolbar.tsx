@@ -86,7 +86,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
         : <span className="rg-compare-side is-closed" title={`${source.name} was unpinned after it was compared`}><span aria-hidden="true">{sign} </span>{source.name} (unpinned)</span>
       : source.entry === undefined
         ? <span className="rg-compare-side is-closed" title={`${source.name} was closed after it was compared`}><span aria-hidden="true">{sign} </span>{source.name} (closed)</span>
-        : <button type="button" className="rg-compare-side" data-control={control} tabIndex={control === 'old' ? 0 : -1} title={`Go to ${source.name}`} onClick={() => goTo(source.entry!, source.tabId)}>
+        : <button type="button" className="rg-compare-side" data-control={control} tabIndex={control === 'old' ? 0 : -1} title={`Go to ${source.name}`} onClick={() => source.tabId === undefined ? goTo(source.entry!) : goTo(source.entry!, source.tabId)}>
           <span aria-hidden="true">{sign} </span>{source.name}</button>
   // The first control is the toolbar's Tab stop; with the old side closed or a non-link baseline, Swap is (a fold moves it to the first shown).
   const swapStop = sources?.[0]?.entry === undefined
