@@ -220,6 +220,11 @@ export class ResultsPortHost {
   /** Whether this renderer may use the result: the current generation holds it for this renderer (copy and save). */
   owns(generation: number, resultId: number): boolean { return generation === this.generation && this.owned.has(resultId) }
 
+  /** Drops ownership of a single result id in `generation` (e.g., after `results.unpinBaseline`). */
+  disownResult(generation: number, resultId: number): void {
+    if (generation === this.generation) this.owned.delete(resultId)
+  }
+
   /**
    * For a live snapshot table's revision this renderer owns: a function that names the table's newest revision it owns
    * when called (undefined once it no longer owns one: the stream ended without keeping it). Save Results As asks before
@@ -817,6 +822,7 @@ export class ResultsPortHost {
     const params: ResultsDiffParams = { left: request.resultId, right: request.right, exact: request.exact, context: request.context, ...match ? { match } : {} }
     if (request.layout !== undefined) params.layout = request.layout
     if (request.replaces !== undefined) params.replaces = request.replaces
+    if (request.owner !== undefined) params.owner = request.owner
     const diff = this.backend.diff(generation, params, this.relay(rid))
     this.sorting.set(rid, diff)
     diff.done.then(result => {

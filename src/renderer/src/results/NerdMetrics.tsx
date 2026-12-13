@@ -1,6 +1,6 @@
-import { useId, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import Icon from '../Icon'
-import type { Bar, BytesFormat, Counter, IndexNerdModel, NerdMetricsModel, ResultLabel, ResultTarget, Segment, Tile } from './memory-details'
+import type { Bar, BaselineRow, BytesFormat, Counter, IndexNerdModel, NerdMetricsModel, ResultLabel, ResultTarget, Segment, Tile } from './memory-details'
 
 const width = (share: number) => ({ '--memory-share': `${Math.max(0, Math.min(1, share)) * 100}%` }) as CSSProperties
 
@@ -65,6 +65,69 @@ function Counters({ counters, label }: { counters: readonly Counter[]; label: st
   </dl>
 }
 
+export interface PinnedBaselinesProps {
+  readonly baselines: readonly BaselineRow[]
+  readonly usage?: string
+  readonly pinned?: boolean
+  readonly onRename?: (resultId: number, label: string) => void | Promise<unknown>
+  readonly onRelease?: (resultId: number) => void | Promise<unknown>
+  readonly onReleaseAll?: (resultIds: readonly number[]) => void | Promise<unknown>
+}
+
+/** Dedicated Pinned Baselines section inside the Memory popover: always lists every pinned baseline (at most 8) from
+ *  `ResultMemoryDetail.baselines` independently of `largest`, with inline Rename, Release, and Release All actions. */
+export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRename, onRelease, onReleaseAll }: PinnedBaselinesProps) {
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [draft, setDraft] = useState('')
+  const tabIndex = pinned ? undefined : -1
+
+  if (baselines.length === 0) return null
+
+  const startEdit = (row: BaselineRow) => {
+    setEditingId(row.resultId)
+    setDraft(row.label)
+  }
+  const commitEdit = (resultId: number) => {
+    const trimmed = draft.trim()
+    setEditingId(null)
+    if (trimmed && onRename) void onRename(resultId, trimmed)
+  }
+
+  return <div className="memory-group memory-baselines-group">
+    <h4>
+      <span className="memory-baselines-title"><Icon name="pin" /><span>Pinned baselines</span></span>
+      <span className="memory-group-aside">
+        {usage && <span>{usage}</span>}
+        {onReleaseAll && <button type="button" className="memory-close-all" tabIndex={tabIndex} onClick={() => void onReleaseAll(baselines.map(b => b.resultId))}>Release all</button>}
+      </span>
+    </h4>
+    <ul className="memory-baselines" aria-label="Pinned baselines">
+      {baselines.map(row => {
+        const editing = editingId === row.resultId
+        return <li key={row.resultId} className="memory-baseline-row">
+          {editing ? <form className="memory-baseline-edit" onSubmit={event => { event.preventDefault(); commitEdit(row.resultId) }}>
+            <input type="text" className="memory-baseline-input" value={draft} maxLength={128} aria-label={`Rename baseline ${row.label}`} autoFocus
+              onChange={event => setDraft(event.target.value)}
+              onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setEditingId(null) } }} />
+            <button type="submit" className="memory-baseline-action" aria-label="Save baseline name" title="Save"><Icon name="check" /></button>
+            <button type="button" className="memory-baseline-action" aria-label="Cancel rename" title="Cancel" onClick={() => setEditingId(null)}><Icon name="close" /></button>
+          </form> : <>
+            <div className="memory-baseline-info">
+              <span className="memory-baseline-label" title={row.label}>{row.label}</span>
+              <span className="memory-baseline-meta">{row.rows} · {row.stored} · {row.createdLabel}</span>
+            </div>
+            <span className="memory-state" data-state={row.state}>{row.stateLabel}</span>
+            <span className="memory-baseline-actions">
+              {onRename && <button type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Rename baseline ${row.label}`} title={`Rename ${row.label}`} onClick={() => startEdit(row)}><Icon name="edit" /></button>}
+              {onRelease && <button type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Release baseline ${row.label}`} title={`Release ${row.label} to free memory`} onClick={() => void onRelease(row.resultId)}><Icon name="close" /></button>}
+            </span>
+          </>}
+        </li>
+      })}
+    </ul>
+  </div>
+}
+
 export interface NerdDetailsProps {
   readonly model: NerdMetricsModel
   readonly pinned?: boolean
@@ -73,9 +136,13 @@ export interface NerdDetailsProps {
   readonly canCloseAll?: boolean
   readonly onCloseAll?: () => void
   readonly onFocusFallback?: () => void
+  readonly hideBaselines?: boolean
+  readonly onRenameBaseline?: (resultId: number, label: string) => void | Promise<unknown>
+  readonly onReleaseBaseline?: (resultId: number) => void | Promise<unknown>
+  readonly onReleaseAllBaselines?: (resultIds: readonly number[]) => void | Promise<unknown>
 }
 
-export function NerdDetails({ model, pinned = true, targets, onRemove, canCloseAll = false, onCloseAll, onFocusFallback }: NerdDetailsProps) {
+export function NerdDetails({ model, pinned = true, targets, onRemove, canCloseAll = false, onCloseAll, onFocusFallback, hideBaselines = false, onRenameBaseline, onReleaseBaseline, onReleaseAllBaselines }: NerdDetailsProps) {
   const { bytes } = model
   const closeAllRef = useRef<HTMLButtonElement>(null)
   const rowButtonsRef = useRef(new Map<number, HTMLButtonElement>())
@@ -160,6 +227,8 @@ export function NerdDetails({ model, pinned = true, targets, onRemove, canCloseA
         })}
       </ul>}
     </div>
+    {!hideBaselines && <PinnedBaselinesSection baselines={model.baselines} usage={model.baselineUsage} pinned={pinned}
+      onRename={onRenameBaseline} onRelease={onReleaseBaseline} onReleaseAll={onReleaseAllBaselines} />}
     <div className="memory-group">
       <h4>Codec<span className="memory-group-aside">{model.codecOn ? 'since start' : 'off'}</span></h4>
       <Counters counters={model.counters} label="Codec counters" />

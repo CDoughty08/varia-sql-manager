@@ -6,9 +6,9 @@ import Icon from '../Icon'
 import { windows } from '../core/windows'
 import { trapFocus } from '../trap-focus'
 import type { UnpairedColumn } from './compare-pairing'
-import { isCrossEnginePair, type CompareAnchor } from './CompareService'
+import { isCrossEnginePair, maxPinnedBaselines, type CompareAnchor, type CompareSide, type PinBaselinePicker } from './CompareService'
 import { comparedNames, comparisonName, distinctName, entryName, entryOf, entrySecondary, numberedName, targetOfEntry, type ResultSetEntry, type TabResults } from './ResultsService'
-import { formatCount, resultRows } from './status'
+import { formatBytes, formatCount, resultRows } from './status'
 
 const nameOf = (column: UnpairedColumn) => column.name || '(No column name)'
 const width = 380
@@ -19,11 +19,11 @@ interface Box { readonly left: number; readonly top: number; readonly right: num
 export interface PopoverPlace { readonly left: number; readonly top?: number; readonly bottom?: number; readonly maxHeight: number }
 const margin = 8
 
-/** What the popover is drawn beside: the toolbar's Compare button while it shows, else the Table's grid, else the results;
+/** What the popover is drawn beside: the toolbar's button while it shows, else the Table's grid, else the results;
  *  with the results' own box (`area`), which a grid scrolled partly out of view is cut to. */
-function anchorOf(home: HTMLElement, anchor: CompareAnchor, tabId: string, key: string): { readonly rect: Box; readonly area?: Box; readonly button?: HTMLElement } {
+function anchorOf(home: HTMLElement, anchor: CompareAnchor, tabId: string, key: string, toolbarSelector = '.results-compare'): { readonly rect: Box; readonly area?: Box; readonly button?: HTMLElement } {
   const pane = home.closest<HTMLElement>('[data-pane]') ?? home.ownerDocument.body
-  const button = anchor === 'toolbar' ? pane.querySelector<HTMLElement>('.results-compare') : null
+  const button = anchor === 'toolbar' ? pane.querySelector<HTMLElement>(toolbarSelector) : null
   const rect = button?.getBoundingClientRect()
   if (button && rect && rect.width > 0) return { rect, button }
   const area = (home.parentElement ?? pane).getBoundingClientRect()
@@ -65,12 +65,113 @@ function naturalHeight(form: HTMLElement): number {
 
 /** Why a column is not compared, naming each result: only one has it, its name repeats in its own result (the other's
  *  column of that name already paired, whatever the types), or the other's holds another kind of value (text and binary). */
-function unpairedWhy(column: UnpairedColumn, own: ResultSetEntry, other: ResultSetEntry, sets: readonly ResultSetEntry[]): string {
+function unpairedWhy(column: UnpairedColumn, own: CompareSide, other: CompareSide, sets: readonly ResultSetEntry[]): string {
   // Each result by its name, with its number when another result of the run shares it, so the sentence says which one.
-  const [ownName, otherName] = comparedNames(own, other, sets)
+  const [ownName, otherName] = own.kind === 'sameTab' && other.kind === 'sameTab'
+    ? comparedNames(own.entry, other.entry, sets)
+    : [own.name, other.name]
   if (column.otherType === undefined) return `only in ${ownName}`
   if (column.repeat) return `a second column of this name in ${ownName}`
   return `${column.dataType} in ${ownName}, ${column.otherType} in ${otherName}`
+}
+
+/** Floating zero-shift `.state-chip-popover` for pinning a result Table as a Baseline with an editable label. */
+function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabResults; picker: PinBaselinePicker }) {
+  const { compare } = useWorkbench()
+  const state = useServiceSnapshot(compare)
+  const home = useRef<HTMLSpanElement>(null), card = useRef<HTMLFormElement>(null), input = useRef<HTMLInputElement>(null)
+  const [host, setHost] = useState<HTMLElement | undefined>()
+  const [place, setPlace] = useState<CSSProperties | undefined>()
+  const [label, setLabel] = useState(picker.defaultLabel)
+  const [pinning, setPinning] = useState(false)
+  const [error, setError] = useState<string | undefined>(picker.error)
+  useLayoutEffect(() => { setHost(home.current?.ownerDocument.body) }, [])
+  useLayoutEffect(() => { setLabel(picker.defaultLabel); setError(picker.error) }, [picker.entryKey, picker.defaultLabel, picker.error])
+  const entry = entryOf(tab.sets, picker.entryKey)
+  const measure = useRef<() => void>(() => {})
+  measure.current = () => {
+    const element = home.current, form = card.current
+    if (!element || !host) return
+    const view = element.ownerDocument.defaultView ?? window
+    const { rect, area, button: trigger } = anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline')
+    const next: CSSProperties = { ...placePopover({ anchor: rect, ...area ? { area } : {}, trigger: !!trigger, width: view.innerWidth, height: view.innerHeight, cardWidth: Math.min(340, view.innerWidth - 2 * margin), wanted: form ? form.scrollHeight : 180 }) }
+    setPlace(current => current && JSON.stringify(current) === JSON.stringify(next) ? current : next)
+  }
+  useLayoutEffect(() => { measure.current() })
+  useLayoutEffect(() => {
+    if (!place) return
+    input.current?.focus({ preventScroll: true })
+    input.current?.select()
+  }, [!!place])
+  useEffect(() => {
+    const element = home.current
+    if (!element) return
+    const doc = element.ownerDocument, view = doc.defaultView
+    const press = (event: PointerEvent) => {
+      const at = event.target as Element | null
+      if (card.current?.contains(at)) return
+      if (at?.closest('.results-pin-baseline') && element.closest('[data-pane]')?.contains(at)) return
+      compare.closePinPicker()
+    }
+    const blur = () => compare.closePinPicker()
+    doc.addEventListener('pointerdown', press, true)
+    view?.addEventListener('blur', blur)
+    return () => { doc.removeEventListener('pointerdown', press, true); view?.removeEventListener('blur', blur) }
+  }, [compare])
+
+  const dismiss = () => {
+    const element = home.current
+    const trigger = element ? anchorOf(element, picker.anchor, tabId, picker.entryKey, '.results-pin-baseline').button : undefined
+    compare.closePinPicker()
+    if (trigger) trigger.focus()
+    else focusResultGrid(element?.ownerDocument, tabId, picker.entryKey)
+  }
+
+  const submit = async () => {
+    if (pinning) return
+    const trimmed = label.trim()
+    if (!trimmed) { setError('Enter a name for this baseline.'); return }
+    setPinning(true)
+    setError(undefined)
+    const outcome = await compare.pinBaseline(tabId, picker.entryKey, trimmed)
+    setPinning(false)
+    if ('error' in outcome) setError(outcome.error)
+    else dismiss()
+  }
+
+  const snap = entry?.handle.getSnapshot()
+  const rowCount = snap ? resultRows(snap) : 0
+  return <>
+    <span ref={home} hidden />
+    {host && createPortal(<form ref={card} className="state-chip-popover pin-baseline-popover" role="dialog" aria-label="Pin as Baseline" aria-busy={pinning || undefined}
+      style={place ?? { visibility: 'hidden' }}
+      onKeyDown={event => { trapFocus(event); if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss() } }}
+      onSubmit={event => { event.preventDefault(); void submit() }}>
+      <div className="compare-head">
+        <h2>Pin as Baseline</h2>
+        <button type="button" className="icon-button" aria-label="Close Pin as Baseline" title="Close (Escape)" onClick={dismiss}><Icon name="close" /></button>
+      </div>
+      <div className="pin-baseline-body">
+        <label className="pin-baseline-field">
+          <span>Baseline name</span>
+          <input ref={input} type="text" className="pin-baseline-input" maxLength={128} value={label} placeholder="Baseline name…"
+            spellCheck={false} autoComplete="off" onChange={event => { setLabel(event.target.value); if (error) setError(undefined) }} />
+        </label>
+        <p className="pin-baseline-meta">
+          {formatCount(rowCount)} {rowCount === 1 ? 'row' : 'rows'}{snap && snap.bytesStored > 0 ? ` · ${formatBytes(snap.bytesStored)}` : ''} · {state.baselines.length} of {maxPinnedBaselines} pinned
+        </p>
+        <p className="pin-baseline-hint">Keeps an immutable snapshot in baseline memory so you can compare it from any query tab even after re-running.</p>
+        <p className={error ? 'compare-note error' : 'visually-hidden'} role="status">{error ?? ''}</p>
+      </div>
+      <div className="compare-foot">
+        <span className="compare-gap" />
+        <button type="button" onClick={dismiss}>Cancel</button>
+        <button type="submit" className="primary" disabled={pinning || !label.trim()}>
+          {pinning ? <><Icon name="loading" spin /> Pinning…</> : <><Icon name="pin" /> Pin Baseline</>}
+        </button>
+      </div>
+    </form>, host)}
+  </>
 }
 
 /** Popovers drawn per tab: one that goes while its picker is open (its pane hidden, another tab shown) closes the picker,
@@ -95,28 +196,45 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
   const home = useRef<HTMLSpanElement>(null), card = useRef<HTMLFormElement>(null), button = useRef<HTMLButtonElement>(null)
   const [place, setPlace] = useState<CSSProperties | undefined>()
   const [filter, setFilter] = useState('')
+  const [renamingId, setRenamingId] = useState<number | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [loadingRemote, setLoadingRemote] = useState<string | null>(null)
   // The window it opens in: the one its results are drawn in (the main window, or a popout's).
   const [host, setHost] = useState<HTMLElement | undefined>()
   useLayoutEffect(() => { setHost(home.current?.ownerDocument.body) }, [])
   const picker = state.pickers[tabId]
+  const pinPicker = state.pinPicker?.tabId === tabId ? state.pinPicker : undefined
   const active = picker ? entryOf(tab.sets, picker.active) : undefined
   // With its number when another result of the run has its name, so the heading says which of them is compared.
   const name = active ? distinctName(active, tab.sets) : ''
   const targets = active ? compare.targetsOf(tabId, active.key) : []
+  const baselineTargets = active ? compare.baselineTargetsOf(tabId, active.key) : []
+  const otherTabTargets = active ? compare.otherTabTargetsOf(tabId, active.key) : []
+  const remoteOtherTabs = active ? compare.remoteOtherTabTargetsOf(tabId, active.key) : []
+  const totalTargets = targets.length + baselineTargets.length + otherTabTargets.length
   const queryText = filter.trim().toLowerCase()
-  const shownTargets = targets.length > 8 && queryText
+  const showSearch = totalTargets > 8
+  const shownTargets = showSearch && queryText
     ? targets.filter(target => {
       const tMeta = targetOfEntry(tab, target.entry)
       const haystack = [entryName(target.entry), entrySecondary(target.entry) ?? '', tMeta?.label ?? '', tMeta?.environment ?? '', tMeta?.database ?? ''].join(' ').toLowerCase()
       return haystack.includes(queryText)
     })
     : targets
+  const shownBaselines = showSearch && queryText
+    ? baselineTargets.filter(target => target.baseline.label.toLowerCase().includes(queryText))
+    : baselineTargets
+  const shownOtherTabs = showSearch && queryText
+    ? otherTabTargets.filter(target => `${target.tabName} ${entryName(target.entry)}`.toLowerCase().includes(queryText))
+    : otherTabTargets
+  const shownCount = shownTargets.length + shownBaselines.length + shownOtherTabs.length
   const sides = compare.sidesOf(tabId)
-  const running = !!sides && !!picker && compare.isRunning(tabId, sides.old.key, sides.neu.key)
-  const shown = sides && picker ? compare.existing(tabId, sides.old.key, sides.neu.key) : undefined
+  const running = !!sides && !!picker && compare.isRunning(tabId, sides.oldSide.id, sides.newSide.id)
+  const shown = sides && picker ? compare.existing(tabId, sides.oldSide.id, sides.newSide.id) : undefined
   // Show It on the run's comparison of the pair applies Exact text (D13): Update when that would change it.
   const update = !!shown && !!picker && compare.stateOf(tabId, shown)?.exact !== picker.exact
-  const crossEngine = !!sides && isCrossEnginePair(tab, sides.old, sides.neu)
+  const crossEngine = !!sides && sides.oldSide.kind === 'sameTab' && sides.newSide.kind === 'sameTab' && isCrossEnginePair(tab, sides.old, sides.neu)
+  const canPinActive = !!active && compare.canPinBaseline(tabId, active.key).ok
 
   // Placed under its anchor when it fits, else above it; clamped to the window, scrolling inside when short. Measured
   // after every render (any of its content can change its height; an unchanged place is not set again) and on resize and
@@ -143,7 +261,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
 
   // Closed, it is placed afresh (and takes the focus again) when it next opens.
   useLayoutEffect(() => { if (!picker) setPlace(undefined) }, [!!picker])
-  useLayoutEffect(() => { setFilter('') }, [!!picker, picker?.active])
+  useLayoutEffect(() => { setFilter(''); setRenamingId(null) }, [!!picker, picker?.active])
   // The focus goes in once it is placed, and again when it opens on another Table: to the picked target when there is a
   // list, else to Compare.
   const placed = !!place
@@ -198,7 +316,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
     return () => { doc.removeEventListener('pointerdown', press, true); view?.removeEventListener('blur', blur) }
   }, [compare, tabId, !!picker])
 
-  if (!picker) return null
+  if (!picker) return pinPicker ? <PinBaselinePopover tabId={tabId} tab={tab} picker={pinPicker} /> : null
 
   /** The focus moving out by key (F6, F8, a shortcut to another view) closes it, as a press outside does. Not a move into
    *  another dialog (the command palette, a modal), which gives the focus back; not the toolbar's Compare, a toggle that
@@ -244,13 +362,27 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
   }
   const keyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss() }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (renamingId !== null) { setRenamingId(null); return }
+      dismiss()
+    }
     // Never let Enter in the quick search box trigger native HTML form submission; move focus to the checked target if visible, else the first visible target.
     else if (event.key === 'Enter' && (event.target as Element).matches('.compare-search')) {
       event.preventDefault()
       const targetRadio = card.current?.querySelector<HTMLInputElement>('.compare-targets input[type="radio"]:checked')
         ?? card.current?.querySelector<HTMLInputElement>('.compare-targets input[type="radio"]')
       targetRadio?.focus({ preventScroll: true })
+    }
+    // Enter on an inline baseline rename input commits the rename rather than submitting Compare.
+    else if (event.key === 'Enter' && (event.target as Element).matches('.compare-baseline-rename')) {
+      event.preventDefault()
+      if (renamingId !== null && renameDraft.trim()) {
+        const id = renamingId, next = renameDraft.trim()
+        setRenamingId(null)
+        void compare.renameBaseline(id, next)
+      }
     }
     // Enter on an unchecked visible target selects it instead of submitting a hidden previously-checked target.
     else if (event.key === 'Enter' && (event.target as Element).matches('.compare-targets input[type="radio"]:not(:checked)')) {
@@ -260,63 +392,147 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
     }
     // Enter on a checked target or on Exact text compares, as it would in a form with one button. The focus moves to Compare first,
     // where a failure is said and from where Escape returns it.
-    else if (event.key === 'Enter' && (event.target as Element).matches('input:not(.compare-search)')) { event.preventDefault(); button.current?.focus(); void start() }
+    else if (event.key === 'Enter' && (event.target as Element).matches('input:not(.compare-search):not(.compare-baseline-rename)')) { event.preventDefault(); button.current?.focus(); void start() }
   }
 
-  const list = targets.length > 1 || (targets.length === 1 && !sides)
-  const reordered = (entry: ResultSetEntry) => { const sort = results.sortOf(tabId, entry.key); return !!sort && (sort.keys.length > 0 || sort.filters.length > 0) }
-  const filtered = sides ? [sides.old, sides.neu].filter(reordered) : []
-  const left = sides ? [...sides.pairing.oldOnly.map(column => [column, sides.old, sides.neu] as const), ...sides.pairing.newOnly.map(column => [column, sides.neu, sides.old] as const)] : []
+  const list = totalTargets > 1 || baselineTargets.length > 0 || otherTabTargets.length > 0 || remoteOtherTabs.length > 0 || (totalTargets === 1 && !sides)
+  const hasMultipleGroups = [targets.length > 0, baselineTargets.length > 0, otherTabTargets.length > 0 || remoteOtherTabs.length > 0].filter(Boolean).length > 1
+  const reordered = (side: CompareSide) => {
+    if (side.kind === 'baseline') return false
+    const sort = results.sortOf(side.tabId ?? tabId, side.entry.key)
+    return !!sort && (sort.keys.length > 0 || sort.filters.length > 0)
+  }
+  const filtered = sides ? [sides.oldSide, sides.newSide].filter(reordered) : []
+  const left = sides ? [...sides.pairing.oldOnly.map(column => [column, sides.oldSide, sides.newSide] as const), ...sides.pairing.newOnly.map(column => [column, sides.newSide, sides.oldSide] as const)] : []
   const rows = (entry: ResultSetEntry) => { const stored = resultRows(entry.handle.getSnapshot()); return `${formatCount(stored)} ${stored === 1 ? 'row' : 'rows'}` }
-  const side = (entry: ResultSetEntry, old: boolean) => <div className="compare-side" role="group" aria-label={old ? 'Old side' : 'New side'}
+  const sideLabel = (item: CompareSide) => item.kind === 'sameTab' ? numberedName(item.entry) : item.name
+  const side = (item: CompareSide, old: boolean) => <div className="compare-side" role="group" aria-label={old ? 'Old side' : 'New side'}
     title={old ? 'Old side: its rows that differ show as removed (−)' : 'New side: its rows that differ show as added (+)'}>
     <span className={old ? 'compare-sign removed' : 'compare-sign added'} aria-hidden="true">{old ? '−' : '+'}</span>
-    <b {...entrySecondary(entry) ? { title: numberedName(entry) } : {}}>{numberedName(entry)}</b>{!list && <small>{rows(entry)}</small>}
+    <b {...item.kind === 'sameTab' ? (entrySecondary(item.entry) ? { title: numberedName(item.entry) } : {}) : { title: sideLabel(item) }}>{sideLabel(item)}</b>{!list && <small>{rows(item.entry)}</small>}
   </div>
   // A pair compared before in this tab matches rows as it last did (its remembered match).
   const matching = sides ? compare.pickerMatch(tabId) : undefined
-  const title = sides ? comparisonName(...comparedNames(sides.old, sides.neu, tab.sets), picker.exact) : ''
+  const title = sides
+    ? comparisonName(...(sides.oldSide.kind === 'sameTab' && sides.newSide.kind === 'sameTab' ? comparedNames(sides.old, sides.neu, tab.sets) : [sides.oldSide.name, sides.newSide.name] as const), picker.exact)
+    : ''
 
   return <>
     <span ref={home} hidden />
     {host && createPortal(<form ref={card} className="compare-popover" role="dialog" aria-label="Compare" aria-busy={running || undefined} style={place ?? { visibility: 'hidden' }}
       onKeyDown={keyDown} onBlur={leave} onSubmit={event => { event.preventDefault(); void start() }}>
       <div className="compare-head">
-        <h2 {...active && entrySecondary(active) ? { title: `Compare ${name}` } : {}}>Compare {name}{targets.length > 0 && <span> with</span>}</h2>
-        <button type="button" className="icon-button" aria-label="Close Compare" title="Close (Escape)" onClick={dismiss}><Icon name="close" /></button>
+        <h2 {...active && entrySecondary(active) ? { title: `Compare ${name}` } : {}}>Compare {name}{totalTargets > 0 && <span> with</span>}</h2>
+        <span className="compare-head-actions">
+          {canPinActive && active && <button type="button" className="icon-button" aria-label="Pin as baseline" title="Pin as Baseline… (keep snapshot for cross-tab comparison)"
+            onClick={() => compare.openPinPicker(tabId, active.key, picker.anchor)}><Icon name="pin" /></button>}
+          <button type="button" className="icon-button" aria-label="Close Compare" title="Close (Escape)" onClick={dismiss}><Icon name="close" /></button>
+        </span>
       </div>
       <div className="compare-body">
-        {targets.length === 0 && <p className="compare-note">No other result of this run shares a column with {name}.</p>}
-        {list && targets.length > 8 && <label className="compare-search-row">
+        {totalTargets === 0 && remoteOtherTabs.length === 0 && <p className="compare-note">No other result of this run shares a column with {name}.</p>}
+        {list && showSearch && <label className="compare-search-row">
           <Icon name="search" />
           <input type="search" className="compare-search" value={filter} placeholder="Filter results…" aria-label="Filter results to compare"
             spellCheck={false} autoComplete="off" onChange={event => setFilter(event.target.value)} />
         </label>}
         {list && <fieldset className="compare-targets">
           <legend className="visually-hidden">Compare {name} with</legend>
-          {shownTargets.length === 0 ? <p className="compare-note">No matching results.</p>
-            : shownTargets.map(target => {
-            // Columns of either result left out: "2 of 3 columns" counts both results' columns, a pair once.
-            const paired = target.pairing.pairs.length, all = paired + target.pairing.oldOnly.length + target.pairing.newOnly.length
-            // A named result's number follows its name, so two results of one name are told apart.
-            const number = entrySecondary(target.entry)
-            return <label key={target.entry.key} className={picker.target === target.entry.key ? 'compare-target picked' : 'compare-target'}>
-              <input type="radio" name={ids + 'target'} checked={picker.target === target.entry.key} onChange={() => compare.pick(tabId, target.entry.key)} />
-              <span className="compare-target-body">
-                <span className="compare-target-name" {...number ? { title: `${entryName(target.entry)} · ${number}` } : {}}>{entryName(target.entry)}</span>
-                <span className="compare-target-meta">
-                  {number && <small className="compare-target-number">{number}</small>}
-                  {paired < all && <span className="compare-chip" title={`${formatCount(paired)} of ${formatCount(all)} columns pair; the rest are not compared`}>{formatCount(paired)} of {formatCount(all)} columns</span>}
-                  <small>{rows(target.entry)}</small>
-                </span>
-              </span>
-            </label>
-          })}
+          {shownCount === 0 && remoteOtherTabs.length === 0 ? <p className="compare-note">No matching results.</p> : <>
+            {shownTargets.length > 0 && <div className="compare-group">
+              {hasMultipleGroups && <div className="compare-group-head">This tab</div>}
+              {shownTargets.map(target => {
+                // Columns of either result left out: "2 of 3 columns" counts both results' columns, a pair once.
+                const paired = target.pairing.pairs.length, all = paired + target.pairing.oldOnly.length + target.pairing.newOnly.length
+                // A named result's number follows its name, so two results of one name are told apart.
+                const number = entrySecondary(target.entry)
+                return <label key={target.entry.key} className={picker.target === target.entry.key ? 'compare-target picked' : 'compare-target'}>
+                  <input type="radio" name={ids + 'target'} checked={picker.target === target.entry.key} onChange={() => compare.pick(tabId, target.entry.key)} />
+                  <span className="compare-target-body">
+                    <span className="compare-target-name" {...number ? { title: `${entryName(target.entry)} · ${number}` } : {}}>{entryName(target.entry)}</span>
+                    <span className="compare-target-meta">
+                      {number && <small className="compare-target-number">{number}</small>}
+                      {paired < all && <span className="compare-chip" title={`${formatCount(paired)} of ${formatCount(all)} columns pair; the rest are not compared`}>{formatCount(paired)} of {formatCount(all)} columns</span>}
+                      <small>{rows(target.entry)}</small>
+                    </span>
+                  </span>
+                </label>
+              })}
+            </div>}
+            {shownBaselines.length > 0 && <div className="compare-group">
+              <div className="compare-group-head"><Icon name="pin" /><span>Pinned Baselines ({baselineTargets.length})</span></div>
+              {shownBaselines.map(target => {
+                const { baseline } = target
+                const paired = target.pairing.pairs.length, all = paired + target.pairing.oldOnly.length + target.pairing.newOnly.length
+                const isRenaming = renamingId === baseline.resultId
+                return <div key={target.id} className={picker.target === target.id ? 'compare-target compare-target-baseline picked' : 'compare-target compare-target-baseline'}>
+                  <label className="compare-target-radio">
+                    <input type="radio" name={ids + 'target'} checked={picker.target === target.id} onChange={() => compare.pick(tabId, target.id)} />
+                    <span className="compare-target-body">
+                      {isRenaming
+                        ? <input type="text" className="compare-baseline-rename" value={renameDraft} maxLength={128} aria-label={`Rename baseline ${baseline.label}`} autoFocus
+                            onClick={event => event.stopPropagation()}
+                            onChange={event => setRenameDraft(event.target.value)}
+                            onBlur={() => { if (renameDraft.trim()) void compare.renameBaseline(baseline.resultId, renameDraft.trim()); setRenamingId(null) }} />
+                        : <span className="compare-target-name" title={baseline.label}>{baseline.label}</span>}
+                      <span className="compare-target-meta">
+                        {paired < all && <span className="compare-chip" title={`${formatCount(paired)} of ${formatCount(all)} columns pair; the rest are not compared`}>{formatCount(paired)} of {formatCount(all)} columns</span>}
+                        <small>{formatCount(baseline.rows)} {baseline.rows === 1 ? 'row' : 'rows'}</small>
+                      </span>
+                    </span>
+                  </label>
+                  <span className="compare-target-actions">
+                    <button type="button" className="icon-button" aria-label={`Rename baseline ${baseline.label}`} title="Rename baseline"
+                      onClick={event => { event.stopPropagation(); setRenamingId(baseline.resultId); setRenameDraft(baseline.label) }}><Icon name="edit" /></button>
+                    <button type="button" className="icon-button" aria-label={`Unpin baseline ${baseline.label}`} title="Unpin baseline"
+                      onClick={event => { event.stopPropagation(); void compare.unpinBaseline(baseline.resultId) }}><Icon name="close" /></button>
+                  </span>
+                </div>
+              })}
+            </div>}
+            {(shownOtherTabs.length > 0 || remoteOtherTabs.length > 0) && <div className="compare-group">
+              <div className="compare-group-head">Open Results from Other Tabs</div>
+              {shownOtherTabs.map(target => {
+                const paired = target.pairing.pairs.length, all = paired + target.pairing.oldOnly.length + target.pairing.newOnly.length
+                const cleanTab = target.tabName.replace(/\.sql$/i, '')
+                return <label key={target.id} className={picker.target === target.id ? 'compare-target picked' : 'compare-target'}>
+                  <input type="radio" name={ids + 'target'} checked={picker.target === target.id} onChange={() => compare.pick(tabId, target.id)} />
+                  <span className="compare-target-body">
+                    <span className="compare-target-name" title={`${cleanTab} · ${entryName(target.entry)}`}>{cleanTab} · {entryName(target.entry)}</span>
+                    <span className="compare-target-meta">
+                      {paired < all && <span className="compare-chip" title={`${formatCount(paired)} of ${formatCount(all)} columns pair; the rest are not compared`}>{formatCount(paired)} of {formatCount(all)} columns</span>}
+                      <small>{rows(target.entry)}</small>
+                    </span>
+                  </span>
+                </label>
+              })}
+              {remoteOtherTabs.map(target => {
+                const cleanTab = target.tabName.replace(/\.sql$/i, '')
+                const busy = loadingRemote === target.id
+                return <div key={target.id} className="compare-target compare-target-remote" aria-disabled="true">
+                  <span className="compare-target-body">
+                    <span className="compare-target-name" title={`${cleanTab} · ${entryName(target.entry)}`}>{cleanTab} · {entryName(target.entry)}</span>
+                    <span className="compare-target-meta">
+                      <span className="compare-chip">Windowed BigQuery</span>
+                      <button type="button" className="compare-load-remote" disabled={busy}
+                        onClick={() => {
+                          if (typeof results.loadIntoMemory !== 'function') return
+                          setLoadingRemote(target.id)
+                          void results.loadIntoMemory(target.tabId, target.entry.key).finally(() => setLoadingRemote(current => current === target.id ? null : current))
+                        }}>
+                        {busy ? 'Loading…' : 'Load result into memory first'}
+                      </button>
+                    </span>
+                  </span>
+                </div>
+              })}
+            </div>}
+          </>}
         </fieldset>}
         {sides && <div className="compare-sides">
-          {side(sides.old, true)}
+          {side(sides.oldSide, true)}
           <button type="button" className="icon-button" aria-label="Swap old and new" title="Swap old and new" onClick={() => compare.swap(tabId)}><Icon name="arrow-swap" /></button>
-          {side(sides.neu, false)}
+          {side(sides.newSide, false)}
         </div>}
         {crossEngine && <p className="compare-note compare-cross-collation">
           <Icon name="info" />
@@ -327,12 +543,12 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
         {sides && matching && <p className="compare-note compare-matching">Match rows by: {matching.text}{matching.remembered && <span className="compare-remembered"> (remembered)</span>}</p>}
         {left.length > 0 && <section className="compare-unpaired" aria-labelledby={ids + 'unpaired'}>
           <h3 id={ids + 'unpaired'}>Not compared <span className="compare-info" title={pairingRule} aria-label={pairingRule} role="img"><Icon name="info" /></span></h3>
-          <ul>{left.map(([column, own, other]) => <li key={own.key + ':' + column.index}>
+          <ul>{left.map(([column, own, other]) => <li key={own.id + ':' + column.index}>
             <code>{nameOf(column)}</code>
             <span>{unpairedWhy(column, own, other, tab.sets)}</span>
           </li>)}</ul>
         </section>}
-        {filtered.length > 0 && <p className="compare-note warning"><Icon name="filter" /><span>{filtered.map(entry => distinctName(entry, tab.sets)).join(' and ')} {filtered.length > 1 ? 'are' : 'is'} sorted or filtered here. The comparison uses all the stored rows, in their own order.</span></p>}
+        {filtered.length > 0 && <p className="compare-note warning"><Icon name="filter" /><span>{filtered.map(item => item.kind === 'sameTab' ? distinctName(item.entry, tab.sets) : item.name).join(' and ')} {filtered.length > 1 ? 'are' : 'is'} sorted or filtered here. The comparison uses all the stored rows, in their own order.</span></p>}
         {/* Mounted, and in the accessibility tree, while the popover is, so a failure written into it is read out. */}
         <p className={picker.error ? 'compare-note error' : picker.cancelled ? 'compare-note' : 'visually-hidden'} role="status">{picker.error ?? (picker.cancelled ? 'Comparison cancelled.' : '')}</p>
         {/* All rows did not fit: the same comparison with Changes only, from here. */}
@@ -342,7 +558,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
         <label className="compare-exact" title="Case and trailing spaces count"><input type="checkbox" checked={picker.exact} onChange={event => compare.setExact(tabId, event.target.checked)} /> Exact text</label>
         <span className="compare-gap" />
         {running && sides
-          ? <button type="button" onClick={() => compare.cancel(tabId, sides.old.key, sides.neu.key)}>Cancel</button>
+          ? <button type="button" onClick={() => compare.cancel(tabId, sides.oldSide.id, sides.newSide.id)}>Cancel</button>
           : <button type="button" onClick={dismiss}>Close</button>}
         {/* Only aria-disabled while its comparison runs, so the keyboard focus stays on it and a failure is met there. */}
         <button ref={button} type="submit" className="primary" disabled={!sides} aria-disabled={running || undefined}
@@ -351,5 +567,6 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
         </button>
       </div>
     </form>, host)}
+    {pinPicker && <PinBaselinePopover tabId={tabId} tab={tab} picker={pinPicker} />}
   </>
 }

@@ -44,7 +44,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   readonly entry: ResultSetEntry
   readonly info: CompareInfo
   readonly sources: readonly CompareSource[] | undefined
-  goTo(key: EntryKey): void
+  goTo(key: EntryKey, targetTabId?: string): void
 }) {
   const { compare, results, commands, settings } = useWorkbench()
   const announcement = useSyncExternalStore(compare.subscribe, () => compare.getSnapshot().announcements.get(entry.key))
@@ -59,9 +59,9 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   const noticeKey = useSyncExternalStore(compare.subscribe, () => { const { notices, refused, dismissed } = compare.getSnapshot(); return `${notices.get(entry.key) ?? ''}|${refused.has(entry.key)}|${[...dismissed.get(entry.key) ?? []].join('|')}` })
   const profile = useServiceSelector(settings, snapshot => !!snapshot.values['queryResults.grid.columnProfile'])
   const ref = useRef<HTMLDivElement>(null), head = useRef<HTMLDivElement>(null)
-  const closed = sources?.find(source => source.entry === undefined)
-  // Why the controls that re-run are unavailable: an input closed (D10).
-  const reason = closed ? `${closed.name} is closed` : undefined
+  const closed = sources?.find(source => source.entry === undefined && !source.baselineOpen)
+  // Why the controls that re-run are unavailable: an input closed or a baseline was unpinned (D10).
+  const reason = closed ? (closed.baseline ? `${closed.name} was unpinned` : `${closed.name} is closed`) : undefined
   // A swap onto the pair the run has the other way round shows that comparison: the focus goes to it.
   const change = (o: Parameters<typeof compare.replace>[2]) => {
     if (reason) return
@@ -80,11 +80,15 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
     items[next].focus()
   }
   const side = (source: CompareSource | undefined, sign: string, control: string) => source === undefined ? null
-    : source.entry === undefined
-      ? <span className="rg-compare-side is-closed" title={`${source.name} was closed after it was compared`}><span aria-hidden="true">{sign} </span>{source.name} (closed)</span>
-      : <button type="button" className="rg-compare-side" data-control={control} tabIndex={control === 'old' ? 0 : -1} title={`Go to ${source.name}`} onClick={() => goTo(source.entry!)}>
-        <span aria-hidden="true">{sign} </span>{source.name}</button>
-  // The first control is the toolbar's Tab stop; with the old side closed, Swap is (a fold moves it to the first shown).
+    : source.baseline
+      ? source.baselineOpen
+        ? <span className="rg-compare-side is-baseline" title={`Pinned baseline: ${source.name}`}><Icon name="pin" /><span aria-hidden="true">{sign} </span>{source.name}</span>
+        : <span className="rg-compare-side is-closed" title={`${source.name} was unpinned after it was compared`}><span aria-hidden="true">{sign} </span>{source.name} (unpinned)</span>
+      : source.entry === undefined
+        ? <span className="rg-compare-side is-closed" title={`${source.name} was closed after it was compared`}><span aria-hidden="true">{sign} </span>{source.name} (closed)</span>
+        : <button type="button" className="rg-compare-side" data-control={control} tabIndex={control === 'old' ? 0 : -1} title={`Go to ${source.name}`} onClick={() => goTo(source.entry!, source.tabId)}>
+          <span aria-hidden="true">{sign} </span>{source.name}</button>
+  // The first control is the toolbar's Tab stop; with the old side closed or a non-link baseline, Swap is (a fold moves it to the first shown).
   const swapStop = sources?.[0]?.entry === undefined
   const unavailable = (title: string) => reason ? { 'aria-disabled': true, title: `${title}: unavailable because ${reason}` } : { title }
   // The same sentence twice is read out twice: a live region reads a change of its text, so each announcement alternates a

@@ -15,8 +15,18 @@ internal sealed class LiveBudget(long limit)
     public long UsedBytes => Interlocked.Read(ref used);
 }
 
+/// <summary>Pinned baselines share this budget: at most <see cref="ResultStore.MaxBaselines"/> pinned baselines and at most
+/// <see cref="ResultStore.BaselineShare"/> (25%) of <see cref="ResultStore.GlobalBytes"/>. Each baseline owns its own
+/// <see cref="QueryBudget"/> bound to this <see cref="BaselineBudget"/> with session id <c>"baseline:&lt;id&gt;"</c>, so
+/// re-executing or closing a query tab never releases it.</summary>
+internal sealed class BaselineBudget
+{
+    internal long used;
+    public long UsedBytes => Interlocked.Read(ref used);
+}
+
 /// <summary>One query's share of the result budget, and the reason it stopped storing rows, if it did.</summary>
-internal sealed class QueryBudget(string sessionId, LiveBudget? live = null, long maxBytes = long.MaxValue)
+internal sealed class QueryBudget(string sessionId, LiveBudget? live = null, long maxBytes = long.MaxValue, BaselineBudget? baseline = null)
 {
     internal long used;
     private readonly object stopGate = new();
@@ -35,6 +45,8 @@ internal sealed class QueryBudget(string sessionId, LiveBudget? live = null, lon
     public void EndLoad() => Volatile.Write(ref loading, 0);
     /// <summary>The live subscription this budget belongs to, or null for a query's.</summary>
     public LiveBudget? Live { get; } = live;
+    /// <summary>The shared pinned-baselines budget this budget belongs to, or null for a query's or live table's.</summary>
+    public BaselineBudget? Baseline { get; } = baseline;
     public long MaxBytes { get; } = maxBytes;
     public long UsedBytes => Interlocked.Read(ref used);
     /// <summary>Set by the first failed reservation: later rows and later result sets of the query store nothing.</summary>
@@ -201,10 +213,14 @@ internal sealed partial class ResultStore
     /// <summary>The memory a user's limit is measured against (<see cref="SetLimit"/>), or null when the figures are fixed.</summary>
     private readonly Func<long>? machineMemory;
     /// <summary>The budget's figures, replaced whole (<see cref="Resize"/>) so a reservation reads one consistent set.</summary>
-    private sealed record Figures(long Global, long Query, long Live);
+    private sealed record Figures(long Global, long Query, long Live, long Baseline);
     private Figures figures;
     private readonly object figuresGate = new();
     private double liveShare = 0.25;
+    /// <summary>The most pinned baselines held at once, and their combined share of <see cref="GlobalBytes"/> (25%).</summary>
+    public const int MaxBaselines = 8;
+    public const double BaselineShare = 0.25;
+    private readonly BaselineBudget baselineBudget = new();
     private uint nextId = 1;
     private long used;
     private long liveUsed;
@@ -223,7 +239,7 @@ internal sealed partial class ResultStore
     public ResultStore(long globalBytes, long queryBytes, Func<(long Load, long Threshold)>? memory = null, Func<long>? machineMemory = null)
     {
         if (globalBytes <= 0 || queryBytes <= 0) throw new ArgumentOutOfRangeException(nameof(globalBytes));
-        figures = new Figures(globalBytes, Math.Min(queryBytes, globalBytes), globalBytes / 4);
+        figures = new Figures(globalBytes, Math.Min(queryBytes, globalBytes), globalBytes / 4, (long)(globalBytes * BaselineShare));
         this.memory = memory;
         this.machineMemory = machineMemory;
     }
@@ -273,7 +289,7 @@ internal sealed partial class ResultStore
     public void Resize(long globalBytes, long queryBytes)
     {
         if (globalBytes <= 0 || queryBytes <= 0) throw new ArgumentOutOfRangeException(nameof(globalBytes));
-        lock (figuresGate) Volatile.Write(ref figures, new Figures(globalBytes, Math.Min(queryBytes, globalBytes), (long)(globalBytes * liveShare)));
+        lock (figuresGate) Volatile.Write(ref figures, new Figures(globalBytes, Math.Min(queryBytes, globalBytes), (long)(globalBytes * liveShare), (long)(globalBytes * BaselineShare)));
     }
 
     /// <summary>Whether reservations checked at a seal stop under high memory load.</summary>
@@ -309,6 +325,9 @@ internal sealed partial class ResultStore
     /// <summary>What all live tables may hold together (the live share of the budget), and hold now.</summary>
     public long LiveBytes => Volatile.Read(ref figures).Live;
     public long LiveUsedBytes => Interlocked.Read(ref liveUsed);
+    /// <summary>What all pinned baselines may hold together (25% of the global budget), and hold now.</summary>
+    public long BaselineBytes => Volatile.Read(ref figures).Baseline;
+    public long BaselineUsedBytes => baselineBudget.UsedBytes;
     /// <summary>What windowed results' block caches hold (the Memory panel's "window cache").</summary>
     public long WindowCacheBytes => Interlocked.Read(ref windowCacheUsed);
     /// <summary>Bytes released toward the next forced collection (the checks read it).</summary>
@@ -434,13 +453,13 @@ internal sealed partial class ResultStore
 
     /// <summary>Whether a policy runs that could pack results to make room for a query's refused row: asked inside the refused
     /// set's lock, so it takes none (<see cref="WaitForRoomAsync"/> asks the policy, outside every lock).</summary>
-    internal bool CanMakeRoom(QueryBudget query) => query.Live is null && (RoomMaker is not null || query.SealPending > 0);
+    internal bool CanMakeRoom(QueryBudget query) => query.Live is null && query.Baseline is null && (RoomMaker is not null || query.SealPending > 0);
 
     /// <summary>Whether packing could make room for a refused row, in the global budget (<paramref name="global"/>) or the
     /// query's own half, starting it if so (<see cref="RoomMaker"/>). Never called holding a set's lock: the policy takes
     /// the store's and its candidates' locks.</summary>
     // Pages of its own queued for packing at seal make room too, unless a lease holds them: they pack outside the policy.
-    private bool MayMakeRoom(QueryBudget query, bool global) => query.Live is null && (query.SealCanPack() || RoomMaker is { } maker && maker(query, global));
+    private bool MayMakeRoom(QueryBudget query, bool global) => query.Live is null && query.Baseline is null && (query.SealCanPack() || RoomMaker is { } maker && maker(query, global));
 
     /// <summary>Waits, outside every lock, until <paramref name="bytes"/> fit the query's half and the global budget or packing
     /// has nothing more to give: true when they fit (the caller reserves them then, and may find them taken again), false
@@ -477,7 +496,8 @@ internal sealed partial class ResultStore
     /// (<see cref="Allow"/>). The only limit reader: every reservation of the query, on any thread and through any room,
     /// checks against it (<see cref="TryReserve(QueryBudget, long, bool, out TruncationReason)"/>, <see cref="FitsQuery"/>,
     /// <see cref="HasSpare"/>, <see cref="TryReserveSpare"/>), and a refusal records it.</summary>
-    private static long QueryLimit(QueryBudget query, Figures budget) => Math.Min(budget.Query, query.MaxBytes) + query.AllowedBytes;
+    private static long QueryLimit(QueryBudget query, Figures budget) =>
+        query.Baseline is not null ? budget.Baseline : Math.Min(budget.Query, query.MaxBytes) + query.AllowedBytes;
 
     /// <summary>The query's limit now (<see cref="QueryLimit(QueryBudget, Figures)"/>): the truncation note's figure when no
     /// stopped figure is recorded.</summary>
@@ -681,6 +701,19 @@ internal sealed partial class ResultStore
                 return false;
             }
         }
+        var baseline = query.Baseline;
+        if (baseline is not null)
+        {
+            if (Interlocked.Add(ref baseline.used, bytes) > budget.Baseline)
+            {
+                Interlocked.Add(ref baseline.used, -bytes);
+                Interlocked.Add(ref query.used, -bytes);
+                query.Refused(budget.Baseline);
+                refusedBytes = budget.Baseline;
+                reason = TruncationReason.GlobalBudget;
+                return false;
+            }
+        }
         for (var current = Interlocked.Read(ref used); ; current = Interlocked.Read(ref used))
         {
             if (current + bytes > budget.Global)
@@ -693,6 +726,7 @@ internal sealed partial class ResultStore
                     Interlocked.Add(ref liveUsed, -bytes);
                     Interlocked.Add(ref live.used, -bytes);
                 }
+                if (baseline is not null) Interlocked.Add(ref baseline.used, -bytes);
                 reason = TruncationReason.GlobalBudget;
                 return false;
             }
@@ -750,6 +784,7 @@ internal sealed partial class ResultStore
             Interlocked.Add(ref liveUsed, bytes);
             Interlocked.Add(ref live.used, bytes);
         }
+        if (query.Baseline is { } baseline) Interlocked.Add(ref baseline.used, bytes);
     }
 
     public void Return(QueryBudget query, long bytes)
@@ -762,7 +797,11 @@ internal sealed partial class ResultStore
             Interlocked.Add(ref liveUsed, -bytes);
             Interlocked.Add(ref live.used, -bytes);
         }
-        else if (bytes > 0) RoomChanged();
+        else
+        {
+            if (query.Baseline is { } baseline) Interlocked.Add(ref baseline.used, -bytes);
+            if (bytes > 0) RoomChanged();
+        }
     }
 
     public bool IsSystemMemoryLow()
@@ -1035,7 +1074,7 @@ internal sealed partial class ResultStore
         List<ResultView> dropped;
         lock (gate)
         {
-            foreach (var id in resultIds) if (sets.Remove(id, out var set)) released.Add(set);
+            foreach (var id in resultIds) if (sets.Remove(id, out var set)) { baselines.Remove(id); released.Add(set); }
             dropped = DropViewsLocked(released);
         }
         return Free(released, dropped);
@@ -1051,7 +1090,7 @@ internal sealed partial class ResultStore
         lock (gate)
         {
             released = [.. sets.Values.Where(match)];
-            foreach (var set in released) sets.Remove(set.ResultId);
+            foreach (var set in released) { sets.Remove(set.ResultId); baselines.Remove(set.ResultId); }
             dropped = DropViewsLocked(released);
         }
         return Free(released, dropped);

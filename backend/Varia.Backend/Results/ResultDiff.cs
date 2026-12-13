@@ -239,7 +239,7 @@ internal sealed class RowAccess
                 if (uses.Count == cap) break;
                 uses.Add(page);
             }
-            ahead = PageAhead.TryStart(rooms.Set, access.pages, [.. uses], rooms.Length, access.columns, token);
+            ahead = PageAhead.TryStart(rooms.Set, access.pages, [.. uses], rooms.Length, access.columns, token, rooms.ChargeBudget);
         }
 
         public PageView At(long row, out int index) => At(row, out index, out _);
@@ -259,7 +259,7 @@ internal sealed class RowAccess
         /// operation unpacked the result in place (all of it at once), so nothing is left to unpack.</summary>
         public void YieldAhead()
         {
-            if (ahead is null || (rooms!.Set.HasSpare && rooms.Set.HasPacked)) return;
+            if (ahead is null || (rooms!.HasSpare && rooms.Set.HasPacked)) return;
             ahead.Dispose();
             aheadBefore += ahead.Unpacked;
             ahead = null;
@@ -367,7 +367,7 @@ internal static class ResultDiffer
     /// <see cref="CellChunk"/> cells at a time, beyond the <see cref="WorkingBytes"/> the caller reserved; a refusal fails
     /// the diff with TOO_LARGE, since every value of two wide results can differ.</summary>
     public static DiffModel Compare(ResultSetBuffer left, StoredPage[] leftPages, ResultSetBuffer right, StoredPage[] rightPages, bool exact, CancellationToken token,
-        Func<long, bool>? reserve = null, DiffStages? stages = null, DiffMatch? match = null)
+        Func<long, bool>? reserve = null, DiffStages? stages = null, DiffMatch? match = null, QueryBudget? workBudget = null)
     {
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         match ??= DiffMatch.Auto;
@@ -398,9 +398,9 @@ internal static class ResultDiffer
         long[] leftIds = positional ? [] : new long[leftTotal];
         long[] rightIds = positional ? [] : new long[rightTotal];
         // Packed results are read fused: each reader unpacks the page it reads into a room of its own and both stay packed.
-        using var leftOwned = PageRooms.Over(leftPages, left.Wires.Count, () => new RequestException("TOO_LARGE", TooLarge));
+        using var leftOwned = PageRooms.Over(leftPages, left.Wires.Count, () => new RequestException("TOO_LARGE", TooLarge), chargeBudget: workBudget);
         var leftRooms = leftOwned;
-        using var rightRooms = PageRooms.Over(rightPages, right.Wires.Count, () => new RequestException("TOO_LARGE", TooLarge));
+        using var rightRooms = PageRooms.Over(rightPages, right.Wires.Count, () => new RequestException("TOO_LARGE", TooLarge), chargeBudget: workBudget);
         var mode = match.Mode;
         int[] keyPairs = [];
         var approximate = false;
@@ -459,10 +459,11 @@ internal static class ResultDiffer
         progress?.Phase("align", 0.85);
         var aligning = System.Diagnostics.Stopwatch.GetTimestamp();
         if (stages is not null) stages.Matching += aligning - matching;
-        if (leftRooms is not null && !Local(leftPages, rightMatch, token))
+        if (leftRooms is not null && ReferenceEquals(left.Budget, workBudget ?? left.Budget) && left.Budget.Baseline is null && !Local(leftPages, rightMatch, token))
         {
             // Read in the second result's order, the first result's rows would unpack a page for most rows: it is unpacked
             // in place instead, as before fused reads, its rooms given back first (refused: TOO_LARGE, changing nothing).
+            // Never unpacks a pinned baseline or another tab's result in place, so BaselineBudget / foreign budgets are never charged.
             leftOwned!.Dispose();
             leftRooms = null;
             if (!left.TryUnpackAll(token)) throw new RequestException("TOO_LARGE", TooLarge);
@@ -1024,10 +1025,11 @@ internal static class UnifiedDiff
     public static long Write(ResultSetBuffer set, ResultSetBuffer left, StoredPage[] leftPages, ResultSetBuffer right, StoredPage[] rightPages, DiffModel model, int context, CancellationToken token,
         string tooLarge = ResultDiffer.TooLarge, DiffStages? stages = null, DiffIndex.Builder? index = null, bool oneRow = false)
     {
-        using var leftPin = left.Pin();
-        using var rightPin = right.Pin();
-        using var leftRooms = PageRooms.Over(leftPages, left.Wires.Count, () => new RequestException("TOO_LARGE", tooLarge));
-        using var rightRooms = PageRooms.Over(rightPages, right.Wires.Count, () => new RequestException("TOO_LARGE", tooLarge));
+        var (first, second) = left.ResultId < right.ResultId ? (left, right) : (right, left);
+        using var firstPin = first.Pin();
+        using var secondPin = second.Pin();
+        using var leftRooms = PageRooms.Over(leftPages, left.Wires.Count, () => new RequestException("TOO_LARGE", tooLarge), chargeBudget: set.Budget);
+        using var rightRooms = PageRooms.Over(rightPages, right.Wires.Count, () => new RequestException("TOO_LARGE", tooLarge), chargeBudget: set.Budget);
         using var leftReader = new RowAccess(leftPages, left.Wires.Count).Reader(leftRooms, ResultDiffer.LeftSlots);
         using var rightReader = new RowAccess(rightPages, right.Wires.Count).Reader(rightRooms, ResultDiffer.RightSlots);
         var sides = (Left: new Side(leftReader, model.Pairs, true, left.Lengths, right.Lengths),

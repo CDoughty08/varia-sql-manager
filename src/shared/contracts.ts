@@ -833,8 +833,10 @@ export interface SessionState { transactionCount: number; checked: boolean; /** 
 /** Orders each feature's memory reports. Results events and summaries share a sequence within a backend generation. */
 export interface MemoryOrder { generation: number; seq: number }
 /** One of the largest results a results.memory event names: its rows as read and what holds them now. `progress` (0 to
- *  100) only while it unpacks; `live` for a live view's table, which no Results tab names. */
-export interface ResultMemoryEntry { resultId: number; logicalBytes: number; storedBytes: number; state: 'raw' | 'partial' | 'packed' | 'unpacking'; progress?: number; live?: true }
+ *  100) only while it unpacks; `live` for a live view's table, `baseline` for a pinned baseline. */
+export interface ResultMemoryEntry { resultId: number; logicalBytes: number; storedBytes: number; state: 'raw' | 'partial' | 'packed' | 'unpacking'; progress?: number; live?: true; baseline?: true }
+/** One pinned baseline held in backend memory (at most 8), always reported separately from `largest` so small baselines stay visible. */
+export interface ResultMemoryBaseline { resultId: number; label: string; rows: number; logicalBytes: number; storedBytes: number; state: 'raw' | 'partial' | 'packed' | 'unpacking'; createdAt: number }
 /** The page codec's counters since the backend started; times in microseconds. `name` and `level` only while compression is on. */
 export interface ResultCodecCounters {
   name?: string; level?: number; pagesPacked: number; pagesUnpacked: number; packInputBytes: number; packMicroseconds: number
@@ -842,12 +844,18 @@ export interface ResultCodecCounters {
 }
 /** What the result store holds, with each results.memory event (the Memory panel's Nerd metrics). `logicalBytes` is the rows as
  *  read, `storedBytes` what holds them (raw plus compressed pages); `compressedBytes` the packed pages, which hold
- *  `packedLogicalBytes` of rows; `cacheBytes` the decompressed pages kept for reads. `largest` is largest as read first. */
+ *  `packedLogicalBytes` of rows; `cacheBytes` the decompressed pages kept for reads. `largest` is largest as read first.
+ *  `baselines` lists every pinned baseline (up to 8) independently of `largest`. */
 export interface ResultMemoryDetail {
   logicalBytes: number; storedBytes: number; compressedBytes: number; packedLogicalBytes: number; cacheBytes: number
   largest: ResultMemoryEntry[]; codec: ResultCodecCounters; heap: { committedBytes: number; freeBytes: number }
   /** Windowed BigQuery results' block caches (docs/bigquery.md, Blocks), part of the global budget. */
   windowCacheBytes?: number
+  /** Every pinned baseline (at most 8), always included regardless of size. */
+  baselines?: ResultMemoryBaseline[]
+  /** Bytes currently held by pinned baselines and the baseline budget cap (25% of globalBytes). */
+  baselineUsedBytes?: number
+  baselineLimitBytes?: number
 }
 /** What every connection's Search Objects index holds, with each explorer.index.memory event (the Memory panel's Nerd
  *  metrics). Objects and definitions count each held table once (a shared resource set once): `definitions` and
@@ -997,13 +1005,22 @@ export interface ResultsFindRowsParams { resultId: number; ids: number[]; viewId
 /** `positions` ascend; `marks[k]` is the index in `ids` of position k's identity; `truncated`, that more rows matched
  *  than `limits.identity.maxMatches`. */
 export interface ResultsFindRowsResult { positions: number[]; marks: number[]; truncated: boolean; rows: number }
-/** results.diff: compares two complete results of the same query, `left` the earlier and `right` the later, and stores
- *  the unified diff as a new result of that query. `context`: unchanged rows shown around each change (default 1; -1 for
- *  all); `exact`: text compared character for character instead of by collation. `layout`: `unified` (default: a changed
- *  entry as a − row and a + row) or `entry` (one row an entry, each pair's old value in a previous-value column; at most
- *  `limits.diff.maxEntryPairs` pairs). `replaces`: a comparison of the same two inputs (either order) this one replaces,
- *  whose whole charge raises the query's memory limit while both are held. */
-export interface ResultsDiffParams { left: number; right: number; exact?: boolean; context?: number; match?: DiffMatch; layout?: DiffLayout; replaces?: number }
+/** results.diff: compares two complete results (same query, cross-tab, or against a pinned baseline; `left` the earlier and
+ *  `right` the later) and stores the unified diff as a new result owned by `owner` (charging its query budget, never BaselineBudget).
+ *  `context`: unchanged rows shown around each change (default 1; -1 for all); `exact`: text compared character for character
+ *  instead of by collation. `layout`: `unified` (default: a changed entry as a − row and a + row) or `entry` (one row an entry,
+ *  each pair's old value in a previous-value column; at most `limits.diff.maxEntryPairs` pairs). `replaces`: a comparison of
+ *  the same two inputs (either order) this one replaces, whose whole charge raises the query's memory limit while both are held. */
+export interface ResultsDiffParams { left: number; right: number; exact?: boolean; context?: number; match?: DiffMatch; layout?: DiffLayout; replaces?: number; owner?: number }
+/** results.pinBaseline: clones a complete in-memory result into the bounded BaselineBudget (max 8, max 25% of globalBytes). */
+export interface ResultsPinBaselineParams { generation: number; resultId: number; label?: string }
+export interface ResultsPinBaselineResult { descriptor: ResultDescriptor; label: string; createdAt: number; sourceResultId: number; baselineUsedBytes: number; baselineLimitBytes: number }
+/** results.unpinBaseline: releases a pinned baseline by id. */
+export interface ResultsUnpinBaselineParams { generation: number; resultId: number }
+export interface ResultsUnpinBaselineResult { unpinned: boolean; usedBytes: number; baselineUsedBytes: number; baselineLimitBytes: number }
+/** results.renameBaseline: renames an active pinned baseline. */
+export interface ResultsRenameBaselineParams { generation: number; resultId: number; label: string }
+export interface ResultsRenameBaselineResult { resultId: number; label: string }
 /** A comparison's stored shape: two rows a change (`unified`) or one row an entry (`entry`). */
 export type DiffLayout = 'unified' | 'entry'
 /** How results.diff matches rows: `auto` (absent: the first unique key column, else whole rows), `position` (the n-th row
@@ -1279,6 +1296,12 @@ export interface RpcMethods {
    *  the backend's memory policy). `visible` is how many ids the backend's visible set holds; `applied` is false for a set
    *  older than one it already applied. */
   'results.visibility': { params: ResultsVisibilityParams; result: ResultsVisibilityResult }
+  /** Clones a complete in-memory result set into a bounded pinned baseline (max 8, max 25% globalBytes). */
+  'results.pinBaseline': { params: ResultsPinBaselineParams; result: ResultsPinBaselineResult }
+  /** Releases a pinned baseline and returns its budget. */
+  'results.unpinBaseline': { params: ResultsUnpinBaselineParams; result: ResultsUnpinBaselineResult }
+  /** Renames an active pinned baseline. */
+  'results.renameBaseline': { params: ResultsRenameBaselineParams; result: ResultsRenameBaselineResult }
   'explorer.children': { params: ExplorerChildrenParams; result: ExplorerChildrenResult }
   /** (Re)builds the connection's object index in backend memory; progress EVENTs, and Stop is varia:explorer-cancel. */
   'explorer.index': { params: ObjectIndexParams; result: ObjectIndexResult }
@@ -1727,6 +1750,12 @@ export interface VariaApi {
   transactionAction(params: TransactionActionParams): Promise<ApiResult<TransactionActionResult>>
   /** Tells the backend which results' grids are shown in any window (the whole set, replacing the last). */
   setResultVisibility(params: ResultsVisibilityParams): Promise<ApiResult<ResultsVisibilityResult>>
+  /** Pins a complete in-memory result set as an immutable baseline for cross-tab comparison. */
+  pinBaseline(params: ResultsPinBaselineParams): Promise<ApiResult<ResultsPinBaselineResult>>
+  /** Releases a pinned baseline by resultId. */
+  unpinBaseline(params: ResultsUnpinBaselineParams): Promise<ApiResult<ResultsUnpinBaselineResult>>
+  /** Renames a pinned baseline. */
+  renameBaseline(params: ResultsRenameBaselineParams): Promise<ApiResult<ResultsRenameBaselineResult>>
   getBackendState(): Promise<ApiResult<BackendState>>
   onBackendState(callback: (state: BackendState) => void): () => void
   /** The backend's explorer.index.changed events, validated by main; returns the unsubscribe. */

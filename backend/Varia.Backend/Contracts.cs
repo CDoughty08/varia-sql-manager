@@ -148,12 +148,17 @@ internal sealed record ResultsMemoryEvent(long UsedBytes, long GlobalBytes, long
 /// <summary>LogicalBytes is the rows as read (their uncompressed pages), StoredBytes what holds them now: raw pages plus
 /// compressed ones. CompressedBytes is the packed pages' size and PackedLogicalBytes the rows they hold; CacheBytes the
 /// decompressed pages kept for reads. Largest names at most <see cref="Results.ResultStore.MaxLargest"/> results, largest
-/// as read first.</summary>
+/// as read first. Baselines names every pinned baseline (at most <see cref="Results.ResultStore.MaxBaselines"/>),
+/// independently of Largest so small baselines are always visible in the Memory popover.</summary>
 internal sealed record ResultMemoryDetail(long LogicalBytes, long StoredBytes, long CompressedBytes, long PackedLogicalBytes, long CacheBytes,
-    IReadOnlyList<ResultMemoryEntry> Largest, ResultCodecCounters Codec, ManagedHeap Heap, long WindowCacheBytes = 0);
+    IReadOnlyList<ResultMemoryEntry> Largest, ResultCodecCounters Codec, ManagedHeap Heap, long WindowCacheBytes = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ResultMemoryBaseline>? Baselines = null,
+    long BaselineUsedBytes = 0, long BaselineLimitBytes = 0);
 /// <summary>State is "raw", "partial" (a pass stopped part way), "packed" or "unpacking"; Progress (0 to 100) only while unpacking. Live is true for a live
-/// view's table, which no Results tab names; left out otherwise.</summary>
-internal sealed record ResultMemoryEntry(uint ResultId, long LogicalBytes, long StoredBytes, string State, int? Progress = null, bool? Live = null);
+/// view's table, Baseline is true for a pinned baseline; left out otherwise.</summary>
+internal sealed record ResultMemoryEntry(uint ResultId, long LogicalBytes, long StoredBytes, string State, int? Progress = null, bool? Live = null, bool? Baseline = null);
+/// <summary>One pinned baseline held in the result store (<see cref="Results.ResultStore.MaxBaselines"/> at most).</summary>
+internal sealed record ResultMemoryBaseline(uint ResultId, string Label, long Rows, long LogicalBytes, long StoredBytes, string State, long CreatedAt);
 /// <summary>The page codec's counters since the backend started. Name and Level are left out while compression is off.
 /// Times are in microseconds; LastUnpackMicroseconds is the last operation that unpacked a result (0 before one).</summary>
 internal sealed record ResultCodecCounters(string? Name, int? Level, long PagesPacked, long PagesUnpacked, long PackInputBytes, long PackMicroseconds,
@@ -343,13 +348,24 @@ internal sealed record ResultsFindRowsArgs(uint ResultId, long[] Ids, uint? View
 /// <summary>Positions ascend; Marks[k] is the index in Ids of position k's identity. Truncated: more than 100,000 rows matched
 /// and only the first are listed.</summary>
 internal sealed record ResultsFindRowsResult(long[] Positions, int[] Marks, bool Truncated, long Rows);
-/// <summary>results.diff: compares two complete results of the same query (Left the earlier, Right the later) and stores
-/// the unified diff as a new result of that query (UnifiedDiff). Context is how many unchanged rows show around each change
+/// <summary>results.diff: compares two complete results (same query, cross-tab, or against a pinned baseline; Left the
+/// earlier, Right the later) and stores the unified diff as a new derived result of the owning query budget (UnifiedDiff).
+/// Owner names which of Left or Right owns the comparison (charging its query budget, never BaselineBudget); absent defaults
+/// to the non-baseline side (or Left when neither is a baseline). Context is how many unchanged rows show around each change
 /// (-1: all); Exact compares text character for character instead of by collation. Layout is "unified" (absent: two rows a
 /// change) or "entry" (one row an entry, its old values in previous-value columns; at most UnifiedDiff.MaxEntryPairs pairs).
 /// Replaces names a comparison of the same two results (either order) that this one replaces: while it is written the
 /// query's limit is raised by that comparison's whole charge (ResultStore.Allow).</summary>
-internal sealed record ResultsDiffArgs(uint Left, uint Right, bool Exact = false, int Context = 1, DiffMatchArgs? Match = null, string? Layout = null, uint? Replaces = null);
+internal sealed record ResultsDiffArgs(uint Left, uint Right, bool Exact = false, int Context = 1, DiffMatchArgs? Match = null, string? Layout = null, uint? Replaces = null, uint? Owner = null);
+/// <summary>results.pinBaseline: clones a complete in-memory query result into a dedicated bounded BaselineBudget.</summary>
+internal sealed record ResultsPinBaselineArgs(uint ResultId, int Generation, string? Label = null);
+internal sealed record ResultsPinBaselineResult(ResultDescriptor Descriptor, string Label, long CreatedAt, uint SourceResultId, long BaselineUsedBytes, long BaselineLimitBytes);
+/// <summary>results.unpinBaseline: releases a pinned baseline by id.</summary>
+internal sealed record ResultsUnpinBaselineArgs(uint ResultId, int Generation);
+internal sealed record ResultsUnpinBaselineResult(bool Unpinned, long UsedBytes, long BaselineUsedBytes, long BaselineLimitBytes);
+/// <summary>results.renameBaseline: renames an existing pinned baseline.</summary>
+internal sealed record ResultsRenameBaselineArgs(uint ResultId, int Generation, string Label);
+internal sealed record ResultsRenameBaselineResult(uint ResultId, string Label);
 /// <summary>How results.diff matches rows: Mode "auto" (absent: auto), "position", "rows", or "columns" with 1 to 16
 /// distinct pair indexes (ResultDiffer.MaxKeyColumns).</summary>
 internal sealed record DiffMatchArgs(string Mode, int[]? Columns = null);

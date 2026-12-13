@@ -3,13 +3,12 @@ import type { Disposable, ExternalStore } from '../core/types'
 import { pairColumns, type ColumnPairing } from './compare-pairing'
 import { DerivedJobs } from './derived-jobs'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
-import type { DiffKindName, DiffLayout, DiffMatch, DiffMatchUsed, ResultColumn, ResultsDiffResult } from '../../../shared/contracts'
-import type { DiffGridControls, EntryKey, ResultSetEntry, ResultsService, SourceRef, TabResults } from './ResultsService'
-import { comparedNames, comparisonColumns, comparisonName, entryNumber, entryOf, hasMultiSummary, resultLimits, setKey, slotOf, summaryEntryKey, targetOfEntry } from './ResultsService'
-import { ResultError } from './ResultClient'
+import type { DiffKindName, DiffLayout, DiffMatch, DiffMatchUsed, ResultColumn, ResultDescriptor, ResultsDiffResult, VariaApi } from '../../../shared/contracts'
+import type { DiffGridControls, EntryKey, ExternalSourceRef, ResultSetEntry, ResultsService, SourceRef, TabResults } from './ResultsService'
+import { comparedNames, comparisonColumns, comparisonName, entryName, entryNumber, entryOf, hasMultiSummary, resultLimits, setKey, slotOf, summaryEntryKey, targetOfEntry } from './ResultsService'
+import { ResultError, type ResultClient, type ResultHandle } from './ResultClient'
 import { formatCount } from './status'
 import { landingFor, noneShownText, noPartnerText, partnerHiddenText, partnerKind, positionText, rowUnits, stepWithin, type DiffUnit } from '../grid/diff-navigation'
-import type { ResultHandle } from './ResultClient'
 
 /** What a diff set compared, for its grid's strip. */
 export interface CompareInfo {
@@ -96,6 +95,51 @@ export interface ComparePicker {
   /** The failure is a refusal of All rows for memory (DIFF_ROWS_TOO_LARGE): the popover offers Show changes only. */
   readonly refusedRows?: boolean
 }
+/** A pinned baseline kept under the backend's dedicated bounded BaselineBudget (max 8, max 25% GlobalBytes). */
+export interface PinnedBaseline {
+  readonly resultId: number
+  readonly generation: number
+  readonly label: string
+  readonly rows: number
+  readonly bytesStored: number
+  readonly createdAt: number
+  readonly sourceResultId: number
+  readonly descriptor: ResultDescriptor
+  readonly handle: ResultHandle
+}
+export const maxPinnedBaselines = 8
+export const baselineKey = (resultId: number): EntryKey => `baseline:${resultId}`
+export const otherTabKey = (tabId: string, entryKey: EntryKey): EntryKey => `tab:${tabId}:${entryKey}`
+
+/** A resolved comparison side: either a local Table in the current tab, a Pinned Baseline, or a Table in another open tab. */
+export interface CompareSide {
+  readonly id: EntryKey
+  readonly kind: 'sameTab' | 'baseline' | 'otherTab'
+  readonly entry: ResultSetEntry
+  readonly baseline?: PinnedBaseline
+  readonly tabId?: string
+  readonly tabName?: string
+  readonly name: string
+  readonly external?: ExternalSourceRef
+}
+
+/** A pinned baseline offered by the Compare popover with how its columns pair with the active Table. */
+export interface CompareBaselineTarget { readonly id: EntryKey; readonly baseline: PinnedBaseline; readonly pairing: ColumnPairing }
+/** An open Table in another query tab offered by the Compare popover. */
+export interface CompareOtherTabTarget { readonly id: EntryKey; readonly tabId: string; readonly tabName: string; readonly entry: ResultSetEntry; readonly pairing: ColumnPairing }
+/** A windowed BigQuery result in another tab, listed as disabled with a "Load result into memory first" action. */
+export interface CompareRemoteOtherTabTarget { readonly id: EntryKey; readonly tabId: string; readonly tabName: string; readonly entry: ResultSetEntry }
+
+/** Floating Pin as Baseline popover state for a tab's result. */
+export interface PinBaselinePicker {
+  readonly tabId: string
+  readonly queryId: string
+  readonly entryKey: EntryKey
+  readonly anchor: CompareAnchor
+  readonly defaultLabel: string
+  readonly error?: string
+}
+
 /** A comparison's latest announcement (its live region): the sentence and a counter that only grows, so the same sentence
  *  said twice is read out twice. */
 export interface CompareAnnouncement { readonly text: string; readonly at: number }
@@ -104,6 +148,10 @@ export interface CompareSnapshot {
   readonly info: ReadonlyMap<string, CompareInfo>
   /** The open pickers (popovers), by tab. */
   readonly pickers: Readonly<Record<string, ComparePicker>>
+  /** Active pinned baselines in the current backend generation (at most 8). */
+  readonly baselines: readonly PinnedBaseline[]
+  /** Open Pin as Baseline popover, if any. */
+  readonly pinPicker?: PinBaselinePicker
   /** The comparisons running, by tab: first runs as `pairId(old, new)`, changes of a comparison as `replaceId(key)`. */
   readonly running: Readonly<Record<string, readonly string[]>>
   /** What a comparison says of its last change that did not publish (a failure, a cancel, an input closed), by its entry
@@ -211,7 +259,9 @@ interface Running {
   cancelled?: boolean
 }
 
-type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'replaceComparison' | 'discard' | 'notify' | 'focusEntry' | 'operations' | 'sortOf' | 'setKindFilter' | 'comparing'> & Partial<Pick<ResultsService, 'diffControls' | 'columnLayout'>>
+type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'replaceComparison' | 'discard' | 'notify' | 'focusEntry' | 'operations' | 'sortOf' | 'setKindFilter' | 'comparing'> & Partial<Pick<ResultsService, 'diffControls' | 'columnLayout' | 'setBaselineChecker' | 'refreshComparing'>>
+type BaselineApi = Pick<VariaApi, 'pinBaseline' | 'unpinBaseline' | 'renameBaseline'>
+type BaselineClient = Pick<ResultClient, 'open' | 'onGeneration'>
 /** A move between a comparison's differences: its entry and details, its mounted grid, the handle the grid shows, and the
  *  signal a newer move aborts. */
 interface DiffTarget { readonly entry: ResultSetEntry; readonly grid: DiffGridControls; readonly handle: ResultHandle; readonly info: CompareInfo; readonly abort: AbortController }
@@ -233,6 +283,9 @@ export type CarryHighlights = (tabId: string, key: EntryKey, o: { readonly prune
  */
 export class CompareService extends SnapshotStore<CompareSnapshot> implements Disposable {
   private readonly results: Results
+  private readonly api: Partial<BaselineApi> | undefined
+  private readonly client: BaselineClient | undefined
+  private readonly documentName: (tabId: string) => string | undefined
   private readonly jobs: DerivedJobs
   /** New results other services are building for a tab's current run (first Pivots), counted against its 1,000. */
   private readonly elsewhere: (tabId: string) => number
@@ -244,6 +297,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   /** Diffs added whose run has yet to publish them, so a sync before that publish keeps their details. */
   private readonly fresh = new Map<string, { readonly tabId: string; readonly queryId: string }>()
   private readonly unsubscribe: () => void
+  private readonly unsubscribeGeneration: Disposable | undefined
   /** The layout a new comparison is written in (`queryResults.compare.layout`). */
   private readonly layout: () => DiffLayout
   private readonly carry: CarryHighlights | undefined
@@ -270,16 +324,21 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   /** Each comparison's moves between differences, run one after another so a quick repeat starts where the last landed. */
   private readonly moves = new Map<EntryKey, { readonly done: Promise<void>; readonly waiting: number }>()
 
-  constructor(results: Results, o: { jobs?: DerivedJobs; adding?: (tabId: string) => number; layout?: () => DiffLayout; rows?: () => CompareRows; carry?: CarryHighlights } = {}) {
-    super({ info: new Map(), pickers: {}, running: {}, notices: new Map(), announcements: new Map(), refused: new Set(), dismissed: new Map(), actionable: {}, positions: new Map() })
+  constructor(results: Results, o: { jobs?: DerivedJobs; adding?: (tabId: string) => number; layout?: () => DiffLayout; rows?: () => CompareRows; carry?: CarryHighlights; api?: Partial<BaselineApi>; client?: BaselineClient; documentName?: (tabId: string) => string | undefined } = {}) {
+    super({ info: new Map(), pickers: {}, baselines: [], running: {}, notices: new Map(), announcements: new Map(), refused: new Set(), dismissed: new Map(), actionable: {}, positions: new Map() })
     this.results = results
+    this.api = o.api
+    this.client = o.client
+    this.documentName = o.documentName ?? (() => undefined)
     this.jobs = o.jobs ?? new DerivedJobs()
     this.elsewhere = o.adding ?? (() => 0)
     this.layout = o.layout ?? (() => 'entry')
     this.rows = o.rows ?? (() => 'all')
     this.carry = o.carry
+    this.results.setBaselineChecker?.((id, set) => this.hasBaseline(id, set))
     this.unsubscribe = results.subscribe(() => this.sync())
     this.unsubscribeFocus = results.comparing.subscribe(() => this.refreshToggles())
+    this.unsubscribeGeneration = this.client?.onGeneration(generation => this.clearStaleBaselines(generation))
     this.subscribe(() => this.refreshToggles())
   }
 
@@ -312,7 +371,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       for (const item of items.values()) {
         if (item.abort.signal.aborted) continue
         const gone = tab?.queryId !== item.queryId
-        const closed = gone ? undefined : [item.old, item.neu].find(key => !entryOf(tab.sets, key))
+        const closed = gone ? undefined : [item.old, item.neu].find(key => !this.resolveSide(tabId, key))
         if (!gone && closed === undefined && (item.replaces === undefined || entryOf(tab.sets, item.replaces))) continue
         item.abort.abort()
         // A change cancelled because an input closed says so on the comparison, which stays readable (D10).
@@ -329,7 +388,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     let nextActionable: Record<string, ActionableNotice> | undefined
     for (const [tabId, notice] of Object.entries(actionable)) {
       const tab = snapshot[tabId]
-      if (tab && tab.queryId === notice.queryId && tab.status !== 'closed' && openEntry(tab, notice.old) && openEntry(tab, notice.neu)) continue
+      if (tab && tab.queryId === notice.queryId && tab.status !== 'closed' && this.resolveSide(tabId, notice.old) && this.resolveSide(tabId, notice.neu)) continue
       nextActionable ??= { ...actionable }
       delete nextActionable[tabId]
     }
@@ -357,21 +416,281 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const pickers = this.getSnapshot().pickers
     let next: Record<string, ComparePicker> | undefined
     for (const [tabId, picker] of Object.entries(pickers)) {
-      const kept = this.keep(snapshot[tabId], picker)
+      const kept = this.keep(tabId, snapshot[tabId], picker)
       if (kept === picker) continue
       next ??= { ...pickers }
       if (kept) next[tabId] = kept
       else delete next[tabId]
     }
     if (next) this.publish({ ...this.getSnapshot(), pickers: next })
+    const pinPicker = this.getSnapshot().pinPicker
+    if (pinPicker) {
+      const pinTab = snapshot[pinPicker.tabId]
+      const pinEntry = entryOf(pinTab?.sets, pinPicker.entryKey)
+      if (!pinTab || pinTab.status === 'running' || pinTab.status === 'closed' || pinTab.queryId !== pinPicker.queryId || !comparableTable(pinTab, pinEntry)) {
+        this.closePinPicker()
+      }
+    }
   }
 
   /** The popover as the tab's results now allow: gone once its run or its Table is, without a target that closed. */
-  private keep(tab: TabResults | undefined, picker: ComparePicker): ComparePicker | undefined {
+  private keep(tabId: string, tab: TabResults | undefined, picker: ComparePicker): ComparePicker | undefined {
     if (!tab || tab.status === 'running' || tab.status === 'closed' || tab.queryId !== picker.queryId) return undefined
     const active = entryOf(tab.sets, picker.active)
     if (!comparableTable(tab, active)) return undefined
-    return picker.target === undefined || this.offers(tab, active, entryOf(tab.sets, picker.target)) ? picker : withoutTarget(picker)
+    if (picker.target === undefined) return picker
+    const targetSide = this.resolveTarget(tabId, active, picker.target)
+    return targetSide ? picker : withoutTarget(picker)
+  }
+
+  /** Whether a pinned baseline with `resultId` (and optional matching `set` key) is currently held. */
+  hasBaseline(resultId: number, set?: string): boolean {
+    const found = this.getSnapshot().baselines.find(item => item.resultId === resultId)
+    return !!found && (set === undefined || setKey(found.descriptor) === set)
+  }
+
+  /** Active pinned baseline by backend resultId, if any. */
+  baselineById(resultId: number): PinnedBaseline | undefined {
+    return this.getSnapshot().baselines.find(item => item.resultId === resultId)
+  }
+
+  /** Clears stale baselines when the backend restarts into a new generation. */
+  clearStaleBaselines(generation: number): void {
+    const current = this.getSnapshot().baselines
+    const kept = current.filter(item => item.generation === generation)
+    if (kept.length === current.length) return
+    for (const gone of current) if (gone.generation !== generation) gone.handle.dispose()
+    this.publish({ ...this.getSnapshot(), baselines: kept })
+    this.results.refreshComparing?.()
+    this.sync()
+  }
+
+  /** Whether a grid entry can be pinned as a baseline; explicitly gates windowed BigQuery results (`REMOTE_RESULT`). */
+  canPinBaseline(tabId: string, key?: EntryKey): { readonly ok: true; readonly entry: ResultSetEntry } | { readonly ok: false; readonly remote?: true; readonly reason: string } {
+    const tab = this.results.getSnapshot()[tabId]
+    if (!tab || tab.bare || tab.status === 'running' || tab.status === 'closed') return { ok: false, reason: 'Run a query to pin a result as a baseline.' }
+    const entry = key !== undefined && key !== summaryEntryKey ? entryOf(tab.sets, key) : undefined
+    if (!entry || entry.descriptor.kind !== 'rows' || slotOf(tab, entry.key)?.view !== 'table') return { ok: false, reason: 'Only a query result table can be pinned as a baseline.' }
+    const snapshot = entry.handle.getSnapshot()
+    if (snapshot.residence === 'remote') return { ok: false, remote: true, reason: 'Load result into memory first.' }
+    if (snapshot.state !== 'complete') return { ok: false, reason: 'Wait for the result to finish loading before pinning.' }
+    if (this.getSnapshot().baselines.length >= maxPinnedBaselines) return { ok: false, reason: `Maximum of ${maxPinnedBaselines} pinned baselines reached. Unpin one to pin another.` }
+    return { ok: true, entry }
+  }
+
+  defaultBaselineLabel(tabId: string, entry: ResultSetEntry): string {
+    const doc = this.documentName(tabId)?.replace(/\.sql$/i, '').trim()
+    const base = entryName(entry)
+    const combined = doc ? `${doc} · ${base}` : base
+    return combined.slice(0, 128)
+  }
+
+  openPinPicker(tabId: string, key: EntryKey, anchor: CompareAnchor = 'grid'): void {
+    const check = this.canPinBaseline(tabId, key)
+    const tab = this.results.getSnapshot()[tabId]
+    if (!tab || !check.ok) return
+    this.close(tabId)
+    this.publish({
+      ...this.getSnapshot(),
+      pinPicker: { tabId, queryId: tab.queryId, entryKey: key, anchor, defaultLabel: this.defaultBaselineLabel(tabId, check.entry) }
+    })
+  }
+
+  closePinPicker(): void {
+    if (!this.getSnapshot().pinPicker) return
+    const next = { ...this.getSnapshot() }
+    delete (next as { pinPicker?: PinBaselinePicker }).pinPicker
+    this.publish(next)
+  }
+
+  /** Pins a complete in-memory Table result as an immutable baseline in backend BaselineBudget. */
+  async pinBaseline(tabId: string, key: EntryKey, label?: string): Promise<{ readonly baseline: PinnedBaseline } | { readonly error: string; readonly code?: string }> {
+    const check = this.canPinBaseline(tabId, key)
+    if (!check.ok) return { error: check.reason, ...check.remote ? { code: 'REMOTE_RESULT' } : {} }
+    const { entry } = check
+    if (!this.api?.pinBaseline || !this.client) return { error: 'Baseline pinning is not available.' }
+    const trimmed = label?.trim()
+    const res = await this.api.pinBaseline({ generation: entry.descriptor.generation, resultId: entry.descriptor.resultId, ...trimmed ? { label: trimmed } : {} })
+    if (!res.ok) {
+      if (this.getSnapshot().pinPicker?.entryKey === key) {
+        this.publish({ ...this.getSnapshot(), pinPicker: { ...this.getSnapshot().pinPicker!, error: res.error } })
+      }
+      return { error: res.error, ...res.code ? { code: res.code } : {} }
+    }
+    const { descriptor, label: resolvedLabel, createdAt, sourceResultId } = res.value
+    const handle = this.client.open(descriptor)
+    const baseline: PinnedBaseline = {
+      resultId: descriptor.resultId,
+      generation: descriptor.generation,
+      label: resolvedLabel,
+      rows: descriptor.rowsAvailable,
+      bytesStored: descriptor.bytesStored,
+      createdAt,
+      sourceResultId,
+      descriptor,
+      handle
+    }
+    const baselines = [...this.getSnapshot().baselines.filter(item => item.resultId !== baseline.resultId), baseline]
+    const next = { ...this.getSnapshot(), baselines }
+    if (next.pinPicker?.entryKey === key) delete (next as { pinPicker?: PinBaselinePicker }).pinPicker
+    this.publish(next)
+    this.results.refreshComparing?.()
+    return { baseline }
+  }
+
+  /** Unpins and releases a baseline by backend resultId (works even if triggered from Memory popover after reload). */
+  async unpinBaseline(resultId: number, generation?: number): Promise<boolean> {
+    const existing = this.baselineById(resultId)
+    const gen = generation ?? existing?.generation
+    if (!this.api?.unpinBaseline || gen === undefined) return false
+    const res = await this.api.unpinBaseline({ generation: gen, resultId })
+    if (!res.ok) return false
+    if (existing) {
+      existing.handle.dispose()
+      const baselines = this.getSnapshot().baselines.filter(item => item.resultId !== resultId)
+      this.publish({ ...this.getSnapshot(), baselines })
+      this.results.refreshComparing?.()
+      this.sync()
+    }
+    return res.value.unpinned
+  }
+
+  /** Unpins all currently held baselines. */
+  async unpinAllBaselines(ids?: readonly number[], generation?: number): Promise<void> {
+    const targets = ids
+      ? ids.map(resultId => ({ resultId, generation: generation ?? this.baselineById(resultId)?.generation }))
+      : this.getSnapshot().baselines.map(item => ({ resultId: item.resultId, generation: item.generation }))
+    for (const target of targets) {
+      if (target.generation !== undefined) await this.unpinBaseline(target.resultId, target.generation)
+    }
+  }
+
+  /** Renames an active pinned baseline. */
+  async renameBaseline(resultId: number, label: string, generation?: number): Promise<{ readonly label: string } | { readonly error: string }> {
+    const trimmed = label.trim()
+    if (!trimmed) return { error: 'Baseline label cannot be empty.' }
+    const existing = this.baselineById(resultId)
+    const gen = generation ?? existing?.generation
+    if (!this.api?.renameBaseline || gen === undefined) return { error: 'Baseline rename is not available.' }
+    const res = await this.api.renameBaseline({ generation: gen, resultId, label: trimmed })
+    if (!res.ok) return { error: res.error }
+    if (existing) {
+      const baselines = this.getSnapshot().baselines.map(item => item.resultId === resultId ? { ...item, label: res.value.label } : item)
+      this.publish({ ...this.getSnapshot(), baselines })
+    }
+    return { label: res.value.label }
+  }
+
+  /** Matching pinned baselines for a Table (same backend generation, sharing 1..maxPairs columns). */
+  baselineTargetsOf(tabId: string, key: EntryKey): readonly CompareBaselineTarget[] {
+    const tab = this.results.getSnapshot()[tabId]
+    const active = entryOf(tab?.sets, key)
+    if (!tab || tab.bare || tab.status === 'running' || tab.status === 'closed' || !comparableTable(tab, active)) return []
+    const targets: CompareBaselineTarget[] = []
+    for (const baseline of this.getSnapshot().baselines) {
+      if (baseline.generation !== active.descriptor.generation) continue
+      const pairing = pairColumns(baseline.descriptor.columns, active.descriptor.columns)
+      if (pairing.pairs.length === 0 || pairing.pairs.length > maxPairs) continue
+      targets.push({ id: baselineKey(baseline.resultId), baseline, pairing })
+    }
+    return targets
+  }
+
+  /** Matching open Tables in OTHER query tabs (same backend generation, complete in-memory rows, sharing 1..maxPairs columns). */
+  otherTabTargetsOf(tabId: string, key: EntryKey): readonly CompareOtherTabTarget[] {
+    const snapshot = this.results.getSnapshot()
+    const tab = snapshot[tabId]
+    const active = entryOf(tab?.sets, key)
+    if (!tab || tab.bare || tab.status === 'running' || tab.status === 'closed' || !comparableTable(tab, active)) return []
+    const targets: CompareOtherTabTarget[] = []
+    for (const [otherTabId, otherTab] of Object.entries(snapshot)) {
+      if (otherTabId === tabId || otherTab.bare || otherTab.status === 'running' || otherTab.status === 'closed') continue
+      const tabName = this.documentName(otherTabId) ?? otherTabId
+      for (const group of otherTab.groups) {
+        const entry = group.table.entry
+        if (entry.descriptor.generation !== active.descriptor.generation || !comparableTable(otherTab, entry)) continue
+        const pairing = pairColumns(entry.descriptor.columns, active.descriptor.columns)
+        if (pairing.pairs.length === 0 || pairing.pairs.length > maxPairs) continue
+        targets.push({ id: otherTabKey(otherTabId, entry.key), tabId: otherTabId, tabName, entry, pairing })
+      }
+    }
+    return targets
+  }
+
+  /** Windowed BigQuery results in other tabs (same generation, sharing at least one column) so the Compare popover can
+   *  display them disabled with a "Load result into memory first" action. */
+  remoteOtherTabTargetsOf(tabId: string, key: EntryKey): readonly CompareRemoteOtherTabTarget[] {
+    const snapshot = this.results.getSnapshot()
+    const tab = snapshot[tabId]
+    const active = entryOf(tab?.sets, key)
+    if (!tab || tab.bare || tab.status === 'running' || tab.status === 'closed' || !comparableTable(tab, active)) return []
+    const targets: CompareRemoteOtherTabTarget[] = []
+    for (const [otherTabId, otherTab] of Object.entries(snapshot)) {
+      if (otherTabId === tabId || otherTab.bare || otherTab.status === 'running' || otherTab.status === 'closed') continue
+      const tabName = this.documentName(otherTabId) ?? otherTabId
+      for (const group of otherTab.groups) {
+        const entry = group.table.entry
+        const snap = entry.handle.getSnapshot()
+        if (entry.descriptor.generation !== active.descriptor.generation || entry.descriptor.kind !== 'rows' || snap.state !== 'complete' || snap.residence !== 'remote') continue
+        const pairing = pairColumns(entry.descriptor.columns, active.descriptor.columns)
+        if (pairing.pairs.length === 0 || pairing.pairs.length > maxPairs) continue
+        targets.push({ id: otherTabKey(otherTabId, entry.key), tabId: otherTabId, tabName, entry })
+      }
+    }
+    return targets
+  }
+
+  private resolveTarget(tabId: string, active: ResultSetEntry, targetId: EntryKey): { readonly side: CompareSide; readonly pairing: ColumnPairing } | undefined {
+    const snapshot = this.results.getSnapshot(), tab = snapshot[tabId]
+    if (!tab) return undefined
+    if (targetId.startsWith('baseline:')) {
+      const id = Number(targetId.slice('baseline:'.length))
+      const baseline = this.baselineById(id)
+      if (!baseline || baseline.generation !== active.descriptor.generation) return undefined
+      const pairing = pairColumns(baseline.descriptor.columns, active.descriptor.columns)
+      if (pairing.pairs.length === 0 || pairing.pairs.length > maxPairs) return undefined
+      return { side: baselineToSide(baseline), pairing }
+    }
+    if (targetId.startsWith('tab:')) {
+      const rest = targetId.slice('tab:'.length)
+      const sep = rest.indexOf(':')
+      if (sep <= 0) return undefined
+      const otherTabId = rest.slice(0, sep), otherKey = rest.slice(sep + 1)
+      const otherTab = snapshot[otherTabId]
+      const otherEntry = entryOf(otherTab?.sets, otherKey)
+      if (!otherTab || otherTab.bare || otherTab.status === 'running' || otherTab.status === 'closed' || !comparableTable(otherTab, otherEntry) || otherEntry.descriptor.generation !== active.descriptor.generation) return undefined
+      const pairing = pairColumns(otherEntry.descriptor.columns, active.descriptor.columns)
+      if (pairing.pairs.length === 0 || pairing.pairs.length > maxPairs) return undefined
+      const tabName = this.documentName(otherTabId) ?? otherTabId
+      return { side: otherTabToSide(otherTabId, tabName, otherEntry), pairing }
+    }
+    const localEntry = entryOf(tab.sets, targetId)
+    const pairing = this.offers(tab, active, localEntry)
+    if (!localEntry || !pairing) return undefined
+    return { side: localToSide(tabId, localEntry, tab.sets), pairing }
+  }
+
+  /** Resolves an arbitrary side key (local entry key, `baseline:<id>`, or `tab:<tabId>:<key>`) to a live CompareSide. */
+  private resolveSide(tabId: string, id: EntryKey): CompareSide | undefined {
+    const snapshot = this.results.getSnapshot()
+    if (id.startsWith('baseline:')) {
+      const resultId = Number(id.slice('baseline:'.length))
+      const baseline = this.baselineById(resultId)
+      return baseline ? baselineToSide(baseline) : undefined
+    }
+    if (id.startsWith('tab:')) {
+      const rest = id.slice('tab:'.length)
+      const sep = rest.indexOf(':')
+      if (sep <= 0) return undefined
+      const otherTabId = rest.slice(0, sep), otherKey = rest.slice(sep + 1)
+      const otherTab = snapshot[otherTabId]
+      const entry = otherTab && otherTab.status !== 'closed' ? openEntry(otherTab, otherKey) : undefined
+      if (!entry) return undefined
+      return otherTabToSide(otherTabId, this.documentName(otherTabId) ?? otherTabId, entry)
+    }
+    const tab = snapshot[tabId]
+    const entry = tab && tab.status !== 'closed' ? openEntry(tab, id) : undefined
+    return entry && tab ? localToSide(tabId, entry, tab.sets) : undefined
   }
 
   /** The Tables a Table can be compared with: the other groups' Tables of its run and backend generation that have every
@@ -449,7 +768,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
 
   /** Whether Compare with Previous Result is offered for a grid's set: it has a previous Table. */
   canCompare(tabId: string, key: EntryKey): boolean { return this.previousOf(tabId, key) !== undefined }
-  /** Whether Compare… is offered for a grid's set (or from Summary / Combined in a multi-server run). */
+  /** Whether Compare… is offered for a grid's set (or from Summary / Combined in a multi-server run):
+   *  enabled when comparable against another result in this tab, a pinned baseline, or an open result in another tab. */
   canPick(tabId: string, key?: EntryKey): boolean {
     const tab = this.results.getSnapshot()[tabId]
     if (!tab) return false
@@ -457,6 +777,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const entry = entryOf(tab.sets, key)
     if (entry?.descriptor.kind === 'combined') return this.defaultMultiPair(tabId, entry.descriptor.statementSlot ?? 0) !== undefined
     return this.targetsOf(tabId, key, { first: true }).length > 0
+      || this.baselineTargetsOf(tabId, key).length > 0
+      || this.otherTabTargetsOf(tabId, key).length > 0
   }
 
   /** Opens the popover on a Table (or from Summary / Combined in a multi-server run, auto-selecting Server 1 → Server 2
@@ -484,13 +806,16 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (ordinal === undefined) return
     const chosen = memory?.groups.get(ordinal)
     const targets = this.targetsOf(tabId, key)
+    const baselines = this.baselineTargetsOf(tabId, key)
+    const otherTabs = this.otherTabTargetsOf(tabId, key)
     const again = chosen ? targets.find(target => slotOf(tab, target.entry.key)?.group === chosen.targetOrdinal)?.entry : undefined
-    const target = again ?? this.previousOf(tabId, key) ?? targets[0]?.entry
-    const targetOrdinal = target ? slotOf(tab, target.key)?.group : undefined
-    const exactDefault = isCrossEnginePair(tab, target, entry)
+    const localTarget = again ?? this.previousOf(tabId, key) ?? targets[0]?.entry
+    const targetId = localTarget?.key ?? baselines[0]?.id ?? otherTabs[0]?.id
+    const targetOrdinal = localTarget ? slotOf(tab, localTarget.key)?.group : undefined
+    const exactDefault = localTarget ? isCrossEnginePair(tab, localTarget, entry) : false
     this.setPicker(tabId, {
       queryId: tab.queryId, anchor, ordinal, active: key,
-      ...target === undefined ? {} : { target: target.key }, ...targetOrdinal === undefined ? {} : { targetOrdinal },
+      ...targetId === undefined ? {} : { target: targetId }, ...targetOrdinal === undefined ? {} : { targetOrdinal },
       swapped: again ? chosen!.swapped : false, exact: memory?.exact ?? exactDefault
     })
   }
@@ -503,24 +828,29 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   }
   pick(tabId: string, target: EntryKey): void {
     const picker = this.getSnapshot().pickers[tabId]
-    const tab = this.results.getSnapshot()[tabId], entry = entryOf(tab?.sets, target)
-    if (!picker || !tab || !entry) return
+    const tab = this.results.getSnapshot()[tabId]
+    const active = entryOf(tab?.sets, picker?.active)
+    if (!picker || !tab || !active) return
+    const resolved = this.resolveTarget(tabId, active, target)
+    if (!resolved) return
     const memory = this.remembered.get(tabId)
-    const active = entryOf(tab.sets, picker.active)
-    const exactPatch = memory?.exact === undefined ? { exact: isCrossEnginePair(tab, entry, active) } : {}
-    this.choose(tabId, { target, targetOrdinal: slotOf(tab, entry.key)?.group, ...exactPatch, error: undefined, cancelled: false, refusedRows: false }, false)
+    const localEntry = resolved.side.kind === 'sameTab' ? resolved.side.entry : undefined
+    const exactPatch = memory?.exact === undefined ? { exact: localEntry ? isCrossEnginePair(tab, localEntry, active) : false } : {}
+    this.choose(tabId, { target, targetOrdinal: localEntry ? slotOf(tab, localEntry.key)?.group : undefined, ...exactPatch, error: undefined, cancelled: false, refusedRows: false }, false)
   }
   swap(tabId: string): void { const picker = this.getSnapshot().pickers[tabId]; if (picker) this.choose(tabId, { swapped: !picker.swapped, error: undefined, cancelled: false, refusedRows: false }, false) }
   setExact(tabId: string, exact: boolean): void { this.choose(tabId, { exact, error: undefined, cancelled: false, refusedRows: false }, true) }
 
   /** The picker's two sides, old (−) then new (+), and how their columns pair; undefined while it has no target. */
-  sidesOf(tabId: string): { readonly old: ResultSetEntry; readonly neu: ResultSetEntry; readonly pairing: ColumnPairing } | undefined {
+  sidesOf(tabId: string): { readonly old: ResultSetEntry; readonly neu: ResultSetEntry; readonly oldSide: CompareSide; readonly newSide: CompareSide; readonly pairing: ColumnPairing } | undefined {
     const picker = this.getSnapshot().pickers[tabId]
-    const target = picker?.target === undefined ? undefined : this.targetsOf(tabId, picker.active).find(item => item.entry.key === picker.target)
     const tab = this.results.getSnapshot()[tabId], active = entryOf(tab?.sets, picker?.active)
-    if (!picker || !target || !active) return undefined
-    const [old, neu] = picker.swapped ? [active, target.entry] : [target.entry, active]
-    return { old, neu, pairing: pairColumns(old.descriptor.columns, neu.descriptor.columns) }
+    if (!picker || !tab || !active || picker.target === undefined) return undefined
+    const target = this.resolveTarget(tabId, active, picker.target)
+    if (!target) return undefined
+    const activeSide = localToSide(tabId, active, tab.sets)
+    const [oldSide, newSide] = picker.swapped ? [activeSide, target.side] : [target.side, activeSide]
+    return { old: oldSide.entry, neu: newSide.entry, oldSide, newSide, pairing: pairColumns(oldSide.entry.descriptor.columns, newSide.entry.descriptor.columns) }
   }
 
   /** The run's comparison of these inputs, this way round, if one is open, whatever its options (D9): one whose change in
@@ -576,10 +906,10 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
    * the query or losing the backend releases the comparison itself.
    */
   closedReason(tabId: string, key: EntryKey): string | undefined {
-    const tab = this.results.getSnapshot()[tabId], slot = slotOf(tab, key)
+    const snapshot = this.results.getSnapshot(), tab = snapshot[tabId], slot = slotOf(tab, key)
     if (!slot || slot.view !== 'comparison') return undefined
-    const closed = compareSources(tab, slot.sources).find(source => source.entry === undefined)
-    return closed ? `${closed.name} is closed` : undefined
+    const closed = compareSources(tab, slot.sources, snapshot, (id, set) => this.hasBaseline(id, set)).find(source => source.entry === undefined && !source.baselineOpen)
+    return closed ? (closed.baseline ? `${closed.name} was unpinned` : `${closed.name} is closed`) : undefined
   }
 
   /** The popover's Compare: shows the comparison of its sides when the run has it, else starts it. Once the comparison is
@@ -591,7 +921,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   async run(tabId: string, o: { readonly holdsFocus?: () => boolean; readonly context?: number } = {}): Promise<EntryKey | undefined> {
     const picker = this.getSnapshot().pickers[tabId], sides = this.sidesOf(tabId)
     if (!picker || !sides) return undefined
-    const shown = this.existing(tabId, sides.old.key, sides.neu.key)
+    const oldId = sides.oldSide.id, newId = sides.newSide.id
+    const shown = this.existing(tabId, oldId, newId)
     // Show It on a pair the run has applies the popover's Exact text (D13): it only focuses the comparison when that
     // matches, else Update replaces it, with its progress, Cancel and failure in the popover as a first run's are.
     if (shown && this.stateOf(tabId, shown)?.exact === picker.exact && o.context === undefined) { this.remember(tabId, picker, false); this.close(tabId); this.results.focusEntry(tabId, shown.key); return shown.key }
@@ -599,8 +930,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const context = o.context === undefined ? {} : { context: o.context }
     // A first run from the popover takes the match remembered for its pair of names.
     const outcome = shown ? await this.replace(tabId, shown.key, { exact: picker.exact, ...context }, { quiet: true })
-      : await this.comparePair(tabId, sides.old.key, sides.neu.key, { exact: picker.exact, quiet: true, remember: true, ...context })
-    const same = this.shows(tabId, picker.queryId, sides.old.key, sides.neu.key, picker.exact)
+      : await this.comparePair(tabId, oldId, newId, { exact: picker.exact, quiet: true, remember: true, ...context })
+    const same = this.shows(tabId, picker.queryId, oldId, newId, picker.exact)
     if (outcome && 'error' in outcome) {
       // A failure is said where it was asked for: in the picker while it still shows that pair, else in the toolbar; a
       // refusal of All rows offers Show changes only there, or in the results area's actionable notice.
@@ -608,7 +939,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       if (same) this.update(tabId, rows ? { error: rowsRefusedText, refusedRows: true } : { error: outcome.error })
       // A change of the pair's comparison is refused on that comparison, whose notice asks it again with Changes only.
       else if (rows && shown) this.refuse(shown.key, { exact: picker.exact, ...context })
-      else if (rows && outcome.options) this.setActionable(tabId, picker.queryId, sides.old.key, sides.neu.key, outcome.options)
+      else if (rows && outcome.options) this.setActionable(tabId, picker.queryId, oldId, newId, outcome.options)
       else this.results.notify(tabId, outcome.error)
       return undefined
     }
@@ -641,7 +972,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   /** Whether the tab's popover is open on these inputs, this way round and with this exact-text choice (and on that run). */
   private shows(tabId: string, queryId: string | undefined, old: EntryKey, neu: EntryKey, exact: boolean): boolean {
     const picker = this.getSnapshot().pickers[tabId], sides = this.sidesOf(tabId)
-    return !!picker && (queryId === undefined || picker.queryId === queryId) && sides?.old.key === old && sides.neu.key === neu && picker.exact === exact
+    return !!picker && (queryId === undefined || picker.queryId === queryId) && sides?.oldSide.id === old && sides.newSide.id === neu && picker.exact === exact
   }
 
   /** Compare with Previous Result: a grid's set against its previous Table; a failure is said in the toolbar, or in the
@@ -665,8 +996,13 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
    */
   async comparePair(tabId: string, old: EntryKey, neu: EntryKey, o: CompareOptions & { quiet?: boolean; remember?: boolean }): Promise<{ readonly key: EntryKey } | CompareFailure | undefined> {
     const tab = this.results.getSnapshot()[tabId]
-    const from = entryOf(tab?.sets, old), to = entryOf(tab?.sets, neu)
-    if (!tab || !from || !to || !this.targetsOf(tabId, neu).some(target => target.entry.key === old)) return undefined
+    const fromSide = this.resolveSide(tabId, old), toSide = this.resolveSide(tabId, neu)
+    if (!tab || !fromSide || !toSide) return undefined
+    // One side must belong to this tab so the backend charges this tab's query budget (never BaselineBudget).
+    const localSide = fromSide.kind === 'sameTab' ? fromSide : toSide.kind === 'sameTab' ? toSide : undefined
+    const otherSide = localSide === fromSide ? toSide : fromSide
+    if (!localSide || !this.resolveTarget(tabId, localSide.entry, otherSide.id)) return undefined
+    const from = fromSide.entry, to = toSide.entry
     // One comparison per ordered pair: the run's is focused, not made again.
     const shown = this.existing(tabId, old, neu)
     if (shown) { this.results.focusEntry(tabId, shown.key); return { key: shown.key } }
@@ -675,7 +1011,9 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (leaving !== undefined) { this.results.focusEntry(tabId, leaving); return undefined }
     const pairing = pairColumns(from.descriptor.columns, to.descriptor.columns), pairs = pairing.pairs.length
     const { layout, fallback } = layoutFor(o.layout ?? this.layout(), pairs)
-    const [fromName, toName] = comparedNames(from, to, tab.sets)
+    const [fromName, toName] = fromSide.kind === 'sameTab' && toSide.kind === 'sameTab'
+      ? comparedNames(from, to, tab.sets)
+      : [fromSide.name, toSide.name]
     // The match remembered for the pair of names (D3), for a first run from the popover or Compare with Previous Result: a
     // key column that no longer pairs leaves it to Automatic, and the comparison says so.
     const remembered = o.remember && !o.match ? this.rememberedMatch(tabId, fromName, toName) : undefined
@@ -685,7 +1023,11 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     // A new comparison keeps the rows the setting asks for (All rows: -1; Changes only: 0).
     let options: CompareOptions = { exact: o.exact, layout, ...match && match.mode !== 'auto' ? { match } : {}, context: o.context ?? contextOf(this.rows()) }
     // The inputs' own sorts and filters are not applied: its notice says so only when one had any when Compare was pressed.
-    const filtered = [from, to].some(entry => { const sort = this.results.sortOf(tabId, entry.key); return !!sort && (sort.keys.length > 0 || sort.filters.length > 0) })
+    const filtered = [fromSide, toSide].some(side => {
+      if (side.kind === 'baseline') return false
+      const sort = this.results.sortOf(side.tabId ?? tabId, side.entry.key)
+      return !!sort && (sort.keys.length > 0 || sort.filters.length > 0)
+    })
     const id = pairId(old, neu)
     let items = this.inFlight.get(tabId)
     // Asked again while it runs: the same options do nothing; other options give it up and start again with them.
@@ -715,8 +1057,9 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     // The toolbar's strip shows it, with a Cancel of its own beside the popover's.
     const ticket = this.results.operations.begin(tabId, { kind: 'compare', target: `${fromName} → ${toName}`, cancel: () => this.cancel(tabId, old, neu) })
     let done = false
+    const crossBudget = fromSide.kind !== 'sameTab' || toSide.kind !== 'sameTab'
     try {
-      const attempt = (asked: CompareOptions) => this.jobs.run(() => from.handle.diff(to.handle, { ...diffOptions(asked), signal: abort.signal, onProgress: (phase, percent) => ticket.progress(phase, percent) }), { signal: abort.signal })
+      const attempt = (asked: CompareOptions) => this.jobs.run(() => from.handle.diff(to.handle, { ...diffOptions(asked), ...crossBudget ? { owner: localSide.entry.handle } : {}, signal: abort.signal, onProgress: (phase, percent) => ticket.progress(phase, percent) }), { signal: abort.signal })
       let result: ResultsDiffResult
       try { result = await attempt(options) } catch (error) {
         // Remembered key columns holding values too long to compare are matched automatically instead, and that is said;
@@ -733,13 +1076,14 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       const already = this.existing(tabId, old, neu)
       if (already) { this.results.discard(result.descriptor); this.results.focusEntry(tabId, already.key); return { key: already.key } }
       const label = comparisonName(fromName, toName, o.exact)
+      const externalSources = crossBudget ? [toExternalRef(fromSide, fromName), toExternalRef(toSide, toName)] : undefined
       // Only the run that holds both sets takes the diff; otherwise (a re-run, a closed tab) it is released, and the strip
       // says nothing was compared.
       // The tab's sides take the title's names, which a result closed meanwhile would otherwise change ("Totals (Result 1)").
-      const key = this.results.addSet(tabId, result.descriptor, label, [setKey(from.descriptor), setKey(to.descriptor)], { names: [fromName, toName] })
+      const key = this.results.addSet(tabId, result.descriptor, label, [setKey(from.descriptor), setKey(to.descriptor)], { names: [fromName, toName], ...externalSources ? { externalSources } : {} })
       if (key === undefined) return undefined
       done = true
-      const info: CompareInfo = { ...compareInfoOf(from, to, fromName, toName, options, result, pairs, fallback), ...filtered ? { filtered: true as const } : {}, ...lost ? { rememberedLost: lost } : {} }
+      const info: CompareInfo = { ...compareInfoOf(fromSide, toSide, fromName, toName, options, result, pairs, fallback), ...filtered ? { filtered: true as const } : {}, ...lost ? { rememberedLost: lost } : {} }
       // Only diffs some run still shows are kept; this one is kept until its run publishes it.
       this.fresh.set(setKey(result.descriptor), { tabId, queryId: tab.queryId })
       this.publish({ ...this.getSnapshot(), info: this.shown(this.getSnapshot().info).set(setKey(result.descriptor), info) })
@@ -776,8 +1120,15 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     // Its match menu lists the pairs of the comparison as it was asked; a change makes them stale, so it closes.
     if (this.getSnapshot().matchMenu?.key === key) this.closeMatchMenu()
     const [old, neu] = change.swap ? [base.right, base.left] : [base.left, base.right]
-    const from = entryOf(tab.sets, old), to = entryOf(tab.sets, neu)
-    if (!from || !to) return undefined
+    const fromSide = this.resolveSide(tabId, old), toSide = this.resolveSide(tabId, neu)
+    if (!fromSide || !toSide) return undefined
+    const localSide = fromSide.kind === 'sameTab' ? fromSide : toSide.kind === 'sameTab' ? toSide : undefined
+    if (!localSide) return undefined
+    const from = fromSide.entry, to = toSide.entry
+    const crossBudget = fromSide.kind !== 'sameTab' || toSide.kind !== 'sameTab'
+    const [fromName, toName] = fromSide.kind === 'sameTab' && toSide.kind === 'sameTab'
+      ? comparedNames(from, to, tab.sets)
+      : [fromSide.name, toSide.name]
     if (old !== info.left || neu !== info.right) {
       // The pair's comparison, or another one swapping into it, is focused instead (D9).
       const other = this.existing(tabId, old, neu)
@@ -785,7 +1136,6 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       // The pair's first run is in flight: it will be the pair's comparison, so this one stays as it is, and says why.
       const first = items?.get(pairId(old, neu))
       if (first && !first.abort.signal.aborted) {
-        const [fromName, toName] = comparedNames(from, to, tab.sets)
         this.say(key, undefined, `${fromName} → ${toName} is already being compared.`)
         return undefined
       }
@@ -807,14 +1157,13 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     items.set(item.id, item)
     this.clearNotice(key)
     this.publishRunning()
-    const [fromName, toName] = comparedNames(from, to, tab.sets)
     const ticket = this.results.operations.begin(tabId, { kind: 'compare', target: `${fromName} → ${toName}`, cancel: () => this.cancelChange(tabId, key) })
     let done = false
     try {
-      const result = await this.jobs.run(() => from.handle.diff(to.handle, { ...diffOptions(options), replaces: slot.entry.handle, signal: abort.signal, onProgress: (phase, percent) => ticket.progress(phase, percent) }), { signal: abort.signal })
+      const result = await this.jobs.run(() => from.handle.diff(to.handle, { ...diffOptions(options), replaces: slot.entry.handle, ...crossBudget ? { owner: localSide.entry.handle } : {}, signal: abort.signal, onProgress: (phase, percent) => ticket.progress(phase, percent) }), { signal: abort.signal })
       if (abort.signal.aborted) { this.results.discard(result.descriptor); return undefined }
       // Its inputs' filters and sorts were not applied when it was made, and still are not.
-      const shownInfo: CompareInfo = { ...compareInfoOf(from, to, fromName, toName, options, result, pairing.pairs.length, fallback), ...info.filtered ? { filtered: true as const } : {} }
+      const shownInfo: CompareInfo = { ...compareInfoOf(fromSide, toSide, fromName, toName, options, result, pairing.pairs.length, fallback), ...info.filtered ? { filtered: true as const } : {} }
       const replaced = slotOf(this.results.getSnapshot()[tabId], key)?.entry
       if (!replaced) { this.results.discard(result.descriptor); return undefined }
       // The chips pressed now, re-applied to the new result as its kind filter (the replace resets its filters), and what
@@ -824,7 +1173,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       this.fresh.set(setKey(result.descriptor), { tabId, queryId: tab.queryId })
       this.publish({ ...this.getSnapshot(), info: this.shown(this.getSnapshot().info).set(setKey(result.descriptor), shownInfo) })
       const moved = comparisonColumns(replaced.descriptor.columns, result.descriptor.columns)
-      if (this.results.replaceComparison(tabId, key, result.descriptor, comparisonName(fromName, toName, exact), [setKey(from.descriptor), setKey(to.descriptor)], { names: [fromName, toName], moved }) === undefined) {
+      const externalSources = crossBudget ? [toExternalRef(fromSide, fromName), toExternalRef(toSide, toName)] : undefined
+      if (this.results.replaceComparison(tabId, key, result.descriptor, comparisonName(fromName, toName, exact), [setKey(from.descriptor), setKey(to.descriptor)], { names: [fromName, toName], moved, ...externalSources ? { externalSources } : {} }) === undefined) {
         // Refused (and released there): its details go with it.
         this.fresh.delete(setKey(result.descriptor))
         this.publish({ ...this.getSnapshot(), info: this.shown(this.getSnapshot().info) })
@@ -1105,7 +1455,10 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   pickerMatch(tabId: string): { readonly text: string; readonly remembered: boolean } | undefined {
     const tab = this.results.getSnapshot()[tabId], sides = this.sidesOf(tabId)
     if (!tab || !sides) return undefined
-    const remembered = this.rememberedMatch(tabId, ...comparedNames(sides.old, sides.neu, tab.sets))
+    const [oldName, newName] = sides.oldSide.kind === 'sameTab' && sides.newSide.kind === 'sameTab'
+      ? comparedNames(sides.old, sides.neu, tab.sets)
+      : [sides.oldSide.name, sides.newSide.name]
+    const remembered = this.rememberedMatch(tabId, oldName, newName)
     return remembered ? { text: rememberedLabel(remembered), remembered: true } : { text: 'Automatic', remembered: false }
   }
   /** Keeps the last match applied to an ordered pair of names, at most `rememberedLimit` a tab (the oldest goes first). */
@@ -1123,9 +1476,11 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   /** Says a first run's refusal of All rows in the results area (no popover shows its pair): its button runs it again with
    *  Changes only. It replaces the tab's earlier one. */
   private setActionable(tabId: string, queryId: string, old: EntryKey, neu: EntryKey, options: CompareOptions): void {
-    const tab = this.results.getSnapshot()[tabId], from = entryOf(tab?.sets, old), to = entryOf(tab?.sets, neu)
-    if (!tab || !from || !to) return
-    const names = comparedNames(from, to, tab.sets)
+    const tab = this.results.getSnapshot()[tabId], fromSide = this.resolveSide(tabId, old), toSide = this.resolveSide(tabId, neu)
+    if (!tab || !fromSide || !toSide) return
+    const names = fromSide.kind === 'sameTab' && toSide.kind === 'sameTab'
+      ? comparedNames(fromSide.entry, toSide.entry, tab.sets)
+      : [fromSide.name, toSide.name] as const
     this.publish({ ...this.getSnapshot(), actionable: { ...this.getSnapshot().actionable, [tabId]: { queryId, old, neu, names: [names[0], names[1]], text: rowsRefusedText, options } } })
   }
   /** Clears the tab's actionable notice: dismissed, acted on, or (with `old` and `neu`) once that pair's comparison is shown. */
@@ -1140,7 +1495,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   actionableReason(tabId: string): string | undefined {
     const tab = this.results.getSnapshot()[tabId], notice = this.getSnapshot().actionable[tabId]
     if (!tab || !notice) return undefined
-    const closed = [notice.old, notice.neu].findIndex(key => !openEntry(tab, key))
+    const closed = [notice.old, notice.neu].findIndex(key => !this.resolveSide(tabId, key))
     return closed < 0 ? undefined : `${notice.names[closed]} is closed`
   }
   /** The actionable notice's Show changes only: the refused first run again, with Changes only. */
@@ -1164,9 +1519,9 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
    *  name and column, which the match menu lists. Empty while an input is closed. */
   pairsOf(tabId: string, key: EntryKey): readonly { readonly name: string; readonly column: ResultColumn }[] {
     const tab = this.results.getSnapshot()[tabId], state = this.stateOf(tabId, slotOf(tab, key)?.entry)
-    const from = entryOf(tab?.sets, state?.left), to = entryOf(tab?.sets, state?.right)
+    const from = state ? this.resolveSide(tabId, state.left) : undefined, to = state ? this.resolveSide(tabId, state.right) : undefined
     if (!from || !to) return []
-    return pairColumns(from.descriptor.columns, to.descriptor.columns).pairs.map(([, right]) => ({ name: to.descriptor.columns[right].name, column: to.descriptor.columns[right] }))
+    return pairColumns(from.entry.descriptor.columns, to.entry.descriptor.columns).pairs.map(([, right]) => ({ name: to.entry.descriptor.columns[right].name, column: to.entry.descriptor.columns[right] }))
   }
 
   /** The details of the diffs some run shows, or that were just added to a run that has yet to publish them. */
@@ -1220,11 +1575,30 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   dispose(): void {
     this.unsubscribe()
     this.unsubscribeFocus()
+    this.unsubscribeGeneration?.dispose()
+    for (const baseline of this.getSnapshot().baselines) baseline.handle.dispose()
     this.togglesStore.clear()
     for (const items of this.inFlight.values()) for (const item of items.values()) item.abort.abort()
     this.inFlight.clear()
     this.clearListeners()
   }
+}
+
+function localToSide(tabId: string, entry: ResultSetEntry, sets: readonly ResultSetEntry[]): CompareSide {
+  return { id: entry.key, kind: 'sameTab', entry, tabId, name: comparedNames(entry, entry, sets)[0] }
+}
+function baselineToSide(baseline: PinnedBaseline): CompareSide {
+  const entry: ResultSetEntry = { key: baselineKey(baseline.resultId), number: 0, descriptor: baseline.descriptor, handle: baseline.handle, label: baseline.label }
+  return { id: entry.key, kind: 'baseline', entry, baseline, name: baseline.label, external: { kind: 'baseline', resultId: baseline.resultId } }
+}
+function otherTabToSide(tabId: string, tabName: string, entry: ResultSetEntry): CompareSide {
+  const id = otherTabKey(tabId, entry.key)
+  const cleanTab = tabName.replace(/\.sql$/i, '')
+  return { id, kind: 'otherTab', entry, tabId, tabName, name: `${cleanTab} · ${entryName(entry)}`, external: { kind: 'otherTab', tabId, key: entry.key } }
+}
+function toExternalRef(side: CompareSide, name: string): SourceRef | undefined {
+  if (!side.external) return undefined
+  return { key: side.id, set: setKey(side.entry.descriptor), number: side.entry.number, name, external: side.external }
 }
 
 /** The entry of a run under its key while it holds its rows (not closed, released or lost). */
@@ -1243,9 +1617,10 @@ function shownOnly<V>(map: ReadonlyMap<EntryKey, V>, keys: ReadonlySet<EntryKey>
 const diffOptions = (options: CompareOptions) => ({ exact: options.exact, ...options.layout ? { layout: options.layout } : {}, ...options.match ? { match: options.match } : {}, ...options.context === undefined ? {} : { context: options.context } })
 
 /** A comparison's details from its inputs, its options and the backend's answer. */
-function compareInfoOf(from: ResultSetEntry, to: ResultSetEntry, fromName: string, toName: string, options: CompareOptions, result: ResultsDiffResult, pairs: number, fallback: boolean): CompareInfo {
+function compareInfoOf(fromSide: CompareSide, toSide: CompareSide, fromName: string, toName: string, options: CompareOptions, result: ResultsDiffResult, pairs: number, fallback: boolean): CompareInfo {
+  const from = fromSide.entry, to = toSide.entry
   return {
-    left: from.key, right: to.key, leftNumber: from.number, rightNumber: to.number, leftName: fromName, rightName: toName, match: result.match,
+    left: fromSide.id, right: toSide.id, leftNumber: from.number, rightNumber: to.number, leftName: fromName, rightName: toName, match: result.match,
     ...options.match ? { asked: options.match } : {}, ...options.context === undefined ? {} : { context: options.context },
     layout: result.layout, ...fallback ? { fallback: true as const } : {}, pairs, columnChanges: result.columnChanges,
     exact: options.exact, same: result.same, changed: result.changed, added: result.added, removed: result.removed,
@@ -1397,11 +1772,27 @@ function withoutTarget(picker: ComparePicker): ComparePicker {
 const count = (value: number, one: string, many = one + 's') => `${formatCount(value)} ${value === 1 ? one : many}`
 
 /** A comparison's input as its strip links it: its name, and the entry to go to while that exact result is open (a closed
- *  input, or one whose slot shows another result now, reads closed). */
-export interface CompareSource { readonly name: string; readonly entry?: EntryKey }
+ *  input, or one whose slot shows another result now, reads closed). External other-tab entries carry `tabId`; baselines carry `baseline` and `baselineOpen`. */
+export interface CompareSource { readonly name: string; readonly entry?: EntryKey; readonly tabId?: string; readonly baseline?: true; readonly baselineOpen?: boolean }
 /** The comparison's two inputs (old, then new) from its frozen references (`ResultSlot.sources`). */
-export function compareSources(tab: TabResults | undefined, sources: readonly SourceRef[]): readonly CompareSource[] {
+export function compareSources(
+  tab: TabResults | undefined,
+  sources: readonly SourceRef[],
+  allTabs?: Readonly<Record<string, TabResults>>,
+  hasBaseline?: (resultId: number, set: string) => boolean
+): readonly CompareSource[] {
   return sources.map(source => {
+    if (source.external?.kind === 'baseline') {
+      const open = hasBaseline ? hasBaseline(source.external.resultId, source.set) : true
+      return { name: source.name, baseline: true as const, baselineOpen: open }
+    }
+    if (source.external?.kind === 'otherTab') {
+      const otherTab = allTabs?.[source.external.tabId]
+      const entry = entryOf(otherTab?.sets, source.external.key)
+      return entry && otherTab?.status !== 'closed' && setKey(entry.descriptor) === source.set
+        ? { name: source.name, entry: entry.key, tabId: source.external.tabId }
+        : { name: source.name }
+    }
     const entry = entryOf(tab?.sets, source.key)
     return entry && setKey(entry.descriptor) === source.set ? { name: source.name, entry: entry.key } : { name: source.name }
   })
@@ -1426,6 +1817,6 @@ export function compareDetails(info: CompareInfo): string {
 
 /** The whole strip as text (its tooltip, and what a screen reader reads): the inputs, a closed one so marked, then the details. */
 export function compareText(info: CompareInfo, sources?: readonly CompareSource[]): string {
-  const names = sources?.length === 2 ? sources.map(source => source.entry === undefined ? `${source.name} (closed)` : source.name) : sideNames(info)
+  const names = sources?.length === 2 ? sources.map(source => source.baseline ? (source.baselineOpen === false ? `${source.name} (unpinned)` : source.name) : source.entry === undefined ? `${source.name} (closed)` : source.name) : sideNames(info)
   return `${names[0]} → ${names[1]}, ${compareDetails(info)}`
 }

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (655)
+## Commands (656)
 
 ### File
 
@@ -260,6 +260,7 @@ keys it uses are listed below.
 | Clear All Highlights (not in the palette) | `output.clearAllHighlights` | — | — | — | Always | Query Output context menu › Highlight › Clear All Highlights |
 | Compare with Previous Result | `output.compareWithPrevious` | — | — | — | Always | Query Output context menu › Compare with Previous Result |
 | Compare Results… | `output.compare` | — | — | — | Always | Query Output context menu › Compare…; Results toolbar › More results tools › Compare… |
+| Pin as Baseline… | `output.pinBaseline` | — | — | — | Always | Query Output context menu › Pin as Baseline…; Results toolbar › More results tools › Pin as Baseline… |
 | Pivot Results… | `output.pivot` | — | — | — | Always | Query Output context menu › Pivot Results…; Results toolbar › More results tools › Pivot… |
 | Update Pivot | `output.updatePivot` | — | — | — | Always | Query Output context menu › Update Pivot |
 | Transpose Results | `output.transpose` | — | — | — | Always; checked when `resultsGridTransposed` | Query Output context menu › Transpose › Transposed; Results toolbar › More results tools › Transposed |
@@ -1323,6 +1324,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_sort` | Hi**g**hlight › | Submenu: Query Output context menu › Highlight | `outputView == 'grid'` |
 | `2_sort` | Co**m**pare with Previous Result | `output.compareWithPrevious` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Com**p**are… | `output.compare` | `outputView == 'grid' && !outputGridBare` |
+| `2_sort` | Pin as Baseline… | `output.pinBaseline` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Pivot Results… | `output.pivot` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Tra**n**spose › | Submenu: Query Output context menu › Transpose | `outputGridTransposable` |
@@ -1613,6 +1615,7 @@ Click the ⋯ button at the end of the results toolbar (More results tools), or 
 | `1_layout` | **G**o to Result… | `output.goToResult` | Always |
 | `2_view` | **P**ivot… | `output.pivot` | Always |
 | `2_view` | **C**ompare… | `output.compare` | Always |
+| `2_view` | Pin as Baseline… | `output.pinBaseline` | Always |
 | `2_view` | **T**ransposed | `output.transpose` | Always |
 | `2_view` | Choose **H**eaders… | `output.transposeChooseHeaders` | `resultsGridTransposed` |
 | `2_view` | Load **i**nto Memory | `output.loadIntoMemory` | Always |

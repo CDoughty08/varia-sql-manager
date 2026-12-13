@@ -141,7 +141,10 @@ export type ViewKind = 'table' | 'pivot' | 'comparison'
  * key and set key (for telling whether it is still that exact result), and the number and name it had. A closed or
  * replaced source leaves the reference as it was.
  */
-export interface SourceRef { readonly key: EntryKey; readonly set: string; readonly number: number; readonly name: string; readonly ordinal?: number }
+export type ExternalSourceRef =
+  | { readonly kind: 'baseline'; readonly resultId: number }
+  | { readonly kind: 'otherTab'; readonly tabId: string; readonly key: EntryKey }
+export interface SourceRef { readonly key: EntryKey; readonly set: string; readonly number: number; readonly name: string; readonly ordinal?: number; readonly external?: ExternalSourceRef }
 /**
  * What a Pivot was built from, recorded when its build publishes and kept with its slot: the recipe (row columns, column
  * group, values, in the Table's columns), the Table's resolved filters the build applied (none when it read the stored
@@ -3042,28 +3045,45 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    *  entry key, as the slot's next revision, and only then is the old result released (`replaceSet`). Nothing is freed
    *  early to make room, so the backend held both while the new one was built.
    *
+  /** Optional external baseline liveness check (registered by CompareService) so `comparing.inputsOpen` stays accurate for pinned-baseline diffs. */
+  private hasBaseline?: (resultId: number, set: string) => boolean
+  setBaselineChecker(check: (resultId: number, set: string) => boolean): void {
+    this.hasBaseline = check
+    this.updateComparing()
+  }
+  refreshComparing(): void { this.updateComparing() }
+
+  /**
    *  Returns its entry's key, or undefined when the run is gone, still running, lacks a source, has its most sets, is
    *  drawn bare, or the result is a pivot of anything but a group's Table of rows; the result is then released, since
    *  nothing else would close it. */
-  addSet(tabId: string, descriptor: ResultDescriptor, label: string, sources: readonly string[] = [], o: { readonly pivot?: PivotProvenance; readonly names?: readonly string[] } = {}): EntryKey | undefined {
+  addSet(tabId: string, descriptor: ResultDescriptor, label: string, sources: readonly string[] = [], o: { readonly pivot?: PivotProvenance; readonly names?: readonly string[]; readonly externalSources?: readonly (SourceRef | undefined)[] } = {}): EntryKey | undefined {
     const run = this.runs.get(tabId)
     const key = setKey(descriptor)
     if (run?.setKeys.has(key)) return undefined
     const refuse = () => { void this.client.release([{ generation: descriptor.generation, resultId: descriptor.resultId }]).catch(() => {}); return undefined }
-    if (!run || run.status === 'running' || run.status === 'closed' || sources.some(source => !run.setKeys.has(source))) return refuse()
-    const from = sources.map(source => run.entries.get(run.setKeys.get(source)!)!)
-    const rolledBack = descriptor.rolledBackPreview || from.some(source => source.descriptor.rolledBackPreview || source.handle.getSnapshot().rolledBackPreview)
+    if (!run || run.status === 'running' || run.status === 'closed') return refuse()
+    const hasLocal = sources.length === 0 || sources.some((source, at) => !o.externalSources?.[at] && run.setKeys.has(source))
+    if (!hasLocal || sources.some((source, at) => !o.externalSources?.[at] && !run.setKeys.has(source))) return refuse()
+    const localEntries = sources.map((source, at) => o.externalSources?.[at] ? undefined : run.entries.get(run.setKeys.get(source)!))
+    const rolledBack = descriptor.rolledBackPreview || localEntries.some(source => source?.descriptor.rolledBackPreview || source?.handle.getSnapshot().rolledBackPreview)
     const effectiveDescriptor: ResultDescriptor = rolledBack && !descriptor.rolledBackPreview ? { ...descriptor, rolledBackPreview: true } : descriptor
     const view: ViewKind = effectiveDescriptor.kind === 'pivot' ? 'pivot' : 'comparison'
-    const origin = from.length ? run.slots.get(from[0].key) : undefined
+    const firstLocal = localEntries[0]
+    const origin = firstLocal ? run.slots.get(firstLocal.key) : undefined
     // A bare run (Peek) shows its rows alone: no Pivot and no comparison.
     if (run.bare) return refuse()
     // The rules that keep every list a list of groups: a Pivot is made only from a group's Table of rows (never from a
     // Pivot, a comparison or a plan set), and a group has one, so a new one takes the slot of the one it had.
     const group = view === 'comparison' ? undefined : origin?.group
-    const refs = from.map((source, at): SourceRef => ({ key: source.key, set: setKey(source.descriptor), number: source.number, name: o.names?.[at] ?? distinctName(source, run.sets), ...source.ordinal === undefined ? {} : { ordinal: source.ordinal } }))
+    const refs = sources.map((_source, at): SourceRef => {
+      const ext = o.externalSources?.[at]
+      if (ext) return { ...ext, name: o.names?.[at] ?? ext.name }
+      const entry = localEntries[at]!
+      return { key: entry.key, set: setKey(entry.descriptor), number: entry.number, name: o.names?.[at] ?? distinctName(entry, run.sets), ...entry.ordinal === undefined ? {} : { ordinal: entry.ordinal } }
+    })
     if (view === 'pivot') {
-      if (group === undefined || origin?.view !== 'table' || (from[0].descriptor.kind !== 'rows' && from[0].descriptor.kind !== 'combined')) return refuse()
+      if (group === undefined || origin?.view !== 'table' || !firstLocal || (firstLocal.descriptor.kind !== 'rows' && firstLocal.descriptor.kind !== 'combined')) return refuse()
       const replaced = run.sets.find(entry => { const slot = run.slots.get(entry.key); return slot?.view === 'pivot' && slot.group === group })
       if (replaced) return this.replaceSet(tabId, run, replaced, effectiveDescriptor, label, refs, o.pivot)
     }
@@ -3203,17 +3223,23 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    * (after a Save of it in its dialog ends, as `replaceSet` does). Returns the entry key, or undefined (the new result
    * released) when the run, the comparison or an input is gone.
    */
-  replaceComparison(tabId: string, key: EntryKey, descriptor: ResultDescriptor, label: string, sources: readonly string[], o: { readonly names?: readonly string[]; readonly moved: ReadonlyMap<number, number> }): EntryKey | undefined {
+  replaceComparison(tabId: string, key: EntryKey, descriptor: ResultDescriptor, label: string, sources: readonly string[], o: { readonly names?: readonly string[]; readonly moved: ReadonlyMap<number, number>; readonly externalSources?: readonly (SourceRef | undefined)[] }): EntryKey | undefined {
     const run = this.runs.get(tabId), old = run?.entries.get(key)
     const refuse = () => { void this.client.release([{ generation: descriptor.generation, resultId: descriptor.resultId }]).catch(() => {}); return undefined }
+    const hasLocal = sources.some((source, at) => !o.externalSources?.[at] && run?.setKeys.has(source))
     if (!run || !old || run.status === 'running' || run.status === 'closed' || run.setKeys.has(setKey(descriptor)) || run.slots.get(key)?.view !== 'comparison'
-      || sources.length !== 2 || sources.some(source => !run.setKeys.has(source))) return refuse()
-    const fromEntries = sources.map(source => run.entries.get(run.setKeys.get(source)!)!)
-    const rolledBack = descriptor.rolledBackPreview || fromEntries.some(from => from.descriptor.rolledBackPreview || from.handle.getSnapshot().rolledBackPreview)
+      || sources.length !== 2 || !hasLocal || sources.some((source, at) => !o.externalSources?.[at] && !run.setKeys.has(source))) return refuse()
+    const localEntries = sources.map((source, at) => o.externalSources?.[at] ? undefined : run.entries.get(run.setKeys.get(source)!))
+    const rolledBack = descriptor.rolledBackPreview || localEntries.some(from => from?.descriptor.rolledBackPreview || from?.handle.getSnapshot().rolledBackPreview)
     const effectiveDescriptor: ResultDescriptor = rolledBack && !descriptor.rolledBackPreview ? { ...descriptor, rolledBackPreview: true } : descriptor
-    const refs = fromEntries.map((from, at): SourceRef => ({
-      key: from.key, set: sources[at], number: from.number, name: o.names?.[at] ?? distinctName(from, run.sets), ...from.ordinal === undefined ? {} : { ordinal: from.ordinal }
-    }))
+    const refs = sources.map((source, at): SourceRef => {
+      const ext = o.externalSources?.[at]
+      if (ext) return { ...ext, name: o.names?.[at] ?? ext.name }
+      const from = localEntries[at]!
+      return {
+        key: from.key, set: source, number: from.number, name: o.names?.[at] ?? distinctName(from, run.sets), ...from.ordinal === undefined ? {} : { ordinal: from.ordinal }
+      }
+    })
     return this.replaceSet(tabId, run, old, effectiveDescriptor, label, refs, undefined, o.moved)
   }
 
@@ -3768,7 +3794,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       const tab = snapshot[tabId], focused = this.focusedEntry(tabId), slot = focused && slotOf(tab, focused.key)
       // A comparison lost with the backend, or in closed results, can no longer be changed: no keys for it.
       if (!focused || slot?.view !== 'comparison' || tab?.status === 'closed' || !held(slot.entry)) continue
-      const inputsOpen = comparisonInputsOpen(tab, slot.sources), was = current[tabId]
+      const inputsOpen = comparisonInputsOpen(tab, slot.sources, snapshot, this.hasBaseline), was = current[tabId]
       next[tabId] = was && was.entry === focused.key && was.inputsOpen === inputsOpen ? was : { entry: focused.key, inputsOpen }
       if (next[tabId] !== was) changed = true
     }
@@ -4055,7 +4081,22 @@ function changedColumn(applied: readonly GridFilter[], filters: readonly GridFil
 
 /** A focused comparison (`ResultsService.comparing`): its entry, and whether both inputs it compared are still open (D10). */
 export interface FocusedComparison { readonly entry: EntryKey; readonly inputsOpen: boolean }
-/** Whether every input a comparison compared is still open: the entry its reference names, still holding that result. */
-export function comparisonInputsOpen(tab: TabResults | undefined, sources: readonly SourceRef[]): boolean {
-  return sources.every(source => { const entry = entryOf(tab?.sets, source.key); return !!entry && setKey(entry.descriptor) === source.set })
+/** Whether every input a comparison compared is still open: the entry its reference names, still holding that result
+ *  (locally in `tab`, in another open tab in `allTabs`, or as an active pinned baseline via `hasBaseline`). */
+export function comparisonInputsOpen(
+  tab: TabResults | undefined,
+  sources: readonly SourceRef[],
+  allTabs?: Readonly<Record<string, TabResults>>,
+  hasBaseline?: (resultId: number, set: string) => boolean
+): boolean {
+  return sources.every(source => {
+    if (source.external?.kind === 'baseline') return hasBaseline ? hasBaseline(source.external.resultId, source.set) : false
+    if (source.external?.kind === 'otherTab') {
+      const otherTab = allTabs?.[source.external.tabId]
+      const entry = entryOf(otherTab?.sets, source.external.key)
+      return !!entry && otherTab?.status !== 'closed' && setKey(entry.descriptor) === source.set
+    }
+    const entry = entryOf(tab?.sets, source.key)
+    return !!entry && setKey(entry.descriptor) === source.set
+  })
 }

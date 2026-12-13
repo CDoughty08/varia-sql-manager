@@ -20,6 +20,16 @@ internal sealed class StoredPage
         this.stored = stored;
     }
 
+    internal StoredPage(long firstRow, int rows, int length, object stored, PageLengths lengths, ResultSetBuffer set)
+    {
+        FirstRow = firstRow;
+        Rows = rows;
+        Lengths = lengths;
+        Length = length;
+        Set = set;
+        this.stored = stored;
+    }
+
     public long FirstRow { get; }
     public int Rows { get; }
     public PageLengths Lengths { get; }
@@ -145,7 +155,7 @@ internal sealed class ResultSetBuffer
 
     /// <param name="metadata">Bytes already reserved for the column metadata; returned with everything else on release.</param>
     internal ResultSetBuffer(ResultStore store, QueryBudget budget, uint resultId, int index, int batchNumber, int iteration, string kind, IReadOnlyList<ResultColumn> columns,
-        IReadOnlyList<WireKind> wires, long metadata = 0, int sealBytes = PageBuilder.SealBytes, IReadOnlyList<ColumnLength>? lengths = null)
+        IReadOnlyList<WireKind> wires, long metadata = 0, int sealBytes = PageBuilder.SealBytes, IReadOnlyList<ColumnLength>? lengths = null, bool complete = false)
     {
         Lengths = lengths ?? [.. wires.Select(wire => wire == WireKind.Binary ? ColumnLength.Binary : ColumnLength.Utf16)];
         this.store = store;
@@ -160,8 +170,107 @@ internal sealed class ResultSetBuffer
         Kind = kind;
         Columns = columns;
         Wires = wires;
-        builder = new PageBuilder(resultId, wires, sealBytes: sealBytes);
+        if (complete)
+        {
+            builder = null;
+            state = 1;
+            canStoreFast = 0;
+            sealDueAt = long.MaxValue;
+        }
+        else builder = new PageBuilder(resultId, wires, sealBytes: sealBytes);
         touchedAt = store.Now;
+    }
+
+    /// <summary>Creates an immutable baseline copy of this complete in-memory result set under
+    /// <paramref name="baselineQueryBudget"/> while holding a pin on the source. Every page gets a new
+    /// <see cref="StoredPage"/> owned by the baseline referencing the underlying immutable <see cref="byte"/>[] or
+    /// <see cref="PackedPage"/> and <see cref="PageLengths"/>, and already-packed bytes are accounted in both the
+    /// baseline's counters and <see cref="ResultStore.Held"/> so packing, unpacking and freeing stay race-free and
+    /// budget-accurate.</summary>
+    internal ResultSetBuffer CloneForBaseline(QueryBudget baselineQueryBudget, uint baselineResultId, string? label)
+    {
+        using var pin = Pin();
+        (long FirstRow, int Rows, int Length, object Stored, PageLengths Lengths, bool KeptRaw)[] snap;
+        long metaBytes, totalCharge, logicalBytes, packedB = 0, packedL = 0;
+        long snapRowsRead, snapRowsStored, snapRowsAvailable, snapTruncatedCells, snapRowsTotal;
+        int snapTruncated;
+        bool snapIncomplete, snapPackDone, snapRolledBack;
+        string? snapResidence;
+        lock (gate)
+        {
+            if (state == 2 || gone) throw new RequestException("RESULT_RELEASED", "These results were closed. Execute the query again to see them.");
+            if (remote is not null) throw SqlService.RemoteRefused();
+            if (state != 1) throw new RequestException("RESULT_OPEN", "Pin a result as a baseline after it finishes loading.");
+            metaBytes = metadataBytes;
+            totalCharge = metaBytes;
+            logicalBytes = bytesStored;
+            snapRowsRead = Interlocked.Read(ref rowsRead);
+            snapRowsStored = rowsStored;
+            snapRowsAvailable = rowsAvailable;
+            snapTruncatedCells = truncatedCells;
+            snapTruncated = Volatile.Read(ref truncated);
+            snapIncomplete = incomplete;
+            snapPackDone = packDone;
+            snapRolledBack = rolledBackPreview;
+            snapResidence = residence;
+            snapRowsTotal = rowsTotal;
+            snap = new (long, int, int, object, PageLengths, bool)[pages.Count];
+            for (var i = 0; i < pages.Count; i++)
+            {
+                var p = pages[i];
+                var form = p.Stored;
+                long storedLen;
+                if (form is PackedPage packed)
+                {
+                    storedLen = packed.Charged;
+                    packedB += storedLen;
+                    packedL += p.Length;
+                }
+                else
+                {
+                    storedLen = p.Length;
+                }
+                totalCharge += storedLen + ResultStore.PageOverhead + p.Lengths.MemoryBytes;
+                snap[i] = (p.FirstRow, p.Rows, p.Length, form, p.Lengths, p.KeptRaw);
+            }
+        }
+        if (!store.TryReserve(baselineQueryBudget, totalCharge, checkSystem: true, out var reason, out _))
+        {
+            throw new RequestException("TOO_LARGE", reason == TruncationReason.SystemMemory
+                ? SqlService.LowMemory
+                : "Pinning this baseline exceeds the baseline memory limit (25% of result memory). Unpin a baseline or close other results and try again.");
+        }
+        var clone = new ResultSetBuffer(store, baselineQueryBudget, baselineResultId, Index, BatchNumber, Iteration, Kind, Columns, Wires, metaBytes, sealBytes, Lengths, complete: true)
+        {
+            ResultName = label ?? ResultName,
+            TargetKey = TargetKey,
+            TargetLabel = TargetLabel,
+            TargetEnvironment = TargetEnvironment,
+            TargetProvider = TargetProvider,
+            StatementSlot = StatementSlot,
+            RolledBackPreview = snapRolledBack,
+            Incomplete = snapIncomplete
+        };
+        clone.charged = totalCharge;
+        clone.rowsRead = snapRowsRead;
+        clone.rowsStored = snapRowsStored;
+        clone.rowsAvailable = snapRowsAvailable;
+        clone.bytesStored = logicalBytes;
+        clone.truncatedCells = snapTruncatedCells;
+        clone.truncated = snapTruncated;
+        clone.packDone = snapPackDone;
+        clone.residence = snapResidence;
+        clone.rowsTotal = snapRowsTotal;
+        clone.packedBytes = packedB;
+        clone.packedLogical = packedL;
+        for (var i = 0; i < snap.Length; i++)
+        {
+            var item = snap[i];
+            clone.pages.Add(new StoredPage(item.FirstRow, item.Rows, item.Length, item.Stored, item.Lengths, clone) { KeptRaw = item.KeptRaw });
+        }
+        clone.sealedPages = clone.pages.Count;
+        if (packedB != 0 || packedL != 0) store.Held(packedB, packedL, 0);
+        return clone;
     }
 
     public QueryBudget Budget { get; }
@@ -822,12 +931,20 @@ internal sealed class ResultSetBuffer
     /// of that size would.</summary>
     public bool TryReserveWork(long bytes, bool checkSystem) => store.TryReserve(Budget, bytes, checkSystem, out _);
 
+    /// <summary>Cross-budget overload for fused reads of another tab's result or a pinned baseline, charging the
+    /// initiating query's budget instead of this set's.</summary>
+    public bool TryReserveWork(QueryBudget budget, long bytes, bool checkSystem) => store.TryReserve(budget, bytes, checkSystem, out _);
+
     /// <summary>Reserves memory that only makes an operation faster (<see cref="ResultStore.TryReserveSpare"/>): refused unless
     /// an eighth of the budget stays free. Give it back with <see cref="ReturnWork"/>.</summary>
     public bool TryReserveSpare(long bytes) => store.TryReserveSpare(Budget, bytes);
 
+    public bool TryReserveSpare(QueryBudget budget, long bytes) => store.TryReserveSpare(budget, bytes);
+
     /// <summary>Whether memory taken as spare may still be kept (<see cref="ResultStore.HasSpare"/>).</summary>
     public bool HasSpare => store.HasSpare(Budget);
+
+    public bool HasSpareFor(QueryBudget budget) => store.HasSpare(budget);
 
     /// <summary>What the result's last search kept for the next to narrow from (<see cref="Narrowing"/>), or null.</summary>
     internal SearchMemo? SearchMemo => Volatile.Read(ref searchMemo);
@@ -1433,6 +1550,8 @@ internal sealed class ResultSetBuffer
 
     /// <summary>Returns working memory reserved by <see cref="BodiesTogether"/> or <see cref="TryReserveWork"/>.</summary>
     public void ReturnWork(long bytes) => store.Return(Budget, bytes);
+
+    public void ReturnWork(QueryBudget budget, long bytes) => store.Return(budget, bytes);
 
     private long FreeLocked()
     {

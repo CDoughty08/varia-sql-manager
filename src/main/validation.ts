@@ -19,6 +19,7 @@ import { providerIds } from '../shared/providers'
 import { connectionPrincipalIdSchema } from './connection-principal'
 import { maxScriptCharacters } from '../shared/files/session'
 import { limits } from '../shared/ipc/wire/protocol'
+import { backendDescriptorSchema, refusedResultNameChars, resultNameChars } from '../shared/ipc/descriptors'
 import { localTableLimits } from '../shared/results/local-table'
 import { dependenciesParamsSchema, explorerChildrenParamsSchema, peekDefinitionParamsSchema, peekDependenciesParamsSchema, peekParamsSchema } from '../shared/explorer/schema.ts'
 import { bigQueryIndexEstimateRequestSchema, bigQueryIndexEstimateResultSchema, objectIndexParamsSchema, objectIndexStatusParamsSchema, objectSearchCloseParamsSchema, objectSearchLimits, objectSearchMoreParamsSchema, objectSearchParamsSchema } from '../shared/explorer/search.ts'
@@ -168,6 +169,21 @@ export const requestSchemas = {
   }).strict().refine(params => params.sessionId !== undefined || params.tabId !== undefined, 'A sessionId or tabId is required.'),
   // Distinct, as C# checks (SqlService.SetVisibility); an empty set says no result is shown.
   'results.visibility': z.object({ source: z.uuid(), seq: z.number().int().min(1).max(2 ** 31 - 1), visible: z.array(z.number().int().min(1).max(0xffffffff)).max(limits.visibility.maxResults).refine(ids => new Set(ids).size === ids.length, 'Result ids must be distinct.') }).strict(),
+  // Pinned baselines: bounded label, validated generation & resultId ownership in main before reaching backend.
+  'results.pinBaseline': z.object({
+    generation: z.number().int().min(1).max(2 ** 31 - 1),
+    resultId: z.number().int().min(1).max(0xffffffff),
+    label: z.string().trim().min(1).max(resultNameChars).refine(value => !refusedResultNameChars.test(value), 'Baseline label contains invalid characters.').optional()
+  }).strict(),
+  'results.unpinBaseline': z.object({
+    generation: z.number().int().min(1).max(2 ** 31 - 1),
+    resultId: z.number().int().min(1).max(0xffffffff)
+  }).strict(),
+  'results.renameBaseline': z.object({
+    generation: z.number().int().min(1).max(2 ** 31 - 1),
+    resultId: z.number().int().min(1).max(0xffffffff),
+    label: z.string().trim().min(1).max(resultNameChars).refine(value => !refusedResultNameChars.test(value), 'Baseline label contains invalid characters.')
+  }).strict(),
   'explorer.children': explorerChildrenParamsSchema,
   'explorer.index': objectIndexParamsSchema,
   'explorer.indexStatus': objectIndexStatusParamsSchema,
@@ -294,7 +310,25 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
     readOnlySafe: z.boolean()
   }).strict(),
   'language.resolveStatement': resolveStatementResultSchema,
-  'language.formatSql': formatSqlResultSchema
+  'language.formatSql': formatSqlResultSchema,
+  'results.pinBaseline': z.object({
+    descriptor: backendDescriptorSchema.extend({ kind: z.literal('rows') }),
+    label: z.string().min(1).max(resultNameChars),
+    createdAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    sourceResultId: z.number().int().min(1).max(0xffffffff),
+    baselineUsedBytes: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    baselineLimitBytes: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+  }).strict(),
+  'results.unpinBaseline': z.object({
+    unpinned: z.boolean(),
+    usedBytes: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    baselineUsedBytes: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    baselineLimitBytes: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+  }).strict(),
+  'results.renameBaseline': z.object({
+    resultId: z.number().int().min(1).max(0xffffffff),
+    label: z.string().min(1).max(resultNameChars)
+  }).strict()
 }
 
 export function validateResult(method: RpcMethod, value: unknown): unknown {

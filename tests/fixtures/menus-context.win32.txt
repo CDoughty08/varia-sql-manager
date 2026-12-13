@@ -577,6 +577,7 @@ output.context, for a results grid with selected cells
     Clear &All Highlights  ----
   Co&mpare with Previous Result  ++++
   Com&pare…  ++++
+  Pin as Baseline…  ++++
   Pivot Results…  ++++
   &Update Pivot  ----
   Tra&nspose >
@@ -659,6 +660,7 @@ output.context, for a results grid without
     Clear &All Highlights  ----
   Co&mpare with Previous Result  ----
   Com&pare…  ++++
+  Pin as Baseline…  ++++
   Pivot Results…  ++++
   &Update Pivot  ----
   Tra&nspose >

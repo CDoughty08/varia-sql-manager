@@ -288,7 +288,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const profileLeft = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.columnProfilePosition'] === 'left')
   const layoutTabs = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.layout'] === 'tabs')
   const pivotOpen = useServiceSelector(pivot, snapshot => !!snapshot.tabs[tabId]?.open)
-  const compareOpen = useServiceSelector(compare, snapshot => !!snapshot.pickers[tabId])
+  const compareOpen = useServiceSelector(compare, snapshot => !!snapshot.pickers[tabId] || snapshot.pinPicker?.tabId === tabId)
   // The set the profile describes: the grid that last had focus in this tab.
   const [, profileChanged] = useReducer((n: number) => n + 1, 0)
   const historyCount = useServiceSelector(retainedPlans, snapshot => pane === 'plan' ? snapshot.entries.length : 0)

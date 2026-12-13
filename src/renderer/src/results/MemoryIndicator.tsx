@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import type { MemoryFeature } from '../../../shared/ipc/port-messages'
 import { SnapshotStore } from '../core/store'
@@ -7,8 +7,9 @@ import { modalOpen } from '../core/modal'
 import { watchModals } from '../core/windows'
 import Icon from '../Icon'
 import { memoryLevel, memoryTotalLabel, type MemoryUsage, type MemoryUsageService } from './memory'
-import { anyCompressed, indexNerdMetrics, indexStoreLine, nerdMetrics, panelBytes, resultNames, resultTargets, type ResultTarget } from './memory-details'
-import { IndexDetails, NerdDetails, NerdMetrics } from './NerdMetrics'
+import { anyCompressed, formatBaselineTime, indexNerdMetrics, indexStoreLine, nerdMetrics, panelBytes, resultNames, resultTargets, type BaselineRow, type ResultTarget } from './memory-details'
+import { IndexDetails, NerdDetails, NerdMetrics, PinnedBaselinesSection } from './NerdMetrics'
+import { formatBytes, formatCount } from './status'
 import { SavedTrend } from './SavedTrend'
 
 // Fallback store for isolated unit tests that mount MemoryIndicator without a QueriesService.
@@ -160,10 +161,71 @@ function OpenNerdBody({ memory, pinned, onFocusFallback }: { memory: MemoryUsage
     }
   }, [results, tabs, generation, isTabRunning])
   return <>
-    {model ? <NerdDetails model={model} pinned={pinned} targets={targets} onRemove={targets ? handleRemove : undefined} canCloseAll={canCloseAll} onCloseAll={canCloseAll ? handleCloseAll : undefined} onFocusFallback={onFocusFallback} />
+    {model ? <NerdDetails model={model} pinned={pinned} targets={targets} onRemove={targets ? handleRemove : undefined} canCloseAll={canCloseAll} onCloseAll={canCloseAll ? handleCloseAll : undefined} onFocusFallback={onFocusFallback} hideBaselines />
       : <p className="memory-nerd-empty">Waiting for the backend's first report.</p>}
     {indexModel && <IndexDetails model={indexModel} />}
   </>
+}
+
+const baselineStateLabels = { raw: 'Raw', partial: 'Partly packed', packed: 'Packed', unpacking: 'Unpacking' } as const
+
+function MemoryBaselines({ memory, pinned }: { memory: MemoryUsage; pinned: boolean }) {
+  const { compare } = useWorkbench()
+  const [released, setReleased] = useState<ReadonlySet<string>>(() => new Set())
+  const [renamed, setRenamed] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const { detail, generation } = memory
+  useEffect(() => {
+    setRenamed(current => current.size > 0 ? new Map() : current)
+  }, [detail?.baselines])
+  const rows: BaselineRow[] = useMemo(() => {
+    const raw = detail?.baselines ?? []
+    return raw
+      .filter(item => generation === undefined || !released.has(`${generation}:${item.resultId}`))
+      .map(item => {
+        const key = generation !== undefined ? `${generation}:${item.resultId}` : undefined
+        const label = (key && renamed.get(key)) ?? item.label
+        return {
+          resultId: item.resultId,
+          label,
+          rows: `${formatCount(item.rows)} ${item.rows === 1 ? 'row' : 'rows'}`,
+          logical: formatBytes(item.logicalBytes),
+          stored: formatBytes(item.storedBytes),
+          state: item.state,
+          stateLabel: baselineStateLabels[item.state],
+          createdAt: item.createdAt,
+          createdLabel: formatBaselineTime(item.createdAt)
+        }
+      })
+  }, [detail?.baselines, generation, released, renamed])
+  if (rows.length === 0) return null
+  const usage = `${rows.length} / 8${detail?.baselineLimitBytes ? ` · ${formatBytes(detail.baselineUsedBytes ?? 0)} / ${formatBytes(detail.baselineLimitBytes)}` : ''}`
+  const onRename = async (resultId: number, label: string) => {
+    if (!compare || typeof compare.renameBaseline !== 'function') return
+    const res = await compare.renameBaseline(resultId, label, generation)
+    if ('label' in res && generation !== undefined) {
+      setRenamed(current => new Map(current).set(`${generation}:${resultId}`, res.label))
+    }
+  }
+  const onRelease = async (resultId: number) => {
+    if (!compare || typeof compare.unpinBaseline !== 'function') return
+    const ok = await compare.unpinBaseline(resultId, generation)
+    if (ok && generation !== undefined) setReleased(current => new Set(current).add(`${generation}:${resultId}`))
+  }
+  const onReleaseAll = async (ids: readonly number[]) => {
+    if (!compare || typeof compare.unpinAllBaselines !== 'function') return
+    await compare.unpinAllBaselines(ids, generation)
+    if (generation !== undefined) {
+      setReleased(current => {
+        const next = new Set(current)
+        for (const id of ids) next.add(`${generation}:${id}`)
+        return next
+      })
+    }
+  }
+  return <PinnedBaselinesSection baselines={rows} usage={usage} pinned={pinned}
+    onRename={compare && typeof compare.renameBaseline === 'function' ? onRename : undefined}
+    onRelease={compare && typeof compare.unpinBaseline === 'function' ? onRelease : undefined}
+    onReleaseAll={compare && typeof compare.unpinAllBaselines === 'function' ? onReleaseAll : undefined} />
 }
 
 const tabbableSelector = 'button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]'
@@ -262,6 +324,7 @@ export default function MemoryIndicator() {
       }} />}
       <div className="memory-heading"><h2 id={heading}>Memory usage</h2><span>SQL backend</span></div>
       {readings.map(item => <MemoryRow key={item.feature} item={item} />)}
+      {open && <MemoryBaselines memory={resultUsage} pinned={mode === 'pinned'} />}
       {open && <NerdSection memory={resultUsage} service={resultMemory} pinned={mode === 'pinned'} onFocusFallback={focusPanelHeader} />}
       {mode === 'pinned' && <span tabIndex={0} className="visually-hidden" onFocus={event => {
         const from = event.relatedTarget, details = panel.current!, leaving = from === null ? pressed.current : from instanceof Node && details.contains(from)
