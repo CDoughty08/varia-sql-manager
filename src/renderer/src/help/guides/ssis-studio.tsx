@@ -58,6 +58,13 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <p>Open <strong>Build &amp; Deploy</strong> to build a deterministic <code>.ispac</code> or Package Deployment export cleanly into <code>bin/</code>, review a redacted <strong>Pre-Deploy Diff</strong> against live <code>SSISDB</code>, stream straight to <code>SSISDB.catalog.deploy_project</code>, or unpack an existing server project with <strong>Import from SSISDB / .ispac</strong>.</p>
       <SsisDeployPipelineVisual />
     </>,
+    'catalog-ops': <>
+      <ul className="help-ssis-action-list">
+        <li><strong>Folders, Environments &amp; Variables:</strong> Right-click <code>SSISDB</code> or a folder in Object Explorer—or run <CommandRef id="ssis.newFolder" context="workbench" />, <CommandRef id="ssis.newEnvironment" context="workbench" />, or <CommandRef id="ssis.cloneEnvironment" context="workbench" />—to create folders, edit environment variables inline, or clone an environment step by step with explicit sensitive-variable handling and live T-SQL scripting.</li>
+        <li><strong>Parameter Bindings:</strong> Run <CommandRef id="ssis.editParameterBinding" context="workbench" /> on a project or package to switch parameters between Design Default, Literal value, and Referenced environment variable.</li>
+        <li><strong>Execute Package Presets:</strong> Open <CommandRef id="ssis.executePackage" context="workbench" /> and use the <strong>Presets</strong> menu beside the environment picker to save and reload named parameter configurations. Sensitive parameters and secret-bearing values are scrubbed before saving and prompted for on load.</li>
+      </ul>
+    </>,
     'ssdt-compat': <>
       <p>Mixed Windows, macOS and Linux teams can adopt SSIS Studio incrementally alongside Visual Studio SSDT, <code>DTExec</code> and existing CI/CD pipelines. Filter the matrix below to check exact round-trip, cross-platform runtime, plugin and remote host behavior.</p>
       <SsisSsdtCompatMatrix />

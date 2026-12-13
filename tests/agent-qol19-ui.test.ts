@@ -1,0 +1,264 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { agentJobsProbe } from '../src/shared/agent/jobs'
+import { buildSuspendSnapshot } from '../src/shared/agent/suspend-snapshot'
+import { liveProbes } from '../src/shared/live/catalog'
+import FleetJobActivity from '../src/renderer/src/agent/FleetJobActivity'
+import { SuspendJobsDialog, SuspendSnapshotChip } from '../src/renderer/src/agent/SuspendSnapshotChip'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  cleanups.splice(0).forEach(cleanup => cleanup())
+})
+
+async function mount(workbench: Workbench, element: ReturnType<typeof createElement>): Promise<HTMLElement> {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: element })) })
+  cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+  return host
+}
+
+const jobCols = liveProbes[agentJobsProbe].tables![0]!.columns
+function makeJobsTable(rows: readonly (readonly string[])[]) {
+  return {
+    probe: agentJobsProbe,
+    index: 0,
+    mode: 'snapshot' as const,
+    descriptor: {
+      generation: 1,
+      resultId: 1,
+      index: 0,
+      batchNumber: 0,
+      iteration: 0,
+      kind: 'rows' as const,
+      columns: jobCols.map(col => ({ name: col.name, dataType: col.dataType, wire: 'text' as const, nullable: true })),
+      rowsRead: rows.length,
+      rowsStored: rows.length,
+      rowsAvailable: rows.length,
+      bytesStored: 0,
+      truncatedCells: 0,
+      state: 'complete' as const,
+      incomplete: false
+    },
+    handle: {
+      getSnapshot: () => ({ rowsRead: rows.length, rowsStored: rows.length, rowsAvailable: rows.length, bytesStored: 0, truncatedCells: 0, state: 'complete' as const, incomplete: false }),
+      subscribe: () => () => {},
+      getWindow: async (first: number, count: number, o?: { colStart?: number; colEnd?: number }) => {
+        const colStart = o?.colStart ?? 0
+        const colEnd = o?.colEnd ?? jobCols.length
+        const width = colEnd - colStart
+        const actual = Math.max(0, Math.min(count, rows.length - first))
+        const text = new Array<string>(actual * width)
+        const flags = new Uint8Array(actual * width)
+        for (let r = 0; r < actual; r++) {
+          for (let c = 0; c < width; c++) text[r * width + c] = rows[first + r]![colStart + c] ?? ''
+        }
+        return { first, count: actual, colStart, colEnd, text, flags }
+      },
+      peekWindow: () => undefined,
+      prefetch: () => {},
+      measure: async () => ({ rows: 0, widths: new Uint16Array(0) })
+    }
+  }
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+  descriptor?.set?.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJobActivity)', () => {
+  it('SuspendJobsDialog sanitizes labels with multiple hidden/bidi characters, treats unknown enabled as disabled, and handles errors cleanly', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+
+    const receivedLabels: string[] = []
+    const onConfirm = vi.fn(async (label: string) => { receivedLabels.push(label) })
+    const onCancel = vi.fn()
+
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(SuspendJobsDialog, {
+      open: true,
+      serverLabel: 'PROD-01',
+      isProduction: true,
+      selected: [
+        { id: '11111111-1111-1111-1111-111111111111', name: 'Job A', enabled: true, status: 'Idle', lastRun: '' },
+        { id: '22222222-2222-2222-2222-222222222222', name: 'Job B', enabled: false, status: 'Idle', lastRun: '' },
+        { id: '33333333-3333-3333-3333-333333333333', name: 'Job Unknown', status: 'Idle', lastRun: '' }
+      ],
+      onCancel,
+      onConfirm
+    }))
+
+    // Only 1 enabled job (Job Unknown with enabled: undefined defaults to disabled = 2 already disabled!).
+    const dialog = host.querySelector('[role="dialog"]') as HTMLElement
+    expect(dialog).toBeTruthy()
+    expect(dialog.textContent).toContain('Production server')
+    const confirmBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent?.includes('Suspend 1 job')) as HTMLButtonElement
+    expect(confirmBtn).toBeTruthy()
+    expect(confirmBtn.disabled).toBe(false)
+
+    // Paste label with two hidden zero-width spaces and RTL bidi marks -> sanitized cleanly without throwing!
+    const input = dialog.querySelector('input[type="text"]') as HTMLInputElement
+    await act(async () => { setInputValue(input, '\u202ePatch\u200b window\u200b\u202c') })
+    await act(async () => { confirmBtn.click() })
+    expect(receivedLabels).toEqual(['Patch window'])
+
+    // Hidden-only label disables Confirm!
+    await act(async () => { setInputValue(input, '\u200b\u202e\u202c') })
+    expect(confirmBtn.disabled).toBe(true)
+
+    // Rejected onConfirm surfaces inline error alert instead of unhandled rejection!
+    onConfirm.mockRejectedValueOnce(new Error('Disk full'))
+    await act(async () => { setInputValue(input, 'Retry window') })
+    await act(async () => { confirmBtn.click(); await settled() })
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Disk full')
+  })
+
+  it('SuspendSnapshotChip shows Suspended (N), blocks Restore while filtered, clears filters & re-checks, and restores cleanly', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    await settled()
+
+    fixture.connections.add({ ...connectionInfo('srv1'), server: 'prod01.corp', engineEdition: 3, environment: 'Production' }, connectionOptions)
+    const docId = fixture.jobActivity.open('srv1')
+    const handle = fixture.live.handles[0]!
+    const jobA = '11111111-1111-1111-1111-111111111111'
+    const jobB = '22222222-2222-2222-2222-222222222222'
+    handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable([
+      ['Nightly', 'No', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', jobA, '2025-01-01', 'muted'],
+      ['Backup', 'No', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', jobB, '2025-01-01', 'muted']
+    ]) as never)
+
+    // Save a snapshot matching the server by durable identity.
+    await fixture.suspendSnapshots.save(buildSuspendSnapshot({
+      id: crypto.randomUUID(),
+      serverTargetId: 'sqlserver:prod01.corp',
+      serverLabel: 'prod01.corp',
+      createdAt: '2026-12-13T01:00:00.000Z',
+      label: 'Patching',
+      disabledJobs: [{ id: jobA, name: 'Nightly' }, { id: jobB, name: 'Backup' }],
+      alreadyDisabledJobs: []
+    }))
+
+    // Activate a filter in JAM before opening the chip!
+    fixture.jobActivity.setView(docId, 'disabled')
+
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(SuspendSnapshotChip, {
+      documentId: docId,
+      service: fixture.jobActivity
+    }))
+
+    const trigger = host.querySelector('button[aria-label*="Suspended (2)"]') as HTMLButtonElement
+    expect(trigger).toBeTruthy()
+    await act(async () => { trigger.click(); await settled() })
+
+    const popover = document.body.querySelector('[aria-label="Maintenance suspend snapshot"]') as HTMLElement
+    expect(popover).toBeTruthy()
+    expect(popover.textContent).toContain('Patching')
+
+    // Click "Restore Jobs…" -> Restore button MUST be disabled while filters are active!
+    const restoreJobsBtn = [...popover.querySelectorAll('button')].find(b => b.textContent === 'Restore Jobs…') as HTMLButtonElement
+    await act(async () => { restoreJobsBtn.click(); await settled() })
+
+    const confirmRestoreBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Restore 2 jobs')) as HTMLButtonElement
+    expect(confirmRestoreBtn).toBeTruthy()
+    expect(confirmRestoreBtn.disabled).toBe(true)
+
+    // Click "Clear filters & re-check" and deliver a fresh unfiltered tick -> Restore becomes enabled!
+    const clearBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Clear filters & re-check')) as HTMLButtonElement
+    expect(clearBtn).toBeTruthy()
+    await act(async () => {
+      clearBtn.click()
+      await settled()
+      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 5_000 }] })
+      await settled()
+    })
+
+    const enabledRestoreBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Restore 2 jobs')) as HTMLButtonElement
+    expect(enabledRestoreBtn.disabled).toBe(false)
+  })
+
+  it('FleetJobActivity renders explicit >10,000 rows truncation chip + popover AND global Suspended (N) chip for orphaned snapshots', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    await settled()
+
+    // Add an orphaned snapshot for a disconnected server so Fleet's global chip renders it!
+    await fixture.suspendSnapshots.save(buildSuspendSnapshot({
+      id: crypto.randomUUID(),
+      serverTargetId: 'sqlserver:orphaned-srv',
+      serverLabel: 'ORPHANED-SRV',
+      createdAt: '2026-12-13T01:00:00.000Z',
+      label: 'Disconnected patch',
+      disabledJobs: [{ id: '11111111-1111-1111-1111-111111111111', name: 'Orphan Job' }],
+      alreadyDisabledJobs: []
+    }))
+
+    // Connect 3 servers with 4,000 jobs each = 12,000 total rows (> 10,000 grid cap)!
+    for (let s = 0; s < 3; s++) {
+      fixture.connections.add({ ...connectionInfo(`s${s}`), server: `sql${s}.corp`, displayName: `SQL-${s}`, engineEdition: 3 }, connectionOptions)
+    }
+    const docId = fixture.fleetJobActivity.open()
+
+    for (let s = 0; s < 3; s++) {
+      const rows = Array.from({ length: 4000 }, (_, j) => [
+        `Job ${s}-${j}`, 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa',
+        `00000000-0000-4000-8000-${String(s * 5000 + j + 1).padStart(12, '0')}`, '2025-01-01', ''
+      ])
+      const h = fixture.live.handles[s]!
+      h.set({ status: 'live' })
+      h.tables.set(`${agentJobsProbe}:0`, makeJobsTable(rows) as never)
+      h.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    }
+    await settled()
+    expect(fixture.fleetJobActivity.getSnapshot().rows).toHaveLength(12_000)
+
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId: docId }))
+
+    // Explicit truncation chip MUST be visible showing "Showing 10,000 of 12,000"!
+    const truncChip = host.querySelector('button[aria-label*="Showing 10000 of 12000"]') as HTMLButtonElement
+    expect(truncChip).toBeTruthy()
+    expect(truncChip.textContent).toContain('Showing 10,000 of 12,000')
+    await act(async () => { truncChip.click(); await settled() })
+    const truncPopover = document.body.querySelector('[aria-label="Fleet row truncation"]') as HTMLElement
+    expect(truncPopover).toBeTruthy()
+    expect(truncPopover.textContent).toContain('2,000 jobs not shown')
+    expect(truncPopover.textContent).toContain('SQL-2: 2,000 hidden')
+
+    // Global Suspended (1) chip MUST show the orphaned disconnected server's snapshot and allow Dismiss!
+    const snapChip = host.querySelector('button[aria-label*="Suspended (1) snapshots across all servers"]') as HTMLButtonElement
+    expect(snapChip).toBeTruthy()
+    await act(async () => { snapChip.click(); await settled() })
+    const snapPopover = document.body.querySelector('[aria-label="All maintenance suspend snapshots"]') as HTMLElement
+    expect(snapPopover).toBeTruthy()
+    expect(snapPopover.textContent).toContain('Disconnected patch')
+    expect(snapPopover.textContent).toContain('ORPHANED-SRV · Disconnected')
+
+    // Custom Settings values (e.g. 45s poll, 10 max servers) appear cleanly in Fleet's toolbar selects!
+    await act(async () => {
+      fixture.fleetJobActivity.setPollIntervalMs(45_000)
+      fixture.fleetJobActivity.setMaxServers(10)
+      await settled()
+    })
+    const cfgChip = host.querySelector('button[title*="Configure Fleet poll interval"]') as HTMLButtonElement
+    expect(cfgChip.textContent).toContain('45s · max 10')
+    await act(async () => { cfgChip.click(); await settled() })
+    const cfgPopover = document.body.querySelector('[aria-label="Fleet polling settings"]') as HTMLElement
+    expect(cfgPopover).toBeTruthy()
+    const selects = [...cfgPopover.querySelectorAll('select')]
+    expect(selects[0]?.value).toBe('45000')
+    expect(selects[1]?.value).toBe('10')
+  })
+})

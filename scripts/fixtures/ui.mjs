@@ -325,12 +325,14 @@ export const gridPart = {
   strip: '.rg-strip',
   overlay: '.rg-overlay',
   head: '.rg-head',
+  headPin: '.rg-head-pin',
   corner: '.rg-corner',
   columnHeader: '.rg-ch',
   /** The SQL type after a header's name, drawn only (screen readers read it in the tooltip). */
   columnType: '.rg-ct',
   selectedColumnHeader: '.rg-ch.sel',
   row: '[role="rowgroup"] > [role="row"]',
+  pinRow: '.rg-pin-row',
   rowHeader: '[role="rowheader"]',
   /** The drawn row numbers (screen readers read each row's own header instead). */
   rowNumber: '.rg-rn',
@@ -1331,6 +1333,11 @@ export async function chooseJamMoreAction(page, frame, name) {
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await jamMenu(page, 'More actions').getByRole('menuitem', named(name)).click()
 }
+export const jamSuspendChip = (frame, count) => jamToolbar(frame).getByRole('button', { name: `Suspended (${count}) maintenance snapshots`, exact: true })
+export const jamSuspendDialog = page => page.getByRole('dialog', { name: 'Suspend Jobs for Maintenance', exact: true })
+export const jamSuspendPopover = page => page.getByRole('dialog', { name: 'Maintenance suspend snapshot', exact: true })
+export const fleetToolbar = frame => frame.getByRole('toolbar', { name: 'Fleet job actions', exact: true })
+export const fleetServerChips = frame => frame.getByRole('group', { name: 'Filter by server', exact: true })
 
 /** Where a PropertyField control's focus ring ends (its outline drawn outside it, if any) and where the field's note starts, in px from the top. */
 export const fieldRingAndNote = control => control.evaluate(element => {
@@ -1346,3 +1353,9 @@ export const tabStudioGroups = scope => scope.locator(part.tabStudioGroups)
 export const tabStudioTabIcon = scope => scope.locator(part.tabStudioTabIcon)
 export const tabStudioTabEnvironment = scope => scope.locator(part.tabStudioTabEnvironment)
 export const sqlEditorGroups = page => page.locator(part.sqlEditorGroups)
+
+// Object / Schema Diff document (QOL-14).
+export const objectDiffDocument = page => page.locator('[data-object-diff]')
+export const objectDiffToolbar = page => page.getByRole('toolbar', { name: 'Object diff actions', exact: true })
+export const objectDiffSide = (page, side) => objectDiffDocument(page).locator(`[data-diff-side="${side}"]`)
+export const objectDiffEditor = page => objectDiffDocument(page).locator('.monaco-diff-editor')

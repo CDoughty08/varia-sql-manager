@@ -51,6 +51,7 @@ internal static class SsisActionLiveChecks
             }
             await StopsAsync(check, service, info, db, Exec, sql, close);
             await ReferencesAsync(check, service, info, Exec);
+            await CatalogWritesAsync(check, service, info, Exec);
             await LockedAsync(check, service, info, db, Exec, sql, close);
             await SsisConfigureLiveChecks.RunAsync(check, service, info, db, (text, session) => Exec(text, session));
             await LoginsAsync(check, service, live, json, scratch, db, sqlAuth, Exec);
@@ -101,6 +102,67 @@ internal static class SsisActionLiveChecks
         check(removed is { Error: null, Steps: [{ Status: "done", Title: "Remove the environment reference" }] } && gone is { Steps: [], Error: { Code: "NOT_FOUND" } } && left == "1",
             "Remove Reference removes the reference, and a second Remove answers NOT_FOUND: " + Dump(removed) + Dump(gone) + " " + left);
         await exec("DELETE FROM [catalog].[environment_references] WHERE [environment_name] = " + Literal(environment) + "; DELETE FROM [catalog].[environments] WHERE [name] = " + Literal(environment) + ";", null);
+    }
+
+    /// <summary>Folder/Environment/Variable/Clone/Parameter Binding writes against the fake catalog stubs, exercising real SSISDB error numbers
+    /// (27157 duplicate environment, 27173 duplicate variable, 27183 missing variable, 27104 missing folder, 27176 missing parameter).</summary>
+    private static async Task CatalogWritesAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, Func<string, string?, Task<SqlRun>> exec)
+    {
+        const string env = "CatalogWriteEnv";
+        const string cloneEnv = "CatalogWriteClone";
+        Task<SsisExecuteResult> Run(SsisActionDto action) => service.SsisActions.ExecuteAsync(new(info.Id, Guid.NewGuid().ToString(), action), CancellationToken.None);
+
+        // 1. Create environment, then duplicate environment -> ALREADY_EXISTS (27157).
+        var created = await Run(new("createEnvironment", Folder: Folder, Environment: env, Description: "Initial"));
+        var dupEnv = await Run(new("createEnvironment", Folder: Folder, Environment: env));
+        check(created is { Error: null, Steps: [{ Status: "done" }] }
+            && dupEnv is { Error: { Code: "ALREADY_EXISTS", Retryable: false } }
+            && dupEnv.Error.Message.Contains(env, StringComparison.Ordinal)
+            && dupEnv.Error.Message.Contains(Folder, StringComparison.Ordinal),
+            "createEnvironment succeeds and a duplicate raises 27157 -> ALREADY_EXISTS naming environment and folder: " + Dump(dupEnv));
+
+        // 2. Create environment in a missing folder -> NOT_FOUND (27104).
+        var missingFolder = await Run(new("createEnvironment", Folder: "NoSuchFolder_QOL21", Environment: env));
+        check(missingFolder is { Error: { Code: "NOT_FOUND", Retryable: false } }
+            && missingFolder.Error.Message.Contains("Folder", StringComparison.Ordinal)
+            && missingFolder.Error.Message.Contains("NoSuchFolder_QOL21", StringComparison.Ordinal),
+            "createEnvironment in missing folder raises 27104 -> NOT_FOUND worded as a folder: " + Dump(missingFolder));
+
+        // 3. Create environment variable, then duplicate variable -> ALREADY_EXISTS (27173).
+        var createdVar = await Run(new("createEnvironmentVariable", Folder: Folder, Environment: env, VariableName: "Port", DataType: "Int32", Sensitive: false, Value: "1433", Description: "SQL port"));
+        var dupVar = await Run(new("createEnvironmentVariable", Folder: Folder, Environment: env, VariableName: "Port", DataType: "Int32", Sensitive: false, Value: "1434"));
+        check(createdVar is { Error: null, Steps: [{ Status: "done" }] }
+            && dupVar is { Error: { Code: "ALREADY_EXISTS", Retryable: false } }
+            && dupVar.Error.Message.Contains("Port", StringComparison.Ordinal)
+            && dupVar.Error.Message.Contains(env, StringComparison.Ordinal),
+            "createEnvironmentVariable succeeds and a duplicate raises 27173 -> ALREADY_EXISTS naming variable and environment: " + Dump(dupVar));
+
+        // 4. Delete variable twice -> second raises 27183 -> NOT_FOUND worded as a variable (not a folder).
+        var deletedVar = await Run(new("deleteEnvironmentVariable", Folder: Folder, Environment: env, VariableName: "Port"));
+        var missingVar = await Run(new("deleteEnvironmentVariable", Folder: Folder, Environment: env, VariableName: "Port"));
+        check(deletedVar is { Error: null, Steps: [{ Status: "done" }] }
+            && missingVar is { Error: { Code: "NOT_FOUND", Retryable: false } }
+            && missingVar.Error.Message.Contains("Variable", StringComparison.Ordinal)
+            && missingVar.Error.Message.Contains("Port", StringComparison.Ordinal)
+            && !missingVar.Error.Message.Contains("Folder", StringComparison.Ordinal),
+            "deleteEnvironmentVariable on missing variable raises 27183 -> NOT_FOUND worded as a variable: " + Dump(missingVar));
+
+        // 5. Set/clear missing parameter -> raises 27176 -> NOT_FOUND worded as a parameter.
+        var missingParam = await Run(new("setObjectParameterValue", ObjectType: 20, Folder: Folder, Project: "Project", ParameterName: "MissingParam", DataType: "String", ValueType: "V", Value: "x"));
+        check(missingParam is { Error: { Code: "NOT_FOUND", Retryable: false } }
+            && missingParam.Error.Message.Contains("Parameter", StringComparison.Ordinal)
+            && missingParam.Error.Message.Contains("MissingParam", StringComparison.Ordinal)
+            && !missingParam.Error.Message.Contains("Variable", StringComparison.Ordinal),
+            "setObjectParameterValue on missing parameter raises 27176 -> NOT_FOUND worded as a parameter: " + Dump(missingParam));
+
+        // 6. Clone environment + cleanup via deleteEnvironment.
+        var cloned = await Run(new("cloneEnvironment", TargetFolder: Folder, TargetEnvironment: cloneEnv, Description: "Cloned", Variables: [new("V1", "Int32", false, "42"), new("Secret1", "String", true, "top-secret")]));
+        var cleanedClone = await Run(new("deleteEnvironment", Folder: Folder, Environment: cloneEnv));
+        var cleanedOrig = await Run(new("deleteEnvironment", Folder: Folder, Environment: env));
+        check(cloned is { Error: null } && cloned.Steps.Count == 3 && cloned.Steps.All(s => s.Status == "done")
+            && cleanedClone is { Error: null } && cleanedOrig is { Error: null },
+            "cloneEnvironment creates target environment + variables step by step and deleteEnvironment cleans up: " + Dump(cloned));
+        _ = exec;
     }
 
     private static async Task<long> ExecutionAsync(Func<string, string?, Task<SqlRun>> exec, bool start)

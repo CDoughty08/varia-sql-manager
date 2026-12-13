@@ -159,12 +159,12 @@ const ssisWatchedSeries: readonly LiveSeriesSpec[] = Array.from({ length: ssisLi
   ssisWatchedFields.map((field): LiveSeriesSpec => ({ id: `exec${slot}${field}`, unit: 'count', label: `Watched execution ${slot + 1}: ${field}`, counter: 'gauge' }))
 ).flat()
 
-export const liveSourceIds = ['debug.synthetic', 'activity', 'explorer', 'ssis.catalog', 'ssis.operations', 'ssis.execution', 'ssis.explorer', 'ssis.watched', 'query.plan', 'agent.jobs', 'agent.history', 'agent.errorLog', 'bigquery.jobs', 'agent.tree', 'agent.overview', 'bigquery.explorer'] as const
+export const liveSourceIds = ['debug.synthetic', 'activity', 'explorer', 'ssis.catalog', 'ssis.operations', 'ssis.execution', 'ssis.explorer', 'ssis.watched', 'query.plan', 'agent.jobs', 'agent.history', 'agent.errorLog', 'server.errorLog', 'bigquery.jobs', 'agent.tree', 'agent.overview', 'bigquery.explorer'] as const
 export type LiveSourceId = typeof liveSourceIds[number]
 export const liveProbeIds = [
   'debug.synthetic.metrics', 'debug.synthetic.table', 'debug.synthetic.status', 'debug.synthetic.grid', 'debug.synthetic.log', 'debug.synthetic.wide', ...activityLiveProbes,
   'explorer.databases', 'explorer.progress', 'explorer.agent', 'explorer.availability', 'ssis.catalogProbe', 'ssis.operations.list', 'ssis.execution.live', 'ssis.explorer.status', 'ssis.watched.runs', 'query.plan.operators',
-  'explorer.agentService', 'agent.jobs.list', 'agent.jobs.service', 'agent.jobs.watched', 'agent.history.list', 'agent.errorLog.read', 'bigquery.jobs.list', 'agent.treeProbe', 'agent.overview.read',
+  'explorer.agentService', 'agent.jobs.list', 'agent.jobs.service', 'agent.jobs.watched', 'agent.history.list', 'agent.errorLog.read', 'server.errorLog.read', 'bigquery.jobs.list', 'agent.treeProbe', 'agent.overview.read',
   'explorer.bigquery'
 ] as const
 export type LiveProbeId = typeof liveProbeIds[number]
@@ -217,6 +217,10 @@ export const liveSources: { readonly [S in LiveSourceId]: LiveSourceSpec } = {
   'agent.errorLog': {
     id: 'agent.errorLog', label: 'SQL Server Agent error logs', scope: 'server', testOnly: false, probes: ['agent.errorLog.read'], hidden: 'pause',
     description: `SQL Server Agent's error logs (docs/sql-server-agent.md, Log File Viewer), sysadmin only, read on the server pool (" - Activity Monitor": READ UNCOMMITTED, LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW) opened in master through master's own error log readers (AgentReader, linted by AgentSql.LintRead). The Log File Viewer opens one view per document while a log is checked; hidden views pause. Args: the checked logs by archive number (logs), the date window in days and a message text.`
+  },
+  'server.errorLog': {
+    id: 'server.errorLog', label: 'SQL Server error logs', scope: 'server', testOnly: false, probes: ['server.errorLog.read'], hidden: 'pause',
+    description: `SQL Server's own error logs (docs/sql-server-agent.md, Log File Viewer), including SQL Server Express and Managed Instance (gated off Azure SQL Database), read on the server pool (" - Activity Monitor": READ UNCOMMITTED, LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW) opened in master through master's own error log readers (xp_readerrorlog log type 1, or sp_readmierrorlog on Managed Instance; AgentReader, linted by AgentSql.LintRead). The Log File Viewer opens one view per document while a SQL Server log is checked; hidden views pause. Args: the checked logs by archive number (logs), the date window in days and a message text.`
   },
   'agent.tree': {
     id: 'agent.tree', label: 'SQL Server Agent tree', scope: 'server', testOnly: false, probes: ['agent.treeProbe'],
@@ -465,6 +469,20 @@ export const liveProbes: { readonly [P in LiveProbeId]: LiveProbeSpec } = {
         id: 'entries', mode: 'snapshot', key: ['logKey'], rowCap: agentLimits.logRows,
         columns: [
           { id: 'logDate', name: 'Date', dataType: 'datetime2' }, { id: 'logSource', name: 'Log', dataType: 'nvarchar' }, { id: 'logType', name: 'Type', dataType: 'nvarchar' },
+          { id: 'logMessage', name: 'Message', dataType: 'nvarchar' }, { id: 'logKey', name: 'Entry', dataType: 'nvarchar' }, { id: 'logArchive', name: 'Archive', dataType: 'int' }, { ...toneColumn, id: 'logTone' }
+        ]
+      }
+    ]
+  },
+  'server.errorLog.read': {
+    id: 'server.errorLog.read', source: 'server.errorLog', label: 'SQL Server error log', intervalMs: { default: 30_000, min: 10_000, max: 300_000 }, gates: { minMajor: 13, editions: boxAndManaged }, budgetMs: { min: 1000, max: 10_000 },
+    description: `The checked SQL Server error logs (args.logs, by archive number; 0 is Current) through master.dbo.xp_readerrorlog <log>, 1 (including SQL Server Express; gated off Azure SQL Database), newest first, with the message text as its search argument (master.dbo.sp_readmierrorlog on Managed Instance, which takes no sort argument and reads oldest first: status errorLogOldestFirst). It cannot page, so at most ${agentLimits.logRows} rows are read across the checked logs, in archive order, and the rest are cancelled (the table says it was cut). The date window counts back from the server's clock, in backend memory. Rows are merged newest first with ProcessInfo as Source; a message keeps at most 4,000 characters. Without permission the read is refused (PERMISSION_DENIED).`,
+    status: ['errorLogOldestFirst'],
+    tables: [
+      {
+        id: 'entries', mode: 'snapshot', key: ['logKey'], rowCap: agentLimits.logRows,
+        columns: [
+          { id: 'logDate', name: 'Date', dataType: 'datetime2' }, { id: 'logSource', name: 'Log', dataType: 'nvarchar' }, { id: 'logProcessInfo', name: 'Source', dataType: 'nvarchar' },
           { id: 'logMessage', name: 'Message', dataType: 'nvarchar' }, { id: 'logKey', name: 'Entry', dataType: 'nvarchar' }, { id: 'logArchive', name: 'Archive', dataType: 'int' }, { ...toneColumn, id: 'logTone' }
         ]
       }

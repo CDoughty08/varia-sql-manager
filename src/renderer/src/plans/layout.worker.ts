@@ -10,7 +10,7 @@ self.onmessage = (event: MessageEvent<LayoutWorkerRequest>) => {
     const layout = layoutPlans(statements)
     self.postMessage(id === undefined ? { ok: true, layout } : { id, ok: true, layout })
   } catch {
-    const error = 'The plan could not be laid out. Its operator outline and XML source are available.'
+    const error = 'The plan could not be laid out. Use the operator outline or open the XML source if available.'
     self.postMessage(id === undefined ? { ok: false, error } : { id, ok: false, error })
   }
 }

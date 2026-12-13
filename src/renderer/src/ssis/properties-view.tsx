@@ -11,6 +11,7 @@ import type { GridViewState } from '../results/ResultsService'
 import type { Crumb, Fact, FrameSection } from '../kit/DocumentFrame'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
 import { LocalGrid } from '../grid/LocalGrid'
+import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from './SsisEnvironmentEditor'
 import type { SsisPropertiesModel, SsisPropertiesState } from './SsisPropertiesService'
 import SsisReferences from './SsisReferences'
 
@@ -188,8 +189,13 @@ function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewSta
   })
   switch (model.view) {
     case 'folder': return {
-      general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Created by', model.createdBy], ['Created', ssisTime(model.created)],
-        ['Projects', formatCount(model.projects)], ['Environments', formatCount(model.environments)]]} /> }
+      general: {
+        content: <>
+          <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Created by', model.createdBy], ['Created', ssisTime(model.created)],
+            ['Projects', formatCount(model.projects)], ['Environments', formatCount(model.environments)]]} />
+          <SsisFolderActions documentId={documentId} model={model} />
+        </>
+      }
     }
     case 'project': return {
       general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Folder', model.folder],
@@ -199,7 +205,11 @@ function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewSta
         { title: 'Name', value: item => item.name }, { title: 'Entry point', value: item => yesNo(item.entryPoint) },
         { title: 'Version', value: item => item.version }, { title: 'Description', value: item => item.description ?? '' }
       ], 'This project has no packages.'),
-      parameters: list('Parameters', model.parameters, parameterColumns, 'This project has no parameters.'),
+      parameters: {
+        count: model.parameters.length,
+        content: <SsisParameterBindings documentId={documentId} model={model} label="Parameters" table={listTable(model.parameters, parameterColumns)}
+          empty="This project has no parameters." suggestedName={`${displayText(model.name)}-Parameters`} state={listState(lists, 'Parameters')} />
+      },
       // Editable in place (SsisReferences): the bindings summary, Add and Remove, then the list.
       references: { count: model.references.length, content: <SsisReferences documentId={documentId} model={model} state={listState(lists, 'References')} /> }
     }
@@ -207,16 +217,27 @@ function buildContent(model: SsisPropertiesModel, lists: Map<string, GridViewSta
       general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Folder', model.folder], ['Project', model.project],
         ['Entry point', yesNo(model.entryPoint)], ['Package format version', String(model.formatVersion)], ['Version', model.version], ['Version comments', model.versionComments ?? ''],
         ['Validation status', validationLabel(model.validationStatus)], ['Last validated', ssisTime(model.validated)]]} /> },
-      parameters: list('Parameters', model.parameters, parameterColumns, 'This package has no parameters.')
+      parameters: {
+        count: model.parameters.length,
+        content: <SsisParameterBindings documentId={documentId} model={model} label="Parameters" table={listTable(model.parameters, parameterColumns)}
+          empty="This package has no parameters." suggestedName={`${displayText(model.name)}-Parameters`} state={listState(lists, 'Parameters')} />
+      }
     }
-    case 'environment': return {
-      general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Folder', model.folder], ['Created by', model.createdBy],
-        ['Created', ssisTime(model.created)]]} /> },
-      variables: list('Variables', model.variables, [
+    case 'environment': {
+      const varTable = listTable(model.variables, [
         { title: 'Name', value: item => item.name }, { title: 'Type', value: item => item.type },
         { title: 'Value', value: item => item.sensitive ? sensitiveMask : item.value ?? '' },
         { title: 'Sensitive', value: item => yesNo(item.sensitive) }, { title: 'Description', value: item => item.description ?? '' }
-      ], 'This environment has no variables.')
+      ])
+      return {
+        general: { content: <General rows={[['Name', model.name], ['Identifier', String(model.id)], ['Description', model.description ?? ''], ['Folder', model.folder], ['Created by', model.createdBy],
+          ['Created', ssisTime(model.created)]]} /> },
+        variables: {
+          count: model.variables.length,
+          content: <SsisEnvironmentEditor documentId={documentId} model={model} label="Variables" table={varTable}
+            empty="This environment has no variables." suggestedName={`${displayText(model.name)}-Variables`} state={listState(lists, 'Variables')} />
+        }
+      }
     }
   }
   return {}

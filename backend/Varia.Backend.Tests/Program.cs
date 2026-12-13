@@ -84,6 +84,11 @@ if (args is [RoomPoolBench.Argument])
     RoomPoolBench.Run();
     return;
 }
+if (args is [XlsxExportBench.Argument, ..])
+{
+    await XlsxExportBench.RunAsync(args);
+    return;
+}
 // The pivot benchmark, run by hand (docs/pivot-performance-findings.md): measures only, no checks.
 if (args is [PivotBench.Argument, ..])
 {
@@ -191,6 +196,36 @@ if (args is [SafetyClassifierChecks.Argument])
     Console.WriteLine("Passed " + passed + " safety classifier checks.");
     return;
 }
+if (args is [ServerLogChecks.Argument])
+{
+    await ServerLogChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " server error log checks.");
+    return;
+}
+if (args is [StatementScopeChecks.Argument])
+{
+    await StatementScopeChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " statement scope checks.");
+    return;
+}
+if (args is [GoogleSqlParserChecks.Argument])
+{
+    GoogleSqlParserChecks.Run(Check);
+    Console.WriteLine("Passed " + passed + " GoogleSQL parser checks.");
+    return;
+}
+if (args is [XlsxWriterChecks.Argument])
+{
+    await XlsxWriterChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " xlsx writer checks.");
+    return;
+}
+if (args is [SqlFormatCoreChecks.Argument])
+{
+    await SqlFormatCoreChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SQL format core checks.");
+    return;
+}
 if (args is ["--bigquery-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -204,6 +239,7 @@ if (args is ["--bigquery-checks"])
     await BigQueryJobHistoryChecks.RunAsync(Collect);
     await MultiQueryBigQueryChecks.RunAsync(Collect);
     await BigQueryResultNameChecks.RunAsync(Collect);
+    GoogleSqlParserChecks.Run(Collect);
     foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
     Console.WriteLine("Passed " + passed + " BigQuery checks, failed " + failed.Count + ".");
     Environment.ExitCode = failed.IsEmpty ? 0 : 1;
@@ -949,6 +985,7 @@ if (liveGroup is null)
         ("BigQueryIndex", () => BigQueryIndexChecks.RunAsync(Check)),
         ("BigQueryJobHistory", () => BigQueryJobHistoryChecks.RunAsync(Check)),
         ("BigQueryResultName", () => BigQueryResultNameChecks.RunAsync(Check)),
+        ("GoogleSqlParser", Sync(() => GoogleSqlParserChecks.Run(Check))),
         ("Pivot", Sync(() => PivotChecks.Run(Check))),
         ("Distinct", Sync(() => DistinctChecks.Run(Check))),
         ("FloatExact", Sync(() => FloatExactChecks.Run(Check))),
@@ -1053,6 +1090,7 @@ if (liveGroup is null)
         ("AgentProxy", () => AgentProxyChecks.RunAsync(Check)),
         ("AgentHistory", () => AgentHistoryChecks.RunAsync(Check)),
         ("AgentErrorLog", () => AgentErrorLogChecks.RunAsync(Check)),
+        ("ServerLog", () => ServerLogChecks.RunAsync(Check)),
         ("AgentObject", () => AgentObjectChecks.RunAsync(Check)),
         ("AgentSchedule", () => AgentScheduleChecks.RunAsync(Check)),
         ("AgentTree", () => AgentTreeChecks.RunAsync(Check)),
@@ -1064,7 +1102,10 @@ if (liveGroup is null)
         ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check)),
         ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check)),
         ("BackendSafety", () => BackendSafetyChecks.RunAsync(Check)),
-        ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check))
+        ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check)),
+        ("StatementScope", () => StatementScopeChecks.RunAsync(Check)),
+        ("XlsxWriter", () => XlsxWriterChecks.RunAsync(Check)),
+        ("SqlFormatCore", () => SqlFormatCoreChecks.RunAsync(Check))
     ];
     if (args is ["--suite", var onlySuites])
     {
@@ -1099,7 +1140,7 @@ if (liveGroup is null)
     }
     // The result suites again with every complete result packed (ResultStore.DefaultPacking is AsyncLocal, so packed suites
     // share the offline lane pool with the raw pass without a mid-run barrier).
-    string[] packedPass = ["Store", "View", "Filter", "Identity", "Diff", "ResultSearch", "Profile", "SelectionStats", "Pivot", "Distinct", "FloatExact", "SearchNarrowing", "PageFilter", "ParallelResult", "CellLength", "Text", "TransposedText", "ResultCombiner"];
+    string[] packedPass = ["Store", "View", "Filter", "Identity", "Diff", "ResultSearch", "Profile", "SelectionStats", "Pivot", "Distinct", "FloatExact", "SearchNarrowing", "PageFilter", "ParallelResult", "CellLength", "Text", "TransposedText", "ResultCombiner", "XlsxWriter"];
     Check(packedPass.All(suiteNames.Contains), "every suite of the packed pass is an offline suite");
     Varia.Backend.Results.ResultStore.DefaultPacking = Varia.Backend.Results.PagePacking.EveryComplete;
     try { Check(new Varia.Backend.Results.ResultStore(1L << 20, 1L << 20).Packing == Varia.Backend.Results.PagePacking.EveryComplete, "the packed pass's stores pack every complete result"); }

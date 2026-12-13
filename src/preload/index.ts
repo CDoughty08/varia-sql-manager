@@ -145,9 +145,20 @@ const api: VariaApi = {
   agentErrorLogs: params => request('agent.errorLogs', params),
   languageParse: params => request('language.parse', params),
   classifySafety: params => request('language.classifySafety', params),
+  resolveStatement: params => request('language.resolveStatement', params),
+  formatSql: params => request('language.formatSql', params),
+  formattingProfiles: {
+    listState: () => ipcRenderer.invoke('formatting:listState'),
+    saveProfile: profile => ipcRenderer.invoke('formatting:saveProfile', profile),
+    deleteProfile: req => ipcRenderer.invoke('formatting:deleteProfile', req),
+    setScopedDefault: req => ipcRenderer.invoke('formatting:setScopedDefault', req)
+  },
   languageLookup: params => request('language.lookup', params),
   languageHydrate: params => request('language.hydrate', params),
   cancelSsis: requestIds => ipcRenderer.invoke('varia:ssis-cancel', { requestIds }),
+  listSsisExecutePresets: filter => ipcRenderer.invoke('varia:ssis-presets-list', filter),
+  saveSsisExecutePreset: input => ipcRenderer.invoke('varia:ssis-presets-save', input),
+  deleteSsisExecutePreset: id => ipcRenderer.invoke('varia:ssis-presets-delete', { id }),
   activityDetails: params => request('activity.details', params),
   activityKill: params => request('activity.kill', params),
   activitySessionPlan: params => request('activity.sessionPlan', params),
@@ -267,6 +278,13 @@ const api: VariaApi = {
   saveSsisLayouts: state => ipcRenderer.invoke('varia:ssis-layouts-save', state),
   loadInspectorVitals: () => ipcRenderer.invoke('varia:inspector-vitals-load'),
   saveInspectorVitals: prefs => ipcRenderer.invoke('varia:inspector-vitals-save', prefs),
+  loadAgentSuspendSnapshots: () => ipcRenderer.invoke('varia:agent-suspend-load'),
+  saveAgentSuspendSnapshot: snapshot => ipcRenderer.invoke('varia:agent-suspend-save', snapshot),
+  removeAgentSuspendSnapshot: id => ipcRenderer.invoke('varia:agent-suspend-remove', id),
+  loadExplorerPins: () => ipcRenderer.invoke('varia:explorer-pins-load'),
+  saveExplorerPins: state => ipcRenderer.invoke('varia:explorer-pins-save', state),
+  loadConnectionFolders: () => ipcRenderer.invoke('varia:connection-folders-load'),
+  saveConnectionFolders: state => ipcRenderer.invoke('varia:connection-folders-save', state),
   importLayout: () => ipcRenderer.invoke('varia:layout-import'),
   exportLayout: layout => ipcRenderer.invoke('varia:layout-export', layout),
   importSsisLayout: () => ipcRenderer.invoke('varia:ssis-layout-import'),
@@ -309,6 +327,15 @@ const api: VariaApi = {
     const listener = (_event: Electron.IpcRendererEvent, hidden: unknown) => callback(hidden === true)
     ipcRenderer.on('varia:window-hidden', listener)
     return () => { ipcRenderer.removeListener('varia:window-hidden', listener) }
+  },
+  queryHistory: {
+    list: params => ipcRenderer.invoke('varia:query-history-list', params),
+    get: entryId => ipcRenderer.invoke('varia:query-history-get', { entryId }),
+    record: input => ipcRenderer.invoke('varia:query-history-record', input),
+    togglePin: (entryId, pinned) => ipcRenderer.invoke('varia:query-history-toggle-pin', { entryId, ...pinned !== undefined ? { pinned } : {} }),
+    delete: entryId => ipcRenderer.invoke('varia:query-history-delete', { entryId }),
+    clear: options => ipcRenderer.invoke('varia:query-history-clear', options),
+    status: () => ipcRenderer.invoke('varia:query-history-status')
   },
   ssisStudio: {
     getWorkspace: () => ipcRenderer.invoke('varia:ssis-studio-get-workspace'),

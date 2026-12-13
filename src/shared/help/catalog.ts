@@ -20,10 +20,10 @@ export interface GuideMetadata {
 export const guideCatalog = {
   connect: {
     title: 'Connect to SQL Server', summary: 'Choose a server and sign-in method, then find your databases.',
-    keywords: ['connection', 'authentication', 'login', 'password', 'Entra', 'TLS'],
+    keywords: ['connection', 'authentication', 'login', 'password', 'Entra', 'TLS', 'pins', 'pinned', 'favorites', 'folders', 'connection folders'],
     sections: [{ id: 'prepare', title: 'Before you connect' }, { id: 'sign-in', title: 'Choose your sign-in' }, { id: 'next', title: 'Connect and explore' }, { id: 'trouble', title: 'If connecting fails' }],
-    related: ['run-query', 'bigquery'], commands: [{ id: 'connection.connect', context: 'workbench' }, { id: 'connection.reconnect', context: 'workbench' }, { id: 'connection.removeFromExplorer', context: 'workbench' }], settings: ['environment.connections.autoReconnect', 'objectExplorer.search.saveIndex'], gestures: [],
-    sourceAreas: ['src/renderer/src/ConnectDialog.tsx', 'src/renderer/src/search/', 'backend/Varia.Backend/Search/', 'src/renderer/src/explorer/', 'src/renderer/src/services/connections.ts', 'src/shared/auth.ts', 'src/renderer/src/services/startup-reconnect.ts']
+    related: ['run-query', 'bigquery'], commands: [{ id: 'connection.connect', context: 'workbench' }, { id: 'connection.reconnect', context: 'workbench' }, { id: 'connection.removeFromExplorer', context: 'workbench' }, { id: 'explorer.groupConnectionsByFolder', context: 'workbench' }], settings: ['environment.connections.autoReconnect', 'objectExplorer.search.saveIndex', 'objectExplorer.groupConnectionsByFolder'], gestures: [],
+    sourceAreas: ['src/renderer/src/ConnectDialog.tsx', 'src/renderer/src/search/', 'backend/Varia.Backend/Search/', 'src/renderer/src/explorer/', 'src/renderer/src/services/connections.ts', 'src/shared/auth.ts', 'src/renderer/src/services/startup-reconnect.ts', 'src/shared/explorer/pins.ts', 'src/shared/connection-folders.ts', 'src/main/explorer-pins-store.ts', 'src/main/connection-folders-store.ts']
   },
   bigquery: {
     title: 'Connect to BigQuery', summary: 'Sign in with Google credentials, browse projects and datasets, and keep cost and large results in view.',
@@ -36,25 +36,25 @@ export const guideCatalog = {
   },
   'run-query': {
     title: 'Run your first query', summary: 'Create a query, choose its database and understand what Execute runs.',
-    keywords: ['SQL', 'selection', 'execute', 'parse', 'editor', 'font', 'zoom', 'messages', 'cancel', 'name', '#Name', 'safety', 'guardrails', 'read-only', 'production'],
-    sections: [{ id: 'new', title: 'Open a query' }, { id: 'execute', title: 'Choose what runs' }, { id: 'read', title: 'Read the outcome' }, { id: 'safety', title: 'Safety guardrails and Read-Only mode' }],
-    related: ['connect', 'results', 'multi-server-query'], commands: [{ id: 'file.new', context: 'workbench' }, { id: 'query.execute', context: 'queryEditor' }, { id: 'query.parse', context: 'queryEditor' }, { id: 'query.commitTransaction', context: 'workbench' }, { id: 'query.rollbackTransaction', context: 'workbench' }], settings: ['queryExecution.sqlServer.openTransactionWarningMinutes', 'queryExecution.sqlServer.openTransactionFallbackProbe', 'queryExecution.safety.enabled', 'queryExecution.safety.productionPrompt', 'queryExecution.safety.allowDeclareInReadOnly', 'textEditor.editorTab.activeTabEmphasis', 'textEditor.editorTab.showDialectIcons'], gestures: ['editor.wheelZoom'],
-    sourceAreas: ['src/renderer/src/contributions/query.ts', 'src/renderer/src/services/queries.ts', 'src/renderer/src/services/documents.ts', 'src/renderer/src/services/targets.ts', 'src/renderer/src/services/session.ts', 'src/renderer/src/editor/create-editor.ts', 'src/renderer/src/OpenTransactionPopover.tsx', 'src/renderer/src/services/safety-guard.ts', 'src/renderer/src/safety/SafetyGuardDialog.tsx', 'src/shared/safety/guardrails.ts', 'src/renderer/src/editor-groups/SqlDocumentTab.tsx', 'src/renderer/src/settings/EditorTabOptionsPreview.tsx']
+    keywords: ['SQL', 'selection', 'statement', 'caret', 'execute', 'parse', 'editor', 'font', 'zoom', 'messages', 'cancel', 'name', '#Name', 'safety', 'guardrails', 'read-only', 'production', 'history', 'query history'],
+    sections: [{ id: 'new', title: 'Open a query' }, { id: 'execute', title: 'Choose what runs' }, { id: 'read', title: 'Read the outcome' }, { id: 'safety', title: 'Safety guardrails and Read-Only mode' }, { id: 'history', title: 'Browse local query history' }],
+    related: ['connect', 'results', 'multi-server-query'], commands: [{ id: 'file.new', context: 'workbench' }, { id: 'query.execute', context: 'queryEditor' }, { id: 'query.executeStatementAtCaret', context: 'queryEditor' }, { id: 'query.parse', context: 'queryEditor' }, { id: 'query.commitTransaction', context: 'workbench' }, { id: 'query.rollbackTransaction', context: 'workbench' }, { id: 'view.queryHistory', context: 'workbench' }], settings: ['queryExecution.statementAtCaret.withSelection', 'queryExecution.statementAtCaret.includeBatchSetPreamble', 'queryExecution.sqlServer.openTransactionWarningMinutes', 'queryExecution.sqlServer.openTransactionFallbackProbe', 'queryExecution.safety.enabled', 'queryExecution.safety.productionPrompt', 'queryExecution.safety.allowDeclareInReadOnly', 'textEditor.editorTab.activeTabEmphasis', 'textEditor.editorTab.showDialectIcons', 'environment.queryHistory.enabled', 'environment.queryHistory.maxEntries', 'environment.queryHistory.maxPayloadMiB', 'environment.queryHistory.recordFailedQueries'], gestures: ['editor.wheelZoom'],
+    sourceAreas: ['src/renderer/src/contributions/query.ts', 'src/renderer/src/services/queries.ts', 'src/renderer/src/services/documents.ts', 'src/renderer/src/services/targets.ts', 'src/renderer/src/services/session.ts', 'src/renderer/src/editor/create-editor.ts', 'src/renderer/src/editor/statement-preview.ts', 'backend/Varia.Backend/Language/StatementScopeResolver.cs', 'src/renderer/src/OpenTransactionPopover.tsx', 'src/renderer/src/services/safety-guard.ts', 'src/renderer/src/safety/SafetyGuardDialog.tsx', 'src/shared/safety/guardrails.ts', 'src/renderer/src/editor-groups/SqlDocumentTab.tsx', 'src/renderer/src/settings/EditorTabOptionsPreview.tsx', 'src/shared/query-history.ts', 'src/main/query-history-store.ts', 'src/renderer/src/services/query-history.ts', 'src/renderer/src/history/QueryHistoryPanel.tsx']
   },
   results: {
     title: 'Work with query results', summary: 'Sort and filter returned rows, select cells and copy with confidence.',
-    keywords: ['grid', 'copy', 'headers', 'sort', 'filter', 'selection', 'tabs', 'stacked', 'layout', 'pivot', 'comparison', 'name', '#Name', 'SQL IN', 'INSERT INTO', 'Markdown'],
+    keywords: ['grid', 'copy', 'headers', 'sort', 'filter', 'selection', 'tabs', 'stacked', 'layout', 'pivot', 'comparison', 'name', '#Name', 'SQL IN', 'INSERT INTO', 'Markdown', 'Excel', 'xlsx', 'pin', 'freeze', 'columns', 'hide', 'reorder', 'jump'],
     sections: [{ id: 'browse', title: 'Explore returned rows' }, { id: 'layout', title: 'Move between results' }, { id: 'select', title: 'Select and copy' }, { id: 'limits', title: 'Know the limits' }],
-    related: ['run-query', 'bigquery'], commands: [{ id: 'output.nextResult', context: 'workbench' }, { id: 'output.previousResult', context: 'workbench' }, { id: 'output.goToResult', context: 'workbench' }, { id: 'output.goToResult1', context: 'resultsGrid' }, { id: 'output.goToLastResult', context: 'resultsGrid' }, { id: 'output.toggleResultsTabs', context: 'workbench' }, { id: 'output.toggleCellPreview', context: 'workbench' }, { id: 'output.toggleCellPreviewLeft', context: 'workbench' }, { id: 'output.toggleProfileLeft', context: 'workbench' }, { id: 'output.filterSelection', context: 'resultsGrid' }, { id: 'output.filterColumnValues', context: 'resultsGrid' }, { id: 'output.copy', context: 'resultsGrid' }, { id: 'output.copyWithHeaders', context: 'resultsGrid' }, { id: 'output.saveResultsAs', context: 'resultsGrid' }, { id: 'output.compareMatch', context: 'workbench' }, { id: 'output.compareNextDifference', context: 'comparisonGrid' }, { id: 'output.comparePreviousDifference', context: 'comparisonGrid' }, { id: 'output.compareGoToPossibleMatch', context: 'workbench' }, { id: 'query.cancel', context: 'queryEditor' }],
+    related: ['run-query', 'bigquery'], commands: [{ id: 'output.nextResult', context: 'workbench' }, { id: 'output.previousResult', context: 'workbench' }, { id: 'output.goToResult', context: 'workbench' }, { id: 'output.goToResult1', context: 'resultsGrid' }, { id: 'output.goToLastResult', context: 'resultsGrid' }, { id: 'output.toggleResultsTabs', context: 'workbench' }, { id: 'output.toggleCellPreview', context: 'workbench' }, { id: 'output.toggleCellPreviewLeft', context: 'workbench' }, { id: 'output.toggleProfileLeft', context: 'workbench' }, { id: 'output.columnPicker', context: 'resultsGrid' }, { id: 'output.pinColumn', context: 'resultsGrid' }, { id: 'output.pinColumnsUpToHere', context: 'resultsGrid' }, { id: 'output.unpinAllColumns', context: 'resultsGrid' }, { id: 'output.hideColumn', context: 'resultsGrid' }, { id: 'output.showAllColumns', context: 'resultsGrid' }, { id: 'output.filterSelection', context: 'resultsGrid' }, { id: 'output.filterColumnValues', context: 'resultsGrid' }, { id: 'output.copy', context: 'resultsGrid' }, { id: 'output.copyWithHeaders', context: 'resultsGrid' }, { id: 'output.saveResultsAs', context: 'resultsGrid' }, { id: 'output.exportAllExcel', context: 'resultsGrid' }, { id: 'output.compareMatch', context: 'workbench' }, { id: 'output.compareNextDifference', context: 'comparisonGrid' }, { id: 'output.comparePreviousDifference', context: 'comparisonGrid' }, { id: 'output.compareGoToPossibleMatch', context: 'workbench' }, { id: 'query.cancel', context: 'queryEditor' }],
     settings: ['queryResults.grid.layout', 'queryResults.grid.columnProfilePosition', 'queryResults.grid.columnProfileWidth', 'queryResults.grid.cellPreviewPosition', 'queryResults.grid.cellPreviewWidth', 'queryResults.compare.layout', 'queryResults.compare.rows', 'queryResults.grid.copyColumnHeaders', 'queryResults.grid.copyMultiline', 'queryResults.grid.saveColumnHeaders', 'queryResults.grid.discardResults', 'queryResults.bigQuery.residence'], gestures: ['grid.addToSelection'],
-    sourceAreas: ['src/renderer/src/results', 'src/renderer/src/grid/ResultGrid.tsx', 'src/renderer/src/grid/ResultsTabs.tsx', 'src/renderer/src/grid/ResultsPicker.tsx', 'src/main/results-jobs.ts', 'src/shared/settings/query-results.ts', 'backend/Varia.Backend/Results/ResultPacker.cs']
+    sourceAreas: ['src/renderer/src/results', 'src/renderer/src/grid/ResultGrid.tsx', 'src/renderer/src/grid/ResultsTabs.tsx', 'src/renderer/src/grid/ResultsPicker.tsx', 'src/renderer/src/grid/column-layout.ts', 'src/renderer/src/grid/ColumnPickerPopover.tsx', 'src/main/results-jobs.ts', 'src/shared/settings/query-results.ts', 'backend/Varia.Backend/Results/ResultPacker.cs']
   },
   'sql-server-agent': {
     title: 'Schedule work with SQL Server Agent', summary: 'Watch jobs run, read their history, and create or change jobs, schedules and alerts.',
-    keywords: ['Agent', 'job', 'jobs', 'schedule', 'step', 'history', 'Job Activity Monitor', 'alert', 'operator', 'proxy', 'credential', 'error log', 'msdb', 'overview', 'health check', 'category'],
+    keywords: ['Agent', 'job', 'jobs', 'schedule', 'step', 'history', 'Job Activity Monitor', 'Fleet', 'suspend', 'restore', 'maintenance', 'snapshot', 'alert', 'operator', 'proxy', 'credential', 'error log', 'SQL Server Logs', 'Management', 'msdb', 'overview', 'health check', 'category'],
     sections: [{ id: 'find', title: 'Find SQL Server Agent' }, { id: 'watch', title: 'Watch jobs and read history' }, { id: 'jobs', title: 'Create and change jobs' }, { id: 'objects', title: 'Alerts, operators and proxies' }, { id: 'trouble', title: 'If Agent is unavailable' }],
     related: ['connect', 'run-query'],
-    commands: [{ id: 'agent.jobActivity', context: 'workbench' }, { id: 'agent.viewHistory', context: 'workbench' }, { id: 'agent.newJob', context: 'workbench' }, { id: 'agentJob.save', context: 'workbench' }, { id: 'agent.createJobLike', context: 'workbench' }, { id: 'agent.changeJobCategory', context: 'workbench' }, { id: 'agent.schedules', context: 'workbench' }, { id: 'agent.newAlert', context: 'workbench' }, { id: 'agent.newOperator', context: 'workbench' }, { id: 'agent.newProxy', context: 'workbench' }, { id: 'explorer.startAgent', context: 'workbench' }, { id: 'agent.overview', context: 'workbench' }],
+    commands: [{ id: 'agent.jobActivity', context: 'workbench' }, { id: 'agent.fleetJobActivity', context: 'workbench' }, { id: 'agent.suspendJobs', context: 'workbench' }, { id: 'agent.viewHistory', context: 'workbench' }, { id: 'server.viewErrorLog', context: 'workbench' }, { id: 'server.recycleErrorLog', context: 'workbench' }, { id: 'agent.newJob', context: 'workbench' }, { id: 'agentJob.save', context: 'workbench' }, { id: 'agent.createJobLike', context: 'workbench' }, { id: 'agent.changeJobCategory', context: 'workbench' }, { id: 'agent.schedules', context: 'workbench' }, { id: 'agent.newAlert', context: 'workbench' }, { id: 'agent.newOperator', context: 'workbench' }, { id: 'agent.newProxy', context: 'workbench' }, { id: 'explorer.startAgent', context: 'workbench' }, { id: 'agent.overview', context: 'workbench' }],
     settings: [], gestures: [],
     sourceAreas: ['src/shared/agent/', 'src/shared/actions/agent-job.ts', 'src/renderer/src/agent/', 'src/renderer/src/contributions/agent.ts', 'src/shared/explorer/catalog.ts', 'backend/Varia.Backend/Agent/', 'docs/sql-server-agent.md']
   },
@@ -83,7 +83,7 @@ export const guideCatalog = {
   'multi-server-query': {
     title: 'Run queries across multiple servers',
     summary: 'Select several SQL Servers or BigQuery projects, pick a run mode, or compare both engines side by side.',
-    keywords: ['multi-server', 'multiple servers', 'cross-engine', 'transaction', 'fire and forget', 'combined', 'summary', 'read-only', 'dialect', 'BigQuery', 'SQL Server'],
+    keywords: ['multi-server', 'multiple servers', 'cross-engine', 'transaction', 'fire and forget', 'combined', 'summary', 'read-only', 'dialect', 'BigQuery', 'SQL Server', 'compare', 'schema diff', 'object diff'],
     sections: [
       { id: 'select', title: 'Select servers in Object Explorer' },
       { id: 'modes', title: 'Choose a run mode' },
@@ -95,6 +95,7 @@ export const guideCatalog = {
       { id: 'explorer.toggleMultiSelect', context: 'explorerServer' },
       { id: 'explorer.newMultiServerQuery', context: 'workbench' },
       { id: 'explorer.newCrossEngineQuery', context: 'workbench' },
+      { id: 'explorer.compareWith', context: 'workbench' },
       { id: 'query.execute', context: 'queryEditor' },
       { id: 'query.cancel', context: 'queryEditor' },
       { id: 'output.compare', context: 'resultsGrid' }
@@ -108,6 +109,7 @@ export const guideCatalog = {
       'src/renderer/src/dialogs/MultiExecuteDialog.tsx',
       'src/renderer/src/results/MultiRunSummary.tsx',
       'src/renderer/src/editor-groups/server-drop.ts',
+      'src/renderer/src/diff/',
       'backend/Varia.Backend/MultiQuery/',
       'docs/multi-server-query.md'
     ]
@@ -123,6 +125,7 @@ export const guideCatalog = {
       'Solution Library', 'Blueprint', 'Roslyn', 'Workspace Trust', 'Clean Git', 'Vault',
       'Pause at Start', 'Data Viewer', 'Solution Search', 'Find All References',
       'Environment Matrix', 'Semantic Diff', 'Git Diff', 'PR Diff', 'Heat Map', 'Gantt',
+      'Environment Editor', 'Clone Environment', 'Parameter Bindings', 'Execute Package Presets',
       'Timeline', 'Linter', 'Validate Package',
       'cross-platform', 'macOS', 'Linux', 'portability', 'Portability Drawer', 'PORT000',
       'Varia.Ssis.Engine', 'Varia.Ssis.Runner', 'varia-ssis-run', 'VariaRemoteHostService',
@@ -138,6 +141,7 @@ export const guideCatalog = {
       { id: 'run', title: '4. Cross-platform runs, Portability, Remote Hosts and Gantt' },
       { id: 'analyze', title: '5. Search, Linter, Env Matrix and Semantic Git Diff' },
       { id: 'deploy', title: '6. Build .ispac and deploy to SSISDB' },
+      { id: 'catalog-ops', title: '7. Manage SSISDB environments, bindings and presets' },
       { id: 'ssdt-compat', title: 'Visual Studio SSDT and cross-platform compatibility' }
     ],
     related: ['connect', 'run-query', 'sql-server-agent'],
@@ -160,7 +164,12 @@ export const guideCatalog = {
       { id: 'workbench.search', context: 'ssisStudio' },
       { id: 'ssisStudio.compareGitDiff', context: 'ssisStudio' },
       { id: 'ssisCanvas.attachDataViewer', context: 'ssisStudio' },
-      { id: 'ssisDataViewer.find', context: 'ssisDataViewer' }
+      { id: 'ssisDataViewer.find', context: 'ssisDataViewer' },
+      { id: 'ssis.newFolder', context: 'workbench' },
+      { id: 'ssis.newEnvironment', context: 'workbench' },
+      { id: 'ssis.cloneEnvironment', context: 'workbench' },
+      { id: 'ssis.editParameterBinding', context: 'workbench' },
+      { id: 'ssis.executePackage', context: 'workbench' }
     ],
     settings: ['ssisStudio.enabled'],
     gestures: ['ssisLibrary.insertCopy'],
@@ -174,6 +183,12 @@ export const guideCatalog = {
       'src/main/ssis-workspace-trust.ts',
       'src/main/ssis-project-vault.ts',
       'src/renderer/src/ssis-studio/',
+      'src/renderer/src/ssis/SsisEnvironmentEditor.tsx',
+      'src/renderer/src/ssis/SsisExecutePackage.tsx',
+      'src/renderer/src/ssis/SsisExecutePackageService.ts',
+      'src/renderer/src/ssis/SsisPropertiesService.ts',
+      'src/shared/ssis/presets.ts',
+      'src/main/ssis-presets-store.ts',
       'src/renderer/src/help/SsisGuideVisuals.tsx',
       'backend/Varia.Ssis.Core/',
       'backend/Varia.Ssis.Engine/',

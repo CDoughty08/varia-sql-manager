@@ -103,7 +103,7 @@ try {
   await connect('server-a')
   await expandExplorerPath(page, 'server-a', 'Integration Services Catalogs')
   await (await revealExplorerRow(page, 'server-a', 'Integration Services Catalogs', 'SSISDB')).click({ button: 'right', force: true })
-  expect((await menuItemNames(menuNamed('Object Explorer'))).slice(0, 4)).toEqual(['Active Operations', 'All Executions', 'All Validations', 'All Operations'])
+  expect((await menuItemNames(menuNamed('Object Explorer'))).slice(0, 5)).toEqual(['New Folder…', 'Active Operations', 'All Executions', 'All Validations', 'All Operations'])
   await page.keyboard.press('Escape')
   await fromCatalog('server-a', 'Active Operations')
   await expect(documentTab(page, 'Operations - server-a')).toHaveAttribute('aria-selected', 'true')

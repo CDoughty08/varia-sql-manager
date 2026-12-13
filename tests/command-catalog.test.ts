@@ -28,11 +28,14 @@ const kinds = (rules: ResolvedRule[], platform: Platform = 'win32') => findConfl
 const explorerSelections: Partial<ContextKeys>[] = [
   ...nodeKinds.flatMap(kind => [undefined, ...kindSpecs[kind].subtypes ?? []].flatMap(subtype => [undefined, ...actionStatuses(kind)].flatMap(status => serverEngines.map((engine): Partial<ContextKeys> => ({
     // An object node's menu has no folder (src/renderer/src/menus/targets.ts), so a folder's items never show on it.
-    ...noExplorerContext, explorerNode: kind, explorerFolder: '', explorerHasSelection: true, explorerSelectionKind: kind, explorerNodeStatus: status ?? '', explorerSelectionStatus: status ?? '',
+    ...noExplorerContext, explorerNode: kind, explorerFolder: '', explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolderInsertable: false, explorerHasSelection: true, explorerSelectionKind: kind, explorerNodeStatus: status ?? '', explorerSelectionStatus: status ?? '',
+    explorerNodePinnable: kind !== 'server', explorerPinnedFolder: false, explorerConnectionFolder: false,
     explorerServerEngine: engine, explorerSelectionServerEngine: engine, explorerNodeDependencies: isDependencyKind(kind), explorerSelectionDependencies: isDependencyKind(kind), ...actionContextValues(actionMenuState({ kind, subtype, status, engine })), ...ssisVerbContextValues(ssisVerbMenuState(kind))
   }))))),
-  ...serverEngines.map((engine): Partial<ContextKeys> => ({ ...noExplorerContext, explorerNode: 'folder', explorerHasSelection: true, explorerSelectionKind: 'folder', explorerServerEngine: engine, explorerSelectionServerEngine: engine })),
-  { ...noExplorerContext, explorerNode: 'background' }
+  ...serverEngines.map((engine): Partial<ContextKeys> => ({ ...noExplorerContext, explorerNode: 'folder', explorerHasSelection: true, explorerSelectionKind: 'folder', explorerNodePinnable: false, explorerNodePinned: false, explorerPinnedFolder: false, explorerConnectionFolder: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerServerEngine: engine, explorerSelectionServerEngine: engine })),
+  { ...noExplorerContext, explorerNode: 'folder', explorerFolder: '', explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolderInsertable: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerHasSelection: true, explorerSelectionKind: 'folder', explorerNodePinnable: false, explorerNodePinned: false, explorerPinnedFolder: true, explorerConnectionFolder: false },
+  { ...noExplorerContext, explorerNode: 'folder', explorerFolder: '', explorerFolderFilterable: false, explorerFolderFiltered: false, explorerFolderInsertable: false, explorerNodePeekable: false, explorerNodeDependencies: false, explorerHasSelection: true, explorerSelectionKind: 'folder', explorerNodePinnable: false, explorerNodePinned: false, explorerPinnedFolder: false, explorerConnectionFolder: true },
+  { ...noExplorerContext, explorerNode: 'background', explorerNodePinnable: false, explorerNodePinned: false, explorerPinnedFolder: false, explorerConnectionFolder: false }
 ]
 const explorerSelectionRecords = explorerSelections.map(selection => ({ selection, record: contextRecord('win32', selection) }))
 const defaultSelectionRecords = [{ selection: {} as Partial<ContextKeys>, record: contextRecord('win32') }]
@@ -50,7 +53,7 @@ function cachedWhen(clause: string) {
  * Menu items left without an access key. The result grid's menu shows more items than its titles have letters (none has
  * k, q or x), so Update Pivot takes 'u' and Pivot Results… goes without; every other item keeps the key users know. More results tools has used every letter of Column Profile on Left, so it goes without too.
  */
-const keylessItems: Partial<Record<MenuId, readonly string[]>> = { 'documentTab.context': ['Pin Tab'], 'output.context': ['View Live Plan', 'View Cached Plan', 'Copy Raw', 'Then Sort Descending', 'Pivot Results…', 'Go to Previous Difference', 'Go to Possible Match', 'Preview Cell', 'Cell Preview'], 'output.tools': ['Go to Next Difference', 'Go to Previous Difference', 'Cell Preview', 'Cell Preview on Left', 'Column Profile on Left'], 'explorer.tools': ['Reconnect All'] }
+const keylessItems: Partial<Record<MenuId, readonly string[]>> = { 'documentTab.context': ['Pin Tab'], 'output.context': ['View Live Plan', 'View Cached Plan', 'Copy Raw', 'Then Sort Descending', 'Pivot Results…', 'Go to Previous Difference', 'Go to Possible Match', 'Preview Cell', 'Cell Preview', 'Export All Results to Excel…', 'Columns'], 'output.tools': ['Columns…', 'Go to Next Difference', 'Go to Previous Difference', 'Cell Preview', 'Cell Preview on Left', 'Column Profile on Left', 'Export All Results to Excel…'], 'explorer.tools': ['Reconnect All'] }
 /** Whether two placements' `when` clauses can both hold: for Object Explorer's menu, on some node, with any other keys. */
 function showTogether(menu: MenuId, ...clauses: (string | undefined)[]): boolean {
   const entries = clauses.flatMap(clause => clause === undefined ? [] : [cachedWhen(clause)])
@@ -93,7 +96,7 @@ describe('command catalogue', () => {
   it('is the renderer\'s command id type', () => {
     expectTypeOf<CommandId>().toEqualTypeOf<RendererCommandId>()
     // Includes generated Script As commands and internal lifecycle commands.
-    expect(commandIds).toHaveLength(639)
+    expect(commandIds).toHaveLength(665)
     expect(commandIds.filter(id => id.startsWith('explorer.script') && id.includes('To'))).toEqual([...scriptCommandIds])
   })
   it('has a handler for every command once all contributions have run', () => {
@@ -282,7 +285,7 @@ describe('context keys', () => {
     expect(contextRecord('darwin', { isMac: false })).toMatchObject({ isMac: false, isWindows: false, isLinux: false })
     expect(contextRecord('darwin')).toMatchObject({ isMac: true, isWindows: false, isLinux: false })
     expect(keysOfScope('target')).toEqual([
-      'explorerNode', 'explorerServerLost', 'explorerMultiSelected', 'explorerSameEngineMultiple', 'explorerFolderFilterable', 'explorerFolderFiltered', 'explorerFolder', 'explorerNodePeekable', 'explorerNodeDependencies', 'explorerFolderInsertable', 'explorerNodeNameless', 'explorerNodeStatus', 'explorerPackageRunning', 'explorerServerEngine', 'explorerServerLinux', 'explorerProvider', 'explorerBigQueryProjectRole', 'agentRole',
+      'explorerNode', 'explorerServerLost', 'explorerMultiSelected', 'explorerSameEngineMultiple', 'explorerFolderFilterable', 'explorerFolderFiltered', 'explorerFolder', 'explorerNodePeekable', 'explorerNodeDependencies', 'explorerFolderInsertable', 'explorerNodeNameless', 'explorerNodeStatus', 'explorerPackageRunning', 'explorerServerEngine', 'explorerServerLinux', 'explorerProvider', 'explorerBigQueryProjectRole', 'explorerNodePinnable', 'explorerNodePinned', 'explorerPinnedFolder', 'explorerConnectionFolder', 'agentRole',
       'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisFolderKind', 'ssisFolderExpanded', 'ssisPackageEntryPoint', 'ssisPackageHasProject', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisSolutionFavorite', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'ssisCanvasTargetIsScript', 'outputGridComparison'
     ])
     expect(isContextKey('__proto__')).toBe(false)

@@ -159,7 +159,7 @@ describe('LogFileViewer Option A', () => {
     // Single Select logs region (no duplicate region) + group eyebrow counts + retention footer
     expect(host.querySelectorAll('[role="region"][aria-label="Select logs"]')).toHaveLength(1)
     const sourcesRegion = host.querySelector('[role="region"][aria-label="Select logs"]')!
-    expect(sourcesRegion.querySelectorAll('.agent-eyebrow')).toHaveLength(2)
+    expect(sourcesRegion.querySelectorAll('.agent-eyebrow')).toHaveLength(3)
     expect(sourcesRegion.textContent).toContain('2 / 2')
     expect(sourcesRegion.textContent).toContain('0 / 2')
     expect(sourcesRegion.querySelector('.lfv-rail-foot')?.textContent).toContain('Retention: 10,000 rows · 500/job')

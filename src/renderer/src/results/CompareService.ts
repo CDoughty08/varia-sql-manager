@@ -211,7 +211,7 @@ interface Running {
   cancelled?: boolean
 }
 
-type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'replaceComparison' | 'discard' | 'notify' | 'focusEntry' | 'operations' | 'sortOf' | 'setKindFilter' | 'comparing'> & Partial<Pick<ResultsService, 'diffControls'>>
+type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'replaceComparison' | 'discard' | 'notify' | 'focusEntry' | 'operations' | 'sortOf' | 'setKindFilter' | 'comparing'> & Partial<Pick<ResultsService, 'diffControls' | 'columnLayout'>>
 /** A move between a comparison's differences: its entry and details, its mounted grid, the handle the grid shows, and the
  *  signal a newer move aborts. */
 interface DiffTarget { readonly entry: ResultSetEntry; readonly grid: DiffGridControls; readonly handle: ResultHandle; readonly info: CompareInfo; readonly abort: AbortController }
@@ -989,9 +989,11 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
         if (!this.stillShown(tabId, key, target)) return
         active = grid.active()
       }
+      const hiddenList = this.results.columnLayout?.(tabId, key)?.hidden
+      const hidden = hiddenList && hiddenList.length > 0 ? new Set(hiddenList) : undefined
       let landed: { readonly row: number; readonly first: DiffUnit; readonly settle?: (tone: string | null) => DiffUnit; readonly index: number; readonly total: number } | undefined
       if (active && active.tone !== undefined) {
-        const units = rowUnits(active.tone, columns), step = stepWithin(units, active, direction)
+        const units = rowUnits(active.tone, columns), step = stepWithin(units, active, direction, hidden)
         if (step !== undefined) {
           // The seek from the row before answers the row's first unit's number, which its other units count on from.
           const start = await handle.diffSeek({ from: active.row - 1, direction: 'next' }, abort.signal)
@@ -1002,7 +1004,11 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
         const answer = await handle.diffSeek({ from: active?.row ?? -1, direction }, abort.signal)
         if (abort.signal.aborted) return
         if (!('row' in answer)) { this.say(key, undefined, shown ? noneShownText : 'No differences'); return }
-        landed = { row: answer.row, first: { column: answer.column, whole: false }, settle: tone => landingFor(tone, answer.column, direction, columns), index: answer.index, total: answer.total }
+        const currentHidden = () => {
+          const list = this.results.columnLayout?.(tabId, key)?.hidden
+          return list && list.length > 0 ? new Set(list) : undefined
+        }
+        landed = { row: answer.row, first: { column: answer.column, whole: false }, settle: tone => landingFor(tone, answer.column, direction, columns, currentHidden()), index: answer.index, total: answer.total }
       }
       if (!this.stillShown(tabId, key, target)) return
       grid.land(landed.row, landed.first, landed.settle, !!o.focus)

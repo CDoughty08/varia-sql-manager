@@ -81,6 +81,21 @@ internal static partial class SsisSql
             "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[start_execution] @execution_id = @execution_id;",
             "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[start_execution] @execution_id = @execution_id, @retry_count = @retry_count;"
         ],
+        "createFolder" => ["SET LOCK_TIMEOUT -1;\nDECLARE @folder_id bigint;\nEXEC [catalog].[create_folder] @folder_name = @folder_name, @folder_id = @folder_id OUTPUT;"],
+        "createEnvironment" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[create_environment] @folder_name = @folder_name, @environment_name = @environment_name, @environment_description = @environment_description;"],
+        "deleteEnvironment" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[delete_environment] @folder_name = @folder_name, @environment_name = @environment_name;"],
+        "createEnvironmentVariable" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[create_environment_variable] @folder_name = @folder_name, @environment_name = @environment_name, @variable_name = @variable_name, @data_type = @data_type, @sensitive = @sensitive, @value = @value, @description = @description;"],
+        "setEnvironmentVariableValue" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[set_environment_variable_value] @folder_name = @folder_name, @environment_name = @environment_name, @variable_name = @variable_name, @value = @value;"],
+        "setEnvironmentVariableProperty" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[set_environment_variable_property] @folder_name = @folder_name, @environment_name = @environment_name, @variable_name = @variable_name, @property_name = @property_name, @property_value = @property_value;"],
+        "setEnvironmentVariableProtection" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[set_environment_variable_protection] @folder_name = @folder_name, @environment_name = @environment_name, @variable_name = @variable_name, @sensitive = @sensitive;"],
+        "deleteEnvironmentVariable" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[delete_environment_variable] @folder_name = @folder_name, @environment_name = @environment_name, @variable_name = @variable_name;"],
+        "cloneEnvironment" =>
+        [
+            "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[create_environment] @folder_name = @folder_name, @environment_name = @environment_name, @environment_description = @environment_description;",
+            "SET LOCK_TIMEOUT -1;\nEXEC [catalog].[create_environment_variable] @folder_name = @folder_name, @environment_name = @environment_name, @variable_name = @variable_name, @data_type = @data_type, @sensitive = @sensitive, @value = @value, @description = @description;"
+        ],
+        "setObjectParameterValue" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[set_object_parameter_value] @object_type = @object_type, @folder_name = @folder_name, @project_name = @project_name, @parameter_name = @parameter_name, @parameter_value = @parameter_value, @object_name = @object_name, @value_type = @value_type;"],
+        "clearObjectParameterValue" => ["SET LOCK_TIMEOUT -1;\nEXEC [catalog].[clear_object_parameter_value] @object_type = @object_type, @folder_name = @folder_name, @project_name = @project_name, @parameter_name = @parameter_name, @object_name = @object_name;"],
         _ => throw new InvalidOperationException("Unknown SSIS verb " + verb + ".")
     };
 

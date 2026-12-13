@@ -22,6 +22,7 @@ export interface ObjectActionServiceOptions {
     endRename(): void
     listingFolderOf(nodeId: number): number | undefined
     reconcile(nodeId: number, options?: { readonly select?: ExplorerNodeRef }): void
+    objectRenamed?(connectionId: string, oldRef: ObjectRef, newName: string): void
   }
   readonly documents: { newQuery(sql: string, name: string | undefined, connectionId: string, database: string, unsaved: boolean): unknown }
   readonly queries: { canExecute(): boolean; execute(): Promise<unknown> }
@@ -287,6 +288,7 @@ export class ObjectActionService extends SnapshotStore<ObjectActionSnapshot> imp
       this.options.report.error(`Rename failed for ${node.label}: ${error.message}`)
       return true
     }
+    this.options.explorer.objectRenamed?.(node.connectionId, object, text)
     if (folder !== undefined) this.options.explorer.reconcile(folder, { select: { type: 'object', object: { ...object, name: text } } })
     if (object.kind === 'database' && object.name !== undefined) this.databaseRenamed(node.connectionId, object.name, text, plan?.facts, result.value.identity)
     if (error) { this.options.report.error(`${node.label} was renamed to ${newName}, but: ${error.message}`); return true }
