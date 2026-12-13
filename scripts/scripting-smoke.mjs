@@ -239,7 +239,7 @@ try {
   await expandExplorerPath(page, ...ordersPath.slice(0, -1))
   const orders = await explorerRow(page, ...ordersPath)
   await orders.click({ button: 'right', force: true })
-  expect(await menuItemNames(explorerMenu())).toEqual(['Select Top 1000 Rows', 'Peek', 'Script Table as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Refresh', 'Properties'])
+  expect(await menuItemNames(explorerMenu())).toEqual(['Select Top 1000 Rows', 'Peek', 'Script Table as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
   await explorerMenu().getByRole('menuitem', { name: 'Script Table as', exact: true }).click()
   const scriptMenu = menuNamed('Script Table as')
   expect(await menuItemNames(scriptMenu)).toEqual(['CREATE To', 'ALTER To', 'CREATE OR ALTER To', 'DROP To', 'DROP And CREATE To', 'SELECT To', 'INSERT To', 'UPDATE To', 'DELETE To', 'EXECUTE To'])
@@ -294,7 +294,7 @@ try {
   const procedurePath = ['server-a', 'Databases', 'AppData', 'Programmability', 'Stored Procedures', 'dbo.ShipOrder']
   await expandExplorerPath(page, ...procedurePath.slice(0, -1))
   await (await explorerRow(page, ...procedurePath)).click({ button: 'right', force: true })
-  expect(await menuItemNames(explorerMenu())).toEqual(['Modify', 'Peek', 'Script Stored Procedure as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Refresh'])
+  expect(await menuItemNames(explorerMenu())).toEqual(['Modify', 'Peek', 'Script Stored Procedure as', 'View Dependencies', 'Compare With…', 'Copy Name', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh'])
   await explorerMenu().getByRole('menuitem', { name: 'Script Stored Procedure as', exact: true }).click()
   expect(await menuItemNames(menuNamed('Script Stored Procedure as'))).toEqual(['CREATE To', 'ALTER To', 'CREATE OR ALTER To', 'DROP To', 'DROP And CREATE To', 'EXECUTE To'])
   await page.keyboard.press('ArrowLeft')
@@ -309,7 +309,7 @@ try {
   await expandExplorerPath(page, ...jobPath.slice(0, -1))
   // The job sits below the tree the earlier steps expanded, so it is scrolled into view first.
   await (await revealExplorerRow(page, ...jobPath)).click({ button: 'right', force: true })
-  expect(await menuItemNames(explorerMenu())).toEqual(['New Job…', 'Create Job Like This…', 'View History', 'Start Job at Step…', 'Stop Job', 'Change Category…', 'Script Job as', 'Compare With…', 'Copy Name', 'Disable', 'Rename', 'Delete', 'Refresh', 'Properties'])
+  expect(await menuItemNames(explorerMenu())).toEqual(['New Job…', 'Create Job Like This…', 'View History', 'Start Job at Step…', 'Stop Job', 'Change Category…', 'Script Job as', 'Compare With…', 'Copy Name', 'Disable', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
   await explorerMenu().getByRole('menuitem', { name: 'Script Job as', exact: true }).click()
   expect(await menuItemNames(menuNamed('Script Job as'))).toEqual(['CREATE To', 'DROP To', 'DROP And CREATE To'])
   await menuNamed('Script Job as').getByRole('menuitem', { name: 'CREATE To', exact: true }).click()

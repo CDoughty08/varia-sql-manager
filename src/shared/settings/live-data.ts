@@ -9,7 +9,7 @@ export const liveDataSettings = [
   {
     key: 'liveData.pauseWhenHidden', page: 'environment.liveData', group: 'Hidden views', label: 'Pause live views that are hidden', type: 'boolean', default: true,
     keywords: ['live', 'pause', 'hidden', 'background', 'minimized', 'activity monitor', 'server load'],
-    description: 'Stops a live view\'s queries on the server while its tab is not the one showing, or the window is minimized or hidden, and starts them again as soon as it shows. Charts show the gap. While it is False, hidden views keep querying at their usual intervals.'
+    description: 'Pauses queries for tabs hidden by another tab or a maximized group, and for minimized windows. Turn this off to keep those views running. Switching to SSIS Studio alone keeps selected docked views refreshing every 30 seconds or less often, even past the stop delay.'
   },
   {
     key: 'liveData.pauseAfterSeconds', page: 'environment.liveData', group: 'Hidden views', label: 'Pause after hidden for', type: 'integer', min: 1, max: 60, default: 2, unit: 'seconds',

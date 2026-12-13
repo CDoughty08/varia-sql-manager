@@ -13,7 +13,7 @@ export interface NodeError {
   readonly code: ExplorerErrorCode | 'REQUEST_FAILED'
   readonly message: string
   readonly retryable: boolean
-  readonly action?: 'retry' | 'refreshParent'
+  readonly action?: 'retry' | 'refreshParent' | 'removePin'
 }
 
 /**
@@ -22,8 +22,8 @@ export interface NodeError {
  */
 export interface TreeNode {
   readonly id: number
-  /** 0 for a server. */
-  readonly parent: number
+  /** 0 for a top-level node (an ungrouped server or a Connection Folder header). */
+  parent: number
   /** The current backend handle; a reconnect replaces it only after discarding the previous handle's children. */
   connectionId: string
   /** A retained server's durable identity, independent of its backend handle. */
@@ -33,7 +33,7 @@ export interface TreeNode {
   readonly ref: ExplorerNodeRef
   readonly kind: NodeKind | 'folder'
   readonly folder: FolderId | undefined
-  readonly level: number
+  level: number
   label: string
   /** `label` in lower case, for type-ahead. */
   lower: string
@@ -88,8 +88,22 @@ export interface TreeNode {
   connectDenied?: boolean
   /** A BigQuery project row's role: billing project, persisted starred project, or session-only. */
   bigQueryProjectRole?: 'billing' | 'starred' | 'session'
+  /** Synthetic local folder nodes: per-server `★ Pinned (N)` or Connection Folder root headers. */
+  syntheticKind?: 'pinnedFolder' | 'connectionFolder'
+  /** True when this node is a pinned object entry rendered inside `★ Pinned (N)`. */
+  pinnedItem?: true
+  /** True when this node lives inside `★ Pinned (N)` (either a pinned entry or a descendant expanded beneath one). */
+  underPinned?: true
+  /** Durable connection-free object path key (`pinObjectPathKey`) for a `pinnedItem` row. */
+  pinKey?: string
+  /** Durable Connection Folder id for a `connectionFolder` header node. */
+  connectionFolderId?: string
+  /** Live connected server count for a `connectionFolder` header node. */
+  connectionFolderLiveCount?: number
   note?: NodeNote
 }
+/** Whether a tree node is a server root (whether top-level or grouped inside a Connection Folder). */
+export const isServerRoot = (node: Pick<TreeNode, 'kind'>): boolean => node.kind === 'server'
 export interface NodeTable { get(id: number): TreeNode | undefined }
 /** What another service says about a node (the SSIS live tree: why it stopped updating), kept across reconciles. */
 export interface NodeNote {
@@ -205,9 +219,14 @@ export interface RowLayout {
   /** The row at `offset` px from the top, clamped to the rows. */
   indexAt(offset: number): number
 }
-export function rowLayout(rows: Pick<VisibleRows, 'count' | 'levels'>, rowHeight: number = explorerLimits.rowHeight, serverRowHeight: number = explorerLimits.serverRowHeight): RowLayout {
+export function rowLayout(
+  rows: Pick<VisibleRows, 'count' | 'levels'> & { readonly nodes?: VisibleRows['nodes'] },
+  rowHeight: number = explorerLimits.rowHeight,
+  serverRowHeight: number = explorerLimits.serverRowHeight
+): RowLayout {
   const servers: number[] = [], extra = serverRowHeight - rowHeight
-  for (let index = 0; index < rows.count; index++) if (rows.levels[index] === 1) servers.push(index)
+  const isServer = (index: number) => rows.nodes ? rows.nodes[index]?.kind === 'server' : rows.levels[index] === 1
+  for (let index = 0; index < rows.count; index++) if (isServer(index)) servers.push(index)
   /** How many servers sit above row `index`. */
   const above = (index: number) => {
     let low = 0, high = servers.length
@@ -220,7 +239,7 @@ export function rowLayout(rows: Pick<VisibleRows, 'count' | 'levels'>, rowHeight
     serverIndices: servers,
     total: rows.count * rowHeight + servers.length * extra,
     top,
-    height: index => rows.levels[index] === 1 ? serverRowHeight : rowHeight,
+    height: index => isServer(index) ? serverRowHeight : rowHeight,
     indexAt(offset: number) {
       let low = 0, high = Math.max(0, rows.count - 1)
       while (low < high) { const middle = (low + high + 1) >> 1; if (top(middle) <= offset) low = middle; else high = middle - 1 }
@@ -518,7 +537,8 @@ export class TypeAheadBuffer {
 }
 
 /** Whether expanding the node runs catalog SQL: listing folders, databases (state check) and tables with a history row. */
-export function needsQuery(node: Pick<TreeNode, 'kind' | 'folder' | 'subtype'>): boolean {
+export function needsQuery(node: Pick<TreeNode, 'kind' | 'folder' | 'subtype' | 'syntheticKind'>): boolean {
+  if (node.syntheticKind === 'pinnedFolder' || node.syntheticKind === 'connectionFolder') return false
   if (node.kind === 'folder') return !!(node.folder && folderSpecs[node.folder].list)
   if (node.kind === 'database') return true
   return !!node.subtype && !!kindSpecs[node.kind].historyLookup?.includes(node.subtype)

@@ -65,8 +65,10 @@ describe('Shortcuts search', () => {
     expect(ids).toEqual(expect.arrayContaining(['query.execute', 'explorer.refresh', 'activity.refresh']))
     expect(ids).not.toContain('file.new')
     expect(groups.flatMap(group => group.rows).every(row => row.binding?.label.text === 'F5')).toBe(true)
-    // A command with two shortcuts counts once.
-    expect(commandCount(filterShortcutRows(rows(), 'query.execute'))).toBe(1)
+    // A command with multiple shortcuts counts once (query.execute has 3 rows + query.executeStatementAtCaret has 1 row = 2 commands).
+    const execGroups = filterShortcutRows(rows(), 'query.execute')
+    expect(execGroups.flatMap(group => group.rows).length).toBeGreaterThan(2)
+    expect(commandCount(execGroups)).toBe(2)
     expect(filterShortcutRows(rows(), '', parseKeySpec('ctrl+alt+shift+f12', 'win32'))).toEqual([])
   })
   it('includes modified, conflicting, and unbound mouse gestures in chipCounts when supplied', () => {

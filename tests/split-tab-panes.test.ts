@@ -6,6 +6,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { outputTarget } from '../src/renderer/src/menus/targets'
 import ResultPlans from '../src/renderer/src/plans/ResultPlans'
+import OutputPane from '../src/renderer/src/results/OutputPane'
 import { emptyLivePlan } from '../src/renderer/src/plans/live-model'
 import EstimatedPlans from '../src/renderer/src/plans/EstimatedPlans'
 import ClientStatisticsPane from '../src/renderer/src/statistics/ClientStatisticsPane'
@@ -18,6 +19,7 @@ import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
 // This suite tests which query owns the mounted view. PlanViewer has its own worker and canvas suite.
 vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: () => null }))
+vi.mock('../src/renderer/src/plans/RetainedPlans', () => ({ default: () => null }))
 
 const statisticsSummary = (bytes: number): QueryResult => ({ status: 'completed', clientStatistics: { counters: { BytesSent: bytes }, collectionElapsedMs: bytes } }) as QueryResult
 
@@ -83,6 +85,34 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(estimate).not.toHaveBeenCalled()
     await draw({ requestId: 'other', error: 'Compilation failed.' })
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Compilation failed.')
+  })
+
+  it('samples the selected execution behind SSIS, but stops for Plan history and a replacement run', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const tab = f.documents.create('Live.sql', 'SELECT 1', 'master')
+    f.results.begin(tab.id, 'run')
+    const plans = { [tab.id]: { queryId: 'run', running: true, model: emptyLivePlan, note: '' } }
+    const retained = { entries: [] }
+    const workbench = { ...f, retainedPlans: { subscribe: () => () => {}, getSnapshot: () => retained },
+      queryPlans: { subscribe: () => () => {}, getSnapshot: () => plans } } as unknown as Workbench
+    const hidden = f.panes.getSnapshot()
+    f.panes.set({ ...hidden, plan: true })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench,
+        children: createElement(OutputPane, { pane: 'plan', tabId: tab.id, query: true, connected: true }) }))
+    })
+    const sampling = () => f.panes.livePlanVisible(tab.id, 'run')
+    expect(sampling()).toBe(true)
+    const history = Array.from(host.querySelectorAll('button')).find(button => button.textContent?.startsWith('Plan history'))!
+    act(() => history.click())
+    expect(sampling()).toBe(false)
+    act(() => history.click())
+    act(() => f.panes.set(hidden, undefined, undefined, { editor: true, plan: true }))
+    expect(sampling()).toBe(true)
+    expect(f.panes.planOnScreen(tab.id, 'live', 'run')).toBe(false)
+    act(() => { f.results.begin(tab.id, 'next') })
+    expect(sampling()).toBe(false)
   })
 
   it('registers the displayed run and drops it when a different or released snapshot arrives', async () => {

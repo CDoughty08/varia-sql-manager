@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (638)
+## Commands (653)
 
 ### File
 
@@ -58,7 +58,7 @@ keys it uses are listed below.
 | Copy Line Down | `edit.copyLinesDown` | Shift+Alt+Down * | Ctrl+Shift+Alt+Down * | ⌥⇧↓ * | `activeDocumentIsText` | Edit › Advanced › Copy Line Down |
 | Delete Line | `edit.deleteLines` | Ctrl+Shift+K * | Ctrl+Shift+K * | ⇧⌘K * | `activeDocumentIsText` | — |
 | Duplicate Selection | `edit.duplicateSelection` | — | — | — | `activeDocumentIsText` | — |
-| Insert Line Above | `edit.insertLineAbove` | Ctrl+Shift+Enter * | Ctrl+Shift+Enter * | ⇧⌘↩ * | `activeDocumentIsText` | — |
+| Insert Line Above | `edit.insertLineAbove` | — | — | — | `activeDocumentIsText` | — |
 | Insert Line Below | `edit.insertLineBelow` | — | — | — | `activeDocumentIsText` | — |
 | Join Lines | `edit.joinLines` | — | — | ⌃J * | `activeDocumentIsText` | — |
 | Sort Lines Ascending | `edit.sortLinesAscending` | — | — | — | `activeDocumentIsText` | — |
@@ -183,12 +183,14 @@ keys it uses are listed below.
 | Show Properties | `ssisWindow.properties` | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, ⌥↩ (`!editorFocus && !textInputFocus`) | Always | Window › Properties |
 | Show Column Lineage | `ssisWindow.columnLineage` | — | — | — | Always | Window › Column Lineage |
 | Search… | `workbench.search` | Ctrl+Q | — | — | Always | View › Search… |
+| Query History | `view.queryHistory` | Shift+Alt+H | Shift+Alt+H | ⌃⇧H | Always | View › Query History |
 
 ### Query
 
 | Command | Id | Windows | Linux | macOS | Available when | Menus |
 | --- | --- | --- | --- | --- | --- | --- |
 | Execute | `query.execute` | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), ⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected \|\| backendReady)` | Query › Execute; Editor context menu › Execute |
+| Execute Current Statement | `query.executeStatementAtCaret` | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | ⇧⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && (activeDocumentConnected \|\| backendReady)` | Query › Execute Current Statement; Editor context menu › Execute Current Statement |
 | Cancel Executing Query | `query.cancel` | Alt+Pause | Alt+Pause | — | `queryRunning` | Query › Cancel Executing Query; Editor context menu › Cancel Executing Query |
 | Parse | `query.parse` | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | ⌥⌘F5 (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Parse; Editor context menu › Parse |
 | Include Actual Execution Plan | `query.includeActualPlan` | Ctrl+M (`editorFocus \|\| queryBarFocus`) | Ctrl+M (`editorFocus \|\| queryBarFocus`) | — | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer`; checked when `includeActualPlan` | Query › Include Actual Execution Plan |
@@ -227,6 +229,12 @@ keys it uses are listed below.
 | Then Sort Descending (not in the palette) | `output.thenSortDescending` | — | — | — | Always | Query Output context menu › Then Sort Descending |
 | Clear Sort (not in the palette) | `output.clearSort` | — | — | — | Always | Query Output context menu › Clear Sort |
 | Fit Column (not in the palette) | `output.fitColumn` | — | — | — | Always | Query Output context menu › Fit Column |
+| Choose Columns… | `output.columnPicker` | — | — | — | Always | Query Output context menu › Columns › Choose Columns…; Results toolbar › More results tools › Columns… |
+| Pin or Unpin Column (not in the palette) | `output.pinColumn` | — | — | — | Always | Query Output context menu › Columns › Pin / Unpin Column |
+| Pin Columns Up to Here (not in the palette) | `output.pinColumnsUpToHere` | — | — | — | Always | Query Output context menu › Columns › Pin Columns Up to Here |
+| Unpin All Columns | `output.unpinAllColumns` | — | — | — | Always | Query Output context menu › Columns › Unpin All Columns |
+| Hide Column (not in the palette) | `output.hideColumn` | — | — | — | Always | Query Output context menu › Columns › Hide Column |
+| Show All Columns | `output.showAllColumns` | — | — | — | Always | Query Output context menu › Columns › Show All Columns |
 | Go to Error Line (not in the palette) | `output.revealError` | — | — | — | `!documentBusy` | — |
 | Find in Results | `output.find` | Ctrl+F (`outputGridFocus`) | Ctrl+F (`outputGridFocus`) | ⌘F (`outputGridFocus`) | Always | — |
 | Find Next in Results | `output.findNext` | F3 (`outputGridFocus`) | F3 (`outputGridFocus`) | ⌘G (`outputGridFocus`), F3 (`outputGridFocus`) | `hasResultSets` | — |
@@ -299,6 +307,7 @@ keys it uses are listed below.
 | Previous Result View | `output.previousResultView` | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | ⌃⌥⇧⇞ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Go to Result… | `output.goToResult` | Ctrl+Shift+O | Ctrl+Shift+O | ⇧⌘O | `resultsTabs && hasResults` | Window › Go to Result…; Results toolbar › More results tools › Go to Result… |
 | Show Row Size in Results | `output.toggleRowSize` | — | — | — | Always; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
+| Export All Results to Excel… | `output.exportAllExcel` | — | — | — | Always | Query Output context menu › Export All Results to Excel…; Results toolbar › More results tools › Export All Results to Excel… |
 | Open Value in New Tab (not in the palette) | `output.openValue` | — | — | — | Always | — |
 | Copy Operator (not in the palette) | `plan.copyOperator` | Ctrl+C * (`planOutlineFocus`) | Ctrl+C * (`planOutlineFocus`) | ⌘C * (`planOutlineFocus`) | Always | Execution plan outline context menu › Copy |
 | Copy Plan Properties (not in the palette) | `plan.copyProperties` | — | — | — | Always | Execution plan Properties context menu › Copy |
@@ -334,6 +343,12 @@ keys it uses are listed below.
 | Move Down | `explorer.moveServerDown` | Alt+Down (`explorerFocus && !textInputFocus`) | Alt+Down (`explorerFocus && !textInputFocus`) | ⌥↓ (`explorerFocus && !textInputFocus`) | Always | Object Explorer context menu › Move Down |
 | Collapse All | `explorer.collapseAll` | — | — | — | `hasConnection` | Object Explorer header › More actions › Collapse All |
 | Group by Schema | `explorer.groupBySchema` | — | — | — | Always; checked when `explorerGroupBySchema` | Object Explorer header › More actions › Group by Schema |
+| Pin to Server Favorites | `explorer.pinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Pin to Server Favorites |
+| Unpin from Server Favorites | `explorer.unpinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Unpin from Server Favorites |
+| Clear Pinned Objects | `explorer.clearPinnedObjects` | — | — | — | `hasConnection` | Object Explorer context menu › Clear Pinned Objects |
+| Group Connections by Folder | `explorer.groupConnectionsByFolder` | — | — | — | Always; checked when `explorerGroupConnectionsByFolder` | Object Explorer header › More actions › Group Connections by Folder |
+| Connect Folder (not in the palette) | `explorer.connectFolder` | — | — | — | `backendReady` | Object Explorer context menu › Connect Folder |
+| Disconnect Folder (not in the palette) | `explorer.disconnectFolder` | — | — | — | `hasConnection` | Object Explorer context menu › Disconnect Folder |
 | New Query | `explorer.newQuery` | — | — | — | `!documentBusy` | Object Explorer context menu › New Query; Search Objects result context menu › New Query |
 | New Multi-Server Query | `explorer.newMultiServerQuery` | — | — | — | `hasConnection && !documentBusy` | Object Explorer context menu › New Multi-Server Query |
 | New Cross-Engine SELECT… | `explorer.newCrossEngineQuery` | — | — | — | `hasConnection && !documentBusy` | Object Explorer context menu › New Cross-Engine SELECT… |
@@ -869,6 +884,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_palette` | **G**o to Query… | `workbench.quickOpen` | Always |
 | `0_palette` | Se**a**rch… | `workbench.search` | Always |
 | `0_palette` | Search Ob**j**ects… | `explorer.searchObjects` | Always |
+| `0_palette` | **Q**uery History | `view.queryHistory` | Always |
 | `0_workspace` | SQL **W**orkbench | `workspace.switchSql` | Always |
 | `0_workspace` | SSIS St**u**dio | `workspace.switchSsis` | Always |
 | `1_layout` | **S**ave Layout… | `layout.save` | Always |
@@ -903,6 +919,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_connection` | C**o**nnection › | Submenu: Query › Connection | Always |
 | `0_connection` | Change **D**atabase… | `query.changeDatabase` | Always |
 | `1_execute` | E**x**ecute | `query.execute` | Always |
+| `1_execute` | Exec**u**te Current Statement | `query.executeStatementAtCaret` | Always |
 | `1_execute` | **C**ancel Executing Query | `query.cancel` | Always |
 | `1_execute` | **P**arse | `query.parse` | Always |
 | `1_execute` | **I**nclude Actual Execution Plan | `query.includeActualPlan` | Always |
@@ -990,6 +1007,7 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | `2_definition` | Pee**k** Definition | `edit.peekDefinition` | Always |
 | `2_definition` | Open De**f**inition in Peek Tab | `edit.openPeekTab` | Always |
 | `2_execute` | E**x**ecute | `query.execute` | Always |
+| `2_execute` | Exec**u**te Current Statement | `query.executeStatementAtCaret` | Always |
 | `2_execute` | Ca**n**cel Executing Query | `query.cancel` | Always |
 | `2_execute` | Pa**r**se | `query.parse` | Always |
 | `2_execute` | **D**isplay Estimated Execution Plan | `query.estimatePlan` | Always |
@@ -1008,8 +1026,10 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_connect` | **C**onnect Folder | `explorer.connectFolder` | `explorerConnectionFolder` |
 | `0_connect` | **C**onnect… | `connection.connect` | `(explorerNode == 'server' && !explorerMultiSelected) \|\| explorerNode == 'background'` |
 | `0_connect` | **D**isconnect | `connection.disconnect` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
+| `0_connect` | **D**isconnect Folder | `explorer.disconnectFolder` | `explorerConnectionFolder` |
 | `0_connect` | Disc**o**nnect and Remove from Explorer | `connection.disconnectAndRemove` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
 | `0_connect` | **R**econnect… | `connection.reconnect` | `explorerServerLost && !explorerMultiSelected` |
 | `0_connect` | R**e**connect All | `connection.reconnectAll` | `((explorerNode == 'server' && explorerServerLost) \|\| explorerNode == 'background') && hasReconnectableConnection && !explorerMultiSelected` |
@@ -1079,6 +1099,9 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `6_state` | **U**nlock… | `explorer.unlock` | `explorerActionUnlock != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `7_edit` | Rena**m**e | `explorer.rename` | `explorerActionRename != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `7_edit` | D**e**lete | `explorer.delete` | `explorerActionDelete != '' && explorerNode != 'background' && !explorerMultiSelected` |
+| `7_favorites` | P**i**n to Server Favorites | `explorer.pinObject` | `explorerNodePinnable && !explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
+| `7_favorites` | Unp**i**n from Server Favorites | `explorer.unpinObject` | `explorerNodePinnable && explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
+| `7_favorites` | **C**lear Pinned Objects | `explorer.clearPinnedObjects` | `explorerPinnedFolder && !explorerServerLost && !explorerMultiSelected` |
 | `7_multi` | **R**efresh Selected | `explorer.refreshSelected` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
 | `7_multi` | **C**lear Selection | `explorer.clearMultiSelect` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
 | `7_multidisconnect` | **D**isconnect Selected | `explorer.disconnectSelected` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
@@ -1086,7 +1109,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `7_order` | Move Do**w**n | `explorer.moveServerDown` | `explorerNode == 'server' && !explorerMultiSelected` |
 | `7_select` | **S**elect All SQL Servers | `explorer.selectAllSqlServers` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected && explorerProvider == 'sqlserver' && explorerSameEngineMultiple` |
 | `7_select` | **S**elect All BigQuery Projects | `explorer.selectAllBigQueryProjects` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected && explorerProvider == 'bigquery' && explorerSameEngineMultiple` |
-| `8_refresh` | Re**f**resh | `explorer.refresh` | `!explorerServerLost && !explorerMultiSelected` |
+| `8_refresh` | Re**f**resh | `explorer.refresh` | `!explorerServerLost && !explorerMultiSelected && !explorerPinnedFolder` |
 | `9_properties` | **P**roperties | `explorer.properties` | `explorerActionProperties != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `9_properties` | **P**roperties | `ssis.folderProperties` | `explorerNode == 'ssisFolder' && ssisVerbFolderProperties != ''` |
 | `9_properties` | **P**roperties | `ssis.projectProperties` | `explorerNode == 'ssisProject' && ssisVerbProjectProperties != ''` |
@@ -1300,10 +1323,12 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_sort` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Tra**n**spose › | Submenu: Query Output context menu › Transpose | `outputGridTransposable` |
 | `2_width` | F**i**t Column | `output.fitColumn` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `2_width` | Columns › | Submenu: Query Output context menu › Columns | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 | `3_compare` | Go to Ne**x**t Difference | `output.compareNextDifference` | `outputGridComparison` |
 | `3_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `outputGridComparison` |
 | `3_compare` | Go to Possible Match | `output.compareGoToPossibleMatch` | `outputGridComparison` |
 | `3_save` | Sa**v**e Results As… | `output.saveResultsAs` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `3_save` | Export All Results to Excel… | `output.exportAllExcel` | `outputView == 'grid' && !outputGridBare` |
 | `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
@@ -1358,6 +1383,17 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `1_rows` | **S**elected Rows | `output.transposeSelectedRows` | `outputGridTransposable` |
 | `2_headers` | Using Column as **H**eaders | `output.transposeWithHeaders` | `outputGridTransposable` |
 | `2_headers` | **C**hoose Headers… | `output.transposeChooseHeaders` | `outputGridTransposable` |
+
+#### Query Output context menu › Columns
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_pin` | **P**in / Unpin Column | `output.pinColumn` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `1_pin` | Pin Columns **U**p to Here | `output.pinColumnsUpToHere` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `1_pin` | Unpin **A**ll Columns | `output.unpinAllColumns` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `2_visibility` | **H**ide Column | `output.hideColumn` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `2_visibility` | **S**how All Columns | `output.showAllColumns` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `3_picker` | **C**hoose Columns… | `output.columnPicker` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 
 #### Panel tab context menu (`dockTab.context`)
 
@@ -1548,6 +1584,7 @@ Click the ⋯ button at the end of the Object Explorer header, or press Enter or
 | `1_tools` | F**i**lter Settings… | `explorer.filter` | Always |
 | `1_tools` | Refres**h** | `explorer.refresh` | Always |
 | `1_tools` | **G**roup by Schema | `explorer.groupBySchema` | Always |
+| `1_tools` | Group Connections by **F**older | `explorer.groupConnectionsByFolder` | Always |
 | `1_tools` | Collapse **A**ll | `explorer.collapseAll` | Always |
 | `2_move` | Dock **L**eft | `pane.dockLeft` | Always |
 | `2_move` | Dock **R**ight | `pane.dockRight` | Always |
@@ -1576,6 +1613,7 @@ Click the ⋯ button at the end of the results toolbar (More results tools), or 
 | `2_view` | Choose **H**eaders… | `output.transposeChooseHeaders` | `resultsGridTransposed` |
 | `2_view` | Load **i**nto Memory | `output.loadIntoMemory` | Always |
 | `2_view` | Load Sa**m**ple… | `output.loadSample` | `!resultsGridComparison` |
+| `2_view` | Columns… | `output.columnPicker` | Always |
 | `3_show` | Cell Preview | `output.toggleCellPreview` | Always |
 | `3_show` | Cell Preview on Left | `output.toggleCellPreviewLeft` | Always |
 | `3_show` | Column Pro**f**ile | `output.toggleColumnProfile` | Always |
@@ -1596,6 +1634,7 @@ Click the ⋯ button at the end of the results toolbar (More results tools), or 
 | `5_compare` | Sa**v**e Results As… | `output.saveResultsAs` | `resultsGridComparison` |
 | `5_compare` | Go to Next Difference | `output.compareNextDifference` | `resultsGridComparison` |
 | `5_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `resultsGridComparison` |
+| `6_export` | Export All Results to Excel… | `output.exportAllExcel` | Always |
 | `z_close` | C**l**ose Results | `output.closeResults` | Always |
 
 #### Peek Properties context menu (`peek.properties.context`)
@@ -1702,7 +1741,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (251)
+## Context keys (256)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1903,6 +1942,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisVerbEnvironmentProperties` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Environment Properties: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
 | `explorerLoading` | boolean | state | Object Explorer is loading or waiting to load nodes. |
 | `explorerGroupBySchema` | boolean | state | Object Explorer groups each database's objects by schema (Group by Schema). |
+| `explorerGroupConnectionsByFolder` | boolean | state | Object Explorer groups server roots under their Connection Folders (Group Connections by Folder). |
 | `scriptingRunning` | boolean | state | A Script As request is running. |
 | `hasNotifications` | boolean | state | A notification toast is showing or waiting to show. |
 | `explorerNode` | `'background'`, `'folder'`, `'server'`, `'login'`, `'serverRole'`, `'credential'`, `'cryptographicProvider'`, `'audit'`, `'serverAuditSpecification'`, `'backupDevice'`, `'linkedServer'`, `'serverTrigger'`, `'database'`, `'user'`, `'databaseRole'`, `'applicationRole'`, `'schema'`, `'assembly'`, `'asymmetricKey'`, `'certificate'`, `'symmetricKey'`, `'columnMasterKey'`, `'columnEncryptionKey'`, `'databaseAuditSpecification'`, `'databaseTrigger'`, `'externalDataSource'`, `'externalFileFormat'`, `'fullTextCatalog'`, `'fullTextStoplist'`, `'partitionScheme'`, `'partitionFunction'`, `'searchPropertyList'`, `'planGuide'`, `'table'`, `'view'`, `'synonym'`, `'procedure'`, `'function'`, `'sequence'`, `'type'`, `'tableType'`, `'xmlSchemaCollection'`, `'rule'`, `'default'`, `'securityPolicy'`, `'column'`, `'key'`, `'constraint'`, `'trigger'`, `'index'`, `'statistic'`, `'parameter'`, `'returnValue'`, `'ssisCatalog'`, `'ssisFolder'`, `'ssisProject'`, `'ssisPackage'`, `'ssisEnvironment'`, `'agent'`, `'agentJobActivity'`, `'agentJob'`, `'agentAlert'`, `'agentOperator'`, `'agentProxySubsystem'`, `'agentProxy'`, `'agentErrorLog'`, `'bqProject'`, `'bqDataset'`, `'bqTable'`, `'bqView'`, `'bqMaterializedView'`, `'bqExternalTable'`, `'bqRoutine'`, `'bqModel'`, `'bqColumn'`, `''` | target | The kind of Object Explorer node the menu is for: 'folder', an object kind from `src/shared/explorer/catalog.ts`, or 'background' for the empty area below the servers. |
@@ -1922,6 +1962,10 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerServerLinux` | boolean | target | The menu is for a node on SQL Server on Linux. |
 | `explorerProvider` | `''`, `'sqlserver'`, `'bigquery'` | target | The engine of the server the Object Explorer node the menu is for is on: 'sqlserver' or 'bigquery', or '' for the empty area. Items whose `providers` lack it are left out. |
 | `explorerBigQueryProjectRole` | `''`, `'billing'`, `'starred'`, `'session'` | target | The role of the BigQuery project node the menu is for: 'billing', 'starred', or 'session' (shown for this session only), or '' for any other node. |
+| `explorerNodePinnable` | boolean | target | The menu is for a live Object Explorer object that can be pinned to Server Favorites. |
+| `explorerNodePinned` | boolean | target | The menu is for an Object Explorer object that is currently pinned to Server Favorites. |
+| `explorerPinnedFolder` | boolean | target | The menu is for the synthetic ★ Pinned (N) folder under a connected server. |
+| `explorerConnectionFolder` | boolean | target | The menu is for a Connection Folder group header in Object Explorer. |
 | `agentRole` | `''`, `'sysadmin'`, `'operator'`, `'reader'`, `'user'`, `'none'`, `'unknown'`, `'profileFailed'` | target | The login's SQL Server Agent role on the server of the Object Explorer node the menu is for, when that node is an Agent node: 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' (not read yet) or 'profileFailed'; '' for any other node. |
 | `outputView` | `'grid'`, `'messages'`, `'live'`, `''` | target | The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list). |
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |

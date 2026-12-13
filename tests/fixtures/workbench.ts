@@ -25,6 +25,8 @@ import { keptSession } from '../../src/renderer/src/services/session'
 import { RecentFilesService } from '../../src/renderer/src/services/recent-files'
 import { RecoveryService } from '../../src/renderer/src/services/recovery'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
+import { QueryHistoryService } from '../../src/renderer/src/services/query-history'
+import { queryHistoryContribution } from '../../src/renderer/src/contributions/query-history'
 import { TargetService } from '../../src/renderer/src/services/targets'
 import { PaneService, SsisPaneService } from '../../src/renderer/src/services/panes'
 import { WorkspaceService } from '../../src/renderer/src/services/workspace'
@@ -33,6 +35,8 @@ import { SsisDocumentService } from '../../src/renderer/src/ssis-studio/SsisDocu
 import { SsisStudioService } from '../../src/renderer/src/ssis-studio/SsisStudioService'
 import { ssisStudioContribution } from '../../src/renderer/src/contributions/ssis-studio'
 import { ExplorerService } from '../../src/renderer/src/explorer/ExplorerService'
+import { ExplorerPinsService } from '../../src/renderer/src/services/explorer-pins'
+import { ConnectionFoldersService } from '../../src/renderer/src/services/connection-folders'
 import { DatabaseListService } from '../../src/renderer/src/services/database-list'
 import { ResultSelectionService } from '../../src/renderer/src/services/result-selection'
 import { ResultsService } from '../../src/renderer/src/results/ResultsService'
@@ -322,6 +326,10 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     disconnect: vi.fn<VariaApi['disconnect']>(async () => ({ ok: true, value: { disconnected: true } })),
     cancelConnectionRequests: vi.fn<VariaApi['cancelConnectionRequests']>(async ids => ({ ok: true, value: { cancelled: ids.length } })),
     acceptConnectionRequest: vi.fn<VariaApi['acceptConnectionRequest']>(async () => ({ ok: true, value: { accepted: true, retained: true } })),
+    loadConnectionLibrary: vi.fn<VariaApi['loadConnectionLibrary']>(async () => ({
+      ok: true,
+      value: { library: { version: 1, profiles: [] }, savedPasswords: [], windowsIdentity: 'CONTOSO\\reader', passwordStorage: { available: true }, bigQuery: { profiles: [] } }
+    })),
     pruneConnectionTargets: vi.fn<VariaApi['pruneConnectionTargets']>(async ids => ({ ok: true, value: { pruned: ids.length } })),
     execute: vi.fn<QueryApi['execute']>(async () => ({ ok: true, value: queryOutput })),
     parseQuery: vi.fn<VariaApi['parseQuery']>(async () => ({ ok: true, value: { status: 'completed', messages: [{ text: 'Commands completed successfully.', kind: 'info' }], messagesTruncated: false, completedBatches: 1, totalBatches: 1, elapsedMs: 1, completedAt: '2026-01-01T00:00:00.0000000+00:00', database: 'master' } })),
@@ -421,9 +429,14 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const editorGroups = new EditorGroupService(documents)
   // Monaco's command and keybinding registries, for the editor chords the bridge registers.
   const monaco = { editor: { registerCommand: vi.fn<BridgeMonaco['editor']['registerCommand']>(() => ({ dispose: vi.fn() })), addKeybindingRules: vi.fn<BridgeMonaco['editor']['addKeybindingRules']>(() => ({ dispose: vi.fn() })) } }
+  const explorerPins = new ExplorerPinsService({})
+  const connectionFolders = new ConnectionFoldersService({})
   const explorer = new ExplorerService({
     api, connections, events, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}),
     groupBySchema: { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe },
+    groupConnectionsByFolder: { get: () => settings.get('objectExplorer.groupConnectionsByFolder'), subscribe: settings.subscribe },
+    pins: explorerPins,
+    connectionFolders,
     // The Agent node's service verbs need Varia on Windows (AG-2); a test asks for it.
     ...(options.windowsClient ? { windowsClient: true } : {})
   })
@@ -540,6 +553,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const updates = new UpdateService(api)
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
+  const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn() })
+  queries.onQueryRecorded = record => { void queryHistory.recordExecution(record) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
   const context = new ContextKeyService({
     platform,
@@ -635,6 +650,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     context,
     documents,
     queries,
+    queryHistory,
     files,
     recentFiles,
     recovery,
@@ -665,6 +681,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisStudio,
     menus,
     explorer,
+    explorerPins,
+    connectionFolders,
     databaseList,
     menuTargets,
     resultSelection,
@@ -743,6 +761,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     themeContribution(workbench, api, options.timers),
     backendContribution(workbench),
     helpContribution(workbench, api),
+    queryHistoryContribution(workbench),
     updatesContribution(workbench, api),
     scriptingContribution(workbench),
     actionsContribution(workbench),
@@ -801,6 +820,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     results.dispose()
     resultVisibility.dispose()
     explorer.dispose()
+    explorerPins.dispose()
+    connectionFolders.dispose()
     databaseList.dispose()
     scripting.dispose()
     actions.dispose()
@@ -844,6 +865,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     updates.dispose()
     releaseNotes.dispose()
     help.dispose()
+    queryHistory.dispose()
     documents.dispose()
     backend.dispose()
     connections.dispose()
@@ -876,6 +898,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     workspace,
     ssisStudio,
     explorer,
+    explorerPins,
+    connectionFolders,
     databaseList,
     resultSelection,
     results,
@@ -934,6 +958,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     help,
     gestures,
     queries,
+    queryHistory,
     files,
     recentFiles,
     recovery,

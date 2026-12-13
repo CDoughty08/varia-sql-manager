@@ -325,12 +325,14 @@ export const gridPart = {
   strip: '.rg-strip',
   overlay: '.rg-overlay',
   head: '.rg-head',
+  headPin: '.rg-head-pin',
   corner: '.rg-corner',
   columnHeader: '.rg-ch',
   /** The SQL type after a header's name, drawn only (screen readers read it in the tooltip). */
   columnType: '.rg-ct',
   selectedColumnHeader: '.rg-ch.sel',
   row: '[role="rowgroup"] > [role="row"]',
+  pinRow: '.rg-pin-row',
   rowHeader: '[role="rowheader"]',
   /** The drawn row numbers (screen readers read each row's own header instead). */
   rowNumber: '.rg-rn',
