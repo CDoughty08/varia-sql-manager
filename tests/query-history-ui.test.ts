@@ -14,6 +14,7 @@ import {
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import QueryHistoryPanel from '../src/renderer/src/history/QueryHistoryPanel'
+import { deferred } from './fixtures/documents'
 import { connectionInfo, connectionOptions, queryOutput, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -160,7 +161,79 @@ async function mountPanel(fixture: ReturnType<typeof workbenchFixture>): Promise
   return { container, root }
 }
 
+async function delayedHistoryInsert() {
+  const fixture = workbenchFixture()
+  cleanups.push(fixture.dispose)
+  const { api } = createFakeHistoryApi()
+  Object.assign(fixture.api, { queryHistory: api })
+  const recorded = await api.record({ sqlText: 'SELECT 42;', dialect: 'bigquery', server: 'example', status: 'succeeded', durationMs: 5 })
+  if (!recorded.ok || !recorded.value) throw new Error('Expected a query history entry')
+  const sql = await api.get(recorded.value.id)
+  const read = deferred<typeof sql>()
+  vi.mocked(api.get).mockClear().mockReturnValue(read.promise)
+  return { fixture, api, entryId: recorded.value.id, finish: () => read.resolve(sql) }
+}
+
 describe('QueryHistoryPanel and QueryHistoryService', () => {
+  it.each([
+    'activate another query', 'switch tabs and back', 'close the target', 'edit the query',
+    'switch dialect panes', 'switch dialect panes and back', 'rename the tab', 'leave the target unchanged'
+  ])('rechecks Insert at Caret after loading SQL — %s', async change => {
+    const { fixture, entryId, finish } = await delayedHistoryInsert()
+    const { documents, queryHistory } = fixture
+    const other = documents.create('Other.sql', 'SELECT 2;', 'master')
+    const target = change.startsWith('switch dialect panes')
+      ? documents.openMultiQuery({ mode: 'cross', targets: [], sql: 'SELECT 1;', bigQuerySql: 'SELECT 3;' })
+      : documents.create('Target.sql', 'SELECT 1;', 'master')
+    const { container } = await mountPanel(fixture)
+    expect(queryHistory.getSnapshot()).toMatchObject({ selectedSqlLoading: true, lastSqlDocumentId: target.id })
+    const insert = vi.spyOn(queryHistory, 'insertAtCaret')
+    const button = [...container.querySelectorAll('button')].find(item => item.textContent === 'Insert at Caret')!
+    act(() => button.click())
+    expect(insert).toHaveBeenCalledExactlyOnceWith(entryId)
+    await act(async () => {
+      if (change === 'activate another query') documents.activate(other.id)
+      if (change === 'switch tabs and back') {
+        const historyTab = documents.getSnapshot().activeId
+        documents.activate(other.id)
+        documents.activate(target.id)
+        documents.activate(historyTab)
+      }
+      if (change === 'rename the tab') expect(documents.rename(target.id, 'Renamed')).toBe(true)
+      if (change === 'close the target') await documents.close(target.id)
+      if (change === 'edit the query') documents.getModel(target.id)!.applyEdits([{
+        range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, text: ' '
+      }])
+      if (change.startsWith('switch dialect panes')) documents.setActivePane(target.id, 'secondary')
+      if (change === 'switch dialect panes and back') documents.setActivePane(target.id, 'primary')
+    })
+    const active = documents.getSnapshot().activeId
+    const before = documents.getSnapshot().documents.map(doc => doc.id)
+    const unchanged = change === 'leave the target unchanged' || change === 'rename the tab'
+    const result = insert.mock.results[0].value
+    await act(async () => { finish(); await result })
+    expect(documents.getText(other.id)).toBe('SELECT 2;')
+    expect(documents.getSnapshot().documents.map(doc => doc.id)).toEqual(before)
+    if (documents.get(target.id)) expect(documents.getText(target.id).includes('SELECT 42;')).toBe(unchanged)
+    expect(documents.getSnapshot().activeId).toBe(unchanged ? target.id : active)
+    expect(await result).toBe(unchanged)
+    if (!unchanged) expect(fixture.notifications.getSnapshot().visible.at(-1)?.message).toContain('Insert at Caret')
+  })
+
+  it.each([true, false])('opens a new query only if Insert at Caret still has no target (a query appeared: %s)', async appeared => {
+    const { fixture, api, entryId, finish } = await delayedHistoryInsert()
+    const { documents, queryHistory } = fixture
+    const inserting = queryHistory.insertAtCaret(entryId)
+    if (appeared) documents.create('Other.sql', 'SELECT 2;', 'master')
+    finish()
+    expect(await inserting).toBe(!appeared)
+    expect(api.get).toHaveBeenCalledOnce()
+    const { activeId, documents: tabs } = documents.getSnapshot()
+    expect(tabs).toHaveLength(1)
+    expect(documents.getText(activeId)).toBe(appeared ? 'SELECT 2;' : 'SELECT 42;')
+    if (!appeared) expect(documents.get(activeId)?.provider).toBe('bigquery')
+  })
+
   it('groups entries by date, filters by provider/status/pinned/search, and shows Session only indicator when memory-only', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
@@ -659,7 +732,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(openedDoc).toBeDefined()
 
     // M5: insertAtCaret updates viewState cursor position so sequential inserts into an unmounted tab append at post-insert caret
-    const targetDoc = fixture.documents.create('Target.sql', 'SELECT 1;\n', 'master')
+    const targetDoc = await act(async () => fixture.documents.create('Target.sql', 'SELECT 1;\n', 'master'))
     await act(async () => {
       fixture.documents.activate(targetDoc.id)
       await fixture.queryHistory.insertAtCaret(bqId)

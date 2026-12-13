@@ -12,7 +12,7 @@ import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
-import { isQueryDocument } from '../documents'
+import { isQueryDocument, type QueryDocument } from '../documents'
 import type { DocumentService } from './documents'
 
 export interface QueryHistoryFilters {
@@ -73,7 +73,7 @@ export interface QueryHistoryConnectionsAdapter {
 
 export interface QueryHistoryServiceOptions {
   readonly api: Partial<Pick<VariaApi, 'queryHistory' | 'writeClipboardText'>>
-  readonly documents: Pick<DocumentService, 'registerProvider' | 'openCustom' | 'get' | 'activate' | 'create' | 'newQuery' | 'update' | 'getSnapshot' | 'subscribe' | 'getText' | 'insertAtCaret' | 'focusActive'>
+  readonly documents: Pick<DocumentService, 'registerProvider' | 'openCustom' | 'get' | 'activate' | 'create' | 'newQuery' | 'update' | 'getSnapshot' | 'subscribe' | 'getText' | 'revision' | 'insertAtCaret' | 'focusActive'>
   readonly connections: QueryHistoryConnectionsAdapter
   readonly settings: QueryHistorySettingsAdapter
   readonly notifications?: Pick<NotificationService, 'notify'>
@@ -85,6 +85,12 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
   private readonly docSub: () => void
   private readonly settingsSub: () => void
   private readonly focusFn: (id: string) => void
+  private insertTarget?: {
+    readonly activeId: string
+    readonly id: string | undefined
+    readonly activePane: QueryDocument['activePane']
+    readonly crossView: QueryDocument['crossView']
+  }
   private disposed = false
   private listSeq = 0
   private detailSeq = 0
@@ -159,24 +165,23 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     const snap = this.options.documents.getSnapshot()
     const active = snap.documents.find(doc => doc.id === snap.activeId)
     const current = this.getSnapshot()
-    if (active && isQueryDocument(active)) {
-      if (current.lastSqlDocumentId !== active.id) {
-        this.publish({ ...current, lastSqlDocumentId: active.id })
-      }
-      return
+    const preferred = current.lastSqlDocumentId
+    const target = active && isQueryDocument(active) ? active
+      : (preferred ? snap.documents.find(doc => doc.id === preferred && isQueryDocument(doc)) : undefined)
+        ?? snap.documents.find(doc => isQueryDocument(doc))
+    // Replacing the token on every destination change also detects a switch away and back during a read.
+    const previous = this.insertTarget
+    if (!previous || previous.activeId !== snap.activeId || previous.id !== target?.id ||
+      previous.activePane !== target?.activePane || previous.crossView !== target?.crossView) {
+      this.insertTarget = { activeId: snap.activeId, id: target?.id, activePane: target?.activePane, crossView: target?.crossView }
     }
-    if (current.lastSqlDocumentId && !snap.documents.some(doc => doc.id === current.lastSqlDocumentId && isQueryDocument(doc))) {
-      const fallback = snap.documents.find(doc => isQueryDocument(doc))?.id
-      this.publish({ ...current, lastSqlDocumentId: fallback })
-    }
+    if (preferred !== target?.id) this.publish({ ...current, lastSqlDocumentId: target?.id })
   }
 
   /** Resolves the most recently active open SQL query document for Insert at Caret and Diff with Active Tab. */
   targetSqlDocument(): { readonly id: string; readonly name: string; readonly text: string } | undefined {
-    const snap = this.options.documents.getSnapshot()
-    const preferredId = this.getSnapshot().lastSqlDocumentId
-    const doc = (preferredId ? snap.documents.find(item => item.id === preferredId && isQueryDocument(item)) : undefined)
-      ?? snap.documents.find(item => isQueryDocument(item))
+    const id = this.insertTarget?.id
+    const doc = id && this.options.documents.get(id)
     if (!doc) return undefined
     return { id: doc.id, name: doc.name, text: this.options.documents.getText(doc.id) }
   }
@@ -530,6 +535,10 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     if (this.disposed) return false
     const { entry, sql } = await this.resolveSql(entryId)
     if (this.disposed || sql === undefined) return false
+    return this.openSql(entry, sql)
+  }
+
+  private openSql(entry: QueryHistoryEntry | undefined, sql: string): boolean {
     const dialect = entry?.dialect ?? 'sqlserver'
     const matchingConn = entry
       ? this.options.connections.getSnapshot().find(conn =>
@@ -553,11 +562,17 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
 
   async insertAtCaret(entryId: string): Promise<boolean> {
     if (this.disposed) return false
-    const { sql } = await this.resolveSql(entryId)
+    // The preview can still be loading. Another query can receive focus or replace a closed target meanwhile.
+    const { documents, notifications } = this.options
+    const target = this.insertTarget
+    const revision = target?.id && documents.revision(target.id)
+    const { entry, sql } = await this.resolveSql(entryId)
     if (this.disposed || sql === undefined) return false
-    const target = this.targetSqlDocument()
-    if (!target) return this.openInNewTab(entryId)
-    return this.options.documents.insertAtCaret(target.id, sql)
+    if (target !== this.insertTarget || (target?.id && documents.revision(target.id) !== revision)) {
+      notifications?.notify({ severity: 'info', message: 'The target changed while the history entry was loading. Select the intended query and try Insert at Caret again.' })
+      return false
+    }
+    return target?.id ? documents.insertAtCaret(target.id, sql) : this.openSql(entry, sql)
   }
 
   async copySql(entryId: string): Promise<boolean> {
