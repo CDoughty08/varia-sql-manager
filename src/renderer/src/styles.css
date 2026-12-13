@@ -3878,6 +3878,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-references-panel h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
 .ssis-references-field { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: var(--varia-space-2); align-items: start; }
 .ssis-references-field > label, .ssis-references-label { padding-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
+.ssis-references-field > label.checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-foreground); }
 .ssis-references-picker { display: flex; flex-direction: column; min-width: 0; max-width: 44em; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); }
 .ssis-references-picker > input { border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; }
 .ssis-references-options { max-height: calc(var(--varia-row) * 9); overflow: auto; padding-bottom: var(--varia-space-1); }
@@ -4242,6 +4243,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .activity-filter-box { display: inline-flex; flex: 1 1 10em; min-width: 10em; max-width: 20em; margin-left: auto; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); }
 .activity-filter-box input { flex: 1 1 0; width: 0; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.activity-pane-grid[data-activity-buffer-pool] { overflow: auto; }
+.activity-pane-grid[data-activity-buffer-pool] > .empty-state { flex: none; margin: auto; padding: var(--varia-space-2) var(--varia-space-4); }
 .activity-pane-notice { flex: none; margin: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
 /* Session actions: the Details flyout beside the monitor (nonmodal), Kill Process's confirm and its report. */
 .activity-layout > .document-content { flex: 1; }
@@ -5483,6 +5486,31 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-exec-advanced { display: flex; flex-direction: column; gap: var(--varia-space-4); padding-bottom: var(--varia-space-4); }
 .ssis-exec-section { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .ssis-exec-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.ssis-exec-presets { position: relative; display: inline-flex; align-items: center; }
+.ssis-exec-presets-trigger { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.state-chip-popover.ssis-exec-presets-popover { width: 340px; max-width: min(380px, calc(100vw - 16px)); }
+.ssis-exec-presets-save { display: flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-exec-presets-save > input { flex: 1 1 0; min-width: 0; }
+.ssis-exec-presets-list { display: flex; flex-direction: column; gap: var(--varia-space-0); max-height: 220px; overflow: auto; }
+.ssis-exec-preset-row { display: flex; align-items: center; gap: var(--varia-space-1); border-radius: var(--varia-radius-sm); }
+.ssis-exec-preset-row.is-active { background: var(--varia-list-inactiveSelectionBackground); }
+.ssis-exec-preset-load { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-sm); text-align: left; cursor: pointer; }
+.ssis-exec-preset-load:hover { background: var(--varia-list-hoverBackground); }
+.ssis-exec-preset-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-exec-preset-meta { flex: none; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
+.ssis-env-status-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-env-status-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 420px; max-height: 280px; overflow: auto; }
+.ssis-exec-preset-alert-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-env-steps { list-style: none; margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); display: flex; flex-direction: column; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
+.ssis-env-step { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-1); }
+.ssis-env-step.is-done .codicon { color: var(--varia-successForeground); }
+.ssis-env-step.is-failed .codicon { color: var(--varia-errorForeground); }
+.ssis-env-step.is-cancelled .codicon { color: var(--varia-warningForeground); }
+.ssis-env-step-title { font-weight: 500; }
+.ssis-env-step-status { color: var(--varia-descriptionForeground); }
+.ssis-env-step-msg { color: var(--varia-errorForeground); }
+.ssis-env-radios { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.ssis-folder-actions { margin-top: var(--varia-space-3); }
 
 /* Status bar watched SSIS execution pill */
 .ssis-watched-status { display: flex; align-items: center; gap: var(--varia-space-1); margin-left: var(--varia-space-2); white-space: nowrap; min-width: 0; }
@@ -6226,6 +6254,67 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .agent-jobs-menu-item:hover:not(:disabled), .agent-jobs-menu-item:focus-visible { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .agent-jobs-menu-item:disabled { color: GrayText; opacity: 1; }
   .ov-obj-chip { border-color: ButtonText; color: LinkText; }
+}
+
+/* === QOL-19: Fleet Job Activity Monitor & Maintenance Suspend === */
+.state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip { background: var(--varia-statusPill-warningBackground); border: 1px solid var(--varia-notificationsWarning-border); color: var(--varia-statusPill-warningForeground); font-size: var(--varia-size-xs); font-weight: 600; height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); }
+.state-chip-trigger.agent-suspend-chip[aria-expanded="true"], .state-chip-trigger.fleet-cap-chip[aria-expanded="true"] { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); transition: none; }
+.state-chip-trigger.fleet-config-chip { border: 1px solid var(--varia-button-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); }
+.state-chip-trigger.fleet-config-chip[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
+.state-chip-popover.agent-suspend-popover, .state-chip-popover.fleet-cap-popover, .state-chip-popover.fleet-config-popover { min-width: 300px; max-width: min(440px, calc(100vw - 16px)); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.agent-suspend-pop-head { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
+.agent-suspend-pop-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.agent-suspend-pop-title > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-suspend-pop-title > span { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.agent-suspend-pop-summary { margin: 0; color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
+.agent-suspend-pop-error { margin: 0; color: var(--varia-errorForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
+.agent-suspend-pop-warn { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-notificationsWarning-border); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-warningBackground); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
+.agent-suspend-prod-warn { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-notificationsError-border); border-radius: var(--varia-radius-sm); color: var(--varia-errorForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
+.agent-suspend-pop-switcher { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); }
+.agent-suspend-pick { padding: 2px var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-xs); }
+.agent-suspend-pick[aria-pressed="true"] { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
+.agent-suspend-pop-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--varia-space-1); margin-top: var(--varia-space-1); }
+.agent-suspend-inspect, .agent-suspend-restore, .agent-suspend-dismiss { display: flex; flex-direction: column; gap: var(--varia-space-2); }
+.agent-suspend-list-block { display: flex; flex-direction: column; gap: 4px; }
+.agent-suspend-list-title { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
+.agent-suspend-list-block > ul { margin: 0; padding: var(--varia-space-1) var(--varia-space-2); list-style: none; max-height: 120px; overflow: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
+.agent-suspend-list-block li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-suspend-diff-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1) var(--varia-space-2); margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
+.agent-suspend-diff-counts > div { display: flex; justify-content: space-between; align-items: baseline; gap: var(--varia-space-1); }
+.agent-suspend-diff-counts dt { color: var(--varia-descriptionForeground); }
+.agent-suspend-diff-counts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.agent-suspend-modal { max-width: 460px; width: min(460px, calc(100vw - 32px)); }
+.agent-suspend-modal-desc { margin: 0 0 var(--varia-space-2); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); color: var(--varia-descriptionForeground); }
+.agent-suspend-label-field { display: flex; flex-direction: column; gap: 4px; margin-top: var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.agent-suspend-label-field > input { padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); }
+.fleet-server-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
+.fleet-server-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 24px; padding: 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); max-width: 260px; }
+.fleet-server-chip:hover:not(:disabled) { border-color: var(--varia-chip-activeBorder); transition: border-color var(--varia-motion-fast) var(--varia-motion-ease); }
+.fleet-server-chip[aria-pressed="true"] { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
+.fleet-server-chip[data-issue] { border-color: var(--varia-notificationsWarning-border); }
+.fleet-server-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-server-chip-count { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fleet-toolbar-spacer { flex: 1 1 8px; }
+.fleet-outcome-select { height: 24px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); }
+.fleet-config-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
+.fleet-config-row > select { padding: 2px var(--varia-space-1); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
+.fleet-confirm-servers { margin: var(--varia-space-2) 0 0; padding: var(--varia-space-1) var(--varia-space-2); list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 4px; font-size: var(--varia-size-xs); }
+.fleet-confirm-servers > li { display: flex; align-items: center; gap: var(--varia-space-1); }
+.fleet-confirm-count { margin-left: auto; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.fleet-snapshots-popover { width: 380px; }
+.fleet-snapshots-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--varia-space-2); max-height: 280px; overflow: auto; }
+.fleet-snapshot-row { display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); }
+.fleet-snapshot-meta { display: flex; flex-direction: column; gap: 2px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.fleet-snapshot-meta > strong { color: var(--varia-foreground); font-size: var(--varia-size-sm); }
+.fleet-snapshot-actions { display: flex; justify-content: flex-end; gap: var(--varia-space-1); }
+.fleet-trunc-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.agent-bulk-server { flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.rg-cell-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: middle; flex: none; }
+.rg-cell-badge { display: inline-block; padding: 0 4px; margin-right: 5px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; vertical-align: middle; }
+.rg-cell-badge[data-tone="critical"] { border-color: var(--varia-notificationsError-border); color: var(--varia-errorForeground); }
+.rg-cell-badge[data-tone="info"] { border-color: var(--varia-notificationsInfo-border); color: var(--varia-notificationsInfoIcon-foreground); }
+@media (forced-colors: active) {
+  .state-chip-trigger.agent-suspend-chip, .state-chip-trigger.fleet-cap-chip, .fleet-server-chip, .rg-cell-badge { border-color: CanvasText; }
 }
 
 /* === AP-4: LFV & Schedules === */

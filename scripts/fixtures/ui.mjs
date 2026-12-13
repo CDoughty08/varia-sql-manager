@@ -1270,6 +1270,13 @@ export const ssisPage = frame => frame.locator(part.ssisPage)
 export const activityBanner = frame => frame.locator(part.activityBanner)
 export const bannerGlyph = banner => banner.locator(':scope > .codicon')
 export const tileCaptions = frame => frame.locator(part.tileCaption)
+/** TempDB & Memory pane toolbar, grids, and manual Buffer Pool state surface. */
+export const tempdbMemoryTools = frame => frame.getByRole('toolbar', { name: 'TempDB and Memory views', exact: true })
+export const tempdbFilesGrid = frame => frame.getByRole('grid', { name: /^TempDB Files/ })
+export const tempdbSessionsGrid = frame => frame.getByRole('grid', { name: /^TempDB Sessions/ })
+export const memoryClerksGrid = frame => frame.getByRole('grid', { name: /^Memory Clerks/ })
+export const bufferPoolGrid = frame => frame.getByRole('grid', { name: /^Buffer Pool by Database/ })
+export const bufferPoolSurface = frame => frame.locator('[data-activity-buffer-pool]')
 
 // Menus and the quick input
 
@@ -1326,6 +1333,11 @@ export async function chooseJamMoreAction(page, frame, name) {
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await jamMenu(page, 'More actions').getByRole('menuitem', named(name)).click()
 }
+export const jamSuspendChip = (frame, count) => jamToolbar(frame).getByRole('button', { name: `Suspended (${count}) maintenance snapshots`, exact: true })
+export const jamSuspendDialog = page => page.getByRole('dialog', { name: 'Suspend Jobs for Maintenance', exact: true })
+export const jamSuspendPopover = page => page.getByRole('dialog', { name: 'Maintenance suspend snapshot', exact: true })
+export const fleetToolbar = frame => frame.getByRole('toolbar', { name: 'Fleet job actions', exact: true })
+export const fleetServerChips = frame => frame.getByRole('group', { name: 'Filter by server', exact: true })
 
 /** Where a PropertyField control's focus ring ends (its outline drawn outside it, if any) and where the field's note starts, in px from the top. */
 export const fieldRingAndNote = control => control.evaluate(element => {

@@ -7,6 +7,7 @@ import { scriptCommandEntries, scriptUnavailableHint } from '../scripting/catalo
 import { operationsCommandEntries } from '../ssis/operations.ts'
 import { executionCommandEntries } from '../ssis/execution.ts'
 import { jobActivityCommandEntries } from '../agent/jobs.ts'
+import { fleetJobActivityCommandEntries } from '../agent/fleet.ts'
 import { jobCategoryCommandEntries } from '../agent/categories.ts'
 import { agentJobCommandEntries } from '../actions/agent-job.ts'
 import { agentAlertCommandEntries } from '../actions/agent-alert.ts'
@@ -688,6 +689,8 @@ export const commandCatalog = {
   ...executionCommandEntries(),
   // SQL Server Agent's Job Activity Monitor (AG-3): the monitor and its verbs, generated from src/shared/agent/jobs.ts.
   ...jobActivityCommandEntries(),
+  // SQL Server Agent's Fleet Job Activity Monitor and Maintenance Suspend (QOL-19), from src/shared/agent/fleet.ts.
+  ...fleetJobActivityCommandEntries(),
   // Job categories: Change Category… and Object Explorer's Filter by category, from src/shared/agent/categories.ts.
   ...jobCategoryCommandEntries(),
   // The SQL Server Agent job document (AG-6a): Open Job, New Job and the document's verbs, from src/shared/actions/agent-job.ts.
@@ -1297,6 +1300,17 @@ export const commandCatalog = {
     title: 'Stop Job', category: 'Activity Monitor', icon: 'debug-stop', keywords: ['agent', 'job', 'stop', 'cancel', 'sqlagent'], methods: ['actions.execute'],
     precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session that runs a SQL Server Agent job step first.',
     menus: [{ menu: 'output.context', group: '0_session', order: 4, mnemonic: 'p', when: "outputView == 'live' && outputLiveRows == 'session'" }]
+  },
+  // Direct execution plan peek (QOL-16): live query statistics XML or cached plan XML for the selected session/request.
+  'activity.viewLivePlan': {
+    title: 'View Live Plan', category: 'Activity Monitor', icon: 'execution-plan', keywords: ['live', 'plan', 'execution', 'query', 'statistics', 'showplan', 'session'], methods: ['activity.sessionPlan'],
+    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session in Sessions, Blocking or Active Expensive Queries first.',
+    menus: [{ menu: 'output.context', group: '0_session', order: 5, when: "outputView == 'live' && outputLiveRows == 'session'" }]
+  },
+  'activity.viewCachedPlan': {
+    title: 'View Cached Plan', category: 'Activity Monitor', icon: 'execution-plan', keywords: ['cached', 'plan', 'execution', 'query', 'showplan', 'session'], methods: ['activity.sessionPlan'],
+    precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session in Sessions, Blocking or Active Expensive Queries first.',
+    menus: [{ menu: 'output.context', group: '0_session', order: 6, when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
   // SSMS's Shift+Esc.
   'activity.close': {

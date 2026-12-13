@@ -82,7 +82,7 @@ describe('SSIS catalog fixtures', () => {
   it('keeps the stub procedures to the real signatures', () => {
     const found = stubs(read('./fixtures/ssisdb/procedures.sql'))
     const real = [...found.keys()].filter((name) => !name.startsWith('varia_')).sort()
-    expect(real).toEqual(['configure_catalog', 'create_environment', 'create_environment_reference', 'create_environment_variable', 'create_execution', 'create_folder', 'delete_environment_reference', 'deploy_project', 'get_project', 'set_environment_variable_value', 'set_execution_parameter_value', 'set_execution_property_override_value', 'set_object_parameter_value', 'start_execution', 'stop_operation'])
+    expect(real).toEqual(['clear_object_parameter_value', 'configure_catalog', 'create_environment', 'create_environment_reference', 'create_environment_variable', 'create_execution', 'create_folder', 'delete_environment', 'delete_environment_reference', 'delete_environment_variable', 'deploy_project', 'get_project', 'set_environment_variable_property', 'set_environment_variable_protection', 'set_environment_variable_value', 'set_execution_parameter_value', 'set_execution_property_override_value', 'set_object_parameter_value', 'start_execution', 'stop_operation'])
     for (const name of real) {
       const expected = newest.procedures[name].map((item) => `${item.name} ${typeText({ ...item, precision: 0, scale: 0 })}${item.default ? ` = ${item.default}` : ''}${item.output ? ' OUTPUT' : ''}`)
       expect(found.get(name), name).toEqual(expected)

@@ -65,6 +65,7 @@ them is shown: no SQL runs for a pane nobody can read.
 | Data File I/O | A live grid of the database files, the busiest first, toned by read and write latency, with view chips (below). |
 | Recent Expensive Queries | A live grid of the statements that ran since the previous sample, grouped by query hash, with rank chips (below). |
 | Active Expensive Queries | A live grid of the running requests, the most CPU first (below). |
+| TempDB & Memory | Live TempDB file space allocation, top TempDB sessions, top 30 memory clerks, and a manual one-shot buffer pool snapshot (below). |
 
 Blocking and Active Expensive Queries show the sessions probe's other two tables, so showing them runs no extra SQL.
 Blocking lists each session in a chain once, indented under the session it waits on, lead blockers (toned blocking) first
@@ -98,6 +99,8 @@ A chosen value the facets no longer list stays in its funnel, ticked, with a cou
 | Kill Process… | `activity.killProcess` | — | — |
 | Open Job | `activity.openJob` | — | — |
 | Stop Job | `activity.stopJob` | — | — |
+| View Live Plan | `activity.viewLivePlan` | — | — |
+| View Cached Plan | `activity.viewCachedPlan` | — | — |
 | Close Activity Monitor | `activity.close` | Shift+Escape | ⇧⎋ |
 
 On Windows and Linux, Ctrl+Alt+A would be AltGr+A, which types characters on many layouts (Polish ą among them), so
@@ -105,7 +108,7 @@ Activity Monitor has no key there; macOS has ⌥⌘A.
 
 ## Sampling
 
-One monitor is one live subscription to the source `activity`, with four probes. They run on their own pool, the
+One monitor is one live subscription to the source `activity`, with five probes. They run on their own pool, the
 connection's program name plus " - Activity Monitor", under READ UNCOMMITTED with LOCK_TIMEOUT 1000 and DEADLOCK_PRIORITY LOW,
 so a probe waiting on a lock answers BLOCKED within a second and tries again. Rates are computed from SQL Server's own
 clock (`ms_ticks`) in backend memory; no temp table, tempdb write or metadata function is used, and a probe whose panes
@@ -117,6 +120,7 @@ are not shown is paused (no SQL).
 | `activity.sessions` | snapshot | `sessions`, `blocking`, `activeQueries` | 2 s | 1 s | 1 s | 5 s | — | In memory |
 | `activity.resources` | snapshot | `waitCategories`, `waitTypes`, `files` | 5 s | 2 s | 5 s | 5 s | — | In memory |
 | `activity.queries` | snapshot | `recentQueries` | 30 s | 15 s | 30 s | 10 s, MAXDOP 1 | 15 s | In memory |
+| `activity.memory` | snapshot | `tempdbSpace`, `tempdbSessions`, `memoryClerks` | 5 s | 2 s | 5 s | 5 s | — | In memory |
 
 The monitor has one interval: 1 s, 2 s, 3 s, 5 s, 10 s, 15 s, 30 s, 60 s (default 2 s). Each probe uses it raised
 to its "At least" value; query statistics use their own setting (15 to 60 s, default 30 s), because reading the plan cache
@@ -126,7 +130,7 @@ after 10 cheap samples. Pause stops collecting (no SQL); the charts show a gap a
 
 ## The live source
 
-The live catalogue ([docs/live.md](live.md)) declares `activity.overview`, `activity.sessions`, `activity.resources`, `activity.queries`, built from this catalogue: the same tables, columns (in
+The live catalogue ([docs/live.md](live.md)) declares `activity.overview`, `activity.sessions`, `activity.resources`, `activity.queries`, `activity.memory`, built from this catalogue: the same tables, columns (in
 the same order, with the captions as column names, so Copy with Headers and Save write them), keys, facets and series.
 
 Each probe runs its statements one at a time on the live connection, within one budget. A statement the login may not run
@@ -159,6 +163,9 @@ this catalogue's ids and the others take a prefix, so sorting Sessions never reo
 | `waitTypes` | `type` | `typeWaitType` |
 | `files` | `io` | `ioDatabaseId`, `ioFileId` |
 | `recentQueries` | (none) | `queryHash` |
+| `tempdbSpace` | (none) | `fileId` |
+| `tempdbSessions` | `tdb` | `tdbSessionId` |
+| `memoryClerks` | `clerk` | `clerkType` |
 
 Filters travel as the source's args: one per table (the view chip, the Show chips, the filter box, column value filters, Hide
 benign waits), each replacing that table's, and a table without one shows the defaults. Sessions' facets count the rows
@@ -195,6 +202,7 @@ exclusive database lock (SQL Server 2025). A wait that does happen is a BLOCKED 
 | Data File I/O | `fileIo` | `activity.resources` | `files` | Rows shown |
 | Recent Expensive Queries | `recentQueries` | `activity.queries` | `recentQueries` | Rows shown |
 | Active Expensive Queries | `activeQueries` | `activity.sessions` | `activeQueries` | Rows shown |
+| TempDB & Memory | `tempdbMemory` | `activity.memory` | `tempdbSpace`, `tempdbSessions`, `memoryClerks` | Rows shown |
 
 Split view shows two panes; on first open Sessions and Resource Waits. Nothing is collapsed,
 and no pane needs expanding to show data.
@@ -293,6 +301,7 @@ Probe `activity.sessions`; key `sessionId` (with `loginTime` for rates); at most
 | Query Hash | `queryHash` | text | — |  | The current request's query_hash. |
 | Varia | `varia` | text | — |  | What a Varia session is: this window's query tab, or one of its pools. |
 | Agent Job Name | `jobName` | text | — |  | The Agent job's name alone, when msdb gave it; Open Job and Stop Job act on it. |
+| Connection ID | `connectionId` | text | — | Never | sys.dm_exec_connections.connection_id; binds plan peeks against session reuse. |
 
 ### Blocking (`blocking`)
 
@@ -360,6 +369,7 @@ Probe `activity.sessions`; key `sessionId`, `requestId` (with `startTime` for ra
 | Login Time | `loginTime` | datetime | — |  | The session's login_time; with the session id it identifies the session for Details and Kill Process. |
 | Host PID | `hostProcessId` | int | id |  | The session's host_process_id, which Kill Process checks. |
 | Varia | `varia` | text | — |  | What a Varia session is, as in Sessions; Kill Process is not offered for Varia's own pools. |
+| Connection ID | `connectionId` | text | — | Never | sys.dm_exec_requests.connection_id; binds plan peeks against session reuse. |
 
 ### Wait categories (`waitCategories`)
 
@@ -457,6 +467,55 @@ minutes, by their plans' total CPU, with the rates blank and the per-execution c
 text and database come from a cache of 2,000 texts, read for the shown rows that lack one, 50 per statement and
 4 statements per sample, most expensive first; until its text arrives a row says "Loading text…", which the
 filter box does not match. A text SQL Server no longer has, or one the login may not read, stays blank.
+
+### TempDB Files (`tempdbSpace`)
+
+Probe `activity.memory`; key `fileId`; at most 256 rows. Default order: Total (MB) descending.
+
+| Column | Id | Type | Unit | Shown | Notes |
+| --- | --- | --- | --- | --- | --- |
+| File ID | `fileId` | int | id | Yes | TempDB data file id (tempdb.sys.dm_db_file_space_usage). |
+| File | `fileName` | text | — | Yes | Logical TempDB data file name, else "file N" without VIEW ANY DEFINITION. |
+| Total (MB) | `totalMb` | decimal | MB | Yes | Total TempDB data file size (allocated and unallocated extents), in MB. |
+| Allocated (MB) | `allocatedMb` | decimal | MB | Yes | Allocated extent space in the file, in MB. |
+| User Objects (MB) | `userObjectsMb` | decimal | MB | Yes | Space reserved or used by user objects (temp tables, table variables), in MB. |
+| Internal Objects (MB) | `internalObjectsMb` | decimal | MB | Yes | Space reserved or used by internal objects (sorts, hashes, spools, worktables), in MB. |
+| Version Store (MB) | `versionStoreMb` | decimal | MB | Yes | Space reserved or used by the row version store (RCSI, snapshot isolation, triggers, online index builds), in MB. |
+| Free (MB) | `freeMb` | decimal | MB | Yes | Unallocated extent space in the file, in MB. |
+| Used (%) | `usedPercent` | decimal | % | Yes | Percentage of total file space currently allocated. |
+
+### TempDB Sessions (`tempdbSessions`)
+
+Probe `activity.memory`; key `sessionId`; at most 200 rows. Default order: Net TempDB (MB) descending.
+
+| Column | Id | Type | Unit | Shown | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Session ID | `sessionId` | int | id | Yes | session_id holding TempDB space (tempdb.sys.dm_db_session_space_usage and tempdb.sys.dm_db_task_space_usage). |
+| Login | `login` | text | — | Yes | login_name. |
+| Database | `database` | text | — | Yes | The session's database. |
+| Status | `status` | text | — | Yes | The session's status. |
+| Net TempDB (MB) | `netMb` | decimal | MB | Yes | Net TempDB space currently held by the session and its active tasks, in MB. |
+| User Objects (MB) | `userObjectsMb` | decimal | MB | Yes | Net TempDB user-object space (session plus active tasks), in MB. |
+| Internal Objects (MB) | `internalObjectsMb` | decimal | MB | Yes | Net TempDB internal-object space (session plus active tasks), in MB. |
+| Session Alloc (MB) | `sessionAllocMb` | decimal | MB |  | Cumulative TempDB space allocated by the session's finished tasks, in MB. |
+| Task Alloc (MB) | `taskAllocMb` | decimal | MB |  | TempDB space allocated by the session's active tasks, in MB. |
+| Host Name | `hostName` | text | — | Yes | host_name. |
+| Application | `application` | text | — | Yes | program_name. |
+
+### Memory Clerks (`memoryClerks`)
+
+Probe `activity.memory`; key `type`; at most 30 rows. Default order: Pages (MB) descending.
+
+| Column | Id | Type | Unit | Shown | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Memory Clerk | `type` | text | — | Yes | sys.dm_os_memory_clerks.type, aggregated across NUMA memory nodes (excluding DAC node 64; top 30 by page memory). |
+| Pages (MB) | `pagesMb` | decimal | MB | Yes | Total page allocator memory used by the clerk, in MB. |
+| Share (%) | `sharePercent` | decimal | % | Yes | Share of the top memory clerks' total page memory. |
+| VM Committed (MB) | `vmCommittedMb` | decimal | MB | Yes | Virtual memory committed by the clerk, in MB. |
+| VM Reserved (MB) | `vmReservedMb` | decimal | MB |  | Virtual memory reserved by the clerk, in MB. |
+| AWE (MB) | `aweMb` | decimal | MB |  | AWE / locked-pages memory allocated by the clerk, in MB. |
+| Shared Committed (MB) | `sharedCommittedMb` | decimal | MB |  | Shared memory committed by the clerk, in MB. |
+| Nodes | `nodes` | int | count | Yes | Distinct NUMA memory nodes (memory_node_id, excluding DAC node 64) reporting this clerk. |
 
 ## Filters
 
@@ -663,9 +722,22 @@ process id and Varia label (and Active Expensive Queries its login, host and ope
 Active Expensive Queries reads them with the request, so a session id reused between statements never names another session.
 A row whose session left the sample before it was read names no session, and neither action acts on it.
 
-Right-click a row: **Details…** and **Kill Process…** head Query Output's menu in those three panes, and the palette has
-**Session Details…** and **Kill Process…**, which act on the row the menu was opened on, else the focused grid's active
-row, else the active row of the session pane focused last. Neither has a key.
+Right-click a row: **Details…**, **Kill Process…**, **View Live Plan** and **View Cached Plan** head Query Output's menu in those three panes, and the palette has
+**Session Details…**, **Kill Process…**, **View Live Plan** and **View Cached Plan**, which act on the row the menu was opened on, else the focused grid's active
+row, else the active row of the session pane focused last. None has a key.
+
+**Plan Peek** (`activity.sessionPlan`) fetches either the live execution plan (`sys.dm_exec_query_statistics_xml`) or the cached plan
+(`sys.dm_exec_query_plan` with automatic `sys.dm_exec_text_query_plan` fallback for deeply nested XML) for a running request, binding
+(`session_id`, `request_id`, `connection_id`) alongside `login_time` and `start_time` to guard against session reuse.
+Showplan XML is streamed in a single pass, capped at 16,711,680 UTF-8 bytes (16 MiB minus wire headroom), and opens directly in Varia's Execution Plan viewer
+with the connection and database context preserved. Live execution plans require SQL Server 2016 SP1 or later (SQL Server 2016 RTM returns `unavailable` pointing to View Cached Plan); on SQL Server 2016 SP1 and 2017, lightweight query profiling requires trace flag 7412 or `query_thread_profile` (enabled by default from SQL Server 2019).
+
+**TempDB & Memory** (`activity.memory`) runs as the fifth probe of the monitor's one live subscription and pauses whenever the pane is hidden or showing the Buffer Pool sub-view.
+It explicitly queries `tempdb.sys.dm_db_file_space_usage`, active net TempDB holders from `tempdb.sys.dm_db_session_space_usage` and `tempdb.sys.dm_db_task_space_usage`, and
+the top 30 `sys.dm_os_memory_clerks` rows (counting distinct NUMA nodes, excluding DAC node 64), and is gated off on Azure SQL Database. Buffer pool breakdown
+(`sys.dm_os_buffer_descriptors`) is never polled on a live timer: it runs strictly on explicit user demand via `activity.bufferPoolSnapshot` with `OPTION (MAXDOP 1)`
+within 60 s, returning up to 200 databases while computing pool-wide totals and shares across every cached database in the same scan.
+The confirmation step reads the live `MEMORYCLERK_SQLBUFFERPOOL` size when available to estimate scan duration (~700k descriptors/s or ~5.3 GiB/s on an idle box, covering roughly 320 GiB within 60 s on an idle server and less under load); very large buffer pools may still hit the budget, and the scan holds one of the two per-connection live gates while running (cancellable at any time).
 
 The Details flyout is a nonmodal panel beside the monitor, which keeps sampling: the session's identity and state, its
 current statement, batch and last batch, its waits, transactions and tempdb usage, and its locks on Load locks. Waits,
@@ -754,7 +826,7 @@ includes it.
 | Limit | Value | Meaning |
 | --- | --- | --- |
 | `monitorsPerConnection` | 1 | Activity Monitors per connection; opening another activates it |
-| `probesPerMonitor` | 4 | Probes of the monitor's one subscription |
+| `probesPerMonitor` | 5 | Probes of the monitor's one subscription |
 | `sessions` | 10,000 | Sessions rows; more set `truncated` and drop idle sessions first (sessions in a blocking wait come first, then those with a request) |
 | `blockingEdges` | 20,000 | Blocking waits read per sample |
 | `blockingRows` | 2,000 | Blocking rows |
@@ -763,6 +835,10 @@ includes it.
 | `waitTypes` | 2,000 | Wait types rows |
 | `files` | 10,000 | Data File I/O rows |
 | `queryStatsRows` | 20,000 | Query statistics rows read per sample |
+| `tempdbFiles` | 256 | TempDB data file rows read per sample |
+| `tempdbSessions` | 200 | Top TempDB-consuming session rows kept per sample |
+| `memoryClerks` | 30 | Top memory clerk rows kept per sample |
+| `bufferPoolRows` | 200 | Databases kept in one manual buffer pool snapshot |
 | `queryDeltaKeys` | 20,000 | Statements whose totals are kept between samples (oldest dropped first) |
 | `shownHashes` | 200 | Recent Expensive Queries rows |
 | `textCache` | 2,000 | Statement texts kept for Recent Expensive Queries |
@@ -788,6 +864,9 @@ includes it.
 | `detailsLocks` | 1,000 | Grouped lock rows in Details |
 | `detailsBudgetMs` | 10,000 | Milliseconds a Details read may take, gate wait and connect included, before it answers TIMEOUT |
 | `detailsRunning` | 32 | Details reads main tracks for cancellation at once |
+| `sessionPlanBudgetMs` | 15,000 | Milliseconds a View Live Plan or View Cached Plan read may take before it answers TIMEOUT |
+| `sessionPlanMaxBytes` | 16,711,680 | Maximum UTF-8 bytes of Showplan XML returned by activity.sessionPlan (16 MiB minus frame headroom) |
+| `bufferPoolBudgetMs` | 60,000 | Milliseconds a manual buffer pool snapshot (activity.bufferPoolSnapshot) may take before it answers TIMEOUT |
 | `killSessions` | 64 | Sessions one Kill Process request may end |
 | `killBudgetMs` | 25,000 | Milliseconds a Kill Process request may take; past it, sessions not yet tried are left alone and reported so |
 | `killMessageChars` | 2,000 | Characters of a Kill outcome's message |

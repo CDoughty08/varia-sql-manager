@@ -25,9 +25,9 @@ internal static class ActivityChecks
     private static void CatalogChecks(Action<bool, string> check)
     {
         check(ActivityCatalog.Version == 1 && Catalog.Source == "activity" && Catalog.PoolSuffix == " - Activity Monitor" && Catalog.MinBand == 13 && Catalog.MaxBand == 17
-            && Catalog.Probes.Keys.Order(StringComparer.Ordinal).SequenceEqual(["activity.overview", "activity.queries", "activity.resources", "activity.sessions"])
-            && Catalog.Tables.Count == 7 && Catalog.WaitCategories.Count == 24 && Catalog.WaitCategories[0] == "unknown" && Catalog.Views.SequenceEqual(["all", "active", "blocked", "blocking", "idleOpenTransaction", "rollingBack"]),
-            "the embedded Activity Monitor catalogue is version 1: one source of four probes on the \" - Activity Monitor\" pool, seven tables, Query Store's 24 wait categories and six views");
+            && Catalog.Probes.Keys.Order(StringComparer.Ordinal).SequenceEqual(["activity.memory", "activity.overview", "activity.queries", "activity.resources", "activity.sessions"])
+            && Catalog.Tables.Count == 10 && Catalog.WaitCategories.Count == 24 && Catalog.WaitCategories[0] == "unknown" && Catalog.Views.SequenceEqual(["all", "active", "blocked", "blocking", "idleOpenTransaction", "rollingBack"]),
+            "the embedded Activity Monitor catalogue is version 1: one source of five probes on the \" - Activity Monitor\" pool, ten tables, Query Store's 24 wait categories and six views");
         var sessions = Catalog.Table("sessions");
         check(sessions.RowCap == 10_000 && sessions.Key.SequenceEqual(["sessionId"]) && sessions.Identity.SequenceEqual(["loginTime"]) && sessions.DepartedLinger
             && sessions.FacetColumns.SetEquals(["login", "database", "application", "hostName", "waitType", "command", "status"]) && sessions.Columns[0] == new ActivityColumn("sessionId", "int", null)
@@ -85,7 +85,9 @@ internal static class ActivityChecks
         foreach (var (name, probe) in Catalog.Probes)
         {
             var statements = ActivitySql.Statements(name, render);
-            if (statements[0].Id != "clock") problems.Add(name + " does not start with the clock");
+            // activity.memory computes no rates, so it intentionally omits the clock query.
+            if (name != "activity.memory" && statements[0].Id != "clock") problems.Add(name + " does not start with the clock");
+            if (name == "activity.memory" && statements.Any(s => s.Id == "clock")) problems.Add(name + " includes an unused clock statement");
             var feeds = statements.SelectMany(statement => statement.Feeds).ToHashSet(StringComparer.Ordinal);
             bool Known(string feed) => feed == "clock" || probe.Tables.Contains(feed) || probe.Series.Contains(feed) || feed == "wait.*" && probe.Series.Any(series => series.StartsWith("wait.", StringComparison.Ordinal));
             problems.AddRange(feeds.Where(feed => !Known(feed)).Select(feed => name + " feeds the unknown " + feed));
@@ -117,10 +119,11 @@ internal static class ActivityChecks
         var results = ActivitySql.Lint().ToList();
         var failing = results.Where(result => result.Problems.Count > 0).Select(result => result.Name + ": " + string.Join("; ", result.Problems)).ToList();
         var renders = ActivitySql.Renders().ToList();
-        // Without server state the sessions probe reads one statement (the caller's own session); Details' eight statements and
-        // Kill's one are linted with every render, the two Agent name reads with every render that reads server state; the capability probe is linted once.
-        check(failing.Count == 0 && renders.Count == 5 * 2 * 2 * 2 && results.Count == renders.Count / 2 * (7 + 5 + 4 + 3 + 8 + 1) + renders.Count / 2 * (7 + 1 + 4 + 3 + 8 + 1) + renders.Count / 2 * 2 + 1,
-            "every Activity Monitor statement, Details' and Kill's included, passes its lint for every band, kind of server, capability and permission, with the capability probe: " + string.Join(" | ", failing.Take(3)));
+        // Without server state the sessions probe reads one statement (the caller's own session); Details' eight statements,
+        // Kill's one, Plan Peek's four, Buffer Pool Snapshot's one and activity.memory's three are linted with every render,
+        // the two Agent name reads with every render that reads server state; the capability probe is linted once.
+        check(failing.Count == 0 && renders.Count == 5 * 2 * 2 * 2 && results.Count == renders.Count / 2 * (7 + 5 + 4 + 3 + 3 + 8 + 1 + 4 + 1) + renders.Count / 2 * (7 + 1 + 4 + 3 + 3 + 8 + 1 + 4 + 1) + renders.Count / 2 * 2 + 1,
+            "every Activity Monitor statement, Details', Kill's, Plan Peek's, Buffer Pool Snapshot's and Memory's included, passes its lint for every band, kind of server, capability and permission, with the capability probe: " + string.Join(" | ", failing.Take(3)));
         var render = new ActivityRender(17, "box");
         var sessions = ActivitySql.Statements("activity.sessions", render).Single(statement => statement.Id == "sessions");
         var counters = ActivitySql.Statements("activity.overview", render).Single(statement => statement.Id == "counters");
