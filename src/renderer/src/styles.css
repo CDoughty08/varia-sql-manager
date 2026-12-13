@@ -5491,12 +5491,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-cmp-side-meta { display: flex; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-3); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-cmp-side-meta strong { color: var(--varia-foreground); font-weight: 600; }
 .ssis-cmp-delta-hero { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); text-align: center; }
-.ssis-cmp-delta-hero[data-direction="regression"] { border-color: var(--varia-warningForeground); background: color-mix(in srgb, var(--varia-warningForeground) 8%, var(--varia-editor-background)); }
-.ssis-cmp-delta-hero[data-direction="improvement"] { border-color: var(--varia-notificationsSuccessIcon-foreground); background: color-mix(in srgb, var(--varia-notificationsSuccessIcon-foreground) 8%, var(--varia-editor-background)); }
+.ssis-cmp-delta-hero[data-direction="regression"] { border-color: var(--varia-warningForeground); background: var(--varia-statusPill-warningBackground); }
+.ssis-cmp-delta-hero[data-direction="improvement"] { border-color: var(--varia-notificationsSuccessIcon-foreground); background: var(--varia-statusPill-successBackground); }
 .ssis-cmp-delta-hero-caption { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); text-transform: uppercase; letter-spacing: 0.04em; }
 .ssis-cmp-delta-hero-value { font-size: var(--varia-size-lg); line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--varia-foreground); }
-.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-delta-hero-value { color: var(--varia-warningForeground); }
-.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-delta-hero-value { color: var(--varia-notificationsSuccessIcon-foreground); }
+.ssis-cmp-delta-hero[data-direction="regression"] .ssis-cmp-delta-hero-value { color: var(--varia-statusPill-warningForeground); }
+.ssis-cmp-delta-hero[data-direction="improvement"] .ssis-cmp-delta-hero-value { color: var(--varia-statusPill-successForeground); }
 .ssis-cmp-delta-hero-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--varia-space-1); }
 .ssis-cmp-mini-pill { padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-cmp-mini-pill.is-warning { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
@@ -5518,13 +5518,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-cmp-table .ssis-cmp-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ssis-cmp-badge { display: inline-flex; align-items: center; padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
 .ssis-cmp-badge.is-warning { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
-.ssis-cmp-param-row[data-status="changed"], .ssis-cmp-param-row[data-status="added"], .ssis-cmp-param-row[data-status="removed"] { background: color-mix(in srgb, var(--varia-focusBorder) 6%, transparent); }
+.ssis-cmp-param-row[data-status="changed"], .ssis-cmp-param-row[data-status="added"], .ssis-cmp-param-row[data-status="removed"] { background: var(--varia-resultsGrid-rowRunningBackground); }
 .ssis-cmp-param-name { font-weight: 500; margin-right: var(--varia-space-2); }
 .ssis-cmp-param-type { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-family: var(--varia-font-mono); }
 .ssis-cmp-value-cell { max-width: 280px; }
 .ssis-cmp-val-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .ssis-cmp-sensitive-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 2px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); font-weight: 500; color: var(--varia-descriptionForeground); background: var(--varia-editorWidget-background); }
-.ssis-cmp-sensitive-pill[data-changed] { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); background: color-mix(in srgb, var(--varia-warningForeground) 10%, var(--varia-editorWidget-background)); }
+.ssis-cmp-sensitive-pill[data-changed] { border-color: var(--varia-warningForeground); color: var(--varia-statusPill-warningForeground); background: var(--varia-statusPill-warningBackground); }
 .ssis-cmp-source-pair { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
 .ssis-cmp-source-pair[data-changed] .is-target { color: var(--varia-foreground); font-weight: 600; }
 .ssis-cmp-source-tag { padding: 1px var(--varia-space-1); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); }
@@ -5558,8 +5558,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Floating SSISDB execution telemetry chip in SSIS Studio canvas (0px layout shift, clear of .ssis-canvas-hud-bl) */
 .ssis-ssisdb-overlay-chip { position: absolute; bottom: 50px; left: 10px; z-index: 8; display: inline-flex; align-items: center; gap: var(--varia-space-2); padding: 4px var(--varia-space-2) 4px var(--varia-space-3); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); background: var(--varia-editorWidget-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); box-shadow: var(--varia-shadow-glow) var(--varia-widget-shadow); pointer-events: auto; }
 .ssis-ssisdb-overlay-label { font-weight: 500; white-space: nowrap; }
-.ssis-ssisdb-overlay-action { padding: 1px var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: var(--varia-button-secondaryBackground); color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; }
-.ssis-ssisdb-overlay-action:hover { background: var(--varia-button-secondaryHoverBackground); }
+.ssis-ssisdb-overlay-action { padding: 1px var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; }
+.ssis-ssisdb-overlay-action:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .ssis-ssisdb-overlay-dismiss { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); cursor: pointer; }
 .ssis-ssisdb-overlay-dismiss:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 
