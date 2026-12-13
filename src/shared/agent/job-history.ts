@@ -172,10 +172,16 @@ export function runProgress(elapsed: number | undefined, usual: number | undefin
 export type JobHistoryOutcomeKind = 'succeeded' | 'failed' | 'retry' | 'canceled' | 'running'
 
 export function jobRunOutcomeKind(run: Pick<JobHistoryRun, 'outcome' | 'tone'>): JobHistoryOutcomeKind {
-  if (run.tone === inProgressTone || run.outcome.toLowerCase() === 'in progress') return 'running'
-  if (run.tone === 'error' || run.outcome.toLowerCase() === 'failed') return 'failed'
-  if (run.tone === 'warning' || run.outcome.toLowerCase() === 'retry') return 'retry'
-  if (run.tone === 'success' || run.outcome.toLowerCase() === 'succeeded') return 'succeeded'
+  const label = run.outcome.trim().toLowerCase()
+  if (label === 'in progress' || label === 'running' || run.tone === inProgressTone) return 'running'
+  if (label === 'failed') return 'failed'
+  if (label === 'succeeded') return 'succeeded'
+  if (label === 'retry') return 'retry'
+  if (label === 'canceled' || label === 'cancelled') return 'canceled'
+  if (label.length > 0) return 'canceled'
+  if (run.tone === 'error') return 'failed'
+  if (run.tone === 'warning') return 'retry'
+  if (run.tone === 'success') return 'succeeded'
   return 'canceled'
 }
 
@@ -257,6 +263,7 @@ export interface JobHistoryAnalytics {
   readonly running: number
   readonly rate?: number
   readonly trend?: number
+  readonly baselineMedian?: number
   readonly trendRecentCount: number
   readonly trendBaselineCount: number
   readonly streak: number
@@ -400,6 +407,7 @@ export function computeJobHistoryAnalytics(
     running,
     ...(finished > 0 ? { rate: succeeded / finished } : {}),
     ...(trend !== undefined ? { trend } : {}),
+    ...(baselineMedian !== undefined ? { baselineMedian } : {}),
     trendRecentCount: recentSlice.length,
     trendBaselineCount: baselineSlice.length,
     streak,
@@ -433,20 +441,35 @@ export interface JobStepBreakdown {
 /** Computes per-step duration breakdown bars and usual-time comparisons for the selected job run. */
 export function computeStepBreakdown(steps: readonly JobHistoryStep[], usual?: JobUsual): JobStepBreakdown {
   const stepRows = steps.filter(step => step.stepId > 0)
+  const sanitized = (value: number | undefined): number | undefined =>
+    value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined
+
   let totalSeconds = 0
   let maxDuration = 0
+  // Aggregate per-stepId duration across retries so vs-Usual matches AgentHistoryReader.UsualRows (sum per step per run).
+  const stepTotals = new Map<number, number>()
+  const stepHasDuration = new Set<number>()
+  const stepCounts = new Map<number, number>()
   for (const step of stepRows) {
-    const secs = step.seconds !== undefined && Number.isFinite(step.seconds) && step.seconds >= 0 ? step.seconds : 0
-    totalSeconds += secs
-    if (secs > maxDuration) maxDuration = secs
-    const u = usual?.bySteps[step.stepId]
-    if (u !== undefined && Number.isFinite(u) && u > maxDuration) maxDuration = u
+    const secs = sanitized(step.seconds)
+    stepCounts.set(step.stepId, (stepCounts.get(step.stepId) ?? 0) + 1)
+    if (secs !== undefined) {
+      totalSeconds += secs
+      if (secs > maxDuration) maxDuration = secs
+      stepHasDuration.add(step.stepId)
+      stepTotals.set(step.stepId, (stepTotals.get(step.stepId) ?? 0) + secs)
+    }
+    const u = sanitized(usual?.bySteps[step.stepId])
+    if (u !== undefined && u > maxDuration) maxDuration = u
   }
   const trackMaxSeconds = Math.max(1, maxDuration)
   const items: JobStepBreakdownItem[] = stepRows.map(step => {
-    const secs = step.seconds !== undefined && Number.isFinite(step.seconds) && step.seconds >= 0 ? step.seconds : undefined
-    const usualSeconds = usual?.bySteps[step.stepId]
-    const deltaSeconds = secs !== undefined && usualSeconds !== undefined ? secs - usualSeconds : undefined
+    const secs = sanitized(step.seconds)
+    const usualSeconds = sanitized(usual?.bySteps[step.stepId])
+    const compareSeconds = (stepCounts.get(step.stepId) ?? 0) > 1
+      ? (stepHasDuration.has(step.stepId) ? stepTotals.get(step.stepId) : undefined)
+      : secs
+    const deltaSeconds = compareSeconds !== undefined && usualSeconds !== undefined ? compareSeconds - usualSeconds : undefined
     const slower = deltaSeconds !== undefined && usualSeconds !== undefined && usualSeconds > 0 && deltaSeconds / usualSeconds > jobHistoryTrendWarning
     const executionId = ssisExecutionId(step.message)
     return {
@@ -461,9 +484,14 @@ export function computeStepBreakdown(steps: readonly JobHistoryStep[], usual?: J
     }
   })
   let slowest: JobStepBreakdownItem | undefined
+  let slowestSeconds = 0
   for (const item of items) {
-    if (item.step.seconds === undefined) continue
-    if (!slowest || item.step.seconds > (slowest.step.seconds ?? -1)) slowest = item
+    const secs = sanitized(item.step.seconds)
+    if (secs === undefined || secs <= 0) continue
+    if (!slowest || secs > slowestSeconds) {
+      slowest = item
+      slowestSeconds = secs
+    }
   }
-  return { items, totalSeconds, trackMaxSeconds, ...(slowest && (slowest.step.seconds ?? 0) > 0 ? { slowest } : {}) }
+  return { items, totalSeconds, trackMaxSeconds, ...(slowest ? { slowest } : {}) }
 }

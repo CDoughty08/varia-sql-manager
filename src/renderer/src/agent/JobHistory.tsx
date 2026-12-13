@@ -150,10 +150,11 @@ const dayOfStamp = (stamp?: string) => stamp ? stamp.trim().slice(0, 10) : ''
 
 /** Six Calm Pro KPI tiles matching SSISDB RunHistory: Success Rate, Failures, Median, P90, Trend Delta, Succeeded Streak. */
 export function AgentHistoryTiles({ analytics }: { readonly analytics: JobHistoryAnalytics }) {
-  const { rate, finished, succeeded, failed, median, p90, trend, streak, lastFailed, trendRecentCount, trendBaselineCount } = analytics
+  const { rate, finished, succeeded, failed, median, p90, trend, baselineMedian, streak, lastFailed, trendRecentCount, trendBaselineCount } = analytics
+  const hasTrendWindows = trendRecentCount >= jobHistoryTrendMinimum && trendBaselineCount >= jobHistoryTrendMinimum
   const trendContext = trend !== undefined
     ? `last ${trendRecentCount} against ${trendBaselineCount} before`
-    : median === 0
+    : hasTrendWindows && baselineMedian === 0
       ? 'baseline median is 00:00:00'
       : `needs ${jobHistoryTrendRuns + jobHistoryTrendMinimum} succeeded runs`
   return <div className="agent-job-history-tiles" role="group" aria-label="Run history metrics">
@@ -282,6 +283,12 @@ export function AgentHistoryChart({ analytics, selected, height = 104, label, on
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+    if (event.key === 'Escape' && shown) {
+      event.preventDefault()
+      event.stopPropagation()
+      setShown(undefined)
+      return
+    }
     const next = event.key === 'ArrowLeft' ? stop - 1
       : event.key === 'ArrowRight' ? stop + 1
       : event.key === 'Home' ? 0

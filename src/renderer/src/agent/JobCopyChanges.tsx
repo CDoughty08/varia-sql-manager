@@ -53,7 +53,7 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
     if (finding.category === 'subsystem' && finding.stepKey) {
       const stepKey = finding.stepKey
       return <>
-        <button type="button" onClick={() => service.updateStep(state.id, stepKey, { subsystem: 'TSQL', databaseName: model.databases?.[0] ?? 'master' })}>Convert to T-SQL</button>
+        <button type="button" onClick={() => service.updateStep(state.id, stepKey, { subsystem: 'TSQL', databaseName: model.databases?.find(db => db.toLowerCase() === 'master') ?? model.databases?.[0] ?? 'master' })}>Convert to T-SQL</button>
         <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
         <button type="button" className="link-button" onClick={() => service.deleteStepOf(state.id, stepKey)}>Remove step</button>
       </>

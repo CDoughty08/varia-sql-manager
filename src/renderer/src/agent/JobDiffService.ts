@@ -234,7 +234,11 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
       },
       onDidAccept: item => {
         if (!item.connectionId || !item.jobName) return
-        this.openDiff(left, { connectionId: item.connectionId, jobName: item.jobName })
+        try {
+          this.openDiff(left, { connectionId: item.connectionId, jobName: item.jobName })
+        } catch (error) {
+          this.o.notifications?.notify({ severity: 'warning', message: error instanceof Error ? error.message : 'Could not compare jobs.' })
+        }
       }
     })
   }
@@ -247,6 +251,9 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
     const leftConn = this.o.connections.get(left.connectionId)
     const rightConn = this.o.connections.get(right.connectionId)
     if (!leftConn || !rightConn) throw new Error('Both servers must be connected to compare jobs.')
+    if (!isFleetEligibleConnection(leftConn) || !isFleetEligibleConnection(rightConn)) {
+      throw new Error('Both servers must support SQL Server Agent to compare jobs.')
+    }
     const leftTarget = targetFromConnection(leftConn, left.jobName)
     const rightTarget = targetFromConnection(rightConn, right.jobName)
     const doc = this.o.documents.openCustom('agentJobDiff', tabTitleFor(leftTarget, rightTarget), leftTarget.connectionId, 'msdb')

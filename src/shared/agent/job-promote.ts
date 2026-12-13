@@ -15,7 +15,7 @@ import {
   agentGateOpen, agentLimits, platformSubsystems, stepFlags, subsystems, type AgentPlatform, type SubsystemId
 } from './catalog.ts'
 import { copiedScheduleKey } from './create-from.ts'
-import { formatDate, formatTime, freq, scheduleWhen } from './schedule.ts'
+import { formatDate, formatTime, freq, scheduleSentence } from './schedule.ts'
 import { parseSsisCommand, ssisPackagePath } from './ssis-step.ts'
 import { stepActionLabel, stepTypeShort, type AgentStepDraft, type StepAction } from './steps.ts'
 
@@ -287,7 +287,7 @@ function diffSchedules(
     const rows: JobDiffFieldRow[] = [
       makeRow('name', 'Name', left?.name ?? '', right?.name ?? ''),
       makeRow('enabled', 'Enabled', left ? (left.enabled ? 'Enabled' : 'Disabled') : '', right ? (right.enabled ? 'Enabled' : 'Disabled') : ''),
-      makeRow('frequency', 'Frequency', left ? scheduleWhen(left) : '', right ? scheduleWhen(right) : ''),
+      makeRow('frequency', 'Frequency', left ? scheduleSentence(left) : '', right ? scheduleSentence(right) : ''),
       makeRow('active', 'Active window', left ? scheduleActiveWindow(left) : '', right ? scheduleActiveWindow(right) : ''),
       ...(left?.owner || right?.owner ? [makeRow('owner', 'Owner', left?.owner ?? '', right?.owner ?? '')] : [])
     ]
@@ -618,9 +618,10 @@ export function runPromotePreflight(input: {
   readonly context: PromoteContext
   readonly destination: AgentJobDocumentModel
   readonly draft: AgentJobDraft
+  readonly destinationServer?: string
   readonly ssisPackages?: Readonly<Record<string, PromoteSsisStatus>>
 }): PromotePreflightReport {
-  const { context, destination, draft, ssisPackages } = input
+  const { context, destination, draft, destinationServer, ssisPackages } = input
   const platform = destination.platform
   const platformLabel = agentPlatformLabels[platform]
   const allowedByPlatform: readonly SubsystemId[] = platformSubsystems[platform]
@@ -712,43 +713,45 @@ export function runPromotePreflight(input: {
       })
     }
 
-    // 3c. Proxy compatibility / missing destination proxy
-    const sourceProxyName = context.sourceProxyNames[step.key]
-    if (!proxiesSupported && (sourceProxyName || step.proxyId > 0)) {
-      findings.push({
-        id: `proxy:unsupported:${step.key}`,
-        category: 'platform',
-        severity: 'warning',
-        field: 'steps',
-        title: `${stepLabel}: Agent Proxies are not supported on ${agentPlatformShortLabels[platform]}`,
-        message: `${stepLabel} ran under proxy "${sourceProxyName ?? `Proxy #${step.proxyId}`}" on ${context.sourceServer}, but ${platformLabel} does not support SQL Server Agent proxies.`,
-        remediation: 'The step will run under the SQL Server Agent service account on destination. Verify permissions or adjust the step.',
-        stepKey: step.key,
-        stepNumber,
-        ...(sourceProxyName ? { missingName: sourceProxyName } : {})
-      })
-    } else if (proxiesSupported && sourceProxyName && step.proxyId === 0 && !acceptedServiceKeys.has(step.key)) {
-      const sameName = destination.proxies?.find(item => item.name.toLowerCase() === sourceProxyName.toLowerCase())
-      const detail = sameName
-        ? !sameName.enabled
-          ? `Proxy "${sameName.name}" exists on destination but is disabled.`
-          : `Proxy "${sameName.name}" exists on destination but is not granted to the ${canonical} subsystem.`
-        : `Proxy "${sourceProxyName}" was not found on the destination server.`
-      findings.push({
-        id: `proxy:missing:${step.key}`,
-        category: 'proxy',
-        severity: 'warning',
-        field: 'steps',
-        title: `${stepLabel}: proxy "${sourceProxyName}" unavailable on destination`,
-        message: `${detail} Currently defaulted to the SQL Server Agent Service Account.`,
-        remediation: 'Map this step to an active destination proxy, create the proxy on destination, or confirm running as the Agent Service Account.',
-        stepKey: step.key,
-        stepNumber,
-        missingName: sourceProxyName
-      })
+    // 3c. Proxy compatibility / missing destination proxy (T-SQL steps never run under Agent proxies)
+    if (canonical !== 'TSQL') {
+      const sourceProxyName = context.sourceProxyNames[step.key]
+      if (!proxiesSupported && (sourceProxyName || step.proxyId > 0)) {
+        findings.push({
+          id: `proxy:unsupported:${step.key}`,
+          category: 'platform',
+          severity: 'warning',
+          field: 'steps',
+          title: `${stepLabel}: Agent Proxies are not supported on ${agentPlatformShortLabels[platform]}`,
+          message: `${stepLabel} ran under proxy "${sourceProxyName ?? `Proxy #${step.proxyId}`}" on ${context.sourceServer}, but ${platformLabel} does not support SQL Server Agent proxies.`,
+          remediation: 'The step will run under the SQL Server Agent service account on destination. Verify permissions or adjust the step.',
+          stepKey: step.key,
+          stepNumber,
+          ...(sourceProxyName ? { missingName: sourceProxyName } : {})
+        })
+      } else if (proxiesSupported && sourceProxyName && step.proxyId === 0 && !acceptedServiceKeys.has(step.key)) {
+        const sameName = destination.proxies?.find(item => item.name.toLowerCase() === sourceProxyName.toLowerCase())
+        const detail = sameName
+          ? !sameName.enabled
+            ? `Proxy "${sameName.name}" exists on destination but is disabled.`
+            : `Proxy "${sameName.name}" exists on destination but is not granted to the ${canonical} subsystem.`
+          : `Proxy "${sourceProxyName}" was not found on the destination server.`
+        findings.push({
+          id: `proxy:missing:${step.key}`,
+          category: 'proxy',
+          severity: 'warning',
+          field: 'steps',
+          title: `${stepLabel}: proxy "${sourceProxyName}" unavailable on destination`,
+          message: `${detail} Currently defaulted to the SQL Server Agent Service Account.`,
+          remediation: 'Map this step to an active destination proxy, create the proxy on destination, or confirm running as the Agent Service Account.',
+          stepKey: step.key,
+          stepNumber,
+          missingName: sourceProxyName
+        })
+      }
     }
 
-    // 3d. Destination SSISDB package verification (only when destination supports SSIS)
+    // 3d. Destination SSISDB package verification, server targeting & environment reference checks (when destination supports SSIS)
     if (canonical === 'SSIS' && (allowedByPlatform as readonly string[]).includes('SSIS')) {
       const parsed = parseSsisCommand(step.command)
       if (parsed) {
@@ -783,6 +786,53 @@ export function runPromotePreflight(input: {
             ssisPath: path
           })
         }
+
+        const parsedServer = parsed.server.trim()
+        const destServer = destinationServer?.trim() ?? ''
+        const isLocalServer = !parsedServer || parsedServer === '.' || parsedServer.toLowerCase() === 'localhost' || parsedServer.toLowerCase() === '(local)'
+        const matchesDestServer = !!destServer && parsedServer.toLowerCase() === destServer.toLowerCase()
+        if (!isLocalServer && !matchesDestServer) {
+          findings.push({
+            id: `ssis:server:${step.key}`,
+            category: 'ssis',
+            severity: 'warning',
+            field: 'steps',
+            title: `${stepLabel}: SSIS command targets server "${parsedServer}"`,
+            message: `${stepLabel} specifies /SERVER "${parsedServer}", which does not match destination server${destServer ? ` "${destServer}"` : ''}.`,
+            remediation: `Update /SERVER on ${stepLabel} to "${destServer || '.'}" (or localhost) so the package executes on destination.`,
+            stepKey: step.key,
+            stepNumber,
+            missingName: parsedServer,
+            ssisPath: path
+          })
+        }
+
+        if (parsed.environmentReference !== undefined) {
+          findings.push({
+            id: `ssis:envref:${step.key}`,
+            category: 'ssis',
+            severity: 'warning',
+            field: 'steps',
+            title: `${stepLabel}: SSIS environment reference #${parsed.environmentReference} is server-local`,
+            message: `${stepLabel} references /ENVREFERENCE ${parsed.environmentReference}. SSISDB environment reference IDs are server-local IDENTITY values and must be remapped on destination.`,
+            remediation: `Edit ${stepLabel} and select the matching SSISDB environment on destination (or clear the environment reference).`,
+            stepKey: step.key,
+            stepNumber,
+            ssisPath: path
+          })
+        }
+      } else {
+        findings.push({
+          id: `ssis:unparsed:${step.key}`,
+          category: 'ssis',
+          severity: 'warning',
+          field: 'steps',
+          title: `${stepLabel}: SSIS command could not be parsed for automatic verification`,
+          message: `${stepLabel} uses an SSIS command format that could not be parsed for automatic destination SSISDB verification.`,
+          remediation: `Review ${stepLabel}'s SSIS command, /SERVER target, and package path manually before saving.`,
+          stepKey: step.key,
+          stepNumber
+        })
       }
     }
   })

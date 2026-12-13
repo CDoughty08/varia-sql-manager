@@ -528,6 +528,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       context: state.promote,
       destination: state.model,
       draft: state.draft,
+      destinationServer: state.server,
       ...(state.promoteSsis ? { ssisPackages: state.promoteSsis } : {})
     })
   }
@@ -646,10 +647,15 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       context: state.promote,
       destination: state.model,
       draft: state.draft,
+      destinationServer: state.server,
       ...(state.promoteSsis ? { ssisPackages: state.promoteSsis } : {})
     })
     const promoteProblems: AgentJobProblem[] = preflight.findings
-      .filter(finding => finding.severity === 'error' || (finding.severity === 'warning' && finding.category !== 'operator'))
+      .filter(finding =>
+        finding.id !== 'source:truncated'
+        && !finding.id.startsWith('schedule:cpuIdle:')
+        && (finding.severity === 'error' || (finding.severity === 'warning' && finding.category !== 'operator'))
+      )
       .map(finding => ({ field: finding.field, severity: finding.severity === 'error' ? 'error' : 'warning', message: finding.message }))
     return [...base, ...promoteProblems]
   }
@@ -829,18 +835,23 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const state = this.get(id)
     if (!state?.draft || !this.canEditSteps(id)) return
     let changed = false
+    let reverifySsis = false
     const steps = state.draft.steps.steps.map(step => {
       if (step.key !== key) return step
       const typed = patch.subsystem !== undefined ? withSubsystem(step, patch.subsystem) : step
       const { subsystem: _subsystem, ...rest } = patch
       const next = { ...typed, ...rest }
       changed = JSON.stringify(next) !== JSON.stringify(step)
+      if (changed && state.promote && (step.subsystem === 'SSIS' || next.subsystem === 'SSIS') && (patch.command !== undefined || patch.subsystem !== undefined)) {
+        reverifySsis = true
+      }
       return next
     })
     if (!changed) return
     this.updateDraft(id, { steps: { ...state.draft.steps, steps } })
     if (state.parse?.key === key && patch.command !== undefined) this.patch(id, { parse: undefined })
     if (state.stepFile?.key === key && !state.stepFile.running && (patch.command !== undefined || patch.subsystem !== undefined)) this.patch(id, { stepFile: undefined })
+    if (reverifySsis) void this.verifyPromoteSsis(id).catch(onUnexpectedError)
   }
   /** Load from file… (AG-11, SSMS's Open… on a CmdExec or PowerShell step): main's open dialog and read (`openAgentStepScript`). Resolves the
    *  file's text for the step's editor to put in as one undoable edit, or undefined when cancelled, refused (said under the command) or when
@@ -1600,15 +1611,22 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const draft = applyReplace(state.draft, replace.find, replace.with, new Set(preview.chosen), { matchCase: replace.matchCase })
     const count = preview.chosen.length
     this.patch(id, { replace: { find: replace.find, with: replace.with, matchCase: replace.matchCase } })
-    if (draft !== state.draft) this.updateDraft(id, { name: draft.name, steps: draft.steps, schedules: draft.schedules })
+    if (draft !== state.draft) {
+      this.updateDraft(id, { name: draft.name, steps: draft.steps, schedules: draft.schedules })
+      if (this.get(id)?.promote) void this.verifyPromoteSsis(id).catch(onUnexpectedError)
+    }
     this.patch(id, { notice: createFromText.applied(count) })
   }
   /** A source schedule's Share, Copy or Leave out. */
   setCopySchedule(id: string, scheduleId: number, choice: CopyScheduleChoice): void {
     const state = this.get(id), records = state?.source?.model.schedules ?? []
+    // Cross-server promote cannot share source schedules (server-local IDENTITY schedule_ids collide with destination schedules).
+    if (state?.promote && choice === 'share') return
     const read = records.find(item => item.id === scheduleId)
     // Share names the schedule's version: the shared schedules as last read (a New Job's STALE reads them again), else the source's describe.
-    const record = (state?.shared?.state === 'ready' ? state.shared.model?.schedules.find(item => item.id === scheduleId) : undefined) ?? read
+    const record = state?.promote
+      ? read
+      : (state?.shared?.state === 'ready' ? state.shared.model?.schedules.find(item => item.id === scheduleId) : undefined) ?? read
     if (!state?.draft || !read || !record || !this.canEdit(id)) return
     const schedules = withCopyScheduleChoice(state.draft.schedules, records, record, choice)
     if (schedules !== state.draft.schedules) this.updateDraft(id, { schedules })
@@ -1921,7 +1939,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       this.requests.delete(state.id)
       this.cancel([request.id])
       if (request.kind === 'save') this.patch(state.id, { phase: 'ready', error: fallback('CONNECTION_LOST', jobDocumentText.lost) })
-      else this.patch(state.id, { phase: state.model ? state.draft ? 'ready' : 'choosing' : 'loadFailed', copying: undefined, like: undefined, error: fallback('CONNECTION_LOST', jobDocumentText.disconnected) })
+      else this.patch(state.id, { phase: state.model ? state.draft ? 'ready' : 'choosing' : 'loadFailed', copying: undefined, like: undefined, promotePending: undefined, error: fallback('CONNECTION_LOST', jobDocumentText.disconnected) })
     }
   }
   private cancel(ids: readonly string[]): void {

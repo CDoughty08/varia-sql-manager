@@ -384,8 +384,27 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
       <SideHeader side={view.right} roleLabel="Right" />
     </div>
 
-    {hasDiff && <div className="agent-job-diff-subbar" role="tablist" aria-label="Job diff sections">
-      <div className="agent-job-diff-tabs">
+    <div className="agent-job-diff-subbar">
+      <div
+        className="agent-job-diff-tabs"
+        role="tablist"
+        aria-label="Job diff sections"
+        onKeyDown={event => {
+          if (!hasDiff || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+          const idx = sections.findIndex(sec => sec.id === view.section)
+          if (idx < 0) return
+          const next = event.key === 'ArrowRight' ? (idx + 1) % sections.length
+            : event.key === 'ArrowLeft' ? (idx - 1 + sections.length) % sections.length
+            : event.key === 'Home' ? 0
+            : event.key === 'End' ? sections.length - 1
+            : undefined
+          if (next === undefined) return
+          event.preventDefault()
+          event.stopPropagation()
+          jobDiff.setSection(documentId, sections[next]!.id)
+          event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+        }}
+      >
         {sections.map(sec => (
           <button
             key={sec.id}
@@ -393,10 +412,12 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
             role="tab"
             className="agent-job-diff-tab"
             aria-selected={view.section === sec.id}
+            tabIndex={view.section === sec.id ? 0 : -1}
+            disabled={!hasDiff}
             onClick={() => jobDiff.setSection(documentId, sec.id)}
           >
             <span>{sec.label}</span>
-            {sec.diffs > 0 && <span className="agent-job-diff-badge">{sec.diffs}</span>}
+            {hasDiff && sec.diffs > 0 && <span className="agent-job-diff-badge">{sec.diffs}</span>}
           </button>
         ))}
       </div>
@@ -405,6 +426,7 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
           type="button"
           className={view.differencesOnly ? 'object-diff-btn object-diff-btn-active' : 'object-diff-btn'}
           aria-pressed={view.differencesOnly}
+          disabled={!hasDiff}
           onClick={() => jobDiff.toggleDifferencesOnly(documentId)}
           title="Show only fields and items that differ between the two servers"
         >
@@ -415,6 +437,7 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
             type="button"
             className={view.ignoreWhitespace ? 'object-diff-btn object-diff-btn-active' : 'object-diff-btn'}
             aria-pressed={view.ignoreWhitespace}
+            disabled={!hasDiff}
             onClick={() => jobDiff.toggleIgnoreWhitespace(documentId)}
             title="Ignore leading and trailing whitespace differences in step commands"
           >
@@ -424,6 +447,7 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
             type="button"
             className="object-diff-btn"
             aria-pressed={!view.sideBySide}
+            disabled={!hasDiff}
             onClick={() => jobDiff.toggleSideBySide(documentId)}
             title={view.sideBySide ? 'Switch command diff to inline view' : 'Switch command diff to side-by-side view'}
           >
@@ -432,7 +456,7 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
           </button>
         </>}
       </div>
-    </div>}
+    </div>
 
     <div className="object-diff-body">
       {view.status === 'loading' && <div className="object-diff-empty">

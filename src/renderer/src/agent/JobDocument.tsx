@@ -332,6 +332,7 @@ function StartTools({ state, service }: { readonly state: JobDocumentState; read
 function PromoteProductionModal({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
   const titleId = useId()
   const cancelRef = useRef<HTMLButtonElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
   const open = !!state.pendingProdConfirm && !!state.promote && !!state.draft
   useEffect(() => { if (open) cancelRef.current?.focus({ preventScroll: true }) }, [open])
   if (!open) return null
@@ -339,7 +340,16 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
   const warnings = preflight?.warningCount ?? 0
   return <div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget) service.cancelProductionSave(state.id) }}>
     <div className="modal agent-suspend-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
-      onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); service.cancelProductionSave(state.id) } }}>
+      onKeyDown={event => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          service.cancelProductionSave(state.id)
+        } else if (event.key === 'Tab') {
+          event.preventDefault()
+          if (document.activeElement === cancelRef.current) confirmRef.current?.focus({ preventScroll: true })
+          else cancelRef.current?.focus({ preventScroll: true })
+        }
+      }}>
       <div className="modal-header">
         <h2 id={titleId}>Create Job on Production</h2>
       </div>
@@ -354,7 +364,7 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
       </div>
       <div className="modal-footer">
         <button ref={cancelRef} type="button" onClick={() => service.cancelProductionSave(state.id)}>Cancel</button>
-        <button type="button" className="danger" onClick={() => void service.confirmProductionSave(state.id)}>Create on Production</button>
+        <button ref={confirmRef} type="button" className="danger" onClick={() => void service.confirmProductionSave(state.id)}>Create on Production</button>
       </div>
     </div>
   </div>

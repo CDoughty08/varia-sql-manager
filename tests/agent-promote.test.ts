@@ -446,5 +446,202 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     // Other jobs (Weekly Report on STAGE-SQL, Cleanup on DEV-SQL) are still selectable
     expect(items.some(item => item.label === 'Weekly Report')).toBe(true)
     expect(items.some(item => item.label === 'Cleanup')).toBe(true)
+
+    // M8: openDiff rejects non-Agent-capable connections (Express, Azure SQL DB, BigQuery)
+    expect(() => fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-express', jobName: 'X' }))
+      .toThrow(/SQL Server Agent/)
+  })
+
+  it('H1/H2/M6/M8/L1/L3: covers promote schedule isolation, SSIS re-verification & server/envref/unparsed warnings, TSQL proxy clear, problem dedup, and scheduleSentence diff', async () => {
+    const baseSched = makeJobModel().schedules![0]!
+    const makeSched = (patch: Partial<typeof baseSched>) => ({ ...baseSched, ...patch })
+    const baseStep = makeJobModel().steps[0]!
+    const makeSt = (patch: Partial<typeof baseStep>) => ({ ...baseStep, ...patch })
+
+    // L3: diffSchedules distinguishes Daily-every-1-day vs Weekly-Sun-Sat
+    const dailySched = makeSched({ id: 1, name: 'Every Day', freqType: 4, freqInterval: 1, freqRecurrenceFactor: 0 })
+    const weeklyAllDays = makeSched({ id: 2, name: 'Every Day', freqType: 8, freqInterval: 127, freqRecurrenceFactor: 1 })
+    const schedDiff = diffAgentJobs(
+      makeJobModel({ schedules: [dailySched] }),
+      makeJobModel({ schedules: [weeklyAllDays] })
+    )
+    expect(schedDiff.scheduleDifferences).toBe(1)
+    expect(schedDiff.schedules[0]!.rows.find(r => r.id === 'frequency')?.changed).toBe(true)
+
+    // H2 + M6: SSIS server mismatch, server-local /ENVREFERENCE, unparsed SSIS, and TSQL proxy clearing
+    const ssisSource = makeJobModel({
+      proxies: [{ id: 10, name: 'CmdProxy', enabled: true, identity: 'CONTOSO\\svc_cmd', subsystems: ['CmdExec', 'SSIS'] }],
+      steps: [
+        makeSt({ id: 1, name: 'Run SSIS Catalog', subsystem: 'SSIS', databaseName: '', proxyId: 10, command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Load.dtsx\"" /SERVER "\"SRC-SQL\"" /ENVREFERENCE 42 /CALLERINFO SQLAGENT /REPORTING E` }),
+        makeSt({ id: 2, name: 'Run SSIS File', subsystem: 'SSIS', databaseName: '', proxyId: 0, command: '/FILE "C:\\Packages\\Legacy.dtsx"' }),
+        makeSt({ id: 3, name: 'Shell Step', subsystem: 'CmdExec', databaseName: '', proxyId: 10, command: 'echo hi' })
+      ]
+    })
+    const winDest = makeDestinationShell('windows', {
+      databases: ['AppDB', 'master'],
+      proxies: []
+    })
+    const { draft, sourceProxyNames } = buildPromoteDraft(ssisSource, winDest)
+    const context: PromoteContext = {
+      sourceConnectionId: 'c-src',
+      sourceServer: 'SRC-SQL',
+      sourcePlatform: 'windows',
+      sourceJobName: 'Nightly ETL',
+      sourceModel: ssisSource,
+      sourceProxyNames
+    }
+    const report = runPromotePreflight({
+      context,
+      destination: winDest,
+      draft,
+      destinationServer: 'DEST-SQL',
+      ssisPackages: { 'ETL\\Sales\\Load.dtsx': { state: 'found' } }
+    })
+    expect(report.findings.some(f => f.id === 'ssis:server:s1')).toBe(true)
+    expect(report.findings.some(f => f.id === 'ssis:envref:s1')).toBe(true)
+    expect(report.findings.some(f => f.id === 'ssis:unparsed:s2')).toBe(true)
+    expect(report.findings.some(f => f.id === 'proxy:missing:s3')).toBe(true)
+
+    // M6: Converting proxied CmdExec step 3 to TSQL clears the proxy warning
+    const convertedDraft = {
+      ...draft,
+      steps: {
+        ...draft.steps,
+        steps: draft.steps.steps.map(step => step.key === 's3' ? { ...step, subsystem: 'TSQL', proxyId: 0 } : step)
+      }
+    }
+    const afterConvert = runPromotePreflight({
+      context,
+      destination: winDest,
+      draft: convertedDraft,
+      destinationServer: 'DEST-SQL',
+      ssisPackages: { 'ETL\\Sales\\Load.dtsx': { state: 'found' } }
+    })
+    expect(afterConvert.findings.some(f => f.id === 'proxy:missing:s3')).toBe(false)
+
+    // H1 + H2 (re-verify SSIS on updateStep) + M8 (deduplicate source:truncated & schedule:cpuIdle:*)
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-src'), server: 'SRC-SQL', displayName: 'SRC-SQL', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-dst'), server: 'DEST-SQL', displayName: 'DEST-SQL', engineEdition: 8 }) // Azure SQL MI
+
+    const srcSchedule = makeSched({ id: 1, name: 'Source Idle Sched', freqType: 128, activeStartTime: 20000 })
+    const dstSharedSchedule = makeSched({ id: 1, name: 'WRONG DEST SHARED SCHEDULE', freqType: 4, activeStartTime: 90000 })
+    const srcJob = makeJobModel({
+      stepsTruncated: true,
+      schedules: [srcSchedule],
+      steps: [
+        makeSt({ id: 1, name: 'Load', subsystem: 'SSIS', databaseName: '', command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Load.dtsx\"" /SERVER "\".\"" /CALLERINFO SQLAGENT /REPORTING E` })
+      ]
+    })
+    const miDest = makeDestinationShell('managedInstance', {
+      databases: ['AppDB', 'master'],
+      jobs: []
+    })
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: miDest, elapsedMs: 1 } }
+      }
+      if (req.dialog === 'agentSchedules') {
+        return { ok: true, value: { agentSchedulesDocument: { platform: 'managedInstance', sysadmin: true, readOnly: false, schedules: [dstSharedSchedule] } as never, elapsedMs: 1 } }
+      }
+      return { ok: true, value: { agentJobDocument: srcJob, elapsedMs: 1 } }
+    })
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: { view: 'package', parameters: [] } as never, elapsedMs: 1 } })
+
+    const docId = fixture.jobDocuments.promoteJob('c-src', 'Nightly ETL', 'c-dst')
+    await settled()
+
+    // M8: source:truncated and schedule:cpuIdle:* must NOT be double-counted in problems()
+    const probs = fixture.jobDocuments.problems(docId)
+    expect(probs.filter(p => p.field === 'steps' && p.message.includes('50 steps')).length).toBe(1)
+    expect(probs.filter(p => p.field === 'schedules' && p.message.toLowerCase().includes('idle')).length).toBe(1)
+
+    // H1: setCopySchedule ignores 'share' on promote and copies from source schedules (never destination state.shared!)
+    fixture.jobDocuments.setCopySchedule(docId, 1, 'share')
+    expect(fixture.jobDocuments.get(docId)?.draft?.schedules.some(s => s.attached)).toBe(false)
+    fixture.jobDocuments.setCopySchedule(docId, 1, 'leave')
+    fixture.jobDocuments.setCopySchedule(docId, 1, 'copy')
+    const copiedSched = fixture.jobDocuments.get(docId)?.draft?.schedules.find(s => !s.remove)
+    expect(copiedSched?.fields.name).toContain('Source Idle Sched')
+    expect(copiedSched?.fields.name).not.toContain('WRONG DEST SHARED SCHEDULE')
+
+    // H2: Editing an SSIS step command on a Windows promote draft triggers verifyPromoteSsis for the new package
+    fixture.connect({ ...connectionInfo('c-win'), server: 'WIN-DST', displayName: 'WIN-DST', engineEdition: 3 })
+    const winShell = makeDestinationShell('windows', { databases: ['AppDB', 'master'], jobs: [] })
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: winShell, elapsedMs: 1 } }
+      }
+      return { ok: true, value: { agentJobDocument: makeJobModel({ steps: [makeSt({ id: 1, name: 'Load', subsystem: 'SSIS', databaseName: '', command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Load.dtsx\"" /SERVER "\".\"" /CALLERINFO SQLAGENT /REPORTING E` })] }), elapsedMs: 1 } }
+    })
+    const winDocId = fixture.jobDocuments.promoteJob('c-src', 'Nightly ETL', 'c-win')
+    await settled()
+    fixture.api.describeSsis.mockClear()
+    fixture.jobDocuments.updateStep(winDocId, 's1', {
+      command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\LoadV2.dtsx\"" /SERVER "\".\"" /CALLERINFO SQLAGENT /REPORTING E`
+    })
+    await settled()
+    expect(fixture.api.describeSsis).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 'c-win',
+      target: expect.objectContaining({ name: 'LoadV2.dtsx' })
+    }))
+  })
+
+  it('M5 & M7: JobDiffDocument renders persistent tablist with roving arrow-key nav and PromoteProductionModal traps Tab focus', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-dev'), server: 'DEV-SQL', displayName: 'DEV-SQL', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-prod'), server: 'PROD-SQL', displayName: 'PROD-SQL', engineEdition: 3, environment: 'Production' })
+
+    const devModel = makeJobModel({ job: { ...makeJobModel().job!, enabled: true } })
+    const prodModel = makeJobModel({ job: { ...makeJobModel().job!, enabled: false } })
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: makeDestinationShell('windows', { jobs: [] }), elapsedMs: 1 } }
+      }
+      return { ok: true, value: { agentJobDocument: req.connectionId === 'c-prod' ? prodModel : devModel, elapsedMs: 1 } }
+    })
+
+    const diffId = fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-prod', jobName: 'Nightly ETL' })
+    const diffHost = await mount(fixture as unknown as Workbench, createElement(JobDiffDocument, { documentId: diffId }))
+    // M5: Subbar + tablist are rendered even while loading (zero layout shift) with disabled tabs
+    const tablist = diffHost.querySelector<HTMLElement>('.agent-job-diff-tabs[role="tablist"]')!
+    expect(tablist).not.toBeNull()
+    await settled()
+    const tabs = [...tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    expect(tabs[0]!.tabIndex).toBe(0)
+    expect(tabs[1]!.tabIndex).toBe(-1)
+    await act(async () => {
+      tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      await settled()
+    })
+    expect(fixture.jobDiff.view(diffId)?.section).toBe('steps')
+    expect(tabs[1]!.tabIndex).toBe(0)
+    expect(tabs[0]!.tabIndex).toBe(-1)
+
+    // M7: Production modal traps Tab / Shift+Tab between Cancel and Create on Production
+    const promoteId = fixture.jobDocuments.promoteJob('c-dev', 'Nightly ETL', 'c-prod')
+    await settled()
+    const jobHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: promoteId }))
+    await act(async () => {
+      await fixture.jobDocuments.save(promoteId)
+      await settled()
+    })
+    const dialog = jobHost.querySelector<HTMLElement>('[role="dialog"]')!
+    const buttons = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+    expect(buttons.map(b => b.textContent)).toEqual(['Cancel', 'Create on Production'])
+    buttons[0]!.focus()
+    expect(document.activeElement).toBe(buttons[0])
+    await act(async () => {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    expect(document.activeElement).toBe(buttons[1])
+    await act(async () => {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))
+    })
+    expect(document.activeElement).toBe(buttons[0])
   })
 })

@@ -13913,7 +13913,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 }
 
 /* === QOL-20: Agent Run History Analytics, Cross-Server Job Compare & Destination Preflight === */
-.agent-job-history-analytics { container-type: inline-size; container-name: agent-job-history-analytics; flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
+.agent-job-history-analytics { position: relative; z-index: 3; container-type: inline-size; container-name: agent-job-history-analytics; flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
 .agent-job-history-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; }
 .agent-job-history-title-group { display: flex; align-items: baseline; gap: var(--varia-space-2); flex-wrap: wrap; min-width: 0; }
 .agent-job-history-title { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); }
@@ -13979,7 +13979,8 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .agent-job-diff-subbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-2); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-editorGroup-border); overflow-x: auto; overflow-y: hidden; }
 .agent-job-diff-tabs { display: flex; align-items: center; gap: var(--varia-space-1); height: 100%; }
 .agent-job-diff-tab { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 100%; padding: 0 var(--varia-space-2); border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; white-space: nowrap; cursor: pointer; }
-.agent-job-diff-tab:hover { color: var(--varia-foreground); }
+.agent-job-diff-tab:hover:not(:disabled) { color: var(--varia-foreground); }
+.agent-job-diff-tab:disabled { opacity: 0.45; cursor: default; }
 .agent-job-diff-tab[aria-selected="true"] { color: var(--varia-foreground); border-bottom-color: var(--varia-focusBorder); }
 .agent-job-diff-badge { padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .agent-job-diff-subtools { display: flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }

@@ -9,7 +9,7 @@ import {
   type JobHistoryRun, type JobHistoryStep
 } from '../src/shared/agent/job-history'
 import { liveProbes } from '../src/shared/live/catalog'
-import JobHistory from '../src/renderer/src/agent/JobHistory'
+import JobHistory, { AgentHistoryTiles } from '../src/renderer/src/agent/JobHistory'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
@@ -214,6 +214,54 @@ describe('QOL-20 Agent Run History analytics math & edge cases', () => {
     expect(breakdown.items[1]).toMatchObject({ share: 100 / 150, deltaSeconds: 40, slower: true, usualSeconds: 60 })
     expect(breakdown.items[2]).toMatchObject({ outcome: 'failed', ssisExecutionId: 98765 })
   })
+
+  it('M1: classifies explicit outcome labels before tone fallback so unknown/warning rows are not counted as retry', () => {
+    expect(jobRunOutcomeKind({ outcome: 'Unknown (no job outcome)', tone: 'warning' })).toBe('canceled')
+    expect(jobRunOutcomeKind({ outcome: 'Agent XPs off', tone: 'warning' })).toBe('canceled')
+    expect(jobRunOutcomeKind({ outcome: 'Retry', tone: 'warning' })).toBe('retry')
+    expect(jobRunOutcomeKind({ outcome: 'In progress', tone: 'warning' })).toBe('running')
+    expect(jobRunOutcomeKind({ outcome: '', tone: 'warning' })).toBe('retry')
+  })
+
+  it('M2: exposes baselineMedian and shows "baseline median is 00:00:00" only when both trend windows meet minimum and baselineMedian is 0', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    // Case A: Only 5 runs all 00:00:00 (< 15 runs needed) -> must say "needs 15 succeeded runs", NOT "baseline median is 00:00:00".
+    const fiveZero = computeJobHistoryAnalytics(
+      Array.from({ length: 5 }, (_, i) => makeRun(10 - i, { seconds: 0, duration: '00:00:00' })),
+      50
+    )
+    expect(fiveZero.median).toBe(0)
+    expect(fiveZero.baselineMedian).toBeUndefined()
+    const hostA = await mount(fixture as unknown as Workbench, createElement(AgentHistoryTiles, { analytics: fiveZero }))
+    expect(hostA.textContent).toContain('needs 15 succeeded runs')
+    expect(hostA.textContent).not.toContain('baseline median is 00:00:00')
+
+    // Case B: 10 recent runs at 10s + 5 baseline runs at 0s -> overall median is 10s (> 0) yet baselineMedian is 0 -> shows "baseline median is 00:00:00".
+    const mixedZeroBaseline = computeJobHistoryAnalytics([
+      ...Array.from({ length: 10 }, (_, i) => makeRun(30 - i, { seconds: 10, duration: '00:00:10' })),
+      ...Array.from({ length: 5 }, (_, i) => makeRun(10 - i, { seconds: 0, duration: '00:00:00' }))
+    ], 50)
+    expect(mixedZeroBaseline.median).toBe(10)
+    expect(mixedZeroBaseline.baselineMedian).toBe(0)
+    expect(mixedZeroBaseline.trend).toBeUndefined()
+    const hostB = await mount(fixture as unknown as Workbench, createElement(AgentHistoryTiles, { analytics: mixedZeroBaseline }))
+    expect(hostB.textContent).toContain('baseline median is 00:00:00')
+  })
+
+  it('M3: aggregates retried step durations when comparing vs Usual and ignores non-finite durations for slowest', () => {
+    const steps: JobHistoryStep[] = [
+      makeStep(101, 1, { name: 'Extract', outcome: 'Retry', tone: 'warning', seconds: 4, duration: '00:00:04', retries: 1 }),
+      makeStep(102, 1, { name: 'Extract', outcome: 'Succeeded', tone: 'success', seconds: 6, duration: '00:00:06', retries: 1 }),
+      makeStep(103, 2, { name: 'Corrupt', outcome: 'Succeeded', tone: 'success', seconds: Number.NaN, duration: '' }),
+      makeStep(104, 3, { name: 'Load', outcome: 'Succeeded', tone: 'success', seconds: 8, duration: '00:00:08' })
+    ]
+    // Usual for step 1 is 5s; combined step 1 duration across retries is 4 + 6 = 10s (+5s, slower: true).
+    const breakdown = computeStepBreakdown(steps, { bySteps: { 0: 15, 1: 5, 3: 10 }, job: 15, runs: 10 })
+    expect(breakdown.items[0]).toMatchObject({ deltaSeconds: 5, slower: true })
+    expect(breakdown.items[1]).toMatchObject({ deltaSeconds: 5, slower: true })
+    expect(breakdown.slowest?.step.stepId).toBe(3)
+  })
 })
 
 describe('QOL-20 JobHistory UI rendering & interactions', () => {
@@ -307,5 +355,70 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       await settled()
     })
     expect(fixture.jobDocuments.history.get(docId)?.selected).toEqual({ job: jobId, instance: 97 })
+
+    // M4: Focusing a bar opens tooltip card, and pressing Escape dismisses it.
+    await act(async () => {
+      failedBar.focus()
+      await settled()
+    })
+    expect(host.querySelector('[role="tooltip"]')).not.toBeNull()
+    await act(async () => {
+      failedBar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await settled()
+    })
+    expect(host.querySelector('[role="tooltip"]')).toBeNull()
+  })
+
+  it('H3: retains up to maxRuns in spark so 20/50/100/All window switching remains accurate even while Failed filter is active', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: sampleModel, elapsedMs: 1 } })
+
+    const docId = fixture.jobDocuments.openJob('c1', 'Nightly Warehouse Load', 'history')
+    await settled()
+    const state = fixture.jobDocuments.get(docId)!
+    const host = await mount(fixture as unknown as Workbench, createElement(JobHistory, { state, model: sampleModel, service: fixture.jobDocuments }))
+
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(h => h.spec.source === 'agent.history')!
+    const rows75 = Array.from({ length: 75 }, (_, i) => {
+      const inst = 200 - i
+      const failed = i % 15 === 0
+      return {
+        runDate: `2026-11-${String(28 - (i % 28)).padStart(2, '0')} 02:30:00`,
+        runJob: 'Nightly Warehouse Load',
+        runOutcome: failed ? 'Failed' : 'Succeeded',
+        runDuration: '00:00:30',
+        runSteps: '1',
+        runMessage: failed ? 'The job failed.' : 'The job succeeded.',
+        runKey: `${jobId}:${inst}`,
+        runJobId: jobId,
+        runTone: failed ? 'error' : ''
+      }
+    })
+    handle.tables.set('agent.history.list:0', makeTable(0, rows75))
+    handle.tables.set('agent.history.list:1', makeTable(1, []))
+    handle.tables.set('agent.history.list:3', makeTable(3, []))
+
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    // Default window 50: spark holds all 75 runs while runs/chart show 50 and more is true.
+    expect(fixture.jobDocuments.history.get(docId)?.spark).toHaveLength(75)
+    expect(fixture.jobDocuments.history.get(docId)?.more).toBe(true)
+    expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(50)
+
+    // Toggle Failed filter ON and switch window to 100 -> chart must reflect all 75 unfiltered runs from spark!
+    const failedRadio = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'Failed')!
+    const btn100 = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === '100')!
+    await act(async () => {
+      failedRadio.click()
+      await settled()
+      btn100.click()
+      await settled()
+    })
+    expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(75)
   })
 })
