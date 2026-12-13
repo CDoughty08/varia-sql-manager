@@ -7,7 +7,7 @@ import type { VariaApi } from '../../../shared/contracts'
 import { runStatuses } from '../../../shared/agent/catalog.ts'
 import { agentHistoryProbe, agentHistorySource, historyRunKeyText, isHistoryMessageCut, parseHistoryRunDate, parseHistoryRunKey, type HistoryRunKey } from '../../../shared/agent/history.ts'
 import {
-  durationSeconds, failedStep, jobHistoryArgs, jobHistoryLimits, runIsInProgress, sameRun, type JobHistoryRun, type JobHistoryStep, type JobUsual
+  durationSeconds, failedStep, jobHistoryArgs, jobHistoryLimits, runIsInProgress, sameRun, type JobHistoryRun, type JobHistoryStep, type JobHistoryWindow, type JobUsual
 } from '../../../shared/agent/job-history.ts'
 import { liveProbes } from '../../../shared/live/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
@@ -24,10 +24,12 @@ export interface JobHistoryMessage { readonly instance: number; readonly state: 
 export interface JobHistoryState {
   readonly jobId: string
   readonly failedOnly: boolean
-  /** The newest runs that pass the filter, at most jobHistoryLimits.listRuns; `more` when the job has more. */
+  /** Analytics & chart window (`20`, `50`, `100`, or `'all'` up to `jobHistoryLimits.maxRuns`). */
+  readonly window: JobHistoryWindow
+  /** The newest runs that pass the filter, up to `jobHistoryLimits.maxRuns`; `more` when the job has more. */
   readonly runs: readonly JobHistoryRun[]
   readonly more: boolean
-  /** The newest runs whatever the filter (the last read with no filter), for the sparkline. */
+  /** The newest runs whatever the filter (the last read with no filter), for the analytics chart & KPIs. */
   readonly spark: readonly JobHistoryRun[]
   /** A sample has arrived. */
   readonly loaded: boolean
@@ -145,6 +147,33 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.settling.set(id, 0)
     this.sendArgs(id)
   }
+  /** Switches the Run History analytics window (`20`, `50`, `100`, `'all'`) and re-reads from the live table immediately. */
+  setWindow(id: string, window: JobHistoryWindow): void {
+    const state = this.get(id)
+    if (!state || state.window === window) return
+    this.patch(id, { window })
+    if (state.loaded) void this.read(id).catch(onUnexpectedError)
+  }
+  /** Selects a run clicked in the Duration Bar Chart: if Failed-only is active and that run isn't listed, switches to All first. */
+  selectRunFromChart(id: string, key: HistoryRunKey): void {
+    const state = this.get(id)
+    if (!state) return
+    const inCurrent = state.runs.some(run => sameRun(run.key, key))
+    if (!inCurrent && state.failedOnly) {
+      this.patch(id, {
+        failedOnly: false,
+        filtering: undefined,
+        runs: state.spark,
+        selected: key,
+        pinned: true,
+        steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined
+      })
+      this.settling.set(id, 0)
+      this.sendArgs(id)
+      return
+    }
+    this.selectRun(id, key)
+  }
   /** The person picks a run: it stays selected while it is listed. */
   selectRun(id: string, key: HistoryRunKey): void {
     const state = this.get(id)
@@ -251,11 +280,13 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (!handle) return
     const read = (this.reads.get(id) ?? 0) + 1
     this.reads.set(id, read)
+    const currentWindow = this.get(id)?.window ?? 50
+    const runLimit = currentWindow === 'all' ? jobHistoryLimits.maxRuns : currentWindow
     const [runTable, stepTable, usualTable] = [handle.table(agentHistoryProbe, 0), handle.table(agentHistoryProbe, 1), handle.table(agentHistoryProbe, 3)]
     let runCells: Awaited<ReturnType<typeof cells>>, stepCells: Awaited<ReturnType<typeof cells>>, usualCells: Awaited<ReturnType<typeof cells>>
     try {
       [runCells, stepCells, usualCells] = await Promise.all([
-        cells(runTable, 0, jobHistoryLimits.listRuns), cells(stepTable, 1, jobHistoryLimits.messageRows), cells(usualTable, 3, historySpec.tables![3].rowCap ?? 1001)
+        cells(runTable, 0, runLimit), cells(stepTable, 1, jobHistoryLimits.messageRows), cells(usualTable, 3, historySpec.tables![3].rowCap ?? 1001)
       ])
     } catch (error) {
       if (this.reads.get(id) !== read || this.disposed || isTransientResultError(error)) return
@@ -330,7 +361,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   }
 }
 
-const fresh = (jobId: string): JobHistoryState => ({ jobId, failedOnly: false, runs: [], more: false, spark: [], loaded: false, pinned: false, steps: [] })
+const fresh = (jobId: string): JobHistoryState => ({ jobId, failedOnly: false, window: 50, runs: [], more: false, spark: [], loaded: false, pinned: false, steps: [] })
 /** The first `limit` rows of a table as cell texts, with how many it has. */
 async function cells(table: LiveTable | undefined, index: number, limit: number): Promise<{ readonly rows: readonly ((column: string) => string)[]; readonly total: number }> {
   if (!table) return { rows: [], total: 0 }

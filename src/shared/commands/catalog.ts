@@ -14,6 +14,7 @@ import { agentAlertCommandEntries } from '../actions/agent-alert.ts'
 import { agentOperatorCommandEntries } from '../actions/agent-operator.ts'
 import { agentScheduleCommandEntries } from '../actions/agent-schedule.ts'
 import { createFromCommandEntries } from '../agent/create-from.ts'
+import { jobPromoteCommandEntries } from '../agent/job-promote.ts'
 import { agentProxyCommandEntries } from '../actions/agent-proxy.ts'
 import { logViewerCommandEntries } from '../agent/history.ts'
 import { errorLogCommandEntries } from '../agent/error-log.ts'
@@ -710,6 +711,8 @@ export const commandCatalog = {
   ...agentScheduleCommandEntries(),
   // Create Job Like This (AG-6e): from src/shared/agent/create-from.ts.
   ...createFromCommandEntries(),
+  // Cross-Server Job Compare & Copy Job to Server (QOL-20): from src/shared/agent/job-promote.ts.
+  ...jobPromoteCommandEntries(),
   // SQL Server Agent's overview and health checks (AG-15).
   ...agentOverviewCommandEntries(),
   // Script as › <verb> To › <destination>: 30 commands generated from src/shared/scripting/catalog.ts, which keep the

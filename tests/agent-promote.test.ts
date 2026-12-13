@@ -1,0 +1,450 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it } from 'vitest'
+import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import { platformSubsystems } from '../src/shared/agent/catalog'
+import {
+  buildPromoteDraft, diffAgentJobs, formatJobDiffSummary, runPromotePreflight, suggestedPromoteJobName,
+  type PromoteContext
+} from '../src/shared/agent/job-promote'
+import JobDiffDocument from '../src/renderer/src/agent/JobDiffDocument'
+import JobDocument from '../src/renderer/src/agent/JobDocument'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
+const cleanups: (() => void)[] = []
+afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
+
+async function mount(workbench: Workbench, element: ReturnType<typeof createElement>): Promise<HTMLElement> {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: element })) })
+  cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+  return host
+}
+
+function makeJobModel(overrides: Partial<AgentJobDocumentModel> = {}, jobPatch: Partial<NonNullable<AgentJobDocumentModel['job']>> = {}): AgentJobDocumentModel {
+  return {
+    job: {
+      jobId: '11111111-1111-1111-1111-111111111111',
+      name: 'Nightly ETL',
+      enabled: true,
+      description: 'Nightly warehouse refresh',
+      category: 'Data Collector',
+      owner: 'sa',
+      emailLevel: 2,
+      emailOperator: 'DBA OnCall',
+      pageLevel: 0,
+      pageOperator: '',
+      netSendLevel: 0,
+      netSendOperator: '',
+      eventLogLevel: 2,
+      deleteLevel: 0,
+      created: '2026-01-01T00:00:00',
+      modified: '2026-11-20T02:00:00.000',
+      version: 4,
+      startStepId: 1,
+      ...jobPatch
+    },
+    login: 'sa',
+    sysadmin: true,
+    platform: 'windows',
+    categories: [uncategorizedCategory, 'Data Collector'],
+    owners: ['sa', 'CONTOSO\\etl'],
+    operators: [
+      { name: 'DBA OnCall', enabled: true, email: true, pager: true, netSend: false, pagerDays: 127, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } }
+    ],
+    proxies: [
+      { id: 7, name: 'ETL_Proxy', enabled: true, identity: 'CONTOSO\\svc_etl', subsystems: ['PowerShell', 'CmdExec', 'SSIS'] }
+    ],
+    databases: ['master', 'SalesDW', 'StagingDB'],
+    subsystems: [...platformSubsystems.windows],
+    steps: [
+      {
+        id: 1, name: 'Truncate Stage', subsystem: 'TSQL', databaseName: 'StagingDB',
+        command: 'TRUNCATE TABLE dbo.StageOrders;', onSuccessAction: 3, onFailAction: 2, retryAttempts: 1, retryInterval: 5, flags: 0, proxyId: 0
+      },
+      {
+        id: 2, name: 'Run PowerShell Export', subsystem: 'PowerShell', databaseName: '',
+        command: 'Export-Csv -Path C:\\exports\\orders.csv', onSuccessAction: 3, onFailAction: 2, retryAttempts: 0, retryInterval: 0, flags: 0, proxyId: 7
+      },
+      {
+        id: 3, name: 'Run SSIS Load', subsystem: 'SSIS', databaseName: '',
+        command: String.raw`/ISSERVER "\"\SSISDB\Finance\Warehouse\Load.dtsx\"" /SERVER "\"localhost\"" /CALLERINFO SQLAGENT /REPORTING E`,
+        onSuccessAction: 1, onFailAction: 2, retryAttempts: 0, retryInterval: 0, flags: 0, proxyId: 7
+      }
+    ],
+    schedules: [
+      {
+        id: 10, name: 'Nightly 02:00', enabled: true, jobCount: 1, owner: 'sa', version: 1, modified: '2026-11-01T00:00:00.000',
+        freqType: 4, freqInterval: 1, freqSubdayType: 1, freqSubdayInterval: 0, freqRelativeInterval: 0, freqRecurrenceFactor: 1,
+        activeStartDate: 20260101, activeEndDate: 99991231, activeStartTime: 20000, activeEndTime: 235959
+      }
+    ],
+    alerts: [
+      { id: 1, name: 'High Severity Error', enabled: true, severity: 19, messageId: 0 }
+    ],
+    alertsEditable: true,
+    mail: { checked: true, xps: true, profiles: 1, sysadmin: true, useDatabaseMail: true, agentProfile: 'OpsMail' },
+    ...overrides
+  }
+}
+
+function makeDestinationShell(platform: 'windows' | 'linux' | 'managedInstance', overrides: Partial<AgentJobDocumentModel> = {}): AgentJobDocumentModel {
+  return {
+    login: 'sa',
+    sysadmin: true,
+    platform,
+    categories: [uncategorizedCategory],
+    owners: ['sa'],
+    operators: [],
+    proxies: platform === 'managedInstance' ? undefined : [],
+    databases: ['master', 'msdb'],
+    subsystems: [...platformSubsystems[platform]],
+    jobs: [],
+    steps: [],
+    alertsEditable: platform === 'windows',
+    mail: { checked: false, sysadmin: true },
+    ...overrides
+  }
+}
+
+describe('QOL-20 Cross-server Job Diff normalization & summary', () => {
+  it('reports identical when two described jobs match across line endings and proxy IDs', () => {
+    const left = makeJobModel()
+    const right = makeJobModel({
+      // Different proxy numeric ID (42 vs 7), same proxy name => identical!
+      proxies: [{ id: 42, name: 'ETL_Proxy', enabled: true, subsystems: ['PowerShell', 'CmdExec', 'SSIS'] }],
+      steps: left.steps.map(step => ({
+        ...step,
+        command: (step.command ?? '').replace(/\n/g, '\r\n'),
+        ...(step.proxyId === 7 ? { proxyId: 42 } : {})
+      }))
+    })
+    const diff = diffAgentJobs(left, right)
+    expect(diff.identical).toBe(true)
+    expect(diff.totalDifferences).toBe(0)
+    expect(formatJobDiffSummary('DEV / Nightly ETL', 'PROD / Nightly ETL', diff)).toContain('Identical (0 differences)')
+  })
+
+  it('detects General, Step command/metadata/moved/added/removed, Schedule, Notification, and Alert diffs', () => {
+    const left = makeJobModel()
+    const right = makeJobModel({
+      steps: [
+        { ...left.steps[0]!, command: 'TRUNCATE TABLE dbo.StageOrders_V2;', databaseName: 'SalesDW' },
+        // Step 2 removed on right; Step 3 moved to step 2 on right; new Step 3 added on right
+        { ...left.steps[2]!, id: 2 },
+        { id: 3, name: 'Update Stats', subsystem: 'TSQL', databaseName: 'SalesDW', command: 'EXEC sp_updatestats;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ],
+      schedules: [
+        { ...left.schedules![0]!, activeStartTime: 30000, enabled: false }
+      ],
+      alerts: []
+    }, { enabled: false, owner: 'CONTOSO\\etl', emailLevel: 3 })
+
+    const diff = diffAgentJobs(left, right)
+    expect(diff.identical).toBe(false)
+    expect(diff.generalDifferences).toBe(2) // enabled, owner
+    expect(diff.notificationDifferences).toBe(1) // email
+    expect(diff.alertDifferences).toBe(1) // High Severity Error leftOnly
+    expect(diff.scheduleDifferences).toBe(1) // Nightly 02:00 modified
+    expect(diff.stepDifferences).toBe(4) // step 1 modified, step 2 leftOnly, step 3 moved, Update Stats rightOnly
+
+    const truncStep = diff.steps.find(s => s.left?.name === 'Truncate Stage')!
+    expect(truncStep.status).toBe('modified')
+    expect(truncStep.commandChanged).toBe(true)
+    expect(truncStep.monacoLanguage).toBe('sql')
+    expect(truncStep.metadataRows.find(r => r.id === 'database')?.changed).toBe(true)
+
+    const psStep = diff.steps.find(s => s.left?.name === 'Run PowerShell Export')!
+    expect(psStep.status).toBe('leftOnly')
+    expect(psStep.monacoLanguage).toBe('powershell')
+
+    const ssisStep = diff.steps.find(s => s.left?.name === 'Run SSIS Load')!
+    expect(ssisStep.moved).toBe(true)
+    expect(ssisStep.title).toContain('Step 3 → 2')
+
+    const addedStep = diff.steps.find(s => s.right?.name === 'Update Stats')!
+    expect(addedStep.status).toBe('rightOnly')
+
+    const summary = formatJobDiffSummary('DEV / Nightly ETL', 'PROD / Nightly ETL', diff)
+    expect(summary).toContain('## General')
+    expect(summary).toContain('## Steps')
+    expect(summary).toContain('## Schedules')
+    expect(summary).toContain('## Notifications & Alerts')
+    expect(summary).toContain('Update Stats')
+  })
+})
+
+describe('QOL-20 Copy Job to Server & Destination Preflight (platformSubsystems + missing dependencies)', () => {
+  it('flags PowerShell, CmdExec, and SSIS as blocking errors on Linux strictly via platformSubsystems', () => {
+    const source = makeJobModel({
+      steps: [
+        { id: 1, name: 'SQL Step', subsystem: 'TSQL', databaseName: 'StagingDB', command: 'SELECT 1;', proxyId: 0 },
+        { id: 2, name: 'PS Step', subsystem: 'PowerShell', command: 'Get-Date', proxyId: 7 },
+        { id: 3, name: 'Cmd Step', subsystem: 'CmdExec', command: 'dir', proxyId: 0 },
+        { id: 4, name: 'SSIS Step', subsystem: 'SSIS', command: String.raw`/ISSERVER "\"\SSISDB\F\P\Pkg.dtsx\"" /CALLERINFO SQLAGENT /REPORTING E`, proxyId: 7 }
+      ]
+    })
+    const linuxDest = makeDestinationShell('linux')
+    const { draft, sourceProxyNames } = buildPromoteDraft(source, linuxDest)
+    expect(draft.enabled).toBe(false)
+    expect(draft.schedules.every(s => s.id === undefined)).toBe(true)
+
+    const context: PromoteContext = {
+      sourceConnectionId: 'c-win',
+      sourceServer: 'WIN-SQL01',
+      sourcePlatform: 'windows',
+      sourceJobName: 'Nightly ETL',
+      sourceModel: source,
+      sourceProxyNames
+    }
+    const report = runPromotePreflight({ context, destination: linuxDest, draft })
+
+    expect(report.ready).toBe(false)
+    const subsystemErrors = report.findings.filter(f => f.category === 'subsystem' && f.severity === 'error')
+    expect(subsystemErrors.map(f => f.missingName)).toEqual(['PowerShell', 'CmdExec', 'SSIS'])
+    // Linux lacks eventLogNotifications & alerts, plus StagingDB / DBA OnCall / Data Collector / ETL_Proxy are missing
+    expect(report.findings.some(f => f.category === 'database' && f.missingName === 'StagingDB')).toBe(true)
+    expect(report.findings.some(f => f.category === 'operator' && f.missingName === 'DBA OnCall')).toBe(true)
+    expect(report.findings.some(f => f.category === 'category' && f.missingName === 'Data Collector')).toBe(true)
+    expect(report.findings.some(f => f.category === 'proxy' && f.missingName === 'ETL_Proxy')).toBe(true)
+    expect(report.findings.some(f => f.category === 'platform' && f.notifyKind === 'eventLog')).toBe(true)
+    expect(report.findings.some(f => f.category === 'alerts' && f.severity === 'warning')).toBe(true)
+  })
+
+  it('flags CmdExec & PowerShell as blocking errors on Azure SQL MI, allows SSIS, and flags proxies/alerts/CPU-idle', () => {
+    const source = makeJobModel({
+      schedules: [{
+        id: 20, name: 'CPU Idle', enabled: true, jobCount: 1, freqType: 128, freqInterval: 0,
+        freqSubdayType: 0, freqSubdayInterval: 0, freqRelativeInterval: 0, freqRecurrenceFactor: 0,
+        activeStartDate: 20260101, activeEndDate: 99991231, activeStartTime: 0, activeEndTime: 235959
+      }]
+    })
+    const miDest = makeDestinationShell('managedInstance', {
+      databases: ['master', 'StagingDB'],
+      categories: [uncategorizedCategory, 'Data Collector'],
+      operators: [{ name: 'DBA OnCall', enabled: true, email: true, pager: false, netSend: false, pagerDays: 0, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } }]
+    })
+    const { draft, sourceProxyNames } = buildPromoteDraft(source, miDest)
+    const context: PromoteContext = {
+      sourceConnectionId: 'c-win',
+      sourceServer: 'WIN-SQL01',
+      sourcePlatform: 'windows',
+      sourceJobName: 'Nightly ETL',
+      sourceModel: source,
+      sourceProxyNames
+    }
+    const report = runPromotePreflight({
+      context,
+      destination: miDest,
+      draft,
+      ssisPackages: { 'Finance\\Warehouse\\Load.dtsx': { state: 'missing', reason: 'Project not deployed' } }
+    })
+
+    expect(report.ready).toBe(false)
+    // PowerShell blocked on MI, SSIS allowed on MI!
+    const subsystemErrors = report.findings.filter(f => f.category === 'subsystem')
+    expect(subsystemErrors).toHaveLength(1)
+    expect(subsystemErrors[0]!.missingName).toBe('PowerShell')
+    // SSISDB package missing warning reported on MI
+    expect(report.findings.some(f => f.category === 'ssis' && f.severity === 'warning' && f.message.includes('Project not deployed'))).toBe(true)
+    // Proxies unsupported warning on MI
+    expect(report.findings.some(f => f.category === 'platform' && f.title.includes('Agent Proxies are not supported'))).toBe(true)
+    // CPU Idle schedule blocked on MI
+    expect(report.findings.some(f => f.category === 'schedule' && f.severity === 'error')).toBe(true)
+  })
+
+  it('remaps matching destination proxies by name and passes preflight cleanly on compatible Windows server', () => {
+    const source = makeJobModel({ alerts: [] })
+    const winDest = makeDestinationShell('windows', {
+      databases: ['master', 'StagingDB', 'SalesDW'],
+      categories: [uncategorizedCategory, 'Data Collector'],
+      operators: [{ name: 'DBA OnCall', enabled: true, email: true, pager: false, netSend: false, pagerDays: 0, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } }],
+      proxies: [{ id: 99, name: 'ETL_Proxy', enabled: true, subsystems: ['PowerShell', 'SSIS'] }],
+      jobs: ['Other Job']
+    })
+    const { draft, sourceProxyNames } = buildPromoteDraft(source, winDest)
+    expect(draft.steps.steps[1]!.proxyId).toBe(99)
+    expect(draft.steps.steps[2]!.proxyId).toBe(99)
+
+    const context: PromoteContext = {
+      sourceConnectionId: 'c-dev',
+      sourceServer: 'DEV-SQL',
+      sourcePlatform: 'windows',
+      sourceJobName: 'Nightly ETL',
+      sourceModel: source,
+      sourceProxyNames
+    }
+    const report = runPromotePreflight({
+      context,
+      destination: winDest,
+      draft,
+      ssisPackages: { 'Finance\\Warehouse\\Load.dtsx': { state: 'found' } }
+    })
+    expect(report.ready).toBe(true)
+    expect(report.blockingCount).toBe(0)
+    expect(report.warningCount).toBe(0)
+    expect(report.findings).toEqual([])
+  })
+
+  it('detects destination job name collisions and suggests unique copy names', () => {
+    expect(suggestedPromoteJobName('Nightly ETL', ['Nightly ETL'])).toBe('Nightly ETL (Copy)')
+    expect(suggestedPromoteJobName('Nightly ETL', ['Nightly ETL', 'Nightly ETL (Copy)'])).toBe('Nightly ETL (Copy 2)')
+
+    const source = makeJobModel({ steps: [{ id: 1, name: 'S1', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', proxyId: 0 }], alerts: [] }, { category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const dest = makeDestinationShell('windows', { jobs: ['Nightly ETL'] })
+    const { draft, sourceProxyNames } = buildPromoteDraft(source, dest)
+    const report = runPromotePreflight({
+      context: { sourceConnectionId: 'c1', sourceServer: 'DEV', sourcePlatform: 'windows', sourceJobName: 'Nightly ETL', sourceModel: source, sourceProxyNames },
+      destination: dest,
+      draft
+    })
+    expect(report.ready).toBe(false)
+    expect(report.findings.some(f => f.category === 'name' && f.severity === 'error')).toBe(true)
+  })
+})
+
+describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
+  it('opens JobDiffDocument, swaps sides, copies diff summary, and hands off Copy Job to Right Server with Production confirmation', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-dev'), server: 'DEV-SQL', displayName: 'DEV-SQL', environment: 'Development', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-prod'), server: 'PROD-SQL', displayName: 'PROD-SQL', environment: 'Production', engineEdition: 3 })
+
+    const devModel = makeJobModel({ alerts: [] })
+    const prodModel = makeJobModel({
+      steps: [
+        { ...devModel.steps[0]!, command: 'TRUNCATE TABLE dbo.StageOrders_Old;' },
+        devModel.steps[1]!,
+        devModel.steps[2]!
+      ],
+      alerts: []
+    }, { enabled: false })
+    const prodDestShell = makeDestinationShell('windows', {
+      databases: ['master', 'StagingDB'],
+      categories: [uncategorizedCategory, 'Data Collector'],
+      operators: [{ name: 'DBA OnCall', enabled: true, email: true, pager: false, netSend: false, pagerDays: 0, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } }],
+      proxies: [{ id: 55, name: 'ETL_Proxy', enabled: true, subsystems: ['PowerShell', 'SSIS'] }],
+      jobs: ['Existing Job']
+    })
+
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: req.connectionId === 'c-prod' ? prodDestShell : makeDestinationShell('windows', { jobs: ['Nightly ETL'] }), elapsedMs: 1 } }
+      }
+      return { ok: true, value: { agentJobDocument: req.connectionId === 'c-prod' ? prodModel : devModel, elapsedMs: 1 } }
+    })
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: { view: 'package', parameters: [] } as never, elapsedMs: 1 } })
+    fixture.api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+
+    const diffId = fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-prod', jobName: 'Nightly ETL' })
+    await settled()
+
+    const diffHost = await mount(fixture as unknown as Workbench, createElement(JobDiffDocument, { documentId: diffId }))
+    expect(diffHost.textContent).toContain('DEV-SQL')
+    expect(diffHost.textContent).toContain('PROD-SQL')
+    expect(diffHost.textContent).toContain('2 differences')
+
+    // Copy Diff Summary writes structured diff text to clipboard
+    await act(async () => {
+      diffHost.querySelector<HTMLButtonElement>('button[aria-label="Copy Diff Summary"]')!.click()
+      await settled()
+    })
+    expect(fixture.api.writeClipboardText).toHaveBeenCalledWith(expect.stringContaining('# SQL Server Agent Job Diff'))
+
+    // Switch to Steps tab and inspect step command diff fallback
+    const stepsTab = [...diffHost.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(el => el.textContent?.includes('Steps'))!
+    await act(async () => {
+      stepsTab.click()
+      await settled()
+    })
+    expect(diffHost.textContent).toContain('Truncate Stage')
+    expect(diffHost.textContent).toContain('Step command diff')
+
+    // Swap sides flips Left and Right
+    await act(async () => {
+      diffHost.querySelector<HTMLButtonElement>('button[aria-label="Swap Sides"]')!.click()
+      await settled()
+    })
+    expect(fixture.jobDiff.view(diffId)?.left.target.serverLabel).toBe('PROD-SQL')
+    // Swap back so DEV is Left and PROD is Right
+    await act(async () => {
+      diffHost.querySelector<HTMLButtonElement>('button[aria-label="Swap Sides"]')!.click()
+      await settled()
+    })
+
+    // Click "Copy Job to Right Server" -> opens New Job draft on PROD-SQL with Destination Preflight
+    await act(async () => {
+      diffHost.querySelector<HTMLButtonElement>('button[aria-label="Copy Job to Right Server"]')!.click()
+      await settled()
+    })
+
+    const promoteDocId = fixture.documents.getSnapshot().activeId!
+    expect(promoteDocId).not.toBe(diffId)
+    expect(fixture.jobDocuments.get(promoteDocId)?.promote?.sourceServer).toBe('DEV-SQL')
+    expect(fixture.jobDocuments.get(promoteDocId)?.server).toBe('PROD-SQL')
+
+    const jobHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: promoteDocId }))
+    expect(jobHost.textContent).toContain('Destination Preflight')
+    expect(jobHost.textContent).toContain('All checks passed')
+
+    // Attempting Save on Production triggers Production confirmation modal (does NOT execute yet!)
+    await act(async () => {
+      await fixture.jobDocuments.save(promoteDocId)
+      await settled()
+    })
+    expect(fixture.api.executeObjectAction).not.toHaveBeenCalled()
+    expect(jobHost.textContent).toContain('Create Job on Production')
+
+    // Confirming executes actions.execute (`agentJob`) on PROD-SQL!
+    const confirmBtn = [...jobHost.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Create on Production')!
+    await act(async () => {
+      confirmBtn.click()
+      await settled()
+    })
+    expect(fixture.api.executeObjectAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'agentJob',
+      connectionId: 'c-prod',
+      target: { kind: 'agent' }
+    }))
+  })
+
+  it('gates Compare Job Quick-Picker via agentPlatform() and prioritizes same-name jobs on other servers', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-dev'), server: 'DEV-SQL', displayName: 'DEV-SQL', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-stage'), server: 'STAGE-SQL', displayName: 'STAGE-SQL', engineEdition: 3 })
+    // Express (4), Azure SQL DB (5), and BigQuery must be excluded by agentPlatform()!
+    fixture.connect({ ...connectionInfo('c-express'), server: 'EXPRESS-SQL', displayName: 'EXPRESS-SQL', engineEdition: 4 })
+    fixture.connect({ ...connectionInfo('c-azdb'), server: 'AZDB-SQL', displayName: 'AZDB-SQL', engineEdition: 5 })
+    fixture.connect({ ...connectionInfo('c-bq'), server: 'bq-proj', displayName: 'bq-proj', providerId: 'bigquery' })
+
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.connectionId === 'c-dev') return { ok: true, value: { agentJobDocument: makeDestinationShell('windows', { jobs: ['Nightly ETL', 'Cleanup'] }), elapsedMs: 1 } }
+      if (req.connectionId === 'c-stage') return { ok: true, value: { agentJobDocument: makeDestinationShell('windows', { jobs: ['Nightly ETL', 'Weekly Report'] }), elapsedMs: 1 } }
+      return { ok: true, value: { agentJobDocument: makeDestinationShell('windows', { jobs: ['Should Not Appear'] }), elapsedMs: 1 } }
+    })
+
+    expect(fixture.jobDiff.eligibleConnections().map(c => c.id)).toEqual(['c-dev', 'c-stage'])
+
+    fixture.jobDiff.pickAndCompare({ connectionId: 'c-dev', jobName: 'Nightly ETL' })
+    await settled()
+    const snap = fixture.quickInput.getSnapshot()
+    expect(snap.visible).toBe(true)
+    const items = snap.rows.map(row => row.item)
+    // First item must be same-name job on STAGE-SQL, grouped under 'Same job on other servers'
+    expect(items[0]).toMatchObject({ label: 'Nightly ETL', group: 'Same job on other servers' })
+    expect(items.some(item => item.label === 'Should Not Appear')).toBe(false)
+    // Other jobs (Weekly Report on STAGE-SQL, Cleanup on DEV-SQL) are still selectable
+    expect(items.some(item => item.label === 'Weekly Report')).toBe(true)
+    expect(items.some(item => item.label === 'Cleanup')).toBe(true)
+  })
+})

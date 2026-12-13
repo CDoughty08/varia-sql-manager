@@ -2,7 +2,7 @@
 // live state, Start/Stop split button, Vitals toggle, Reload, Save, Hero KPI strip, Ctrl+1..N tabs (optional Changes from source,
 // General, Steps, Schedules, Notifications & Alerts, History), STALE compare banner, New Job start panel, Create several full-height
 // table, FieldHints overlay and Script drawer. JobDocumentService keeps every state; this only draws it.
-import { useRef } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import {
   agentJobFieldLabels, agentJobFieldSection, agentJobFields, agentJobText, changedAgentJobFields, gateClosedText, initialAgentJobDraft, notificationGates, uncategorizedCategory,
   type AgentJobDocumentModel, type AgentJobDraft, type AgentJobField, type AgentJobProblem, type AgentNotifyLevel
@@ -303,21 +303,61 @@ function LiveState({ state }: { readonly state: JobDocumentState }) {
   return <StatusPill tone={!job.enabled ? 'neutral' : outcome === 0 ? 'critical' : outcome === 1 ? 'success' : 'neutral'} label={job.enabled ? `Idle · ${outcomeWords[outcome ?? 5] ?? 'Unknown'}` : 'Disabled'} />
 }
 
-/** Start with its step menu (Start once at step), and Stop. */
+/** Start with its step menu (Start once at step), Stop, and Cross-Server Compare / Copy actions. */
 function StartTools({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
   const { commands } = useWorkbench()
   const menu = useRef<HTMLButtonElement>(null)
   if (!state.model?.job) return null
   const startable = service.canStart(state.id), steps = state.model.steps.length
-  return <span className="agent-job-start-split">
-    {state.live?.running
-      ? <button type="button" className="danger" disabled={!service.canStop(state.id)} onClick={() => void commands.execute('agentJob.stop', { tabId: state.id }, 'toolbar')}><Icon name="debug-stop" />Stop</button>
-      : <>
-        <button type="button" disabled={!startable} onClick={() => void commands.execute('agentJob.start', { tabId: state.id }, 'toolbar')}><Icon name="play" />Start</button>
-        <button type="button" ref={menu} aria-label={agentJobText.startOnce} title={agentJobText.startOnce} aria-haspopup="listbox" disabled={!startable || !steps}
-          onClick={() => void commands.execute('agentJob.startAtStep', { tabId: state.id, ...menu.current ? { anchor: menu.current } : {} }, 'toolbar')}><Icon name="chevron-down" /></button>
-      </>}
-  </span>
+  return <>
+    <button type="button" onClick={() => void commands.execute('agent.compareJob', { tabId: state.id }, 'toolbar')} title="Compare this job across connected Agent servers">
+      <Icon name="git-compare" />Compare…
+    </button>
+    <button type="button" onClick={() => void commands.execute('agent.copyJobToServer', { tabId: state.id }, 'toolbar')} title="Copy this job to another Agent server with destination preflight">
+      <Icon name="export" />Copy to Server…
+    </button>
+    <span className="agent-job-start-split">
+      {state.live?.running
+        ? <button type="button" className="danger" disabled={!service.canStop(state.id)} onClick={() => void commands.execute('agentJob.stop', { tabId: state.id }, 'toolbar')}><Icon name="debug-stop" />Stop</button>
+        : <>
+          <button type="button" disabled={!startable} onClick={() => void commands.execute('agentJob.start', { tabId: state.id }, 'toolbar')}><Icon name="play" />Start</button>
+          <button type="button" ref={menu} aria-label={agentJobText.startOnce} title={agentJobText.startOnce} aria-haspopup="listbox" disabled={!startable || !steps}
+            onClick={() => void commands.execute('agentJob.startAtStep', { tabId: state.id, ...menu.current ? { anchor: menu.current } : {} }, 'toolbar')}><Icon name="chevron-down" /></button>
+        </>}
+    </span>
+  </>
+}
+
+/** Confirmation modal when creating a cross-server promoted job on a Production server. */
+function PromoteProductionModal({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
+  const titleId = useId()
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const open = !!state.pendingProdConfirm && !!state.promote && !!state.draft
+  useEffect(() => { if (open) cancelRef.current?.focus({ preventScroll: true }) }, [open])
+  if (!open) return null
+  const preflight = service.promotePreflight(state.id)
+  const warnings = preflight?.warningCount ?? 0
+  return <div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget) service.cancelProductionSave(state.id) }}>
+    <div className="modal agent-suspend-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
+      onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); service.cancelProductionSave(state.id) } }}>
+      <div className="modal-header">
+        <h2 id={titleId}>Create Job on Production</h2>
+      </div>
+      <div className="modal-body">
+        <p className="agent-suspend-prod-warn" role="note">
+          <Icon name="warning" /><strong>Production destination:</strong> Creating job <strong>{state.draft!.name.trim()}</strong> on <strong>{state.server}</strong> (copied from {state.promote!.sourceServer}).
+        </p>
+        <p className="field-note">
+          State on creation: <strong>{state.draft!.enabled ? 'Enabled' : 'Disabled'}</strong> · {state.draft!.steps.steps.length} {state.draft!.steps.steps.length === 1 ? 'step' : 'steps'} · {state.draft!.schedules.filter(s => !s.remove).length} {state.draft!.schedules.filter(s => !s.remove).length === 1 ? 'schedule' : 'schedules'}.
+          {warnings > 0 && ` Destination preflight reported ${warnings} ${warnings === 1 ? 'warning' : 'warnings'}.`}
+        </p>
+      </div>
+      <div className="modal-footer">
+        <button ref={cancelRef} type="button" onClick={() => service.cancelProductionSave(state.id)}>Cancel</button>
+        <button type="button" className="danger" onClick={() => void service.confirmProductionSave(state.id)}>Create on Production</button>
+      </div>
+    </div>
+  </div>
 }
 
 /** Vitals right rail: Live Status, Identity (Job ID, Start step, Created, Modified), and active Problems. */
@@ -427,12 +467,14 @@ export default function JobDocument({ documentId }: { documentId: string }) {
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
     {state.row && <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{rowLinked && rowAt ? jobDocuments.rowPaused(state.id) ? createSeveralText.editorPaused(rowAt) : createSeveralText.editorBanner(rowAt) : createSeveralText.editorOrphan}</span>
       {rowLinked && <button type="button" className="link-button" onClick={() => jobDocuments.backToTable(state.id)}>{createSeveralText.backToTable}</button>}</div>}
-    {state.source && !state.row && <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{createFromText.banner(state.source.base.name)}</span>
+    {state.source && !state.row && <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{state.promote
+      ? `Copying "${state.promote.sourceJobName}" from ${state.promote.sourceServer} to ${state.server}. Review Destination Preflight before creating.`
+      : createFromText.banner(state.source.base.name)}</span>
       <button type="button" className="link-button" aria-expanded={!!state.compareOpen} onClick={() => jobDocuments.toggleCompare(state.id)}>{state.compareOpen ? createFromText.compareHide : createFromText.compare}</button></div>}
     {state.source && state.compareOpen && <CopyCompare state={state} service={jobDocuments} />}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.job ? agentJobText.readOnly(model.job.owner) : model.readOnly}</p>}
   </>
-  const header = { title: name, subtitle: state.source ? `New Job like ${state.source.base.name}` : model?.job || state.phase !== 'choosing' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
+  const header = { title: name, subtitle: state.promote ? `Copy from ${state.promote.sourceServer}` : state.source ? `New Job like ${state.source.base.name}` : model?.job || state.phase !== 'choosing' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
   if (state.phase === 'choosing') return <DocumentFrame id={frameId} {...header} banner={banner} attributes={{ 'data-agent-job': state.id }}>
     <StartPanel state={state} service={jobDocuments} />
   </DocumentFrame>
@@ -448,7 +490,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   const placeholder = state.phase === 'loading' ? <Skeleton rows={4} label="Reading the job" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the job could not be read.' : ''}</p>
   const props: SectionProps | undefined = model && draft ? { state, model, draft, editable, problems, service: jobDocuments } : undefined
   const tabSections = [
-    ...(state.source && model && draft ? [{ id: jobCopySection, title: createFromText.section }] : []),
+    ...(state.source && model && draft ? [{ id: jobCopySection, title: state.promote ? 'Destination Preflight' : createFromText.section }] : []),
     { id: 'general', title: 'General' },
     { id: 'steps', title: 'Steps' },
     { id: 'schedules', title: 'Schedules' },
@@ -464,9 +506,9 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   const tabs: InspectorTab[] = model && draft && props ? [
     ...(state.source ? [{
       id: jobCopySection,
-      title: createFromText.section,
+      title: state.promote ? 'Destination Preflight' : createFromText.section,
       layout: 'flow' as const,
-      problem: problemSections.has('general') || problems.some(problem => problem.field === 'steps' && problem.severity === 'error'),
+      problem: problemSections.has('general') || problems.some(problem => problem.severity === 'error'),
       content: <JobCopyChanges state={state} model={model} draft={draft} editable={editable} problems={problems} service={jobDocuments} goTo={goTo} />
     }] : []),
     {
@@ -575,5 +617,6 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       onScriptResize={size => jobDocuments.setFrame(state.id, resizeScript(state.frame, size))}
       hint={<FieldHintStrip />}
     />
+    <PromoteProductionModal state={state} service={jobDocuments} />
   </FieldHints>
 }

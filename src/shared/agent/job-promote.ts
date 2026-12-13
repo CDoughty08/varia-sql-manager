@@ -1,0 +1,979 @@
+// Cross-Server SQL Server Agent Job Compare & Copy/Promote (QOL-20, docs/sql-server-agent.md).
+// Pure, React-free domain logic:
+// - Structured cross-server job diff (General, Steps with metadata + command text, Schedules, Notifications & Alerts)
+// - Cross-server New Job promotion draft builder (proxy-name remapping, local schedule copy, safe disabled default)
+// - Destination Preflight engine strictly validating platform subsystem compatibility via `platformSubsystems`
+//   and feature gates via `agentGateOpen`, plus missing databases, proxies, operators, categories, SSISDB packages,
+//   and name collisions before Save/Script.
+// - Command catalogue entries for `agent.compareJob` and `agent.copyJobToServer`.
+import {
+  agentJobFieldLabels, agentJobFieldText, initialAgentJobDraft, notifyLevelLabel, uncategorizedCategory,
+  type AgentJobAlert, type AgentJobDocumentModel, type AgentJobDraft, type AgentJobField, type AgentJobOperator, type AgentJobStep, type AgentNotifyLevel
+} from '../actions/agent-job.ts'
+import { scheduleFieldsOf, type AgentScheduleRecord, type JobScheduleEntry } from '../actions/agent-schedule.ts'
+import {
+  agentGateOpen, agentLimits, platformSubsystems, stepFlags, subsystems, type AgentPlatform, type SubsystemId
+} from './catalog.ts'
+import { copiedScheduleKey } from './create-from.ts'
+import { formatDate, formatTime, freq, scheduleWhen } from './schedule.ts'
+import { parseSsisCommand, ssisPackagePath } from './ssis-step.ts'
+import { stepActionLabel, stepTypeShort, type AgentStepDraft, type StepAction } from './steps.ts'
+
+export const agentPlatformLabels: { readonly [P in AgentPlatform]: string } = {
+  windows: 'SQL Server on Windows',
+  linux: 'SQL Server on Linux',
+  managedInstance: 'Azure SQL Managed Instance'
+}
+
+export const agentPlatformShortLabels: { readonly [P in AgentPlatform]: string } = {
+  windows: 'Windows',
+  linux: 'Linux',
+  managedInstance: 'Azure SQL MI'
+}
+
+// --- Cross-Server Job Compare (Structured Diff) ------------------------------------------------------------------------
+
+export interface JobDiffFieldRow {
+  readonly id: string
+  readonly label: string
+  readonly left: string
+  readonly right: string
+  readonly changed: boolean
+}
+
+export type JobDiffStatus = 'same' | 'modified' | 'leftOnly' | 'rightOnly'
+
+export interface JobStepDiffItem {
+  readonly key: string
+  readonly status: JobDiffStatus
+  readonly left?: AgentJobStep
+  readonly right?: AgentJobStep
+  readonly title: string
+  readonly moved: boolean
+  readonly commandChanged: boolean
+  readonly leftCommand: string
+  readonly rightCommand: string
+  readonly monacoLanguage: 'sql' | 'powershell' | 'plaintext'
+  readonly metadataRows: readonly JobDiffFieldRow[]
+  readonly metadataChanges: number
+}
+
+export interface JobScheduleDiffItem {
+  readonly key: string
+  readonly status: JobDiffStatus
+  readonly name: string
+  readonly left?: AgentScheduleRecord
+  readonly right?: AgentScheduleRecord
+  readonly rows: readonly JobDiffFieldRow[]
+  readonly changes: number
+}
+
+export interface JobAlertDiffItem {
+  readonly key: string
+  readonly status: JobDiffStatus
+  readonly name: string
+  readonly left?: AgentJobAlert
+  readonly right?: AgentJobAlert
+  readonly leftSummary: string
+  readonly rightSummary: string
+}
+
+export interface JobDiffReport {
+  readonly general: readonly JobDiffFieldRow[]
+  readonly steps: readonly JobStepDiffItem[]
+  readonly schedules: readonly JobScheduleDiffItem[]
+  readonly notifications: readonly JobDiffFieldRow[]
+  readonly alerts: readonly JobAlertDiffItem[]
+  readonly generalDifferences: number
+  readonly stepDifferences: number
+  readonly scheduleDifferences: number
+  readonly notificationDifferences: number
+  readonly alertDifferences: number
+  readonly totalDifferences: number
+  readonly identical: boolean
+}
+
+const emptyText = '(none)'
+const normalizeEol = (text: string | undefined): string => (text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+const canonicalSubsystem = (stored: string): string => subsystems.find(entry => entry.id.toLowerCase() === stored.toLowerCase())?.id ?? stored
+
+function monacoLanguageForSubsystem(subsystem: string | undefined): 'sql' | 'powershell' | 'plaintext' {
+  const canonical = canonicalSubsystem(subsystem ?? '')
+  if (canonical === 'TSQL') return 'sql'
+  if (canonical === 'PowerShell') return 'powershell'
+  return 'plaintext'
+}
+
+function proxyNameOf(model: AgentJobDocumentModel | undefined, proxyId: number | undefined): string {
+  const id = proxyId ?? 0
+  if (id === 0) return 'SQL Server Agent Service Account'
+  return model?.proxies?.find(proxy => proxy.id === id)?.name ?? `Proxy #${id}`
+}
+
+function startStepLabel(model: AgentJobDocumentModel): string {
+  const startId = model.job?.startStepId
+  if (startId === undefined || model.steps.length === 0) return emptyText
+  const found = model.steps.find(step => step.id === startId)
+  return found ? `${found.id} · ${found.name}` : `Step ${startId}`
+}
+
+function stepFlowSummary(steps: readonly AgentJobStep[], actionCode: number | undefined, targetStepId: number | undefined, fallbackCode: 1 | 2): string {
+  const code: StepAction = actionCode === 1 || actionCode === 2 || actionCode === 3 || actionCode === 4 ? actionCode : fallbackCode
+  if (code !== 4) return stepActionLabel(code)
+  const target = steps.find(item => item.id === targetStepId)
+  return target ? `Go to step ${target.id} (${target.name})` : targetStepId ? `Go to step ${targetStepId}` : stepActionLabel(4)
+}
+
+function stepFlagsSummary(flags: number | undefined): string {
+  const value = flags ?? 0
+  if (value === 0) return 'Default (0)'
+  const parts: string[] = []
+  if (value & stepFlags.appendOutputFile) parts.push('Append output file')
+  if (value & stepFlags.includeStepOutputInHistory) parts.push('Include output in history')
+  if (value & stepFlags.logToTable) parts.push('Log to table')
+  if (value & stepFlags.logToTableAppend) parts.push('Log to table (append)')
+  const extra = value & ~(stepFlags.appendOutputFile | stepFlags.includeStepOutputInHistory | stepFlags.logToTable | stepFlags.logToTableAppend)
+  if (extra) parts.push(`Other flags (${extra})`)
+  return parts.join(', ')
+}
+
+function scheduleActiveWindow(schedule: AgentScheduleRecord): string {
+  const start = `${formatDate(schedule.activeStartDate)} ${formatTime(schedule.activeStartTime)}`
+  const endDate = schedule.activeEndDate >= 99991231 ? 'No end date' : formatDate(schedule.activeEndDate)
+  const end = `${endDate} ${formatTime(schedule.activeEndTime)}`
+  return `${start} – ${end}`
+}
+
+function alertSummary(alert: AgentJobAlert): string {
+  const cond = alert.messageId ? `Error ${alert.messageId}` : `Severity ${alert.severity}`
+  return `${alert.enabled ? 'Enabled' : 'Disabled'} · ${cond}`
+}
+
+function makeRow(id: string, label: string, left: string, right: string): JobDiffFieldRow {
+  return { id, label, left: left || emptyText, right: right || emptyText, changed: left !== right }
+}
+
+/**
+ * Aligns steps between two jobs deterministically:
+ * 1. Exact case-insensitive name matches (1-to-1 in order).
+ * 2. Remaining unmatched steps paired by step id when both sides have an unmatched step at that id.
+ * 3. Remaining unmatched steps marked as leftOnly or rightOnly.
+ */
+function alignSteps(
+  leftSteps: readonly AgentJobStep[],
+  rightSteps: readonly AgentJobStep[]
+): readonly { readonly left?: AgentJobStep; readonly right?: AgentJobStep }[] {
+  const leftOrdered = [...leftSteps].sort((a, b) => a.id - b.id)
+  const rightOrdered = [...rightSteps].sort((a, b) => a.id - b.id)
+  const usedRight = new Set<number>()
+  const pairForLeft = new Map<number, number>()
+
+  // Pass 1: unique / ordered name match (case-insensitive)
+  const rightByName = new Map<string, number[]>()
+  rightOrdered.forEach((step, idx) => {
+    const norm = step.name.trim().toLowerCase()
+    const bucket = rightByName.get(norm)
+    if (bucket) bucket.push(idx)
+    else rightByName.set(norm, [idx])
+  })
+  leftOrdered.forEach((step, lIdx) => {
+    const bucket = rightByName.get(step.name.trim().toLowerCase())
+    if (bucket && bucket.length > 0) {
+      const rIdx = bucket.shift()!
+      pairForLeft.set(lIdx, rIdx)
+      usedRight.add(rIdx)
+    }
+  })
+
+  // Pass 2: remaining unmatched steps paired by exact step id
+  leftOrdered.forEach((step, lIdx) => {
+    if (pairForLeft.has(lIdx)) return
+    const rIdx = rightOrdered.findIndex((cand, idx) => !usedRight.has(idx) && cand.id === step.id)
+    if (rIdx >= 0) {
+      pairForLeft.set(lIdx, rIdx)
+      usedRight.add(rIdx)
+    }
+  })
+
+  // Merge in readable order: emit any unmatched right steps before the next matched right index.
+  const pairs: { readonly left?: AgentJobStep; readonly right?: AgentJobStep }[] = []
+  let nextUnmatchedRight = 0
+  const flushRightBefore = (limitRightIdx: number) => {
+    while (nextUnmatchedRight < limitRightIdx) {
+      if (!usedRight.has(nextUnmatchedRight)) {
+        pairs.push({ right: rightOrdered[nextUnmatchedRight]! })
+        usedRight.add(nextUnmatchedRight)
+      }
+      nextUnmatchedRight++
+    }
+  }
+
+  leftOrdered.forEach((leftStep, lIdx) => {
+    const rIdx = pairForLeft.get(lIdx)
+    if (rIdx !== undefined) {
+      flushRightBefore(rIdx)
+      pairs.push({ left: leftStep, right: rightOrdered[rIdx]! })
+    } else {
+      pairs.push({ left: leftStep })
+    }
+  })
+  flushRightBefore(rightOrdered.length)
+  return pairs
+}
+
+function buildStepDiffItem(
+  index: number,
+  leftModel: AgentJobDocumentModel,
+  rightModel: AgentJobDocumentModel,
+  left?: AgentJobStep,
+  right?: AgentJobStep
+): JobStepDiffItem {
+  const leftCommand = left?.command ?? ''
+  const rightCommand = right?.command ?? ''
+  const commandChanged = normalizeEol(leftCommand) !== normalizeEol(rightCommand)
+  const leftSub = left ? canonicalSubsystem(left.subsystem) : ''
+  const rightSub = right ? canonicalSubsystem(right.subsystem) : ''
+
+  const metadataRows: JobDiffFieldRow[] = [
+    makeRow('id', 'Step #', left ? String(left.id) : '', right ? String(right.id) : ''),
+    makeRow('name', 'Step name', left?.name ?? '', right?.name ?? ''),
+    makeRow('subsystem', 'Subsystem', left ? stepTypeShort(leftSub) : '', right ? stepTypeShort(rightSub) : ''),
+    makeRow('database', 'Database', left?.databaseName ?? '', right?.databaseName ?? ''),
+    makeRow('proxy', 'Run as', left ? proxyNameOf(leftModel, left.proxyId) : '', right ? proxyNameOf(rightModel, right.proxyId) : ''),
+    makeRow('dbUser', 'Database user', left?.databaseUserName ?? '', right?.databaseUserName ?? ''),
+    makeRow('onSuccess', 'On success', left ? stepFlowSummary(leftModel.steps, left.onSuccessAction, left.onSuccessStepId, 1) : '', right ? stepFlowSummary(rightModel.steps, right.onSuccessAction, right.onSuccessStepId, 1) : ''),
+    makeRow('onFail', 'On failure', left ? stepFlowSummary(leftModel.steps, left.onFailAction, left.onFailStepId, 2) : '', right ? stepFlowSummary(rightModel.steps, right.onFailAction, right.onFailStepId, 2) : ''),
+    makeRow('retries', 'Retries', left ? `${left.retryAttempts ?? 0} attempts, ${left.retryInterval ?? 0} min` : '', right ? `${right.retryAttempts ?? 0} attempts, ${right.retryInterval ?? 0} min` : ''),
+    makeRow('output', 'Output file', left?.outputFileName ?? '', right?.outputFileName ?? ''),
+    makeRow('flags', 'Logging flags', left ? stepFlagsSummary(left.flags) : '', right ? stepFlagsSummary(right.flags) : ''),
+    makeRow('exitCode', 'CmdExec exit code', left ? String(left.cmdexecSuccessCode ?? 0) : '', right ? String(right.cmdexecSuccessCode ?? 0) : ''),
+    ...(left?.server || right?.server ? [makeRow('server', 'Server', left?.server ?? '', right?.server ?? '')] : [])
+  ]
+
+  const metadataChanges = metadataRows.filter(row => row.changed).length
+  const status: JobDiffStatus = !left ? 'rightOnly' : !right ? 'leftOnly' : (commandChanged || metadataChanges > 0 ? 'modified' : 'same')
+  const moved = !!left && !!right && left.id !== right.id
+  const displayName = left?.name || right?.name || `Step ${left?.id ?? right?.id ?? index + 1}`
+  const title = left && right
+    ? (moved ? `Step ${left.id} → ${right.id} · ${displayName}` : `Step ${left.id} · ${displayName}`)
+    : left
+      ? `Step ${left.id} · ${displayName}`
+      : `Step ${right!.id} · ${displayName}`
+
+  return {
+    key: `step:${index}:${left?.id ?? 'x'}:${right?.id ?? 'x'}`,
+    status,
+    ...(left ? { left } : {}),
+    ...(right ? { right } : {}),
+    title,
+    moved,
+    commandChanged,
+    leftCommand,
+    rightCommand,
+    monacoLanguage: monacoLanguageForSubsystem(leftSub || rightSub),
+    metadataRows,
+    metadataChanges
+  }
+}
+
+function diffSchedules(
+  leftSchedules: readonly AgentScheduleRecord[],
+  rightSchedules: readonly AgentScheduleRecord[]
+): readonly JobScheduleDiffItem[] {
+  const usedRight = new Set<number>()
+  const items: JobScheduleDiffItem[] = []
+
+  const buildItem = (idx: number, left?: AgentScheduleRecord, right?: AgentScheduleRecord): JobScheduleDiffItem => {
+    const rows: JobDiffFieldRow[] = [
+      makeRow('name', 'Name', left?.name ?? '', right?.name ?? ''),
+      makeRow('enabled', 'Enabled', left ? (left.enabled ? 'Enabled' : 'Disabled') : '', right ? (right.enabled ? 'Enabled' : 'Disabled') : ''),
+      makeRow('frequency', 'Frequency', left ? scheduleWhen(left) : '', right ? scheduleWhen(right) : ''),
+      makeRow('active', 'Active window', left ? scheduleActiveWindow(left) : '', right ? scheduleActiveWindow(right) : ''),
+      ...(left?.owner || right?.owner ? [makeRow('owner', 'Owner', left?.owner ?? '', right?.owner ?? '')] : [])
+    ]
+    const changes = rows.filter(row => row.changed).length
+    const status: JobDiffStatus = !left ? 'rightOnly' : !right ? 'leftOnly' : (changes > 0 ? 'modified' : 'same')
+    const name = left?.name || right?.name || `Schedule ${idx + 1}`
+    return { key: `sched:${idx}:${name.toLowerCase()}`, status, name, ...(left ? { left } : {}), ...(right ? { right } : {}), rows, changes }
+  }
+
+  leftSchedules.forEach((left, lIdx) => {
+    const rIdx = rightSchedules.findIndex((cand, idx) => !usedRight.has(idx) && cand.name.trim().toLowerCase() === left.name.trim().toLowerCase())
+    if (rIdx >= 0) {
+      usedRight.add(rIdx)
+      items.push(buildItem(lIdx, left, rightSchedules[rIdx]!))
+    } else {
+      items.push(buildItem(lIdx, left, undefined))
+    }
+  })
+
+  rightSchedules.forEach((right, rIdx) => {
+    if (!usedRight.has(rIdx)) {
+      items.push(buildItem(leftSchedules.length + rIdx, undefined, right))
+    }
+  })
+
+  return items
+}
+
+function diffAlerts(leftAlerts: readonly AgentJobAlert[], rightAlerts: readonly AgentJobAlert[]): readonly JobAlertDiffItem[] {
+  const usedRight = new Set<number>()
+  const items: JobAlertDiffItem[] = []
+
+  leftAlerts.forEach((left, idx) => {
+    const rIdx = rightAlerts.findIndex((cand, i) => !usedRight.has(i) && cand.name.trim().toLowerCase() === left.name.trim().toLowerCase())
+    if (rIdx >= 0) {
+      usedRight.add(rIdx)
+      const right = rightAlerts[rIdx]!
+      const ls = alertSummary(left), rs = alertSummary(right)
+      items.push({ key: `alert:${idx}:${left.name.toLowerCase()}`, status: ls === rs ? 'same' : 'modified', name: left.name, left, right, leftSummary: ls, rightSummary: rs })
+    } else {
+      items.push({ key: `alert:${idx}:${left.name.toLowerCase()}`, status: 'leftOnly', name: left.name, left, leftSummary: alertSummary(left), rightSummary: emptyText })
+    }
+  })
+
+  rightAlerts.forEach((right, idx) => {
+    if (!usedRight.has(idx)) {
+      items.push({ key: `alert:${leftAlerts.length + idx}:${right.name.toLowerCase()}`, status: 'rightOnly', name: right.name, right, leftSummary: emptyText, rightSummary: alertSummary(right) })
+    }
+  })
+
+  return items
+}
+
+/** Computes a complete structured diff between two described SQL Server Agent jobs. */
+export function diffAgentJobs(left: AgentJobDocumentModel, right: AgentJobDocumentModel): JobDiffReport {
+  const leftDraft = initialAgentJobDraft(left)
+  const rightDraft = initialAgentJobDraft(right)
+
+  const general: JobDiffFieldRow[] = [
+    makeRow('name', agentJobFieldLabels.name, leftDraft.name, rightDraft.name),
+    makeRow('enabled', agentJobFieldLabels.enabled, agentJobFieldText(leftDraft, 'enabled'), agentJobFieldText(rightDraft, 'enabled')),
+    makeRow('owner', agentJobFieldLabels.owner, leftDraft.owner, rightDraft.owner),
+    makeRow('category', agentJobFieldLabels.category, leftDraft.category, rightDraft.category),
+    makeRow('description', agentJobFieldLabels.description, leftDraft.description, rightDraft.description),
+    makeRow('startStep', 'Start step', startStepLabel(left), startStepLabel(right))
+  ]
+
+  const notifications: JobDiffFieldRow[] = [
+    makeRow('email', agentJobFieldLabels.email, agentJobFieldText(leftDraft, 'email'), agentJobFieldText(rightDraft, 'email')),
+    makeRow('page', agentJobFieldLabels.page, agentJobFieldText(leftDraft, 'page'), agentJobFieldText(rightDraft, 'page')),
+    makeRow('netSend', agentJobFieldLabels.netSend, agentJobFieldText(leftDraft, 'netSend'), agentJobFieldText(rightDraft, 'netSend')),
+    makeRow('eventLog', agentJobFieldLabels.eventLog, agentJobFieldText(leftDraft, 'eventLog'), agentJobFieldText(rightDraft, 'eventLog')),
+    makeRow('delete', agentJobFieldLabels.delete, agentJobFieldText(leftDraft, 'delete'), agentJobFieldText(rightDraft, 'delete'))
+  ]
+
+  const steps = alignSteps(left.steps, right.steps).map((pair, idx) =>
+    buildStepDiffItem(idx, left, right, pair.left, pair.right)
+  )
+  const schedules = diffSchedules(left.schedules ?? [], right.schedules ?? [])
+  const alerts = diffAlerts(left.alerts ?? [], right.alerts ?? [])
+
+  const generalDifferences = general.filter(row => row.changed).length
+  const stepDifferences = steps.filter(step => step.status !== 'same').length
+  const scheduleDifferences = schedules.filter(sched => sched.status !== 'same').length
+  const notificationDifferences = notifications.filter(row => row.changed).length
+  const alertDifferences = alerts.filter(alert => alert.status !== 'same').length
+  const totalDifferences = generalDifferences + stepDifferences + scheduleDifferences + notificationDifferences + alertDifferences
+
+  return {
+    general,
+    steps,
+    schedules,
+    notifications,
+    alerts,
+    generalDifferences,
+    stepDifferences,
+    scheduleDifferences,
+    notificationDifferences,
+    alertDifferences,
+    totalDifferences,
+    identical: totalDifferences === 0
+  }
+}
+
+/** Formats a clean Markdown/plain-text summary of a structured job comparison for Copy Diff Summary. */
+export function formatJobDiffSummary(
+  leftLabel: string,
+  rightLabel: string,
+  diff: JobDiffReport
+): string {
+  const lines: string[] = [
+    `# SQL Server Agent Job Diff`,
+    `Left:  ${leftLabel}`,
+    `Right: ${rightLabel}`,
+    `Summary: ${diff.identical ? 'Identical (0 differences)' : `${diff.totalDifferences} ${diff.totalDifferences === 1 ? 'difference' : 'differences'}`}`
+  ]
+  if (diff.identical) return lines.join('\n')
+
+  const changedGeneral = diff.general.filter(row => row.changed)
+  if (changedGeneral.length > 0) {
+    lines.push('', '## General')
+    for (const row of changedGeneral) lines.push(`- ${row.label}: ${row.left} → ${row.right}`)
+  }
+
+  const changedSteps = diff.steps.filter(step => step.status !== 'same')
+  if (changedSteps.length > 0) {
+    lines.push('', '## Steps')
+    for (const step of changedSteps) {
+      const badge = step.status === 'leftOnly' ? '[Left only]' : step.status === 'rightOnly' ? '[Right only]' : '[Modified]'
+      lines.push(`- ${badge} ${step.title}`)
+      if (step.status === 'modified') {
+        for (const row of step.metadataRows.filter(r => r.changed)) {
+          lines.push(`    • ${row.label}: ${row.left} → ${row.right}`)
+        }
+        if (step.commandChanged) lines.push(`    • Command text differs`)
+      }
+    }
+  }
+
+  const changedSchedules = diff.schedules.filter(sched => sched.status !== 'same')
+  if (changedSchedules.length > 0) {
+    lines.push('', '## Schedules')
+    for (const sched of changedSchedules) {
+      const badge = sched.status === 'leftOnly' ? '[Left only]' : sched.status === 'rightOnly' ? '[Right only]' : '[Modified]'
+      lines.push(`- ${badge} ${sched.name}`)
+      if (sched.status === 'modified') {
+        for (const row of sched.rows.filter(r => r.changed)) {
+          lines.push(`    • ${row.label}: ${row.left} → ${row.right}`)
+        }
+      }
+    }
+  }
+
+  const changedNotifications = diff.notifications.filter(row => row.changed)
+  const changedAlerts = diff.alerts.filter(alert => alert.status !== 'same')
+  if (changedNotifications.length > 0 || changedAlerts.length > 0) {
+    lines.push('', '## Notifications & Alerts')
+    for (const row of changedNotifications) lines.push(`- ${row.label}: ${row.left} → ${row.right}`)
+    for (const alert of changedAlerts) {
+      const badge = alert.status === 'leftOnly' ? '[Left only]' : alert.status === 'rightOnly' ? '[Right only]' : '[Modified]'
+      lines.push(`- Alert ${badge} ${alert.name}: ${alert.leftSummary} → ${alert.rightSummary}`)
+    }
+  }
+
+  return lines.join('\n')
+}
+
+// --- Copy Job to Server & Destination Preflight ------------------------------------------------------------------------
+
+export type PromoteSsisStatus =
+  | { readonly state: 'checking' }
+  | { readonly state: 'found' }
+  | { readonly state: 'missing'; readonly reason?: string }
+
+export interface PromoteContext {
+  readonly sourceConnectionId: string
+  readonly sourceServer: string
+  readonly sourceEnvironment?: string
+  readonly sourcePlatform: AgentPlatform
+  readonly sourceJobName: string
+  readonly sourceModel: AgentJobDocumentModel
+  /** Original source proxy names keyed by step `key` (for steps where source `proxyId > 0`). */
+  readonly sourceProxyNames: Readonly<Record<string, string>>
+  /** Step keys where the user explicitly accepted running under the Agent Service Account. */
+  readonly acceptedServiceAccountKeys?: readonly string[]
+}
+
+/**
+ * Builds a New Job draft bound to `destination` copied from `source` on another server.
+ * - Keeps the job name (trimmed to `agentLimits.nameChars`), description, category, notifications, and step flow.
+ * - Defaults `enabled: false` so promoted jobs never execute unexpectedly before review.
+ * - Remaps step `proxyId` by proxy name (not server-local numeric id) when destination has an active proxy granted
+ *   for that subsystem; otherwise clears `proxyId` to 0 and records the original proxy name in `sourceProxyNames`
+ *   so Destination Preflight flags it loudly.
+ * - Converts source schedules into new destination schedules (never referencing source server's `schedule_id`).
+ */
+export function buildPromoteDraft(
+  source: AgentJobDocumentModel,
+  destination: AgentJobDocumentModel
+): { readonly draft: AgentJobDraft; readonly sourceProxyNames: Readonly<Record<string, string>> } {
+  const from = initialAgentJobDraft(source)
+  const sourceProxyNames: Record<string, string> = {}
+  const proxiesSupported = agentGateOpen('proxies', destination.platform)
+
+  const steps: AgentStepDraft[] = from.steps.steps.map(({ from: _from, ...step }) => {
+    const canonical = canonicalSubsystem(step.subsystem)
+    let proxyId = 0
+    if (step.proxyId > 0) {
+      const sourceProxy = source.proxies?.find(item => item.id === step.proxyId)
+      const proxyLabel = sourceProxy?.name ?? `Proxy #${step.proxyId}`
+      sourceProxyNames[step.key] = proxyLabel
+      if (proxiesSupported && destination.proxies) {
+        const matched = destination.proxies.find(item =>
+          item.name.toLowerCase() === proxyLabel.toLowerCase()
+          && item.enabled
+          && item.subsystems.some(sub => canonicalSubsystem(sub) === canonical)
+        )
+        if (matched) proxyId = matched.id
+      }
+    }
+    return { ...step, subsystem: canonical, proxyId }
+  })
+
+  // Match owner if destination sysadmin and owner exists in destination owners list (when listed); else default to destination login.
+  let owner = destination.login
+  if (destination.sysadmin && from.owner.trim()) {
+    if (!destination.owners) {
+      owner = from.owner
+    } else {
+      const matchedOwner = destination.owners.find(candidate => candidate.toLowerCase() === from.owner.toLowerCase())
+      if (matchedOwner) owner = matchedOwner
+    }
+  }
+
+  // Match category casing if present on destination; otherwise preserve source category so preflight highlights it.
+  const matchedCategory = destination.categories.find(cat => cat.toLowerCase() === from.category.toLowerCase())
+  const category = matchedCategory ?? (from.category || uncategorizedCategory)
+
+  // Match operator casing if present on destination; otherwise preserve so preflight flags missing operators.
+  const matchOperator = (name: string): string => {
+    if (!name) return ''
+    return destination.operators?.find(op => op.name.toLowerCase() === name.toLowerCase())?.name ?? name
+  }
+
+  // Schedules are always created as new schedules on destination (server-local schedule IDs cannot transfer).
+  const schedules: JobScheduleEntry[] = (source.schedules ?? []).map(record => ({
+    key: copiedScheduleKey(record.id),
+    fields: scheduleFieldsOf(record)
+  }))
+
+  const draft: AgentJobDraft = {
+    name: from.name.trim().slice(0, agentLimits.nameChars),
+    owner,
+    category,
+    description: from.description,
+    enabled: false,
+    emailLevel: from.emailLevel,
+    emailOperator: from.emailLevel ? matchOperator(from.emailOperator) : '',
+    pageLevel: from.pageLevel,
+    pageOperator: from.pageLevel ? matchOperator(from.pageOperator) : '',
+    netSendLevel: from.netSendLevel,
+    netSendOperator: from.netSendLevel ? matchOperator(from.netSendOperator) : '',
+    eventLogLevel: from.eventLogLevel,
+    deleteLevel: from.deleteLevel,
+    removeAlerts: [],
+    steps: { steps, ...(from.steps.startKey ? { startKey: from.steps.startKey } : {}) },
+    schedules
+  }
+
+  return { draft, sourceProxyNames }
+}
+
+export type PromotePreflightCategory = 'subsystem' | 'platform' | 'name' | 'database' | 'proxy' | 'operator' | 'category' | 'ssis' | 'schedule' | 'alerts'
+export type PromotePreflightSeverity = 'error' | 'warning' | 'info'
+
+export interface PromotePreflightFinding {
+  readonly id: string
+  readonly category: PromotePreflightCategory
+  readonly severity: PromotePreflightSeverity
+  /** The AgentJobField this maps to for JobDocument error gating. */
+  readonly field: AgentJobField
+  readonly title: string
+  readonly message: string
+  readonly remediation: string
+  readonly stepKey?: string
+  readonly stepNumber?: number
+  readonly missingName?: string
+  readonly notifyKind?: 'email' | 'page' | 'netSend' | 'eventLog'
+  readonly ssisPath?: string
+}
+
+export interface PromotePreflightReport {
+  readonly destinationPlatform: AgentPlatform
+  readonly findings: readonly PromotePreflightFinding[]
+  readonly blockingCount: number
+  readonly warningCount: number
+  readonly infoCount: number
+  readonly ready: boolean
+}
+
+const notifyKindLabels = {
+  email: 'E-mail',
+  page: 'Page',
+  netSend: 'Net send',
+  eventLog: 'Windows Application event log'
+} as const
+
+/** Returns a suggested non-colliding copy name when destination already has a job with `name`. */
+export function suggestedPromoteJobName(name: string, existingJobs: readonly string[]): string {
+  const existing = new Set(existingJobs.map(item => item.trim().toLowerCase()))
+  const base = name.trim() || 'New Job'
+  const first = `${base} (Copy)`.slice(0, agentLimits.nameChars)
+  if (!existing.has(first.toLowerCase())) return first
+  for (let n = 2; n < 1000; n++) {
+    const candidate = `${base} (Copy ${n})`.slice(0, agentLimits.nameChars)
+    if (!existing.has(candidate.toLowerCase())) return candidate
+  }
+  return first
+}
+
+/**
+ * Runs all Destination Preflight checks for Copy Job to Server.
+ * - Platform subsystem compatibility is validated STRICTLY against `platformSubsystems` (`src/shared/agent/catalog.ts`).
+ * - Platform feature gates are validated strictly against `agentGateOpen` (`src/shared/agent/catalog.ts`).
+ * - Missing destination databases, proxies, operators, categories, SSISDB packages, and job name collisions are surfaced clearly.
+ */
+export function runPromotePreflight(input: {
+  readonly context: PromoteContext
+  readonly destination: AgentJobDocumentModel
+  readonly draft: AgentJobDraft
+  readonly ssisPackages?: Readonly<Record<string, PromoteSsisStatus>>
+}): PromotePreflightReport {
+  const { context, destination, draft, ssisPackages } = input
+  const platform = destination.platform
+  const platformLabel = agentPlatformLabels[platform]
+  const allowedByPlatform: readonly SubsystemId[] = platformSubsystems[platform]
+  const serverSubsystems = destination.subsystems ? new Set(destination.subsystems.map(canonicalSubsystem)) : undefined
+  const acceptedServiceKeys = new Set(context.acceptedServiceAccountKeys ?? [])
+  const findings: PromotePreflightFinding[] = []
+
+  // 1. Source truncation check
+  if (context.sourceModel.stepsTruncated) {
+    findings.push({
+      id: 'source:truncated',
+      category: 'subsystem',
+      severity: 'error',
+      field: 'steps',
+      title: 'Source job steps were truncated',
+      message: `The source job has more than ${agentLimits.stepsPerJob} steps and could not be read whole.`,
+      remediation: 'Use Script Job as CREATE to copy jobs with more than 50 steps.'
+    })
+  }
+
+  // 2. Destination job name collision
+  const trimmedName = draft.name.trim()
+  if (trimmedName && destination.jobs?.some(existing => existing.trim().toLowerCase() === trimmedName.toLowerCase())) {
+    findings.push({
+      id: 'name:collision',
+      category: 'name',
+      severity: 'error',
+      field: 'name',
+      title: `Job "${trimmedName}" already exists on destination`,
+      message: `A SQL Server Agent job named "${trimmedName}" already exists on the destination server.`,
+      remediation: 'Rename this draft before creating it, or delete the existing job on destination first.',
+      missingName: trimmedName
+    })
+  }
+
+  // 3. Per-step checks: platform subsystem compatibility (platformSubsystems), server subsystems, databases, proxies, SSISDB packages
+  const destDatabases = destination.databases
+  const destDatabaseSet = destDatabases ? new Set(destDatabases.map(db => db.toLowerCase())) : undefined
+  const proxiesSupported = agentGateOpen('proxies', platform)
+
+  draft.steps.steps.forEach((step, index) => {
+    const stepNumber = index + 1
+    const canonical = canonicalSubsystem(step.subsystem)
+    const stepLabel = `Step ${stepNumber} '${step.name || `Step ${stepNumber}`}'`
+
+    // 3a. Platform subsystem compatibility STRICTLY via `platformSubsystems`
+    if (!(allowedByPlatform as readonly string[]).includes(canonical)) {
+      findings.push({
+        id: `subsystem:platform:${step.key}`,
+        category: 'subsystem',
+        severity: 'error',
+        field: 'steps',
+        title: `${stepLabel}: ${stepTypeShort(canonical)} is not supported on ${agentPlatformShortLabels[platform]}`,
+        message: `${stepLabel} uses subsystem ${canonical} (${stepTypeShort(canonical)}), which ${platformLabel} cannot run. Supported on ${agentPlatformShortLabels[platform]}: ${allowedByPlatform.join(', ')}.`,
+        remediation: `Convert ${stepLabel} to a supported subsystem (${allowedByPlatform.join(', ')}) or remove the step before saving.`,
+        stepKey: step.key,
+        stepNumber,
+        missingName: canonical
+      })
+    } else if (serverSubsystems && serverSubsystems.size > 0 && !serverSubsystems.has(canonical)) {
+      findings.push({
+        id: `subsystem:server:${step.key}`,
+        category: 'subsystem',
+        severity: 'error',
+        field: 'steps',
+        title: `${stepLabel}: ${stepTypeShort(canonical)} is not registered on destination`,
+        message: `${stepLabel} uses ${canonical}, which is not listed in msdb.dbo.syssubsystems on the destination server.`,
+        remediation: `Install/register the ${canonical} subsystem on destination or convert ${stepLabel} to an available step type.`,
+        stepKey: step.key,
+        stepNumber,
+        missingName: canonical
+      })
+    }
+
+    // 3b. Missing destination database (T-SQL steps or any step naming a database)
+    const dbName = step.databaseName.trim()
+    if (dbName && destDatabaseSet && destDatabaseSet.size > 0 && !destDatabaseSet.has(dbName.toLowerCase())) {
+      findings.push({
+        id: `database:missing:${step.key}`,
+        category: 'database',
+        severity: 'warning',
+        field: 'steps',
+        title: `${stepLabel}: database "${dbName}" not found on destination`,
+        message: `Destination server does not list database "${dbName}". Saving this step will fail with msdb error 14262 unless the database exists or is remapped.`,
+        remediation: `Select an existing destination database for ${stepLabel} or create "${dbName}" first.`,
+        stepKey: step.key,
+        stepNumber,
+        missingName: dbName
+      })
+    }
+
+    // 3c. Proxy compatibility / missing destination proxy
+    const sourceProxyName = context.sourceProxyNames[step.key]
+    if (!proxiesSupported && (sourceProxyName || step.proxyId > 0)) {
+      findings.push({
+        id: `proxy:unsupported:${step.key}`,
+        category: 'platform',
+        severity: 'warning',
+        field: 'steps',
+        title: `${stepLabel}: Agent Proxies are not supported on ${agentPlatformShortLabels[platform]}`,
+        message: `${stepLabel} ran under proxy "${sourceProxyName ?? `Proxy #${step.proxyId}`}" on ${context.sourceServer}, but ${platformLabel} does not support SQL Server Agent proxies.`,
+        remediation: 'The step will run under the SQL Server Agent service account on destination. Verify permissions or adjust the step.',
+        stepKey: step.key,
+        stepNumber,
+        ...(sourceProxyName ? { missingName: sourceProxyName } : {})
+      })
+    } else if (proxiesSupported && sourceProxyName && step.proxyId === 0 && !acceptedServiceKeys.has(step.key)) {
+      const sameName = destination.proxies?.find(item => item.name.toLowerCase() === sourceProxyName.toLowerCase())
+      const detail = sameName
+        ? !sameName.enabled
+          ? `Proxy "${sameName.name}" exists on destination but is disabled.`
+          : `Proxy "${sameName.name}" exists on destination but is not granted to the ${canonical} subsystem.`
+        : `Proxy "${sourceProxyName}" was not found on the destination server.`
+      findings.push({
+        id: `proxy:missing:${step.key}`,
+        category: 'proxy',
+        severity: 'warning',
+        field: 'steps',
+        title: `${stepLabel}: proxy "${sourceProxyName}" unavailable on destination`,
+        message: `${detail} Currently defaulted to the SQL Server Agent Service Account.`,
+        remediation: 'Map this step to an active destination proxy, create the proxy on destination, or confirm running as the Agent Service Account.',
+        stepKey: step.key,
+        stepNumber,
+        missingName: sourceProxyName
+      })
+    }
+
+    // 3d. Destination SSISDB package verification (only when destination supports SSIS)
+    if (canonical === 'SSIS' && (allowedByPlatform as readonly string[]).includes('SSIS')) {
+      const parsed = parseSsisCommand(step.command)
+      if (parsed) {
+        const path = ssisPackagePath(parsed)
+        const lookupKey = `${parsed.folder}\\${parsed.project}\\${parsed.package}`
+        const status = ssisPackages?.[lookupKey]
+        if (status?.state === 'checking') {
+          findings.push({
+            id: `ssis:checking:${step.key}`,
+            category: 'ssis',
+            severity: 'info',
+            field: 'steps',
+            title: `${stepLabel}: checking SSISDB package…`,
+            message: `Checking whether ${path} exists in SSISDB on the destination server.`,
+            remediation: 'Wait for destination SSISDB verification to finish.',
+            stepKey: step.key,
+            stepNumber,
+            ssisPath: path
+          })
+        } else if (status?.state === 'missing') {
+          findings.push({
+            id: `ssis:missing:${step.key}`,
+            category: 'ssis',
+            severity: 'warning',
+            field: 'steps',
+            title: `${stepLabel}: SSISDB package not found on destination`,
+            message: `${path} could not be found in SSISDB on destination${status.reason ? ` (${status.reason})` : ''}.`,
+            remediation: `Deploy ${parsed.project} to destination SSISDB or change the package on ${stepLabel}.`,
+            stepKey: step.key,
+            stepNumber,
+            missingName: path,
+            ssisPath: path
+          })
+        }
+      }
+    }
+  })
+
+  // 4. Missing destination category
+  if (draft.category.trim() && destination.categories.length > 0 && !destination.categories.some(cat => cat.toLowerCase() === draft.category.trim().toLowerCase())) {
+    findings.push({
+      id: 'category:missing',
+      category: 'category',
+      severity: 'warning',
+      field: 'category',
+      title: `Category "${draft.category}" not found on destination`,
+      message: `Job category "${draft.category}" does not exist on the destination server.`,
+      remediation: `Map to an existing category (such as ${uncategorizedCategory}) or create the category on destination first.`,
+      missingName: draft.category
+    })
+  }
+
+  // 5. Missing destination operators & platform-unsupported notification channels
+  const operators: readonly AgentJobOperator[] | undefined = destination.operators
+  const checkNotify = (kind: 'email' | 'page' | 'netSend', level: AgentNotifyLevel, operatorName: string, gate: 'emailNotifications' | 'pagerNotifications' | 'netSendNotifications') => {
+    if (level === 0) return
+    if (!agentGateOpen(gate, platform)) {
+      findings.push({
+        id: `notify:platform:${kind}`,
+        category: 'platform',
+        severity: 'warning',
+        field: kind,
+        title: `${notifyKindLabels[kind]} notifications are not available on ${agentPlatformShortLabels[platform]}`,
+        message: `This job has ${notifyKindLabels[kind]} notification enabled (${notifyLevelLabel(level)}), which ${platformLabel} does not support.`,
+        remediation: `Set ${notifyKindLabels[kind]} notification to Never before saving.`,
+        notifyKind: kind
+      })
+      return
+    }
+    const trimmedOp = operatorName.trim()
+    if (trimmedOp && operators && !operators.some(op => op.name.toLowerCase() === trimmedOp.toLowerCase())) {
+      findings.push({
+        id: `operator:missing:${kind}`,
+        category: 'operator',
+        severity: 'warning',
+        field: kind,
+        title: `${notifyKindLabels[kind]} operator "${trimmedOp}" not found on destination`,
+        message: `Operator "${trimmedOp}" does not exist on the destination server.`,
+        remediation: `Map ${notifyKindLabels[kind]} notification to an existing destination operator, create "${trimmedOp}", or set to Never.`,
+        missingName: trimmedOp,
+        notifyKind: kind
+      })
+    }
+  }
+  checkNotify('email', draft.emailLevel, draft.emailOperator, 'emailNotifications')
+  checkNotify('page', draft.pageLevel, draft.pageOperator, 'pagerNotifications')
+  checkNotify('netSend', draft.netSendLevel, draft.netSendOperator, 'netSendNotifications')
+
+  if (draft.eventLogLevel !== 0 && !agentGateOpen('eventLogNotifications', platform)) {
+    findings.push({
+      id: 'notify:platform:eventLog',
+      category: 'platform',
+      severity: 'warning',
+      field: 'eventLog',
+      title: `Windows event log notifications are not available on ${agentPlatformShortLabels[platform]}`,
+      message: `Write to Windows Application event log is set (${notifyLevelLabel(draft.eventLogLevel)}), which ${platformLabel} does not support.`,
+      remediation: 'Set Windows Application event log notification to Never.',
+      notifyKind: 'eventLog'
+    })
+  }
+
+  // 6. Schedule platform gate (CPU idle schedules are not available on Managed Instance)
+  if (!agentGateOpen('cpuIdleSchedules', platform)) {
+    for (const entry of draft.schedules) {
+      if (!entry.remove && entry.fields.freqType === freq.idle) {
+        findings.push({
+          id: `schedule:cpuIdle:${entry.key}`,
+          category: 'schedule',
+          severity: 'error',
+          field: 'schedules',
+          title: `Schedule "${entry.fields.name || 'Unnamed'}" uses CPU idle trigger`,
+          message: `"Start whenever the CPUs become idle" schedules are not supported on ${platformLabel}.`,
+          remediation: 'Change this schedule to a supported frequency (Daily, Weekly, Monthly, One time) or remove it.'
+        })
+      }
+    }
+  }
+
+  // 7. Alerts notice (alerts belong to a single job and are not available on Linux / Managed Instance)
+  const sourceAlerts = context.sourceModel.alerts ?? []
+  if (sourceAlerts.length > 0) {
+    const alertsSupported = agentGateOpen('alerts', platform)
+    findings.push({
+      id: 'alerts:notCopied',
+      category: 'alerts',
+      severity: alertsSupported ? 'info' : 'warning',
+      field: 'alerts',
+      title: alertsSupported
+        ? `${sourceAlerts.length} source ${sourceAlerts.length === 1 ? 'alert' : 'alerts'} not copied automatically`
+        : `${sourceAlerts.length} source ${sourceAlerts.length === 1 ? 'alert' : 'alerts'} unsupported on ${agentPlatformShortLabels[platform]}`,
+      message: alertsSupported
+        ? `Alerts (${sourceAlerts.map(a => a.name).join(', ')}) are server-specific and are not copied automatically.`
+        : `${platformLabel} does not support SQL Server Agent Alerts (${sourceAlerts.map(a => a.name).join(', ')} will not be copied).`,
+      remediation: alertsSupported
+        ? 'After creating the job on destination, attach or recreate alerts from Notifications & Alerts.'
+        : 'Use Azure Monitor or external alerting for equivalent triggers on this platform.'
+    })
+  }
+
+  const blockingCount = findings.filter(item => item.severity === 'error').length
+  const warningCount = findings.filter(item => item.severity === 'warning').length
+  const infoCount = findings.filter(item => item.severity === 'info').length
+
+  return {
+    destinationPlatform: platform,
+    findings,
+    blockingCount,
+    warningCount,
+    infoCount,
+    ready: blockingCount === 0
+  }
+}
+
+// --- Commands ----------------------------------------------------------------------------------------------------------
+
+export type JobPromoteCommandId = 'agent.compareJob' | 'agent.copyJobToServer'
+
+export interface JobPromoteCommandEntry {
+  readonly title: string
+  readonly category: 'SQL Server Agent'
+  readonly icon: 'git-compare' | 'export'
+  readonly keywords: readonly string[]
+  readonly precondition: string
+  readonly unavailableHint: string
+  readonly menus?: readonly {
+    readonly menu: 'explorer.context' | 'agent.jobs.context'
+    readonly title?: string
+    readonly group: string
+    readonly order: number
+    readonly mnemonic?: string
+    readonly when?: string
+  }[]
+}
+
+export function jobPromoteCommandEntries(): { readonly [K in JobPromoteCommandId]: JobPromoteCommandEntry } {
+  return {
+    'agent.compareJob': {
+      title: 'Compare Job Across Servers…',
+      category: 'SQL Server Agent',
+      icon: 'git-compare',
+      keywords: ['agent', 'job', 'compare', 'diff', 'server', 'servers', 'steps', 'schedules', 'promote', 'sqlserveragent'],
+      precondition: 'backendReady && hasConnection',
+      unavailableHint: 'Connect to an Agent-capable SQL Server first.',
+      menus: [
+        {
+          menu: 'explorer.context',
+          title: 'Compare Job…',
+          group: '2_job',
+          order: 10,
+          mnemonic: 'o',
+          when: "explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected"
+        },
+        {
+          menu: 'agent.jobs.context',
+          title: 'Compare Job…',
+          group: '1_open',
+          order: 3,
+          mnemonic: 'm'
+        }
+      ]
+    },
+    'agent.copyJobToServer': {
+      title: 'Copy Job to Server…',
+      category: 'SQL Server Agent',
+      icon: 'export',
+      keywords: ['agent', 'job', 'copy', 'promote', 'deploy', 'migrate', 'transfer', 'server', 'sqlserveragent'],
+      precondition: 'backendReady && hasConnection',
+      unavailableHint: 'Connect to an Agent-capable SQL Server first.',
+      menus: [
+        {
+          menu: 'explorer.context',
+          title: 'Copy Job to Server…',
+          group: '2_job',
+          order: 11,
+          mnemonic: 'y',
+          when: "explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected"
+        },
+        {
+          menu: 'agent.jobs.context',
+          title: 'Copy Job to Server…',
+          group: '1_open',
+          order: 4,
+          mnemonic: 'y'
+        }
+      ]
+    }
+  }
+}

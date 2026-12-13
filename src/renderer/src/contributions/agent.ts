@@ -23,7 +23,7 @@ import { serverItems } from './query'
  * (AG-5b) opens the viewer on that log (Current from the folder) with no job checked, and their Recycle opens it on Current with Recycle's
  * confirmation; Recycle from the palette or the viewer's header asks in the viewer it runs on.
  */
-export function agentContribution({ commands, jobActivity, fleetJobActivity, suspendSnapshots, notifications, logViewer, documents, connections, explorer, quickInput, jobDocuments, schedules, scripting, agentOverview }: Pick<Workbench, 'commands' | 'jobActivity' | 'fleetJobActivity' | 'suspendSnapshots' | 'notifications' | 'logViewer' | 'documents' | 'connections' | 'explorer' | 'quickInput' | 'jobDocuments' | 'schedules' | 'agentOverview'> & Partial<Pick<Workbench, 'scripting'>>): Disposable {
+export function agentContribution({ commands, jobActivity, fleetJobActivity, suspendSnapshots, notifications, logViewer, documents, connections, explorer, quickInput, jobDocuments, jobDiff, schedules, scripting, agentOverview }: Pick<Workbench, 'commands' | 'jobActivity' | 'fleetJobActivity' | 'suspendSnapshots' | 'notifications' | 'logViewer' | 'documents' | 'connections' | 'explorer' | 'quickInput' | 'jobDocuments' | 'jobDiff' | 'schedules' | 'agentOverview'> & Partial<Pick<Workbench, 'scripting'>>): Disposable {
   const live = (id: string | undefined) => id !== undefined && connections.isLiveSqlServer(id) ? id : undefined
   const target = (args?: CommandArgs): string | undefined => {
     const node = explorerNodeOf(args)
@@ -453,6 +453,160 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
           items: async signal => (await jobDocuments.jobNames(connectionId, signal)).map(name => ({ id: name, label: name, icon: 'agent-job' as const })),
           onDidAccept: item => like(connectionId, item.id)
         }))
+      }
+    }),
+    // Cross-Server Job Compare (QOL-20): Object Explorer job node, Job Activity Monitor, Fleet JAM (1 or 2 jobs), active Job document, or palette.
+    commands.register('agent.compareJob', {
+      when: args => {
+        const node = explorerNodeOf(args)
+        if (node) {
+          const conn = connections.get(node.connectionId)
+          return !node.lost && !!conn && isFleetEligibleConnection(conn)
+        }
+        if (monitorOf(args)) return oneInMonitor(args)
+        return connections.live().some(isFleetEligibleConnection)
+      },
+      unavailable: args => {
+        if (!explorerNodeOf(args) && monitorOf(args) && !oneInMonitor(args)) return 'Select one job to compare it across servers.'
+        if (!connections.live().some(isFleetEligibleConnection)) return 'Connect to an Agent-capable SQL Server first.'
+        return undefined
+      },
+      run: async args => {
+        const node = explorerNodeOf(args)
+        if (node?.ref.type === 'object' && node.ref.object.kind === 'agentJob' && node.ref.object.name !== undefined) {
+          jobDiff.pickAndCompare({ connectionId: node.connectionId, jobName: node.ref.object.name })
+          return
+        }
+        const monitor = node ? undefined : monitorOf(args)
+        if (monitor) {
+          const selected = await jobActivity.settledSelection(monitor)
+          const state = jobActivity.get(monitor), job = selected.length === 1 ? selected[0] : undefined
+          if (!state?.connectionId || !job) { commands.reportError('Select one job to compare it across servers.'); return }
+          jobDiff.pickAndCompare({ connectionId: state.connectionId, jobName: job.name })
+          return
+        }
+        const activeId = args?.tabId ?? documents.getSnapshot().activeId
+        const fleet = fleetJobActivity.get(activeId)
+        if (fleet) {
+          if (fleet.selectedRows.length === 2) {
+            const [first, second] = fleet.selectedRows
+            report(() => jobDiff.openDiff(
+              { connectionId: first!.connectionId, jobName: first!.name },
+              { connectionId: second!.connectionId, jobName: second!.name }
+            ), 'Job comparison could not open.')
+            return
+          }
+          if (fleet.selectedRows.length === 1) {
+            const picked = fleet.selectedRows[0]!
+            jobDiff.pickAndCompare({ connectionId: picked.connectionId, jobName: picked.name })
+            return
+          }
+        }
+        const open = jobOf(args), openState = open ? jobDocuments.get(open) : undefined, openConnection = open ? jobDocuments.connectionId(open) : undefined
+        if (openState?.model?.job && openConnection && connections.isLiveSqlServer(openConnection)) {
+          jobDiff.pickAndCompare({ connectionId: openConnection, jobName: openState.model.job.name })
+          return
+        }
+        const eligible = jobDiff.eligibleConnections()
+        if (eligible.length === 0) { commands.reportError('Connect to an Agent-capable SQL Server first.'); return }
+        const pickSourceJob = (connectionId: string) => quickInput.show({
+          ariaLabel: 'Compare Job Across Servers',
+          title: 'Select Source Job to Compare',
+          placeholder: 'Select the job to compare',
+          noun: 'jobs',
+          items: async signal => (await jobDocuments.jobNames(connectionId, signal)).map(name => ({ id: name, label: name, icon: 'agent-job' as const })),
+          onDidAccept: item => jobDiff.pickAndCompare({ connectionId, jobName: item.id })
+        })
+        if (eligible.length === 1) { pickSourceJob(eligible[0]!.id); return }
+        quickInput.show({
+          ariaLabel: 'Select source server for job comparison',
+          title: 'Select Source Server',
+          placeholder: 'Select an Agent-capable server',
+          noun: 'servers',
+          items: serverItems(eligible),
+          onDidAccept: item => pickSourceJob(item.id)
+        })
+      }
+    }),
+    // Copy Job to Server (QOL-20): opens a New Job draft bound to a destination Agent server with Destination Preflight.
+    commands.register('agent.copyJobToServer', {
+      when: args => {
+        const node = explorerNodeOf(args)
+        if (node) {
+          const conn = connections.get(node.connectionId)
+          return !node.lost && !!conn && isFleetEligibleConnection(conn)
+        }
+        if (monitorOf(args)) return oneInMonitor(args)
+        return connections.live().some(isFleetEligibleConnection)
+      },
+      unavailable: args => {
+        if (!explorerNodeOf(args) && monitorOf(args) && !oneInMonitor(args)) return 'Select one job to copy to another server.'
+        if (!connections.live().some(isFleetEligibleConnection)) return 'Connect to an Agent-capable SQL Server first.'
+        return undefined
+      },
+      run: async args => {
+        const pickDestination = (sourceConnectionId: string, sourceJobName: string, preloadedModel?: ReturnType<typeof jobDocuments.get> extends infer S ? S extends { model?: infer M } ? M : never : never) => {
+          const eligible = jobDiff.eligibleConnections()
+          const otherServers = eligible.filter(conn => conn.id !== sourceConnectionId)
+          const choices = otherServers.length > 0 ? otherServers : eligible
+          if (choices.length === 0) {
+            commands.reportError('Connect to a destination Agent-capable SQL Server first.')
+            return
+          }
+          quickInput.show({
+            ariaLabel: `Copy ${sourceJobName} to destination server`,
+            title: `Copy "${sourceJobName}" to Server…`,
+            placeholder: otherServers.length > 0 ? 'Select the destination SQL Server' : 'No other Agent server connected — select destination server',
+            noun: 'servers',
+            items: serverItems(choices),
+            onDidAccept: dest => report(() => jobDocuments.promoteJob(sourceConnectionId, sourceJobName, dest.id, preloadedModel), 'Copy Job to Server could not open.')
+          })
+        }
+
+        const node = explorerNodeOf(args)
+        if (node?.ref.type === 'object' && node.ref.object.kind === 'agentJob' && node.ref.object.name !== undefined) {
+          pickDestination(node.connectionId, node.ref.object.name)
+          return
+        }
+        const monitor = node ? undefined : monitorOf(args)
+        if (monitor) {
+          const selected = await jobActivity.settledSelection(monitor)
+          const state = jobActivity.get(monitor), job = selected.length === 1 ? selected[0] : undefined
+          if (!state?.connectionId || !job) { commands.reportError('Select one job to copy to another server.'); return }
+          pickDestination(state.connectionId, job.name)
+          return
+        }
+        const activeId = args?.tabId ?? documents.getSnapshot().activeId
+        const fleet = fleetJobActivity.get(activeId)
+        if (fleet && fleet.selectedRows.length === 1) {
+          const picked = fleet.selectedRows[0]!
+          pickDestination(picked.connectionId, picked.name)
+          return
+        }
+        const open = jobOf(args), openState = open ? jobDocuments.get(open) : undefined, openConnection = open ? jobDocuments.connectionId(open) : undefined
+        if (openState?.model?.job && openConnection && connections.isLiveSqlServer(openConnection)) {
+          pickDestination(openConnection, openState.model.job.name, openState.model)
+          return
+        }
+        const eligible = jobDiff.eligibleConnections()
+        if (eligible.length === 0) { commands.reportError('Connect to an Agent-capable SQL Server first.'); return }
+        const pickSourceJob = (connectionId: string) => quickInput.show({
+          ariaLabel: 'Copy Job to Server',
+          title: 'Select Source Job to Copy',
+          placeholder: 'Select the job to copy',
+          noun: 'jobs',
+          items: async signal => (await jobDocuments.jobNames(connectionId, signal)).map(name => ({ id: name, label: name, icon: 'agent-job' as const })),
+          onDidAccept: item => pickDestination(connectionId, item.id)
+        })
+        if (eligible.length === 1) { pickSourceJob(eligible[0]!.id); return }
+        quickInput.show({
+          ariaLabel: 'Select source server for Copy Job to Server',
+          title: 'Select Source Server',
+          placeholder: 'Select an Agent-capable server',
+          noun: 'servers',
+          items: serverItems(eligible),
+          onDidAccept: item => pickSourceJob(item.id)
+        })
       }
     }),
     commands.register('agentJob.save', onJob(id => jobDocuments.canSave(id), id => jobDocuments.save(id))),

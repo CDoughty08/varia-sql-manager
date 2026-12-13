@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (665)
+## Commands (667)
 
 ### File
 
@@ -707,6 +707,8 @@ keys it uses are listed below.
 | Refresh Schedules | `agentSchedules.refresh` | — | — | — | `backendReady && activeDocumentIsAgentSchedules` | — |
 | Delete Schedule | `agentSchedules.delete` | — | — | — | `backendReady && activeDocumentIsAgentSchedules` | — |
 | Create Job Like This… | `agent.createJobLike` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Create Job Like This…; Job Activity Monitor context menu › Create Job Like This… |
+| Compare Job Across Servers… | `agent.compareJob` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Compare Job…; Job Activity Monitor context menu › Compare Job… |
+| Copy Job to Server… | `agent.copyJobToServer` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Copy Job to Server…; Job Activity Monitor context menu › Copy Job to Server… |
 | Agent Overview | `agent.overview` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Agent Overview |
 | Refresh Agent Overview | `agent.refreshOverview` | — | — | — | `backendReady && activeDocumentIsAgentOverview` | — |
 
@@ -1101,6 +1103,8 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `2_job` | S**t**art Job at Step… | `explorer.startJob` | `explorerActionStartJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Stop **J**ob | `explorer.stopJob` | `explorerActionStopJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
+| `2_job` | C**o**mpare Job… | `agent.compareJob` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
+| `2_job` | Cop**y** Job to Server… | `agent.copyJobToServer` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
 | `2_parameters` | Edit Parameter **B**inding… | `ssis.editParameterBinding` | `(explorerNode == 'ssisProject' \|\| explorerNode == 'ssisPackage') && !explorerServerLost` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
@@ -1692,6 +1696,8 @@ Right-click a job in Job Activity Monitor's list (a right-click outside the sele
 | --- | --- | --- | --- |
 | `1_open` | **O**pen | `agent.openJob` | Always |
 | `1_open` | **C**reate Job Like This… | `agent.createJobLike` | Always |
+| `1_open` | Co**m**pare Job… | `agent.compareJob` | Always |
+| `1_open` | Cop**y** Job to Server… | `agent.copyJobToServer` | Always |
 | `2_run` | **S**tart Job | `agent.startJobs` | Always |
 | `2_run` | S**t**op Job | `agent.stopJobs` | Always |
 | `3_state` | **E**nable Job | `agent.enableJobs` | Always |
