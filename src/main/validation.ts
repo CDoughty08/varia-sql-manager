@@ -200,7 +200,7 @@ export const requestSchemas = {
     dialect: z.enum(['sqlserver', 'bigquery']).optional(),
     connectionId: connectionId.optional(),
     includeBatchSetPreamble: z.boolean().optional(),
-    includeTempTables: z.boolean().optional()
+    requestId: z.uuid().optional()
   }).strict()
 } satisfies Record<RpcMethod, z.ZodType>
 

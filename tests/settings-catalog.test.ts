@@ -36,6 +36,7 @@ const expectedTree = [
   '    General (textEditor.googleSql.general)',
   '  Monaco Advanced (textEditor.monacoAdvanced)',
   'Query Execution',
+  '  General (queryExecution.general)',
   '  SQL Server',
   '    General (queryExecution.sqlServer.general)',
   '    Advanced (queryExecution.sqlServer.advanced)',

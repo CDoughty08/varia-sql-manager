@@ -1382,7 +1382,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.update(tabId, { ...willGate ? estimateDuringGate(this.getSnapshot()[tabId]) : {}, running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(), ...attach ? { kind: 'attach' as const, jobId: attach.jobId, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
     // The text's version and scope as sent, read before the gate: an edit while it waits must not make the run's error
     // locations point into the edited text.
-    const revision = this.documents.revision(tabId), sqlScope = sql === this.documents.getModel(tabId)?.getValue() ? 'document' as const : 'selection' as const
+    const revision = this.documents.revision(tabId)
+    const activeModel = this.documents.getModel(tabId)
+    const sqlScope = activeModel && (typeof activeModel.getValueLength !== 'function' || sql.length === activeModel.getValueLength()) && sql === activeModel.getValue()
+      ? 'document' as const
+      : 'selection' as const
     // Safety & Read-Only pre-flight runs BEFORE BigQuery dry-run / cost prompts so blocked or cancelled queries cost nothing.
     if (this.safetyGate && !preview && !attach) {
       const stop = new AbortController()

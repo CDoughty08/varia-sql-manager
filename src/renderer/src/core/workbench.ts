@@ -988,9 +988,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     isSqlWorkspace: () => windows.activeWorkspace() === 'sql',
     queryBarHasFocus: () => context.getState().queryBarFocus,
     onPreviewChange: (tabId, resolved) => {
-      if (resolved && resolved.found && resolved.effectiveSql.trim() && resolved.dialect === 'bigquery') {
-        const startColumn = resolved.preambleRanges.length === 0 ? resolved.primaryRange?.startColumn : undefined
-        bigQueryCost.previewStatement(tabId, resolved.effectiveSql, resolved.lineMap, startColumn)
+      if (resolved && resolved.found && !resolved.fallbackToBatch && resolved.effectiveSql.trim() && resolved.dialect === 'bigquery') {
+        bigQueryCost.previewStatement(tabId, resolved.effectiveSql, resolved.lineMap, resolved.primaryRange?.startColumn)
       } else {
         bigQueryCost.clearStatementPreview(tabId)
       }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Varia.Backend.BigQuery;
 using Varia.Backend.Language;
@@ -19,7 +20,9 @@ static class StatementScopeChecks
         await BigQueryStatementsAndDeclareVsParamAsync(check);
         await BigQueryTempFunctionsAndTempTablesAsync(check);
         LineMapAndErrorTranslation(check);
+        await ResultNameMarkersAndLineMapAsync(check);
         await AdversarialRegressionChecksAsync(check);
+        await ScalingAndCancellationChecksAsync(check);
         await RpcDispatchAndValidationAsync(check);
     }
 
@@ -112,34 +115,190 @@ static class StatementScopeChecks
 
     private static async Task TsqlTempTablesAndNonReplayableDmlAsync(Action<bool, string> check)
     {
-        var sql = string.Join("\n",
+        // Session-scoped #temp tables stay executable (never replayed) with a calm note citing creation line.
+        var tempOnlySql = string.Join("\n",
         [
             "CREATE TABLE #orders (Id INT);",
             "INSERT INTO #orders VALUES (1);",
-            "DECLARE @t TABLE (Id INT);",
-            "INSERT INTO @t VALUES (2);",
-            "DECLARE @dyn INT = 0;",
-            "IF 1 = 1 SET @dyn = 5;",
-            "SELECT o.Id, t.Id, @dyn FROM #orders o CROSS JOIN @t t;"
+            "SELECT o.Id FROM #orders o;"
         ]);
-
-        var resolved = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(sql, Line: 7, Column: 10, Dialect: Providers.SqlServer), CancellationToken.None);
-        check(resolved.Found, "tsql temp/dml: resolved");
-        check(!resolved.EffectiveSql.Contains("CREATE TABLE #orders", StringComparison.Ordinal), "tsql temp/dml: never replays CREATE TABLE #orders");
-        check(!resolved.EffectiveSql.Contains("INSERT INTO #orders", StringComparison.Ordinal), "tsql temp/dml: never replays INSERT INTO #orders");
-        check(!resolved.EffectiveSql.Contains("INSERT INTO @t", StringComparison.Ordinal), "tsql temp/dml: never replays INSERT INTO @t");
-        check(!resolved.EffectiveSql.Contains("IF 1 = 1", StringComparison.Ordinal), "tsql temp/dml: never replays conditional SET inside IF");
-        check(resolved.EffectiveSql.Contains("DECLARE @t TABLE (Id INT);", StringComparison.Ordinal), "tsql temp/dml: includes pure DECLARE @t TABLE");
-        check(resolved.EffectiveSql.Contains("DECLARE @dyn INT = 0;", StringComparison.Ordinal), "tsql temp/dml: includes unconditional DECLARE @dyn");
-        check(resolved.Notes.Any(n => n.Contains("Uses #orders from line 1", StringComparison.Ordinal)), "tsql temp/dml: reports calm #orders note with line 1");
-        check(resolved.Notes.Any(n => n.Contains("@t", StringComparison.Ordinal) && n.Contains("line 4", StringComparison.Ordinal)), "tsql temp/dml: reports @t DML not replayed note");
-        check(resolved.Notes.Any(n => n.Contains("@dyn", StringComparison.Ordinal) && n.Contains("line 6", StringComparison.Ordinal)), "tsql temp/dml: reports conditional @dyn assignment note");
+        var tempRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(tempOnlySql, Line: 3, Column: 10, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(tempRes.Found, "tsql temp: resolved");
+        check(!tempRes.EffectiveSql.Contains("CREATE TABLE #orders", StringComparison.Ordinal), "tsql temp: never replays CREATE TABLE #orders");
+        check(!tempRes.EffectiveSql.Contains("INSERT INTO #orders", StringComparison.Ordinal), "tsql temp: never replays INSERT INTO #orders");
+        check(tempRes.Notes.Any(n => n.Contains("Uses #orders from line 1", StringComparison.Ordinal)), "tsql temp: reports calm #orders note with line 1");
 
         // SELECT ... INTO #tmp must also never be replayed and must report line number.
         var selectInto = "SELECT 1 AS Id INTO #stage;\nSELECT * FROM #stage;";
         var intoResolved = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(selectInto, Line: 2, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
-        check(!intoResolved.EffectiveSql.Contains("INTO #stage", StringComparison.Ordinal), "tsql select-into: never replays SELECT INTO #stage");
+        check(intoResolved.Found && !intoResolved.EffectiveSql.Contains("INTO #stage", StringComparison.Ordinal), "tsql select-into: never replays SELECT INTO #stage");
         check(intoResolved.Notes.Any(n => n.Contains("Uses #stage from line 1", StringComparison.Ordinal)), "tsql select-into: reports calm #stage note");
+
+        // Conditional @dyn assignment inside IF MUST fail closed (never hoist stale DECLARE @dyn = 0).
+        var dynSql = string.Join("\n",
+        [
+            "DECLARE @dyn INT = 0;",
+            "IF 1 = 1 SET @dyn = 5;",
+            "SELECT @dyn;"
+        ]);
+        var dynRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(dynSql, Line: 3, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!dynRes.Found && string.IsNullOrEmpty(dynRes.EffectiveSql), "tsql @dyn: fails closed instead of hoisting stale DECLARE @dyn = 0");
+        check(dynRes.Notes.Any(n => n.Contains("@dyn", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "tsql @dyn: refusal names @dyn and line 2");
+
+        // Repro #1a: DELETE with dynamic SET @keep = (SELECT ...) MUST fail closed (never delete every row with stale '9999-12-31').
+        var staleDeleteSql = string.Join("\n",
+        [
+            "DECLARE @keep date = '9999-12-31';",
+            "SET @keep = (SELECT MIN(d) FROM dbo.Archive);",
+            "DELETE FROM dbo.Orders WHERE d < @keep;"
+        ]);
+        var staleDeleteRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(staleDeleteSql, Line: 3, Column: 10, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!staleDeleteRes.Found && string.IsNullOrEmpty(staleDeleteRes.EffectiveSql), "tsql stale DELETE: fails closed instead of hoisting stale @keep");
+        check(staleDeleteRes.Notes.Any(n => n.Contains("@keep", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "tsql stale DELETE: refusal names @keep and line 2");
+
+        // Repro #1b: DELETE against a table variable populated by INSERT MUST fail closed (never run against empty @keep).
+        var tableVarDeleteSql = string.Join("\n",
+        [
+            "DECLARE @keep TABLE (Id INT);",
+            "INSERT INTO @keep VALUES (1);",
+            "DELETE FROM dbo.Orders WHERE Id NOT IN (SELECT Id FROM @keep);"
+        ]);
+        var tableVarDeleteRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(tableVarDeleteSql, Line: 3, Column: 10, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!tableVarDeleteRes.Found && string.IsNullOrEmpty(tableVarDeleteRes.EffectiveSql), "tsql table-var DELETE: fails closed instead of running against empty @keep");
+        check(tableVarDeleteRes.Notes.Any(n => n.Contains("@keep", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "tsql table-var DELETE: refusal names @keep and line 2");
+
+        // Aliased UPDATE on a table variable also fails closed.
+        var aliasedTblSql = string.Join("\n",
+        [
+            "DECLARE @t TABLE (Id INT);",
+            "UPDATE a SET Id = 2 FROM @t a;",
+            "SELECT * FROM @t;"
+        ]);
+        var aliasedTblRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(aliasedTblSql, Line: 3, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!aliasedTblRes.Found && aliasedTblRes.Notes.Any(n => n.Contains("@t", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)),
+            "tsql aliased table-var UPDATE: fails closed naming @t and line 2");
+
+        // Repro #1c: DELETE with SELECT @id = ... assignment MUST fail closed (never run with @id NULL matching every row).
+        var selectAssignDeleteSql = string.Join("\n",
+        [
+            "DECLARE @id INT;",
+            "SELECT @id = MAX(OrderId) FROM dbo.T;",
+            "DELETE FROM dbo.T WHERE @id IS NULL OR OrderId = @id;"
+        ]);
+        var selectAssignRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(selectAssignDeleteSql, Line: 3, Column: 10, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!selectAssignRes.Found && string.IsNullOrEmpty(selectAssignRes.EffectiveSql), "tsql select-assign DELETE: fails closed instead of running with NULL @id");
+        check(selectAssignRes.Notes.Any(n => n.Contains("@id", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "tsql select-assign DELETE: refusal names @id and line 2");
+
+        // BigQuery stale variable DELETE (subquery SET and conditional IF ... SET) MUST also fail closed.
+        var bqStaleDelete = string.Join("\n",
+        [
+            "DECLARE keep DATE DEFAULT DATE '9999-12-31';",
+            "SET keep = (SELECT MIN(d) FROM ds.archive);",
+            "DELETE FROM ds.orders WHERE d < keep;"
+        ]);
+        var bqStaleRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqStaleDelete, Line: 3, Column: 10, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!bqStaleRes.Found && string.IsNullOrEmpty(bqStaleRes.EffectiveSql), "bq stale DELETE: fails closed instead of hoisting stale keep");
+        check(bqStaleRes.Notes.Any(n => n.Contains("keep", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "bq stale DELETE: refusal names keep and line 2");
+
+        var bqCondDelete = string.Join("\n",
+        [
+            "DECLARE keep DATE DEFAULT DATE '9999-12-31';",
+            "IF TRUE THEN SET keep = DATE '2025-01-01'; END IF;",
+            "DELETE FROM ds.orders WHERE d < keep;"
+        ]);
+        var bqCondRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqCondDelete, Line: 3, Column: 10, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!bqCondRes.Found && string.IsNullOrEmpty(bqCondRes.EffectiveSql), "bq conditional SET DELETE: fails closed instead of hoisting stale keep");
+        check(bqCondRes.Notes.Any(n => n.Contains("keep", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "bq conditional SET DELETE: refusal names keep and line 2");
+
+        // C1: T-SQL OUTPUT ... INTO @tableVar populates @keep and MUST fail closed.
+        var outputIntoSql = string.Join("\n",
+        [
+            "DECLARE @keep TABLE (Id INT);",
+            "UPDATE dbo.Orders SET Flag = 1 OUTPUT inserted.Id INTO @keep WHERE Status = 'New';",
+            "DELETE FROM dbo.Orders WHERE Id NOT IN (SELECT Id FROM @keep);"
+        ]);
+        var outputIntoRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(outputIntoSql, Line: 3, Column: 10, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!outputIntoRes.Found && string.IsNullOrEmpty(outputIntoRes.EffectiveSql), "C1 tsql OUTPUT INTO @keep: fails closed");
+        check(outputIntoRes.Notes.Any(n => n.Contains("@keep", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "C1 tsql OUTPUT INTO @keep: refusal names @keep and line 2");
+
+        // C2a: T-SQL UPDATE ... SET @v = Col (AssignmentSetClause) MUST fail closed.
+        var updateAssignSql = string.Join("\n",
+        [
+            "DECLARE @v INT = 0;",
+            "UPDATE dbo.T SET @v = Col WHERE Id = 1;",
+            "DELETE FROM dbo.Orders WHERE Id > @v;"
+        ]);
+        var updateAssignRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(updateAssignSql, Line: 3, Column: 10, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!updateAssignRes.Found && string.IsNullOrEmpty(updateAssignRes.EffectiveSql), "C2a tsql UPDATE SET @v = Col: fails closed");
+        check(updateAssignRes.Notes.Any(n => n.Contains("@v", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "C2a tsql UPDATE SET @v = Col: refusal names @v and line 2");
+
+        // C2b: T-SQL EXEC @rc = dbo.MyProc (ExecuteSpecification.Variable) MUST fail closed.
+        var execReturnSql = string.Join("\n",
+        [
+            "DECLARE @rc INT = 0;",
+            "EXEC @rc = dbo.CheckReady;",
+            "DELETE FROM dbo.Orders WHERE @rc = 0;"
+        ]);
+        var execReturnRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(execReturnSql, Line: 3, Column: 10, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!execReturnRes.Found && string.IsNullOrEmpty(execReturnRes.EffectiveSql), "C2b tsql EXEC @rc = proc: fails closed");
+        check(execReturnRes.Notes.Any(n => n.Contains("@rc", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "C2b tsql EXEC @rc = proc: refusal names @rc and line 2");
+
+        // C3: BigQuery CALL ds.proc(keep) (OUT/INOUT argument) MUST fail closed.
+        var bqCallSql = string.Join("\n",
+        [
+            "DECLARE keep DATE DEFAULT DATE '9999-12-31';",
+            "CALL ds.compute_cutoff(keep);",
+            "DELETE FROM ds.orders WHERE d < keep;"
+        ]);
+        var bqCallRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqCallSql, Line: 3, Column: 10, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!bqCallRes.Found && string.IsNullOrEmpty(bqCallRes.EffectiveSql), "C3 bq CALL proc(keep): fails closed");
+        check(bqCallRes.Notes.Any(n => n.Contains("keep", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "C3 bq CALL proc(keep): refusal names keep and line 2");
+
+        // H4: BigQuery mixed tuple SET (@@time_zone, x) = ('UTC', 2) fails closed when includeBatchSetPreamble=false, succeeds when true.
+        var bqMixedTuple = string.Join("\n",
+        [
+            "DECLARE x INT64 DEFAULT 1;",
+            "SET (@@time_zone, x) = ('UTC', 2);",
+            "SELECT x;"
+        ]);
+        var h4Off = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqMixedTuple, Line: 3, Column: 5, Dialect: Providers.BigQuery, IncludeBatchSetPreamble: false), CancellationToken.None);
+        check(!h4Off.Found && h4Off.Notes.Any(n => n.Contains("x", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)),
+            "H4 bq mixed tuple SET with includeBatchSetPreamble=false: fails closed naming x and line 2");
+        var h4On = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqMixedTuple, Line: 3, Column: 5, Dialect: Providers.BigQuery, IncludeBatchSetPreamble: true), CancellationToken.None);
+        check(h4On.Found && h4On.EffectiveSql.Contains("SET (@@time_zone, x)", StringComparison.Ordinal),
+            "H4 bq mixed tuple SET with includeBatchSetPreamble=true: includes mixed tuple SET");
+
+        // H5: Session-dependent built-ins (T-SQL SCOPE_IDENTITY(), @@ROWCOUNT; BigQuery @@row_count, ds.my_udf()) are impure and fail closed.
+        var h5ScopeId = "DECLARE @id INT = SCOPE_IDENTITY();\nSELECT @id;";
+        var h5a = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(h5ScopeId, Line: 2, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!h5a.Found && h5a.Notes.Any(n => n.Contains("@id", StringComparison.Ordinal) && n.Contains("line 1", StringComparison.Ordinal)),
+            "H5 tsql SCOPE_IDENTITY(): fails closed");
+
+        var h5RowCount = "DECLARE @n INT = 0;\nSET @n = @@ROWCOUNT;\nSELECT @n;";
+        var h5b = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(h5RowCount, Line: 3, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!h5b.Found && h5b.Notes.Any(n => n.Contains("@n", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)),
+            "H5 tsql @@ROWCOUNT: fails closed");
+
+        var h5BqSysVar = "DECLARE n INT64 DEFAULT @@row_count;\nSELECT n;";
+        var h5c = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(h5BqSysVar, Line: 2, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!h5c.Found && h5c.Notes.Any(n => n.Contains("n", StringComparison.Ordinal) && n.Contains("line 1", StringComparison.Ordinal)),
+            "H5 bq @@row_count: fails closed");
+
+        var h5BqUdf = "DECLARE v INT64 DEFAULT ds.my_udf(1);\nSELECT v;";
+        var h5d = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(h5BqUdf, Line: 2, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!h5d.Found && h5d.Notes.Any(n => n.Contains("v", StringComparison.Ordinal) && n.Contains("line 1", StringComparison.Ordinal)),
+            "H5 bq qualified UDF ds.my_udf(): fails closed");
+
+        // M8: BigQuery UPDATE tbl SET col = ... does NOT trigger a false-positive variable assignment on a same-named DECLARE variable.
+        var m8Sql = string.Join("\n",
+        [
+            "DECLARE status STRING DEFAULT 'open';",
+            "UPDATE ds.orders SET status = 'closed' WHERE id = 1;",
+            "SELECT status;"
+        ]);
+        var m8Res = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(m8Sql, Line: 3, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(m8Res.Found && m8Res.EffectiveSql.Contains("DECLARE status", StringComparison.Ordinal) && !m8Res.EffectiveSql.Contains("UPDATE ds.orders", StringComparison.Ordinal),
+            "M8 bq UPDATE ... SET status: does not false-positive against DECLARE status");
     }
 
     private static async Task TsqlControlFlowAndRoutineGuardsAsync(Action<bool, string> check)
@@ -230,7 +389,7 @@ static class StatementScopeChecks
             "SELECT compute(id) FROM scratch;"
         ]);
 
-        // Default (includeTempTables = false): DECLARE emitted FIRST before CREATE TEMP FUNCTIONs; CREATE TEMP TABLE NOT prepended, note emitted.
+        // DECLARE emitted FIRST before CREATE TEMP FUNCTIONs; CREATE TEMP TABLE is never prepended and emits a calm note.
         var res = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(sql, Line: 5, Column: 10, Dialect: Providers.BigQuery), CancellationToken.None);
         check(res.Found, "bq temp: resolved");
         check(res.PreambleRanges.Count == 3, "bq temp: includes helper, base_val, compute (transitively)");
@@ -245,10 +404,6 @@ static class StatementScopeChecks
         check(QueryMessages.TranslateLine(res.LineMap, 2) == 1, "bq temp lineMap: eff line 2 -> source line 1 (helper)");
         check(QueryMessages.TranslateLine(res.LineMap, 3) == 3, "bq temp lineMap: eff line 3 -> source line 3 (compute)");
         check(QueryMessages.TranslateLine(res.LineMap, 4) == 5, "bq temp lineMap: eff line 4 -> source line 5 (SELECT)");
-
-        // Opt-in includeTempTables = true includes CREATE TEMP TABLE scratch.
-        var withTemp = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(sql, Line: 5, Column: 10, Dialect: Providers.BigQuery, IncludeTempTables: true), CancellationToken.None);
-        check(withTemp.EffectiveSql.Contains("CREATE TEMP TABLE scratch", StringComparison.Ordinal), "bq temp: opt-in includeTempTables prepends CREATE TEMP TABLE");
     }
 
     private static void LineMapAndErrorTranslation(Action<bool, string> check)
@@ -306,10 +461,92 @@ static class StatementScopeChecks
         catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { threwUnordered = true; }
         check(threwUnordered, "lineMap H4: ValidateLineMap rejects non-ascending effective ranges");
 
-        // M3: EditorPositions shifts column on effective line 1 when startColumn > 1 is supplied with lineMap.
+        // M3: EditorPositions shifts column on effective line 1 when startColumn > 1 is supplied with lineMap without SourceStartColumn.
         var colMap = new List<LineMapSegment> { new(1, 12, 2) };
         var colRewritten = SqlService.EditorPositions("Syntax error at [1:5]; detail at [2:3]", 1, 10, out var colFirstLine, colMap);
         check(colRewritten == "Syntax error at [12:14]; detail at [13:3]" && colFirstLine == 12, "lineMap M3: EditorPositions applies startColumn on effective line 1");
+
+        // Mid-line column mapping when preambles are hoisted (BigQuery single-line DECLARE + SELECT repro):
+        // "DECLARE x INT64 DEFAULT 1; SELECT x + undefined_col;" -> SELECT starts at col 28, error at [2:12] maps to [1:39], while [1:5] stays [1:5].
+        var bqInline = "DECLARE x INT64 DEFAULT 1; SELECT x + undefined_col;";
+        var bqInlineRes = GoogleSqlScanner.ResolveStatement(bqInline, line: 1, column: 35);
+        check(bqInlineRes.Found && bqInlineRes.LineMap.Count == 2
+            && bqInlineRes.LineMap[0].SourceStartColumn == 1
+            && bqInlineRes.LineMap[1].SourceStartColumn == 28,
+            "lineMap mid-line: BigQuery emits sourceStartColumn 1 and 28 for same-line DECLARE + SELECT");
+        var midLineRewritten = SqlService.EditorPositions("Unrecognized name: undefined_col at [2:12]; decl at [1:5]", 1, 28, out var midLineFirst, bqInlineRes.LineMap);
+        check(midLineRewritten == "Unrecognized name: undefined_col at [1:39]; decl at [1:5]" && midLineFirst == 1,
+            "lineMap mid-line: EditorPositions maps [2:12] -> [1:39] and keeps [1:5] -> [1:5]");
+    }
+
+    private static async Task ResultNameMarkersAndLineMapAsync(Action<bool, string> check)
+    {
+        // T-SQL preserves directly preceding /* #Name=... */ and -- #Name=... markers and maps ResultNamePlan lines through LineMap.
+        var tsqlNamed = string.Join("\n",
+        [
+            "DECLARE @x INT = 42;",
+            "SELECT 1 AS Ignored;",
+            "",
+            "/* #Name=\"Open orders\" */",
+            "SELECT @x AS Orders;",
+            "-- #Name=\"Second\"",
+            "SELECT 2 AS Two;"
+        ]);
+        var tsqlRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(tsqlNamed, Line: 5, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(tsqlRes.Found && tsqlRes.EffectiveSql.Contains("/* #Name=\"Open orders\" */", StringComparison.Ordinal),
+            "tsql #Name: preserves preceding block marker comment");
+        check(!tsqlRes.EffectiveSql.Contains("Second", StringComparison.Ordinal),
+            "tsql #Name: does not pull following statement's marker");
+        var parsedBatches = SqlScript.Parse(tsqlRes.EffectiveSql, sourceStartLine: 1);
+        var plan = await ResultNamePlan.BuildAsync(parsedBatches[0], sourceStartLine: 1, CancellationToken.None, tsqlRes.LineMap);
+        check(plan is { Slots.Count: 1 } && plan.Slots[0].Name == "Open orders" && plan.Slots[0].Line == 4,
+            "tsql #Name: ResultNamePlan binds 'Open orders' and maps marker line to source line 4 via LineMap");
+
+        // T-SQL single-line -- #Name=... marker on second statement and /* #Name=... */ before ;WITH CTE.
+        var tsqlLineMarker = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(tsqlNamed, Line: 7, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(tsqlLineMarker.Found && tsqlLineMarker.EffectiveSql.Contains("-- #Name=\"Second\"", StringComparison.Ordinal),
+            "tsql #Name: preserves preceding -- #Name line marker");
+
+        var tsqlCteNamed = "SELECT 1\n/* #Name=\"CTE Result\" */\n;WITH c AS (SELECT 2 AS v) SELECT v FROM c;";
+        var tsqlCteRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(tsqlCteNamed, Line: 3, Column: 15, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(tsqlCteRes.Found && tsqlCteRes.EffectiveSql.Contains("/* #Name=\"CTE Result\" */", StringComparison.Ordinal),
+            "tsql #Name: preserves marker directly before ;WITH CTE");
+
+        // BigQuery preserves directly preceding #Name marker and maps BigQueryResultNamePlan lines through LineMap.
+        var bqNamed = string.Join("\n",
+        [
+            "DECLARE target_day DATE DEFAULT DATE '2026-01-01';",
+            "SELECT 1 AS ignored;",
+            "",
+            "/* #Name=\"Daily totals\" */",
+            "SELECT target_day AS d;"
+        ]);
+        var bqRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqNamed, Line: 5, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(bqRes.Found && bqRes.EffectiveSql.Contains("/* #Name=\"Daily totals\" */", StringComparison.Ordinal),
+            "bq #Name: preserves preceding block marker comment");
+        var bqPlan = BigQueryResultNamePlan.Build(bqRes.EffectiveSql, sourceStartLine: 1, bqRes.LineMap);
+        check(bqPlan is { Slots.Count: 1 }
+            && bqPlan.Slots[0].Name == "Daily totals"
+            && bqPlan.Slots[0].MarkerLine == 4
+            && bqPlan.Slots[0].EditorLine == 5
+            && bqPlan.Slots[0].StartLine == 3,
+            "bq #Name: BigQueryResultNamePlan maps MarkerLine=4 & EditorLine=5 via LineMap while keeping submitted StartLine=3");
+
+        // M7: Trailing #Name on previous statement's line (separated by blank line / unrelated comment) must NOT be stolen in either dialect.
+        var trailingMarkerSql = "SELECT 1; -- #Name=\"Wrong\"\n\n-- unrelated\nSELECT 2;";
+        var m7Tsql = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(trailingMarkerSql, Line: 4, Column: 4, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(m7Tsql.Found && !m7Tsql.EffectiveSql.Contains("Wrong", StringComparison.Ordinal) && m7Tsql.EffectiveSql == "SELECT 2;",
+            "M7 tsql #Name: does not steal trailing #Name from previous statement's line or cross unrelated comment");
+
+        var m7Bq = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(trailingMarkerSql, Line: 4, Column: 4, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(m7Bq.Found && !m7Bq.EffectiveSql.Contains("Wrong", StringComparison.Ordinal) && m7Bq.EffectiveSql == "SELECT 2;",
+            "M7 bq #Name: does not steal trailing #Name from previous statement's line or cross unrelated comment");
+
+        // L9: Caret directly on a BigQuery /* #Name="Second" */ line above SELECT 2 resolves SELECT 2 (matching T-SQL), not SELECT 1.
+        var l9BqSql = "SELECT 1;\n/* #Name=\"Second\" */\nSELECT 2;";
+        var l9Bq = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(l9BqSql, Line: 2, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(l9Bq.Found && l9Bq.EffectiveSql.Contains("SELECT 2;", StringComparison.Ordinal) && !l9Bq.EffectiveSql.Contains("SELECT 1;", StringComparison.Ordinal),
+            "L9 bq #Name: caret on #Name comment line resolves following SELECT 2");
     }
 
     private static async Task AdversarialRegressionChecksAsync(Action<bool, string> check)
@@ -325,18 +562,18 @@ static class StatementScopeChecks
         check(c2b.Found && c2b.FallbackToBatch == true, "C2: caret on broken SELECT FROM before DELETE fails closed to FallbackBatch");
         check(c2b.EffectiveSql.Contains("SELECT FROM", StringComparison.Ordinal), "C2: brokenBefore fallback preserves full batch rather than isolating DELETE");
 
-        // H1: BigQuery DECLARE ... DEFAULT (SELECT ...) and SET x = (WITH ...) reject subqueries and emit advisory notes.
+        // H1: BigQuery DECLARE ... DEFAULT (SELECT ...) and SET x = (WITH ...) fail closed cleanly instead of dropping DECLARE / hoisting stale values.
         var bqImpureDecl = "DECLARE x INT64 DEFAULT (SELECT COUNT(*) FROM ds.t);\nSELECT x;";
         var h1a = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqImpureDecl, Line: 2, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
-        check(h1a.Found && h1a.PreambleRanges.Count == 0, "H1: BigQuery DECLARE DEFAULT (SELECT ...) is not replayed as pure preamble");
-        check(h1a.Notes.Any(n => n.Contains("x assigned at line 1 (not replayed)", StringComparison.Ordinal)), "H1: BigQuery impure DECLARE emits advisory note");
+        check(!h1a.Found && string.IsNullOrEmpty(h1a.EffectiveSql), "H1: BigQuery DECLARE DEFAULT (SELECT ...) fails closed cleanly");
+        check(h1a.Notes.Any(n => n.Contains("x", StringComparison.Ordinal) && n.Contains("line 1", StringComparison.Ordinal)), "H1: BigQuery impure DECLARE refusal names x and line 1");
 
         var bqImpureSet = "DECLARE y INT64;\nSET y = (WITH c AS (SELECT 1 AS v) SELECT v FROM c);\nSELECT y;";
         var h1b = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqImpureSet, Line: 3, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
-        check(h1b.Found && !h1b.EffectiveSql.Contains("WITH c AS", StringComparison.Ordinal), "H1: BigQuery SET with WITH/SELECT subquery is not replayed");
-        check(h1b.Notes.Any(n => n.Contains("y assigned at line 2 (not replayed)", StringComparison.Ordinal)), "H1: BigQuery impure SET emits advisory note");
+        check(!h1b.Found && string.IsNullOrEmpty(h1b.EffectiveSql), "H1: BigQuery SET with WITH/SELECT subquery fails closed cleanly");
+        check(h1b.Notes.Any(n => n.Contains("y", StringComparison.Ordinal) && n.Contains("line 2", StringComparison.Ordinal)), "H1: BigQuery impure SET refusal names y and line 2");
 
-        // Round 2 M1: Pure expressions containing FROM (EXTRACT, TRIM, SUBSTRING, IS DISTINCT FROM) ARE hoisted, while pipe subqueries `(FROM ...)` are rejected as impure.
+        // Round 2 M1: Pure expressions containing FROM (EXTRACT, TRIM, SUBSTRING, IS DISTINCT FROM) ARE hoisted, while pipe subqueries `(FROM ...)` fail closed.
         var bqExtract = "DECLARE yr INT64 DEFAULT EXTRACT(YEAR FROM CURRENT_DATE());\nSELECT yr;";
         var r2Pure = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqExtract, Line: 2, Column: 4, Dialect: Providers.BigQuery), CancellationToken.None);
         check(r2Pure.Found && r2Pure.PreambleRanges.Count == 1 && r2Pure.EffectiveSql.StartsWith("DECLARE yr", StringComparison.Ordinal),
@@ -344,33 +581,46 @@ static class StatementScopeChecks
 
         var bqPipeSubquery = "DECLARE n INT64 DEFAULT (FROM ds.t |> AGGREGATE COUNT(*));\nSELECT n;";
         var r2Impure = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(bqPipeSubquery, Line: 2, Column: 4, Dialect: Providers.BigQuery), CancellationToken.None);
-        check(r2Impure.Found && r2Impure.PreambleRanges.Count == 0 && r2Impure.Notes.Any(n => n.Contains("n assigned at line 1 (not replayed)", StringComparison.Ordinal)),
-            "R2 M1: BigQuery DECLARE DEFAULT (FROM ds.t |> ...) pipe subquery is rejected as impure with note");
+        check(!r2Impure.Found && string.IsNullOrEmpty(r2Impure.EffectiveSql) && r2Impure.Notes.Any(n => n.Contains("n", StringComparison.Ordinal) && n.Contains("line 1", StringComparison.Ordinal)),
+            "R2 M1: BigQuery DECLARE DEFAULT (FROM ds.t |> ...) pipe subquery fails closed naming n and line 1");
 
-        // H3: 300 contiguous DECLARE statements exceed 256 preambleRanges even though coalesced lineMap has 1 segment -> must fall back cleanly.
-        var tsql300Lines = new List<string>(301);
+        // H3: 300 DECLAREs + unrelated DELETE + SELECT using all 300 MUST fail closed (Found=false, NEVER fall back to batch including DELETE!).
+        var tsql300Lines = new List<string>(302);
         var sumTerms = new List<string>(300);
         for (var i = 1; i <= 300; i++)
         {
             tsql300Lines.Add($"DECLARE @v{i} INT = {i};");
             sumTerms.Add($"@v{i}");
         }
+        tsql300Lines.Add("DELETE FROM dbo.T WHERE 1=0;");
         tsql300Lines.Add("SELECT " + string.Join(" + ", sumTerms) + ";");
-        var h3Tsql = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(string.Join("\n", tsql300Lines), Line: 301, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
-        check(h3Tsql.Found && h3Tsql.FallbackToBatch == true && h3Tsql.PreambleRanges.Count == 0 && h3Tsql.LineMap.Count <= QueryMessages.MaxLineMapSegments,
-            "H3: T-SQL 300 contiguous DECLAREs fall back instead of exceeding 256 preambleRanges");
+        var h3Tsql = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(string.Join("\n", tsql300Lines), Line: 302, Column: 5, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!h3Tsql.Found && !h3Tsql.FallbackToBatch && string.IsNullOrEmpty(h3Tsql.EffectiveSql) && h3Tsql.Notes.Any(n => n.Contains("256", StringComparison.Ordinal)),
+            "H3: T-SQL 300 DECLAREs + DELETE fails closed without including DELETE");
 
-        var bq300Lines = new List<string>(301);
+        var bq300Lines = new List<string>(302);
         var bqTerms = new List<string>(300);
         for (var i = 1; i <= 300; i++)
         {
             bq300Lines.Add($"DECLARE v{i} INT64 DEFAULT {i};");
             bqTerms.Add($"v{i}");
         }
+        bq300Lines.Add("DELETE FROM ds.t WHERE FALSE;");
         bq300Lines.Add("SELECT " + string.Join(" + ", bqTerms) + ";");
-        var h3Bq = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(string.Join("\n", bq300Lines), Line: 301, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
-        check(h3Bq.Found && h3Bq.FallbackToBatch == true && h3Bq.PreambleRanges.Count == 0 && h3Bq.LineMap.Count <= QueryMessages.MaxLineMapSegments,
-            "H3: BigQuery 300 contiguous DECLAREs fall back instead of exceeding 256 preambleRanges");
+        var h3Bq = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(string.Join("\n", bq300Lines), Line: 302, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
+        check(!h3Bq.Found && !h3Bq.FallbackToBatch && string.IsNullOrEmpty(h3Bq.EffectiveSql) && h3Bq.Notes.Any(n => n.Contains("256", StringComparison.Ordinal)),
+            "H3: BigQuery 300 DECLAREs + DELETE fails closed without including DELETE");
+
+        // Oversize T-SQL batch (> 262,144 chars) and deep parenthesis nesting (> 128) fail closed instead of running the full batch.
+        var oversizeBatch = new string(' ', ResultNames.MaxParseChars + 10) + "\nDELETE FROM dbo.T WHERE 1=0;\nSELECT 1;";
+        var oversizeRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(oversizeBatch, Line: 3, Column: 3, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!oversizeRes.Found && !oversizeRes.FallbackToBatch && string.IsNullOrEmpty(oversizeRes.EffectiveSql),
+            "H3: T-SQL oversize batch fails closed without running full batch");
+
+        var deepNesting = "SELECT " + new string('(', ResultNames.MaxParenDepth + 5) + "1" + new string(')', ResultNames.MaxParenDepth + 5) + ";\nDELETE FROM dbo.T WHERE 1=0;";
+        var deepRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(deepNesting, Line: 1, Column: 3, Dialect: Providers.SqlServer), CancellationToken.None);
+        check(!deepRes.Found && !deepRes.FallbackToBatch && string.IsNullOrEmpty(deepRes.EffectiveSql),
+            "H3: T-SQL deep parenthesis nesting fails closed without running full batch");
 
         // H5: SessionSet variable dependencies are hoisted in both T-SQL and BigQuery.
         var tsqlSessionVar = "DECLARE @rows INT = 10;\nSET ROWCOUNT @rows;\nSELECT 1;";
@@ -396,8 +646,8 @@ static class StatementScopeChecks
 
         var m2ImpureDecl = "DECLARE @a INT = (SELECT 1);\nSELECT @a;";
         var m2c = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(m2ImpureDecl, Line: 2, Column: 4, Dialect: Providers.SqlServer), CancellationToken.None);
-        check(m2c.Found && m2c.PreambleRanges.Count == 0 && m2c.Notes.Any(n => n.Contains("@a assigned at line 1 (not replayed)", StringComparison.Ordinal)),
-            "M2: impure T-SQL DECLARE emits advisory note");
+        check(!m2c.Found && string.IsNullOrEmpty(m2c.EffectiveSql) && m2c.Notes.Any(n => n.Contains("@a", StringComparison.Ordinal) && n.Contains("line 1", StringComparison.Ordinal)),
+            "M2: impure T-SQL DECLARE fails closed naming @a and line 1 (never causes Msg 137)");
 
         // M3: BigQuery temp.<fn>() qualified call hoists CREATE TEMP FUNCTION temp.<fn>.
         var m3TempFn = "CREATE TEMP FUNCTION temp.my_fn(x INT64) AS (x + 1);\nSELECT temp.my_fn(41);";
@@ -424,6 +674,35 @@ static class StatementScopeChecks
         var l1GoAt = "DECLARE @x INT = 1;\nSELECT 1 AS GO@x;\nGO@x\nSELECT @x;";
         var l1b = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(l1GoAt, Line: 3, Column: 1, Dialect: Providers.SqlServer), CancellationToken.None);
         check(l1b.Found, "L1: GO@x is not mistaken for a GO batch separator line");
+    }
+
+    private static async Task ScalingAndCancellationChecksAsync(Action<bool, string> check)
+    {
+        // Linear GoogleSQL worklist closure: 20,000 chained DECLAREs (~798 KB) must NOT blow up quadratically (previously 11-12 s).
+        var chain = new List<string>(20_001) { "DECLARE v0 INT64 DEFAULT 1;" };
+        for (var i = 1; i < 20_000; i++)
+            chain.Add($"DECLARE v{i} INT64 DEFAULT v{i - 1} + 1;");
+        chain.Add("SELECT v19999;");
+        var chainSql = string.Join("\n", chain);
+        var sw = Stopwatch.StartNew();
+        var chainRes = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(chainSql, Line: 20_001, Column: 5, Dialect: Providers.BigQuery), CancellationToken.None);
+        sw.Stop();
+        check(!chainRes.Found && !chainRes.FallbackToBatch && chainRes.Notes.Any(n => n.Contains("256", StringComparison.Ordinal)),
+            "perf bq: 20k chained DECLAREs fail closed cleanly at 256-segment cap");
+        check(sw.ElapsedMilliseconds < 2_000, $"perf bq: 20k chained DECLAREs finished in {sw.ElapsedMilliseconds} ms (< 2000 ms, linear worklist)");
+
+        // Cancellation token is honored immediately on both T-SQL and BigQuery.
+        using var cancelledCts = new CancellationTokenSource();
+        cancelledCts.Cancel();
+        var tsqlCancelled = false;
+        try { await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs("SELECT 1;", Line: 1, Column: 1, Dialect: Providers.SqlServer), cancelledCts.Token); }
+        catch (OperationCanceledException) { tsqlCancelled = true; }
+        check(tsqlCancelled, "perf cancel: T-SQL ResolveAsync honors CancellationToken");
+
+        var bqCancelled = false;
+        try { await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs("SELECT 1;", Line: 1, Column: 1, Dialect: Providers.BigQuery), cancelledCts.Token); }
+        catch (OperationCanceledException) { bqCancelled = true; }
+        check(bqCancelled, "perf cancel: BigQuery ResolveAsync honors CancellationToken");
     }
 
     private static async Task RpcDispatchAndValidationAsync(Action<bool, string> check)

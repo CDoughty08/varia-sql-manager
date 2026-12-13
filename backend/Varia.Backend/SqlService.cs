@@ -1801,9 +1801,10 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // earlyStops.
         if (!Register(args.QueryId, running)) throw new RequestException("DUPLICATE_QUERY", "This query is already running.");
         // Validate the whole script before opening a session or submitting any SQL.
+        var scriptStartLine = args.LineMap is { Count: > 0 } ? 1 : args.StartLine;
         List<SqlBatch> batches;
         var unbatched = new List<ResultMarker>();
-        try { batches = SqlScript.Parse(args.Sql, args.StartLine, unbatched); }
+        try { batches = SqlScript.Parse(args.Sql, scriptStartLine, unbatched); }
         catch
         {
             queries.TryRemove(new(args.QueryId, running));
@@ -2028,14 +2029,20 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             }
             connection.FireInfoMessageEventOnUserErrors = true;
             if (args.IncludeClientStatistics) statistics = new(connection);
-            foreach (var marker in unbatched.Where(marker => marker.Name is not null)) nameNotes.Add(ResultNames.Unbatched(marker));
+            foreach (var rawMarker in unbatched.Where(marker => marker.Name is not null))
+            {
+                var marker = args.LineMap is { Count: > 0 }
+                    ? rawMarker with { Line = QueryMessages.TranslateLine(args.LineMap, rawMarker.Line) ?? rawMarker.Line }
+                    : rawMarker;
+                nameNotes.Add(ResultNames.Unbatched(marker));
+            }
             namesBegun = true;
             for (var b = 0; b < batches.Count && failure is null; b++)
             {
                 batchNumber = b + 1;
                 var batch = batches[b];
                 // Parsed once, however often GO n repeats the batch; a batch without a marker is not parsed.
-                if (batch.Markers is { Count: > 0 } && await ResultNamePlan.BuildAsync(batch, args.StartLine, token) is { } namePlan)
+                if (batch.Markers is { Count: > 0 } && await ResultNamePlan.BuildAsync(batch, scriptStartLine, token, args.LineMap) is { } namePlan)
                 {
                     namePlans[b] = namePlan;
                     foreach (var note in namePlan.Notes) nameNotes.Add(note);

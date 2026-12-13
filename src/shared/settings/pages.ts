@@ -44,6 +44,7 @@ export const settingPages = [
     ]
   },
   { id: 'queryExecution', title: 'Query Execution' },
+  { id: 'queryExecution.general', providers: bothProviders, title: 'General', parent: 'queryExecution', layout: 'form', description: 'Statement-at-caret execution options shared by SQL Server and BigQuery.' },
   { id: 'queryExecution.sqlServer', title: 'SQL Server', parent: 'queryExecution' },
   { id: 'queryExecution.sqlServer.general', title: 'General', parent: 'queryExecution.sqlServer', layout: 'form' },
   { id: 'queryExecution.sqlServer.advanced', title: 'Advanced', parent: 'queryExecution.sqlServer', layout: 'form' },

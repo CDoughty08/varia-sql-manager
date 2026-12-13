@@ -59,7 +59,8 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
             var seg = lineMap[i];
             if (seg.EffectiveStartLine is < 1 or > MaxLineNumber
                 || seg.SourceStartLine is < 1 or > MaxLineNumber
-                || seg.LineCount is < 1 or > MaxLineNumber)
+                || seg.LineCount is < 1 or > MaxLineNumber
+                || (seg.SourceStartColumn is { } col && col is < 1 or > MaxLineNumber))
                 throw new RequestException("INVALID_PARAMS", "Line map segment bounds are out of range.");
             var effEnd = (long)seg.EffectiveStartLine + seg.LineCount - 1;
             var srcEnd = (long)seg.SourceStartLine + seg.LineCount - 1;
@@ -72,9 +73,19 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
     }
 
     /// <summary>Maps a 1-based line inside synthesized effective SQL back to its 1-based source editor line.</summary>
-    public static int? TranslateLine(IReadOnlyList<LineMapSegment>? lineMap, int effectiveLine)
+    public static int? TranslateLine(IReadOnlyList<LineMapSegment>? lineMap, int effectiveLine) =>
+        TranslatePosition(lineMap, effectiveLine, 1)?.Line;
+
+    /// <summary>Maps a 1-based (line, column) inside synthesized effective SQL back to its 1-based source editor position,
+    /// applying each segment's first-line <see cref="LineMapSegment.SourceStartColumn"/> offset (falling back to
+    /// <paramref name="fallbackFirstLineStartColumn"/> only when line 1's segment omits <c>SourceStartColumn</c>).</summary>
+    public static (int Line, int Column)? TranslatePosition(
+        IReadOnlyList<LineMapSegment>? lineMap,
+        int effectiveLine,
+        int effectiveColumn,
+        int fallbackFirstLineStartColumn = 1)
     {
-        if (lineMap is null || lineMap.Count == 0 || effectiveLine < 1) return null;
+        if (lineMap is null || lineMap.Count == 0 || effectiveLine < 1 || effectiveColumn < 1) return null;
         LineMapSegment? nearestBefore = null;
         for (var i = 0; i < lineMap.Count; i++)
         {
@@ -83,8 +94,16 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
             var segEnd = (long)seg.EffectiveStartLine + seg.LineCount - 1;
             if (effectiveLine >= seg.EffectiveStartLine && effectiveLine <= segEnd)
             {
-                var mapped = (long)seg.SourceStartLine + (effectiveLine - seg.EffectiveStartLine);
-                return mapped is > 0 and <= int.MaxValue ? (int)mapped : null;
+                var mappedLine = (long)seg.SourceStartLine + (effectiveLine - seg.EffectiveStartLine);
+                long mappedCol = effectiveColumn;
+                if (effectiveLine == seg.EffectiveStartLine)
+                {
+                    var segStartCol = seg.SourceStartColumn ?? (effectiveLine == 1 ? fallbackFirstLineStartColumn : 1);
+                    if (segStartCol > 1) mappedCol = (long)segStartCol + effectiveColumn - 1;
+                }
+                return mappedLine is > 0 and <= int.MaxValue && mappedCol is > 0 and <= int.MaxValue
+                    ? ((int)mappedLine, (int)mappedCol)
+                    : null;
             }
             if (segEnd < effectiveLine && (nearestBefore is null || seg.EffectiveStartLine > nearestBefore.EffectiveStartLine))
                 nearestBefore = seg;
@@ -92,9 +111,9 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
         if (nearestBefore is not null)
         {
             var clamped = (long)nearestBefore.SourceStartLine + nearestBefore.LineCount - 1;
-            return clamped is > 0 and <= int.MaxValue ? (int)clamped : null;
+            return clamped is > 0 and <= int.MaxValue ? ((int)clamped, effectiveColumn) : null;
         }
-        return lineMap[0].SourceStartLine is > 0 ? lineMap[0].SourceStartLine : null;
+        return lineMap[0].SourceStartLine is > 0 ? (lineMap[0].SourceStartLine, effectiveColumn) : null;
     }
 
     /// <summary>A script location only exists for a line in a submitted batch, not inside a stored procedure.</summary>

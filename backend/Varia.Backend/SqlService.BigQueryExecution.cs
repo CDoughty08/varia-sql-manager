@@ -51,11 +51,18 @@ internal sealed partial class SqlService
             var column = long.Parse(match.Groups["column"].Value, CultureInfo.InvariantCulture);
             if (line < 1 || column < 1) return match.Value;
             long editorLine;
-            if (lineMap is { Count: > 0 } && line <= int.MaxValue && QueryMessages.TranslateLine(lineMap, (int)line) is { } mappedLine)
-                editorLine = mappedLine;
+            long editorColumn;
+            if (lineMap is { Count: > 0 } && line <= int.MaxValue && column <= int.MaxValue
+                && QueryMessages.TranslatePosition(lineMap, (int)line, (int)column, startColumn) is { } mappedPos)
+            {
+                editorLine = mappedPos.Line;
+                editorColumn = mappedPos.Column;
+            }
             else
+            {
                 editorLine = startLine + line - 1;
-            var editorColumn = line == 1 ? startColumn + column - 1 : column;
+                editorColumn = line == 1 ? startColumn + column - 1 : column;
+            }
             if (editorLine > int.MaxValue || editorColumn > int.MaxValue) return match.Value;
             first ??= (int)editorLine;
             return "[" + editorLine.ToString(CultureInfo.InvariantCulture) + ":" + editorColumn.ToString(CultureInfo.InvariantCulture) + "]";
@@ -268,10 +275,10 @@ internal sealed partial class SqlService
         var scriptListedAll = true;
         var scriptListingFailed = false;
         var scriptHasChildren = false;
-        void PrepareNames(string? sql, int startLine)
+        void PrepareNames(string? sql, int startLine, IReadOnlyList<LineMapSegment>? lineMap = null)
         {
             if (namePlan is not null || attach?.Detached == true) return;
-            namePlan = BigQueryResultNamePlan.Build(sql, startLine);
+            namePlan = BigQueryResultNamePlan.Build(sql, startLine, lineMap);
             if (namePlan is null) return;
             foreach (var note in namePlan.Notes) nameNotes.Add(note);
             if (namePlan.Slots.Count > 0) nameBinder = new BigQueryResultNameBinder(namePlan);
@@ -492,7 +499,7 @@ internal sealed partial class SqlService
             else
             {
                 location = await TabLocationAsync(session, connection, dataset, token);
-                PrepareNames(args.Sql, args.StartLine);
+                PrepareNames(args.Sql, args.LineMap is { Count: > 0 } ? 1 : args.StartLine, args.LineMap);
             }
             var staleNoted = false;
             // An earlier run named the defaults and stopped before Varia read them: read them now, while this run holds the

@@ -9,6 +9,7 @@ export interface LineMapSegment {
   readonly effectiveStartLine: number
   readonly sourceStartLine: number
   readonly lineCount: number
+  readonly sourceStartColumn?: number
 }
 
 /** 1-based inclusive range in the source editor document for a resolved statement, preamble, or batch. */
@@ -27,7 +28,7 @@ export interface ResolveStatementParams {
   readonly dialect?: ProviderId
   readonly connectionId?: string
   readonly includeBatchSetPreamble?: boolean
-  readonly includeTempTables?: boolean
+  readonly requestId?: string
 }
 
 export interface ResolveStatementResult {
@@ -49,7 +50,8 @@ const lineInt = z.number().int().min(1).max(maxStatementLineNumber)
 export const lineMapSegmentSchema = z.object({
   effectiveStartLine: lineInt,
   sourceStartLine: lineInt,
-  lineCount: lineInt
+  lineCount: lineInt,
+  sourceStartColumn: lineInt.optional()
 }).strict()
 
 export const lineMapSchema = z.array(lineMapSegmentSchema).max(maxLineMapSegments).superRefine((segments, ctx) => {
@@ -95,18 +97,36 @@ export const resolveStatementResultSchema = z.object({
 
 /** Maps a 1-based line inside synthesized effective SQL back to its 1-based source editor line. */
 export function translateLineMap(lineMap: readonly LineMapSegment[] | undefined, effectiveLine: number): number | undefined {
-  if (!lineMap?.length || effectiveLine < 1) return undefined
+  return translateLineMapPosition(lineMap, effectiveLine, 1)?.line
+}
+
+/** Maps a 1-based (line, column) inside synthesized effective SQL back to its 1-based source editor position,
+ *  applying each segment's first-line `sourceStartColumn` offset. */
+export function translateLineMapPosition(
+  lineMap: readonly LineMapSegment[] | undefined,
+  effectiveLine: number,
+  effectiveColumn: number,
+  fallbackFirstLineStartColumn = 1
+): { readonly line: number; readonly column: number } | undefined {
+  if (!lineMap?.length || effectiveLine < 1 || effectiveColumn < 1) return undefined
   let nearestBefore: LineMapSegment | undefined
   for (const seg of lineMap) {
     if (seg.effectiveStartLine < 1 || seg.sourceStartLine < 1 || seg.lineCount < 1) continue
     const segEnd = seg.effectiveStartLine + seg.lineCount - 1
     if (effectiveLine >= seg.effectiveStartLine && effectiveLine <= segEnd) {
-      return seg.sourceStartLine + (effectiveLine - seg.effectiveStartLine)
+      const line = seg.sourceStartLine + (effectiveLine - seg.effectiveStartLine)
+      let column = effectiveColumn
+      if (effectiveLine === seg.effectiveStartLine) {
+        const segStartCol = seg.sourceStartColumn ?? (effectiveLine === 1 ? fallbackFirstLineStartColumn : 1)
+        if (segStartCol > 1) column = segStartCol + effectiveColumn - 1
+      }
+      return { line, column }
     }
     if (segEnd < effectiveLine && (!nearestBefore || seg.effectiveStartLine > nearestBefore.effectiveStartLine)) {
       nearestBefore = seg
     }
   }
-  if (nearestBefore) return nearestBefore.sourceStartLine + nearestBefore.lineCount - 1
-  return lineMap[0]?.sourceStartLine
+  if (nearestBefore) return { line: nearestBefore.sourceStartLine + nearestBefore.lineCount - 1, column: effectiveColumn }
+  const first = lineMap[0]
+  return first ? { line: first.sourceStartLine, column: effectiveColumn } : undefined
 }

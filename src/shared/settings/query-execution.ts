@@ -38,7 +38,7 @@ export const queryExecutionSettings = [
   },
   {
     key: 'queryExecution.statementAtCaret.withSelection',
-    page: 'queryExecution.sqlServer.general',
+    page: 'queryExecution.general',
     label: 'Execute Current Statement when text is selected',
     type: 'enum',
     default: 'runSelection',
@@ -52,7 +52,7 @@ export const queryExecutionSettings = [
   },
   {
     key: 'queryExecution.statementAtCaret.includeBatchSetPreamble',
-    page: 'queryExecution.sqlServer.general',
+    page: 'queryExecution.general',
     label: 'Include preceding USE and session SET options with current statement',
     type: 'boolean',
     default: true,

@@ -110,7 +110,7 @@ export function queryContribution(
         const tab = targetTab(args?.tabId)
         if (!tab || tab.multiMode) return
         if (!executesAttached(tab.id)) {
-          if (connectsFirst(tab.id)) events.emit({ type: 'query.connectRequested', tabId: tab.id })
+          if (connectsFirst(tab.id)) events.emit({ type: 'query.connectRequested', tabId: tab.id, mode: 'statement' })
           return
         }
         statementPreview?.clear()
@@ -122,15 +122,32 @@ export function queryContribution(
         if (choice.kind === 'selection') {
           return queries.execute(tab.id)
         }
+        if (choice.kind === 'cancelled') {
+          return
+        }
+        if (choice.kind === 'error') {
+          notifications?.notify({ severity: 'error', message: choice.message })
+          return
+        }
+        if (choice.kind === 'refused') {
+          notifications?.notify({ severity: 'warning', message: choice.message })
+          return
+        }
         if (choice.kind === 'empty') {
-          const text = documents.getModel(tab.id)?.getValue()
-          if (text?.trim()) notifications?.notify({ severity: 'info', message: 'No executable statement at the caret.' })
+          if (choice.hasText) notifications?.notify({ severity: 'info', message: 'No executable statement at the caret.' })
           return
         }
         const { resolved } = choice
+        if (resolved.fallbackToBatch) {
+          notifications?.notify({
+            severity: 'warning',
+            message: resolved.notes.join(' ') || 'Could not isolate the current statement. Select text or press F5 to run the full batch.'
+          })
+          return
+        }
         statementPreview.flashExecuted(tab.id, resolved)
         const startLine = resolved.primaryRange?.startLine ?? 1
-        const startColumn = resolved.preambleRanges.length === 0 ? (resolved.primaryRange?.startColumn ?? 1) : 1
+        const startColumn = resolved.primaryRange?.startColumn ?? 1
         return queries.execute(tab.id, undefined, undefined, {
           sql: resolved.effectiveSql,
           startLine,

@@ -15,6 +15,7 @@ export const statementPreviewPrimaryClass = 'varia-statement-preview-primary'
 export const statementPreviewPreambleClass = 'varia-statement-preview-preamble'
 export const statementExecFlashClass = 'varia-statement-exec-flash'
 export const statementExecFlashPreambleClass = 'varia-statement-exec-flash-preamble'
+export const statementPreviewHoldDelayMs = 300
 
 export interface StatementPreviewState {
   readonly tabId: string
@@ -29,7 +30,14 @@ export type StatementPreviewSnapshot = ReadonlyMap<string, StatementPreviewState
 export type StatementExecutionChoice =
   | { readonly kind: 'selection' }
   | { readonly kind: 'statement'; readonly resolved: ResolveStatementResult }
-  | { readonly kind: 'empty' }
+  | { readonly kind: 'refused'; readonly message: string; readonly resolved: ResolveStatementResult }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'error'; readonly message: string }
+  | { readonly kind: 'empty'; readonly hasText: boolean }
+
+type ResolveAtOutcome =
+  | { readonly ok: true; readonly result: ResolveStatementResult }
+  | { readonly ok: false; readonly message: string; readonly cancelled?: boolean }
 
 type PreviewEditor = Pick<
   Monaco.editor.IStandaloneCodeEditor,
@@ -37,8 +45,6 @@ type PreviewEditor = Pick<
   | 'getPosition'
   | 'getSelection'
   | 'hasTextFocus'
-  | 'onKeyDown'
-  | 'onKeyUp'
   | 'onDidBlurEditorWidget'
   | 'onMouseDown'
   | 'onMouseMove'
@@ -53,7 +59,7 @@ type PreviewEditor = Pick<
 
 export interface StatementPreviewDeps {
   readonly platform: Platform
-  readonly api: Partial<Pick<VariaApi, 'resolveStatement'>>
+  readonly api: Partial<Pick<VariaApi, 'resolveStatement' | 'languageCancel'>>
   readonly documents: Pick<DocumentService, 'get' | 'getModel' | 'getSnapshot' | 'editorOf' | 'subscribe'> & Partial<Pick<DocumentService, 'boundEditor'>>
   readonly connections?: Pick<ConnectionService, 'isLive'>
   readonly settings: { get<K extends SettingKey>(key: K): SettingValue<K> }
@@ -64,6 +70,7 @@ export interface StatementPreviewDeps {
   readonly queryBarHasFocus?: () => boolean
   readonly onPreviewChange?: (tabId: string, resolved: ResolveStatementResult | undefined) => void
   readonly flashDurationMs?: number
+  readonly holdDelayMs?: number
   readonly schedule?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   readonly cancelSchedule?: (handle: ReturnType<typeof setTimeout>) => void
 }
@@ -161,15 +168,16 @@ function buildPreviewState(tabId: string, resolved: ResolveStatementResult): Sta
 /**
  * Manages the Ctrl+Shift (⌘⇧ on macOS) statement-at-caret preview decorations, zero-shift QueryBar pill snapshot,
  * BigQuery dry-run preview notifications, and brief execution flash.
- * Receives key/blur signals strictly from KeybindingService and Monaco's editor.onKeyDown/onKeyUp (never raw DOM key listeners).
+ * Receives key/blur signals strictly from KeybindingService hooks (never standalone DOM or Monaco key listeners).
  */
 export class StatementPreviewService extends SnapshotStore<StatementPreviewSnapshot> implements Disposable {
   private disposed = false
   private armed = false
   private activeTabId?: string
   private activeKey?: string
-  private lastKeyDownEvent?: object
   private requestSeq = 0
+  private inflightRequestId?: string
+  private holdTimer?: ReturnType<typeof setTimeout>
   private previewHandle?: DecorationHandle
   private flashHandle?: DecorationHandle
   private flashTimer?: ReturnType<typeof setTimeout>
@@ -203,35 +211,47 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
   /** Whether Ctrl+Shift / ⌘⇧ preview is currently armed. */
   get isArmed(): boolean { return this.armed }
 
-  /** Called from KeybindingService's keyDown hook (never a standalone DOM keydown listener). */
+  /** Called from KeybindingService's keyDown hook (never a standalone DOM or Monaco keydown listener). */
   handleKeyDown(event: Pick<KeyDownEvent, 'key' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'> & { readonly repeat?: boolean }): void {
     if (this.disposed) return
-    if (event === this.lastKeyDownEvent) return
-    this.lastKeyDownEvent = event
     if (this.deps.modalOpen?.() || this.deps.menuOpen?.() || this.deps.quickInputOpen?.()) {
       this.clear()
       return
     }
     if (isStatementPreviewModifier(event, this.deps.platform)) {
-      if (event.repeat && this.armed) return
       if (isPreviewModifierKey(event.key, this.deps.platform)) {
-        this.armActive()
+        if (this.armed || this.holdTimer !== undefined) return
+        const delay = this.deps.holdDelayMs ?? statementPreviewHoldDelayMs
+        if (delay <= 0) {
+          this.armActive()
+        } else {
+          const schedule = this.deps.schedule ?? ((cb, ms) => setTimeout(cb, ms))
+          this.holdTimer = schedule(() => {
+            this.holdTimer = undefined
+            if (!this.disposed) this.armActive()
+          }, delay)
+        }
+        return
       }
+      // Any non-modifier key pressed while holding Ctrl+Shift (e.g. Z, K, F, P, Arrow, Enter) cancels the hold preview.
+      if (this.armed || this.holdTimer !== undefined) this.clear()
       return
     }
-    if (this.armed) this.clear()
+    if (this.armed || this.holdTimer !== undefined) this.clear()
   }
 
-  /** Called from KeybindingService's keyUp hook (never a standalone DOM keyup listener). */
+  /** Called from KeybindingService's keyUp hook (never a standalone DOM or Monaco keyup listener). */
   handleKeyUp(event: Pick<KeyDownEvent, 'key' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>): void {
-    if (this.disposed || !this.armed) return
+    if (this.disposed || (!this.armed && this.holdTimer === undefined)) return
     if (!isStatementPreviewModifier(event, this.deps.platform) || isPreviewModifierKey(event.key, this.deps.platform)) {
       this.clear()
     }
   }
 
-  /** Clears armed state, Monaco preview decorations, QueryBar pill preview, and BigQuery preview state. */
+  /** Clears pending hold timer, cancels any in-flight resolve, clears armed state, Monaco preview decorations, QueryBar pill preview, and BigQuery preview state. */
   clear(): void {
+    this.clearHoldTimer()
+    this.cancelInflight()
     this.armed = false
     this.activeKey = undefined
     this.requestSeq++
@@ -246,39 +266,16 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
     }
   }
 
-  /** Binds Monaco's own editor events so popout windows, mouse actions, wheel scrolling, and swallowed keyups clear cleanly. */
+  /** Binds non-keyboard Monaco editor lifecycle/pointer events so mouse actions, scrolling, blur, and content edits clear cleanly. */
   bindEditor(editor: PreviewEditor): Disposable {
     if (this.disposed) return { dispose: () => {} }
     this.boundEditors.add(editor)
     const subs: Disposable[] = [
-      editor.onKeyDown(event => {
-        const be = event.browserEvent
-        if (!be) return
-        if (be === this.lastKeyDownEvent) return
-        this.lastKeyDownEvent = be
-        if (this.deps.modalOpen?.() || this.deps.menuOpen?.() || this.deps.quickInputOpen?.()) {
-          this.clear()
-          return
-        }
-        if (isStatementPreviewModifier(be, this.deps.platform)) {
-          if (be.repeat && this.armed) return
-          if (isPreviewModifierKey(be.key, this.deps.platform)) this.armActive()
-        } else if (this.armed) {
-          this.clear()
-        }
-      }),
-      editor.onKeyUp(event => {
-        if (!this.armed) return
-        const be = event.browserEvent
-        if (!be || !isStatementPreviewModifier(be, this.deps.platform) || isPreviewModifierKey(be.key, this.deps.platform)) {
-          this.clear()
-        }
-      }),
-      editor.onDidBlurEditorWidget(() => { if (this.armed) this.clear() }),
-      editor.onMouseDown(() => { if (this.armed) this.clear() }),
-      editor.onDidScrollChange(() => { if (this.armed) this.clear() }),
+      editor.onDidBlurEditorWidget(() => { if (this.armed || this.holdTimer !== undefined) this.clear() }),
+      editor.onMouseDown(() => { if (this.armed || this.holdTimer !== undefined) this.clear() }),
+      editor.onDidScrollChange(() => { if (this.armed || this.holdTimer !== undefined) this.clear() }),
       editor.onMouseMove(event => {
-        if (!this.armed) return
+        if (!this.armed && this.holdTimer === undefined) return
         const be = event.event?.browserEvent
         if (!be || !isStatementPreviewModifier(be, this.deps.platform)) {
           this.clear()
@@ -289,11 +286,11 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
       }),
       editor.onDidChangeModelContent(() => {
         this.clearFlash()
-        if (this.armed) this.clear()
+        if (this.armed || this.holdTimer !== undefined) this.clear()
       }),
       editor.onDidChangeModel(() => {
         this.clearFlash()
-        if (this.armed) this.clear()
+        if (this.armed || this.holdTimer !== undefined) this.clear()
       })
     ]
     return {
@@ -324,14 +321,15 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
 
   /** Resolves what `query.executeStatementAtCaret` should execute for `tabId`, honoring `withSelection` and `includeBatchSetPreamble`. */
   async resolveForExecution(tabId: string): Promise<StatementExecutionChoice> {
-    if (this.disposed) return { kind: 'empty' }
+    if (this.disposed) return { kind: 'empty', hasText: false }
     const doc = this.deps.documents.get(tabId)
-    if (!doc || !isQueryDocument(doc) || doc.multiMode) return { kind: 'empty' }
+    if (!doc || !isQueryDocument(doc) || doc.multiMode) return { kind: 'empty', hasText: false }
     const editor = this.editorFor(tabId)
     const model = editor?.getModel() ?? this.deps.documents.getModel(tabId)
-    if (!model || model.isDisposed()) return { kind: 'empty' }
-    const sql = model.getValue()
-    if (!sql.trim()) return { kind: 'empty' }
+    if (!model || model.isDisposed()) return { kind: 'empty', hasText: false }
+    if (typeof model.getValueLength === 'function' && model.getValueLength() === 0) {
+      return { kind: 'empty', hasText: false }
+    }
 
     const withSelection = this.deps.settings.get('queryExecution.statementAtCaret.withSelection')
     const selection = editor?.getSelection()
@@ -340,8 +338,33 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
     }
 
     const position = editor?.getPosition() ?? { lineNumber: 1, column: 1 }
-    const resolved = await this.resolveAt(tabId, model, position.lineNumber, position.column)
-    if (!resolved || !resolved.found || !resolved.effectiveSql.trim()) return { kind: 'empty' }
+    const dialect: ProviderId = documentProvider(doc) === 'bigquery' ? 'bigquery' : 'sqlserver'
+    const includeBatchSetPreamble = this.deps.settings.get('queryExecution.statementAtCaret.includeBatchSetPreamble')
+    const cacheKey = `${model.getVersionId()}:${position.lineNumber}:${position.column}:${dialect}:${includeBatchSetPreamble}`
+    const cached = this.cache.get(tabId)
+    let sql: string | undefined
+    if (!cached || cached.key !== cacheKey) {
+      sql = model.getValue()
+      if (!sql.trim()) return { kind: 'empty', hasText: false }
+    }
+
+    const outcome = await this.resolveAt(tabId, model, position.lineNumber, position.column, sql)
+    if (!outcome.ok) return outcome.cancelled ? { kind: 'cancelled' } : { kind: 'error', message: outcome.message }
+    const resolved = outcome.result
+    if (!resolved.found) {
+      if (resolved.notes.length > 0 && resolved.summary !== 'No statement in this batch') {
+        return { kind: 'refused', message: resolved.notes.join(' '), resolved }
+      }
+      return { kind: 'empty', hasText: true }
+    }
+    if (resolved.fallbackToBatch) {
+      return {
+        kind: 'refused',
+        message: resolved.notes.join(' ') || 'Could not isolate the current statement. Select text or press F5 to run the full batch.',
+        resolved
+      }
+    }
+    if (!resolved.effectiveSql.trim()) return { kind: 'empty', hasText: true }
     return { kind: 'statement', resolved }
   }
 
@@ -375,17 +398,28 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
       return
     }
 
-    const sql = model.getValue()
-    if (!sql.trim()) { this.clear(); return }
+    if (typeof model.getValueLength === 'function' && model.getValueLength() === 0) {
+      this.clear()
+      return
+    }
 
     const position = editor.getPosition() ?? { lineNumber: 1, column: 1 }
     const dialect: ProviderId = documentProvider(doc) === 'bigquery' ? 'bigquery' : 'sqlserver'
     const includeBatchSetPreamble = this.deps.settings.get('queryExecution.statementAtCaret.includeBatchSetPreamble')
-    const requestKey = `${activeId}:${model.getVersionId()}:${position.lineNumber}:${position.column}:${dialect}:${includeBatchSetPreamble}`
+    const version = model.getVersionId()
+    const cacheKey = `${version}:${position.lineNumber}:${position.column}:${dialect}:${includeBatchSetPreamble}`
+    const requestKey = `${activeId}:${cacheKey}`
 
-    // Deduplicate identical in-flight or active preview requests (guards against OS key repeat and dual-hook firing).
+    // Deduplicate identical in-flight or active preview requests.
     if (this.armed && this.activeTabId === activeId && this.activeKey === requestKey) {
       return
+    }
+
+    const cached = this.cache.get(activeId)
+    let sql: string | undefined
+    if (!cached || cached.key !== cacheKey) {
+      sql = model.getValue()
+      if (!sql.trim()) { this.clear(); return }
     }
 
     this.armed = true
@@ -393,14 +427,15 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
     this.activeKey = requestKey
     const seq = ++this.requestSeq
 
-    void this.resolveAt(activeId, model, position.lineNumber, position.column).then(resolved => {
+    void this.resolveAt(activeId, model, position.lineNumber, position.column, sql).then(outcome => {
       if (this.disposed || !this.armed || this.requestSeq !== seq || this.activeTabId !== activeId) return
-      if (!resolved || !resolved.found || model.isDisposed()) {
+      if (!outcome.ok || !outcome.result.found || outcome.result.fallbackToBatch || model.isDisposed()) {
         this.clearPreviewDecorations()
         if (this.getSnapshot().size > 0) this.publish(new Map())
         this.deps.onPreviewChange?.(activeId, undefined)
         return
       }
+      const resolved = outcome.result
       this.clearPreviewDecorations()
       const decorations = buildDecorations(resolved, model, statementPreviewPrimaryClass, statementPreviewPreambleClass)
       if (decorations.length) this.previewHandle = applyDecorations(editor, decorations)
@@ -415,21 +450,26 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
     tabId: string,
     model: Monaco.editor.ITextModel,
     line: number,
-    column: number
-  ): Promise<ResolveStatementResult | undefined> {
+    column: number,
+    preReadSql?: string
+  ): Promise<ResolveAtOutcome> {
     const resolveStatement = this.deps.api.resolveStatement
-    if (!resolveStatement) return undefined
+    if (!resolveStatement) return { ok: false, message: 'Statement resolution is unavailable.' }
     const doc = this.deps.documents.get(tabId)
-    if (!doc || !isQueryDocument(doc)) return undefined
+    if (!doc || !isQueryDocument(doc)) return { ok: false, message: 'No active SQL query document.' }
     const dialect: ProviderId = documentProvider(doc) === 'bigquery' ? 'bigquery' : 'sqlserver'
     const includeBatchSetPreamble = this.deps.settings.get('queryExecution.statementAtCaret.includeBatchSetPreamble')
     const version = model.getVersionId()
     const key = `${version}:${line}:${column}:${dialect}:${includeBatchSetPreamble}`
     const cached = this.cache.get(tabId)
-    if (cached && cached.key === key) return cached.result
+    if (cached && cached.key === key) return { ok: true, result: cached.result }
 
-    const sql = model.getValue()
+    this.cancelInflight()
+    const sql = preReadSql ?? model.getValue()
     const liveConnectionId = doc.connectionId && this.deps.connections?.isLive(doc.connectionId) ? doc.connectionId : undefined
+    const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : undefined
+    if (requestId) this.inflightRequestId = requestId
+
     let response: ApiResult<ResolveStatementResult>
     try {
       response = await resolveStatement({
@@ -438,14 +478,41 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
         column,
         dialect,
         ...liveConnectionId ? { connectionId: liveConnectionId } : {},
-        includeBatchSetPreamble
+        includeBatchSetPreamble,
+        ...requestId ? { requestId } : {}
       })
-    } catch {
-      return undefined
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : 'Failed to resolve the current statement.'
+      return { ok: false, message }
+    } finally {
+      if (requestId && this.inflightRequestId === requestId) {
+        this.inflightRequestId = undefined
+      }
     }
-    if (!response.ok) return undefined
+    if (!response.ok) {
+      return {
+        ok: false,
+        message: response.error || 'Failed to resolve the current statement.',
+        cancelled: response.code === 'CANCELLED'
+      }
+    }
     this.cache.set(tabId, { key, result: response.value })
-    return response.value
+    return { ok: true, result: response.value }
+  }
+
+  private cancelInflight(): void {
+    const id = this.inflightRequestId
+    if (!id) return
+    this.inflightRequestId = undefined
+    void this.deps.api.languageCancel?.([id])?.catch?.(() => {})
+  }
+
+  private clearHoldTimer(): void {
+    if (this.holdTimer !== undefined) {
+      const cancel = this.deps.cancelSchedule ?? (h => clearTimeout(h))
+      cancel(this.holdTimer)
+      this.holdTimer = undefined
+    }
   }
 
   private clearPreviewDecorations(): void {

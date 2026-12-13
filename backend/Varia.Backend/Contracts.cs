@@ -907,7 +907,11 @@ internal sealed record ClassifiedStatement(
 internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe);
 /// <summary>Compact line-mapping segment translating effective (synthesized) SQL lines back to 1-based source editor lines.
 /// Bounded to <see cref="QueryMessages.MaxLineMapSegments"/> (256) segments in both Zod and C#.</summary>
-internal sealed record LineMapSegment(int EffectiveStartLine, int SourceStartLine, int LineCount);
+internal sealed record LineMapSegment(
+    int EffectiveStartLine,
+    int SourceStartLine,
+    int LineCount,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SourceStartColumn = null);
 /// <summary>1-based inclusive range in the source editor document for a resolved statement, preamble, or batch.</summary>
 internal sealed record StatementRange(
     int StartLine,
@@ -923,7 +927,7 @@ internal sealed record ResolveStatementArgs(
     string? Dialect = null,
     string? ConnectionId = null,
     bool IncludeBatchSetPreamble = true,
-    bool IncludeTempTables = false);
+    string? RequestId = null);
 internal sealed record ResolveStatementResult(
     string Dialect,
     bool Found,

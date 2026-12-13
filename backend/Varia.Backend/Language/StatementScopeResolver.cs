@@ -45,7 +45,7 @@ internal static class StatementScopeResolver
             : Providers.SqlServer;
 
         if (dialect == Providers.BigQuery)
-            return GoogleSqlScanner.ResolveStatement(args.Sql, args.Line, args.Column, args.IncludeBatchSetPreamble, args.IncludeTempTables);
+            return GoogleSqlScanner.ResolveStatement(args.Sql, args.Line, args.Column, args.IncludeBatchSetPreamble, cancellationToken);
 
         return await ResolveTsqlAsync(args.Sql, args.Line, args.Column, args.IncludeBatchSetPreamble, cancellationToken)
             .ConfigureAwait(false);
@@ -125,22 +125,22 @@ internal static class StatementScopeResolver
 
         if (targetBatch.Sql.Length > ResultNames.MaxParseChars)
         {
-            return FallbackBatch(targetBatch, batchRange, batchLineCount,
-                $"Batch exceeds the {ResultNames.MaxParseChars.ToString("N0", CultureInfo.InvariantCulture)}-character parse limit; executing enclosing batch.");
+            return Refused(Providers.SqlServer, "Batch exceeds statement resolver limit",
+                [$"Cannot isolate statement: batch exceeds the {ResultNames.MaxParseChars.ToString("N0", CultureInfo.InvariantCulture)}-character parse limit. Select the statement to execute or run the full batch."]);
         }
 
         if (targetBatch.ParenDepth > ResultNames.MaxParenDepth)
         {
-            return FallbackBatch(targetBatch, batchRange, batchLineCount,
-                $"Batch exceeds the maximum parenthesis nesting depth ({ResultNames.MaxParenDepth.ToString(CultureInfo.InvariantCulture)}); executing enclosing batch.");
+            return Refused(Providers.SqlServer, "Batch exceeds nesting depth limit",
+                [$"Cannot isolate statement: batch exceeds the maximum parenthesis nesting depth ({ResultNames.MaxParenDepth.ToString(CultureInfo.InvariantCulture)}). Select the statement to execute or run the full batch."]);
         }
 
         // Capture #temp table declarations from earlier GO batches as well so notes can cite them without crossing GO for preambles.
         var earlierBatchTemps = CollectTempTableDeclarationsBefore(batches, batchIndex);
 
-        return await ResultNames.OnParseThreadAsync(() =>
-                ResolveTsqlBatch(targetBatch, batchRange, batchLineCount, line, Math.Max(1, column), includeBatchSetPreamble, earlierBatchTemps, cancellationToken))
-            .WaitAsync(cancellationToken)
+        return await ResultNames.OnParseThreadAsync(
+                () => ResolveTsqlBatch(targetBatch, batchRange, batchLineCount, line, Math.Max(1, column), includeBatchSetPreamble, earlierBatchTemps, cancellationToken),
+                cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -171,22 +171,29 @@ internal static class StatementScopeResolver
         if (statements.Count == 0)
         {
             if (parseErrors.Count > 0)
-                return FallbackBatch(batch, batchRange, batchLineCount, "Syntax error prevents isolating a single statement; executing enclosing batch.");
+                return FallbackBatch(batch, batchRange, batchLineCount, "Syntax error prevents isolating a single statement. Fix the syntax error, select text, or run the full batch.");
             return Empty(Providers.SqlServer, "No statement in this batch");
         }
 
         var batchSql = batch.Sql;
         var relLine = docLine - batch.StartLine + 1;
         var spans = new List<TsqlStmtSpan>(statements.Count);
+        var minTokenIdx = 0;
+        var prevStmtEndLine = 0;
         for (var i = 0; i < statements.Count; i++)
-            spans.Add(ComputeTsqlSpan(statements[i], batchSql, batch.StartLine));
+        {
+            var (span, lastTokIdx) = ComputeTsqlSpan(statements[i], batchSql, batch.StartLine, minTokenIdx, prevStmtEndLine);
+            spans.Add(span);
+            if (lastTokIdx >= minTokenIdx) minTokenIdx = lastTokIdx + 1;
+            prevStmtEndLine = span.EndLine;
+        }
 
         var primaryIndex = FindCaretTsqlStatementIndex(spans, relLine, docColumn, batch.StartLine);
         var primaryStmt = statements[primaryIndex];
         var primarySpan = spans[primaryIndex];
         var notes = new List<string>();
 
-        // Fail closed to the enclosing batch whenever a parse error sits at the caret, inside/between primarySpan and caret,
+        // Fail closed whenever a parse error sits at the caret, inside/between primarySpan and caret,
         // or inside the enclosing inter-statement gap containing the caret (prevents silently executing an adjacent statement).
         if (parseErrors.Count > 0)
         {
@@ -208,7 +215,7 @@ internal static class StatementScopeResolver
                 return false;
             });
             if (blocksIsolation)
-                return FallbackBatch(batch, batchRange, batchLineCount, "Syntax error near caret prevents isolating a single statement; executing enclosing batch.");
+                return FallbackBatch(batch, batchRange, batchLineCount, "Syntax error near caret prevents isolating a single statement. Fix the syntax error, select text, or run the full batch.");
         }
 
         // Control-flow & routine/view safety guard: never strip enclosing guard or extract inner statements.
@@ -221,13 +228,14 @@ internal static class StatementScopeResolver
         var tempTableDeclLines = new Dictionary<string, int>(earlierBatchTemps, StringComparer.OrdinalIgnoreCase);
         var tableVarDmlLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var unreplayableVarAssignLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var impureDeclareLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var preambleInfos = new TsqlPreambleInfo[primaryIndex];
         var latestUseIndex = -1;
 
         for (var i = 0; i < primaryIndex; i++)
         {
+            if ((i & 0xFF) == 0) cancellationToken.ThrowIfCancellationRequested();
             var stmt = statements[i];
-            var span = spans[i];
             RecordTempTableCreations(stmt, batch.StartLine, tempTableDeclLines);
             RecordTableVarDml(stmt, batch.StartLine, tableVarDmlLines);
 
@@ -237,7 +245,12 @@ internal static class StatementScopeResolver
             if (info.Kind == TsqlPreambleKind.Use)
                 latestUseIndex = i;
             else if (info.Kind == TsqlPreambleKind.None)
-                RecordUnreplayableVarAssignments(stmt, batch.StartLine, unreplayableVarAssignLines);
+            {
+                if (stmt is DeclareVariableStatement declStmt)
+                    RecordImpureDeclare(declStmt, batch.StartLine, impureDeclareLines);
+                else
+                    RecordUnreplayableVarAssignments(stmt, batch.StartLine, unreplayableVarAssignLines);
+            }
         }
 
         // Collect referenced @variables and #temp tables in primary statement.
@@ -285,6 +298,11 @@ internal static class StatementScopeResolver
             foreach (var idx in candidates)
             {
                 if (!included.Add(idx)) continue;
+                if (included.Count > QueryMessages.MaxLineMapSegments)
+                {
+                    return Refused(Providers.SqlServer, "Statement preamble exceeds limit",
+                        [$"Cannot isolate statement: preamble exceeded {QueryMessages.MaxLineMapSegments} segments. Select the statements to execute or run the full batch."]);
+                }
                 foreach (var dep in preambleInfos[idx].ReferencedVars)
                 {
                     if (neededVars.Add(dep))
@@ -298,23 +316,31 @@ internal static class StatementScopeResolver
         // If a parse error sits before primarySpan and broke a preceding DECLARE/SET for any needed variable, fail closed.
         if (parseErrors.Count > 0 && parseErrors.Any(e => (batch.StartLine + Math.Max(1, e.Line) - 1) < primarySpan.StartLine))
         {
-            var unresolvedVar = neededVars.Any(v => !providersByVar.ContainsKey(v) && !unreplayableVarAssignLines.ContainsKey(v));
+            var unresolvedVar = neededVars.Any(v => !providersByVar.ContainsKey(v) && !unreplayableVarAssignLines.ContainsKey(v) && !impureDeclareLines.ContainsKey(v));
             if (unresolvedVar)
-                return FallbackBatch(batch, batchRange, batchLineCount, "Syntax error earlier in batch may affect variable declarations; executing enclosing batch.");
+                return FallbackBatch(batch, batchRange, batchLineCount, "Syntax error earlier in batch may affect variable declarations. Fix the syntax error, select text, or run the full batch.");
         }
 
-        // Calm notes for referenced #temp tables (never replayed) and unreplayable variable/table-variable mutations.
+        // Fail closed whenever any needed variable or table variable has an impure DECLARE, unreplayable assignment, or DML population before the primary
+        // so DML/queries never execute with stale, default, or empty variable state.
+        var refusalReasons = new List<string>();
+        foreach (var varName in neededVars.OrderBy(v => v, StringComparer.OrdinalIgnoreCase))
+        {
+            if (tableVarDmlLines.TryGetValue(varName, out var dmlLine))
+                AddNote(refusalReasons, $"Cannot isolate statement: table variable {varName} is populated or modified by DML at line {dmlLine} (not replayed). Run the full batch or select the statements to execute.");
+            else if (impureDeclareLines.TryGetValue(varName, out var declLine))
+                AddNote(refusalReasons, $"Cannot isolate statement: {varName} is initialized by a query or side-effecting expression at line {declLine} (not replayed). Run the full batch or select the statements to execute.");
+            else if (unreplayableVarAssignLines.TryGetValue(varName, out var assignLine))
+                AddNote(refusalReasons, $"Cannot isolate statement: {varName} is assigned dynamically at line {assignLine} (not replayed). Run the full batch or select the statements to execute.");
+        }
+        if (refusalReasons.Count > 0)
+            return Refused(Providers.SqlServer, "Cannot isolate statement", refusalReasons);
+
+        // Calm notes for referenced session-scoped #temp tables (never replayed).
         foreach (var tmp in referencedTemps.OrderBy(name => tempTableDeclLines.TryGetValue(name, out var l) ? l : int.MaxValue))
         {
             if (tempTableDeclLines.TryGetValue(tmp, out var declLine))
                 AddNote(notes, $"Uses {tmp} from line {declLine}.");
-        }
-        foreach (var varName in neededVars.OrderBy(v => v, StringComparer.OrdinalIgnoreCase))
-        {
-            if (tableVarDmlLines.TryGetValue(varName, out var dmlLine))
-                AddNote(notes, $"Uses {varName} populated at line {dmlLine} (DML not replayed).");
-            else if (unreplayableVarAssignLines.TryGetValue(varName, out var assignLine))
-                AddNote(notes, $"{varName} assigned at line {assignLine} (not replayed).");
         }
 
         var sortedIncluded = included.OrderBy(idx => idx).ToList();
@@ -354,12 +380,12 @@ internal static class StatementScopeResolver
                     if (StartsWithKeyword(nextStmt, "WITH") || StartsWithKeyword(nextStmt, "THROW"))
                         slice += ";";
                 }
-                return (slice, span.StartLine);
+                return (slice, span.StartLine, span.StartColumn);
             });
 
         if (lineMap.Count > QueryMessages.MaxLineMapSegments || preambleRanges.Count > QueryMessages.MaxLineMapSegments)
-            return FallbackBatch(batch, batchRange, batchLineCount,
-                $"Statement preamble exceeded {QueryMessages.MaxLineMapSegments} segments; executing enclosing batch.");
+            return Refused(Providers.SqlServer, "Statement preamble exceeds limit",
+                [$"Cannot isolate statement: preamble exceeded {QueryMessages.MaxLineMapSegments} segments. Select the statements to execute or run the full batch."]);
 
         var primaryRange = new StatementRange(primarySpan.StartLine, primarySpan.StartColumn, primarySpan.EndLine, primarySpan.EndColumn, StatementKindLabel(primaryStmt));
         var summary = FormatSummary(primaryRange, declareCount, setCount, useCount, 0, 0);
@@ -381,7 +407,7 @@ internal static class StatementScopeResolver
     internal static (string EffectiveSql, List<LineMapSegment> LineMap) BuildEffectiveSqlAndLineMap(
         string _,
         IReadOnlyList<int> emitOrder,
-        Func<int, int, (string Slice, int SourceStartLine)> sliceOf)
+        Func<int, int, (string Slice, int SourceStartLine, int SourceStartColumn)> sliceOf)
     {
         var sb = new StringBuilder();
         var segments = new List<LineMapSegment>();
@@ -389,7 +415,8 @@ internal static class StatementScopeResolver
 
         for (var i = 0; i < emitOrder.Count; i++)
         {
-            var (slice, sourceStartLine) = sliceOf(emitOrder[i], i);
+            var (slice, sourceStartLine, sourceStartColumn) = sliceOf(emitOrder[i], i);
+            var normalizedCol = Math.Max(1, sourceStartColumn);
             if (i > 0) sb.Append('\n');
             sb.Append(slice);
 
@@ -397,19 +424,21 @@ internal static class StatementScopeResolver
             if (segments.Count > 0)
             {
                 var prev = segments[^1];
-                if (prev.EffectiveStartLine + prev.LineCount == currentEffLine
+                // Never coalesce a mid-line segment (sourceStartColumn > 1) into the previous segment, or its first-line column offset is lost.
+                if (normalizedCol == 1
+                    && prev.EffectiveStartLine + prev.LineCount == currentEffLine
                     && prev.SourceStartLine + prev.LineCount == sourceStartLine)
                 {
                     segments[^1] = prev with { LineCount = prev.LineCount + lineCount };
                 }
                 else
                 {
-                    segments.Add(new LineMapSegment(currentEffLine, sourceStartLine, lineCount));
+                    segments.Add(new LineMapSegment(currentEffLine, sourceStartLine, lineCount, normalizedCol));
                 }
             }
             else
             {
-                segments.Add(new LineMapSegment(currentEffLine, sourceStartLine, lineCount));
+                segments.Add(new LineMapSegment(currentEffLine, sourceStartLine, lineCount, normalizedCol));
             }
             currentEffLine += lineCount;
         }
@@ -442,6 +471,9 @@ internal static class StatementScopeResolver
     private static ResolveStatementResult Empty(string dialect, string summary, IReadOnlyList<string>? notes = null) =>
         new(dialect, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null, EffectiveSql: "", LineMap: [], Summary: summary, Notes: notes ?? []);
 
+    internal static ResolveStatementResult Refused(string dialect, string summary, IReadOnlyList<string> notes) =>
+        new(dialect, Found: false, PrimaryRange: null, PreambleRanges: [], BatchRange: null, EffectiveSql: "", LineMap: [], Summary: summary, Notes: notes);
+
     private static ResolveStatementResult FallbackBatch(SqlBatch batch, StatementRange batchRange, int batchLineCount, string note) =>
         new(Providers.SqlServer,
             Found: true,
@@ -449,7 +481,7 @@ internal static class StatementScopeResolver
             PreambleRanges: [],
             BatchRange: batchRange,
             EffectiveSql: batch.Sql,
-            LineMap: [new LineMapSegment(1, batch.StartLine, batchLineCount)],
+            LineMap: [new LineMapSegment(1, batch.StartLine, batchLineCount, 1)],
             Summary: FormatSummary(batchRange, 0, 0, 0, 0, 0),
             Notes: [note],
             IsSingleQuery: false,
@@ -463,7 +495,7 @@ internal static class StatementScopeResolver
 
     private readonly record struct TsqlStmtSpan(int StartOffset, int EndOffset, int StartLine, int StartColumn, int EndLine, int EndColumn);
 
-    private static TsqlStmtSpan ComputeTsqlSpan(TSqlStatement stmt, string batchSql, int batchStartLine)
+    private static (TsqlStmtSpan Span, int LastTokenIndex) ComputeTsqlSpan(TSqlStatement stmt, string batchSql, int batchStartLine, int minTokenIndex, int prevStmtEndLine)
     {
         var tokens = stmt.ScriptTokenStream;
         if (tokens is null || stmt.FirstTokenIndex < 0 || stmt.LastTokenIndex < stmt.FirstTokenIndex || stmt.LastTokenIndex >= tokens.Count)
@@ -471,16 +503,21 @@ internal static class StatementScopeResolver
             var fallbackLine = batchStartLine + Math.Max(1, stmt.StartLine) - 1;
             var startOff = Math.Clamp(stmt.StartOffset, 0, batchSql.Length);
             var endOff = Math.Clamp(stmt.StartOffset + Math.Max(0, stmt.FragmentLength), startOff, batchSql.Length);
-            return new TsqlStmtSpan(startOff, endOff, fallbackLine, Math.Max(1, stmt.StartColumn), fallbackLine, Math.Max(1, stmt.StartColumn));
+            return (new TsqlStmtSpan(startOff, endOff, fallbackLine, Math.Max(1, stmt.StartColumn), fallbackLine, Math.Max(1, stmt.StartColumn)), stmt.LastTokenIndex);
         }
 
         var firstIdx = stmt.FirstTokenIndex;
-        // Skip leading semicolon tokens (e.g. ";WITH ...") so the highlighted range starts at WITH.
+        // Skip leading semicolon/whitespace tokens (e.g. ";WITH ...") so the highlighted range starts at WITH unless a #Name marker precedes it.
         while (firstIdx < stmt.LastTokenIndex && tokens[firstIdx].TokenType is TSqlTokenType.Semicolon or TSqlTokenType.WhiteSpace)
             firstIdx++;
 
+        // Trim trailing whitespace, comments, and semicolons (ScriptDom attaches trailing ";WITH" semicolons and intervening comments to the preceding statement).
         var lastIdx = stmt.LastTokenIndex;
-        // Include an immediately following semicolon token belonging to this statement (ignoring intervening horizontal whitespace).
+        while (lastIdx > firstIdx && tokens[lastIdx].TokenType is TSqlTokenType.Semicolon or TSqlTokenType.WhiteSpace
+            or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment)
+            lastIdx--;
+
+        // Include an immediately following semicolon token belonging to this statement (ignoring intervening horizontal whitespace only).
         var probe = lastIdx + 1;
         while (probe < tokens.Count && tokens[probe].TokenType == TSqlTokenType.WhiteSpace
             && !tokens[probe].Text.Contains('\n', StringComparison.Ordinal)
@@ -488,6 +525,54 @@ internal static class StatementScopeResolver
             probe++;
         if (probe < tokens.Count && tokens[probe].TokenType == TSqlTokenType.Semicolon)
             lastIdx = probe;
+
+        // Extend firstIdx back over directly preceding /* #Name=... */ or -- #Name=... marker comments
+        // (never crossing earlier statements, blank lines, unrelated comments, or a trailing marker on prevStmtEndLine).
+        var stmtFirstLine = batchStartLine + Math.Max(1, tokens[firstIdx].Line) - 1;
+        var earliestMarkerIdx = -1;
+        var back = firstIdx - 1;
+        var allowLeadingSemicolon = StartsWithKeyword(stmt, "WITH");
+        var pendingLineBreaks = 0;
+        while (back >= minTokenIndex)
+        {
+            var tok = tokens[back];
+            if (tok.TokenType == TSqlTokenType.WhiteSpace)
+            {
+                pendingLineBreaks += CountLineBreaks(tok.Text);
+                if (pendingLineBreaks > 1) break;
+                back--;
+                continue;
+            }
+            if (tok.TokenType == TSqlTokenType.Semicolon && allowLeadingSemicolon && earliestMarkerIdx < 0)
+            {
+                allowLeadingSemicolon = false;
+                back--;
+                continue;
+            }
+            if (tok.TokenType is TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment)
+            {
+                var tokDocLine = batchStartLine + Math.Max(1, tok.Line) - 1;
+                if (stmtFirstLine > prevStmtEndLine && tokDocLine == prevStmtEndLine)
+                    break;
+                var text = tok.Text ?? "";
+                ReadOnlySpan<char> body = tok.TokenType == TSqlTokenType.SingleLineComment
+                    ? (text.StartsWith("--", StringComparison.Ordinal) ? text.AsSpan(2) : text.AsSpan())
+                    : (text.Length >= 4 && text.StartsWith("/*", StringComparison.Ordinal) && text.EndsWith("*/", StringComparison.Ordinal)
+                        ? text.AsSpan(2, text.Length - 4)
+                        : text.AsSpan());
+                if (ResultNames.TryMarker(body, out var markerName) && markerName is not null)
+                {
+                    earliestMarkerIdx = back;
+                    pendingLineBreaks = 0;
+                    back--;
+                    continue;
+                }
+                break;
+            }
+            break;
+        }
+        if (earliestMarkerIdx >= 0)
+            firstIdx = earliestMarkerIdx;
 
         var firstTok = tokens[firstIdx];
         var lastTok = tokens[lastIdx];
@@ -504,7 +589,7 @@ internal static class StatementScopeResolver
             ? Math.Max(1, lastTok.Column + lastText.Length)
             : LastLineLength(lastText) + 1;
 
-        return new TsqlStmtSpan(startOffset, endOffset, startLine, startCol, endLine, endCol);
+        return (new TsqlStmtSpan(startOffset, endOffset, startLine, startCol, endLine, endCol), lastIdx);
     }
 
     private static int FindCaretTsqlStatementIndex(List<TsqlStmtSpan> spans, int relLine, int column, int batchStartLine)
@@ -670,6 +755,18 @@ internal static class StatementScopeResolver
 
     private sealed class PureExpressionVisitor : TSqlFragmentVisitor
     {
+        private static readonly HashSet<string> StatefulSessionGlobals = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "@@ROWCOUNT", "@@ERROR", "@@IDENTITY", "@@FETCH_STATUS", "@@TRANCOUNT", "@@PROCID", "@@CURSOR_ROWS"
+        };
+
+        private static readonly HashSet<string> StatefulSessionFunctions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "SCOPE_IDENTITY", "IDENT_CURRENT", "ROWCOUNT_BIG",
+            "ERROR_NUMBER", "ERROR_MESSAGE", "ERROR_STATE", "ERROR_SEVERITY", "ERROR_LINE", "ERROR_PROCEDURE",
+            "XACT_STATE", "SESSION_CONTEXT"
+        };
+
         public bool IsPure { get; private set; } = true;
 
         public override void Visit(ScalarSubquery node) => IsPure = false;
@@ -677,10 +774,20 @@ internal static class StatementScopeResolver
         public override void Visit(NextValueForExpression node) => IsPure = false;
         public override void Visit(OpenRowsetTableReference node) => IsPure = false;
         public override void Visit(OpenQueryTableReference node) => IsPure = false;
+        public override void Visit(GlobalVariableExpression node)
+        {
+            if (!string.IsNullOrEmpty(node.Name) && StatefulSessionGlobals.Contains(node.Name))
+                IsPure = false;
+        }
         public override void Visit(FunctionCall node)
         {
             // Schema-qualified / multi-part UDF calls (e.g. dbo.fn_Compute()) are not guaranteed side-effect-free or pure literals.
             if (node.CallTarget is MultiPartIdentifierCallTarget)
+            {
+                IsPure = false;
+                return;
+            }
+            if (!string.IsNullOrEmpty(node.FunctionName?.Value) && StatefulSessionFunctions.Contains(node.FunctionName.Value))
                 IsPure = false;
         }
     }
@@ -762,16 +869,54 @@ internal static class StatementScopeResolver
 
     private sealed class TableVarDmlVisitor(int batchStartLine, Dictionary<string, int> dmlLines) : TSqlFragmentVisitor
     {
-        private void RecordTarget(TableReference? target, int startLine)
+        private void RecordTarget(TableReference? target, FromClause? fromClause, int startLine)
         {
+            var docLine = batchStartLine + Math.Max(1, startLine) - 1;
             if (target is VariableTableReference v && !string.IsNullOrEmpty(v.Variable?.Name))
-                dmlLines.TryAdd(v.Variable.Name, batchStartLine + Math.Max(1, startLine) - 1);
+            {
+                dmlLines.TryAdd(v.Variable.Name, docLine);
+                return;
+            }
+            if (target is NamedTableReference named && fromClause is not null
+                && named.SchemaObject?.BaseIdentifier?.Value is { Length: > 0 } targetAlias)
+            {
+                var resolver = new AliasedTableVarFinder(targetAlias);
+                fromClause.Accept(resolver);
+                if (resolver.VariableName is { Length: > 0 } resolvedName)
+                    dmlLines.TryAdd(resolvedName, docLine);
+            }
         }
 
-        public override void Visit(InsertSpecification node) => RecordTarget(node.Target, node.StartLine);
-        public override void Visit(UpdateSpecification node) => RecordTarget(node.Target, node.StartLine);
-        public override void Visit(DeleteSpecification node) => RecordTarget(node.Target, node.StartLine);
-        public override void Visit(MergeSpecification node) => RecordTarget(node.Target, node.StartLine);
+        public override void Visit(InsertSpecification node) => RecordTarget(node.Target, null, node.StartLine);
+        public override void Visit(UpdateSpecification node) => RecordTarget(node.Target, node.FromClause, node.StartLine);
+        public override void Visit(DeleteSpecification node) => RecordTarget(node.Target, node.FromClause, node.StartLine);
+        public override void Visit(MergeSpecification node) => RecordTarget(node.Target, null, node.StartLine);
+        public override void Visit(OutputIntoClause node) => RecordTarget(node.IntoTable, null, node.StartLine);
+    }
+
+    private sealed class AliasedTableVarFinder(string targetAlias) : TSqlFragmentVisitor
+    {
+        public string? VariableName { get; private set; }
+
+        public override void Visit(VariableTableReference node)
+        {
+            if (VariableName is null
+                && node.Alias?.Value is { Length: > 0 } alias
+                && string.Equals(alias, targetAlias, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(node.Variable?.Name))
+            {
+                VariableName = node.Variable.Name;
+            }
+        }
+    }
+
+    private static void RecordImpureDeclare(DeclareVariableStatement stmt, int batchStartLine, Dictionary<string, int> impureDeclareLines)
+    {
+        foreach (var elem in stmt.Declarations)
+        {
+            if (!string.IsNullOrEmpty(elem.VariableName?.Value))
+                impureDeclareLines[elem.VariableName.Value] = batchStartLine + Math.Max(1, elem.StartLine) - 1;
+        }
     }
 
     private static void RecordUnreplayableVarAssignments(TSqlStatement stmt, int batchStartLine, Dictionary<string, int> assignLines)
@@ -784,7 +929,7 @@ internal static class StatementScopeResolver
     {
         public override void Visit(DeclareVariableElement node)
         {
-            if (node.Value is not null && !string.IsNullOrEmpty(node.VariableName?.Value))
+            if (!string.IsNullOrEmpty(node.VariableName?.Value))
                 assignLines[node.VariableName.Value] = batchStartLine + Math.Max(1, node.StartLine) - 1;
         }
 
@@ -798,6 +943,34 @@ internal static class StatementScopeResolver
         {
             if (!string.IsNullOrEmpty(node.Variable?.Name))
                 assignLines[node.Variable.Name] = batchStartLine + Math.Max(1, node.StartLine) - 1;
+        }
+
+        public override void Visit(AssignmentSetClause node)
+        {
+            if (!string.IsNullOrEmpty(node.Variable?.Name))
+                assignLines[node.Variable.Name] = batchStartLine + Math.Max(1, node.StartLine) - 1;
+        }
+
+        public override void Visit(ExecuteSpecification node)
+        {
+            if (!string.IsNullOrEmpty(node.Variable?.Name))
+                assignLines[node.Variable.Name] = batchStartLine + Math.Max(1, node.StartLine) - 1;
+        }
+
+        public override void Visit(ExecuteParameter node)
+        {
+            if (node.IsOutput && node.ParameterValue is VariableReference v && !string.IsNullOrEmpty(v.Name))
+                assignLines[v.Name] = batchStartLine + Math.Max(1, node.StartLine) - 1;
+        }
+
+        public override void Visit(FetchCursorStatement node)
+        {
+            var docLine = batchStartLine + Math.Max(1, node.StartLine) - 1;
+            foreach (var v in node.IntoVariables)
+            {
+                if (!string.IsNullOrEmpty(v.Name))
+                    assignLines[v.Name] = docLine;
+            }
         }
     }
 

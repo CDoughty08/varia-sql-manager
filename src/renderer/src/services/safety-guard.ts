@@ -7,7 +7,7 @@ import {
   type ClassifiedStatement,
   type SafetyPolicySettings
 } from '../../../shared/safety/guardrails'
-import { translateLineMap, type LineMapSegment } from '../../../shared/statement-scope'
+import { translateLineMapPosition, type LineMapSegment } from '../../../shared/statement-scope'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { EventBus } from '../core/events'
 import type { Disposable } from '../core/types'
@@ -140,9 +140,13 @@ export class SafetyGuardService implements Disposable {
     const mapStatements = (statements: readonly ClassifiedStatement[]): ClassifiedStatement[] => {
       if (!lineMap?.length) return [...statements]
       return statements.map(stmt => {
-        const mappedStart = translateLineMap(lineMap, stmt.startLine) ?? stmt.startLine
-        const mappedEnd = translateLineMap(lineMap, stmt.endLine) ?? mappedStart
-        return { ...stmt, startLine: mappedStart, endLine: Math.max(mappedStart, mappedEnd) }
+        const mappedStart = translateLineMapPosition(lineMap, stmt.startLine, stmt.startColumn, origin.column)
+        const mappedEnd = translateLineMapPosition(lineMap, stmt.endLine, stmt.endColumn, origin.column)
+        const startLine = mappedStart?.line ?? stmt.startLine
+        const startColumn = mappedStart?.column ?? stmt.startColumn
+        const endLine = Math.max(startLine, mappedEnd?.line ?? startLine)
+        const endColumn = mappedEnd ? (endLine === startLine ? Math.max(startColumn, mappedEnd.column) : mappedEnd.column) : stmt.endColumn
+        return { ...stmt, startLine, startColumn, endLine, endColumn }
       })
     }
 
