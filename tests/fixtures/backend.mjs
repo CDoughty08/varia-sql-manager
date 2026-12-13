@@ -1633,6 +1633,62 @@ function activityBufferPoolSnapshot() {
     truncated: false, capturedAt: '2026-11-09T08:05:10.000+00:00', elapsedMs: 14
   }
 }
+const fakeDeadlockId = 'rb:deadbeef01234567'
+const fakeDeadlockXml = `<deadlock-list>
+  <deadlock victim="process101">
+    <victim-list><victimProcess id="process101" /></victim-list>
+    <process-list>
+      <process id="process101" spid="54" loginname="app_orders" hostname="APP-WEST-01" clientapp="OrderService" waittime="1420" isolationlevel="read committed (2)" currentdbname="SalesDb">
+        <executionStack><frame procname="SalesDb.dbo.usp_UpdateOrder" line="42">UPDATE dbo.Orders SET Status = 'Shipped' WHERE OrderId = @Id;</frame></executionStack>
+        <inputbuf>EXEC dbo.usp_UpdateOrder @OrderId = 9001;</inputbuf>
+      </process>
+      <process id="process102" spid="61" loginname="svc_batch" hostname="BATCH-02" clientapp="ReconcileJob" waittime="1180" isolationlevel="serializable (4)" currentdbname="SalesDb">
+        <executionStack><frame procname="SalesDb.dbo.usp_Reconcile" line="19">UPDATE dbo.Inventory SET Qty = Qty - 1 WHERE SkuId = @SkuId;</frame></executionStack>
+        <inputbuf>EXEC dbo.usp_Reconcile @BatchId = 44;</inputbuf>
+      </process>
+    </process-list>
+    <resource-list>
+      <keylock hobtid="72057594043105280" dbid="7" objectname="SalesDb.dbo.Orders" indexname="PK_Orders" id="lock1" mode="X">
+        <owner-list><owner id="process102" mode="X" /></owner-list>
+        <waiter-list><waiter id="process101" mode="U" requestType="wait" /></waiter-list>
+      </keylock>
+      <keylock hobtid="72057594043170816" dbid="7" objectname="SalesDb.dbo.Inventory" indexname="PK_Inventory" id="lock2" mode="X">
+        <owner-list><owner id="process101" mode="X" /></owner-list>
+        <waiter-list><waiter id="process102" mode="X" requestType="wait" /></waiter-list>
+      </keylock>
+    </resource-list>
+  </deadlock>
+</deadlock-list>`
+function deadlocksList(params) {
+  const limit = Math.min(50, Math.max(1, Number(params?.limit ?? 25)))
+  const entries = [{
+    id: fakeDeadlockId,
+    timestampUtc: '2026-12-13T10:15:01.500Z',
+    source: 'ring_buffer',
+    victimSpid: 54,
+    victimLogin: 'app_orders',
+    victimApp: 'OrderService',
+    database: 'SalesDb',
+    processCount: 2,
+    resourceCount: 2,
+    summary: 'SPID 54 (victim) vs SPID 61 · SalesDb.dbo.Orders (PK_Orders)'
+  }].slice(0, limit)
+  return { state: 'ok', entries, sourceUsed: 'ring_buffer', elapsedMs: 3 }
+}
+function deadlocksGet(params) {
+  if (params?.deadlockId === fakeDeadlockId) {
+    return {
+      state: 'present',
+      deadlockId: fakeDeadlockId,
+      timestampUtc: '2026-12-13T10:15:01.500Z',
+      source: 'ring_buffer',
+      xml: fakeDeadlockXml,
+      xmlBytes: Buffer.byteLength(fakeDeadlockXml, 'utf8'),
+      elapsedMs: 2
+    }
+  }
+  return { state: 'notFound', deadlockId: String(params?.deadlockId ?? ''), note: 'The requested deadlock is no longer in the recent buffer.', elapsedMs: 1 }
+}
 function activityKill(params) {
   const denied = !!controlDirectory && existsSync(join(controlDirectory, 'activity-no-kill'))
   const results = params.sessions.map(session => {
@@ -3521,6 +3577,8 @@ GO
     case 'activity.kill': return respond(id, activityKill(params))
     case 'activity.sessionPlan': return respond(id, activitySessionPlan(params))
     case 'activity.bufferPoolSnapshot': return respond(id, activityBufferPoolSnapshot())
+    case 'deadlocks.list': return respond(id, deadlocksList(params))
+    case 'deadlocks.get': return respond(id, deadlocksGet(params))
     // SQL Server Agent's capability read: a sysadmin on Windows with Agent XPs on, in no Agent role (sysadmin is dbo in msdb).
     case 'agent.historyMessage': return respond(id, agentHistoryMessage(params))
     case 'agent.errorLogs': {

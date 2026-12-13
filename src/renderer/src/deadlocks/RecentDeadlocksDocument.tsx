@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { grantStatement, serverStatePermission } from '../../../shared/activity/catalog'
+import { parseDeadlockXml } from '../../../shared/deadlocks/parser'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
@@ -64,6 +65,14 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
     return items
   }, [connection?.server, state])
 
+  const detailResult = state?.detail?.result
+  const parsedDetail = useMemo(() => {
+    if (detailResult?.state !== 'present') return undefined
+    if (detailResult.graph) return { ok: true as const, graph: detailResult.graph }
+    if (detailResult.xml) return parseDeadlockXml(detailResult.xml)
+    return undefined
+  }, [detailResult])
+
   if (!state) return null
 
   const listState = state.listResult?.state
@@ -71,7 +80,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
   const permission = serverStatePermission(Number.isFinite(major) ? major : undefined, connection?.engineEdition)
 
   const headerTools = <>
-    {state.listResult?.note && listState === 'ok' && (
+    {state.listResult?.note && (listState === 'ok' || listState === 'empty') && (
       <StateChipPopover
         open={noteOpen}
         onOpenChange={setNoteOpen}
@@ -86,7 +95,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
     <button type="button" className="deadlock-tool-btn" disabled={state.loading} onClick={() => void deadlocks.refresh(documentId)}>
       <Icon name="refresh" /><span>Refresh</span>
     </button>
-    <button type="button" className="deadlock-tool-btn" onClick={() => void files.open()}>
+    <button type="button" className="deadlock-tool-btn" onClick={() => void files.open('xdl')}>
       <Icon name="folder-opened" /><span>Open .xdl…</span>
     </button>
   </>
@@ -95,7 +104,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
     if (state.loading && !state.listResult) {
       return <EmptyState icon="loading" title="Reading recent deadlocks…" detail="Querying system_health Extended Events with OPTION (MAXDOP 1)." />
     }
-    if (state.error) {
+    if (state.error && (!state.listResult || state.listResult.state === 'error')) {
       return <InlineError className="deadlock-parse-error" message={state.error} actions={[{ label: 'Retry', run: () => void deadlocks.refresh(documentId) }]} />
     }
     if (listState === 'unsupported') {
@@ -103,7 +112,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
         icon="info"
         title="Server-level system_health is unavailable here"
         detail={state.listResult?.note ?? 'This SQL Server edition does not expose server-level system_health Extended Events.'}
-        actions={[{ label: 'Open .xdl file…', primary: true, run: () => void files.open() }]}
+        actions={[{ label: 'Open .xdl file…', primary: true, run: () => void files.open('xdl') }]}
       />
     }
     if (listState === 'permissionDenied') {
@@ -131,7 +140,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
         icon="warning"
         title="system_health session unavailable"
         detail={state.listResult?.note ?? 'No active system_health Extended Events target was found on this server.'}
-        actions={[{ label: 'Retry', run: () => void deadlocks.refresh(documentId) }, { label: 'Open .xdl file…', run: () => void files.open() }]}
+        actions={[{ label: 'Retry', run: () => void deadlocks.refresh(documentId) }, { label: 'Open .xdl file…', run: () => void files.open('xdl') }]}
       />
     }
     if (listState === 'error') {
@@ -143,16 +152,20 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
       />
     }
     if (entries.length === 0) {
+      const searched = state.listResult?.sourceUsed === 'ring_buffer'
+        ? 'the system_health ring buffer (the event_file target was not read)'
+        : state.listResult?.sourceUsed === 'xel'
+          ? 'the current system_health rollover .xel file'
+          : 'the system_health ring buffer or the current system_health rollover .xel file'
       return <EmptyState
         icon="pass"
         title="No recent deadlocks found"
-        detail="No xml_deadlock_report events were found in system_health."
-        actions={[{ label: 'Refresh', run: () => void deadlocks.refresh(documentId) }, { label: 'Open .xdl file…', run: () => void files.open() }]}
+        detail={`No xml_deadlock_report events were found in ${searched}. Older rolled-over system_health*.xel files on the server were not searched; you can open a saved .xdl file directly.`}
+        actions={[{ label: 'Refresh', run: () => void deadlocks.refresh(documentId) }, { label: 'Open .xdl file…', run: () => void files.open('xdl') }]}
       />
     }
 
     const detail = state.detail
-    const detailResult = detail?.result
 
     return <div className="deadlock-recent-layout">
       <aside className="deadlock-recent-list" aria-label="Recent deadlocks">
@@ -191,13 +204,19 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
           <EmptyState icon="loading" title="Loading deadlock graph…" detail="Fetching and parsing xml_deadlock_report payload." />
         ) : detail?.error ? (
           <InlineError className="deadlock-parse-error" message={detail.error} />
-        ) : detailResult?.state === 'present' && detailResult.graph ? (
+        ) : detailResult?.state === 'present' && parsedDetail?.ok ? (
           <DeadlockViewer
-            graph={detailResult.graph}
+            graph={parsedDetail.graph}
             timestampUtc={detailResult.timestampUtc}
             sourceLabel={detailResult.source === 'xel' ? 'system_health (.xel)' : 'system_health (ring_buffer)'}
             onOpenXml={detailResult.xml ? () => handleOpenXml(detailResult.xml!, detailResult.deadlockId) : undefined}
             onSaveXdl={detailResult.xml ? () => handleSaveXdl(detailResult.xml!, detailResult.deadlockId) : undefined}
+          />
+        ) : detailResult?.state === 'present' && parsedDetail && !parsedDetail.ok ? (
+          <InlineError
+            className="deadlock-parse-error"
+            message={parsedDetail.error}
+            actions={detailResult.xml ? [{ label: 'Open XML', run: () => handleOpenXml(detailResult.xml!, detailResult.deadlockId) }] : []}
           />
         ) : detailResult ? (
           <InlineError

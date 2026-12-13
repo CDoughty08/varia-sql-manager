@@ -864,7 +864,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const suspendSnapshots = new SuspendSnapshotService(api, {
     onWarning: message => notifications.notify({ severity: 'warning', key: 'agent.suspendSnapshots.warning', message })
   })
-  const deadlocks = new DeadlockService(documents, connections, api)
+  const deadlocks = new DeadlockService(documents, connections, api, notifications)
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),

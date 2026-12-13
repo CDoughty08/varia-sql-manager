@@ -43,7 +43,7 @@ import { cancellableRequests, connectionRequestLimits, RendererRequests } from '
 import { dialogQueue } from './dialog-queue'
 import { saveDefaultPath } from './file-names'
 import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema, connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, indexStoreClearedSchema, proxySignInSaveSchema, queryHistoryClearSchema, queryHistoryDeleteSchema, queryHistoryGetSchema, queryHistoryListSchema, queryHistoryRecordSchema, queryHistoryTogglePinSchema, secretStorageStateSchema, validateRequest, validateResult } from './validation'
-import { SqlFileStore, fileKinds, reloadPromptSchema, saveDocument, saveFileError, saveFileSchema, type TargetCache } from './sql-files'
+import { SqlFileStore, fileKinds, openDialogOptions, openFileKindSchema, reloadPromptSchema, saveDocument, saveFileError, saveFileSchema, type TargetCache } from './sql-files'
 import { isKeptCustomKind } from '../shared/files/session'
 import { openRecentEntry, RecentFilesStore, systemRecentDocuments } from './recent-files-store'
 import { deliverLaunchFiles as deliverWaiting, droppedPathsSchema, fileArguments, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema, ssisLaunchKind, validateDroppedPath, type SecondInstanceData } from './launch-files'
@@ -2299,8 +2299,9 @@ app.whenReady().then(async () => {
   handle('varia:query-history-delete', value => queryHistoryStore.delete(queryHistoryDeleteSchema.parse(value)))
   handle('varia:query-history-clear', value => queryHistoryStore.clear(queryHistoryClearSchema.parse(value)))
   handle('varia:query-history-status', () => queryHistoryStore.status())
-  handle('varia:files-open', async () => {
-    const selected = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Open SQL query', filters: [{ name: 'SQL files', extensions: ['sql'] }, ...fileKinds.sqlplan.filters, { name: 'Deadlock graphs', extensions: ['xdl'] }, { name: 'Text files', extensions: ['txt'] }], properties: ['openFile', 'multiSelections'] }), { canceled: true, filePaths: [] })
+  handle('varia:files-open', async value => {
+    const preferredKind = openFileKindSchema.parse(value)
+    const selected = await pageDialog(window => dialog.showOpenDialog(window, openDialogOptions(preferredKind)), { canceled: true, filePaths: [] })
     if (selected.canceled) return { files: [], errors: [] }
     if (selected.filePaths.length > maxLaunchFiles) throw new Error(`Select at most ${maxLaunchFiles} files at a time.`)
     // One file that cannot be read is reported by name; the others still open.

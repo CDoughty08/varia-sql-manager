@@ -62,7 +62,7 @@ export function deadlocksContribution({
     }),
     commands.register('deadlocks.openFile', {
       when: () => files.canRun(),
-      run: async () => { await files.open() }
+      run: async () => { await files.open('xdl') }
     })
   ]
 

@@ -3,7 +3,7 @@ import { access, chmod, lstat, open, readlink, realpath, rm, stat, type FileHand
 import { basename, dirname, extname, join, parse, resolve, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { documentKinds, type DocumentKind, type FileChange, type FileEncoding, type OpenSqlFile, type SaveSqlFile, type SqlFile } from '../shared/contracts'
+import { documentKinds, openFileKinds, type DocumentKind, type FileChange, type FileEncoding, type OpenFileKind, type OpenSqlFile, type SaveSqlFile, type SqlFile } from '../shared/contracts'
 import { documentMaxChars } from '../shared/files/session'
 import { isDeadlockXml } from '../shared/deadlocks/parser'
 import { readRegularFile, replaceFile } from './json-file'
@@ -49,6 +49,37 @@ function isShowplanXml(text: string): boolean {
   return false
 }
 
+/** varia:files-open: optional preferred dialog kind (`sql` default, or `xdl` for deadlock graph entry points). */
+export const openFileKindSchema = z.enum(openFileKinds).optional()
+/** Builds Electron's Open File dialog options with the active first filter matching `preferredKind` (Windows/GTK select filter[0]). */
+export function openDialogOptions(preferredKind: OpenFileKind = 'sql'): {
+  readonly title: string
+  readonly filters: { name: string; extensions: string[] }[]
+  readonly properties: ('openFile' | 'multiSelections')[]
+} {
+  if (preferredKind === 'xdl') {
+    return {
+      title: 'Open Deadlock Graph',
+      filters: [
+        ...fileKinds.xdl.filters,
+        { name: 'SQL files', extensions: ['sql'] },
+        ...fileKinds.sqlplan.filters.filter(filter => !filter.extensions.includes('xml')),
+        { name: 'Text files', extensions: ['txt'] }
+      ],
+      properties: ['openFile', 'multiSelections']
+    }
+  }
+  return {
+    title: 'Open SQL query',
+    filters: [
+      { name: 'SQL files', extensions: ['sql'] },
+      ...fileKinds.sqlplan.filters,
+      { name: 'Deadlock graphs', extensions: ['xdl'] },
+      { name: 'Text files', extensions: ['txt'] }
+    ],
+    properties: ['openFile', 'multiSelections']
+  }
+}
 /** varia:files-save: the content's limit depends on the kind (a query by default). */
 export const saveFileSchema = z.object({ fileId: z.uuid().optional(), name: z.string().min(1).max(512), content: z.string().max(maxDocumentCharacters), saveAs: z.boolean(), kind: z.enum(documentKinds).optional() }).strict()
   .refine(value => value.content.length <= fileKinds[value.kind ?? 'sql'].maxChars, 'The document is too large to save.')

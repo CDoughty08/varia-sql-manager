@@ -9,7 +9,7 @@ import {
 } from './schema.ts'
 
 export type DeadlockParseResult =
-  | { readonly ok: true; readonly graph: DeadlockGraph }
+  | { readonly ok: true; readonly graph: DeadlockGraph; readonly deadlockCount?: number; readonly deadlockIndex?: number }
   | { readonly ok: false; readonly error: string }
 
 interface XmlElement {
@@ -197,11 +197,16 @@ function localName(name: string): string {
   return (colon >= 0 ? name.slice(colon + 1) : name).toLowerCase()
 }
 
-function findDeadlockRoot(root: XmlElement, allowUnwrap: boolean): XmlElement | string | undefined {
+type DeadlockLocateResult =
+  | { readonly kind: 'elements'; readonly deadlocks: readonly XmlElement[] }
+  | { readonly kind: 'xml'; readonly xml: string }
+
+function findDeadlockRoots(root: XmlElement, allowUnwrap: boolean): DeadlockLocateResult | undefined {
   const name = localName(root.name)
-  if (name === 'deadlock') return root
+  if (name === 'deadlock') return { kind: 'elements', deadlocks: [root] }
   if (name === 'deadlock-list') {
-    return root.children.find(child => localName(child.name) === 'deadlock')
+    const deadlocks = root.children.filter(child => localName(child.name) === 'deadlock')
+    return deadlocks.length > 0 ? { kind: 'elements', deadlocks } : undefined
   }
   // XE xml_deadlock_report event wrapper: <event name="xml_deadlock_report"><data name="xml_report"><value><deadlock>...
   if (allowUnwrap && name === 'event') {
@@ -212,9 +217,9 @@ function findDeadlockRoot(root: XmlElement, allowUnwrap: boolean): XmlElement | 
       const val = data.children.find(c => localName(c.name) === 'value')
       if (!val) continue
       const nested = val.children.find(c => localName(c.name) === 'deadlock' || localName(c.name) === 'deadlock-list')
-      if (nested) return findDeadlockRoot(nested, false)
+      if (nested) return findDeadlockRoots(nested, false)
       const trimmed = val.text.trim()
-      if (trimmed.startsWith('<') && /<deadlock(?:-list)?(?=[\s/>])/i.test(trimmed)) return trimmed
+      if (trimmed.startsWith('<') && /<deadlock(?:-list)?(?=[\s/>])/i.test(trimmed)) return { kind: 'xml', xml: trimmed }
     }
   }
   return undefined
@@ -279,29 +284,41 @@ function buildResourceDisplay(kind: DeadlockResourceKind, rawKind: string, attrs
   }
 }
 
-/** Parses SQL Server deadlock XML (.xdl, `<deadlock-list>`, `<deadlock>`, or XE `xml_deadlock_report`). */
-export function parseDeadlockXml(xml: string): DeadlockParseResult {
-  return parseDeadlockXmlInternal(xml, true)
+/** Parses SQL Server deadlock XML (.xdl, `<deadlock-list>`, `<deadlock>`, or XE `xml_deadlock_report`).
+ *  When `<deadlock-list>` contains multiple `<deadlock>` elements, parses the one at `deadlockIndex` (default 0)
+ *  and adds a notice reporting the total count. */
+export function parseDeadlockXml(xml: string, deadlockIndex = 0): DeadlockParseResult {
+  return parseDeadlockXmlInternal(xml, true, deadlockIndex)
 }
 
-function parseDeadlockXmlInternal(xml: string, allowUnwrap: boolean): DeadlockParseResult {
+function parseDeadlockXmlInternal(xml: string, allowUnwrap: boolean, requestedIndex: number): DeadlockParseResult {
   const parsed = parseSafeXml(xml)
   if (!parsed.ok) return parsed
 
-  const located = findDeadlockRoot(parsed.root, allowUnwrap)
+  const located = findDeadlockRoots(parsed.root, allowUnwrap)
   if (!located) {
     return { ok: false, error: 'XML does not contain a <deadlock> or <deadlock-list> element.' }
   }
-  if (typeof located === 'string') {
-    return parseDeadlockXmlInternal(located, false)
+  if (located.kind === 'xml') {
+    return parseDeadlockXmlInternal(located.xml, false, requestedIndex)
   }
 
-  const deadlock = located
+  const deadlockCount = located.deadlocks.length
+  const selectedIndex = Math.max(0, Math.min(Math.trunc(requestedIndex) || 0, deadlockCount - 1))
+  const deadlock = located.deadlocks[selectedIndex]
   const notices: string[] = []
   let truncated = false
+  const addInfoNotice = (msg: string) => {
+    if (notices.length < deadlockLimits.maxNotices && !notices.includes(msg)) notices.push(msg)
+  }
   const addNotice = (msg: string) => {
     truncated = true
-    if (notices.length < deadlockLimits.maxNotices && !notices.includes(msg)) notices.push(msg)
+    addInfoNotice(msg)
+  }
+  if (deadlockCount > 1) {
+    addInfoNotice(selectedIndex === 0
+      ? `This file contains ${deadlockCount} deadlocks; showing the first (1 of ${deadlockCount}).`
+      : `This file contains ${deadlockCount} deadlocks; showing ${selectedIndex + 1} of ${deadlockCount}.`)
   }
 
   const victimSet = new Set<string>()
@@ -487,7 +504,9 @@ function parseDeadlockXmlInternal(xml: string, allowUnwrap: boolean): DeadlockPa
       edges,
       notices,
       ...(truncated ? { truncated: true } : {})
-    }
+    },
+    deadlockCount,
+    deadlockIndex: selectedIndex
   }
 }
 

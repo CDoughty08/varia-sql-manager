@@ -1,5 +1,6 @@
 import type { VariaApi } from '../../../shared/contracts'
-import type { DeadlockGraph, DeadlockListEntry, DeadlocksGetResult, DeadlocksListResult } from '../../../shared/deadlocks/schema'
+import type { DeadlockListEntry, DeadlocksGetResult, DeadlocksListResult } from '../../../shared/deadlocks/schema'
+import type { NotificationService } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { ConnectionService } from '../services/connections'
@@ -28,10 +29,10 @@ export interface DeadlocksSnapshot {
   readonly tabs: Readonly<Record<string, DeadlockTabState>>
 }
 
-interface CachedGraphEntry {
+interface CachedXmlEntry {
   readonly xml: string
   readonly xmlBytes: number
-  readonly graph: DeadlockGraph
+  readonly memoryBytes: number
   readonly timestampUtc?: string
   readonly source?: 'ring_buffer' | 'xel'
 }
@@ -41,6 +42,10 @@ type DeadlockApi = Pick<VariaApi, 'deadlocksList' | 'deadlocksGet' | 'cancelActi
 const MAX_CACHED_GRAPHS_PER_TAB = 50
 const MAX_CACHED_BYTES_PER_TAB = 8 * 1024 * 1024
 
+function hasLoadedList(tab: DeadlockTabState | undefined): boolean {
+  return tab?.listResult !== undefined && tab.listResult.state !== 'error'
+}
+
 /**
  * Manages live "Recent Deadlocks" custom document tabs (one per SQL Server connection),
  * backed by `deadlocks.list` and `deadlocks.get` (cancellable via `varia:activity-cancel`).
@@ -48,7 +53,7 @@ const MAX_CACHED_BYTES_PER_TAB = 8 * 1024 * 1024
 export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements Disposable {
   private readonly inFlightList = new Map<string, string>()
   private readonly inFlightGet = new Map<string, string>()
-  private readonly loadedGraphs = new Map<string, Map<string, CachedGraphEntry>>()
+  private readonly loadedGraphs = new Map<string, Map<string, CachedXmlEntry>>()
   private readonly providerRegistration: Disposable
   private readonly connectionSubscription: Disposable
   private disposed = false
@@ -56,7 +61,8 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
   constructor(
     private readonly documents: DocumentService,
     private readonly connections: ConnectionService,
-    private readonly api: DeadlockApi
+    private readonly api: DeadlockApi,
+    private readonly notifications?: Pick<NotificationService, 'notify'>
   ) {
     super({ tabs: {} })
     const provider: CustomDocumentProvider = {
@@ -130,10 +136,25 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     this.inFlightList.delete(tabId)
 
     if (!response.ok) {
-      this.updateTab(tabId, { loading: false, error: response.error })
+      const latest = this.get(tabId)
+      if (hasLoadedList(latest)) {
+        this.updateTab(tabId, { loading: false, error: undefined })
+        this.notifications?.notify({ severity: 'error', key: `deadlocks-refresh:${tabId}`, message: response.error })
+      } else {
+        this.updateTab(tabId, { loading: false, error: response.error })
+      }
       return
     }
     const listResult = response.value
+    if (listResult.state === 'error' && hasLoadedList(this.get(tabId))) {
+      this.updateTab(tabId, { loading: false, error: undefined })
+      this.notifications?.notify({
+        severity: 'error',
+        key: `deadlocks-refresh:${tabId}`,
+        message: listResult.error?.message ?? 'Could not refresh recent deadlocks.'
+      })
+      return
+    }
     this.pruneCache(tabId, listResult.entries)
     const first = listResult.entries[0]
     const currentSelected = this.get(tabId)?.selectedId
@@ -182,7 +203,6 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
             source: cached.source,
             xml: cached.xml,
             xmlBytes: cached.xmlBytes,
-            graph: cached.graph,
             elapsedMs: 0
           }
         }
@@ -215,11 +235,12 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
       return
     }
     const result = response.value
-    if (result.state === 'present' && result.graph && result.xml) {
+    if (result.state === 'present' && result.xml) {
+      const xmlBytes = result.xmlBytes ?? result.xml.length * 2
       this.storeCachedGraph(tabId, deadlockId, {
         xml: result.xml,
-        xmlBytes: result.xmlBytes ?? result.xml.length * 2,
-        graph: result.graph,
+        xmlBytes,
+        memoryBytes: Math.max(xmlBytes, result.xml.length * 2),
         timestampUtc: result.timestampUtc,
         source: result.source
       })
@@ -239,7 +260,7 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     if (map.size === 0) this.loadedGraphs.delete(tabId)
   }
 
-  private storeCachedGraph(tabId: string, deadlockId: string, entry: CachedGraphEntry): void {
+  private storeCachedGraph(tabId: string, deadlockId: string, entry: CachedXmlEntry): void {
     let map = this.loadedGraphs.get(tabId)
     if (!map) {
       map = new Map()
@@ -249,11 +270,11 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     map.set(deadlockId, entry)
 
     let totalBytes = 0
-    for (const item of map.values()) totalBytes += item.xmlBytes
+    for (const item of map.values()) totalBytes += item.memoryBytes
     while (map.size > MAX_CACHED_GRAPHS_PER_TAB || (totalBytes > MAX_CACHED_BYTES_PER_TAB && map.size > 1)) {
       const oldestKey = map.keys().next().value
       if (oldestKey === undefined) break
-      totalBytes -= map.get(oldestKey)?.xmlBytes ?? 0
+      totalBytes -= map.get(oldestKey)?.memoryBytes ?? 0
       map.delete(oldestKey)
     }
   }

@@ -21,6 +21,7 @@ export default function DeadlockDocument({
   const { documents } = useWorkbench()
   const model = documents.getModel(documentId)
   const [version, setVersion] = useState<number>(() => model?.getVersionId() ?? 0)
+  const [deadlockIndex, setDeadlockIndex] = useState<number>(0)
 
   useEffect(() => {
     if (!model) return
@@ -54,8 +55,15 @@ export default function DeadlockDocument({
 
   const parsed = useMemo(() => {
     if (source || tooLarge || !xmlText.trim()) return undefined
-    return parseDeadlockXml(xmlText)
-  }, [source, tooLarge, xmlText])
+    return parseDeadlockXml(xmlText, deadlockIndex)
+  }, [source, tooLarge, xmlText, deadlockIndex])
+
+  const deadlockCount = parsed?.ok ? (parsed.deadlockCount ?? 1) : 1
+  const activeDeadlockIndex = parsed?.ok ? (parsed.deadlockIndex ?? 0) : 0
+
+  useEffect(() => {
+    if (deadlockIndex >= deadlockCount) setDeadlockIndex(0)
+  }, [deadlockIndex, deadlockCount])
 
   return <>
     <div className="plan-document-tools" role="group" aria-label="Deadlock graph document views">
@@ -76,6 +84,19 @@ export default function DeadlockDocument({
         onClick={() => onSource(true)}>
         XML source
       </button>
+      {!source && !tooLarge && deadlockCount > 1 && (
+        <label className="deadlock-list-picker">
+          <span>Deadlock</span>
+          <select
+            aria-label="Select deadlock graph"
+            value={activeDeadlockIndex}
+            onChange={event => setDeadlockIndex(Number(event.target.value))}>
+            {Array.from({ length: deadlockCount }, (_, i) => (
+              <option key={i} value={i}>{`${i + 1} of ${deadlockCount}`}</option>
+            ))}
+          </select>
+        </label>
+      )}
     </div>
     {!source && !tooLarge && (
       parsed?.ok ? (

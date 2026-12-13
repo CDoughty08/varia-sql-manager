@@ -1,7 +1,12 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
+using Varia.Backend.Actions;
 using Varia.Backend.Activity;
 using Varia.Backend.Explorer;
 using Varia.Backend.Live;
@@ -99,13 +104,15 @@ internal static class DeadlockChecks
             && DeadlockSql.All.All(stmt => DeadlockSql.Lint(stmt).Count == 0),
             "all five DeadlockSql templates pass strict read-only, MAXDOP 1, LOCK_TIMEOUT, and TRY_CAST lint");
 
-        // M4 & H2 & H1 SQL shape assertions
+        // Server-side .nodes() shredding, single CROSS APPLY TRY_CAST, newest-first XelFileList, and TOP (16) XelFileSingle
         check(DeadlockSql.RingBuffer.Text.Contains("CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml))) AS x(doc)", StringComparison.Ordinal)
-            && DeadlockSql.RingBuffer.Text.Contains("LEFT(CONVERT(nvarchar(max), x.doc), @max_chars)", StringComparison.Ordinal)
+            && DeadlockSql.RingBuffer.Text.Contains("OUTER APPLY x.doc.nodes('/RingBufferTarget/event[@name=\"xml_deadlock_report\"]') AS e(node)", StringComparison.Ordinal)
+            && DeadlockSql.RingBuffer.Text.Contains("LEFT(CONVERT(nvarchar(max), e.node.query('.')), @max_chars) AS event_xml", StringComparison.Ordinal)
+            && DeadlockSql.RingBuffer.Text.Contains("ORDER BY e.node.value('(@timestamp)[1]', 'nvarchar(64)') DESC", StringComparison.Ordinal)
             && DeadlockSql.RingBuffer.Text.Contains("CASE WHEN x.doc IS NULL THEN LEFT(t.target_data, @max_chars) END", StringComparison.Ordinal)
             && DeadlockSql.XelFileList.Text.Contains("ORDER BY f.file_offset DESC", StringComparison.Ordinal)
             && DeadlockSql.XelFileSingle.Text.Contains("SELECT TOP (16)", StringComparison.Ordinal),
-            "DeadlockSql uses single CROSS APPLY TRY_CAST (M4), newest-first XelFileList (H2), and TOP (16) XelFileSingle (H1)");
+            "DeadlockSql uses server-side .nodes() shredding with single CROSS APPLY TRY_CAST, newest-first XelFileList, and TOP (16) XelFileSingle");
 
         // Negative lint checks
         var badRawCast = DeadlockSql.RingBuffer with { Text = DeadlockSql.RingBuffer.Text.Replace("TRY_CAST(t.target_data AS xml)", "CAST(t.target_data AS xml)", StringComparison.Ordinal) };
@@ -174,7 +181,7 @@ internal static class DeadlockChecks
         }
         check(allRejected
             && DeadlockXmlParser.ExtractEventFilePath("""<!DOCTYPE x><EventFileTarget><File name="C:\a.xel"/></EventFileTarget>""") is null
-            && DeadlockXmlParser.ExtractRingBufferEvents("""<!DOCTYPE x><RingBufferTarget/>""", false, 10).Count == 0
+            && DeadlockXmlParser.ExtractRingBufferEvents("""<!DOCTYPE x><RingBufferTarget/>""", false, 10).Events.Count == 0
             && DeadlockXmlParser.ExtractDeadlockFromEventXml("""<!DOCTYPE x><event name="xml_deadlock_report"/>""") is null,
             "DeadlockXmlParser prohibits DOCTYPE and ENTITY declarations across every XML entry point (XXE hardened)");
 
@@ -195,8 +202,8 @@ internal static class DeadlockChecks
         var rejectedHuge = false;
         try { DeadlockXmlParser.ParseGraph(new string('a', DeadlockXmlParser.MaxXmlChars + 1)); }
         catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { rejectedHuge = true; }
-        var rejectedHugeRing = DeadlockXmlParser.ExtractRingBufferEvents(new string('a', DeadlockXmlParser.MaxXmlChars + 1), true, 10).Count == 0;
-        check(rejectedDeep && rejectedNestedDeep && rejectedHuge && rejectedHugeRing,
+        var rejectedHugeRing = DeadlockXmlParser.ExtractRingBufferEvents(new string('a', DeadlockXmlParser.MaxXmlChars + 1), true, 10);
+        check(rejectedDeep && rejectedNestedDeep && rejectedHuge && rejectedHugeRing.Events.Count == 0 && rejectedHugeRing.Truncated,
             "DeadlockXmlParser rejects excessive nesting depth (outer & nested) and > 4 MiB payloads (M1)");
 
         // Round 2 H2 / M1: Strictly O(N) ring_buffer salvage resists O(N^2) on 20,000 unclosed <event> tags before a trailing </event>,
@@ -207,7 +214,7 @@ internal static class DeadlockChecks
         sw.Stop();
         var eventWithEventDataTag = """<RingBufferTarget><event name="xml_deadlock_report" timestamp="2026-12-13T12:00:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="p1"/></victim-list><process-list><process id="p1" spid="77"><inputbuf>SELECT * FROM &lt;event_data&gt; -- <event_log/></inputbuf></process></process-list><resource-list/></deadlock></value></data></event><truncated""";
         var salvagedWithEventData = DeadlockXmlParser.ExtractRingBufferEvents(eventWithEventDataTag, allowTruncatedSalvage: true, maxEvents: 10);
-        check(redosResult.Count == 0 && sw.ElapsedMilliseconds < 250 && salvagedWithEventData.Count == 1,
+        check(redosResult.Events.Count == 0 && sw.ElapsedMilliseconds < 250 && salvagedWithEventData.Events.Count == 1,
             "Round 2 H2: ScanCompleteDeadlockEvents is strictly O(N) with trailing </event> (20k repeats in <250ms) and preserves events containing <event_data>/<event_log>");
 
         // Round 2 H1: Compact zero-whitespace adjacent </event><event> blocks must NOT skip every even event after ReadOuterXml(),
@@ -218,11 +225,66 @@ internal static class DeadlockChecks
             + "</RingBufferTarget>";
         var allFive = DeadlockXmlParser.ExtractRingBufferEvents(compactAdjacent, allowTruncatedSalvage: false, maxEvents: 10);
         var newestTwoRing = DeadlockXmlParser.ExtractRingBufferEvents(compactAdjacent, allowTruncatedSalvage: false, maxEvents: 2);
-        check(allFive.Count == 5
-            && newestTwoRing.Count == 2
-            && newestTwoRing[0].TimestampUtc == "2026-12-13T10:05:00Z"
-            && newestTwoRing[1].TimestampUtc == "2026-12-13T10:04:00Z",
+        check(allFive.Events.Count == 5 && !allFive.Truncated
+            && newestTwoRing.Events.Count == 2 && !newestTwoRing.Truncated
+            && newestTwoRing.Events[0].TimestampUtc == "2026-12-13T10:05:00Z"
+            && newestTwoRing.Events[1].TimestampUtc == "2026-12-13T10:04:00Z",
             "Round 2 H1: ExtractRingBufferEvents parses all adjacent zero-whitespace </event><event> blocks without skipping and keeps the newest maxEvents");
+
+        // Must fix #1 + Performance: Realistic ~3.9M-char, ~120k-element system_health ring_buffer with 2 older deadlocks,
+        // ~2,800 non-deadlock diagnostics events (~43 elements each => >120k filler elements, compact zero-whitespace),
+        // followed by 5 newer deadlocks. Must NOT hit any element cap or drop newer deadlocks; newest timestamp returns first!
+        var fillerEvent = new StringBuilder(1_450);
+        fillerEvent.Append("""<event name="sp_server_diagnostics_component_result" package="sqlserver" timestamp="2026-12-13T10:05:00.000Z">""");
+        for (var f = 0; f < 14; f++)
+            fillerEvent.Append($"""<data name="d{f}"><type name="s" package="p0"/><value>diagnostics_metric_val_{f:D2}</value></data>""");
+        fillerEvent.Append("</event>");
+        var fillerChunk = fillerEvent.ToString(); // 1 + 14*3 = 43 elements, ~1,405 chars per event => ~3.95M chars, >120k elements
+        var realisticRing = new StringBuilder(4_100_000);
+        realisticRing.Append("<RingBufferTarget>");
+        for (var i = 1; i <= 2; i++)
+            realisticRing.Append($"""<event name="xml_deadlock_report" timestamp="2026-12-13T10:00:0{i}.000Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="old{i}"/></victim-list><process-list><process id="old{i}" spid="{10 + i}"/></process-list><resource-list/></deadlock></value></data></event>""");
+        for (var i = 0; i < 2_800; i++)
+            realisticRing.Append(fillerChunk); // 2,800 * 43 = 120,400 filler elements (~3.95M chars, under 4 MiB cap)
+        for (var i = 1; i <= 5; i++)
+            realisticRing.Append($"""<event name="xml_deadlock_report" timestamp="2026-12-13T10:30:0{i}.000Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="new{i}"/></victim-list><process-list><process id="new{i}" spid="{200 + i}"/></process-list><resource-list/></deadlock></value></data></event>""");
+        realisticRing.Append("</RingBufferTarget>");
+        var realisticXml = realisticRing.ToString();
+        // Warmup + timed runs (generous floor for contended CI runners; typical local ~20-60 ms).
+        var realisticResult = DeadlockXmlParser.ExtractRingBufferEvents(realisticXml, allowTruncatedSalvage: false, maxEvents: 10);
+        var ringTimings = new long[3];
+        for (var r = 0; r < ringTimings.Length; r++)
+        {
+            var ringSw = Stopwatch.StartNew();
+            realisticResult = DeadlockXmlParser.ExtractRingBufferEvents(realisticXml, allowTruncatedSalvage: false, maxEvents: 10);
+            ringSw.Stop();
+            ringTimings[r] = ringSw.ElapsedMilliseconds;
+        }
+        Array.Sort(ringTimings);
+        var medianRingMs = ringTimings[1];
+        Console.WriteLine($"DeadlockChecks: ExtractRingBufferEvents on {realisticXml.Length:N0} chars / ~120k elements: median {medianRingMs} ms ({string.Join(", ", ringTimings)} ms)");
+        check(!realisticResult.Truncated
+            && realisticResult.Events.Count == 7
+            && realisticResult.Events[0].TimestampUtc == "2026-12-13T10:30:05.000Z"
+            && realisticResult.Events[4].TimestampUtc == "2026-12-13T10:30:01.000Z"
+            && realisticResult.Events[5].TimestampUtc == "2026-12-13T10:00:02.000Z"
+            && realisticResult.Events[6].TimestampUtc == "2026-12-13T10:00:01.000Z"
+            && medianRingMs < 2_000,
+            $"ExtractRingBufferEvents skips >120k filler elements (~3.9M chars) without truncation, returns newest deadlocks first, and finishes in {medianRingMs} ms (< 2000 ms floor)");
+
+        // Multi-deadlock <deadlock-list> emits an informational notice (without marking truncated)
+        var multiDeadlockList = """
+            <deadlock-list>
+              <deadlock><victim-list><victimProcess id="p1"/></victim-list><process-list><process id="p1" spid="51"/><process id="p2" spid="91"/></process-list><resource-list/></deadlock>
+              <deadlock><victim-list><victimProcess id="p3"/></victim-list><process-list><process id="p3" spid="52"/></process-list><resource-list/></deadlock>
+              <deadlock><victim-list><victimProcess id="p4"/></victim-list><process-list><process id="p4" spid="53"/></process-list><resource-list/></deadlock>
+            </deadlock-list>
+            """;
+        var multiParsed = DeadlockXmlParser.ParseGraph(multiDeadlockList);
+        check(multiParsed.Processes.Count == 2
+            && multiParsed.Truncated is null
+            && multiParsed.Notices.Any(n => n.Contains("3 deadlocks", StringComparison.Ordinal) && n.Contains("first", StringComparison.Ordinal)),
+            "DeadlockXmlParser adds an informational notice when <deadlock-list> contains multiple <deadlock> elements");
 
         // Round 2 L2: Cross-platform Windows & POSIX .xel path leaf extraction
         check(DeadlockReader.ExtractSafeFileName(@"C:\SQL\Log\system_health_0_1337.xel") == "system_health_0_1337.xel"
@@ -400,23 +462,30 @@ internal static class DeadlockChecks
             && queriesSeen.SequenceEqual(["ringBuffer", "eventFileTarget", "xelFileList"]),
             "DeadlockReader deduplicates reformatted ring_buffer/.xel copies (M4), bounds long fileName <= 260 (H4), and tracks distinct ids for shared file_offset");
 
-        // 4. H1: After Forget(), cold deadlocks.get for BOTH events sharing file_offset=81920 passes DBNull @initial_offset and disambiguates by hash!
+        // 4. H1: deadlocks.get returns XML only (omits duplicated Graph DTO) to stay well under the 16 MiB response cap,
+        // and after Forget(), cold deadlocks.get for BOTH events sharing file_offset=81920 passes DBNull @initial_offset and disambiguates by hash!
         var beforeGet = queriesSeen.Count;
         var cachedGet = await reader.GetAsync(new DeadlocksGetArgs(Guid.NewGuid().ToString(), connId, entry1!.Id), CancellationToken.None).ConfigureAwait(false);
+        var cachedParsed = cachedGet.Xml is not null ? DeadlockXmlParser.ParseGraph(cachedGet.Xml) : null;
         check(cachedGet.State == "present"
-            && cachedGet.Graph is { Processes.Count: 3, Resources.Count: 4 }
+            && cachedGet.Graph is null
             && cachedGet.Xml is not null
+            && cachedParsed is { Processes.Count: 3, Resources.Count: 4 }
             && queriesSeen.Count == beforeGet,
-            "deadlocks.get returns cached deadlock XML and parsed graph without re-scanning SQL Server");
+            "deadlocks.get returns cached deadlock XML (omitting duplicated Graph DTO) without re-scanning SQL Server");
 
         reader.Forget(connId);
         var coldGetB = await reader.GetAsync(new DeadlocksGetArgs(Guid.NewGuid().ToString(), connId, entryB!.Id, "xel"), CancellationToken.None).ConfigureAwait(false);
         var coldGetA = await reader.GetAsync(new DeadlocksGetArgs(Guid.NewGuid().ToString(), connId, entryA!.Id, "xel"), CancellationToken.None).ConfigureAwait(false);
         var coldMiss = await reader.GetAsync(new DeadlocksGetArgs(Guid.NewGuid().ToString(), connId, "xel:81920:0000000000000000", "xel"), CancellationToken.None).ConfigureAwait(false);
+        var coldParsedB = coldGetB.Xml is not null ? DeadlockXmlParser.ParseGraph(coldGetB.Xml) : null;
+        var coldParsedA = coldGetA.Xml is not null ? DeadlockXmlParser.ParseGraph(coldGetA.Xml) : null;
         check(coldGetB.State == "present"
-            && coldGetB.Graph?.Processes.FirstOrDefault(p => p.IsVictim)?.Spid == 95
+            && coldGetB.Graph is null
+            && coldParsedB?.Processes.FirstOrDefault(p => p.IsVictim)?.Spid == 95
             && coldGetA.State == "present"
-            && coldGetA.Graph?.Processes.FirstOrDefault(p => p.IsVictim)?.Spid == 88
+            && coldGetA.Graph is null
+            && coldParsedA?.Processes.FirstOrDefault(p => p.IsVictim)?.Spid == 88
             && coldMiss.State == "notFound"
             && queriesSeen[^1] == "xelFileSingle",
             "H1: cold deadlocks.get works under exclusive fn_xe_file_target_read_file offset semantics and disambiguates multiple events sharing one file_offset by hash");
@@ -487,7 +556,7 @@ internal static class DeadlockChecks
             {
                 host.SetConnected(false);
                 reader.Forget(connId);
-                return Task.FromResult(new List<object?[]> { new object?[] { "<RingBufferTarget>" + event1 + "</RingBufferTarget>", false, null } });
+                return Task.FromResult(new List<object?[]> { new object?[] { event1, false, null } });
             }
             return Task.FromResult(new List<object?[]>());
         };
@@ -498,6 +567,254 @@ internal static class DeadlockChecks
             : null;
         check(afterRaceGet is { State: "notFound" },
             "M3: ReadListAsync does not repopulate cache if connection disconnects mid-flight");
+
+        // 10. Server-side shredded multi-row ringBuffer (0 deadlocks placeholder + N deadlocks newest-first + > limit truncation)
+        queriesSeen.Clear();
+        reader.TestReadAsync = (stmt, values, _) =>
+        {
+            queriesSeen.Add(stmt.Id);
+            if (stmt.Id == "ringBuffer")
+            {
+                // OUTER APPLY returns 1 row with NULL event_xml when ring_buffer has 0 deadlocks
+                return Task.FromResult(new List<object?[]> { new object?[] { null, false, null } });
+            }
+            return Task.FromResult(new List<object?[]>());
+        };
+        var emptyRing = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 5), CancellationToken.None).ConfigureAwait(false);
+        check(emptyRing.State == "empty" && emptyRing.SourceUsed == "ring_buffer" && emptyRing.RingBufferTruncated is null,
+            "DeadlockReader handles OUTER APPLY 0-deadlock ring_buffer placeholder row cleanly as state=empty");
+
+        // 11. Ring-buffer scan cap hit sets ringBufferTruncated=true, ALWAYS runs .xel supplement even when >= limit ring events exist, and surfaces a note.
+        queriesSeen.Clear();
+        var cappedRing = "<RingBufferTarget>" + event1 + event2A + string.Concat(Enumerable.Repeat("<a>", DeadlockXmlParser.MaxDepth + 5)) + string.Concat(Enumerable.Repeat("</a>", DeadlockXmlParser.MaxDepth + 5)) + "</RingBufferTarget>";
+        reader.TestReadAsync = (stmt, _, _) =>
+        {
+            queriesSeen.Add(stmt.Id);
+            if (stmt.Id == "ringBuffer")
+                return Task.FromResult(new List<object?[]> { new object?[] { cappedRing, false, null } });
+            if (stmt.Id == "eventFileTarget")
+                return Task.FromResult(new List<object?[]> { new object?[] { """<EventFileTarget><File name="C:\SQL\Log\system_health_0_1337.xel"/></EventFileTarget>""" } });
+            if (stmt.Id == "xelFileList")
+                return Task.FromResult(new List<object?[]> { new object?[] { @"C:\SQL\Log\system_health_0_1337.xel", 99999L, event2B } });
+            return Task.FromResult(new List<object?[]>());
+        };
+        var capHitList = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 2), CancellationToken.None).ConfigureAwait(false);
+        check(capHitList.RingBufferTruncated == true
+            && capHitList.Note is not null && capHitList.Note.Contains("truncated", StringComparison.OrdinalIgnoreCase)
+            && queriesSeen.Contains("xelFileList")
+            && capHitList.SourceUsed == "both",
+            "Hitting a ring_buffer parser cap sets ringBufferTruncated, always runs the .xel supplement even with >= limit entries, and shows a truncation note");
+
+        // 12. Honest UTF-16 8 MiB cache budget: uncacheable rb: entries are omitted (never listed as dead links that fail with notFound),
+        // truncated=true and a budget note are set, and every returned rb: entry succeeds on deadlocks.get.
+        var bigPad = new string('A', 1_800_000); // ~3.6 MiB UTF-16 per deadlock => 3 entries = ~10.8 MiB > 8 MiB budget
+        var bigRbEvents = Enumerable.Range(1, 3).Select(i =>
+            $"""<event name="xml_deadlock_report" timestamp="2026-12-13T11:0{i}:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="bp{i}"/></victim-list><process-list><process id="bp{i}" spid="{300 + i}"><inputbuf>{bigPad}{i}</inputbuf></process></process-list><resource-list/></deadlock></value></data></event>""").ToList();
+        reader.TestReadAsync = (stmt, _, _) =>
+        {
+            if (stmt.Id == "ringBuffer")
+                return Task.FromResult(bigRbEvents.AsEnumerable().Reverse().Select(ev => new object?[] { ev, false, null }).ToList());
+            return Task.FromResult(new List<object?[]>());
+        };
+        var budgetedList = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 10), CancellationToken.None).ConfigureAwait(false);
+        var allBudgetedPresent = true;
+        foreach (var entry in budgetedList.Entries)
+        {
+            var res = await reader.GetAsync(new DeadlocksGetArgs(Guid.NewGuid().ToString(), connId, entry.Id), CancellationToken.None).ConfigureAwait(false);
+            if (res.State != "present" || res.Xml is null) allBudgetedPresent = false;
+        }
+        check(budgetedList.State == "ok"
+            && budgetedList.Entries.Count == 2
+            && budgetedList.Truncated == true
+            && budgetedList.Note is not null && budgetedList.Note.Contains("8 MiB", StringComparison.Ordinal)
+            && allBudgetedPresent,
+            "ConnectionDeadlockCache counts UTF-16 memory against 8 MiB, omits uncacheable rb: entries with truncated+note, and serves every listed rb: entry");
+    }
+
+    /// <summary>Live SQL Server checks for QOL-17 (deadlocks.list / deadlocks.get): runs deadlocks.list on the live
+    /// test server and records elapsed ms; when VARIA_TEST_SQL_SCRATCH=1, provokes a real 2-session deadlock in a
+    /// marked scratch database and asserts it comes back from system_health via deadlocks.list and deadlocks.get.</summary>
+    public static async Task LiveAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, Func<string, ConnectOptions> live, JsonSerializerOptions json)
+    {
+        var liveHost = (ILiveHost)service;
+        var profile = liveHost.Profile(info.Id);
+        if (profile is null)
+        {
+            Console.WriteLine("Deadlocks live checks skipped: no active server profile.");
+            return;
+        }
+
+        async Task<T> Call<T>(string method, object args) =>
+            (T)await service.DispatchAsync(method, JsonSerializer.SerializeToElement(args, json), json).ConfigureAwait(false);
+
+        // 1. Run deadlocks.list on the live server and record elapsed time so ring-buffer + .xel costs are tracked.
+        var initial = await Call<DeadlocksListResult>("deadlocks.list", new DeadlocksListArgs(Guid.NewGuid().ToString(), info.Id, 25)).ConfigureAwait(false);
+        Console.WriteLine($"Deadlocks live: deadlocks.list state={initial.State} entries={initial.Entries.Count} source={initial.SourceUsed ?? "none"} truncated={initial.Truncated ?? false} rbTruncated={initial.RingBufferTruncated ?? false} elapsed={initial.ElapsedMs} ms");
+
+        if (DeadlockReader.UnsupportedReason(profile) is not null)
+        {
+            check(initial.State == "unsupported", "Deadlocks live: unsupported server returns state=unsupported cleanly");
+            return;
+        }
+
+        check(initial.State is "ok" or "empty" or "unavailable",
+            $"Deadlocks live: deadlocks.list returned {initial.State} (error: {initial.Error?.Code} {initial.Error?.Message})");
+
+        if (initial.State == "ok" && initial.Entries.Count > 0)
+        {
+            var first = initial.Entries[0];
+            var got = await Call<DeadlocksGetResult>("deadlocks.get", new DeadlocksGetArgs(Guid.NewGuid().ToString(), info.Id, first.Id, first.Source)).ConfigureAwait(false);
+            var parsed = got.Xml is not null ? DeadlockXmlParser.ParseGraph(got.Xml) : null;
+            check(got.State == "present" && got.Graph is null && parsed is { Processes.Count: > 0 },
+                "Deadlocks live: deadlocks.get returns XML that parses into a deadlock graph");
+        }
+
+        if (initial.State == "unavailable")
+        {
+            Console.WriteLine("Deadlocks live scratch check skipped: system_health session is not active on this server.");
+            return;
+        }
+
+        if (Environment.GetEnvironmentVariable("VARIA_TEST_SQL_SCRATCH") != "1")
+        {
+            Console.WriteLine("Deadlocks scratch deadlock-provocation check skipped. Set VARIA_TEST_SQL_SCRATCH=1 to provoke a scratch deadlock.");
+            return;
+        }
+
+        // 2. Provoke a deterministic 2-session deadlock in a marked scratch database and assert system_health returns it.
+        var actionHost = (IActionHost)service;
+        var suffix = DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) + "_" + Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
+        var dbName = "VariaScratch_" + suffix + "_dl";
+        var appMarker = "VariaDeadlockLive_" + suffix;
+
+        string BuildConnStr(string database, string appName)
+        {
+            using var template = actionHost.Connection(info.Id);
+            var b = new SqlConnectionStringBuilder(template.ConnectionString)
+            {
+                InitialCatalog = database,
+                ApplicationName = appName,
+                Pooling = false
+            };
+            return b.ConnectionString;
+        }
+
+        var masterConnStr = BuildConnStr("master", appMarker + "_setup");
+        var createdDb = false;
+        try
+        {
+            await using (var setup = new SqlConnection(masterConnStr))
+            {
+                await setup.OpenAsync().ConfigureAwait(false);
+                await using (var cmd = setup.CreateCommand())
+                {
+                    cmd.CommandText = $"CREATE DATABASE [{dbName}]; ALTER DATABASE [{dbName}] SET RECOVERY SIMPLE;";
+                    await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+                    createdDb = true;
+                }
+            }
+
+            var dbConnStrA = BuildConnStr(dbName, appMarker + "_A");
+            var dbConnStrB = BuildConnStr(dbName, appMarker + "_B");
+            await using (var init = new SqlConnection(dbConnStrA))
+            {
+                await init.OpenAsync().ConfigureAwait(false);
+                await using var cmd = init.CreateCommand();
+                cmd.CommandText = """
+                    EXEC sys.sp_addextendedproperty @name = N'varia.scratch', @value = 1;
+                    CREATE TABLE dbo.DL_A (id int NOT NULL PRIMARY KEY, val int NOT NULL);
+                    CREATE TABLE dbo.DL_B (id int NOT NULL PRIMARY KEY, val int NOT NULL);
+                    INSERT INTO dbo.DL_A VALUES (1, 0);
+                    INSERT INTO dbo.DL_B VALUES (1, 0);
+                    """;
+                await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
+
+            var lockedA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lockedB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            async Task<int> RunSideAsync(string connStr, string firstTable, string secondTable, TaskCompletionSource ownReady, Task peerReady)
+            {
+                await using var conn = new SqlConnection(connStr);
+                await conn.OpenAsync().ConfigureAwait(false);
+                await using var tx = (SqlTransaction)await conn.BeginTransactionAsync().ConfigureAwait(false);
+                try
+                {
+                    await using (var c1 = conn.CreateCommand())
+                    {
+                        c1.Transaction = tx;
+                        c1.CommandTimeout = 15;
+                        c1.CommandText = $"UPDATE dbo.{firstTable} SET val = val + 1 WHERE id = 1;";
+                        await c1.ExecuteNonQueryAsync().ConfigureAwait(false);
+                    }
+                    ownReady.TrySetResult();
+                    await peerReady.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                    await using (var c2 = conn.CreateCommand())
+                    {
+                        c2.Transaction = tx;
+                        c2.CommandTimeout = 15;
+                        c2.CommandText = $"UPDATE dbo.{secondTable} SET val = val + 1 WHERE id = 1;";
+                        await c2.ExecuteNonQueryAsync().ConfigureAwait(false);
+                    }
+                    await tx.CommitAsync().ConfigureAwait(false);
+                    return 0;
+                }
+                catch (SqlException ex)
+                {
+                    ownReady.TrySetResult();
+                    try { await tx.RollbackAsync().ConfigureAwait(false); } catch { /* Victim transaction already rolled back. */ }
+                    return ex.Number;
+                }
+            }
+
+            var taskA = RunSideAsync(dbConnStrA, "DL_A", "DL_B", lockedA, lockedB.Task);
+            var taskB = RunSideAsync(dbConnStrB, "DL_B", "DL_A", lockedB, lockedA.Task);
+            var outcomes = await Task.WhenAll(taskA, taskB).ConfigureAwait(false);
+            check(outcomes.Contains(1205), $"Deadlocks live: provoked scratch deadlock returned SQL 1205 (outcomes: {string.Join(", ", outcomes)})");
+
+            // Poll deadlocks.list with early exit until XE delivers our provoked deadlock (identified by appMarker or dbName).
+            DeadlockListEntryDto? matchedEntry = null;
+            DeadlocksListResult? afterList = null;
+            var pollWatch = Stopwatch.StartNew();
+            while (pollWatch.Elapsed < TimeSpan.FromSeconds(15))
+            {
+                afterList = await Call<DeadlocksListResult>("deadlocks.list", new DeadlocksListArgs(Guid.NewGuid().ToString(), info.Id, 25)).ConfigureAwait(false);
+                matchedEntry = afterList.Entries.FirstOrDefault(e =>
+                    (e.VictimApp?.Contains(appMarker, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || string.Equals(e.Database, dbName, StringComparison.OrdinalIgnoreCase)
+                    || e.Summary.Contains(dbName, StringComparison.OrdinalIgnoreCase));
+                if (matchedEntry is not null) break;
+                await Task.Delay(250).ConfigureAwait(false);
+            }
+            Console.WriteLine($"Deadlocks live: after provocation deadlocks.list state={afterList?.State} entries={afterList?.Entries.Count ?? 0} source={afterList?.SourceUsed ?? "none"} elapsed={afterList?.ElapsedMs ?? -1} ms (found in {pollWatch.ElapsedMilliseconds} ms)");
+            check(matchedEntry is not null, "Deadlocks live: provoked deadlock appeared in deadlocks.list from system_health");
+
+            if (matchedEntry is not null)
+            {
+                var fetched = await Call<DeadlocksGetResult>("deadlocks.get", new DeadlocksGetArgs(Guid.NewGuid().ToString(), info.Id, matchedEntry.Id, matchedEntry.Source)).ConfigureAwait(false);
+                var graph = fetched.Xml is not null ? DeadlockXmlParser.ParseGraph(fetched.Xml) : null;
+                check(fetched.State == "present"
+                    && fetched.Graph is null
+                    && graph is { Processes.Count: >= 2 }
+                    && graph.Processes.Any(p => p.IsVictim),
+                    "Deadlocks live: deadlocks.get returned provoked deadlock XML with >= 2 processes and a victim");
+            }
+        }
+        finally
+        {
+            if (createdDb)
+            {
+                try
+                {
+                    await using var cleanup = new SqlConnection(masterConnStr);
+                    await cleanup.OpenAsync().ConfigureAwait(false);
+                    await using var cmd = cleanup.CreateCommand();
+                    cmd.CommandText = $"IF DB_ID(N'{dbName}') IS NOT NULL BEGIN ALTER DATABASE [{dbName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{dbName}]; END";
+                    await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+                }
+                catch { /* Best-effort scratch DB cleanup. */ }
+            }
+        }
     }
 
     private static void ServiceWiringChecks(Action<bool, string> check, JsonSerializerOptions json)

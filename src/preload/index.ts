@@ -221,7 +221,7 @@ const api: VariaApi = {
   },
   testMode: process.argv.includes('--varia-test-mode'),
   followSystemMotion: process.argv.includes('--varia-follow-system-motion'),
-  openSqlFiles: () => ipcRenderer.invoke('varia:files-open'),
+  openSqlFiles: preferredKind => ipcRenderer.invoke('varia:files-open', preferredKind),
   saveSqlFile: options => ipcRenderer.invoke('varia:files-save', options),
   releaseSqlFile: fileId => ipcRenderer.invoke('varia:files-release', fileId),
   revealSqlFile: fileId => ipcRenderer.invoke('varia:files-reveal', fileId),

@@ -952,6 +952,17 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
      `sys.dm_exec_query_statistics_xml`, `sys.dm_exec_query_plan` or `sys.dm_exec_text_query_plan`, streaming a single
      `CONVERT(nvarchar(max), ...)` sequentially in C# to stop past `sessionPlanMaxBytes` UTF-8 bytes.
   None of these actions logs session ids, logins, hosts or SQL.
+- **Deadlock Graph Viewer (`DeadlockSql`, docs/deadlock-viewer.md).** `deadlocks.list` and `deadlocks.get`
+  (`Activity/DeadlockReader.cs`) run constant, parameterized read-only SQL from `Activity/DeadlockSql.cs` on the
+  monitor's connection pool (`MonitorConnection`) under the live gates with `DeadlockSql.Prologue`
+  (`SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;`) and
+  `OPTION (MAXDOP 1);`. `RingBuffer` shreds `xml_deadlock_report` events on the server via
+  `CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml)))` and `OUTER APPLY x.doc.nodes(...)` (falling back to bounded
+  linear raw-text salvage on 4 MB NULL/9400 truncation), and `XelFileList`/`XelFileSingle` read only the single active
+  rollover `.xel` file (never `*.xel` wildcards, never SQL 2017+ `timestamp_utc`). Offline `DeadlockSql.Lint`
+  (`DeadlockChecks`) enforces read-only safety, prologue, `TRY_CAST`, parameter hygiene, and `OPTION (MAXDOP 1);`.
+  Azure SQL Database (`EngineEdition == 5`) and SQL Server < 2016 are gated off before opening a connection, and both
+  C# (`DeadlockXmlParser`) and TS (`src/shared/deadlocks/parser.ts`) parsers prohibit DTD/XXE and enforce shared caps.
 - **Actual-plan collector** (`ActualPlanSql`, docs/execution-plans.md) runs on the observer's own connection, never the
   query's. Its SQL is constant text per scope and version variant, rendered once; its event-session SQL is held to `ActualPlanSql.Lint` (a connection-id read in
   `ActualPlanCapture` is not):

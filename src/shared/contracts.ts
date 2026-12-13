@@ -1484,6 +1484,9 @@ export interface OpenSqlFile extends SqlFile { content: string; eol: LineEnding;
 /** What a document tab holds: a query, or an XML, JSON, execution plan, or deadlock graph value. */
 export const documentKinds = ['sql', 'xml', 'json', 'sqlplan', 'xdl'] as const
 export type DocumentKind = typeof documentKinds[number]
+/** Optional preferred file filter / dialog title for File › Open (`sql` default, or `xdl` for Deadlock Graph entry points). */
+export const openFileKinds = ['sql', 'xdl'] as const
+export type OpenFileKind = typeof openFileKinds[number]
 /** An SSIS Studio file opened from the command line, a second instance, macOS open-file, or drag-and-drop.
  *  `token` is an opaque main-issued handle (or `.ispac` fileId); raw paths are never sent to the renderer. */
 export interface OpenSsisLaunchFile {
@@ -1778,7 +1781,7 @@ export interface VariaApi {
   /** True only in unpackaged smoke runs that ask for it (VARIA_TEST_FOLLOW_SYSTEM_MOTION=1): motion follows the system's preference whatever the setting says. */
   readonly followSystemMotion: boolean
   /** File › Open: the files chosen, with what could not be read ("name: message"); one failure does not stop the rest. */
-  openSqlFiles(): Promise<ApiResult<OpenedFiles>>
+  openSqlFiles(preferredKind?: OpenFileKind): Promise<ApiResult<OpenedFiles>>
   saveSqlFile(options: SaveSqlFile): Promise<ApiResult<SqlFile | null>>
   releaseSqlFile(fileId: string): Promise<ApiResult<void>>
   /** Shows an open query's saved file in the file manager; main looks its path up by id. */

@@ -27,7 +27,7 @@ public static class LiveGroups
         ("LiveResult", 62), ("ClientStatistics", 1), ("CellLength", 0), ("Explorer", 111), ("Scripting", 198), ("ScriptingInjection", 44), ("Action", 33), ("ServerFiles", 1), ("Seam", 24), ("DatabaseState", 17),
         ("RenameDatabase", 23), ("Detach", 25), ("ActionProgress", 3), ("Attach", 2), ("Restore", 27), ("Login", 12), ("LoginListing", 0), ("LoginAction", 3), ("LoginDelete", 2), ("Unlock", 3),
         ("LoginProperties", 2), ("Securables", 3), ("LoginKinds", 1), ("DatabaseProperties", 43), ("TableProperties", 1),
-        ("Designer", 10), ("NewDatabase", 1), ("Ssis", 51), ("Activity", 1), ("ActivitySource", 28), ("ActivityResources", 6), ("ActivityQuery", 0), ("ActivityAction", 0), ("ActivityMemory", 0), ("SsisCreate", 0),
+        ("Designer", 10), ("NewDatabase", 1), ("Ssis", 51), ("Activity", 1), ("ActivitySource", 28), ("ActivityResources", 6), ("ActivityQuery", 0), ("ActivityAction", 0), ("ActivityMemory", 0), ("Deadlocks", 5), ("SsisCreate", 0),
         ("Entra", 0), ("Agent", 31), ("SsisDeploy", 3), ("SsisEnvMatrix", 3)
     ];
 

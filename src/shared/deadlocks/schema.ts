@@ -19,9 +19,6 @@ export const deadlockLimits = {
   maxTextFieldChars: 512,
   maxRecentCount: 50,
   defaultRecentCount: 25,
-  listBudgetMs: 15_000,
-  getBudgetMs: 15_000,
-  xelTailWindowBytes: 16_777_216,
   maxIdChars: 256,
   maxNotices: 32
 } as const

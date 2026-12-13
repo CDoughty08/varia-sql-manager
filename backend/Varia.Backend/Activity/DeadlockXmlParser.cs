@@ -14,6 +14,7 @@ internal static partial class DeadlockXmlParser
     public const int MaxXmlChars = 4_194_304;
     public const int MaxDepth = 128;
     public const int MaxElements = 20_000;
+    public const int MaxRingBufferEvents = 100_000;
     public const int MaxProcesses = 256;
     public const int MaxResources = 512;
     public const int MaxEdges = 2_048;
@@ -102,15 +103,22 @@ internal static partial class DeadlockXmlParser
         return null;
     }
 
-    /// <summary>Extracts (timestampUtc, deadlockXml) pairs from system_health's ring_buffer XML. When
-    /// <paramref name="allowTruncatedSalvage"/> is true (after SQL Server's 4 MB XML truncation), salvages every
-    /// complete <c>&lt;event name="xml_deadlock_report"&gt;...&lt;/event&gt;</c> block individually in linear O(N) time.</summary>
-    public static List<(string TimestampUtc, string DeadlockXml)> ExtractRingBufferEvents(string? ringXml, bool allowTruncatedSalvage, int maxEvents)
+    public readonly record struct RingBufferExtractResult(
+        List<(string TimestampUtc, string DeadlockXml)> Events,
+        bool Truncated);
+
+    /// <summary>Extracts (timestampUtc, deadlockXml) pairs from system_health's ring_buffer XML. Non-deadlock
+    /// <c>&lt;event&gt;</c> subtrees are skipped via <see cref="XmlReader.Skip"/> without counting their child
+    /// elements; hitting any safety cap returns <c>Truncated = true</c> so the caller always supplements from
+    /// <c>.xel</c> and surfaces a truncation note. When <paramref name="allowTruncatedSalvage"/> is true (after SQL
+    /// Server's 4 MB XML truncation), salvages every complete <c>&lt;event name="xml_deadlock_report"&gt;...&lt;/event&gt;</c>
+    /// block individually in linear O(N) time.</summary>
+    public static RingBufferExtractResult ExtractRingBufferEvents(string? ringXml, bool allowTruncatedSalvage, int maxEvents)
     {
         var results = new List<(string TimestampUtc, string DeadlockXml)>();
-        if (string.IsNullOrWhiteSpace(ringXml) || maxEvents <= 0) return results;
-        if (ringXml.Length > MaxXmlChars) return results;
-        if (DtdPattern().IsMatch(ringXml)) return results;
+        if (string.IsNullOrWhiteSpace(ringXml) || maxEvents <= 0) return new(results, false);
+        if (ringXml.Length > MaxXmlChars) return new(results, true);
+        if (DtdPattern().IsMatch(ringXml)) return new(results, false);
 
         if (!allowTruncatedSalvage)
         {
@@ -118,36 +126,58 @@ internal static partial class DeadlockXmlParser
             {
                 using var sr = new StringReader(ringXml);
                 using var reader = XmlReader.Create(sr, CreateSafeSettings(MaxXmlChars));
-                var elements = 0;
-                var eventLimit = MaxElements * 4;
+                var eventCount = 0;
+                var structuralElements = 0;
+                var walkTruncated = false;
                 var window = new Queue<(string TimestampUtc, string DeadlockXml)>(Math.Min(maxEvents, 64));
                 var hasNode = reader.Read();
                 while (hasNode)
                 {
-                    if (reader.Depth > MaxDepth) break;
+                    if (reader.Depth > MaxDepth)
+                    {
+                        walkTruncated = true;
+                        break;
+                    }
                     if (reader.NodeType == XmlNodeType.Element)
                     {
-                        if (++elements > eventLimit) break;
-                        if (string.Equals(reader.LocalName, "event", StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(reader.GetAttribute("name"), "xml_deadlock_report", StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(reader.LocalName, "event", StringComparison.OrdinalIgnoreCase))
                         {
-                            // ReadOuterXml() advances the reader directly onto the next sibling node (e.g., the next
-                            // <event> in compact zero-whitespace SQL Server XML), so do NOT call reader.Read() again.
-                            var eventXml = reader.ReadOuterXml();
-                            if (ExtractDeadlockFromEventXml(eventXml) is { } extracted)
+                            if (++eventCount > MaxRingBufferEvents)
                             {
-                                if (window.Count >= maxEvents) window.Dequeue();
-                                window.Enqueue(extracted);
+                                walkTruncated = true;
+                                break;
+                            }
+                            if (string.Equals(reader.GetAttribute("name"), "xml_deadlock_report", StringComparison.OrdinalIgnoreCase))
+                            {
+                                // ReadOuterXml() advances the reader directly onto the next sibling node (e.g., the next
+                                // <event> in compact zero-whitespace SQL Server XML), so do NOT call reader.Read() again.
+                                var eventXml = reader.ReadOuterXml();
+                                if (ExtractDeadlockFromEventXml(eventXml) is { } extracted)
+                                {
+                                    if (window.Count >= maxEvents) window.Dequeue();
+                                    window.Enqueue(extracted);
+                                }
+                            }
+                            else
+                            {
+                                // Skip non-deadlock events whole without walking or counting their child elements.
+                                // Like ReadOuterXml(), Skip() positions the reader on the next sibling node.
+                                reader.Skip();
                             }
                             hasNode = !reader.EOF;
                             continue;
+                        }
+                        if (++structuralElements > MaxElements)
+                        {
+                            walkTruncated = true;
+                            break;
                         }
                     }
                     hasNode = reader.Read();
                 }
                 results.AddRange(window);
                 results.Reverse();
-                return results;
+                return new(results, walkTruncated);
             }
             catch (XmlException)
             {
@@ -165,7 +195,7 @@ internal static partial class DeadlockXmlParser
             if (ExtractDeadlockFromEventXml(chunk) is { } extracted)
                 results.Add(extracted);
         }
-        return results;
+        return new(results, true);
     }
 
     /// <summary>Finds the next opening <c>&lt;event</c> tag (followed strictly by whitespace or <c>&gt;</c>,
@@ -385,30 +415,57 @@ internal static partial class DeadlockXmlParser
             if (notices.Count < MaxNotices && !notices.Contains(message)) notices.Add(message);
         }
 
+        void AddInfoNotice(string message)
+        {
+            if (notices.Count < MaxNotices && !notices.Contains(message)) notices.Add(message);
+        }
+
         try
         {
             using var sr = new StringReader(xml);
             using var reader = XmlReader.Create(sr, CreateSafeSettings(MaxXmlChars));
             var elements = 0;
             var foundDeadlock = false;
+            var inDeadlockList = false;
+            var deadlockCount = 0;
 
-            while (reader.Read())
+            var hasNode = reader.Read();
+            while (hasNode)
             {
                 GuardNode(reader, ref elements);
-                if (reader.NodeType != XmlNodeType.Element) continue;
-
-                if (string.Equals(reader.LocalName, "deadlock", StringComparison.OrdinalIgnoreCase))
+                if (reader.NodeType == XmlNodeType.Element)
                 {
-                    foundDeadlock = true;
-                    var legacyVictim = Bound(reader.GetAttribute("victim"), MaxIdChars);
-                    if (legacyVictim is not null && victimSet.Add(legacyVictim)) victimIds.Add(legacyVictim);
-                    ParseDeadlockElement(reader, ref elements, victimSet, victimIds, processes, resources, edges, AddNotice);
-                    break;
+                    if (!foundDeadlock && string.Equals(reader.LocalName, "deadlock-list", StringComparison.OrdinalIgnoreCase))
+                    {
+                        inDeadlockList = true;
+                    }
+                    else if (string.Equals(reader.LocalName, "deadlock", StringComparison.OrdinalIgnoreCase))
+                    {
+                        deadlockCount++;
+                        if (!foundDeadlock)
+                        {
+                            foundDeadlock = true;
+                            var legacyVictim = Bound(reader.GetAttribute("victim"), MaxIdChars);
+                            if (legacyVictim is not null && victimSet.Add(legacyVictim)) victimIds.Add(legacyVictim);
+                            ParseDeadlockElement(reader, ref elements, victimSet, victimIds, processes, resources, edges, AddNotice);
+                            if (!inDeadlockList) break;
+                        }
+                        else
+                        {
+                            // Count extra sibling <deadlock> graphs inside <deadlock-list> without parsing them.
+                            reader.Skip();
+                            hasNode = !reader.EOF;
+                            continue;
+                        }
+                    }
                 }
+                hasNode = reader.Read();
             }
 
             if (!foundDeadlock)
                 throw new RequestException("INVALID_PARAMS", "XML does not contain a <deadlock> element.");
+            if (deadlockCount > 1)
+                AddInfoNotice($"This file contains {deadlockCount} deadlocks; showing the first.");
         }
         catch (RequestException)
         {

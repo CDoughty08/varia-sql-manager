@@ -11,9 +11,10 @@ using Varia.Backend.Live;
 namespace Varia.Backend.Activity;
 
 /// <summary>Implements <c>deadlocks.list</c> and <c>deadlocks.get</c> over SQL Server's <c>system_health</c>
-/// Extended Events session (<c>ring_buffer</c> with 4 MB truncation salvage + newest-first bounded single-rollover
-/// <c>.xel</c> read with <c>OPTION (MAXDOP 1)</c>). Cleanly gates off Azure SQL Database (<c>EngineEdition == 5</c>)
-/// with guidance pointing to <c>master.sys.event_log</c> / database-scoped Extended Events. Never logs SQL or object names.</summary>
+/// Extended Events session (server-side <c>ring_buffer</c> <c>.nodes()</c> shredding with 4 MB truncation salvage +
+/// newest-first bounded single-rollover <c>.xel</c> read with <c>OPTION (MAXDOP 1)</c>). Cleanly gates off Azure SQL
+/// Database (<c>EngineEdition == 5</c>) with guidance pointing to <c>master.sys.event_log</c> / database-scoped
+/// Extended Events. Never logs SQL or object names.</summary>
 internal sealed class DeadlockReader
 {
     public const int DefaultLimit = 25;
@@ -146,28 +147,45 @@ internal sealed class DeadlockReader
                 }
             }
 
-            // 1. Read system_health ring_buffer first (fast, in-memory, handles 4 MB XML truncation cleanly).
+            // 1. Read system_health ring_buffer first via server-side .nodes() shredding (fast, in-memory, handles 4 MB XML truncation cleanly).
             try
             {
                 var ringRows = await QueryAsync(connection, DeadlockSql.RingBuffer,
-                    new Dictionary<string, object?> { ["@max_chars"] = DeadlockXmlParser.MaxXmlChars }, 1, token).ConfigureAwait(false);
+                    new Dictionary<string, object?>
+                    {
+                        ["@row_cap"] = limit + 1,
+                        ["@max_chars"] = DeadlockXmlParser.MaxXmlChars
+                    }, limit + 1, token).ConfigureAwait(false);
                 if (ringRows.Count > 0)
                 {
                     usedRingBuffer = true;
-                    var row = ringRows[0];
-                    var ringXml = row[0] as string;
-                    var wasTruncated = row[1] is true or 1;
-                    var rawTarget = row[2] as string;
-                    if (wasTruncated || string.IsNullOrEmpty(ringXml))
+                    if (ringRows.Count > limit) truncatedList = true;
+                    var firstRow = ringRows[0];
+                    var wasTruncated = firstRow[1] is true or 1;
+                    if (wasTruncated)
                     {
-                        if (wasTruncated) ringBufferTruncated = true;
+                        ringBufferTruncated = true;
+                        var rawTarget = firstRow[2] as string;
                         var salvaged = DeadlockXmlParser.ExtractRingBufferEvents(rawTarget, allowTruncatedSalvage: true, MaxLimit);
-                        AddParsedCandidates(candidates, salvaged, "ring_buffer", fileName: null, fileOffset: null);
+                        AddParsedCandidates(candidates, salvaged.Events, "ring_buffer", fileName: null, fileOffset: null);
                     }
                     else
                     {
-                        var parsed = DeadlockXmlParser.ExtractRingBufferEvents(ringXml, allowTruncatedSalvage: false, MaxLimit);
-                        AddParsedCandidates(candidates, parsed, "ring_buffer", fileName: null, fileOffset: null);
+                        foreach (var row in ringRows.Take(limit))
+                        {
+                            var eventXml = row[0] as string;
+                            if (string.IsNullOrWhiteSpace(eventXml)) continue;
+                            if (eventXml.TrimStart().StartsWith("<RingBufferTarget", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var parsed = DeadlockXmlParser.ExtractRingBufferEvents(eventXml, allowTruncatedSalvage: false, MaxLimit);
+                                if (parsed.Truncated) ringBufferTruncated = true;
+                                AddParsedCandidates(candidates, parsed.Events, "ring_buffer", fileName: null, fileOffset: null);
+                            }
+                            else if (DeadlockXmlParser.ExtractDeadlockFromEventXml(eventXml) is { } extracted)
+                            {
+                                AddParsedCandidates(candidates, [extracted], "ring_buffer", fileName: null, fileOffset: null);
+                            }
+                        }
                     }
                 }
             }
@@ -183,7 +201,7 @@ internal sealed class DeadlockReader
                     if (rawRows.Count > 0 && rawRows[0][0] is string raw)
                     {
                         var salvaged = DeadlockXmlParser.ExtractRingBufferEvents(raw, allowTruncatedSalvage: true, MaxLimit);
-                        AddParsedCandidates(candidates, salvaged, "ring_buffer", fileName: null, fileOffset: null);
+                        AddParsedCandidates(candidates, salvaged.Events, "ring_buffer", fileName: null, fileOffset: null);
                     }
                 }
                 catch (SqlException fallbackError) when (IsPermissionError(fallbackError))
@@ -292,11 +310,38 @@ internal sealed class DeadlockReader
             ordered = ordered.Take(limit).ToList();
         }
 
+        // Enforce honest UTF-16 memory cache budget: omit uncacheable rb: entries (which have no re-fetch path)
+        // rather than listing entries that deadlocks.get would fail with notFound on every refresh.
+        var kept = new List<CachedDeadlock>(ordered.Count);
+        var toCache = new List<CachedDeadlock>(ordered.Count);
+        long cachedBytes = 0;
+        var droppedRbForBudget = false;
+        foreach (var item in ordered)
+        {
+            var fitsInCache = toCache.Count < MaxCacheEntriesPerConnection
+                && (cachedBytes + item.MemoryBytes <= MaxCacheBytesPerConnection || toCache.Count == 0);
+            if (fitsInCache)
+            {
+                toCache.Add(item);
+                cachedBytes += item.MemoryBytes;
+                kept.Add(item);
+            }
+            else if (item.Entry.Source == "xel")
+            {
+                kept.Add(item);
+            }
+            else
+            {
+                droppedRbForBudget = true;
+                truncatedList = true;
+            }
+        }
+
         // Update bounded per-connection cache for fast deadlocks.get, guarded against racing DisconnectAsync / Forget().
         if (host.Profile(connectionId) is not null)
         {
             var cache = caches.GetOrAdd(connectionId, _ => new ConnectionDeadlockCache());
-            cache.Replace(ordered);
+            cache.Replace(toCache);
             if (host.Profile(connectionId) is null)
                 caches.TryRemove(connectionId, out _);
         }
@@ -305,11 +350,16 @@ internal sealed class DeadlockReader
         if (ringBufferTruncated)
         {
             note = note is null
-                ? "The system_health ring_buffer exceeded SQL Server's 4 MB XML target cap; complete events were salvaged and supplemented from the latest .xel rollover file."
-                : note;
+                ? "The system_health ring_buffer was truncated; complete events were salvaged and supplemented from the latest .xel rollover file."
+                : $"The system_health ring_buffer was truncated; complete events were salvaged. {note}";
+        }
+        if (droppedRbForBudget)
+        {
+            var budgetNote = "Older ring_buffer deadlocks beyond the 8 MiB in-memory cache budget were omitted.";
+            note = note is null ? budgetNote : $"{note} {budgetNote}";
         }
 
-        var entries = ordered.Select(c => c.Entry).ToList();
+        var entries = kept.Select(c => c.Entry).ToList();
         return new DeadlocksListResult(
             State: entries.Count > 0 ? "ok" : "empty",
             Entries: entries,
@@ -328,7 +378,8 @@ internal sealed class DeadlockReader
         if (UnsupportedReason(profile) is { } unsupported)
             return new DeadlocksGetResult("unsupported", args.DeadlockId, watch.ElapsedMilliseconds, Note: unsupported);
 
-        // Fast path: served directly from bounded per-connection cache populated by deadlocks.list.
+        // Fast path: served directly from bounded per-connection XML cache populated by deadlocks.list.
+        // Returns XML only (not duplicated parsed graph) so wire payloads stay well under the 16 MiB response cap.
         if (caches.TryGetValue(args.ConnectionId, out var cache) && cache.TryGet(args.DeadlockId, out var cached))
         {
             return new DeadlocksGetResult(
@@ -338,11 +389,10 @@ internal sealed class DeadlockReader
                 TimestampUtc: cached.Entry.TimestampUtc,
                 Source: cached.Entry.Source,
                 Xml: cached.Xml,
-                XmlBytes: cached.XmlBytes,
-                Graph: cached.Graph);
+                XmlBytes: cached.XmlBytes);
         }
 
-        // Direct bounded offset + hash lookup for xel:<offset>:<hash> ids if cache was evicted or skipped.
+        // Rollover .xel scan filtered by file_offset + hash for xel:<offset>:<hash> ids if cache was evicted or skipped.
         if (TryParseXelId(args.DeadlockId, out var offset, out var expectedHash))
         {
             var permission = LiveConnections.ServerStatePermission(profile);
@@ -435,20 +485,19 @@ internal sealed class DeadlockReader
             if (extracted.DeadlockXml.Length > DeadlockXmlParser.MaxXmlChars)
                 return new DeadlocksGetResult("tooLarge", deadlockId, watch.ElapsedMilliseconds, Note: "The deadlock XML exceeds the 4 MiB viewer limit.");
 
-            DeadlockGraphDto graph;
             try
             {
-                graph = DeadlockXmlParser.ParseGraph(extracted.DeadlockXml);
+                _ = DeadlockXmlParser.ParseGraph(extracted.DeadlockXml);
             }
             catch (RequestException error)
             {
                 return new DeadlocksGetResult("error", deadlockId, watch.ElapsedMilliseconds,
-                    Error: ActivityErrors.Create("QUERY_FAILED", error.Message));
+                    Error: ActivityErrors.Create("SQL_ERROR", error.Message));
             }
 
             var xmlBytes = Encoding.UTF8.GetByteCount(extracted.DeadlockXml);
             return new DeadlocksGetResult("present", deadlockId, watch.ElapsedMilliseconds,
-                TimestampUtc: extracted.TimestampUtc, Source: "xel", Xml: extracted.DeadlockXml, XmlBytes: xmlBytes, Graph: graph);
+                TimestampUtc: extracted.TimestampUtc, Source: "xel", Xml: extracted.DeadlockXml, XmlBytes: xmlBytes);
         }
         catch (SqlException error) when (IsPermissionError(error))
         {
@@ -508,7 +557,9 @@ internal sealed class DeadlockReader
                 Database: db,
                 FileName: safeFileName,
                 FileOffset: boundedOffset);
-            into.Add(new CachedDeadlock(dedupeKey, entry, xml, Encoding.UTF8.GetByteCount(xml), graph));
+            var xmlBytes = Encoding.UTF8.GetByteCount(xml);
+            var memoryBytes = Math.Max(xmlBytes, xml.Length * 2L);
+            into.Add(new CachedDeadlock(dedupeKey, entry, xml, xmlBytes, memoryBytes));
         }
     }
 
@@ -611,7 +662,7 @@ internal sealed class DeadlockReader
         return rows;
     }
 
-    private sealed record CachedDeadlock(string DedupeKey, DeadlockListEntryDto Entry, string Xml, long XmlBytes, DeadlockGraphDto Graph);
+    private sealed record CachedDeadlock(string DedupeKey, DeadlockListEntryDto Entry, string Xml, long XmlBytes, long MemoryBytes);
 
     private sealed class ConnectionDeadlockCache
     {
@@ -627,9 +678,9 @@ internal sealed class DeadlockReader
                 foreach (var item in ordered)
                 {
                     if (items.Count >= MaxCacheEntriesPerConnection) break;
-                    if (totalBytes + item.XmlBytes > MaxCacheBytesPerConnection && items.Count > 0) break;
+                    if (totalBytes + item.MemoryBytes > MaxCacheBytesPerConnection && items.Count > 0) break;
                     items[item.Entry.Id] = item;
-                    totalBytes += item.XmlBytes;
+                    totalBytes += item.MemoryBytes;
                 }
             }
         }

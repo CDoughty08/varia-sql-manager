@@ -1,4 +1,4 @@
-import type { ApiResult, DocumentKind, OpenedFiles, OpenSqlFile, OpenSsisLaunchFile, SqlFile, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, DocumentKind, OpenFileKind, OpenedFiles, OpenSqlFile, OpenSsisLaunchFile, SqlFile, VariaApi } from '../../../shared/contracts'
 import { lineEndingLabel } from '../../../shared/files/encoding'
 import { parseCrossEngineSql } from '../../../shared/multi-query'
 import { SnapshotStore } from '../core/store'
@@ -133,9 +133,9 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     // Visual Studio asks; this is a notice, and the text opens with one kind of line ending, which Save writes.
     if (mixed.length) this.reportError(mixed.join(' '), 'warning')
   }
-  async open(): Promise<void> {
+  async open(preferredKind?: OpenFileKind): Promise<void> {
     const target = this.documents.active
-    await this.perform(async () => { await this.openFiles(unwrap(await this.api.openSqlFiles()), target) })
+    await this.perform(async () => { await this.openFiles(unwrap(await this.api.openSqlFiles(preferredKind)), target) })
   }
   /** File › Recent Files: one entry, by the id main gave its path. */
   async openRecent(id: string): Promise<void> {

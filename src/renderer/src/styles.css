@@ -13991,6 +13991,8 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .deadlock-parse-error { margin: var(--varia-space-4); }
 .deadlock-notice-list { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .deadlock-popover-text { margin: 0; max-width: 360px; font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); color: var(--varia-foreground); }
+.deadlock-list-picker { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin-left: var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.deadlock-list-picker select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .deadlock-recent-body { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
 .deadlock-recent-layout { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
 .deadlock-recent-list { display: flex; flex-direction: column; flex: 0 0 300px; width: 300px; min-height: 0; border-right: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }

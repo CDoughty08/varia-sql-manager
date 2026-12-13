@@ -558,4 +558,35 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
     await act(async () => { root.unmount() })
     fixture.dispose()
   })
+
+  it('reports multi-deadlock <deadlock-list> count via notice and parses any requested index', () => {
+    const multiXml = `<deadlock-list>
+      <deadlock><victim-list><victimProcess id="p1"/></victim-list><process-list><process id="p1" spid="51"/><process id="p2" spid="91"/></process-list><resource-list/></deadlock>
+      <deadlock><victim-list><victimProcess id="p3"/></victim-list><process-list><process id="p3" spid="62"/><process id="p4" spid="92"/></process-list><resource-list/></deadlock>
+      <deadlock><victim-list><victimProcess id="p5"/></victim-list><process-list><process id="p5" spid="73"/></process-list><resource-list/></deadlock>
+    </deadlock-list>`
+
+    const first = parseDeadlockXml(multiXml)
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    expect(first.deadlockCount).toBe(3)
+    expect(first.deadlockIndex).toBe(0)
+    expect(first.graph.processes.map(p => p.spid)).toEqual([51, 91])
+    expect(first.graph.truncated).toBeUndefined()
+    expect(first.graph.notices.some(n => n.includes('3 deadlocks') && n.includes('first'))).toBe(true)
+
+    const second = parseDeadlockXml(multiXml, 1)
+    expect(second.ok).toBe(true)
+    if (!second.ok) return
+    expect(second.deadlockCount).toBe(3)
+    expect(second.deadlockIndex).toBe(1)
+    expect(second.graph.processes.map(p => p.spid)).toEqual([62, 92])
+    expect(second.graph.notices.some(n => n.includes('3 deadlocks') && n.includes('2 of 3'))).toBe(true)
+
+    const third = parseDeadlockXml(multiXml, 99)
+    expect(third.ok).toBe(true)
+    if (!third.ok) return
+    expect(third.deadlockIndex).toBe(2)
+    expect(third.graph.processes.map(p => p.spid)).toEqual([73])
+  })
 })

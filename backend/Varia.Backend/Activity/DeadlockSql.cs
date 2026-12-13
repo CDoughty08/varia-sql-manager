@@ -13,10 +13,11 @@ internal sealed record DeadlockStatement(
 
 /// <summary>Constant, parameterized read-only SQL for <c>deadlocks.list</c> and <c>deadlocks.get</c>.
 /// Reads SQL Server's built-in <c>system_health</c> Extended Events session from <c>ring_buffer</c> (using
-/// a single <c>CROSS APPLY (VALUES (TRY_CAST(... AS xml)))</c> so 4 MB XML truncation never raises unhandled error 9400
-/// and never transfers redundant raw payloads) and from the single latest rollover <c>.xel</c> file via
-/// <c>sys.fn_xe_file_target_read_file</c> ordered newest-first with bounded row cap, character cap,
-/// <c>LOCK_TIMEOUT</c>, <c>DEADLOCK_PRIORITY LOW</c>, and <c>OPTION (MAXDOP 1)</c>.</summary>
+/// <c>CROSS APPLY (VALUES (TRY_CAST(... AS xml)))</c> + server-side
+/// <c>OUTER APPLY x.doc.nodes('/RingBufferTarget/event[@name="xml_deadlock_report"]')</c> shredding so normal reads
+/// transfer only deadlock payloads while 4 MB XML truncation falls back to bounded raw-text salvage) and from the
+/// single latest rollover <c>.xel</c> file via <c>sys.fn_xe_file_target_read_file</c> ordered newest-first with
+/// bounded row/character caps, <c>LOCK_TIMEOUT</c>, <c>DEADLOCK_PRIORITY LOW</c>, and <c>OPTION (MAXDOP 1)</c>.</summary>
 internal static partial class DeadlockSql
 {
     public const string ListMethod = "deadlocks.list";
@@ -29,23 +30,27 @@ internal static partial class DeadlockSql
     private static DeadlockParameter BigInt(string name) => new(name, SqlDbType.BigInt);
     private static DeadlockParameter NVarChar(string name, int size) => new(name, SqlDbType.NVarChar, size);
 
-    /// <summary>Reads system_health's ring_buffer target safely via a single CROSS APPLY TRY_CAST so 4 MB truncation
-    /// returns NULL + was_truncated=1 alongside bounded raw_target_data for salvage (and NULL raw_target_data on normal rows).</summary>
+    /// <summary>Shreds <c>xml_deadlock_report</c> events from <c>system_health</c>'s <c>ring_buffer</c> target on the
+    /// server via <c>TRY_CAST</c> + <c>OUTER APPLY x.doc.nodes(...)</c>, ordered newest-first up to <c>@row_cap</c>.
+    /// Preserves a single row when 0 deadlocks exist or when 4 MB truncation makes <c>TRY_CAST</c> return NULL
+    /// (<c>was_truncated = 1</c> with bounded <c>raw_target_data</c> for linear salvage).</summary>
     public static readonly DeadlockStatement RingBuffer = new(
         "ringBuffer",
         Prologue
-        + "SELECT TOP (1)\n"
-        + "       LEFT(CONVERT(nvarchar(max), x.doc), @max_chars) AS ring_xml,\n"
+        + "SELECT TOP (@row_cap)\n"
+        + "       LEFT(CONVERT(nvarchar(max), e.node.query('.')), @max_chars) AS event_xml,\n"
         + "       CONVERT(bit, CASE WHEN x.doc IS NULL AND t.target_data IS NOT NULL THEN 1 ELSE 0 END) AS was_truncated,\n"
         + "       CASE WHEN x.doc IS NULL THEN LEFT(t.target_data, @max_chars) END AS raw_target_data\n"
         + "FROM sys.dm_xe_sessions AS s\n"
         + "JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address\n"
         + "CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml))) AS x(doc)\n"
+        + "OUTER APPLY x.doc.nodes('/RingBufferTarget/event[@name=\"xml_deadlock_report\"]') AS e(node)\n"
         + "WHERE s.name = N'system_health'\n"
         + "  AND t.target_name = N'ring_buffer'\n"
+        + "ORDER BY e.node.value('(@timestamp)[1]', 'nvarchar(64)') DESC\n"
         + "OPTION (MAXDOP 1);",
-        ["ring_xml", "was_truncated", "raw_target_data"],
-        [Int("@max_chars")]);
+        ["event_xml", "was_truncated", "raw_target_data"],
+        [Int("@row_cap"), Int("@max_chars")]);
 
     /// <summary>Fallback query if SQL Server raises XML error 9400 while reading ring_buffer; fetches bounded raw text only.</summary>
     public static readonly DeadlockStatement RingBufferRawFallback = new(
@@ -92,10 +97,10 @@ internal static partial class DeadlockSql
         ["file_name", "file_offset", "event_data"],
         [Int("@row_cap"), Int("@max_chars"), NVarChar("@xel_file", 1024), NVarChar("@initial_file", 1024), BigInt("@initial_offset")]);
 
-    /// <summary>Direct offset lookup of up to 16 xml_deadlock_report events sharing @target_offset inside the single
-    /// latest rollover .xel file (multiple XE events in one buffer share the same file_offset; caller matches by hash).
-    /// Caller passes NULL for @initial_file/@initial_offset because SQL Server treats @initial_offset as exclusive-skip
-    /// (f.file_offset &gt; @initial_offset).</summary>
+    /// <summary>Scans the single latest rollover .xel file via <c>sys.fn_xe_file_target_read_file</c> with NULL
+    /// <c>@initial_file</c>/<c>@initial_offset</c> (because SQL Server treats <c>@initial_offset</c> as exclusive-skip
+    /// <c>f.file_offset &gt; @initial_offset</c>) and filters <c>WHERE f.object_name = N'xml_deadlock_report' AND f.file_offset = @target_offset</c>,
+    /// returning up to 16 events sharing that buffer offset so the caller can disambiguate by XML hash.</summary>
     public static readonly DeadlockStatement XelFileSingle = new(
         "xelFileSingle",
         Prologue
@@ -122,6 +127,9 @@ internal static partial class DeadlockSql
     [GeneratedRegex(@"@[A-Za-z_][A-Za-z0-9_]*")]
     private static partial Regex ParameterUsage();
 
+    [GeneratedRegex(@"N?'(?:''|[^'])*'")]
+    private static partial Regex SqlStringLiteral();
+
     /// <summary>Offline lint enforcing constant read-only safety, MAXDOP 1, LOCK_TIMEOUT, TRY_CAST safety, and no wildcard .xel literals.</summary>
     public static List<string> Lint(DeadlockStatement statement)
     {
@@ -142,7 +150,8 @@ internal static partial class DeadlockSql
             problems.Add($"{statement.Id}: must not reference SQL 2017+ timestamp_utc column so SQL 2016 stays supported.");
 
         var declared = statement.Parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
-        var used = ParameterUsage().Matches(statement.Text).Select(m => m.Value).ToHashSet(StringComparer.Ordinal);
+        var textWithoutStrings = SqlStringLiteral().Replace(statement.Text, "''");
+        var used = ParameterUsage().Matches(textWithoutStrings).Select(m => m.Value).ToHashSet(StringComparer.Ordinal);
         foreach (var name in used)
         {
             if (!declared.Contains(name)) problems.Add($"{statement.Id}: undeclared parameter {name}.");
