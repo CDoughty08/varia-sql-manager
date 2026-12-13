@@ -21,6 +21,7 @@ const monacoRoot = join('node_modules', 'monaco-editor', 'esm', 'vs')
 /** Workbench keys Monaco also binds, each with the reason the workbench may have it. Unused entries fail the test. */
 const monacoShadowAllowlist: Readonly<Record<string, string>> = {
   'mod+enter': 'query.execute owns it in the editor, as addAction did (⌘↩ is replace-all in the macOS find widget)',
+  'mod+shift+enter': 'query.executeStatementAtCaret owns it in SQL editors and query bars; Monaco\'s editor.action.insertLineBefore remains runnable via F1 and remappable in Options › Shortcuts',
   'f8': 'Show Object Explorer, as in SSMS; Monaco\'s next-problem has nothing to visit, because the SQL language reports no markers',
   'ctrl+e': 'Execute (Windows and Linux only, as in SSMS); Monaco binds ⌘E (find with selection) and ⌃E only on macOS',
   'ctrl+pageup': 'Previous Query (Windows and Linux only); Monaco binds ⌘PageUp only on macOS and Alt+PageUp elsewhere',

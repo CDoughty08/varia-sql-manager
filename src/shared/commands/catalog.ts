@@ -320,47 +320,55 @@ export const commandCatalog = {
     keybindings: [{ key: 'f5', when: 'editorFocus || queryBarFocus' }, { key: 'mod+enter', when: 'editorFocus || queryBarFocus' }, { win: 'ctrl+e', linux: 'ctrl+e', when: 'editorFocus || queryBarFocus' }],
     menus: [{ menu: 'query', group: '1_execute', order: 1, mnemonic: 'x' }, { menu: 'editor.context', group: '2_execute', order: 1, mnemonic: 'x' }]
   },
+  'query.executeStatementAtCaret': {
+    title: 'Execute Current Statement', category: 'Query', icon: 'play', keywords: ['statement', 'caret', 'current', 'block', 'run', 'go'],
+    methods: ['language.resolveStatement', 'query.execute'], providers: both,
+    precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && (activeDocumentConnected || backendReady)',
+    unavailableHint: 'Open a single-server query, wait for its running query to finish, and reconnect a lost connection.',
+    keybindings: [{ key: 'mod+shift+enter', when: 'editorFocus || queryBarFocus' }],
+    menus: [{ menu: 'query', group: '1_execute', order: 2, mnemonic: 'u' }, { menu: 'editor.context', group: '2_execute', order: 2, mnemonic: 'u' }]
+  },
   'query.cancel': {
     title: 'Cancel Executing Query', category: 'Query', icon: 'debug-stop', precondition: 'queryRunning', unavailableHint: 'No query is running in this tab.', providers: both, methods: ['query.cancel'],
     keybindings: [{ win: 'alt+pause', linux: 'alt+pause' }],
-    menus: [{ menu: 'query', group: '1_execute', order: 2, mnemonic: 'c' }, { menu: 'editor.context', group: '2_execute', order: 2, mnemonic: 'n' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 3, mnemonic: 'c' }, { menu: 'editor.context', group: '2_execute', order: 3, mnemonic: 'n' }]
   },
   'query.parse': {
     title: 'Parse', category: 'Query', icon: 'check', keywords: ['syntax', 'validate', 'parseonly', 'check'], methods: ['query.parse'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     unavailableHint: 'Connect an idle SQL Server query to parse its T-SQL syntax.',
     keybindings: [{ win: 'ctrl+f5', linux: 'ctrl+f5', mac: 'alt+mod+f5', when: 'editorFocus || queryBarFocus' }],
-    menus: [{ menu: 'query', group: '1_execute', order: 3, mnemonic: 'p' }, { menu: 'editor.context', group: '2_execute', order: 3, mnemonic: 'r' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 4, mnemonic: 'p' }, { menu: 'editor.context', group: '2_execute', order: 4, mnemonic: 'r' }]
   },
   'query.includeActualPlan': {
     title: 'Include Actual Execution Plan', category: 'Query', icon: 'execution-plan', keywords: ['statistics', 'xml', 'showplan', 'capture'],
     precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer', toggled: 'includeActualPlan',
     keybindings: [{ win: 'ctrl+m', linux: 'ctrl+m', when: 'editorFocus || queryBarFocus' }],
-    menus: [{ menu: 'query', group: '1_execute', order: 4, mnemonic: 'i' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 5, mnemonic: 'i' }]
   },
   'query.includeLivePlan': {
     title: 'Include Live Execution Plan', category: 'Query', icon: 'execution-plan', keywords: ['profiling', 'statistics', 'progress'],
     precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer', toggled: 'includeLivePlan',
-    menus: [{ menu: 'query', group: '1_execute', order: 5, mnemonic: 'l' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 6, mnemonic: 'l' }]
   },
   'query.estimatePlan': {
     title: 'Display Estimated Execution Plan', category: 'Query', icon: 'execution-plan', keywords: ['compile', 'xml', 'showplan'], methods: ['plans.estimate'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     unavailableHint: 'Connect an idle query to a server to estimate its execution plan.',
     keybindings: [{ key: 'mod+l', when: 'editorFocus || queryBarFocus' }],
-    menus: [{ menu: 'query', group: '1_execute', order: 6, mnemonic: 'e' }, { menu: 'editor.context', group: '2_execute', order: 4, mnemonic: 'd' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 7, mnemonic: 'e' }, { menu: 'editor.context', group: '2_execute', order: 5, mnemonic: 'd' }]
   },
   'query.estimateSessionPlan': {
     title: 'Display Estimated Plan in Query Session', category: 'Query', icon: 'execution-plan', keywords: ['compile', 'showplan', 'temporary', 'session'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     unavailableHint: 'Connect an idle query to estimate using its SQL session. Capture resets @@ROWCOUNT and @@ERROR.',
-    menus: [{ menu: 'query', group: '1_execute', order: 7 }, { menu: 'editor.context', group: '2_execute', order: 5 }]
+    menus: [{ menu: 'query', group: '1_execute', order: 8 }, { menu: 'editor.context', group: '2_execute', order: 6 }]
   },
   'query.includeClientStatistics': {
     title: 'Include Client Statistics', category: 'Query', icon: 'graph', keywords: ['bytes', 'roundtrips', 'timing'],
     precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer', toggled: 'includeClientStatistics',
     keybindings: [{ win: 'alt+shift+s', linux: 'alt+shift+s', when: 'editorFocus || queryBarFocus' }],
-    menus: [{ menu: 'query', group: '1_execute', order: 8, mnemonic: 's' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 9, mnemonic: 's' }]
   },
   // The Session chip's mode switch (docs/bigquery.md, Session defaults): Fresh each run ends the tab's session first.
   'query.toggleBigQuerySessionMode': {
@@ -376,7 +384,7 @@ export const commandCatalog = {
   },
   'query.resetClientStatistics': {
     title: 'Reset Client Statistics', category: 'Query', icon: 'clear-all', precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
-    menus: [{ menu: 'query', group: '1_execute', order: 9, mnemonic: 'r' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 10, mnemonic: 'r' }]
   },
   'query.commitTransaction': {
     title: 'Commit Open Transaction', category: 'Query', icon: 'check', keywords: ['transaction', 'commit', 'trancount'],
@@ -988,7 +996,7 @@ export const commandCatalog = {
     keybindings: [{ key: 'mod+k mod+u', native: true }], menus: [{ menu: 'edit.advanced', group: '3_comment', order: 2, mnemonic: 'n' }]
   },
   // Monaco line operations and multi-cursor / occurrence-replacement actions (F1 palette + Edit › Advanced).
-  // Keys colliding with SSMS/Varia (Ctrl+Enter, Ctrl+Shift+L, Ctrl+K Ctrl+X, Ctrl+K Ctrl+L, Ctrl+[) stay with Varia;
+  // Keys colliding with SSMS/Varia (Ctrl+Enter, Ctrl+Shift+Enter, Ctrl+Shift+L, Ctrl+K Ctrl+X, Ctrl+K Ctrl+L, Ctrl+[) stay with Varia;
   // catalogued colliding actions remain runnable from F1 and remappable in Options › Shortcuts.
   'edit.moveLinesUp': {
     title: 'Move Line Up', category: 'Edit', keywords: ['line', 'move', 'swap', 'reorder', 'up'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
@@ -1014,8 +1022,7 @@ export const commandCatalog = {
     title: 'Duplicate Selection', category: 'Edit', keywords: ['duplicate', 'copy', 'clone', 'line', 'selection'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both
   },
   'edit.insertLineAbove': {
-    title: 'Insert Line Above', category: 'Edit', keywords: ['line', 'insert', 'new', 'above', 'before'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
-    keybindings: [{ key: 'mod+shift+enter', native: true }]
+    title: 'Insert Line Above', category: 'Edit', keywords: ['line', 'insert', 'new', 'above', 'before'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both
   },
   'edit.insertLineBelow': {
     title: 'Insert Line Below', category: 'Edit', keywords: ['line', 'insert', 'new', 'below', 'after'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both

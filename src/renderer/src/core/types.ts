@@ -69,8 +69,8 @@ export type WorkbenchEvent =
   | { type: 'query.estimateStarted'; tabId: string }
   | { type: 'query.outputSelected'; tabId: string; view: OutputViewName }
   | { type: 'query.finished'; tabId: string; queryId: string; summary?: QueryResult; error?: string }
-  /** Execute ran on a query with no connection: the Connect dialog opens, and the query runs once connected. */
-  | { type: 'query.connectRequested'; tabId: string }
+  /** Execute ran on a query with no connection: the Connect dialog opens, and the query (or caret statement when `mode === 'statement'`) runs once connected. */
+  | { type: 'query.connectRequested'; tabId: string; mode?: 'batch' | 'statement' }
   /** Activity Monitor ran with no server connected: the Connect dialog opens, and the monitor opens on the new connection. */
   | { type: 'activity.connectRequested' }
   | { type: 'help.aboutRequested' }

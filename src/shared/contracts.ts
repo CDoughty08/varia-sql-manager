@@ -53,6 +53,7 @@ import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
+import type { LineMapSegment, ResolveStatementParams, ResolveStatementResult } from './statement-scope'
 import type { DeleteProfileRequest, FormatSqlParams, FormatSqlResult, SetScopedDefaultRequest, SqlFormatProfile, SqlFormatProfilesState } from './formatting'
 import type {
   QueryHistoryEntry,
@@ -522,6 +523,8 @@ export interface QueryOptions {
   readOnly?: boolean
   /** Permits local DECLARE / scalar variable assignments when Read-Only mode is enabled. */
   allowDeclareInReadOnly?: boolean
+  /** Optional bounded line-mapping segments (max 256) translating synthesized effective SQL lines back to source editor lines. */
+  lineMap?: LineMapSegment[]
 }
 /** A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults): its default project and dataset as
  *  Varia last read them (`defaultProjectSet` when the project is set, even to a value not shown), the temp tables its
@@ -1321,6 +1324,7 @@ export interface RpcMethods {
   'language.lookup': { params: LanguageLookupRequest; result: LanguageLookupResult }
   'language.hydrate': { params: LanguageHydrateRequest; result: LanguageHydrateResult }
   'language.classifySafety': { params: ClassifySafetyParams; result: ClassifySafetyResult }
+  'language.resolveStatement': { params: ResolveStatementParams; result: ResolveStatementResult }
   /** Unified SQL formatting for T-SQL and GoogleSQL (QOL-07a1). */
   'language.formatSql': { params: FormatSqlParams; result: FormatSqlResult }
 }
@@ -1670,6 +1674,8 @@ export interface VariaApi {
   languageParse(params: LanguageParseRequest): Promise<ApiResult<LanguageParseResult>>
   /** Static safety & Read-Only classification for T-SQL and GoogleSQL scripts (QOL-02). */
   classifySafety(params: ClassifySafetyParams): Promise<ApiResult<ClassifySafetyResult>>
+  /** Resolves the enclosing statement at caret plus pure in-scope preamble (QOL-06). */
+  resolveStatement(params: ResolveStatementParams): Promise<ApiResult<ResolveStatementResult>>
   /** Unified SQL formatting for T-SQL and GoogleSQL scripts (QOL-07a1). */
   formatSql(params: FormatSqlParams): Promise<ApiResult<FormatSqlResult>>
   /** Persistent all-dialect SQL formatting profiles and scoped defaults (QOL-07a1). */

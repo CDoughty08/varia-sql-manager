@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { maxSafetyScriptCharacters, safetyCategories } from '../shared/safety/guardrails'
+import { lineMapSchema, resolveStatementResultSchema } from '../shared/statement-scope'
 import { deleteProfileRequestSchema, formatSqlRequestSchema, formatSqlResultSchema, setScopedDefaultRequestSchema, sqlFormatProfileSchema } from '../shared/formatting'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
@@ -149,7 +150,7 @@ export const requestSchemas = {
     timeoutSeconds: z.number().int().min(0).max(86400), stopOnError: z.boolean().optional(), includeActualPlan: z.boolean().optional(), includeClientStatistics: z.boolean().optional(), includeLivePlan: z.boolean().optional(), discardResults: z.boolean().optional(),
     maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), prices: z.boolean().optional(), preview: bigQueryPreviewTargetSchema.optional(),
     residence: z.enum(['automatic', 'memory', 'windowed']).optional(), windowCacheMiB: z.number().int().min(16).max(4096).optional(), jobKey: jobKeySchema.optional(),
-    noSession: z.literal(true).optional(), probeTransactionFallback: z.boolean().optional(), readOnly: z.boolean().optional(), allowDeclareInReadOnly: z.boolean().optional()
+    noSession: z.literal(true).optional(), probeTransactionFallback: z.boolean().optional(), readOnly: z.boolean().optional(), allowDeclareInReadOnly: z.boolean().optional(), lineMap: lineMapSchema.optional()
   }).strict().refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A query cannot name both a dataset and no default dataset.'),
   'query.executeMulti': queryExecuteMultiSchema,
   'query.parse': queryParseRequestSchema,
@@ -201,6 +202,15 @@ export const requestSchemas = {
     connectionId: connectionId.optional(),
     startLine: lineNumber.optional(),
     allowDeclareInReadOnly: z.boolean().optional()
+  }).strict(),
+  'language.resolveStatement': z.object({
+    sql: z.string().max(maxScriptCharacters, tooLargeScript),
+    line: lineNumber,
+    column: lineNumber,
+    dialect: z.enum(['sqlserver', 'bigquery']).optional(),
+    connectionId: connectionId.optional(),
+    includeBatchSetPreamble: z.boolean().optional(),
+    requestId: z.uuid().optional()
   }).strict(),
   'language.formatSql': formatSqlRequestSchema
 } satisfies Record<RpcMethod, z.ZodType>
@@ -283,6 +293,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
     hasSyntaxErrors: z.boolean(),
     readOnlySafe: z.boolean()
   }).strict(),
+  'language.resolveStatement': resolveStatementResultSchema,
   'language.formatSql': formatSqlResultSchema
 }
 

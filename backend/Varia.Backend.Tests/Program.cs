@@ -196,6 +196,12 @@ if (args is [SafetyClassifierChecks.Argument])
     Console.WriteLine("Passed " + passed + " safety classifier checks.");
     return;
 }
+if (args is [StatementScopeChecks.Argument])
+{
+    await StatementScopeChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " statement scope checks.");
+    return;
+}
 if (args is [GoogleSqlParserChecks.Argument])
 {
     GoogleSqlParserChecks.Run(Check);
@@ -1089,6 +1095,7 @@ if (liveGroup is null)
         ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check)),
         ("BackendSafety", () => BackendSafetyChecks.RunAsync(Check)),
         ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check)),
+        ("StatementScope", () => StatementScopeChecks.RunAsync(Check)),
         ("XlsxWriter", () => XlsxWriterChecks.RunAsync(Check)),
         ("SqlFormatCore", () => SqlFormatCoreChecks.RunAsync(Check))
     ];

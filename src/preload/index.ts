@@ -145,6 +145,7 @@ const api: VariaApi = {
   agentErrorLogs: params => request('agent.errorLogs', params),
   languageParse: params => request('language.parse', params),
   classifySafety: params => request('language.classifySafety', params),
+  resolveStatement: params => request('language.resolveStatement', params),
   formatSql: params => request('language.formatSql', params),
   formattingProfiles: {
     listState: () => ipcRenderer.invoke('formatting:listState'),
