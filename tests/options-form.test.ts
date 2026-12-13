@@ -60,8 +60,8 @@ describe('Options search', () => {
     // Two memories have a limit: results', and the Search Objects index's.
     expect(searchPages('memory limit', 'win32')!.pages).toEqual(['queryResults.sqlServer.grid', 'objectExplorer.commands'])
     expect(searchPages('index memory', 'win32')!.pages).toEqual(['objectExplorer.commands'])
-    // BigQuery's window cache is part of the budget too.
-    expect(searchPages('budget', 'win32')!.pages).toEqual(['queryResults.sqlServer.grid', 'queryResults.bigQuery.results'])
+    // BigQuery's window cache and Fleet's statement budget are part of the budget search too.
+    expect(searchPages('budget', 'win32')!.pages).toEqual(['environment.liveData', 'queryResults.sqlServer.grid', 'queryResults.bigQuery.results'])
   })
   it('finds nothing for text nothing has, and filters nothing for an empty query', () => {
     expect(searchPages('zzz-no-such-setting', 'win32')).toEqual({ pages: [], shown: new Set() })
