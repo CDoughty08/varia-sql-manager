@@ -246,7 +246,8 @@ const activityDescriptions: { readonly [P in ActivityLiveProbe]: string } = {
   'activity.overview': 'The server at a glance, in seven statements: SQL Server\'s CPU (its schedulers\' non-preemptive time) and scheduler delay, waiting tasks (wait time less signal wait of every type that is not benign), database I/O and its latency (moved only by databases read in both samples, so one dropped or closed takes only its own counts with it), batch requests, compilations and re-compilations, blocked sessions and the longest block, active requests, user sessions and logins, runnable tasks per scheduler and the work queue, memory grants, page life expectancy, deadlocks and lock waits. Rates use the server\'s own clock (ms_ticks), and a restart starts them again; a statement the login may not run leaves only its own series null.',
   'activity.sessions': 'Sessions (one row per session, its MARS requests folded), the blocking chains as rows (built in the backend from task waits, each session once) and Active Expensive Queries, from one sample. Rates are per session and per request between samples, keyed by login time and each request\'s id and start time, so a reused id never gives a rate across two sessions and a MARS session\'s requests never stand in for each other. Varia\'s own sessions are marked, and system sessions and Varia\'s pools are hidden unless the filter shows them. Without server state, Sessions shows only the monitor\'s own session and the other two tables report PERMISSION_DENIED without running SQL. Its two series follow the Details flyout\'s session (focusSession).',
   'activity.resources': 'Resource Waits (by category and by type) and Data File I/O, from one sample. Wait rates are per wait type between samples over the server\'s own clock (ms_ticks), rolled up to Query Store\'s categories plus Varia\'s benign list (Unknown shown, never dropped), with a 1-minute mean per category; a first sample, a restart or cleared statistics have no rate. File rates are per file, keyed by database and file id, with read, write and response latency, toned by the files filter\'s latency thresholds. Names fall back to ids without VIEW ANY DEFINITION. Its series are each category\'s wait time less signal wait, and the signal wait of every type, per second.',
-  'activity.queries': 'Recent Expensive Queries: the plan cache\'s statements whose last execution ended since the previous sample (sys.dm_exec_query_stats, MAXDOP 1), each statement\'s change since its kept totals summed per query_hash, rates over the window since the previous sample. A first sample shows the last 10 minutes\' groups by their plans\' totals, without rates. Statement texts and databases come from a cache filled for the shown rows in batches; a row whose text has not arrived says "Loading text…". Rank chips sort in memory: the last sample\'s rows at once, then each sample.'
+  'activity.queries': 'Recent Expensive Queries: the plan cache\'s statements whose last execution ended since the previous sample (sys.dm_exec_query_stats, MAXDOP 1), each statement\'s change since its kept totals summed per query_hash, rates over the window since the previous sample. A first sample shows the last 10 minutes\' groups by their plans\' totals, without rates. Statement texts and databases come from a cache filled for the shown rows in batches; a row whose text has not arrived says "Loading text…". Rank chips sort in memory: the last sample\'s rows at once, then each sample.',
+  'activity.memory': 'TempDB & Memory: TempDB data file space allocation (tempdb.sys.dm_db_file_space_usage), active net TempDB-holding sessions (tempdb.sys.dm_db_session_space_usage and tempdb.sys.dm_db_task_space_usage), and top 30 memory clerks (sys.dm_os_memory_clerks, aggregated across distinct NUMA memory nodes excluding DAC node 64, publishing bufferPoolMb from MEMORYCLERK_SQLBUFFERPOOL), paused whenever the TempDB & Memory pane is hidden or showing the Buffer Pool sub-view and gated off on Azure SQL Database. Buffer pool breakdown (sys.dm_os_buffer_descriptors) is intentionally not sampled here; it runs only on explicit user demand via activity.bufferPoolSnapshot.'
 }
 
 /** The Activity Monitor's probes as live entries, built from its catalogue (src/shared/activity/catalog.ts), so the two never
@@ -280,14 +281,18 @@ function activityLiveEntries(): { readonly [P in ActivityLiveProbe]: LiveProbeSp
       budgetMs: { min: limits.live.budgetMs.min, max: spec.budgetMs }, maxDutyCycle: spec.maxDutyCycle, gates: { minMajor: activityBands.min, editions },
       ...spec.minGapMs ? { minGapMs: spec.minGapMs } : {},
       // Without server state the sessions probe still shows the monitor's own session; the others need it.
-      ...id === 'activity.sessions' ? { status: Object.keys(activityStatuses) } : { permission: 'serverState' as const },
+      ...id === 'activity.sessions'
+        ? { status: Object.keys(activityStatuses) }
+        : id === 'activity.memory'
+          ? { permission: 'serverState' as const, status: ['bufferPoolMb'] }
+          : { permission: 'serverState' as const },
       ...series.length ? { series } : {},
       ...tables.length ? { tables, filterMode: spec.filterMode } : {}
     }
   }
   return {
     'activity.overview': entry('activity.overview'), 'activity.sessions': entry('activity.sessions'), 'activity.resources': entry('activity.resources'),
-    'activity.queries': entry('activity.queries')
+    'activity.queries': entry('activity.queries'), 'activity.memory': entry('activity.memory')
   }
 }
 

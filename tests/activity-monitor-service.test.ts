@@ -38,7 +38,13 @@ describe('Activity Monitor document', () => {
       args: { filters: [{ table: 'sessions', view: 'all', showSystem: false, showVaria: false }, ...resourceFilters] },
       // The tiles' overview, Sessions' sessions sample and Resource Waits' resources sample; Recent Expensive Queries' grid is
       // still to come (and not shown), so its probe waits, paused.
-      probes: [{ probe: 'activity.overview', intervalMs: 2000, paused: false }, { probe: 'activity.sessions', intervalMs: 2000, paused: false }, { probe: 'activity.resources', intervalMs: 5000, paused: false }, { probe: 'activity.queries', intervalMs: 30_000, paused: true }]
+      probes: [
+        { probe: 'activity.overview', intervalMs: 2000, paused: false },
+        { probe: 'activity.sessions', intervalMs: 2000, paused: false },
+        { probe: 'activity.resources', intervalMs: 5000, paused: false },
+        { probe: 'activity.queries', intervalMs: 30_000, paused: true },
+        { probe: 'activity.memory', intervalMs: 5000, paused: true }
+      ]
     })
     expect(liveViews.last.owner.key).toBe(`tab:${id}`)
     // Opening it again activates the same tab and subscribes nothing new; another server gets its own.
@@ -142,7 +148,7 @@ describe('Activity Monitor document', () => {
     expect(liveViews.last.calls).toEqual([{ method: 'setProbe', probe: 'activity.overview', patch: { intervalMs: 1000 } }, { method: 'setProbe', probe: 'activity.sessions', patch: { intervalMs: 1000 } }])
     liveViews.last.calls.length = 0
     activity.setInterval(id, 10)
-    expect(liveViews.last.calls.map(call => call.method === 'setProbe' ? [call.probe, call.patch.intervalMs] : [])).toEqual([['activity.overview', 10_000], ['activity.sessions', 10_000], ['activity.resources', 10_000]])
+    expect(liveViews.last.calls.map(call => call.method === 'setProbe' ? [call.probe, call.patch.intervalMs] : [])).toEqual([['activity.overview', 10_000], ['activity.sessions', 10_000], ['activity.resources', 10_000], ['activity.memory', 10_000]])
     // Values the header does not offer are ignored.
     liveViews.last.calls.length = 0
     activity.setInterval(id, 7)

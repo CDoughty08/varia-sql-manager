@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
+import { ssisLimits } from '../../../shared/ssis/catalog.ts'
 import {
   catalogPropertiesScript, catalogPropertiesTabName, catalogPropertiesText, catalogPropertiesTitle, catalogPropertyRows, catalogPropertyText, customizedLevelChoice, initialCatalogDraft,
   loggingLevelChoice, serverLoggingLevels, type CatalogPropertyRow
@@ -91,6 +93,7 @@ function LoggingLevelSelect({ id, value, disabled, changed, aria, customizedLeve
 export default function CatalogProperties({ documentId }: { readonly documentId: string }) {
   const { ssisCatalogProperties: service } = useWorkbench()
   const { documents } = useServiceSnapshot(service)
+  const [newFolderName, setNewFolderName] = useState('')
   const state = documents[documentId]
   if (!state) return <div className="ssis-catalog-properties" />
   const { model } = state
@@ -110,6 +113,30 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
       id: group.section, title: group.title, problem: problemSections.has(group.section),
       content: <div className="properties-fields ssis-catalog-fields">
         {group.rows.map(row => <PropertyRow key={row.name} state={state} row={row} editable={editable} problems={problems} customizedLevels={customizedLevels} service={service} />)}
+        {group.section === 'general' && <div className="ssis-references ssis-folder-actions">
+          <div className="ssis-references-bar" role="toolbar" aria-label="Catalog actions">
+            <button type="button" disabled={!editable || !!state.creatingFolderBusy}
+              onClick={() => { setNewFolderName(''); service.setCreatingFolder(state.id, true) }}>
+              <Icon name="folder-library" />New folder…
+            </button>
+          </div>
+          {state.creatingFolder && <div className="ssis-references-panel" role="group" aria-label="New folder"
+            onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.setCreatingFolder(state.id, false) } }}>
+            <h3>New SSISDB folder</h3>
+            <div className="ssis-references-field">
+              <label htmlFor={`${state.id}-catalog-new-folder`}>Folder name</label>
+              <input id={`${state.id}-catalog-new-folder`} className="property-input" type="text" maxLength={ssisLimits.name} spellCheck={false}
+                value={newFolderName} onChange={event => setNewFolderName(event.target.value)} />
+            </div>
+            <div className="ssis-references-actions">
+              <button type="button" disabled={!!state.creatingFolderBusy} onClick={() => service.setCreatingFolder(state.id, false)}>Cancel</button>
+              <button type="button" className="primary" disabled={!editable || !!state.creatingFolderBusy || newFolderName.trim().length === 0}
+                onClick={() => void service.createFolder(state.id, newFolderName).then(ok => { if (ok) setNewFolderName('') })}>
+                Create folder
+              </button>
+            </div>
+          </div>}
+        </div>}
         {group.section === 'log' && <p className="field-note"><Icon name="info" />{catalogPropertiesText.maintenance}</p>}
       </div>
     }))
