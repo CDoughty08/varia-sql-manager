@@ -228,7 +228,7 @@ export type CarryHighlights = (tabId: string, key: EntryKey, o: { readonly prune
  * Compare… opens a popover (`open`) on a Table: the Table is the new side and the one picked the old, which the popover can
  * swap. Compare with Previous Result compares a Table with the nearest earlier one at once. Both start through
  * `comparePair`: one comparison per pair and exact-text choice at a time (asking again while it runs does nothing), at most
- * `derivedLimits.parallel` at once per window (`DerivedJobs`, shared with Pivot builds, which retries a busy refusal), and
+ * `derivedLimits.parallel` at once across the workbench (`DerivedJobs`, shared with Pivot builds, which retries a busy refusal), and
  * none that would take the run past `resultLimits.sets` results counting those in flight and first Pivots being built. Each is given up when its run ends or either input closes.
  */
 export class CompareService extends SnapshotStore<CompareSnapshot> implements Disposable {

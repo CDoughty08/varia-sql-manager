@@ -12,11 +12,15 @@ export function outputBounds(total: number, right: boolean, toolbar: number) {
   return { min: Math.min(max, right ? 240 : Math.max(100, toolbar)), max }
 }
 
-function geometry(element: HTMLElement) {
+export function outputGeometry(element: HTMLElement) {
   const split = element.parentElement!
-  const right = windowOf(split).getComputedStyle(split).flexDirection === 'row'
+  const style = windowOf(split).getComputedStyle(split)
+  // Before a popout's styles load, a plain block also reports 'row'. Don't pin this query's Right size yet.
+  if (style.display !== 'flex') return
+  const right = style.flexDirection === 'row'
   const slot = element.nextElementSibling as HTMLElement
   const total = right ? split.clientWidth - element.offsetWidth : split.clientHeight - element.offsetHeight
+  if (total <= 0) return
   const bar = Number.parseFloat(windowOf(slot).getComputedStyle(slot).minHeight) || 0
   const { min, max } = outputBounds(total, right, bar)
   const axis: OutputPosition = right ? 'right' : 'below'
@@ -70,8 +74,8 @@ export default function QuerySplit({ tabId, visible, cross, activate, children }
     const element = sash.current
     if (!element || !state.shown) return
     const update = () => {
-      const info = geometry(element)
-      if (!info.total) return
+      const info = outputGeometry(element)
+      if (!info) return
       split?.fraction(info.axis)
       setAxis(info.axis)
       element.setAttribute('aria-orientation', info.axis === 'right' ? 'vertical' : 'horizontal')
@@ -94,7 +98,9 @@ export default function QuerySplit({ tabId, visible, cross, activate, children }
   }
   const [, redraw] = useState(0)
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
-    const { axis, min, max, total, size } = geometry(event.currentTarget)
+    const info = outputGeometry(event.currentTarget)
+    if (!info) return
+    const { axis, min, max, total, size } = info
     const right = axis === 'right'
     if (event.key === 'Enter') { event.preventDefault(); apply(axis); return }
     const value = event.key === 'Home' ? min : event.key === 'End' ? max : event.key === (right ? 'ArrowLeft' : 'ArrowUp') ? size + 10
@@ -106,8 +112,9 @@ export default function QuerySplit({ tabId, visible, cross, activate, children }
   const move = (event: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
     const start = drag.current
     if (!start || event.pointerId !== start.id) return
-    const { axis, min, max, total } = geometry(event.currentTarget)
-    if (axis !== start.axis || min >= max) { drag.current = undefined; setPreview(undefined); return }
+    const info = outputGeometry(event.currentTarget)
+    if (!info || info.axis !== start.axis || info.min >= info.max) { drag.current = undefined; setPreview(undefined); return }
+    const { axis, min, max, total } = info
     const delta = start.start - (axis === 'right' ? event.clientX : event.clientY)
     const fraction = Math.min(max, Math.max(min, start.size + delta)) / total
     if (commit) {
@@ -123,12 +130,16 @@ export default function QuerySplit({ tabId, visible, cross, activate, children }
     } as CSSProperties : undefined}>
       {children}
       {state.shown && <div ref={sash} className="output-sash" role="separator" tabIndex={0} aria-label={'Resize output for ' + name}
-        onKeyDown={key} onDoubleClick={event => apply(geometry(event.currentTarget).axis)}
+        onKeyDown={key} onDoubleClick={event => {
+          const info = outputGeometry(event.currentTarget)
+          if (info) apply(info.axis)
+        }}
         onPointerDown={event => {
           if (event.button || !event.isPrimary) return
           activate()
-          const { axis, min, max, size } = geometry(event.currentTarget)
-          if (min >= max) return
+          const info = outputGeometry(event.currentTarget)
+          if (!info || info.min >= info.max) return
+          const { axis, size } = info
           event.currentTarget.setPointerCapture(event.pointerId)
           drag.current = { id: event.pointerId, axis, size, start: axis === 'right' ? event.clientX : event.clientY }
         }} onPointerMove={event => move(event, false)} onPointerUp={event => move(event, true)}

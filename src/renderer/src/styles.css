@@ -1799,7 +1799,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .rg::after { content: ''; position: absolute; inset: 0; z-index: 5; pointer-events: none; }
 .rg:focus-visible::after { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .rg-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; contain: strict; outline: none; }
-/* Limit the compositor hint to the focused grid. Wide jumps otherwise rebuild layers across the editor split. */
+/* Let each visible editor scroll independently without promoting every grid in a tall stack. */
+.output-panel :is(.rt-panel, .rs-item:only-child) [data-result-grid] > .rg-scroll,
 .output-panel .rg:focus-within > .rg-scroll { will-change: scroll-position; }
 .rg-spacer { position: relative; }
 .rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
@@ -2425,7 +2426,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .plan-tools .plan-filter-pill-open:hover, .plan-tools .plan-filter-pill-clear:hover { background: var(--varia-list-hoverBackground); }
 .plan-document-tools button[aria-pressed="true"], .plan-tools button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 /* Wrapped controls must leave a visible graph in short query splits. Keep the estimate action next to its context. */
-.estimated-plan-context { display: flex; align-items: flex-start; gap: 8px; flex: 0 0 auto; padding: 6px 8px; max-height: 36%; overflow: auto; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
+.estimated-plan-context { display: flex; align-items: flex-start; gap: 8px; flex: 0 0 auto; padding: 2px 8px; max-height: 30%; overflow: auto; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
 .estimated-plan-context > span { min-width: 0; overflow-wrap: anywhere; }
 .estimated-plan-context > button { flex-shrink: 0; max-width: 40%; white-space: normal; }
 .plan-notices { display: contents; }

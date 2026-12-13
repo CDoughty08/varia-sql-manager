@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { workbenchFixture } from './fixtures/workbench'
-import { outputBounds } from '../src/renderer/src/results/QuerySplit'
+import { outputBounds, outputGeometry } from '../src/renderer/src/results/QuerySplit'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
@@ -116,6 +116,22 @@ describe('query output', () => {
     expect(documents.active?.id).toBe(b)
     expect(output.reveal(a, 'results', () => documents.active?.id === b)).toBe(false)
     expect(output.get(a).shown).toBe(false)
+  })
+
+  it('waits for popout styles and a measurable split before selecting an axis', () => {
+    const split = document.createElement('div'), sash = document.createElement('div')
+    split.append(sash, document.createElement('div'))
+    document.body.append(split)
+    cleanups.push(() => split.remove())
+    split.style.cssText = 'display: block; flex-direction: row'
+    Object.defineProperty(split, 'clientWidth', { value: 800 })
+    expect(outputGeometry(sash)).toBeUndefined()
+    split.style.display = 'flex'
+    expect(outputGeometry(sash)?.axis).toBe('right')
+    split.style.flexDirection = 'column'
+    expect(outputGeometry(sash)).toBeUndefined()
+    Object.defineProperty(split, 'clientHeight', { value: 500 })
+    expect(outputGeometry(sash)?.axis).toBe('below')
   })
 
   it('reserves toolbar space before the editor yields and clamps both right columns', () => {
