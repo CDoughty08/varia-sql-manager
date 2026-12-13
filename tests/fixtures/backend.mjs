@@ -3072,7 +3072,8 @@ async function workbench(id, method, params, credit) {
       const principalId = params.authentication?.startsWith('entra')
         ? `entra:00000000-0000-4000-8000-000000000001:${account.slice(0, 8)}-${account.slice(8, 12)}-4${account.slice(13, 16)}-8${account.slice(17, 20)}-${account.slice(20, 32)}`
         : `sid:${account}`
-      const info = { id: crypto.randomUUID(), server: params.server, database: params.database || 'master', serverVersion: '16.0.fake', commandTimeout: params.advanced?.commandTimeout ?? 0, login, principalId, ...params.displayName ? { displayName: params.displayName } : {}, ...params.color ? { color: params.color } : {} }
+      const agentReady = await controlled('agent-node')
+      const info = { id: crypto.randomUUID(), server: params.server, database: params.database || 'master', serverVersion: '16.0.fake', commandTimeout: params.advanced?.commandTimeout ?? 0, login, principalId, ...agentReady ? { engineEdition: 3, linux: false } : {}, ...params.displayName ? { displayName: params.displayName } : {}, ...params.color ? { color: params.color } : {} }
       workbenchConnections.set(info.id, info)
       return respond(id, info)
     }
