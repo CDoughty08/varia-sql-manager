@@ -166,12 +166,13 @@ function Tiles({ documentId, connectionId, state, handle, readings, snapshot }: 
   return <section className="activity-tiles" aria-label="Server overview" data-activity-region="tiles">
     {tileSpecs.map((tile, index) => {
       const reading = readings[index], expanded = state.expanded.includes(index), context = missing ?? reading.context
+      const hasDeadlocks = tile.secondary.includes('deadlocks') && !!connectionId
       // The caption and figures may be cut in a narrow tile, so the tooltip says the whole tile, as its name does.
-      return <div key={tile.caption} className="activity-tile" title={tileName({ ...reading, context })} data-expanded={expanded ? '' : undefined} onClick={event => { if (!(event.target as Element).closest('button')) activity.toggleTile(documentId, index) }}>
+      return <div key={tile.caption} className="activity-tile" title={tileName({ ...reading, context })} data-expanded={expanded ? '' : undefined} data-has-deadlocks={hasDeadlocks ? '' : undefined} onClick={event => { if (!(event.target as Element).closest('button')) activity.toggleTile(documentId, index) }}>
         <Tile caption={reading.caption} value={reading.value} unit={reading.unit} context={context} tone={reading.tone}>
           <Sparkline handle={handle} series={tile.series} title={tile.caption} windowMinutes={state.windowMinutes} />
         </Tile>
-        {tile.secondary.includes('deadlocks') && connectionId && (
+        {hasDeadlocks && (
           <button
             type="button"
             className="activity-tile-deadlocks"
@@ -181,7 +182,7 @@ function Tiles({ documentId, connectionId, state, handle, readings, snapshot }: 
               event.stopPropagation()
               void commands.execute('deadlocks.recent', { connectionId }, 'toolbar')
             }}>
-            <Icon name="graph" /><span>Deadlocks</span>
+            <Icon name="graph" />
           </button>
         )}
         <button type="button" className="activity-tile-toggle" aria-pressed={expanded} aria-label={`${tile.caption} chart`} title={expanded ? 'Hide the chart' : 'Show the chart'}

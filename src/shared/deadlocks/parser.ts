@@ -61,12 +61,12 @@ function boundText(value: string | undefined, max: number): string | undefined {
   return trimmed.length <= max ? trimmed : trimmed.slice(0, max - 1) + '…'
 }
 
-function parseIntOpt(value: string | undefined): number | undefined {
+function parseIntOpt(value: string | undefined, min = -2_147_483_648, max = 2_147_483_647): number | undefined {
   if (!value) return undefined
   const trimmed = value.trim()
   if (!/^-?\d+$/.test(trimmed)) return undefined
   const n = Number(trimmed)
-  return Number.isSafeInteger(n) ? n : undefined
+  return Number.isSafeInteger(n) && n >= min && n <= max ? n : undefined
 }
 
 /**
@@ -197,22 +197,24 @@ function localName(name: string): string {
   return (colon >= 0 ? name.slice(colon + 1) : name).toLowerCase()
 }
 
-function findDeadlockRoot(root: XmlElement): XmlElement | string | undefined {
+function findDeadlockRoot(root: XmlElement, allowUnwrap: boolean): XmlElement | string | undefined {
   const name = localName(root.name)
   if (name === 'deadlock') return root
   if (name === 'deadlock-list') {
     return root.children.find(child => localName(child.name) === 'deadlock')
   }
   // XE xml_deadlock_report event wrapper: <event name="xml_deadlock_report"><data name="xml_report"><value><deadlock>...
-  if (name === 'event') {
+  if (allowUnwrap && name === 'event') {
     for (const data of root.children) {
       if (localName(data.name) !== 'data') continue
+      const dataName = data.attrs.name?.trim().toLowerCase()
+      if (dataName && dataName !== 'xml_report') continue
       const val = data.children.find(c => localName(c.name) === 'value')
       if (!val) continue
       const nested = val.children.find(c => localName(c.name) === 'deadlock' || localName(c.name) === 'deadlock-list')
-      if (nested) return findDeadlockRoot(nested)
+      if (nested) return findDeadlockRoot(nested, false)
       const trimmed = val.text.trim()
-      if (trimmed.startsWith('<')) return trimmed
+      if (trimmed.startsWith('<') && /<deadlock(?:-list)?(?=[\s/>])/i.test(trimmed)) return trimmed
     }
   }
   return undefined
@@ -279,15 +281,19 @@ function buildResourceDisplay(kind: DeadlockResourceKind, rawKind: string, attrs
 
 /** Parses SQL Server deadlock XML (.xdl, `<deadlock-list>`, `<deadlock>`, or XE `xml_deadlock_report`). */
 export function parseDeadlockXml(xml: string): DeadlockParseResult {
+  return parseDeadlockXmlInternal(xml, true)
+}
+
+function parseDeadlockXmlInternal(xml: string, allowUnwrap: boolean): DeadlockParseResult {
   const parsed = parseSafeXml(xml)
   if (!parsed.ok) return parsed
 
-  const located = findDeadlockRoot(parsed.root)
+  const located = findDeadlockRoot(parsed.root, allowUnwrap)
   if (!located) {
     return { ok: false, error: 'XML does not contain a <deadlock> or <deadlock-list> element.' }
   }
   if (typeof located === 'string') {
-    return parseDeadlockXml(located)
+    return parseDeadlockXmlInternal(located, false)
   }
 
   const deadlock = located
@@ -336,11 +342,14 @@ export function parseDeadlockXml(xml: string): DeadlockParseResult {
               addNotice(`Execution stack capped at ${deadlockLimits.maxFrames} frames for ${id}.`)
               break
             }
+            const line = parseIntOpt(frame.attrs.line, 0, 2_147_483_647)
+            const stmtStart = parseIntOpt(frame.attrs.stmtstart, -1, 2_147_483_647)
+            const stmtEnd = parseIntOpt(frame.attrs.stmtend, -1, 2_147_483_647)
             const f: DeadlockFrame = {
               ...(boundText(frame.attrs.procname, deadlockLimits.maxTextFieldChars) ? { procName: boundText(frame.attrs.procname, deadlockLimits.maxTextFieldChars) } : {}),
-              ...(parseIntOpt(frame.attrs.line) !== undefined ? { line: parseIntOpt(frame.attrs.line) } : {}),
-              ...(parseIntOpt(frame.attrs.stmtstart) !== undefined ? { stmtStart: parseIntOpt(frame.attrs.stmtstart) } : {}),
-              ...(parseIntOpt(frame.attrs.stmtend) !== undefined ? { stmtEnd: parseIntOpt(frame.attrs.stmtend) } : {}),
+              ...(line !== undefined ? { line } : {}),
+              ...(stmtStart !== undefined ? { stmtStart } : {}),
+              ...(stmtEnd !== undefined ? { stmtEnd } : {}),
               ...(boundText(frame.attrs.sqlhandle, deadlockLimits.maxTextFieldChars) ? { sqlHandle: boundText(frame.attrs.sqlhandle, deadlockLimits.maxTextFieldChars) } : {}),
               ...(boundText(frame.text, deadlockLimits.maxFrameTextChars) ? { text: boundText(frame.text, deadlockLimits.maxFrameTextChars) } : {})
             }
@@ -351,15 +360,15 @@ export function parseDeadlockXml(xml: string): DeadlockParseResult {
         }
       }
 
-      const spid = parseIntOpt(proc.attrs.spid)
-      const ecid = parseIntOpt(proc.attrs.ecid)
-      const taskPriority = parseIntOpt(proc.attrs.taskpriority)
-      const logUsed = parseIntOpt(proc.attrs.logused)
-      const waitTimeMs = parseIntOpt(proc.attrs.waittime)
-      const priority = parseIntOpt(proc.attrs.priority)
-      const tranCount = parseIntOpt(proc.attrs.trancount)
-      const hostPid = parseIntOpt(proc.attrs.hostpid)
-      const currentDb = parseIntOpt(proc.attrs.currentdb)
+      const spid = parseIntOpt(proc.attrs.spid, -32_768, 32_767)
+      const ecid = parseIntOpt(proc.attrs.ecid, 0, 2_147_483_647)
+      const taskPriority = parseIntOpt(proc.attrs.taskpriority, -1000, 1000)
+      const logUsed = parseIntOpt(proc.attrs.logused, 0, Number.MAX_SAFE_INTEGER)
+      const waitTimeMs = parseIntOpt(proc.attrs.waittime, 0, Number.MAX_SAFE_INTEGER)
+      const priority = parseIntOpt(proc.attrs.priority, -1000, 1000)
+      const tranCount = parseIntOpt(proc.attrs.trancount, 0, 2_147_483_647)
+      const hostPid = parseIntOpt(proc.attrs.hostpid, -2_147_483_648, 2_147_483_647)
+      const currentDb = parseIntOpt(proc.attrs.currentdb, 0, 2_147_483_647)
 
       processes.push({
         id,
@@ -406,7 +415,7 @@ export function parseDeadlockXml(xml: string): DeadlockParseResult {
       const rawKind = boundText(res.name, 128) ?? 'resource'
       const kind = classifyResourceKind(rawKind)
       const { displayName, detail } = buildResourceDisplay(kind, rawKind, res.attrs)
-      const dbId = parseIntOpt(res.attrs.dbid)
+      const dbId = parseIntOpt(res.attrs.dbid, 0, 2_147_483_647)
 
       resources.push({
         id: resId,
@@ -430,7 +439,9 @@ export function parseDeadlockXml(xml: string): DeadlockParseResult {
         const groupName = localName(group.name)
         if (groupName === 'owner-list') {
           for (const owner of group.children) {
-            if (localName(owner.name) !== 'owner' || !owner.attrs.id) continue
+            if (localName(owner.name) !== 'owner') continue
+            const processId = boundText(owner.attrs.id, deadlockLimits.maxIdChars)
+            if (!processId) continue
             if (edges.length >= deadlockLimits.maxEdges) {
               addNotice(`Lock edge list capped at ${deadlockLimits.maxEdges} edges.`)
               break
@@ -438,7 +449,7 @@ export function parseDeadlockXml(xml: string): DeadlockParseResult {
             edges.push({
               id: `edge-${edges.length}`,
               kind: 'owner',
-              processId: boundText(owner.attrs.id, deadlockLimits.maxIdChars) ?? '',
+              processId,
               resourceId: resId,
               mode: boundText(owner.attrs.mode, 32) ?? boundText(res.attrs.mode, 32) ?? '?',
               ...(boundText(owner.attrs.requestType ?? owner.attrs.requesttype, 32) ? { requestType: boundText(owner.attrs.requestType ?? owner.attrs.requesttype, 32) } : {})
@@ -446,7 +457,9 @@ export function parseDeadlockXml(xml: string): DeadlockParseResult {
           }
         } else if (groupName === 'waiter-list') {
           for (const waiter of group.children) {
-            if (localName(waiter.name) !== 'waiter' || !waiter.attrs.id) continue
+            if (localName(waiter.name) !== 'waiter') continue
+            const processId = boundText(waiter.attrs.id, deadlockLimits.maxIdChars)
+            if (!processId) continue
             if (edges.length >= deadlockLimits.maxEdges) {
               addNotice(`Lock edge list capped at ${deadlockLimits.maxEdges} edges.`)
               break
@@ -454,7 +467,7 @@ export function parseDeadlockXml(xml: string): DeadlockParseResult {
             edges.push({
               id: `edge-${edges.length}`,
               kind: 'waiter',
-              processId: boundText(waiter.attrs.id, deadlockLimits.maxIdChars) ?? '',
+              processId,
               resourceId: resId,
               mode: boundText(waiter.attrs.mode, 32) ?? '?',
               ...(boundText(waiter.attrs.requestType ?? waiter.attrs.requesttype, 32) ? { requestType: boundText(waiter.attrs.requestType ?? waiter.attrs.requesttype, 32) } : {})

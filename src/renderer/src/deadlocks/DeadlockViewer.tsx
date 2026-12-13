@@ -11,7 +11,6 @@ import { layoutDeadlockGraph } from './layout'
 
 export interface DeadlockViewerProps {
   readonly graph: DeadlockGraph
-  readonly xml?: string
   readonly timestampUtc?: string
   readonly sourceLabel?: string
   readonly onOpenXml?: () => void
@@ -66,28 +65,46 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
 
   const canvasHostRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<DeadlockCanvas | null>(null)
+  const canvasGraphRef = useRef(graph)
+  const canvasLayoutRef = useRef(layout)
+  const canvasSelectedRef = useRef(selectedId)
   const themeColorsRef = useRef(themeColors)
+  const optionRefs = useRef(new Map<string, HTMLButtonElement>())
   themeColorsRef.current = themeColors
+  canvasGraphRef.current = graph
+  canvasLayoutRef.current = layout
+  canvasSelectedRef.current = selectedId
+  const mountedGraphRef = useRef<DeadlockGraph | null>(null)
 
   useEffect(() => {
     const root = canvasHostRef.current
     if (!root || webglFailed) return
+    const initialGraph = canvasGraphRef.current
+    const initialLayout = canvasLayoutRef.current
     const canvas = new DeadlockCanvas({
       root,
-      graph,
-      layout,
+      graph: initialGraph,
+      layout: initialLayout,
       colors: themeColorsRef.current,
-      selectedId,
+      selectedId: canvasSelectedRef.current,
       select: id => setSelectedId(id),
       cameraChanged: cam => setZoom(cam.scale),
       failed: () => setWebglFailed(true)
     })
     canvasRef.current = canvas
+    mountedGraphRef.current = initialGraph
     return () => {
       canvas.dispose()
       if (canvasRef.current === canvas) canvasRef.current = null
+      mountedGraphRef.current = null
     }
-  }, [graph, layout, webglFailed])
+  }, [webglFailed])
+
+  useEffect(() => {
+    if (!canvasRef.current || mountedGraphRef.current === graph) return
+    mountedGraphRef.current = graph
+    canvasRef.current.setData(graph, layout, defaultSelected)
+  }, [graph, layout, defaultSelected])
 
   useEffect(() => {
     canvasRef.current?.setColors(themeColors)
@@ -113,7 +130,9 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
     else if (event.key === 'End') next = selectableIds.length - 1
     if (next === undefined) return
     event.preventDefault()
-    selectAndReveal(selectableIds[next])
+    const nextId = selectableIds[next]
+    selectAndReveal(nextId)
+    optionRefs.current.get(nextId)?.focus()
   }, [selectableIds, selectedId, selectAndReveal])
 
   const copyText = useCallback(async (text: string, label: string) => {
@@ -201,12 +220,15 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
 
     <div className="deadlock-workspace">
       <div className="deadlock-canvas-pane">
-        <div className="deadlock-node-strip" role="listbox" aria-label="Deadlock graph nodes" tabIndex={0} onKeyDown={handleNodeListKeyDown}>
-          {graph.processes.map(proc => (
-            <button
+        <div className="deadlock-node-strip" role="listbox" aria-label="Deadlock graph nodes" onKeyDown={handleNodeListKeyDown}>
+          {graph.processes.map((proc, index) => {
+            const active = selectedId ? selectedId === proc.id : index === 0
+            return <button
               key={proc.id}
+              ref={el => { if (el) optionRefs.current.set(proc.id, el); else optionRefs.current.delete(proc.id) }}
               type="button"
               role="option"
+              tabIndex={active ? 0 : -1}
               aria-selected={selectedId === proc.id}
               className="deadlock-node-chip"
               data-kind="process"
@@ -215,19 +237,22 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
               <span className="deadlock-node-chip-label">{formatProcessTitle(proc)}</span>
               {proc.isVictim && <span className="deadlock-victim-tag">VICTIM</span>}
             </button>
-          ))}
-          {graph.resources.map(res => (
-            <button
+          })}
+          {graph.resources.map((res, index) => {
+            const active = selectedId ? selectedId === res.id : graph.processes.length === 0 && index === 0
+            return <button
               key={res.id}
+              ref={el => { if (el) optionRefs.current.set(res.id, el); else optionRefs.current.delete(res.id) }}
               type="button"
               role="option"
+              tabIndex={active ? 0 : -1}
               aria-selected={selectedId === res.id}
               className="deadlock-node-chip"
               data-kind="resource"
               onClick={() => selectAndReveal(res.id)}>
               <span className="deadlock-node-chip-label">{res.displayName}</span>
             </button>
-          ))}
+          })}
         </div>
 
         {webglFailed ? (

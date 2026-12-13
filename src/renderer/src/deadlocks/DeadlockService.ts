@@ -28,16 +28,29 @@ export interface DeadlocksSnapshot {
   readonly tabs: Readonly<Record<string, DeadlockTabState>>
 }
 
+interface CachedGraphEntry {
+  readonly xml: string
+  readonly xmlBytes: number
+  readonly graph: DeadlockGraph
+  readonly timestampUtc?: string
+  readonly source?: 'ring_buffer' | 'xel'
+}
+
 type DeadlockApi = Pick<VariaApi, 'deadlocksList' | 'deadlocksGet' | 'cancelActivity'>
+
+const MAX_CACHED_GRAPHS_PER_TAB = 50
+const MAX_CACHED_BYTES_PER_TAB = 8 * 1024 * 1024
 
 /**
  * Manages live "Recent Deadlocks" custom document tabs (one per SQL Server connection),
  * backed by `deadlocks.list` and `deadlocks.get` (cancellable via `varia:activity-cancel`).
  */
 export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements Disposable {
-  private readonly inFlight = new Map<string, string>()
-  private readonly loadedGraphs = new Map<string, Map<string, { readonly xml: string; readonly graph: DeadlockGraph; readonly timestampUtc?: string; readonly source?: 'ring_buffer' | 'xel' }>>()
+  private readonly inFlightList = new Map<string, string>()
+  private readonly inFlightGet = new Map<string, string>()
+  private readonly loadedGraphs = new Map<string, Map<string, CachedGraphEntry>>()
   private readonly providerRegistration: Disposable
+  private readonly connectionSubscription: Disposable
   private disposed = false
 
   constructor(
@@ -56,7 +69,7 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
       focus: () => {},
       follows: () => false,
       closed: id => {
-        this.cancelForTab(id)
+        this.cancelAllForTab(id)
         this.loadedGraphs.delete(id)
         const next = { ...this.getSnapshot().tabs }
         delete next[id]
@@ -64,6 +77,9 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
       }
     }
     this.providerRegistration = this.documents.registerProvider(provider)
+    const subscribe = this.connections.subscribe?.bind(this.connections)
+    const unsubscribe = subscribe ? subscribe(() => this.onConnectionsChanged()) : undefined
+    this.connectionSubscription = { dispose: () => { unsubscribe?.() } }
   }
 
   get(tabId: string): DeadlockTabState | undefined {
@@ -98,23 +114,31 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
   async refresh(tabId: string): Promise<void> {
     const tab = this.get(tabId)
     if (!tab || this.disposed) return
-    this.cancelForTab(tabId)
+    this.cancelList(tabId)
+    this.cancelGet(tabId)
     const requestId = crypto.randomUUID()
-    this.inFlight.set(tabId, requestId)
+    this.inFlightList.set(tabId, requestId)
     this.updateTab(tabId, { loading: true, error: undefined })
 
     const response = await this.api.deadlocksList({ requestId, connectionId: tab.connectionId })
-    if (this.disposed || this.inFlight.get(tabId) !== requestId) return
-    this.inFlight.delete(tabId)
+    if (this.disposed) return
+    if (this.inFlightList.get(tabId) !== requestId) {
+      // Only reset loading if no superseding list request is active.
+      if (!this.inFlightList.has(tabId)) this.updateTab(tabId, { loading: false })
+      return
+    }
+    this.inFlightList.delete(tabId)
 
     if (!response.ok) {
       this.updateTab(tabId, { loading: false, error: response.error })
       return
     }
     const listResult = response.value
+    this.pruneCache(tabId, listResult.entries)
     const first = listResult.entries[0]
-    const nextSelected = tab.selectedId && listResult.entries.some(e => e.id === tab.selectedId)
-      ? tab.selectedId
+    const currentSelected = this.get(tabId)?.selectedId
+    const nextSelected = currentSelected && listResult.entries.some(e => e.id === currentSelected)
+      ? currentSelected
       : first?.id
 
     this.updateTab(tabId, {
@@ -133,6 +157,11 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
   async select(tabId: string, deadlockId: string, entry?: DeadlockListEntry): Promise<void> {
     const tab = this.get(tabId)
     if (!tab || this.disposed) return
+
+    // Always cancel any pending deadlocks.get BEFORE checking the cache so an older slow
+    // request can never race in and overwrite a newly selected (possibly cached) deadlock.
+    this.cancelGet(tabId)
+
     const cached = this.loadedGraphs.get(tabId)?.get(deadlockId)
     if (cached) {
       this.updateTab(tabId, {
@@ -146,6 +175,7 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
             timestampUtc: cached.timestampUtc,
             source: cached.source,
             xml: cached.xml,
+            xmlBytes: cached.xmlBytes,
             graph: cached.graph,
             elapsedMs: 0
           }
@@ -154,9 +184,8 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
       return
     }
 
-    this.cancelForTab(tabId)
     const requestId = crypto.randomUUID()
-    this.inFlight.set(tabId, requestId)
+    this.inFlightGet.set(tabId, requestId)
     this.updateTab(tabId, {
       selectedId: deadlockId,
       detail: { deadlockId, loading: true }
@@ -169,8 +198,9 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
       deadlockId,
       ...(source ? { source } : {})
     })
-    if (this.disposed || this.inFlight.get(tabId) !== requestId) return
-    this.inFlight.delete(tabId)
+    if (this.disposed || this.inFlightGet.get(tabId) !== requestId) return
+    this.inFlightGet.delete(tabId)
+    if (this.get(tabId)?.selectedId !== deadlockId) return
 
     if (!response.ok) {
       this.updateTab(tabId, {
@@ -180,13 +210,66 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     }
     const result = response.value
     if (result.state === 'present' && result.graph && result.xml) {
-      let map = this.loadedGraphs.get(tabId)
-      if (!map) { map = new Map(); this.loadedGraphs.set(tabId, map) }
-      map.set(deadlockId, { xml: result.xml, graph: result.graph, timestampUtc: result.timestampUtc, source: result.source })
+      this.storeCachedGraph(tabId, deadlockId, {
+        xml: result.xml,
+        xmlBytes: result.xmlBytes ?? result.xml.length * 2,
+        graph: result.graph,
+        timestampUtc: result.timestampUtc,
+        source: result.source
+      })
     }
     this.updateTab(tabId, {
       detail: { deadlockId, loading: false, result }
     })
+  }
+
+  private pruneCache(tabId: string, entries: readonly DeadlockListEntry[]): void {
+    const map = this.loadedGraphs.get(tabId)
+    if (!map) return
+    const valid = new Set(entries.map(e => e.id))
+    for (const key of map.keys()) {
+      if (!valid.has(key)) map.delete(key)
+    }
+    if (map.size === 0) this.loadedGraphs.delete(tabId)
+  }
+
+  private storeCachedGraph(tabId: string, deadlockId: string, entry: CachedGraphEntry): void {
+    let map = this.loadedGraphs.get(tabId)
+    if (!map) {
+      map = new Map()
+      this.loadedGraphs.set(tabId, map)
+    }
+    map.delete(deadlockId)
+    map.set(deadlockId, entry)
+
+    let totalBytes = 0
+    for (const item of map.values()) totalBytes += item.xmlBytes
+    while (map.size > MAX_CACHED_GRAPHS_PER_TAB || (totalBytes > MAX_CACHED_BYTES_PER_TAB && map.size > 1)) {
+      const oldestKey = map.keys().next().value
+      if (oldestKey === undefined) break
+      totalBytes -= map.get(oldestKey)?.xmlBytes ?? 0
+      map.delete(oldestKey)
+    }
+  }
+
+  private onConnectionsChanged(): void {
+    if (this.disposed) return
+    const liveIds = new Set(
+      this.connections.getSnapshot()
+        .filter(c => !c.lost && (!c.lifecycle || c.lifecycle.state === 'connected'))
+        .map(c => c.id)
+    )
+    for (const tab of Object.values(this.getSnapshot().tabs)) {
+      if (liveIds.has(tab.connectionId)) continue
+      const hadList = this.inFlightList.has(tab.id)
+      const hadGet = this.inFlightGet.has(tab.id)
+      if (!hadList && !hadGet) continue
+      this.cancelAllForTab(tab.id)
+      this.updateTab(tab.id, {
+        loading: false,
+        ...(tab.detail?.loading ? { detail: { ...tab.detail, loading: false, error: 'Connection closed.' } } : {})
+      })
+    }
   }
 
   private updateTab(tabId: string, patch: Partial<DeadlockTabState>): void {
@@ -195,20 +278,38 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     this.publish({ tabs: { ...this.getSnapshot().tabs, [tabId]: { ...current, ...patch } } })
   }
 
-  private cancelForTab(tabId: string): void {
-    const active = this.inFlight.get(tabId)
+  private cancelList(tabId: string): void {
+    const active = this.inFlightList.get(tabId)
     if (!active) return
-    this.inFlight.delete(tabId)
+    this.inFlightList.delete(tabId)
     void this.api.cancelActivity([active]).catch(() => {})
+  }
+
+  private cancelGet(tabId: string): void {
+    const active = this.inFlightGet.get(tabId)
+    if (!active) return
+    this.inFlightGet.delete(tabId)
+    void this.api.cancelActivity([active]).catch(() => {})
+  }
+
+  private cancelAllForTab(tabId: string): void {
+    const ids: string[] = []
+    const listId = this.inFlightList.get(tabId)
+    if (listId) { this.inFlightList.delete(tabId); ids.push(listId) }
+    const getId = this.inFlightGet.get(tabId)
+    if (getId) { this.inFlightGet.delete(tabId); ids.push(getId) }
+    if (ids.length) void this.api.cancelActivity(ids).catch(() => {})
   }
 
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    const ids = [...this.inFlight.values()]
-    this.inFlight.clear()
+    const ids = [...this.inFlightList.values(), ...this.inFlightGet.values()]
+    this.inFlightList.clear()
+    this.inFlightGet.clear()
     if (ids.length) void this.api.cancelActivity(ids).catch(() => {})
     this.loadedGraphs.clear()
+    this.connectionSubscription.dispose()
     this.providerRegistration.dispose()
   }
 }

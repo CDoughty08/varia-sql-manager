@@ -11,15 +11,16 @@ using Varia.Backend.Live;
 namespace Varia.Backend.Activity;
 
 /// <summary>Implements <c>deadlocks.list</c> and <c>deadlocks.get</c> over SQL Server's <c>system_health</c>
-/// Extended Events session (<c>ring_buffer</c> with 4 MB truncation salvage + bounded single-rollover <c>.xel</c> read
-/// with <c>OPTION (MAXDOP 1)</c>). Cleanly gates off Azure SQL Database (<c>EngineEdition == 5</c>) with guidance
-/// pointing to <c>master.sys.event_log</c> / database-scoped Extended Events. Never logs SQL or object names.</summary>
+/// Extended Events session (<c>ring_buffer</c> with 4 MB truncation salvage + newest-first bounded single-rollover
+/// <c>.xel</c> read with <c>OPTION (MAXDOP 1)</c>). Cleanly gates off Azure SQL Database (<c>EngineEdition == 5</c>)
+/// with guidance pointing to <c>master.sys.event_log</c> / database-scoped Extended Events. Never logs SQL or object names.</summary>
 internal sealed class DeadlockReader
 {
     public const int DefaultLimit = 25;
     public const int MaxLimit = 50;
     public const int MaxCacheEntriesPerConnection = 50;
     public const long MaxCacheBytesPerConnection = 8L * 1024 * 1024;
+    public const int SingleOffsetMaxRows = 16;
     public const string AzureSqlDbNote =
         "Server-level system_health Extended Events are not available on Azure SQL Database. Inspect deadlocks using master.sys.event_log (WHERE event_type = 'deadlock') or a database-scoped Extended Events session, or open a saved .xdl file.";
     public const string UnsupportedServerNote =
@@ -175,12 +176,25 @@ internal sealed class DeadlockReader
                 // SQL Server 4 MB ring_buffer XML truncation fallback: read raw text and salvage complete events.
                 ringBufferTruncated = true;
                 usedRingBuffer = true;
-                var rawRows = await QueryAsync(connection, DeadlockSql.RingBufferRawFallback,
-                    new Dictionary<string, object?> { ["@max_chars"] = DeadlockXmlParser.MaxXmlChars }, 1, token).ConfigureAwait(false);
-                if (rawRows.Count > 0 && rawRows[0][0] is string raw)
+                try
                 {
-                    var salvaged = DeadlockXmlParser.ExtractRingBufferEvents(raw, allowTruncatedSalvage: true, MaxLimit);
-                    AddParsedCandidates(candidates, salvaged, "ring_buffer", fileName: null, fileOffset: null);
+                    var rawRows = await QueryAsync(connection, DeadlockSql.RingBufferRawFallback,
+                        new Dictionary<string, object?> { ["@max_chars"] = DeadlockXmlParser.MaxXmlChars }, 1, token).ConfigureAwait(false);
+                    if (rawRows.Count > 0 && rawRows[0][0] is string raw)
+                    {
+                        var salvaged = DeadlockXmlParser.ExtractRingBufferEvents(raw, allowTruncatedSalvage: true, MaxLimit);
+                        AddParsedCandidates(candidates, salvaged, "ring_buffer", fileName: null, fileOffset: null);
+                    }
+                }
+                catch (SqlException fallbackError) when (IsPermissionError(fallbackError))
+                {
+                    return new DeadlocksListResult("permissionDenied", [], watch.ElapsedMilliseconds,
+                        Note: $"Viewing system_health deadlocks requires {permission}.",
+                        Error: ActivityErrors.From(fallbackError, permission));
+                }
+                catch (SqlException fallbackError) when (!token.IsCancellationRequested)
+                {
+                    return new DeadlocksListResult("error", [], watch.ElapsedMilliseconds, Error: ActivityErrors.From(fallbackError, permission));
                 }
             }
             catch (SqlException error) when (IsPermissionError(error))
@@ -189,8 +203,12 @@ internal sealed class DeadlockReader
                     Note: $"Viewing system_health deadlocks requires {permission}.",
                     Error: ActivityErrors.From(error, permission));
             }
+            catch (SqlException error) when (!token.IsCancellationRequested)
+            {
+                return new DeadlocksListResult("error", [], watch.ElapsedMilliseconds, Error: ActivityErrors.From(error, permission));
+            }
 
-            // 2. If ring_buffer was truncated or returned fewer than limit entries, also read the single latest rollover .xel file.
+            // 2. If ring_buffer was truncated or returned fewer than limit entries, also read the single latest rollover .xel file newest-first.
             if (ringBufferTruncated || candidates.Count < limit)
             {
                 try
@@ -236,6 +254,10 @@ internal sealed class DeadlockReader
                     // Ring buffer already succeeded; tolerate inaccessible .xel path (e.g., restricted filesystem / MI).
                     note ??= "The system_health event_file target could not be read; showing ring_buffer results.";
                 }
+                catch (SqlException error) when (!token.IsCancellationRequested)
+                {
+                    return new DeadlocksListResult("error", [], watch.ElapsedMilliseconds, Error: ActivityErrors.From(error, permission));
+                }
             }
         }
         finally
@@ -249,7 +271,7 @@ internal sealed class DeadlockReader
                 Note: "The system_health Extended Events session is not running or has no active ring_buffer or event_file target on this server.");
         }
 
-        // Deduplicate by content hash + timestamp, prefer xel metadata if both saw the same event, newest first.
+        // Deduplicate by canonical parsed graph hash + timestamp, prefer xel metadata if both saw the same event, newest first.
         var deduped = new Dictionary<string, CachedDeadlock>(StringComparer.Ordinal);
         foreach (var item in candidates)
         {
@@ -270,9 +292,14 @@ internal sealed class DeadlockReader
             ordered = ordered.Take(limit).ToList();
         }
 
-        // Update bounded per-connection cache for fast deadlocks.get.
-        var cache = caches.GetOrAdd(connectionId, _ => new ConnectionDeadlockCache());
-        cache.Replace(ordered);
+        // Update bounded per-connection cache for fast deadlocks.get, guarded against racing DisconnectAsync / Forget().
+        if (host.Profile(connectionId) is not null)
+        {
+            var cache = caches.GetOrAdd(connectionId, _ => new ConnectionDeadlockCache());
+            cache.Replace(ordered);
+            if (host.Profile(connectionId) is null)
+                caches.TryRemove(connectionId, out _);
+        }
 
         var sourceUsed = usedRingBuffer && usedXel ? "both" : usedXel ? "xel" : "ring_buffer";
         if (ringBufferTruncated)
@@ -315,8 +342,8 @@ internal sealed class DeadlockReader
                 Graph: cached.Graph);
         }
 
-        // Direct bounded offset lookup for xel:<offset>:<hash> ids if cache was evicted or skipped.
-        if (TryParseXelIdOffset(args.DeadlockId, out var offset))
+        // Direct bounded offset + hash lookup for xel:<offset>:<hash> ids if cache was evicted or skipped.
+        if (TryParseXelId(args.DeadlockId, out var offset, out var expectedHash))
         {
             var permission = LiveConnections.ServerStatePermission(profile);
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -327,7 +354,7 @@ internal sealed class DeadlockReader
                 return await live.RunGatedAsync(args.ConnectionId, GetBudgetMs, inside =>
                 {
                     gated = true;
-                    return ReadSingleXelAsync(args.ConnectionId, args.DeadlockId, offset, permission, watch, inside);
+                    return ReadSingleXelAsync(args.ConnectionId, args.DeadlockId, offset, expectedHash, permission, watch, inside);
                 }, budget.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!gated && budget.IsCancellationRequested && !token.IsCancellationRequested)
@@ -349,6 +376,7 @@ internal sealed class DeadlockReader
         string connectionId,
         string deadlockId,
         long offset,
+        string expectedHash,
         string permission,
         Stopwatch watch,
         CancellationToken token)
@@ -359,7 +387,18 @@ internal sealed class DeadlockReader
             if (TestReadAsync is null)
             {
                 connection = host.MonitorConnection(connectionId);
-                await host.OpenAsync(connection, token).ConfigureAwait(false);
+                try
+                {
+                    await host.OpenAsync(connection, token).ConfigureAwait(false);
+                }
+                catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY")
+                {
+                    return new DeadlocksGetResult("error", deadlockId, watch.ElapsedMilliseconds, Error: ActivityErrors.SignIn(error));
+                }
+                catch (SqlException error) when (!token.IsCancellationRequested)
+                {
+                    return new DeadlocksGetResult("error", deadlockId, watch.ElapsedMilliseconds, Error: ActivityErrors.From(error, permission, connecting: true));
+                }
             }
             var targetRows = await QueryAsync(connection, DeadlockSql.EventFileTarget,
                 new Dictionary<string, object?> { ["@max_chars"] = 65_536 }, 1, token).ConfigureAwait(false);
@@ -367,22 +406,46 @@ internal sealed class DeadlockReader
             if (string.IsNullOrEmpty(xelPath))
                 return new DeadlocksGetResult("notFound", deadlockId, watch.ElapsedMilliseconds, Note: "No active system_health event_file target was found.");
 
+            // Pass DBNull.Value for @initial_file/@initial_offset because SQL Server's fn_xe_file_target_read_file
+            // skips rows with file_offset <= @initial_offset. Fetch up to 16 events sharing @target_offset and match by hash.
             var rows = await QueryAsync(connection, DeadlockSql.XelFileSingle,
                 new Dictionary<string, object?>
                 {
                     ["@max_chars"] = DeadlockXmlParser.MaxXmlChars,
                     ["@xel_file"] = xelPath,
-                    ["@initial_file"] = xelPath,
-                    ["@initial_offset"] = offset,
+                    ["@initial_file"] = DBNull.Value,
+                    ["@initial_offset"] = DBNull.Value,
                     ["@target_offset"] = offset
-                }, 1, token).ConfigureAwait(false);
-            if (rows.Count == 0 || DeadlockXmlParser.ExtractDeadlockFromEventXml(rows[0][2] as string) is not { } extracted)
+                }, SingleOffsetMaxRows, token).ConfigureAwait(false);
+
+            (string TimestampUtc, string DeadlockXml)? matched = null;
+            foreach (var row in rows)
+            {
+                if (DeadlockXmlParser.ExtractDeadlockFromEventXml(row[2] as string) is not { } candidate) continue;
+                if (string.Equals(ShortHash(candidate.DeadlockXml), expectedHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = candidate;
+                    break;
+                }
+            }
+
+            if (matched is not { } extracted)
                 return new DeadlocksGetResult("notFound", deadlockId, watch.ElapsedMilliseconds, Note: "The deadlock event could not be located at that .xel file offset.");
 
             if (extracted.DeadlockXml.Length > DeadlockXmlParser.MaxXmlChars)
                 return new DeadlocksGetResult("tooLarge", deadlockId, watch.ElapsedMilliseconds, Note: "The deadlock XML exceeds the 4 MiB viewer limit.");
 
-            var graph = DeadlockXmlParser.ParseGraph(extracted.DeadlockXml);
+            DeadlockGraphDto graph;
+            try
+            {
+                graph = DeadlockXmlParser.ParseGraph(extracted.DeadlockXml);
+            }
+            catch (RequestException error)
+            {
+                return new DeadlocksGetResult("error", deadlockId, watch.ElapsedMilliseconds,
+                    Error: ActivityErrors.Create("QUERY_FAILED", error.Message));
+            }
+
             var xmlBytes = Encoding.UTF8.GetByteCount(extracted.DeadlockXml);
             return new DeadlocksGetResult("present", deadlockId, watch.ElapsedMilliseconds,
                 TimestampUtc: extracted.TimestampUtc, Source: "xel", Xml: extracted.DeadlockXml, XmlBytes: xmlBytes, Graph: graph);
@@ -393,7 +456,7 @@ internal sealed class DeadlockReader
                 Note: $"Viewing system_health deadlocks requires {permission}.",
                 Error: ActivityErrors.From(error, permission));
         }
-        catch (SqlException error)
+        catch (SqlException error) when (!token.IsCancellationRequested)
         {
             return new DeadlocksGetResult("error", deadlockId, watch.ElapsedMilliseconds, Error: ActivityErrors.From(error, permission));
         }
@@ -423,14 +486,15 @@ internal sealed class DeadlockReader
                 continue;
             }
 
+            var boundedOffset = fileOffset is >= 0 and <= DeadlockXmlParser.MaxSafeJsInteger ? fileOffset : null;
             var hash = ShortHash(xml);
-            var id = source == "xel" && fileOffset is { } off
+            var id = source == "xel" && boundedOffset is { } off
                 ? $"xel:{off.ToString(CultureInfo.InvariantCulture)}:{hash}"
                 : $"rb:{hash}";
-            var dedupeKey = $"{timestamp}|{hash}";
+            var dedupeKey = $"{timestamp}|{CanonicalGraphHash(graph)}";
             var victim = graph.Processes.FirstOrDefault(p => p.IsVictim);
             var db = victim?.CurrentDbName ?? graph.Processes.FirstOrDefault(p => !string.IsNullOrEmpty(p.CurrentDbName))?.CurrentDbName;
-            var safeFileName = string.IsNullOrEmpty(fileName) ? null : Path.GetFileName(fileName);
+            var safeFileName = string.IsNullOrEmpty(fileName) ? null : DeadlockXmlParser.Bound(Path.GetFileName(fileName), 260);
             var entry = new DeadlockListEntryDto(
                 Id: id,
                 TimestampUtc: timestamp,
@@ -443,25 +507,64 @@ internal sealed class DeadlockReader
                 VictimApp: victim?.ClientApp,
                 Database: db,
                 FileName: safeFileName,
-                FileOffset: fileOffset);
+                FileOffset: boundedOffset);
             into.Add(new CachedDeadlock(dedupeKey, entry, xml, Encoding.UTF8.GetByteCount(xml), graph));
         }
     }
 
-    private static string ShortHash(string xml)
+    internal static string ShortHash(string xml)
     {
         Span<byte> digest = stackalloc byte[32];
         SHA256.HashData(Encoding.UTF8.GetBytes(xml), digest);
         return Convert.ToHexString(digest[..8]).ToLowerInvariant();
     }
 
-    private static bool TryParseXelIdOffset(string id, out long offset)
+    /// <summary>Produces a formatting-independent canonical hash of a parsed deadlock graph so ring_buffer and .xel
+    /// copies of the same deadlock always deduplicate even when SQL Server serializes XML whitespace differently.</summary>
+    internal static string CanonicalGraphHash(DeadlockGraphDto graph)
+    {
+        var sb = new StringBuilder(512);
+        sb.Append("V:");
+        foreach (var v in graph.VictimIds.OrderBy(static x => x, StringComparer.Ordinal))
+            sb.Append(v).Append(',');
+        sb.Append("|P:");
+        foreach (var p in graph.Processes.OrderBy(static x => x.Id, StringComparer.Ordinal))
+        {
+            sb.Append(p.Id).Append('#')
+              .Append(p.Spid?.ToString(CultureInfo.InvariantCulture) ?? "").Append('#')
+              .Append(p.IsVictim ? '1' : '0').Append('#')
+              .Append(p.WaitTimeMs?.ToString(CultureInfo.InvariantCulture) ?? "").Append('#')
+              .Append(p.LoginName ?? "").Append('#')
+              .Append(p.WaitResource ?? "").Append(';');
+        }
+        sb.Append("|R:");
+        foreach (var r in graph.Resources.OrderBy(static x => x.DisplayName, StringComparer.Ordinal).ThenBy(static x => x.Kind, StringComparer.Ordinal))
+            sb.Append(r.Kind).Append('#').Append(r.DisplayName).Append('#').Append(r.Mode ?? "").Append(';');
+        sb.Append("|E:");
+        foreach (var e in graph.Edges.OrderBy(static x => x.Kind, StringComparer.Ordinal).ThenBy(static x => x.ProcessId, StringComparer.Ordinal).ThenBy(static x => x.Mode, StringComparer.Ordinal))
+            sb.Append(e.Kind).Append('#').Append(e.ProcessId).Append('#').Append(e.Mode).Append(';');
+        return ShortHash(sb.ToString());
+    }
+
+    internal static bool TryParseXelId(string id, out long offset, out string expectedHash)
     {
         offset = 0;
+        expectedHash = "";
         if (!id.StartsWith("xel:", StringComparison.Ordinal)) return false;
         var secondColon = id.IndexOf(':', 4);
-        if (secondColon <= 4) return false;
-        return long.TryParse(id.AsSpan(4, secondColon - 4), NumberStyles.None, CultureInfo.InvariantCulture, out offset);
+        if (secondColon <= 4 || secondColon + 1 >= id.Length) return false;
+        if (!long.TryParse(id.AsSpan(4, secondColon - 4), NumberStyles.None, CultureInfo.InvariantCulture, out offset))
+            return false;
+        var hashSpan = id.AsSpan(secondColon + 1);
+        if (hashSpan.Length == 0 || hashSpan.Length > 64) return false;
+        for (var i = 0; i < hashSpan.Length; i++)
+        {
+            var c = hashSpan[i];
+            var isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!isHex) return false;
+        }
+        expectedHash = hashSpan.ToString();
+        return true;
     }
 
     private async Task<List<object?[]>> QueryAsync(

@@ -38,15 +38,19 @@ export default function DeadlockDocument({
     }
   }, [documents, documentId, model])
 
-  const xmlText = useMemo(() => {
-    if (!model || documents.isFilling(documentId)) return ''
-    return model.getValue()
+  const tooLarge = useMemo(() => {
+    if (!model || documents.isFilling(documentId)) return false
+    return model.getValueLength() > deadlockLimits.xmlChars
   }, [model, documents, documentId, version])
 
-  const tooLarge = xmlText.length > deadlockLimits.xmlChars
   useEffect(() => {
     if (tooLarge && !source) onSource(true)
   }, [tooLarge, source, onSource])
+
+  const xmlText = useMemo(() => {
+    if (source || tooLarge || !model || documents.isFilling(documentId)) return ''
+    return model.getValue()
+  }, [source, tooLarge, model, documents, documentId, version])
 
   const parsed = useMemo(() => {
     if (source || tooLarge || !xmlText.trim()) return undefined
@@ -77,7 +81,6 @@ export default function DeadlockDocument({
       parsed?.ok ? (
         <DeadlockViewer
           graph={parsed.graph}
-          xml={xmlText}
           sourceLabel=".xdl file"
           onOpenXml={() => onSource(true)}
         />

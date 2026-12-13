@@ -13,8 +13,9 @@ internal sealed record DeadlockStatement(
 
 /// <summary>Constant, parameterized read-only SQL for <c>deadlocks.list</c> and <c>deadlocks.get</c>.
 /// Reads SQL Server's built-in <c>system_health</c> Extended Events session from <c>ring_buffer</c> (using
-/// <c>TRY_CAST</c> so 4 MB XML truncation never raises unhandled error 9400) and from the single latest rollover
-/// <c>.xel</c> file via <c>sys.fn_xe_file_target_read_file</c> with bounded offset, row cap, character cap,
+/// a single <c>CROSS APPLY (VALUES (TRY_CAST(... AS xml)))</c> so 4 MB XML truncation never raises unhandled error 9400
+/// and never transfers redundant raw payloads) and from the single latest rollover <c>.xel</c> file via
+/// <c>sys.fn_xe_file_target_read_file</c> ordered newest-first with bounded row cap, character cap,
 /// <c>LOCK_TIMEOUT</c>, <c>DEADLOCK_PRIORITY LOW</c>, and <c>OPTION (MAXDOP 1)</c>.</summary>
 internal static partial class DeadlockSql
 {
@@ -28,17 +29,18 @@ internal static partial class DeadlockSql
     private static DeadlockParameter BigInt(string name) => new(name, SqlDbType.BigInt);
     private static DeadlockParameter NVarChar(string name, int size) => new(name, SqlDbType.NVarChar, size);
 
-    /// <summary>Reads system_health's ring_buffer target safely via TRY_CAST so 4 MB truncation returns NULL + was_truncated=1
-    /// alongside bounded raw_target_data for salvage instead of aborting with SQL error 9400.</summary>
+    /// <summary>Reads system_health's ring_buffer target safely via a single CROSS APPLY TRY_CAST so 4 MB truncation
+    /// returns NULL + was_truncated=1 alongside bounded raw_target_data for salvage (and NULL raw_target_data on normal rows).</summary>
     public static readonly DeadlockStatement RingBuffer = new(
         "ringBuffer",
         Prologue
         + "SELECT TOP (1)\n"
-        + "       CONVERT(nvarchar(max), TRY_CAST(t.target_data AS xml)) AS ring_xml,\n"
-        + "       CONVERT(bit, CASE WHEN TRY_CAST(t.target_data AS xml) IS NULL AND t.target_data IS NOT NULL THEN 1 ELSE 0 END) AS was_truncated,\n"
-        + "       LEFT(t.target_data, @max_chars) AS raw_target_data\n"
+        + "       LEFT(CONVERT(nvarchar(max), x.doc), @max_chars) AS ring_xml,\n"
+        + "       CONVERT(bit, CASE WHEN x.doc IS NULL AND t.target_data IS NOT NULL THEN 1 ELSE 0 END) AS was_truncated,\n"
+        + "       CASE WHEN x.doc IS NULL THEN LEFT(t.target_data, @max_chars) END AS raw_target_data\n"
         + "FROM sys.dm_xe_sessions AS s\n"
         + "JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address\n"
+        + "CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml))) AS x(doc)\n"
         + "WHERE s.name = N'system_health'\n"
         + "  AND t.target_name = N'ring_buffer'\n"
         + "OPTION (MAXDOP 1);",
@@ -73,9 +75,9 @@ internal static partial class DeadlockSql
         ["target_data"],
         [Int("@max_chars")]);
 
-    /// <summary>Reads bounded xml_deadlock_report events from the single latest rollover .xel file with optional initial
-    /// file/offset bounds and OPTION (MAXDOP 1). Compatible with SQL Server 2016–2025 and Azure SQL Managed Instance
-    /// (does not depend on SQL 2017+ timestamp_utc column).</summary>
+    /// <summary>Reads the most recent bounded xml_deadlock_report events from the single latest rollover .xel file
+    /// ordered by file_offset DESC (TopN Sort keeps at most @row_cap rows in memory). Compatible with SQL Server 2016–2025
+    /// and Azure SQL Managed Instance (does not depend on SQL 2017+ timestamp_utc column).</summary>
     public static readonly DeadlockStatement XelFileList = new(
         "xelFileList",
         Prologue
@@ -85,15 +87,19 @@ internal static partial class DeadlockSql
         + "       LEFT(f.event_data, @max_chars) AS event_data\n"
         + "FROM sys.fn_xe_file_target_read_file(@xel_file, NULL, @initial_file, @initial_offset) AS f\n"
         + "WHERE f.object_name = N'xml_deadlock_report'\n"
+        + "ORDER BY f.file_offset DESC\n"
         + "OPTION (MAXDOP 1);",
         ["file_name", "file_offset", "event_data"],
         [Int("@row_cap"), Int("@max_chars"), NVarChar("@xel_file", 1024), NVarChar("@initial_file", 1024), BigInt("@initial_offset")]);
 
-    /// <summary>Direct offset lookup of a single xml_deadlock_report event inside the bounded rollover .xel file.</summary>
+    /// <summary>Direct offset lookup of up to 16 xml_deadlock_report events sharing @target_offset inside the single
+    /// latest rollover .xel file (multiple XE events in one buffer share the same file_offset; caller matches by hash).
+    /// Caller passes NULL for @initial_file/@initial_offset because SQL Server treats @initial_offset as exclusive-skip
+    /// (f.file_offset &gt; @initial_offset).</summary>
     public static readonly DeadlockStatement XelFileSingle = new(
         "xelFileSingle",
         Prologue
-        + "SELECT TOP (1)\n"
+        + "SELECT TOP (16)\n"
         + "       f.file_name,\n"
         + "       f.file_offset,\n"
         + "       LEFT(f.event_data, @max_chars) AS event_data\n"

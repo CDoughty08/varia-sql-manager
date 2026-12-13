@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type KeyboardEvent } from 'react'
+import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { grantStatement, serverStatePermission } from '../../../shared/activity/catalog'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -19,6 +19,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
   const state = useServiceSelector(deadlocks, snapshot => snapshot.tabs[documentId])
   const connection = useServiceSelector(connections, list => state ? list.find(c => c.id === state.connectionId) : undefined)
   const [noteOpen, setNoteOpen] = useState(false)
+  const itemRefs = useRef(new Map<string, HTMLButtonElement>())
 
   const handleOpenXml = useCallback((xml: string, deadlockId: string) => {
     const safeId = deadlockId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32)
@@ -47,7 +48,10 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
     if (next === undefined) return
     event.preventDefault()
     const target = entries[next]
-    if (target) void deadlocks.select(documentId, target.id, target)
+    if (target) {
+      void deadlocks.select(documentId, target.id, target)
+      itemRefs.current.get(target.id)?.focus()
+    }
   }, [deadlocks, documentId, entries, state])
 
   const facts = useMemo(() => {
@@ -155,14 +159,16 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
         <div className="deadlock-recent-list-head">
           <span>Recent Deadlocks ({entries.length}{state.listResult?.truncated ? '+' : ''})</span>
         </div>
-        <div className="deadlock-recent-items" role="listbox" aria-label="Deadlock events" tabIndex={0} onKeyDown={handleListKeyDown}>
-          {entries.map(entry => {
-            const active = entry.id === state.selectedId
+        <div className="deadlock-recent-items" role="listbox" aria-label="Deadlock events" onKeyDown={handleListKeyDown}>
+          {entries.map((entry, index) => {
+            const active = state.selectedId ? entry.id === state.selectedId : index === 0
             return <button
               key={entry.id}
+              ref={el => { if (el) itemRefs.current.set(entry.id, el); else itemRefs.current.delete(entry.id) }}
               type="button"
               role="option"
-              aria-selected={active}
+              tabIndex={active ? 0 : -1}
+              aria-selected={entry.id === state.selectedId}
               className="deadlock-recent-item"
               onClick={() => void deadlocks.select(documentId, entry.id, entry)}>
               <div className="deadlock-recent-item-top">
@@ -188,7 +194,6 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
         ) : detailResult?.state === 'present' && detailResult.graph ? (
           <DeadlockViewer
             graph={detailResult.graph}
-            xml={detailResult.xml}
             timestampUtc={detailResult.timestampUtc}
             sourceLabel={detailResult.source === 'xel' ? 'system_health (.xel)' : 'system_health (ring_buffer)'}
             onOpenXml={detailResult.xml ? () => handleOpenXml(detailResult.xml!, detailResult.deadlockId) : undefined}

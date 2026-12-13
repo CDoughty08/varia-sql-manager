@@ -8,11 +8,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { documentKinds } from '../src/shared/contracts'
 import { documentMaxChars } from '../src/shared/files/session'
 import {
+  deadlockGraphSchema,
   deadlockLimits,
   deadlocksGetRequestSchema,
   deadlocksGetResultSchema,
   deadlocksListRequestSchema,
-  deadlocksListResultSchema
+  deadlocksListResultSchema,
+  type DeadlocksGetResult,
+  type DeadlocksListResult
 } from '../src/shared/deadlocks/schema'
 import {
   formatDeadlockSummary,
@@ -26,7 +29,11 @@ import { fileKinds, saveFileSchema, SqlFileStore } from '../src/main/sql-files'
 import { droppedFileExtensions } from '../src/main/launch-files'
 import { recoveryWriteSchema } from '../src/main/recovery-store'
 import { layoutDeadlockGraph } from '../src/renderer/src/deadlocks/layout'
+import DeadlockDocument from '../src/renderer/src/deadlocks/DeadlockDocument'
+import { DeadlockService } from '../src/renderer/src/deadlocks/DeadlockService'
 import DeadlockViewer from '../src/renderer/src/deadlocks/DeadlockViewer'
+import type { ConnectionService } from '../src/renderer/src/services/connections'
+import type { DocumentService } from '../src/renderer/src/services/documents'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { workbenchFixture } from './fixtures/workbench'
@@ -247,7 +254,6 @@ describe('DeadlockViewer UI rendering', () => {
         createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children:
           createElement(DeadlockViewer, {
             graph: parsed.graph,
-            xml: sampleDeadlockXml,
             timestampUtc: '2026-12-13T10:15:01Z',
             sourceLabel: '.xdl file',
             onOpenXml
@@ -280,7 +286,191 @@ describe('DeadlockViewer UI rendering', () => {
     expect(onOpenXml).toHaveBeenCalledTimes(1)
     expect(writeClipboardText).toHaveBeenCalledWith(expect.stringContaining('# Deadlock Graph Summary'))
 
+    // L1: Roving tabIndex on role="option" buttons (listbox container itself has no tabIndex)
+    const listbox = container.querySelector('[role="listbox"]')!
+    expect(listbox.getAttribute('tabindex')).toBeNull()
+    const options = [...listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    expect(options.filter(o => o.tabIndex === 0)).toHaveLength(1)
+    expect(options.filter(o => o.tabIndex === -1)).toHaveLength(options.length - 1)
+
     await act(async () => { root.unmount() })
     fixture.dispose()
+  })
+
+  it('L3: DeadlockDocument checks model.getValueLength() and skips getValue() when showing XML source or oversized files', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const getValue = vi.fn(() => sampleDeadlockXml)
+    const getValueLength = vi.fn(() => deadlockLimits.xmlChars + 10)
+    const fakeModel = {
+      getVersionId: () => 1,
+      getValue,
+      getValueLength,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const fixture = workbenchFixture()
+    vi.spyOn(fixture.documents, 'getModel').mockReturnValue(fakeModel as never)
+    vi.spyOn(fixture.documents, 'isFilling').mockReturnValue(false)
+    const onSource = vi.fn()
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(
+        createElement(WorkbenchProvider, {
+          workbench: fixture as unknown as Workbench,
+          children: createElement(DeadlockDocument, { documentId: 'doc-1', source: true, onSource })
+        })
+      )
+    })
+    expect(getValueLength).toHaveBeenCalled()
+    expect(getValue).not.toHaveBeenCalled()
+
+    await act(async () => { root.unmount() })
+    fixture.dispose()
+  })
+})
+
+describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
+  it('M2 & H4: skips <action>/non-xml_report <data>, blocks nested entity-escaped <event>, drops whitespace edge ids, and bounds integers', () => {
+    const withActionAndBadIds = `<event name="xml_deadlock_report" timestamp="2026-12-13T10:15:01Z">
+      <action name="tsql_stack"><value><frames><frame /></frames></value></action>
+      <data name="other"><value>&lt;foo/&gt;</value></data>
+      <data name="xml_report"><value><deadlock>
+        <process-list>
+          <process id="p1" spid="99999" ecid="-1" priority="5000" waittime="-5" trancount="-1" currentdb="-2">
+            <executionStack><frame procname="dbo.p" line="-1" stmtstart="-2" stmtend="-3">SELECT 1;</frame></executionStack>
+          </process>
+        </process-list>
+        <resource-list>
+          <keylock dbid="-7" objectname="dbo.T" mode="X">
+            <owner-list><owner id="   " mode="X" /><owner id="p1" mode="X" /></owner-list>
+            <waiter-list><waiter id="  " mode="U" /></waiter-list>
+          </keylock>
+        </resource-list>
+      </deadlock></value></data>
+    </event>`
+    const res = parseDeadlockXml(withActionAndBadIds)
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    expect(res.graph.processes[0].spid).toBeUndefined()
+    expect(res.graph.processes[0].priority).toBeUndefined()
+    expect(res.graph.processes[0].waitTimeMs).toBeUndefined()
+    expect(res.graph.processes[0].frames[0].line).toBeUndefined()
+    expect(res.graph.resources[0].dbId).toBeUndefined()
+    expect(res.graph.edges).toHaveLength(1)
+    expect(res.graph.edges[0].processId).toBe('p1')
+    expect(deadlockGraphSchema.safeParse(res.graph).success).toBe(true)
+
+    // Nested entity-escaped <event> must not unwrap recursively
+    const doubleWrapped = `<event name="xml_deadlock_report"><data name="xml_report"><value>&lt;event name="xml_deadlock_report"&gt;&lt;data name="xml_report"&gt;&lt;value&gt;&lt;deadlock/&gt;&lt;/value&gt;&lt;/data&gt;&lt;/event&gt;</value></data></event>`
+    const nested = parseDeadlockXml(doubleWrapped)
+    expect(nested.ok).toBe(false)
+  })
+
+  it('H3 & M5: DeadlockService splits list/get in-flight tracking, cancels pending get before cache hits, prunes cache on refresh, and cancels on disconnect', async () => {
+    const parsed = parseDeadlockXml(sampleDeadlockXml)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+
+    let connList: Array<{ id: string; server: string; displayName?: string; lost?: boolean }> = [{ id: 'c1', server: 'SQL1' }]
+    const connListeners = new Set<() => void>()
+    const fakeConnections = {
+      getSnapshot: () => connList,
+      subscribe: (fn: () => void) => { connListeners.add(fn); return () => connListeners.delete(fn) }
+    } as unknown as ConnectionService
+
+    const fakeDocs = {
+      registerProvider: () => ({ dispose: () => {} }),
+      openCustom: () => ({ id: 'tab-1' }),
+      activate: () => {}
+    } as unknown as DocumentService
+
+    const cancelled: string[] = []
+    let resolveFirstGet: ((v: { ok: true; value: DeadlocksGetResult }) => void) | undefined
+    let listCall = 0
+    const fakeApi = {
+      cancelActivity: vi.fn(async (ids: readonly string[]) => { cancelled.push(...ids); return { ok: true as const, value: undefined } }),
+      deadlocksList: vi.fn(async () => {
+        listCall++
+        const value: DeadlocksListResult = listCall === 1
+          ? {
+            state: 'ok',
+            elapsedMs: 5,
+            sourceUsed: 'xel',
+            entries: [
+              { id: 'xel:100:aaaa', timestampUtc: '2026-12-13T10:15:01Z', source: 'xel', processCount: 2, resourceCount: 2, summary: 'A' },
+              { id: 'xel:200:bbbb', timestampUtc: '2026-12-13T10:14:00Z', source: 'xel', processCount: 2, resourceCount: 2, summary: 'B' }
+            ]
+          }
+          : {
+            state: 'ok',
+            elapsedMs: 5,
+            sourceUsed: 'xel',
+            entries: [
+              { id: 'xel:300:cccc', timestampUtc: '2026-12-13T10:20:00Z', source: 'xel', processCount: 2, resourceCount: 2, summary: 'C' }
+            ]
+          }
+        return { ok: true as const, value }
+      }),
+      deadlocksGet: vi.fn(async (req: { deadlockId: string }) => {
+        if (req.deadlockId === 'xel:200:bbbb') {
+          return await new Promise<{ ok: true; value: DeadlocksGetResult }>(resolve => { resolveFirstGet = resolve })
+        }
+        return {
+          ok: true as const,
+          value: {
+            state: 'present' as const,
+            deadlockId: req.deadlockId,
+            source: 'xel' as const,
+            xml: sampleDeadlockXml,
+            xmlBytes: sampleDeadlockXml.length,
+            graph: parsed.graph,
+            elapsedMs: 2
+          }
+        }
+      })
+    }
+
+    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never)
+    const tabId = service.open('c1')
+    // Wait for initial refresh + auto-select of xel:100:aaaa to complete and populate cache
+    await vi.waitFor(() => expect(service.get(tabId)?.detail?.result?.deadlockId).toBe('xel:100:aaaa'))
+    expect(service.get(tabId)?.loading).toBe(false)
+
+    // Start slow select(B), then immediately select cached A: B's in-flight get MUST be cancelled BEFORE cache hit!
+    const slowB = service.select(tabId, 'xel:200:bbbb')
+    await service.select(tabId, 'xel:100:aaaa')
+    expect(cancelled.length).toBe(1)
+    expect(service.get(tabId)?.selectedId).toBe('xel:100:aaaa')
+    expect(service.get(tabId)?.detail?.result?.deadlockId).toBe('xel:100:aaaa')
+
+    // Now resolve the stale B response: it MUST NOT overwrite selected A!
+    resolveFirstGet?.({
+      ok: true,
+      value: { state: 'present', deadlockId: 'xel:200:bbbb', source: 'xel', xml: sampleDeadlockXml, graph: parsed.graph, elapsedMs: 50 }
+    })
+    await slowB
+    expect(service.get(tabId)?.selectedId).toBe('xel:100:aaaa')
+    expect(service.get(tabId)?.detail?.result?.deadlockId).toBe('xel:100:aaaa')
+
+    // Second refresh drops xel:100:aaaa and xel:200:bbbb from entries -> prunes cache; selecting xel:100:aaaa later must refetch
+    await service.refresh(tabId)
+    await vi.waitFor(() => expect(service.get(tabId)?.detail?.result?.deadlockId).toBe('xel:300:cccc'))
+    const getCallsBefore = fakeApi.deadlocksGet.mock.calls.length
+    await service.select(tabId, 'xel:100:aaaa')
+    expect(fakeApi.deadlocksGet.mock.calls.length).toBe(getCallsBefore + 1)
+
+    // Disconnect while a get is in-flight cancels it and clears detail.loading
+    const slowDisconnect = service.select(tabId, 'xel:200:bbbb')
+    expect(service.get(tabId)?.detail?.loading).toBe(true)
+    connList = [{ id: 'c1', server: 'SQL1', lost: true }]
+    for (const fn of connListeners) fn()
+    expect(service.get(tabId)?.detail?.loading).toBe(false)
+    expect(cancelled.length).toBe(2)
+    resolveFirstGet?.({ ok: true, value: { state: 'notFound', deadlockId: 'xel:200:bbbb', elapsedMs: 1 } })
+    await slowDisconnect
+
+    service.dispose()
   })
 })

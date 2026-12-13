@@ -107,9 +107,26 @@ export interface DeadlockCanvasOptions {
 }
 
 function sameColors(a: DeadlockCanvasColors, b: DeadlockCanvasColors): boolean {
-  return a.background === b.background && a.card === b.card && a.resourceCard === b.resourceCard
-    && a.text === b.text && a.muted === b.muted && a.border === b.border && a.accent === b.accent
-    && a.victimBorder === b.victimBorder && a.ownerEdge === b.ownerEdge && a.waiterEdge === b.waiterEdge
+  return a.background === b.background
+    && a.card === b.card
+    && a.resourceCard === b.resourceCard
+    && a.headerBg === b.headerBg
+    && a.text === b.text
+    && a.muted === b.muted
+    && a.border === b.border
+    && a.accent === b.accent
+    && a.victimBg === b.victimBg
+    && a.victimFg === b.victimFg
+    && a.victimBorder === b.victimBorder
+    && a.survivorBg === b.survivorBg
+    && a.survivorFg === b.survivorFg
+    && a.ownerEdge === b.ownerEdge
+    && a.ownerBadgeBg === b.ownerBadgeBg
+    && a.ownerBadgeFg === b.ownerBadgeFg
+    && a.waiterEdge === b.waiterEdge
+    && a.waiterBadgeBg === b.waiterBadgeBg
+    && a.waiterBadgeFg === b.waiterBadgeFg
+    && a.gridDot === b.gridDot
 }
 
 export class DeadlockCanvas {
@@ -131,7 +148,7 @@ export class DeadlockCanvas {
   private byId: Map<string, DeadlockLayoutNode>
   private camera: Camera = { x: 0, y: 0, scale: 1 }
   private selectedId: string
-  private pointers = new Map<number, { x: number; y: number }>()
+  private pointers = new Map<number, { downX: number; downY: number; lastX: number; lastY: number }>()
   private dragMoved = false
   private disposed = false
 
@@ -244,20 +261,19 @@ export class DeadlockCanvas {
     const cached = this.fittedLabels.get(key)
     if (cached !== undefined) return cached
     const measure = (value: string) => CanvasTextMetrics.measureText(value, style).width
-    if (measure(text) <= maxWidth) {
+    const cache = (value: string) => {
       if (this.fittedLabels.size > 4000) this.fittedLabels.clear()
-      this.fittedLabels.set(key, text)
-      return text
+      this.fittedLabels.set(key, value)
+      return value
     }
+    if (measure(text) <= maxWidth) return cache(text)
     let low = 0, high = text.length
     while (low < high) {
       const mid = Math.ceil((low + high) / 2)
       if (measure(text.slice(0, mid) + '…') <= maxWidth) low = mid
       else high = mid - 1
     }
-    const fitted = low > 0 ? text.slice(0, low) + '…' : '…'
-    this.fittedLabels.set(key, fitted)
-    return fitted
+    return cache(low > 0 ? text.slice(0, low) + '…' : '…')
   }
 
   private coloredStyle(base: TextStyle, fill: string): TextStyle {
@@ -284,11 +300,14 @@ export class DeadlockCanvas {
     const spacing = Math.max(18, Math.round(28 * this.camera.scale))
     const ox = ((this.camera.x % spacing) + spacing) % spacing
     const oy = ((this.camera.y % spacing) + spacing) % spacing
+    let drewDots = false
     for (let x = ox; x < this.width; x += spacing) {
       for (let y = oy; y < this.height; y += spacing) {
-        this.grid.circle(x, y, 1).fill({ color: colors.gridDot, alpha: 0.35 })
+        this.grid.circle(x, y, 1)
+        drewDots = true
       }
     }
+    if (drewDots) this.grid.fill({ color: colors.gridDot, alpha: 0.35 })
 
     snapWorldPosition(world, this.camera, dpr)
 
@@ -515,7 +534,12 @@ export class DeadlockCanvas {
 
   private onPointerDown = (event: PointerEvent) => {
     if (event.button !== 0 && event.button !== 1) return
-    this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    this.pointers.set(event.pointerId, {
+      downX: event.clientX,
+      downY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY
+    })
     this.dragMoved = false
     try { this.options.root.setPointerCapture(event.pointerId) } catch { /* noop */ }
   }
@@ -523,10 +547,17 @@ export class DeadlockCanvas {
   private onPointerMove = (event: PointerEvent) => {
     const prev = this.pointers.get(event.pointerId)
     if (!prev) return
-    const dx = event.clientX - prev.x
-    const dy = event.clientY - prev.y
-    if (Math.hypot(dx, dy) > 3) this.dragMoved = true
-    this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    const dx = event.clientX - prev.lastX
+    const dy = event.clientY - prev.lastY
+    if (!this.dragMoved && Math.hypot(event.clientX - prev.downX, event.clientY - prev.downY) > 3) {
+      this.dragMoved = true
+    }
+    this.pointers.set(event.pointerId, {
+      downX: prev.downX,
+      downY: prev.downY,
+      lastX: event.clientX,
+      lastY: event.clientY
+    })
     if (this.dragMoved) {
       this.setCamera({ ...this.camera, x: this.camera.x + dx, y: this.camera.y + dy })
     }
