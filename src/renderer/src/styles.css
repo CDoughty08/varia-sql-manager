@@ -4977,7 +4977,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-job-history { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-job-history-head { display: flex; align-items: baseline; gap: var(--varia-space-2); font-size: var(--varia-size-sm); }
 .agent-job-history-head > :last-child { margin-left: auto; }
-.agent-job-history-spark { height: 40px; max-width: 360px; }
 .agent-job-history-filter { display: inline-flex; border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); overflow: hidden; }
 .agent-job-history-filter > button { padding: 0 var(--varia-space-2); border: 0; border-radius: 0; background: none; font-size: var(--varia-size-xs); }
 .agent-job-history-filter > button[aria-checked="true"] { transition: none; background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
@@ -6092,7 +6091,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-history-fill .agent-job-history-running { flex: none; padding: var(--varia-space-2) var(--varia-space-4); max-height: 180px; overflow-y: auto; }
 .agent-job-history-fill .agent-job-history-topbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-3); flex-wrap: wrap; padding: var(--varia-space-2) var(--varia-space-4); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .agent-job-history-fill .agent-job-history-summary { display: flex; align-items: center; gap: var(--varia-space-3); min-width: 0; }
-.agent-job-history-fill .agent-job-history-spark { width: 170px; height: 28px; flex: none; }
 .agent-job-history-fill .agent-job-history-summary-text { display: flex; flex-direction: column; gap: 1px; font-size: var(--varia-size-sm); }
 .agent-job-history-fill .agent-job-history-summary-text .field-note { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .agent-job-history-fill .agent-job-history-controls { display: flex; align-items: center; gap: var(--varia-space-3); flex-wrap: wrap; }

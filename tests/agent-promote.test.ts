@@ -1002,4 +1002,136 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(updDraft.steps.steps[0]?.from).toBe(1)
     expect(updDraft.steps.steps[0]?.command).toBe('Get-Process')
   })
+
+  it('Adversarial fixes H2, M2, M3, L2, L3: switchPromoteToUpdate handles disconnect & canonical casing + closes superseded copy, readOnly update stays clean, and STALE reloadKeep/reloadDiscard remap/clear promote state', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-src'), server: 'SRC-SQL', displayName: 'SRC-SQL', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-dst'), server: 'DST-SQL', displayName: 'DST-SQL', engineEdition: 3 })
+
+    const srcJob = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Run PowerShell', subsystem: 'PowerShell', databaseName: '', command: 'Get-Process', onSuccessAction: 1, onFailAction: 2, proxyId: 7 }
+      ]
+    }, { name: 'nightly etl' })
+    const dstShellWithCanonical = makeDestinationShell('windows', {
+      databases: ['master'],
+      categories: [uncategorizedCategory, 'Data Collector'],
+      operators: [{ name: 'DBA OnCall', enabled: true, email: true, pager: false, netSend: false, pagerDays: 0, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } }],
+      proxies: [],
+      jobs: ['Nightly ETL']
+    })
+    const dstExistingJob = makeJobModel({
+      alerts: [],
+      proxies: [],
+      steps: [
+        { id: 1, name: 'Run PowerShell', subsystem: 'PowerShell', databaseName: '', command: 'Old-Cmd', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { jobId: '33333333-3333-3333-3333-333333333333', name: 'Nightly ETL', enabled: true, version: 5 })
+
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: dstShellWithCanonical, elapsedMs: 1 } }
+      }
+      if (req.connectionId === 'c-dst') {
+        return { ok: true, value: { agentJobDocument: dstExistingJob, elapsedMs: 1 } }
+      }
+      return { ok: true, value: { agentJobDocument: srcJob, elapsedMs: 1 } }
+    })
+
+    // H2 + L2: Open colliding Create promote draft with lowercase name 'nightly etl'
+    const copyDocId = fixture.jobDocuments.promoteJob('c-src', 'nightly etl', 'c-dst')
+    await settled()
+    expect(fixture.jobDocuments.promotePreflight(copyDocId)?.findings.some(f => f.id === 'name:collision')).toBe(true)
+
+    // H2: When destination disconnects, switchPromoteToUpdate must NOT throw and must surface a clean CONNECTION_LOST error
+    fixture.connections.markLostBefore(2)
+    expect(() => fixture.jobDocuments.switchPromoteToUpdate(copyDocId)).not.toThrow()
+    expect(fixture.jobDocuments.get(copyDocId)?.error?.code).toBe('CONNECTION_LOST')
+
+    // Reconnect c-dst -> switchPromoteToUpdate resolves canonical 'Nightly ETL', opens Update doc, and closes superseded copyDocId!
+    fixture.connect({ ...connectionInfo('c-dst'), generation: 2, server: 'DST-SQL', displayName: 'DST-SQL', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-src'), generation: 2, server: 'SRC-SQL', displayName: 'SRC-SQL', engineEdition: 3 })
+    const updateDocId = fixture.jobDocuments.switchPromoteToUpdate(copyDocId)
+    await settled()
+    expect(updateDocId).toBeDefined()
+    expect(fixture.jobDocuments.get(copyDocId)).toBeUndefined()
+    expect(fixture.jobDocuments.get(updateDocId!)?.target).toEqual({ kind: 'agentJob', name: 'Nightly ETL' })
+    expect(fixture.jobDocuments.get(updateDocId!)?.promote?.mode).toBe('update')
+
+    // L3: Update mode renders update-appropriate copy in JobCopyChanges
+    const updHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: updateDocId! }))
+    expect(updHost.textContent).toContain('Nothing changes on the destination server until you save.')
+    expect(updHost.textContent).toContain('Keeps the destination job\'s current enabled state by default.')
+
+    // M2 (reloadKeep): Accept service account on s1, trigger STALE where server inserted a new step at id 1 (shifting Run PowerShell to id 2 -> key s2)
+    fixture.jobDocuments.acceptPromoteServiceAccount(updateDocId!, 's1')
+    const serverShifted = makeJobModel({
+      alerts: [],
+      proxies: [],
+      steps: [
+        { id: 1, name: 'Prep Step', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Run PowerShell', subsystem: 'PowerShell', databaseName: '', command: 'Old-Cmd', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { jobId: '33333333-3333-3333-3333-333333333333', name: 'Nightly ETL', enabled: true, version: 6 })
+    fixture.api.executeObjectAction.mockResolvedValueOnce({
+      ok: true,
+      value: { steps: [], messages: [], error: { code: 'STALE', message: 'Job changed on server.', retryable: false }, elapsedMs: 1 }
+    })
+    fixture.api.describeObject.mockResolvedValueOnce({ ok: true, value: { agentJobDocument: serverShifted, elapsedMs: 1 } })
+    await act(async () => {
+      expect(await fixture.jobDocuments.save(updateDocId!)).toBe(false)
+      await settled()
+    })
+    expect(fixture.jobDocuments.get(updateDocId!)?.stale).toBeDefined()
+
+    await act(async () => {
+      fixture.jobDocuments.reloadKeep(updateDocId!)
+      await settled()
+    })
+    const afterKeep = fixture.jobDocuments.get(updateDocId!)!
+    // Step 'Run PowerShell' moved from s1 -> s2; sourceProxyNames & acceptedServiceAccountKeys MUST remap to s2!
+    expect(afterKeep.promote?.sourceProxyNames['s2']).toBe('ETL_Proxy')
+    expect(afterKeep.promote?.sourceProxyNames['s1']).toBeUndefined()
+    expect(afterKeep.promote?.acceptedServiceAccountKeys).toEqual(['s2'])
+
+    // M2 (reloadDiscard): Trigger STALE again and discard -> promote/source cleared and frame leaves jobCopySection
+    fixture.api.executeObjectAction.mockResolvedValueOnce({
+      ok: true,
+      value: { steps: [], messages: [], error: { code: 'STALE', message: 'Job changed again.', retryable: false }, elapsedMs: 1 }
+    })
+    fixture.api.describeObject.mockResolvedValueOnce({ ok: true, value: { agentJobDocument: serverShifted, elapsedMs: 1 } })
+    await act(async () => {
+      await fixture.jobDocuments.save(updateDocId!)
+      await settled()
+    })
+    await act(async () => {
+      fixture.jobDocuments.reloadDiscard(updateDocId!)
+      await settled()
+    })
+    const afterDiscard = fixture.jobDocuments.get(updateDocId!)!
+    expect(afterDiscard.promote).toBeUndefined()
+    expect(afterDiscard.source).toBeUndefined()
+    expect(afterDiscard.frame.section).not.toBe('changes')
+
+    // M3: Updating a readOnly destination job must NOT overwrite draft or mark dirty, and surfaces a clean PERMISSION_DENIED error
+    const readOnlyDst = makeJobModel({
+      readOnly: 'Owned by sa.',
+      alerts: [],
+      steps: [{ id: 1, name: 'Run PowerShell', subsystem: 'PowerShell', databaseName: '', command: 'Keep-Me', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    }, { jobId: '44444444-4444-4444-4444-444444444444', name: 'Locked ETL', enabled: true })
+    fixture.api.describeObject.mockImplementation(async req => ({
+      ok: true,
+      value: { agentJobDocument: req.connectionId === 'c-dst' ? readOnlyDst : srcJob, elapsedMs: 1 }
+    }))
+    const roDocId = fixture.jobDocuments.promoteUpdateJob('c-src', 'nightly etl', 'c-dst', 'Locked ETL', srcJob)
+    await settled()
+    const roState = fixture.jobDocuments.get(roDocId)!
+    expect(roState.changes).toBe(0)
+    expect(fixture.documents.get(roDocId)?.dirty).toBe(false)
+    expect(roState.draft?.steps.steps[0]?.command).toBe('Keep-Me')
+    expect(roState.error?.code).toBe('PERMISSION_DENIED')
+  })
 })

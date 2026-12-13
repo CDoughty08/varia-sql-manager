@@ -51,7 +51,7 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
       return <>
         <button type="button" onClick={() => service.renamePromoteCollision(state.id)}>Rename to &ldquo;{next}&rdquo;</button>
         {!model.job && draft.name.trim() && (
-          <button type="button" onClick={() => service.switchPromoteToUpdate(state.id)}>Update existing &ldquo;{draft.name.trim()}&rdquo;</button>
+          <button type="button" disabled={!service.live(state.id)} onClick={() => service.switchPromoteToUpdate(state.id)}>Update existing &ldquo;{draft.name.trim()}&rdquo;</button>
         )}
       </>
     }
@@ -238,12 +238,16 @@ function ReplaceAcross({ state, service, editable }: Pick<Props, 'state' | 'serv
 
 function JobFields({ state, model, draft, editable, problems, service }: Props) {
   const source = state.source!.base
+  const isUpdate = state.promote?.mode === 'update'
   const ids = { name: fieldId(state.id, 'name'), owner: fieldId(state.id, 'owner'), enabled: fieldId(state.id, 'enabled') }
   const nameError = problems.find(problem => problem.field === 'name' && problem.severity === 'error')?.message
-  const name = { description: 'The new job\'s name, unique on this server.', ...nameError ? { error: nameError } : {} }
+  const name = { description: isUpdate ? 'The job\'s name on this server.' : 'The new job\'s name, unique on this server.', ...nameError ? { error: nameError } : {} }
   const ownerChanged = draft.owner !== source.owner
-  const owner = { description: 'The login the new job belongs to.', note: model.sysadmin ? createFromText.ownerSource(source.owner) : `${createFromText.ownerSource(source.owner)} ${createFromText.ownerYou}` }
-  const enabled = { description: 'Whether the new job runs on its schedules once it is created.', note: createFromText.enableHint }
+  const owner = { description: isUpdate ? 'The login the job belongs to on this server.' : 'The login the new job belongs to.', note: model.sysadmin ? createFromText.ownerSource(source.owner) : `${createFromText.ownerSource(source.owner)} ${createFromText.ownerYou}` }
+  const enabled = {
+    description: isUpdate ? 'Whether the job runs on its schedules after saving.' : 'Whether the new job runs on its schedules once it is created.',
+    note: isUpdate ? 'Keeps the destination job\'s current enabled state by default.' : createFromText.enableHint
+  }
   return <div role="group" className="agent-copy-group" aria-label="Job">
     <h3>Job</h3>
     <div className="properties-fields">
@@ -369,7 +373,7 @@ export default function JobCopyChanges(props: Props) {
     <details className="agent-copy-more"><summary>{createFromText.alsoCopied}</summary><p>{alsoCopiedText(source) || createFromText.none}</p></details>
     <details className="agent-copy-more"><summary>{createFromText.notCopied}</summary><p>{createFromText.notCopiedText(alerts)}</p></details>
     {source.model.stepsTruncated && <p className="property-field-error" role="alert"><Icon name="error" />{createFromText.stepsTruncated}</p>}
-    <p className="field-note">{agentJobText.newHint}</p>
+    <p className="field-note">{state.promote?.mode === 'update' ? 'Nothing changes on the destination server until you save.' : agentJobText.newHint}</p>
     {!state.row && !state.promote && <p className="agent-copy-inline agent-copy-several">
       <button type="button" disabled={!props.editable || !!source.model.stepsTruncated} onClick={() => service.createSeveral(state.id)}><Icon name="copy" />{createSeveralText.start}</button>
       <span className="field-note">{createSeveralText.startHint}</span>

@@ -541,4 +541,103 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     expect(host.textContent).toContain('Newest 1,000 runs')
     expect(host.textContent).not.toContain('All 1,000 runs')
   })
+
+  it('Adversarial fixes H1, M1, M4, L1: setWindow re-homes orphaned selection, historical failures do not falsely flag newer failure, and chart canvas exposes SR browse-mode instructions + guards clicks/boundary keys', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: sampleModel, elapsedMs: 1 } })
+
+    const docId = fixture.jobDocuments.openJob('c1', 'Nightly Warehouse Load', 'history')
+    await settled()
+    const state = fixture.jobDocuments.get(docId)!
+    const host = await mount(fixture as unknown as Workbench, createElement(JobHistory, { state, model: sampleModel, service: fixture.jobDocuments }))
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(h => h.spec.source === 'agent.history')!
+
+    const rows50 = Array.from({ length: 50 }, (_, i) => ({
+      runDate: '2026-11-20 02:30:00', runJob: 'Nightly Warehouse Load', runOutcome: 'Succeeded',
+      runDuration: '00:00:30', runSteps: '1', runMessage: 'The job succeeded.', runKey: `${jobId}:${200 - i}`, runJobId: jobId, runTone: ''
+    }))
+    handle.tables.set('agent.history.list:0', makeTable(0, rows50))
+    handle.tables.set('agent.history.list:1', makeTable(1, [
+      { stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded', stepStarted: '2026-11-20 02:30:00', stepDuration: '00:00:30', stepRetries: '0', stepMessage: 'ok', stepInstance: '170', stepJobId: jobId, stepTone: '' }
+    ]))
+    handle.tables.set('agent.history.list:3', makeTable(3, []))
+
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+
+    // H1: Pick run 170 (index 30), load its steps, then shrink window 50 -> 20 (cache-covered): selection must re-home to newest visible run (200) and sendArgs!
+    await act(async () => {
+      fixture.jobDocuments.history.selectRun(docId, { job: jobId, instance: 170 })
+      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    expect(fixture.jobDocuments.history.get(docId)?.selected).toEqual({ job: jobId, instance: 170 })
+    expect(fixture.jobDocuments.history.get(docId)?.stepsFor).toBe(`${jobId}:170`)
+
+    await act(async () => {
+      fixture.jobDocuments.history.setWindow(docId, 20)
+      await settled()
+    })
+    expect(fixture.jobDocuments.history.get(docId)?.selected).toEqual({ job: jobId, instance: 200 })
+    expect(fixture.jobDocuments.history.get(docId)?.pinned).toBe(false)
+    expect(fixture.jobDocuments.history.get(docId)?.stepsFor).toBeUndefined()
+    expect(handle.args.at(-1)).toMatchObject({ run: { job: jobId, instance: 200 } })
+
+    // M1: Toggle Failed ON and deliver an OLDER historical failure (instance 100 < newestSpark 200) -> must NOT flag newer failure!
+    await act(async () => {
+      fixture.jobDocuments.history.setFailedOnly(docId, true)
+      await settled()
+    })
+    handle.tables.set('agent.history.list:0', makeTable(0, [
+      { runDate: '2026-10-01 02:30:00', runJob: 'Nightly Warehouse Load', runOutcome: 'Failed', runDuration: '00:00:10', runSteps: '1', runMessage: 'Old failure', runKey: `${jobId}:100`, runJobId: jobId, runTone: 'error' }
+    ]))
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    expect(fixture.jobDocuments.history.get(docId)?.sparkHasNewerFailure).toBe(false)
+    expect(host.textContent).not.toContain('newer failure in list')
+
+    // Now deliver a genuinely newer failure (instance 201 > newestSpark 200) -> MUST flag newer failure!
+    handle.tables.set('agent.history.list:0', makeTable(0, [
+      { runDate: '2026-11-21 02:30:00', runJob: 'Nightly Warehouse Load', runOutcome: 'Failed', runDuration: '00:00:10', runSteps: '1', runMessage: 'New failure', runKey: `${jobId}:201`, runJobId: jobId, runTone: 'error' }
+    ]))
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 4, sampledAt: 4, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    expect(fixture.jobDocuments.history.get(docId)?.sparkHasNewerFailure).toBe(true)
+    expect(host.textContent).toContain('newer failure in list')
+
+    // M4 + L1: Canvas has aria-roledescription="chart", keyboard-instructions aria-describedby, single role="status", guards pointer clicks outside plot, and prevents default on boundary ArrowRight
+    const chartWrap = host.querySelector<HTMLElement>('.agent-job-history-canvas-wrap')!
+    const canvas = chartWrap.querySelector<HTMLCanvasElement>('canvas')!
+    expect(canvas.getAttribute('aria-roledescription')).toBe('chart')
+    expect(canvas.getAttribute('aria-describedby')).toMatch(/live-chart-keys-/)
+    expect(chartWrap.querySelectorAll('[role="status"]')).toHaveLength(1)
+
+    await act(async () => {
+      canvas.focus()
+      await settled()
+    })
+    // Pointer click (detail: 1) outside bars (hit is undefined in happy-dom 0px canvas) must NOT switch selection from instance 201 to active bar (200)
+    await act(async () => {
+      canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, clientX: 0 }))
+      await settled()
+    })
+    expect(fixture.jobDocuments.history.get(docId)?.selected).toEqual({ job: jobId, instance: 201 })
+
+    // L1: ArrowRight at rightmost boundary (index 19 of 20) still calls preventDefault()
+    const boundaryEvent = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    await act(async () => {
+      canvas.dispatchEvent(boundaryEvent)
+      await settled()
+    })
+    expect(boundaryEvent.defaultPrevented).toBe(true)
+  })
 })

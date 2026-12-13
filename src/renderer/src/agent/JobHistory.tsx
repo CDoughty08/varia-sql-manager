@@ -156,6 +156,14 @@ const outcomePriority: Readonly<Record<JobHistoryOutcomeKind, number>> = {
   running: 4,
   failed: 5
 }
+const outcomePattern: Readonly<Record<JobHistoryOutcomeKind, 'solid' | 'hatched' | 'hollow'>> = {
+  succeeded: 'solid',
+  failed: 'hatched',
+  retry: 'hatched',
+  canceled: 'hollow',
+  running: 'hollow',
+  unknown: 'hollow'
+}
 const dayOfStamp = (stamp?: string) => stamp ? stamp.trim().slice(0, 10) : ''
 
 /** Six Calm Pro KPI tiles matching SSISDB RunHistory: Success Rate, Failures, Median, P90, Trend Delta, Succeeded Streak. */
@@ -260,7 +268,7 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
   selectRef.current = onSelect
 
   const [active, setActive] = useState<ActiveBar | undefined>(undefined)
-  const [announcement, setAnnouncement] = useState('')
+  const [keysId, setKeysId] = useState<string | undefined>(undefined)
   const shown = bars.length > 0
 
   const selectedKeyText = selected ? historyRunKeyText(selected) : undefined
@@ -273,6 +281,19 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
     () => `${top}|${median ?? ''}|${band ? `${band[0]},${band[1]}` : ''}|${bars.map(b => `${b.keyText}:${b.seconds ?? ''}:${b.outcome}`).join(';')}`,
     [bars, top, median, band]
   )
+
+  const barsConfig = useMemo<ChartBarsConfig>(() => ({
+    ...(band ? { band } : {}),
+    ...(median !== undefined ? { median, medianLabel: `median ${durationText(median)}` } : {}),
+    ...(selectedIdx >= 0 ? { selectedIndex: selectedIdx } : {}),
+    ...(active ? { activeIndex: active.index } : {}),
+    xLabels: axis,
+    colorAt: index => outcomeChartColor[bars[index]?.outcome ?? 'succeeded'],
+    priorityAt: index => outcomePriority[bars[index]?.outcome ?? 'succeeded'],
+    stripedAt: index => bars[index]?.outcome === 'running',
+    patternAt: index => outcomePattern[bars[index]?.outcome ?? 'succeeded'],
+    revision: dataSig
+  }), [bars, band, median, selectedIdx, active, axis, dataSig])
 
   useEffect(() => {
     setActive(undefined)
@@ -291,27 +312,17 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
       colors: theme.getSnapshot().active.colors,
       current: false,
       variant: 'bars',
+      bars: barsConfig,
       labels: 'axes',
       surface: 'editor.background',
       page: live.page
     })
     viewRef.current = view
+    setKeysId(view.keysId)
     const themed = theme.subscribe(() => view.setTheme(theme.getSnapshot().active.colors))
-    return () => { themed(); view.dispose(); viewRef.current = undefined }
-    // The ChartView instance stays alive while the chart shows; the effect below updates ring/scale/overlays in place.
+    return () => { themed(); view.dispose(); viewRef.current = undefined; setKeysId(undefined) }
+    // The ChartView instance stays alive while the chart shows; the effects below update ring/scale/overlays in place.
   }, [shown, theme, live])
-
-  const barsConfig = useMemo<ChartBarsConfig>(() => ({
-    ...(band ? { band } : {}),
-    ...(median !== undefined ? { median, medianLabel: `median ${durationText(median)}` } : {}),
-    ...(selectedIdx >= 0 ? { selectedIndex: selectedIdx } : {}),
-    ...(active ? { activeIndex: active.index } : {}),
-    xLabels: axis,
-    colorAt: index => outcomeChartColor[bars[index]?.outcome ?? 'succeeded'],
-    priorityAt: index => outcomePriority[bars[index]?.outcome ?? 'succeeded'],
-    stripedAt: index => bars[index]?.outcome === 'running',
-    revision: dataSig
-  }), [bars, band, median, selectedIdx, active, axis, dataSig])
 
   useLayoutEffect(() => {
     const view = viewRef.current
@@ -324,13 +335,13 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
     view.setWindow({ spanMs: Math.max(1, last), end: last })
     view.setBars(barsConfig)
     view.ringChanged()
-  }, [dataSig, label, shown])
+  }, [dataSig, label, shown, theme, live])
 
   useLayoutEffect(() => {
     const view = viewRef.current
     if (!view || !shown) return
     view.setBars(barsConfig)
-  }, [barsConfig, shown])
+  }, [barsConfig, shown, theme, live])
 
   const focusBar = useCallback((index: number) => {
     const clamped = Math.max(0, Math.min(bars.length - 1, index))
@@ -338,7 +349,7 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
     if (!bar) return
     const pos = viewRef.current?.barCenter(clamped) ?? { x: 0, width: 0 }
     setActive({ index: clamped, x: pos.x, width: pos.width })
-    setAnnouncement(bar.label)
+    viewRef.current?.announce(bar.label)
   }, [bars])
 
   const handlePointerMove = useCallback((event: PointerEvent<HTMLCanvasElement>) => {
@@ -349,10 +360,19 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
 
   const handleClick = useCallback((event: MouseEvent<HTMLCanvasElement>) => {
     const hit = viewRef.current?.barAtClientX(event.clientX)
-    const index = hit?.index ?? active?.index
-    if (index === undefined) return
-    const bar = bars[index]
-    if (bar) selectRef.current(bar.key)
+    if (hit) {
+      const bar = bars[hit.index]
+      if (!bar) return
+      setActive(hit)
+      viewRef.current?.announce(bar.label)
+      selectRef.current(bar.key)
+      return
+    }
+    // Only fall back to active index for keyboard-synthesized clicks (detail === 0), never pointer clicks outside plot bars.
+    if (event.detail === 0 && active !== undefined) {
+      const bar = bars[active.index]
+      if (bar) selectRef.current(bar.key)
+    }
   }, [bars, active])
 
   const handleKeyDown = useCallback((event: KeyboardEvent<HTMLCanvasElement>) => {
@@ -378,14 +398,16 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
       : event.key === 'Home' ? 0
       : event.key === 'End' ? bars.length - 1
       : undefined
-    if (next === undefined || next < 0 || next >= bars.length) return
+    if (next === undefined) return
+    // Always consume navigation keys on the focused chart even at boundary indices so they do not scroll the page.
     event.preventDefault()
     event.stopPropagation()
-    focusBar(next)
+    if (next >= 0 && next < bars.length) focusBar(next)
   }, [bars, active, selectedIdx, focusBar])
 
   if (!shown) return null
   const card = active ? bars[active.index] : undefined
+  const describedBy = [keysId, card ? cardId : undefined].filter(Boolean).join(' ') || undefined
 
   return <div className="agent-job-history-chart" role="group" aria-label={label} style={{ height: `${height}px` }}>
     <div ref={rootRef} className="live-chart agent-job-history-canvas-wrap">
@@ -393,7 +415,8 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
         ref={canvasRef}
         className="live-chart-canvas agent-job-history-canvas"
         tabIndex={0}
-        aria-describedby={card ? cardId : undefined}
+        aria-roledescription="chart"
+        aria-describedby={describedBy}
         onPointerMove={handlePointerMove}
         onPointerLeave={() => setActive(undefined)}
         onClick={handleClick}
@@ -402,7 +425,6 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
         onKeyDown={handleKeyDown}
       />
       {card && active && <HistoryRunCard key={card.keyText} bar={card} at={active} id={cardId} />}
-      <span className="visually-hidden" role="status">{announcement}</span>
     </div>
   </div>
 })

@@ -7,8 +7,8 @@
 import { actionLimits, dialogSpecs } from '../../../shared/actions/catalog.ts'
 import { noScriptNotice } from '../../../shared/actions/database.ts'
 import {
-  agentJobChangeCount, agentJobCompare, agentJobFieldSection, agentJobProblems, agentJobSavable, agentJobSave, agentJobTabName, changedAgentJobFields,
-  initialAgentJobDraft, rebaseAgentJobDraft, type AgentJobCompareRow, type AgentJobDocumentModel, type AgentJobDraft, type AgentJobField, type AgentJobProblem, type AgentJobSection
+  agentJobChangeCount, agentJobCompare, agentJobFieldSection, agentJobProblems, agentJobSavable, agentJobSave, agentJobTabName, agentJobText, changedAgentJobFields,
+  initialAgentJobDraft, rebaseAgentJobDraft, type AgentJobCompareRow, type AgentJobDocumentModel, type AgentJobDraft, type AgentJobField, type AgentJobProblem, type AgentJobSection, type AgentJobStep
 } from '../../../shared/actions/agent-job.ts'
 import { jobErrorField, type ActionError, type ActionExecuteResult, type ActionRequest } from '../../../shared/actions/schema.ts'
 import {
@@ -417,6 +417,31 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const dest = this.connection(destConnectionId)
     const sourceConn = this.options.connections.getSnapshot().find(item => item.id === sourceConnectionId)
     const sourceServer = sourceConn?.displayName || sourceConn?.server || 'Source server'
+    const pending: NonNullable<JobDocumentState['promotePending']> = {
+      mode: 'update',
+      sourceConnectionId,
+      sourceServer,
+      ...(sourceConn?.environment ? { sourceEnvironment: sourceConn.environment } : {}),
+      sourceJobName,
+      ...(preloadedSource ? { sourceModel: preloadedSource } : {})
+    }
+    // Reuse an already-open, clean (or still-loading) document for the same destination job so we do not spawn duplicate tabs.
+    const needle = destJobName.trim().toLowerCase()
+    const existing = Object.values(this.getSnapshot().documents).find(item =>
+      item.target.kind === 'agentJob'
+      && (item.target.name ?? '').trim().toLowerCase() === needle
+      && this.connectionOf(item.id) === dest.id
+      && this.targetBindings.matchesConnection(item.id, dest.id)
+      && (item.phase === 'loading' || (item.phase === 'ready' && item.changes === 0 && !item.promote && !!item.model?.job))
+    )
+    if (existing) {
+      this.options.documents.activate(existing.id)
+      this.patch(existing.id, { copying: sourceJobName, promotePending: pending, error: undefined })
+      if (existing.phase === 'ready' && existing.model?.job) {
+        void this.startPromote(existing.id, pending).catch(onUnexpectedError)
+      }
+      return existing.id
+    }
     const document = this.options.documents.openCustom('agentJob', agentJobTabName(destJobName), dest.id, 'msdb')
     this.targetBindings.bind(document.id, dest.id)
     this.put({
@@ -431,14 +456,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       frame: initialFrameState(jobSections),
       script: { state: 'idle', message: noScriptNotice },
       copying: sourceJobName,
-      promotePending: {
-        mode: 'update',
-        sourceConnectionId,
-        sourceServer,
-        ...(sourceConn?.environment ? { sourceEnvironment: sourceConn.environment } : {}),
-        sourceJobName,
-        ...(preloadedSource ? { sourceModel: preloadedSource } : {})
-      }
+      promotePending: pending
     })
     void this.describe(document.id)
     return document.id
@@ -447,15 +465,31 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   switchPromoteToUpdate(id: string): string | undefined {
     const state = this.get(id)
     const destConnectionId = this.connectionOf(id)
-    const destJobName = state?.draft?.name.trim()
-    if (!state?.promote || !destConnectionId || !destJobName) return undefined
-    return this.promoteUpdateJob(
-      state.promote.sourceConnectionId,
-      state.promote.sourceJobName,
-      destConnectionId,
-      destJobName,
-      state.promote.sourceModel
-    )
+    const rawName = state?.draft?.name.trim()
+    if (!state?.promote || !rawName) return undefined
+    if (!destConnectionId || !this.live(id)) {
+      this.patch(id, { error: fallback('CONNECTION_LOST', jobDocumentText.disconnected) })
+      return undefined
+    }
+    const canonicalName = state.model?.jobs?.find(job => job.trim().toLowerCase() === rawName.toLowerCase()) ?? rawName
+    try {
+      const targetId = this.promoteUpdateJob(
+        state.promote.sourceConnectionId,
+        state.promote.sourceJobName,
+        destConnectionId,
+        canonicalName,
+        state.promote.sourceModel
+      )
+      // Close the superseded Copy draft cleanly so no duplicate dirty tab lingers after switching to Update.
+      if (targetId !== id && !state.model?.job) {
+        this.options.documents.setDirty(id, false)
+        this.options.documents.close(id)
+      }
+      return targetId
+    } catch (error) {
+      this.patch(id, { error: fallback('CONNECTION_LOST', error instanceof Error ? error.message : jobDocumentText.disconnected) })
+      return undefined
+    }
   }
   private connection(connectionId: string): LiveConnection {
     if (this.disposed) throw new Error('The job document is not available.')
@@ -555,6 +589,16 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const current = this.get(id)
     const stillValid = pending.mode === 'update' ? (current?.phase === 'ready' && !!current.model?.job) : current?.phase === 'choosing'
     if (!current?.model || !stillValid) return
+    // Never overwrite a read-only destination job's draft or mark it dirty: surface a clean refusal instead.
+    if (pending.mode === 'update' && current.model.readOnly) {
+      const reason = current.model.job ? agentJobText.readOnly(current.model.job.owner) : current.model.readOnly
+      this.patch(id, {
+        copying: undefined,
+        promotePending: undefined,
+        error: fallback('PERMISSION_DENIED', `Cannot apply changes from "${pending.sourceJobName}": ${reason}`)
+      })
+      return
+    }
     const built = pending.mode === 'update'
       ? buildPromoteUpdateDraft(source, current.model)
       : buildPromoteDraft(source, current.model)
@@ -1268,10 +1312,15 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state?.stale || !state.model || !state.draft) return
     const { current, keepServer } = state.stale
     const draft = rebaseAgentJobDraft(state.model, current, state.draft, new Set(keepServer))
+    const promote = state.promote
+      ? remapPromoteAfterRebase(state.promote, state.model.steps, current.steps, state.draft.steps.steps, draft.steps.steps)
+      : undefined
     // A pending delete's Undo would bring its step back with the id it was read under, which another session may since have changed.
     this.patch(id, { model: current, draft, stale: undefined, error: undefined, revision: state.revision + 1, edits: state.edits + 1, deletion: undefined, parse: undefined, stepFile: undefined,
+      ...(state.promote ? { promote } : {}),
       step: this.stepFollowing(state, draft.steps.steps), ...this.restartScheduleReads(id) })
     this.afterDraft(id)
+    if (promote) void this.verifyPromoteSsis(id).catch(onUnexpectedError)
     // Picked schedules take their guards from the shared schedules as read now, as the job's own schedules just did; Save waits for it.
     if (this.ensureShared(id, true) && this.get(id)?.shared?.state === 'loading') this.patch(id, { rebasing: true })
   }
@@ -1282,6 +1331,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const { current } = state.stale
     const draft = initialAgentJobDraft(current)
     this.patch(id, { model: current, draft, stale: undefined, error: undefined, revision: state.revision + 1, edits: state.edits + 1, deletion: undefined, parse: undefined, stepFile: undefined,
+      source: undefined, replace: undefined, compareOpen: undefined, like: undefined, promote: undefined, promotePending: undefined, promoteSsis: undefined, promoteSsisConnectionId: undefined, pendingProdConfirm: undefined,
+      ...state.frame.section === jobCopySection ? { frame: { ...state.frame, section: jobSections[0]!.id } } : {},
       step: this.stepFollowing(state, draft.steps.steps), ...this.restartScheduleReads(id) })
     this.afterDraft(id)
   }
@@ -2084,3 +2135,70 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
 }
 /** The sections' titles as the catalogue names them (Steps, Schedules and History are later lanes). */
 export const jobDocumentPages = dialogSpecs.agentJob.pages
+
+/** Remaps step-keyed maps/sets in `PromoteContext` after STALE `reloadKeep` rekeys rebased steps. */
+function remapPromoteAfterRebase(
+  promote: PromoteContext,
+  openedSteps: readonly AgentJobStep[],
+  currentSteps: readonly AgentJobStep[],
+  prevDraftSteps: readonly AgentStepDraft[],
+  nextDraftSteps: readonly AgentStepDraft[]
+): PromoteContext {
+  const openedById = new Map(openedSteps.map(step => [step.id, step]))
+  const currentByName = new Map(currentSteps.map(step => [msdbTrim(step.name).toUpperCase(), step]))
+  const nextByFrom = new Map<number, string>()
+  for (const step of nextDraftSteps) if (step.from !== undefined) nextByFrom.set(step.from, step.key)
+  const usedNextKeys = new Set<string>()
+  const keyMap = new Map<string, string>()
+
+  for (const prev of prevDraftSteps) {
+    if (prev.from === undefined) continue
+    const was = openedById.get(prev.from)
+    const now = was ? currentByName.get(msdbTrim(was.name).toUpperCase()) : undefined
+    const targetKey = now ? nextByFrom.get(now.id) : undefined
+    if (targetKey && !usedNextKeys.has(targetKey)) {
+      keyMap.set(prev.key, targetKey)
+      usedNextKeys.add(targetKey)
+    }
+  }
+  for (const prev of prevDraftSteps) {
+    if (keyMap.has(prev.key)) continue
+    const sameKey = nextDraftSteps.find(cand => cand.key === prev.key && cand.from === undefined && !usedNextKeys.has(cand.key))
+    if (sameKey) {
+      keyMap.set(prev.key, sameKey.key)
+      usedNextKeys.add(sameKey.key)
+      continue
+    }
+    const folded = msdbTrim(prev.name).toUpperCase()
+    const byName = nextDraftSteps.find(cand => !usedNextKeys.has(cand.key) && msdbTrim(cand.name).toUpperCase() === folded)
+    if (byName) {
+      keyMap.set(prev.key, byName.key)
+      usedNextKeys.add(byName.key)
+    }
+  }
+
+  const remapRecord = <T>(record: Readonly<Record<string, T>>): Record<string, T> => {
+    const out: Record<string, T> = {}
+    for (const [oldKey, value] of Object.entries(record)) {
+      const nextKey = keyMap.get(oldKey)
+      if (nextKey) out[nextKey] = value
+    }
+    return out
+  }
+  const remapKeys = (keys: readonly string[] | undefined): readonly string[] | undefined => {
+    if (!keys) return undefined
+    const mapped = [...new Set(keys.map(oldKey => keyMap.get(oldKey)).filter((key): key is string => !!key))]
+    return mapped.length ? mapped : undefined
+  }
+  const sourceProxyNames = remapRecord(promote.sourceProxyNames)
+  const sourceSsisEnvRefs = promote.sourceSsisEnvRefs ? remapRecord(promote.sourceSsisEnvRefs) : undefined
+  const acceptedServiceAccountKeys = remapKeys(promote.acceptedServiceAccountKeys)
+  const confirmedSsisEnvKeys = remapKeys(promote.confirmedSsisEnvKeys)
+  return {
+    ...promote,
+    sourceProxyNames,
+    ...(sourceSsisEnvRefs ? { sourceSsisEnvRefs } : {}),
+    ...(acceptedServiceAccountKeys ? { acceptedServiceAccountKeys } : { acceptedServiceAccountKeys: undefined }),
+    ...(confirmedSsisEnvKeys ? { confirmedSsisEnvKeys } : { confirmedSsisEnvKeys: undefined })
+  }
+}

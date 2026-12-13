@@ -851,6 +851,40 @@ describe('ChartView', () => {
     expect(hit).toBeDefined()
     expect(hit!.index).toBeGreaterThanOrEqual(495)
     expect(hit!.index).toBeLessThanOrEqual(505)
+    // M4: bars variant sets aria-roledescription and keyboard instructions aria-describedby
+    expect(canvas.getAttribute('aria-roledescription')).toBe('chart')
+    expect(canvas.getAttribute('aria-describedby')).toBe(view.keysId)
+    view.dispose()
+  })
+  it('M5: differentiates bar outcomes by pattern and draws surface backdrop halos under forced colors', () => {
+    const ring = new MetricRing(3, 1)
+    ring.push(0, [30], 0)
+    ring.push(1, [45], 0)
+    ring.push(2, [20], 0)
+    const { view, canvas, env } = chart({
+      ringValue: ring,
+      width: 240,
+      height: 104,
+      variant: 'bars',
+      labels: 'axes',
+      series: [{ index: 0, label: 'Duration', color: 'charts.blue' }],
+      scale: { unit: 'seconds', min: 0, max: 60 },
+      window: { spanMs: 2, end: 2 },
+      bars: {
+        median: 30,
+        medianLabel: 'median 00:00:30',
+        selectedIndex: 0,
+        colorAt: () => 'charts.blue',
+        patternAt: index => index === 0 ? 'solid' : index === 1 ? 'hatched' : 'hollow',
+        revision: 'fc-1'
+      }
+    })
+    env.forced = true
+    env.forcedListener?.()
+    env.flush()
+    // Surface ('Canvas') backdrop halo strokes drawn for selected bar & median line, plus diagonal hatch strokes for hatched bar
+    expect(canvas.context.strokes.some(stroke => stroke.style === env.palette.canvas && stroke.width >= 3)).toBe(true)
+    expect(canvas.context.strokes.some(stroke => stroke.style === env.palette.text && stroke.moves >= 2)).toBe(true)
     view.dispose()
   })
 })

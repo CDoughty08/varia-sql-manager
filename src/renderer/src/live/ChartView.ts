@@ -71,6 +71,8 @@ export interface ChartBarsConfig {
   readonly colorAt: (index: number) => ChartSeriesColor | ChartStatusColor
   readonly priorityAt?: (index: number) => number
   readonly stripedAt?: (index: number) => boolean
+  /** Visual pattern for high-contrast forced-colors mode so outcomes stay distinguishable without hue. */
+  readonly patternAt?: (index: number) => 'solid' | 'hatched' | 'hollow'
   readonly revision: string
 }
 
@@ -294,12 +296,16 @@ export class ChartView implements Disposable {
     this.system.hidden = true
     o.root.append(this.tip, this.status, this.system)
     this.canvas.setAttribute('role', 'img')
-    if (this.variant === 'chart') {
+    if (this.variant === 'chart' || this.variant === 'bars') {
       // A screen reader in browse mode keeps the arrow keys for itself on an image, so the canvas says it takes them.
       this.keys = document.createElement('div')
       this.keys.className = 'visually-hidden'
       this.keys.setAttribute('id', `live-chart-keys-${++chartIds}`)
-      this.keys.append(document.createTextNode('Left and Right step through the samples, Home and End go to the first and last, Escape hides the crosshair.'))
+      this.keys.append(document.createTextNode(
+        this.variant === 'bars'
+          ? 'Left and Right step through runs, Home and End go to the first and last, Enter inspects the run, Escape hides the details.'
+          : 'Left and Right step through the samples, Home and End go to the first and last, Escape hides the crosshair.'
+      ))
       o.root.append(this.keys)
       this.canvas.setAttribute('aria-roledescription', 'chart')
       this.canvas.setAttribute('aria-describedby', this.keys.getAttribute('id')!)
@@ -338,6 +344,12 @@ export class ChartView implements Disposable {
   private get labels(): ChartLabels { return this.o.labels ?? (this.variant === 'sparkline' ? 'none' : this.variant === 'bars' ? 'axes' : 'max') }
   /** The canvas's accessible name as it stands (it changes at most every 5 s). */
   get ariaLabel(): string { return this.label }
+  /** The id of the visually-hidden keyboard instructions element (for combining with external tooltips in `aria-describedby`). */
+  get keysId(): string | undefined { return this.keys?.getAttribute('id') ?? undefined }
+  /** Announces a status message through the chart's single `role="status"` live region (Text node only). */
+  announce(text: string): void {
+    if (!this.disposed) this.statusText.nodeValue = text
+  }
 
   /** Calls back when what the window lists changed without a tick (its times started or stopped reading as "now" and
    *  "ago", or the ring was resized), so a table of the window lists it again. */
@@ -753,8 +765,37 @@ export class ChartView implements Disposable {
         const barH = Math.max(3, layout.bottom - barTop)
         const bx = layout.left + i * slotW + gap * 0.5
         const fill = this.color(cfg.colorAt(i), 'text', forced)
-        const striped = !forced && (cfg.stripedAt?.(i) ?? false)
-        if (striped) {
+        const striped = cfg.stripedAt?.(i) ?? false
+        if (forced) {
+          const pattern = cfg.patternAt?.(i) ?? (striped ? 'hollow' : 'solid')
+          if (pattern === 'hollow') {
+            context.fillStyle = surface
+            context.fillRect(bx, barTop, barW, barH)
+            context.strokeStyle = fill
+            context.lineWidth = 1
+            if (striped) context.setLineDash([2, 2])
+            context.strokeRect(bx + 0.5, barTop + 0.5, Math.max(0.5, barW - 1), Math.max(0.5, barH - 1))
+            if (striped) context.setLineDash([])
+          } else if (pattern === 'hatched') {
+            context.fillStyle = surface
+            context.fillRect(bx, barTop, barW, barH)
+            context.strokeStyle = fill
+            context.lineWidth = 1
+            context.strokeRect(bx + 0.5, barTop + 0.5, Math.max(0.5, barW - 1), Math.max(0.5, barH - 1))
+            context.beginPath()
+            const step = 4
+            for (let d = step; d < barW + barH; d += step) {
+              const x0 = bx + Math.max(0, d - barH), y0 = barTop + Math.min(barH, d)
+              const x1 = bx + Math.min(barW, d), y1 = barTop + Math.max(0, d - barW)
+              context.moveTo(x0, y0)
+              context.lineTo(x1, y1)
+            }
+            context.stroke()
+          } else {
+            context.fillStyle = fill
+            context.fillRect(bx, barTop, barW, barH)
+          }
+        } else if (striped) {
           context.fillStyle = fill
           context.globalAlpha = 0.32
           context.fillRect(bx, barTop, barW, barH)
@@ -767,8 +808,14 @@ export class ChartView implements Disposable {
           context.fillRect(bx, barTop, barW, barH)
         }
         if (i === cfg.selectedIndex || i === cfg.activeIndex) {
+          const ringWidth = i === cfg.selectedIndex ? 1.5 : 1
+          if (forced) {
+            context.strokeStyle = surface
+            context.lineWidth = ringWidth + 2
+            context.strokeRect(bx - 0.5, barTop - 0.5, barW + 1, barH + 1)
+          }
           context.strokeStyle = this.color('charts.foreground', 'text', forced)
-          context.lineWidth = i === cfg.selectedIndex ? 1.5 : 1
+          context.lineWidth = ringWidth
           context.strokeRect(bx - 0.5, barTop - 0.5, barW + 1, barH + 1)
         }
       }
@@ -797,8 +844,17 @@ export class ChartView implements Disposable {
         context.fillStyle = this.color(cfg.colorAt(bestIdx), 'text', forced)
         context.fillRect(bx, barTop, bw, barH)
         if (hasSelected || hasActive) {
+          const lineW = hasSelected ? 1.5 : 1
+          if (forced) {
+            context.strokeStyle = surface
+            context.lineWidth = lineW + 2
+            context.beginPath()
+            context.moveTo(snap(bx + bw * 0.5), layout.top)
+            context.lineTo(snap(bx + bw * 0.5), layout.bottom)
+            context.stroke()
+          }
           context.strokeStyle = this.color('charts.foreground', 'text', forced)
-          context.lineWidth = hasSelected ? 1.5 : 1
+          context.lineWidth = lineW
           context.beginPath()
           context.moveTo(snap(bx + bw * 0.5), layout.top)
           context.lineTo(snap(bx + bw * 0.5), layout.bottom)
@@ -807,9 +863,18 @@ export class ChartView implements Disposable {
       }
     }
 
-    // Dashed Median reference line over the bars.
+    // Dashed Median reference line over the bars (with surface backdrop halo under forced colors for legibility over CanvasText bars).
     if (cfg.median !== undefined && Number.isFinite(cfg.median)) {
       const my = snap(y(cfg.median))
+      if (forced) {
+        context.strokeStyle = surface
+        context.lineWidth = 3
+        context.setLineDash([])
+        context.beginPath()
+        context.moveTo(layout.left, my)
+        context.lineTo(layout.right, my)
+        context.stroke()
+      }
       context.strokeStyle = this.color('charts.foreground', 'text', forced)
       context.lineWidth = 1
       context.setLineDash([4, 3])

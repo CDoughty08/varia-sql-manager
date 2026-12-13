@@ -163,11 +163,25 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       ? (!state.more || state.runs.length >= targetLimit)
       : (!state.sparkMore || state.spark.length >= targetLimit)
     const nextRuns = !state.failedOnly && state.spark.length > 0 ? sliceHistoryWindow(state.spark, window) : undefined
+    const visibleRuns = nextRuns ?? sliceHistoryWindow(state.runs, window)
     const nextMore = nextRuns ? (state.sparkMore || state.spark.length > nextRuns.length) : state.more
+    const orphaned = covered && !!state.selected && !visibleRuns.some(run => sameRun(run.key, state.selected))
+    const nextSelected = orphaned ? visibleRuns[0]?.key : state.selected
     this.patch(id, {
       window,
-      ...(nextRuns ? { runs: nextRuns, more: nextMore } : {})
+      ...(nextRuns ? { runs: nextRuns, more: nextMore } : {}),
+      ...(orphaned ? {
+        selected: nextSelected,
+        pinned: false,
+        steps: [],
+        stepsFor: undefined,
+        stepsCut: undefined,
+        step: undefined,
+        message: undefined,
+        notice: undefined
+      } : {})
     })
+    if (orphaned) this.sendArgs(id)
     if (state.loaded && !covered) void this.read(id).catch(onUnexpectedError)
   }
   /** Selects a run clicked in the Duration Bar Chart: if Failed-only is active and that run isn't listed, switches to All first. */
@@ -333,8 +347,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const sparkMore = sparkReady ? runCells.total > allRuns.length : state.sparkMore
     const sparkSampledAt = sparkReady ? (sparkChanged ? Date.now() : state.sparkSampledAt) : state.sparkSampledAt
     const sparkKeys = state.failedOnly ? new Set(spark.map(item => historyRunKeyText(item.key))) : undefined
+    const newestSpark = state.failedOnly ? spark.reduce((max, item) => Math.max(max, item.key.instance), 0) : 0
     const sparkHasNewerFailure = state.failedOnly && sparkKeys
-      ? runs.some(run => !sparkKeys.has(historyRunKeyText(run.key)))
+      ? runs.some(run => !sparkKeys.has(historyRunKeyText(run.key)) && (spark.length === 0 || run.key.instance > newestSpark))
       : undefined
     const steps = sameSteps(rawSteps, state.steps) ? state.steps : rawSteps
     const usual = sameUsual(rawUsual, state.usual) ? state.usual : rawUsual
