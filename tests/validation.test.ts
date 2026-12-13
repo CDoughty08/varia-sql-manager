@@ -343,7 +343,7 @@ describe('IPC validation', () => {
     expect(resultsSaveRequestSchema.parse(save)).toEqual(save)
     expect(resultsSaveRequestSchema.safeParse({ ...save, format: undefined }).success).toBe(true)
     expect(resultsSaveRequestSchema.parse({ ...save, viewId: 3 })).toEqual({ ...save, viewId: 3 })
-    for (const patch of [{ format: 'xlsx' }, { suggestedName: '' }, { suggestedName: 'x'.repeat(129) }, { path: '/tmp/x.csv' }, { generation: 2 ** 31 }, { viewId: 0 }, { viewId: -1 }])
+    for (const patch of [{ format: 'xml' }, { suggestedName: '' }, { suggestedName: 'x'.repeat(129) }, { path: '/tmp/x.csv' }, { generation: 2 ** 31 }, { viewId: 0 }, { viewId: -1 }])
       expect(resultsSaveRequestSchema.safeParse({ ...save, ...patch }).success, JSON.stringify(patch)).toBe(false)
     expect(jobProgressSchema.safeParse({ type: 'job.progress', rowsDone: 1, rowsTotal: 2, bytes: 3 }).success).toBe(true)
     expect(jobProgressSchema.safeParse({ type: 'job.progress', rowsDone: -1, rowsTotal: 2, bytes: 3 }).success).toBe(false)
