@@ -51,6 +51,7 @@ import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
 import { SqlFormattingProfileStore } from './sql-formatting-profiles'
 import { InspectorVitalsStore } from './inspector-vitals-store'
+import { SuspendSnapshotStore } from './suspend-snapshot'
 import { ExplorerPinsStore } from './explorer-pins-store'
 import { ConnectionFoldersStore } from './connection-folders-store'
 import { ConnectionStore } from './connection-store'
@@ -1351,6 +1352,7 @@ app.whenReady().then(async () => {
     smokeProfile
   })
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
+  const suspendSnapshots = new SuspendSnapshotStore(join(app.getPath('userData'), 'agent-suspend-snapshots.json'), { smokeProfile })
   const explorerPins = new ExplorerPinsStore(join(app.getPath('userData'), 'explorer-pins.json'), { pathsRefused })
   const connectionFolders = new ConnectionFoldersStore(join(app.getPath('userData'), 'connection-folders.json'), { pathsRefused })
   const formattingProfiles = new SqlFormattingProfileStore(join(app.getPath('userData'), 'sql-formatting-profiles.json'), { smokeProfile })
@@ -1986,6 +1988,9 @@ app.whenReady().then(async () => {
   handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
   handle('varia:inspector-vitals-save', value => inspectorVitals.save(value))
+  handle('varia:agent-suspend-load', () => suspendSnapshots.load())
+  handle('varia:agent-suspend-save', value => suspendSnapshots.save(value))
+  handle('varia:agent-suspend-remove', value => suspendSnapshots.remove(value))
   handle('varia:explorer-pins-load', () => explorerPins.load())
   handle('varia:explorer-pins-save', value => explorerPins.save(value))
   handle('varia:connection-folders-load', () => connectionFolders.load())
