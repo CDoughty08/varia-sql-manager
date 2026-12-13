@@ -90,6 +90,20 @@ only when a summary line stops being true.
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
     replies; Script writes `<password>`.
+  - **Local Query Execution History** ([query-history.md](query-history.md)). Main owns a dedicated 32-byte key in
+    `query-history-key.json` (`src/main/query-history-key.ts`, atomic, `0600`, reusing `SecretCipher`'s fail-closed
+    availability checks without sharing `search-index-key.ts`'s quarantine/reset lifecycle, and honoring
+    `profilePathsRefused(smokeProfile)`). When OS disk encryption is unavailable or locked, `QueryHistoryStore`
+    (`src/main/query-history-store.ts`) never writes plaintext to disk and runs strictly in memory (`memory-only`).
+    On disk, `<userData>/query-history/index.bin`, the encrypted append-only journal `<userData>/query-history/journal.bin`
+    (length-prefixed frames with AAD `(1, 'journal')`, compacted into `index.bin` every 128 writes and on shutdown), and
+    per-entry `<userData>/query-history/entries/<id>.bin` (`0700` dirs, `0600` files, atomic writes) are `node:zlib`
+    gzip-compressed (async off-thread, bounded `maxOutputLength` on read) and AES-256-GCM encrypted with a fresh 12-byte
+    random IV per write and AAD binding `(version, id)`. Before storing
+    `sqlText` or deriving previews, `redactCredentialDdl` (`src/shared/query-history.ts`) redacts sensitive string
+    literals in credential-bearing DDL to `'***REDACTED***'`. Retention enforces both `maxEntries` (`100`–`5,000`)
+    and `maxPayloadBytes` (`16`–`256` MiB) by evicting oldest unpinned entries and removing orphaned `.bin` files;
+    strict UUID `entryId` validation prevents path traversal.
 - **Drag-and-drop boundary.** Preload reads dropped paths from trusted drop events (`varia:files-dropped`, never on
   `window.varia`), and main validates each dropped path (`validateDroppedPath`, `src/main/launch-files.ts`) before
   opening: on Windows only local drive paths without UNC, device/NT prefixes, drive-relative paths or NTFS alternate
@@ -116,9 +130,12 @@ only when a summary line stops being true.
 - **Development profile.** The unpackaged development launcher selects the checkout's private `.varia-dev/` for
   Electron user and session data before creating stores or taking the instance lock. Startup stops if isolation
   fails. The Vite renderer serves source and dependency directories only. Smoke runs still supply their own profiles.
-- **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts.json`, `inspector-vitals.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
+- **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts.json`, `inspector-vitals.json`, `sql-formatting-profiles.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
   quarantined, never overwritten. `src/main/shortcut-store.ts` re-reads before every write, refuses a stale save with
-  `STALE` by revision, salvages damaged entries and keeps unknown records verbatim.
+  `STALE` by revision, salvages damaged entries and keeps unknown records verbatim. `src/main/sql-formatting-profiles.ts`
+  serializes all reads/writes, enforces strict Zod bounds (`512 KiB`, `64` custom profiles, `256` scoped connection defaults),
+  honors `profilePathsRefused`, and exposes four main-only channels (`formatting:listState`, `formatting:saveProfile`,
+  `formatting:deleteProfile`, `formatting:setScopedDefault`).
 
 ## Connections
 
@@ -131,7 +148,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   original age. An atomic directory rename publishes the entire set, even for an empty profile. If preparation
   fails, startup stops and the next launch retries. The directory itself records completion. Session and library
   deletions cannot trigger another import. The SQL layout upgrade uses the same versioned marker. Layout files,
-  appearance, shortcuts, search index keys and SSIS stores remain in their original locations.
+  appearance, shortcuts, `sql-formatting-profiles.json` (portable formatting profiles with their own `baseVersion`
+  pinning and no credentials or downgrade-unsafe safety settings), search index keys and SSIS stores remain in their
+  original `<userData>` locations.
 - **SQL layout compatibility.** `src/shared/legacy-sql-layouts.ts` owns the SQL v1–3 pane catalogue, validation and
   conversion used by the v4 reader. The live SQL dock still uses v3. The future split owner in `results/output-split.ts`
   keeps each query's position and fractions in memory. Only the last position and last completed Below and Right
@@ -267,6 +286,14 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   Closed Query, hot exit and AutoRecover. Nothing runs or is sent on a switch or restore. SQL Server's language services
   serve only `sql` models; GoogleSQL's tokens use the `.sql` colour scopes, and its signature help reads the generated
   catalogue (`src/shared/googlesql/catalog.ts`) through `shared/googlesql/lexer.ts`. docs/googlesql.md has the behaviour.
+- **GoogleSQL CST/AST parser (`GoogleSqlParser`).** `backend/Varia.Backend/BigQuery/GoogleSqlParser.cs` and
+  `GoogleSqlAst.cs` provide an in-memory, zero-dependency, trivia-preserving, fail-closed recursive-descent GoogleSQL
+  CST/AST parser bounded at `1,000,000` characters (`DefaultMaxInputLength`), nesting depth `128`
+  (`DefaultMaxNestingDepth`), and a linear-time speculative recovery budget. Diagnostics carry only structured codes,
+  positions, and token category descriptions — never raw SQL text, identifiers, or literal values. It complements
+  `GoogleSqlScanner` (which remains the execution-path scanner for safety guardrails, read-only inspection, `#Name`
+  markers, and `ORDER BY` ordering), and `GoogleSqlParser` and `GoogleSqlScanner` are held to shared lexical golden
+  checks in `GoogleSqlParserChecks`, while `src/shared/googlesql/lexer.ts` remains the renderer lexer.
 - **SQL text transforms** (Toggle Brackets, Move Commas to Front/End: `editor/sql-transforms.ts`) work on tokens from
   `shared/sql/lexer.ts`, never regular expressions over the text, so strings, comments, variables and quoted names never
   change. They return offset edits applied as one undo step with selections mapped through them, refuse a model over
@@ -684,8 +711,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   Let `LiveService` apply main-window hiding and the SSIS workspace throttle separately. A docked plan
   selected behind SSIS still samples at the background interval, but its snapshot counts as off screen
   for eviction. Estimates replace the live view in the plan pane. Plan History is a separate main-window
-  document. Its service keeps the picks and frozen comparison XML while the document is hidden, and its
-  viewers own the preparations and workers only while visible. Closing the document leaves retained snapshots intact.
+  document. Its service owns the frozen XML, parse scopes, navigation, pause state and failures. Hidden
+  comparisons release their models and worker. Returning can rejoin submitted parses until the comparison
+  ends or the inputs change. Closing the document leaves retained snapshots intact.
 - **Views.** Views open live data only through `LiveService` (`src/renderer/src/live/`), which pauses hidden views, ends
   dormant ones and follows Reconnect; badges and summaries read `LiveService.peek` and never subscribe. Charts draw only
   through `ChartView` (`live/ChartView.ts`): a canvas from the probe's ring, at most one draw a frame and none off screen

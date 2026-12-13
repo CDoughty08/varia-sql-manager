@@ -20,6 +20,8 @@ import { guardNumberWheel } from './number-wheel'
 import { guardModals } from './modal-guard'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { QueryService } from '../services/queries'
+import { QueryHistoryService } from '../services/query-history'
+import { queryHistoryContribution } from '../contributions/query-history'
 import { ConnectionService } from '../services/connections'
 import { ConnectionTargetService } from '../services/connection-targets'
 import { bindStartupReconnect } from '../services/connection-startup'
@@ -219,6 +221,8 @@ export interface Workbench extends Disposable {
   /** Per-principal BigQuery Starred Projects shown in Object Explorer. */
   readonly bigQueryStarred: BigQueryStarredService
   readonly queries: QueryService
+  /** Opt-in encrypted local query execution history tab and recording service. */
+  readonly queryHistory: QueryHistoryService
   readonly connections: ConnectionService
   readonly connectionTargets: ConnectionTargetService
   readonly connectionReady: Promise<void>
@@ -880,7 +884,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     reveal: (connectionId, hit) => { void objectSearch.reveal(explorer, connectionId, hit).then(outcome => { if (!outcome.ok && !outcome.cancelled) commands.reportError(outcome.message) }, onUnexpectedError) },
     peek: node => { peekTabs.open(node) }
   })
-  const planHistory = new PlanHistoryService(documents, retainedPlans, id => focusLater(() => {
+  const planHistory = new PlanHistoryService(documents, retainedPlans, planPreparation, id => focusLater(() => {
     if (workspace.active !== 'sql' || documents.getSnapshot().activeId !== id) return
     const root = findInWindows(`[data-plan-history="${CSS.escape(id)}"]`)
     root?.querySelector<HTMLElement>('select:not(:disabled), button:not(:disabled)')?.focus()
@@ -901,6 +905,18 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     if (view && windows.active() !== view) view.focus()
     target.focus()
   }))
+  const queryHistory = new QueryHistoryService({
+    api, documents, connections, settings, notifications,
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-query-history="${CSS.escape(id)}"]`)
+      const target = root?.querySelector<HTMLElement>('[data-query-history-search]') ?? root?.querySelector<HTMLElement>('input, button')
+      if (!target || documents.getSnapshot().activeId !== id) return
+      const view = target.ownerDocument.defaultView
+      if (view && windows.active() !== view) view.focus()
+      target.focus()
+    })
+  })
+  queries.onQueryRecorded = record => { void queryHistory.recordExecution(record) }
   const searchDetails = new SearchDetailsService({ api, peek, connections, searches: objectSearch, scriptingOptions, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal) })
   const context = new ContextKeyService({
     platform,
@@ -1167,6 +1183,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     updates,
     releaseNotes,
     help,
+    queryHistory,
     dialogWindows: true,
     attachLayoutHost: host => {
       layoutHosts.add(host)
@@ -1317,6 +1334,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       notifications.dispose()
       releaseNotes.dispose()
       help.dispose()
+      queryHistory.dispose()
       updates.dispose()
       theme.dispose()
       events.dispose()
@@ -1367,6 +1385,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     agentObjectsContribution(workbench),
     agentProxyContribution(workbench),
     searchContribution(workbench, api),
+    queryHistoryContribution({
+      commands,
+      queryHistory: { open: withSqlWorkspace(workspace, () => queryHistory.open()) }
+    }),
     settingsContribution(workbench),
     notificationsContribution(workbench),
     inspectorContribution(workbench)

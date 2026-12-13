@@ -25,6 +25,8 @@ import { keptSession } from '../../src/renderer/src/services/session'
 import { RecentFilesService } from '../../src/renderer/src/services/recent-files'
 import { RecoveryService } from '../../src/renderer/src/services/recovery'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
+import { QueryHistoryService } from '../../src/renderer/src/services/query-history'
+import { queryHistoryContribution } from '../../src/renderer/src/contributions/query-history'
 import { TargetService } from '../../src/renderer/src/services/targets'
 import { PaneService, SsisPaneService } from '../../src/renderer/src/services/panes'
 import { WorkspaceService } from '../../src/renderer/src/services/workspace'
@@ -128,6 +130,7 @@ import { NotificationService } from '../../src/renderer/src/core/notifications'
 import { SafetyPromptService } from '../../src/renderer/src/services/safety-prompts'
 import { providerSwitchToast } from '../../src/renderer/src/languages/query-language'
 import { UpdateService } from '../../src/renderer/src/updates/UpdateService'
+import { PlanPreparationCache } from '../../src/renderer/src/plans/preparation'
 import { PlanHistoryService } from '../../src/renderer/src/plans/PlanHistoryService'
 import { RetainedPlansService } from '../../src/renderer/src/plans/RetainedPlansService'
 import { ReleaseNotesService } from '../../src/renderer/src/release-notes/ReleaseNotesService'
@@ -540,9 +543,12 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const ssisCloseSuccessor = ssisDocuments.useCloseSuccessor(id => ssisEditorGroups.successor(id))
   const updates = new UpdateService(api)
   const retainedPlans = new RetainedPlansService()
-  const planHistory = new PlanHistoryService(documents, retainedPlans, vi.fn())
+  const planPreparation = new PlanPreparationCache()
+  const planHistory = new PlanHistoryService(documents, retainedPlans, planPreparation, vi.fn())
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
+  const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn() })
+  queries.onQueryRecorded = record => { void queryHistory.recordExecution(record) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
   const context = new ContextKeyService({
     platform,
@@ -639,6 +645,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     context,
     documents,
     queries,
+    queryHistory,
     files,
     recentFiles,
     recovery,
@@ -746,6 +753,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     themeContribution(workbench, api, options.timers),
     backendContribution(workbench),
     helpContribution(workbench, api),
+    queryHistoryContribution(workbench),
     updatesContribution(workbench, api),
     scriptingContribution(workbench),
     actionsContribution(workbench),
@@ -845,9 +853,11 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisEditorGroups.dispose()
     updates.dispose()
     planHistory.dispose()
+    planPreparation.dispose()
     retainedPlans.dispose()
     releaseNotes.dispose()
     help.dispose()
+    queryHistory.dispose()
     documents.dispose()
     backend.dispose()
     connections.dispose()
@@ -880,6 +890,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     workspace,
     retainedPlans,
     planHistory,
+    planPreparation,
     ssisStudio,
     explorer,
     databaseList,
@@ -939,6 +950,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     help,
     gestures,
     queries,
+    queryHistory,
     files,
     recentFiles,
     recovery,

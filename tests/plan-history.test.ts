@@ -5,9 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { PlanHistoryDocument } from '../src/renderer/src/plans/RetainedPlans'
-import { PlanPreparationCache } from '../src/renderer/src/plans/preparation'
 import { keptSession, reloadSession } from '../src/renderer/src/services/session'
 import { workbenchFixture } from './fixtures/workbench'
+import { deferred } from './fixtures/documents'
+
+vi.mock('../src/renderer/src/plans/PlanViewer', () => ({
+  default: ({ sources }: { sources: { label: string }[] }) => createElement('span', null, sources[0].label)
+}))
 
 let f: ReturnType<typeof workbenchFixture>
 beforeEach(() => {
@@ -20,7 +24,7 @@ async function capture(startedAt: number) {
   await f.retainedPlans.capture({ executionId: 'run' + startedAt, tabId: 'doc', name: 'Query', connectionId: 'connection', database: 'master',
     sql: 'SELECT 1', startLine: 1, sqlScope: 'document', startedAt, includeActualPlan: false, includeLivePlan: false, estimateMode: 'session' },
   { status: 'completed', endedAt: startedAt + 1 },
-  [{ key: 'source' + startedAt, label: 'Plan', captureType: 'estimated', batchNumber: 1, iteration: 1, incomplete: false,
+  [{ key: 'source' + startedAt, label: 'Plan ' + startedAt, captureType: 'estimated', batchNumber: 1, iteration: 1, incomplete: false,
     read: async () => ({ text: '<plan id="' + startedAt + '"/>', truncated: false }) }])
   return f.retainedPlans.getSnapshot().entries[0].id
 }
@@ -94,16 +98,19 @@ it('retains stable picks and frozen inputs across eviction and source closure, b
 
 it('cancels matching on workspace, editor and document hide, input change and close, and ignores late replies', async () => {
   const { documents, planHistory, workspace, panes } = f
-  const cache = new PlanPreparationCache()
+  const cache = f.planPreparation
   const host = document.createElement('div'), root = createRoot(host)
   const workers: MatchingWorker[] = []
   class MatchingWorker {
     terminate = vi.fn()
     postMessage() { workers.push(this) }
-    onmessage?: (event: { data: { ok: false; error: string } }) => void
+    onmessage?: (event: { data: { ok: false; error: string } | { ok: true; pairs: unknown[] } }) => void
+    complete() { this.onmessage?.({ data: { ok: true, pairs: [{ status: 'paired', operators: [] }] } }) }
   }
   vi.stubGlobal('Worker', MatchingWorker)
-  const parsePlan = vi.fn(async () => ({ ok: true, value: { version: '', build: '', notices: [], statements: [] } }))
+  const answer = { ok: true, value: { version: '', build: '', notices: [], statements: [] } }
+  const pending = deferred<typeof answer>()
+  const parsePlan = vi.fn(async () => answer).mockReturnValueOnce(pending.promise).mockReturnValueOnce(pending.promise)
   vi.stubGlobal('varia', { parsePlan })
   await capture(1); await capture(2)
   planHistory.open()
@@ -113,9 +120,14 @@ it('cancels matching on workspace, editor and document hide, input change and cl
   const frozen = planHistory.getSnapshot().run!
   const visible = { ...panes.getSnapshot(), editor: true }
   panes.set(visible)
-  const workbench = { ...f, planPreparation: cache } as unknown as Workbench
+  const workbench = f as unknown as Workbench
   try {
     await act(async () => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(PlanHistoryDocument, { documentId }) })))
+    expect(parsePlan).toHaveBeenCalledTimes(2)
+    await act(async () => { documents.newQuery() })
+    await act(async () => planHistory.open())
+    await act(async () => pending.resolve(answer))
+    expect(parsePlan).toHaveBeenCalledTimes(2)
     expect(workers).toHaveLength(1)
     await act(async () => { workspace.switchTo('ssis') })
     expect(workers[0].terminate).toHaveBeenCalled()
@@ -139,18 +151,25 @@ it('cancels matching on workspace, editor and document hide, input change and cl
     await act(async () => { documents.newQuery(); f.editorGroups.update({ activeGroup: '', groups: [] }) })
     await act(async () => planHistory.open())
     expect(workers).toHaveLength(4)
-    const staleReply = workers[3].onmessage!
+    await act(async () => workers[3].complete())
+    const views = () => ['Left', 'Right'].map(side => host.querySelector('[aria-label="' + side + ' plan view"]')?.textContent)
+    expect(host.textContent).toContain('1 paired statements')
+    expect(views()).toEqual([expect.stringContaining('Plan 2'), expect.stringContaining('Plan 1')])
+    await act(async () => planHistory.swap())
+    const staleReply = workers[4].onmessage!
+    await act(async () => workers[4].complete())
+    expect(host.textContent).toContain('1 paired statements')
+    expect(views()).toEqual([expect.stringContaining('Plan 1'), expect.stringContaining('Plan 2')])
     await act(async () => { planHistory.pick(1, planHistory.getSnapshot().picks![0]) })
-    expect(workers[3].terminate).toHaveBeenCalled()
+    expect(workers[4].terminate).toHaveBeenCalled()
     expect(cache.stats.parsed.entries).toBe(0)
     await act(async () => planHistory.compare())
     await act(async () => staleReply({ data: { ok: false, error: 'stale' } }))
     expect(host.textContent).not.toContain('stale')
     await act(async () => { await documents.close(documentId) })
-    expect(workers[4].terminate).toHaveBeenCalled()
+    expect(workers[5].terminate).toHaveBeenCalled()
     expect(cache.stats.parsed.entries).toBe(0)
   } finally {
     await act(async () => root.unmount())
-    cache.dispose()
   }
 })

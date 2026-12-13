@@ -123,7 +123,12 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
     await expect(documentTab(page, 'Right comparison.sqlplan')).toHaveAttribute('aria-selected', 'true')
     await expect(planViewer(page).getByRole('treeitem').first()).toBeVisible()
     await selectOpenDocument(page, 'Plan History')
+    await expect(comparison.getByLabel('Link selection, zoom and pan', { exact: true })).not.toBeChecked()
+    await expect(comparison.getByRole('button', { name: 'Open right comparison XML', exact: true })).toBeVisible()
+    await comparison.locator('summary').nth(1).click()
     await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
+    for (const side of [l, r]) await expect(side.getByRole('treeitem', { selected: true })).toHaveCount(1)
+    await expect(zoom(r)).toHaveText(prior)
   }
   await comparison.getByRole('button', { name: 'Swap plans', exact: true }).click()
   await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
