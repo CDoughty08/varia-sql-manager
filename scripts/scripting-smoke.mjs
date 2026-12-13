@@ -309,7 +309,7 @@ try {
   await expandExplorerPath(page, ...jobPath.slice(0, -1))
   // The job sits below the tree the earlier steps expanded, so it is scrolled into view first.
   await (await revealExplorerRow(page, ...jobPath)).click({ button: 'right', force: true })
-  expect(await menuItemNames(explorerMenu())).toEqual(['New Job…', 'Create Job Like This…', 'View History', 'Start Job at Step…', 'Stop Job', 'Change Category…', 'Script Job as', 'Compare With…', 'Copy Name', 'Disable', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
+  expect(await menuItemNames(explorerMenu())).toEqual(['New Job…', 'Create Job Like This…', 'View History', 'Start Job at Step…', 'Stop Job', 'Change Category…', 'Compare Job…', 'Copy Job to Server…', 'Script Job as', 'Compare With…', 'Copy Name', 'Disable', 'Rename', 'Delete', 'Pin to Server Favorites', 'Refresh', 'Properties'])
   await explorerMenu().getByRole('menuitem', { name: 'Script Job as', exact: true }).click()
   expect(await menuItemNames(menuNamed('Script Job as'))).toEqual(['CREATE To', 'DROP To', 'DROP And CREATE To'])
   await menuNamed('Script Job as').getByRole('menuitem', { name: 'CREATE To', exact: true }).click()
