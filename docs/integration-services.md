@@ -20,7 +20,7 @@ Right-click a package in Object Explorer and choose **Execute…** (or click **E
 T-SQL **Script** drawer):
 
 - **Execution options**: pick a project **Environment** reference (previewing environment variable values from the catalog),
-  toggle **32-bit runtime** (`@use32bitruntime`), and choose whether to **Open live run monitor after starting**.
+  save/load/delete **Presets ▾** (persisted atomically to `<userData>/ssis-execute-presets.json` with zero plaintext secrets — sensitive parameters and secret-bearing tokens across both parameter overrides including `CM.*` and property overrides are never written to disk, and missing secrets are highlighted inline before execution), toggle **32-bit runtime** (`@use32bitruntime`), and choose whether to **Open live run monitor after starting**.
 - **Parameters** & **Connection Managers**: `CM.<Manager>.<Property>` parameters are grouped into a master-detail Connection
   Managers tab while regular project and package parameters stay searchable with an **Overridden only** filter, missing-required
   validation, sensitive value masking, and per-row **Reset**.
@@ -168,6 +168,28 @@ Each change runs through `ssis.execute` (Add Reference and Remove Reference, bel
 outcome stays above the list until you dismiss it. On a box server SSISDB refuses SQL Server logins, so with one the
 section is read-only and says why. The toolbar, the list's menu and the palette (Integration Services: Add Reference, Remove
 Reference) are the ways in; there are no keys for them yet.
+
+## Environments, variables, clone, and parameter bindings
+
+SSISDB properties tabs also edit folders, environments, environment variables, and project/package parameter bindings directly
+through the single `ssis.execute` write path (`SsisActionService`), with a live docked **Script** drawer that emits
+unquoted `<sensitive value>` placeholders and never echoes sensitive values:
+
+- **Folder Properties**: **New folder…** (`createFolder`) and **New environment…** (`createEnvironment`).
+- **Environment Properties › Variables**: **Add variable** (`createEnvironmentVariable`), **Edit value**
+  (`setEnvironmentVariableValue`, write-only password input for sensitive variables), **Edit property**
+  (`setEnvironmentVariableProperty` for `Description`, `setEnvironmentVariableProtection` for `Sensitive`), **Delete variable** (`deleteEnvironmentVariable`),
+  **Delete environment** (`deleteEnvironment` with confirmation), and **Clone Environment…** (`cloneEnvironment`). Because
+  SSISDB never returns `sensitive = 1` variable values, Clone Environment prompts for replacement sensitive values or lets
+  you mark individual sensitive variables **Skip** (with a clear warning) and reports per-step outcomes cleanly since SSISDB
+  executes catalog steps without an outer transaction.
+- **Project & Package Properties › Parameters**: **Edit binding…** and **Reset to default** bind any project (`object_type = 20`)
+  or package (`object_type = 30`) parameter to its design default (`clearObjectParameterValue`), a typed literal (`'V'`), or a
+  referenced environment variable (`'R'`) via `setObjectParameterValue`, converting typed values to the exact CLR / `sql_variant`
+  types SSISDB expects.
+- Box-server SQL Server logins remain blocked before connecting (`WINDOWS_AUTH_REQUIRED`, error 27123), while Azure SQL
+  Database (`EngineEdition = 5`) and Azure SQL Managed Instance (`EngineEdition = 8`) hosting an Azure-SSIS integration
+  runtime remain permitted.
 
 ## What the SSIS work builds on
 
@@ -501,6 +523,7 @@ change to a role's members; a sysadmin's are not evaluated.
 | `CLR_REQUIRED` | No |
 | `CONFIGURATION_PENDING` | No |
 | `ALREADY_REFERENCED` | No |
+| `ALREADY_EXISTS` | No |
 | `BACKEND_ERROR` | No |
 | `SQL_ERROR` | Yes |
 
@@ -531,7 +554,7 @@ Headers, header sort, column resize and Save Results As, with the results grid's
 | `ssisEnvironment` | Environment Properties | `environment` | General, Variables |
 
 Validation statuses shown in words: `N` Not validated; any other code shows as the catalog stores it.
-Commands: `ssis.folderProperties`, `ssis.projectProperties`, `ssis.packageProperties`, `ssis.environmentProperties`, `ssis.refreshProperties`, `ssis.addReference`, `ssis.removeReference`.
+Commands: `ssis.folderProperties`, `ssis.projectProperties`, `ssis.packageProperties`, `ssis.environmentProperties`, `ssis.refreshProperties`, `ssis.addReference`, `ssis.removeReference`, `ssis.newFolder`, `ssis.newEnvironment`, `ssis.cloneEnvironment`, `ssis.editParameterBinding`.
 
 ### Writes (`ssis.execute`)
 
@@ -552,6 +575,17 @@ Windows authentication answers `WINDOWS_AUTH_REQUIRED` before it connects. Nothi
 | `addReference` | Add Reference | The catalog's database | Add the environment reference | `catalog.create_environment_reference` | No | Windows authentication only |
 | `removeReference` | Remove Reference | The catalog's database | Remove the environment reference | `catalog.delete_environment_reference` | No | Windows authentication only |
 | `executePackage` | Execute Package | The catalog's database | Create the execution; Set parameter values; Set property overrides; Start the execution | `catalog.create_execution`, `catalog.set_execution_parameter_value`, `catalog.set_execution_property_override_value`, `catalog.start_execution` | No | Windows authentication only |
+| `createFolder` | Create Folder | The catalog's database | Create the folder | `catalog.create_folder` | No | Windows authentication only |
+| `createEnvironment` | Create Environment | The catalog's database | Create the environment | `catalog.create_environment` | No | Windows authentication only |
+| `deleteEnvironment` | Delete Environment | The catalog's database | Delete the environment | `catalog.delete_environment` | No | Windows authentication only |
+| `createEnvironmentVariable` | Create Environment Variable | The catalog's database | Create the environment variable | `catalog.create_environment_variable` | No | Windows authentication only |
+| `setEnvironmentVariableValue` | Set Environment Variable Value | The catalog's database | Set the environment variable value | `catalog.set_environment_variable_value` | No | Windows authentication only |
+| `setEnvironmentVariableProperty` | Set Environment Variable Property | The catalog's database | Set the environment variable property | `catalog.set_environment_variable_property` | No | Windows authentication only |
+| `setEnvironmentVariableProtection` | Set Environment Variable Protection | The catalog's database | Set the environment variable protection | `catalog.set_environment_variable_protection` | No | Windows authentication only |
+| `deleteEnvironmentVariable` | Delete Environment Variable | The catalog's database | Delete the environment variable | `catalog.delete_environment_variable` | No | Windows authentication only |
+| `cloneEnvironment` | Clone Environment | The catalog's database | Create the environment; Create environment variables | `catalog.create_environment`, `catalog.create_environment_variable` | No | Windows authentication only |
+| `setObjectParameterValue` | Set Parameter Value | The catalog's database | Set the parameter value | `catalog.set_object_parameter_value` | No | Windows authentication only |
+| `clearObjectParameterValue` | Clear Parameter Value | The catalog's database | Clear the parameter value | `catalog.clear_object_parameter_value` | No | Windows authentication only |
 
 Stop Operation's preflight reads the operation from `catalog.operations`: one this login cannot see, or that no longer exists,
 answers `NOT_FOUND`; one that is not an execution or validation (types `200`, `300`, `301`), `NOT_SUPPORTED`; one that has
@@ -926,3 +960,4 @@ Environment reference types: `R` Relative, `A` Absolute. Parameter value types: 
 | `executionDataFlows` | 1,000 | Maximum data flow component rows read from `catalog.execution_data_statistics` for one run |
 | `watchedExecutions` | 3 | Maximum active SSIS executions watched by the status bar at once per connection |
 | `explorerPackages` | 2,000 | Maximum package status rows returned by the Object Explorer live status probe |
+| `cloneVariables` | 512 | Maximum variables copied in a single Clone Environment request |

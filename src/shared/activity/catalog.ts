@@ -1,4 +1,4 @@
-// The Activity Monitor: its probes (one live source, four probes), panes, tables and columns, tiles and the series they
+// The Activity Monitor: its probes (one live source, five probes), panes, tables and columns, tiles and the series they
 // draw, view chips and filters, Query Store's wait categories with Varia's benign list, the blocking rules and limits. It
 // is the only declaration of what the monitor samples and shows: the document, the settings page, the palette and
 // docs/activity-monitor.md read it, and the backend embeds activityCatalogJson() as Activity/activity-catalog.json (a
@@ -14,7 +14,8 @@ export const activityProbes = [
   'activity.overview',
   'activity.sessions',
   'activity.resources',
-  'activity.queries'
+  'activity.queries',
+  'activity.memory'
 ] as const
 export type ActivityProbe = typeof activityProbes[number]
 export const activityTables = [
@@ -24,7 +25,10 @@ export const activityTables = [
   'waitCategories',
   'waitTypes',
   'files',
-  'recentQueries'
+  'recentQueries',
+  'tempdbSpace',
+  'tempdbSessions',
+  'memoryClerks'
 ] as const
 export type ActivityTable = typeof activityTables[number]
 /** The panes in order; the ids are the `activityPane` context key's values. */
@@ -34,7 +38,8 @@ export const activityPanes = [
   'waits',
   'fileIo',
   'recentQueries',
-  'activeQueries'
+  'activeQueries',
+  'tempdbMemory'
 ] as const
 export type ActivityPane = typeof activityPanes[number]
 
@@ -90,10 +95,14 @@ export const probeSpecs: { readonly [P in ActivityProbe]: ProbeSpec } = {
   'activity.queries': {
     title: 'Query statistics', kind: 'snapshot', tables: ['recentQueries'], series: [],
     defaultIntervalMs: 30_000, minIntervalMs: 15_000, maxIntervalMs: 60_000, floorMs: 30_000, budgetMs: 10_000, minGapMs: 15_000, maxDutyCycle: 0.2, maxdop1: true, filterMode: 'memory', hidden: 'pause'
+  },
+  'activity.memory': {
+    title: 'TempDB & Memory', kind: 'snapshot', tables: ['tempdbSpace', 'tempdbSessions', 'memoryClerks'], series: [],
+    defaultIntervalMs: 5_000, minIntervalMs: 2_000, maxIntervalMs: 60_000, floorMs: 5_000, budgetMs: 5_000, maxDutyCycle: 0.2, filterMode: 'memory', hidden: 'pause'
   }
 }
 /** The probes the live catalogue declares, in its order (src/shared/live/catalog.ts builds their entries from this catalogue). */
-export const activityLiveProbes = ['activity.overview', 'activity.sessions', 'activity.resources', 'activity.queries'] as const satisfies readonly ActivityProbe[]
+export const activityLiveProbes = ['activity.overview', 'activity.sessions', 'activity.resources', 'activity.queries', 'activity.memory'] as const satisfies readonly ActivityProbe[]
 /** Probes the live catalogue declares whose sampling arrives later: each opens unavailable with this note and runs no SQL. */
 export const pendingProbes: { readonly [P in ActivityProbe]?: string } = {}
 /** Status values the sessions probe sends with its first sample on each new connection: what the capability probe found the
@@ -121,14 +130,16 @@ export function probeIntervalMs(probe: ActivityProbe, intervalSeconds: number, q
 
 /** Bounds of the monitor's data and requests (D-live's limits apply on top). */
 export const activityLimits = {
-  monitorsPerConnection: 1, probesPerMonitor: 4,
+  monitorsPerConnection: 1, probesPerMonitor: 5,
   /** Rows a table keeps: more set `truncated`. The SQL reads one more to know. */
   sessions: 10_000, blockingEdges: 20_000, blockingRows: 2_000, blockingDepth: 32, activeQueries: 100, waitTypes: 2_000, files: 10_000, queryStatsRows: 20_000,
+  tempdbFiles: 256, tempdbSessions: 200, memoryClerks: 30, bufferPoolRows: 200,
   queryDeltaKeys: 20_000, shownHashes: 200, textCache: 2_000, textBatch: 50, textBatchesPerTick: 4, leadBlockerBatches: 20,
   statementChars: 4_000, inputBufferChars: 4_000, resourceChars: 512, lastBatchChars: 200,
   facetColumns: 7, facetValues: 100, facetChars: 128,
   filterText: 400, columnFilters: 8, columnFilterValues: 50, columnFilterChars: 256, columnsPerProjection: 64,
   detailsChars: 1_000_000, detailsPreviewChars: 65_536, detailsWaits: 20, detailsTransactions: 50, detailsLocks: 1_000, detailsBudgetMs: 10_000, detailsRunning: 32,
+  sessionPlanBudgetMs: 15_000, sessionPlanMaxBytes: 16_711_680, bufferPoolBudgetMs: 60_000,
   killSessions: 64, killBudgetMs: 25_000, killMessageChars: 2_000, cancelIds: 16, cancelTombstones: 64, cancelTombstoneMs: 60_000,
   sessionId: 32_767,
   /** The largest file latency threshold, in ms (activityMonitor.fileLatency*). */
@@ -296,7 +307,8 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
       c('hostProcessId', 'Host PID', 'int', 'id', false, 'host_process_id.'),
       c('queryHash', 'Query Hash', 'text', '', false, 'The current request\'s query_hash.'),
       c('varia', 'Varia', 'text', '', false, 'What a Varia session is: this window\'s query tab, or one of its pools.'),
-      agentJobNameColumn
+      agentJobNameColumn,
+      { ...c('connectionId', 'Connection ID', 'text', '', false, 'sys.dm_exec_connections.connection_id; binds plan peeks against session reuse.'), hidden: true }
     ]
   },
   blocking: {
@@ -360,7 +372,8 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
       c('application', 'Application', 'text', '', false, 'The session\'s program_name, from its Sessions row.'),
       agentJobColumn(false),
       agentJobNameColumn,
-      ...sessionIdentityColumns
+      ...sessionIdentityColumns,
+      { ...c('connectionId', 'Connection ID', 'text', '', false, 'sys.dm_exec_requests.connection_id; binds plan peeks against session reuse.'), hidden: true }
     ]
   },
   waitCategories: {
@@ -442,13 +455,64 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
       c('cachedSince', 'Cached Since', 'datetime', '', false, 'The creation time of the oldest plan of the group the monitor has seen.'),
       c('queryHash', 'Query Hash', 'text', '', false, 'query_hash, which groups the statements.')
     ]
+  },
+  tempdbSpace: {
+    probe: 'activity.memory', title: 'TempDB Files', key: ['fileId'], rowCap: 256,
+    defaultSort: [{ column: 'totalMb', descending: true }],
+    textColumns: ['fileName'],
+    columns: [
+      c('fileId', 'File ID', 'int', 'id', true, 'TempDB data file id (tempdb.sys.dm_db_file_space_usage).'),
+      c('fileName', 'File', 'text', '', true, 'Logical TempDB data file name, else "file N" without VIEW ANY DEFINITION.'),
+      c('totalMb', 'Total (MB)', 'decimal', 'MB', true, 'Total TempDB data file size (allocated and unallocated extents), in MB.'),
+      c('allocatedMb', 'Allocated (MB)', 'decimal', 'MB', true, 'Allocated extent space in the file, in MB.'),
+      c('userObjectsMb', 'User Objects (MB)', 'decimal', 'MB', true, 'Space reserved or used by user objects (temp tables, table variables), in MB.'),
+      c('internalObjectsMb', 'Internal Objects (MB)', 'decimal', 'MB', true, 'Space reserved or used by internal objects (sorts, hashes, spools, worktables), in MB.'),
+      c('versionStoreMb', 'Version Store (MB)', 'decimal', 'MB', true, 'Space reserved or used by the row version store (RCSI, snapshot isolation, triggers, online index builds), in MB.'),
+      c('freeMb', 'Free (MB)', 'decimal', 'MB', true, 'Unallocated extent space in the file, in MB.'),
+      c('usedPercent', 'Used (%)', 'decimal', '%', true, 'Percentage of total file space currently allocated.')
+    ]
+  },
+  tempdbSessions: {
+    probe: 'activity.memory', title: 'TempDB Sessions', key: ['sessionId'], rowCap: 200,
+    defaultSort: [{ column: 'netMb', descending: true }],
+    textColumns: ['login', 'database', 'status', 'hostName', 'application'],
+    columns: [
+      c('sessionId', 'Session ID', 'int', 'id', true, 'session_id holding TempDB space (tempdb.sys.dm_db_session_space_usage and tempdb.sys.dm_db_task_space_usage).'),
+      c('login', 'Login', 'text', '', true, 'login_name.'),
+      c('database', 'Database', 'text', '', true, 'The session\'s database.'),
+      c('status', 'Status', 'text', '', true, 'The session\'s status.'),
+      c('netMb', 'Net TempDB (MB)', 'decimal', 'MB', true, 'Net TempDB space currently held by the session and its active tasks, in MB.'),
+      c('userObjectsMb', 'User Objects (MB)', 'decimal', 'MB', true, 'Net TempDB user-object space (session plus active tasks), in MB.'),
+      c('internalObjectsMb', 'Internal Objects (MB)', 'decimal', 'MB', true, 'Net TempDB internal-object space (session plus active tasks), in MB.'),
+      c('sessionAllocMb', 'Session Alloc (MB)', 'decimal', 'MB', false, 'Cumulative TempDB space allocated by the session\'s finished tasks, in MB.'),
+      c('taskAllocMb', 'Task Alloc (MB)', 'decimal', 'MB', false, 'TempDB space allocated by the session\'s active tasks, in MB.'),
+      c('hostName', 'Host Name', 'text', '', true, 'host_name.'),
+      c('application', 'Application', 'text', '', true, 'program_name.')
+    ]
+  },
+  memoryClerks: {
+    probe: 'activity.memory', title: 'Memory Clerks', key: ['type'], rowCap: 30,
+    defaultSort: [{ column: 'pagesMb', descending: true }],
+    textColumns: ['type'],
+    columns: [
+      c('type', 'Memory Clerk', 'text', '', true, 'sys.dm_os_memory_clerks.type, aggregated across NUMA memory nodes (excluding DAC node 64; top 30 by page memory).'),
+      c('pagesMb', 'Pages (MB)', 'decimal', 'MB', true, 'Total page allocator memory used by the clerk, in MB.'),
+      c('sharePercent', 'Share (%)', 'decimal', '%', true, 'Share of the top memory clerks\' total page memory.'),
+      c('vmCommittedMb', 'VM Committed (MB)', 'decimal', 'MB', true, 'Virtual memory committed by the clerk, in MB.'),
+      c('vmReservedMb', 'VM Reserved (MB)', 'decimal', 'MB', false, 'Virtual memory reserved by the clerk, in MB.'),
+      c('aweMb', 'AWE (MB)', 'decimal', 'MB', false, 'AWE / locked-pages memory allocated by the clerk, in MB.'),
+      c('sharedCommittedMb', 'Shared Committed (MB)', 'decimal', 'MB', false, 'Shared memory committed by the clerk, in MB.'),
+      c('nodes', 'Nodes', 'int', 'count', true, 'Distinct NUMA memory nodes (memory_node_id, excluding DAC node 64) reporting this clerk.')
+    ]
   }
 }
 
 /** The live layer sorts and filters a probe's tables by column id, so ids are unique within a probe: its first table keeps
  *  its ids and the others take a prefix (Blocking's sessionId is chainSessionId). Sorting Sessions then never reorders
  *  the Blocking tree. */
-export const liveColumnPrefixes: { readonly [T in ActivityTable]?: string } = { blocking: 'chain', activeQueries: 'active', waitTypes: 'type', files: 'io' }
+export const liveColumnPrefixes: { readonly [T in ActivityTable]?: string } = {
+  blocking: 'chain', activeQueries: 'active', waitTypes: 'type', files: 'io', tempdbSessions: 'tdb', memoryClerks: 'clerk'
+}
 export const liveColumnId = (table: ActivityTable, column: string): string => {
   const prefix = liveColumnPrefixes[table]
   return prefix ? prefix + column[0].toUpperCase() + column.slice(1) : column
@@ -470,7 +534,8 @@ export const paneSpecs: { readonly [P in ActivityPane]: PaneSpec } = {
   waits: { title: 'Resource Waits', probe: 'activity.resources', tables: ['waitCategories', 'waitTypes'], badge: 'rows' },
   fileIo: { title: 'Data File I/O', probe: 'activity.resources', tables: ['files'], badge: 'rows' },
   recentQueries: { title: 'Recent Expensive Queries', probe: 'activity.queries', tables: ['recentQueries'], badge: 'rows' },
-  activeQueries: { title: 'Active Expensive Queries', probe: 'activity.sessions', tables: ['activeQueries'], badge: 'rows' }
+  activeQueries: { title: 'Active Expensive Queries', probe: 'activity.sessions', tables: ['activeQueries'], badge: 'rows' },
+  tempdbMemory: { title: 'TempDB & Memory', probe: 'activity.memory', tables: ['tempdbSpace', 'tempdbSessions', 'memoryClerks'], badge: 'rows' }
 }
 /** Split view's panes on first open: Sessions beside Resource Waits. */
 export const defaultPanes = { primary: 'processes', secondary: 'waits' } as const satisfies { readonly primary: ActivityPane; readonly secondary: ActivityPane | 'none' }

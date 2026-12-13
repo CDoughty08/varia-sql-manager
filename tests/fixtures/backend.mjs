@@ -514,6 +514,8 @@ const explorerRows = {
   cryptographicProviders: () => [explorerObject({ kind: 'cryptographicProvider', name: 'Test EKM Provider' }, 'Test EKM Provider')],
   audits: () => [explorerObject({ kind: 'audit', name: 'LoginAudit' }, 'LoginAudit')],
   serverAuditSpecifications: () => [explorerObject({ kind: 'serverAuditSpecification', name: 'LoginAuditSpec' }, 'LoginAuditSpec')],
+  sqlServerLogs: () => serverErrorLogs.map((log, archive) => explorerObject({ kind: 'serverErrorLog', name: String(archive) },
+    `${archive === 0 ? 'Current' : `Archive #${archive}`}${log.date ? ` - ${log.date.slice(0, 16).replace('T', ' ')}` : ''}`)),
   integrationServicesCatalogs: () => [explorerObject({ kind: 'ssisCatalog', name: 'SSISDB' }, 'SSISDB', { hasChildren: true })],
   ssisFolders: () => [explorerObject({ kind: 'ssisFolder', name: 'Finance' }, 'Finance', { hasChildren: true })],
   ssisProjects: owner => [explorerObject({ kind: 'ssisProject', ssisFolder: owner.name, name: 'Loads' }, 'Loads', { hasChildren: true, sublabel: '(Deployed 2026-10-21 14:05)' })],
@@ -1432,6 +1434,13 @@ const fixtures = {
       print('third batch')], elapsedMs: 3, status: 'completedWithErrors',
     error: { code: 'SQL_ERROR', message: 'Msg 137, Level 15, State 2, Line 8\nMust declare the scalar variable.', batchNumber: 2, iteration: 1 }, completedBatches: 3, totalBatches: 3
   }),
+  // scripts/editor-smoke.mjs: Execute Current Statement (Ctrl+Shift+Enter) on a two-statement buffer returns 1 set instead of 2.
+  STMT_AT_CARET_: (id, params) => {
+    const sets = []
+    if (params.sql.includes('STMT_AT_CARET_FIRST')) sets.push({ columns: [column('stmt', 'nvarchar')], rows: [['STMT_AT_CARET_FIRST']] })
+    if (params.sql.includes('STMT_AT_CARET_SECOND')) sets.push({ columns: [column('stmt', 'nvarchar')], rows: [['STMT_AT_CARET_SECOND']] })
+    return summary(id, params.database, sets)
+  },
   // scripts/menus-smoke.mjs: Select Top 1000 Rows on dbo.Orders, a grid to select and copy, and a grid with a plan.
   SelectTopNRows: (id, params) => summary(id, params.database, [{ columns: [column('Id', 'int'), column('CustomerName', 'nvarchar')], rows: [['1', 'Contoso']] }]),
   MENUS_GRID_FIXTURE: (id, params) => summary(id, params.database, [{ columns: [column('Id', 'int'), column('', 'nvarchar'), column('Note', 'nvarchar')], rows: [['1', 'a', null], ['2', 'b', 'n2'], ['3', 'c', 'n3']] }], {
@@ -1488,7 +1497,7 @@ const fixtures = {
 function liveSubscribe(id, credit, params) {
   if (credit === undefined) return fail(id, 'INVALID_PARAMS', 'A live subscription is a stream: it needs credit.')
   const explorer = params.source === 'explorer' && Array.isArray(params.probes) && explorerStatus() !== undefined, ssis = params.source === 'ssis.catalog'
-  const operations = params.source === 'ssis.operations', agent = params.source === 'agent.jobs' || params.source === 'agent.history' || params.source === 'agent.errorLog' || params.source === 'agent.tree' || params.source === 'agent.overview'
+  const operations = params.source === 'ssis.operations', agent = params.source === 'agent.jobs' || params.source === 'agent.history' || params.source === 'agent.errorLog' || params.source === 'server.errorLog' || params.source === 'agent.tree' || params.source === 'agent.overview'
   if ((params.source !== 'debug.synthetic' && params.source !== 'activity' && !explorer && !ssis && !operations && !agent) || !Array.isArray(params.probes)) return fail(id, 'INVALID_PARAMS', 'Unknown live source.')
   if (!explorer && params.probes.some(probe => !(params.source === 'activity' ? liveProbes[probe.probe]?.source === 'activity' : ssis ? probe.probe === 'ssis.catalogProbe' : operations ? probe.probe === ssisOperationsProbe : agent ? liveProbes[probe.probe]?.source === params.source : syntheticProbes.includes(probe.probe)))) return fail(id, 'INVALID_PARAMS', 'The fake backend does not implement this probe.')
   if (explorer && !workbenchConnections.has(params.connectionId)) return fail(id, 'NOT_CONNECTED', 'Connect to a SQL Server first.')
@@ -1552,9 +1561,9 @@ function explorerSample(live, probe) {
 const fakeSessions = [
   { sessionId: 12, status: 'background', login: 'sa', database: 'master', command: 'LAZY WRITER', application: null, hostName: null, system: true },
   { sessionId: 57, status: 'sleeping · 1 open tran', login: 'app_orders', database: 'SalesDb', command: null, application: 'Orders.Api', hostName: 'APP-01', headBlocker: '1', blocking: '1', openTransactions: '1', loginTime: '2026-11-09 08:00:00.000', hostProcessId: '4100', lastBatch: 'BEGIN TRAN; UPDATE dbo.Orders SET Status = 2 WHERE OrderId = 1' },
-  { sessionId: 61, status: 'suspended', login: 'svc_reporting', database: 'SalesDb', command: 'SELECT', application: 'Power BI', hostName: 'BI-01', waitType: 'LCK_M_S', waitTimeMs: '41200', blockedBy: '57', openTransactions: '0', loginTime: '2026-11-09 08:01:00.000', hostProcessId: '5200' },
-  { sessionId: 66, status: 'running', login: 'app_billing', database: 'BillingDb', command: 'SELECT', application: 'Billing.Worker', hostName: 'APP-07', cpuRate: '812.5', openTransactions: '0', loginTime: '2026-11-09 08:02:00.000', hostProcessId: '6300' },
-  { sessionId: 95, status: 'sleeping', login: 'tester', database: 'master', command: null, application: 'Varia SQL Manager - Object Explorer', hostName: 'WS-01', varia: 'Varia Object Explorer', pool: true, openTransactions: '0', loginTime: '2026-11-09 08:03:00.000', hostProcessId: '7400' }
+  { sessionId: 61, status: 'suspended', login: 'svc_reporting', database: 'SalesDb', command: 'SELECT', application: 'Power BI', hostName: 'BI-01', waitType: 'LCK_M_S', waitTimeMs: '41200', blockedBy: '57', openTransactions: '0', loginTime: '2026-11-09 08:01:00.000', hostProcessId: '5200', connectionId: '11111111-1111-4111-8111-111111111161' },
+  { sessionId: 66, status: 'running', login: 'app_billing', database: 'BillingDb', command: 'SELECT', application: 'Billing.Worker', hostName: 'APP-07', cpuRate: '812.5', openTransactions: '0', loginTime: '2026-11-09 08:02:00.000', hostProcessId: '6300', connectionId: '11111111-1111-4111-8111-111111111166' },
+  { sessionId: 95, status: 'sleeping', login: 'tester', database: 'master', command: null, application: 'Varia SQL Manager - Object Explorer', hostName: 'WS-01', varia: 'Varia Object Explorer', pool: true, openTransactions: '0', loginTime: '2026-11-09 08:03:00.000', hostProcessId: '7400', connectionId: '11111111-1111-4111-8111-111111111195' }
 ]
 /** Sessions the fake Kill Process ended: they leave Sessions. */
 const killedSessions = new Set()
@@ -1593,6 +1602,35 @@ function activityDetails(params) {
     // tempdb's DMV needs VIEW SERVER STATE on the fake server: the section says why while the others show.
     sectionErrors: [{ section: 'tempdb', code: 'PERMISSION_DENIED', message: 'tempdb usage needs VIEW SERVER STATE.' }],
     ...params.locks ? { locks: [{ resourceType: 'KEY', database: row.database, mode: 'X', status: 'GRANT', count: 1 }] } : {}
+  }
+}
+function activitySessionPlan(params) {
+  const row = fakeSessionOf(params.sessionId)
+  if (!row) return { sessionId: params.sessionId, mode: params.mode, state: 'ended', elapsedMs: 2, note: `Session ${params.sessionId} has ended.` }
+  if (!sameLoginTime(row, params.loginTime) || (params.sqlConnectionId && row.connectionId && params.sqlConnectionId.toLowerCase() !== row.connectionId.toLowerCase())) {
+    return { sessionId: params.sessionId, mode: params.mode, state: 'changed', elapsedMs: 2, note: `Session ${params.sessionId} was reused by another connection.` }
+  }
+  if (row.command === null) {
+    return { sessionId: params.sessionId, mode: params.mode, state: 'noRequest', elapsedMs: 2, note: `Session ${params.sessionId} has no matching active request running right now.` }
+  }
+  const large = !!controlDirectory && existsSync(join(controlDirectory, 'activity-large-plan'))
+  const pad = large ? `<!-- ${'x'.repeat(8_500_000)} -->` : ''
+  const xml = `<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.564" Build="16.0.1000.6">${pad}<BatchSequence><Batch><Statements><StmtSimple StatementText="SELECT 1" StatementId="1" StatementCompId="1" StatementType="SELECT"><QueryPlan><RelOp NodeId="0" PhysicalOp="Constant Scan" LogicalOp="Constant Scan" EstimateRows="1" EstimatedTotalSubtreeCost="0.000001157" EstimateCPU="0.000001157" EstimateIO="0"><OutputList /><ConstantScan /></RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>`
+  return {
+    sessionId: row.sessionId, mode: params.mode, state: 'present', elapsedMs: large ? 24 : 3,
+    planXml: xml, source: params.mode === 'live' ? 'liveStatisticsXml' : 'queryPlan',
+    requestId: params.sqlRequestId ?? 0, database: row.database, xmlBytes: Buffer.byteLength(xml, 'utf8')
+  }
+}
+function activityBufferPoolSnapshot() {
+  const databases = [
+    { databaseId: 5, database: 'SalesDb', cachedMb: 256.5, dirtyMb: 12.25, cleanMb: 244.25, freeSpaceMb: 18.4, sharePercent: 64.1, pageCount: 32832 },
+    { databaseId: 6, database: 'BillingDb', cachedMb: 128.0, dirtyMb: 4.0, cleanMb: 124.0, freeSpaceMb: 9.2, sharePercent: 32.0, pageCount: 16384 },
+    { databaseId: 2, database: 'tempdb', cachedMb: 15.5, dirtyMb: 1.5, cleanMb: 14.0, freeSpaceMb: 2.1, sharePercent: 3.9, pageCount: 1984 }
+  ]
+  return {
+    databases, totalCachedMb: 400.0, totalDirtyMb: 17.75, totalFreeSpaceMb: 29.7, totalPages: 51200,
+    truncated: false, capturedAt: '2026-11-09T08:05:10.000+00:00', elapsedMs: 14
   }
 }
 function activityKill(params) {
@@ -1773,6 +1811,35 @@ function activityQueriesSample(live, probe, revision = revisionOf(probe)) {
   live.kept.set(probe.probe, kept)
   return { tables: [{ table: 0, descriptor: describe(result), revision, ...(retired ? { retired } : {}) }] }
 }
+const fakeTempdbSpace = [
+  { fileId: '1', fileName: 'tempdev', totalMb: '1024.00', allocatedMb: '384.00', userObjectsMb: '128.00', internalObjectsMb: '192.00', versionStoreMb: '64.00', freeMb: '640.00', usedPercent: '37.5' },
+  { fileId: '3', fileName: 'temp2', totalMb: '1024.00', allocatedMb: '256.00', userObjectsMb: '96.00', internalObjectsMb: '128.00', versionStoreMb: '32.00', freeMb: '768.00', usedPercent: '25.0' }
+]
+const fakeTempdbSessions = [
+  { sessionId: '66', login: 'app_billing', database: 'BillingDb', status: 'running', netMb: '144.00', userObjectsMb: '48.00', internalObjectsMb: '96.00', sessionAllocMb: '64.00', taskAllocMb: '96.00', hostName: 'APP-07', application: 'Billing.Worker' }
+]
+const fakeMemoryClerks = [
+  { type: 'MEMORYCLERK_SQLBUFFERPOOL', pagesMb: '400.00', sharePercent: '72.7', vmCommittedMb: '420.00', vmReservedMb: '1024.00', aweMb: '0.00', sharedCommittedMb: '0.00', nodes: '1' },
+  { type: 'CACHESTORE_SQLCP', pagesMb: '110.00', sharePercent: '20.0', vmCommittedMb: '110.00', vmReservedMb: '128.00', aweMb: '0.00', sharedCommittedMb: '0.00', nodes: '1' },
+  { type: 'MEMORYCLERK_SQLQUERYEXEC', pagesMb: '40.00', sharePercent: '7.3', vmCommittedMb: '40.00', vmReservedMb: '64.00', aweMb: '0.00', sharedCommittedMb: '0.00', nodes: '1' }
+]
+function activityMemorySample(live, probe, revision = revisionOf(probe)) {
+  const [spaceSpec, sessSpec, clerkSpec] = liveProbes['activity.memory'].tables
+  const results = [
+    sessionTableResult(spaceSpec, '', fakeTempdbSpace),
+    sessionTableResult(sessSpec, 'tdb', fakeTempdbSessions),
+    sessionTableResult(clerkSpec, 'clerk', fakeMemoryClerks)
+  ]
+  const tables = results.map((result, table) => {
+    const key = `${probe.probe}:${table}`, kept = live.kept.get(key) ?? []
+    kept.push(result.resultId)
+    const retired = kept.length > 2 ? [kept.shift()] : undefined
+    if (retired) stored.delete(retired[0])
+    live.kept.set(key, kept)
+    return { table, descriptor: describe(result), revision, ...(retired ? { retired } : {}) }
+  })
+  return { tables, status: [{ id: 'bufferPoolMb', value: 400 }] }
+}
 /** A sort update's re-sort, as LiveService.cs sends it: the probe's last sample again in its new sort (the fake rows are the
  *  same until the next sample), marked resorted, with only its tables; undefined for a probe without snapshot tables. */
 function resortSample(live, probe) {
@@ -1838,6 +1905,7 @@ function wakeLive(live) {
     else if (probe.probe === 'activity.sessions') samples.push({ ...sample, ...activitySessionsSample(live, probe) })
     else if (probe.probe === 'activity.resources') samples.push({ ...sample, ...activityResourcesSample(live, probe, sample.gap === 'baseline' || sample.gap === 'resumed') })
     else if (probe.probe === 'activity.queries') samples.push({ ...sample, ...activityQueriesSample(live, probe) })
+    else if (probe.probe === 'activity.memory') samples.push({ ...sample, ...activityMemorySample(live, probe) })
     else if (live.source === 'activity') samples.push(sample)
     else if (probe.probe === 'debug.synthetic.metrics') samples.push({ ...sample, metrics: [n, 50 + 50 * Math.sin(n / 4), sample.elapsedMs === undefined || sample.gap === 'resumed' ? null : (50 + 50 * Math.sin(n / 4)) * 1000 / Math.max(1, sample.elapsedMs)] })
     else if (probe.probe === ssisOperationsProbe && live.missing) errors.push({ probe: probe.probe, ...live.missing, retryInMs: 0, terminal: true })
@@ -1845,6 +1913,7 @@ function wakeLive(live) {
     else if (live.source === 'agent.jobs') samples.push({ ...sample, ...agentJobsSample(live, probe) })
     else if (live.source === 'agent.history') samples.push({ ...sample, ...agentHistorySample(live, probe) })
     else if (live.source === 'agent.errorLog') samples.push({ ...sample, ...agentErrorLogSample(live, probe) })
+    else if (live.source === 'server.errorLog') samples.push({ ...sample, ...serverErrorLogSample(live, probe) })
     else if (live.source === 'agent.tree') samples.push({ ...sample, status: agentTreeStatus() })
     else if (live.source === 'agent.overview') samples.push({ ...sample, ...agentOverviewSample(live, probe) })
     else if (probe.probe === 'debug.synthetic.status') samples.push({ ...sample, status: [{ id: 'phase', value: n % 2 === 0 ? 'even' : 'odd' }, { id: 'samples', value: n }] })
@@ -1974,7 +2043,7 @@ function liveUpdate(id, params) {
     if ((patch.view !== undefined || patch.filter !== undefined || patch.clear?.some(item => item === 'view' || item === 'filter')) && !probe.paused) probe.dueAt = Math.min(probe.dueAt, now)
   }
   for (const track of params.track ?? []) live.probes.get(track.probe)?.tracks.set(track.table, track)
-  if (params.args) live.args = live.source === 'ssis.operations' || live.source === 'agent.jobs' || live.source === 'agent.history' || live.source === 'agent.errorLog' || live.source === 'agent.overview' ? { ...params.args } : { ...live.args, ...params.args }
+  if (params.args) live.args = live.source === 'ssis.operations' || live.source === 'agent.jobs' || live.source === 'agent.history' || live.source === 'agent.errorLog' || live.source === 'server.errorLog' || live.source === 'agent.overview' ? { ...params.args } : { ...live.args, ...params.args }
   // New args read again at once, as the backend's Reread of every probe does.
   if (params.args) for (const probe of live.probes.values()) if (!probe.paused) probe.dueAt = Math.min(probe.dueAt, now)
   if (params.paused !== undefined) { if (live.paused && !params.paused) for (const probe of live.probes.values()) resume(probe); live.paused = params.paused }
@@ -2517,6 +2586,34 @@ function agentRecycleErrorLog() {
   return { steps: [{ status: 'done', title: 'Recycle the SQL Server Agent error log' }], messages: [], elapsedMs: 1 }
 }
 
+// SQL Server error logs (QOL-15): Current and one archive, ProcessInfo instead of numeric ErrorLevel.
+const serverErrorLogColumns = () => liveProbes['server.errorLog.read'].tables[0].columns.map(spec => ({ name: spec.name, dataType: spec.dataType, wire: 'text', nullable: true, ...spec.role ? { role: spec.role } : {} }))
+const serverErrorLogs = [
+  { date: '2026-11-22T14:35:00', rows: [
+    { date: '2026-11-22 14:35:00', processInfo: 'Server', message: 'SQL Server is now ready for client connections.', tone: null },
+    { date: '2026-11-22 14:36:10', processInfo: 'Logon', message: 'Error: 18456, Severity: 14, State: 8. Login failed for user.', tone: 'error' }] },
+  { date: '2026-11-10T08:00:00', rows: [{ date: '2026-11-10 08:00:00', processInfo: 'Server', message: 'SQL Server is terminating because of a system shutdown.', tone: null }] }
+]
+function serverErrorLogSample(live, probe) {
+  const args = live.args ?? {}
+  const text = args.text?.toLowerCase()
+  const rows = (args.logs ?? []).filter(archive => archive < serverErrorLogs.length).flatMap(archive => serverErrorLogs[archive].rows.map((row, place) => ({ ...row, archive, place })))
+    .filter(row => !text || row.message.toLowerCase().includes(text))
+    .sort((a, b) => b.date.localeCompare(a.date) || a.archive - b.archive)
+  const entries = storeResult({ columns: serverErrorLogColumns(), rows: rows.map(row => [row.date, row.archive === 0 ? 'Current' : `Archive #${row.archive}`, row.processInfo, row.message, `${row.archive}:${row.place}`, String(row.archive), row.tone]) }, 0)
+  live.revisions.push(entries.resultId)
+  live.serverErrorLogRevisions ??= []
+  live.serverErrorLogRevisions.push(entries.resultId)
+  const retired = live.serverErrorLogRevisions.length > 2 ? live.serverErrorLogRevisions.splice(0, live.serverErrorLogRevisions.length - 2) : []
+  for (const resultId of retired) { stored.delete(resultId); live.revisions.splice(live.revisions.indexOf(resultId), 1) }
+  return { tables: [{ table: 0, descriptor: describe(entries), revision: probe.samples, ...retired.length ? { retired } : {} }] }
+}
+function serverRecycleErrorLog() {
+  serverErrorLogs.unshift({ date: '2026-11-22T15:05:00', rows: [{ date: '2026-11-22 15:05:00', processInfo: 'Server', message: 'Attempting to cycle error log. This is an informational message only; no user action is required.', tone: null }] })
+  serverErrorLogs.splice(10)
+  return { steps: [{ status: 'done', title: 'Recycle the SQL Server error log' }], messages: [], elapsedMs: 1 }
+}
+
 function agentJobVerb(params) {
   const job = agentJobs.find(item => item.name === params.target.name)
   const refused = (code, message) => ({ steps: [], messages: [], elapsedMs: 1, error: { code, message, retryable: false } })
@@ -2707,6 +2804,30 @@ async function workbench(id, method, params, credit) {
         return respond(id, { index: 'ready', answers: params.requests.map(request => bigQueryLookup(request, tierMode)) })
       }
       return respond(id, { index: 'ready', answers: params.requests.map(sqlServerLookup) })
+    }
+    case 'language.resolveStatement': {
+      const sql = String(params?.sql ?? '')
+      const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+      const lines = sql.split(/\r?\n/)
+      const line = Math.max(1, Math.min(Number(params?.line) || 1, lines.length))
+      if (!sql.trim()) {
+        return respond(id, { dialect, found: false, preambleRanges: [], effectiveSql: '', lineMap: [], summary: 'No statement', notes: [] })
+      }
+      const lineText = lines[line - 1] ?? ''
+      const range = { startLine: line, startColumn: 1, endLine: line, endColumn: Math.max(1, lineText.length + 1), kind: 'SELECT' }
+      return respond(id, {
+        dialect,
+        found: true,
+        primaryRange: range,
+        preambleRanges: [],
+        batchRange: { startLine: 1, startColumn: 1, endLine: lines.length, endColumn: Math.max(1, (lines.at(-1) ?? '').length + 1), kind: 'BATCH' },
+        effectiveSql: lineText || sql,
+        lineMap: [{ effectiveStartLine: 1, sourceStartLine: line, lineCount: 1 }],
+        summary: `Line ${line}`,
+        notes: [],
+        isSingleQuery: true,
+        fallbackToBatch: false
+      })
     }
     case 'language.classifySafety': {
       const sql = String(params?.sql ?? '')
@@ -3010,7 +3131,8 @@ async function workbench(id, method, params, credit) {
       const principalId = params.authentication?.startsWith('entra')
         ? `entra:00000000-0000-4000-8000-000000000001:${account.slice(0, 8)}-${account.slice(8, 12)}-4${account.slice(13, 16)}-8${account.slice(17, 20)}-${account.slice(20, 32)}`
         : `sid:${account}`
-      const info = { id: crypto.randomUUID(), server: params.server, database: params.database || 'master', serverVersion: '16.0.fake', commandTimeout: params.advanced?.commandTimeout ?? 0, login, principalId, ...params.displayName ? { displayName: params.displayName } : {}, ...params.color ? { color: params.color } : {} }
+      const agentReady = await controlled('agent-node')
+      const info = { id: crypto.randomUUID(), server: params.server, database: params.database || 'master', serverVersion: '16.0.fake', commandTimeout: params.advanced?.commandTimeout ?? 0, login, principalId, ...agentReady ? { engineEdition: 3, linux: false } : {}, ...params.displayName ? { displayName: params.displayName } : {}, ...params.color ? { color: params.color } : {} }
       workbenchConnections.set(info.id, info)
       return respond(id, info)
     }
@@ -3371,6 +3493,7 @@ GO
       if (params.target?.kind === 'agentJob') return respond(id, agentJobVerb(params))
       if (params.action === 'deleteJobHistory') return respond(id, agentDeleteHistory(params))
       if (params.action === 'recycleAgentErrorLog') return respond(id, agentRecycleErrorLog())
+      if (params.action === 'recycleServerErrorLog') return respond(id, serverRecycleErrorLog())
       if (params.action === 'agentAlert' || params.action === 'agentOperator' || params.action === 'notifyOperator' || params.action === 'addRecommendedAlerts') return respond(id, agentObjectSave(params))
       for (const [step, percent] of [[0, 25], [0, 100], [0, 101], [1, 40]]) write(FrameKind.EVENT, id, 0, { type: 'action.progress', step, percent })
       return respond(id, { steps: [{ status: 'done', title: 'Drop the object' }], messages: [], elapsedMs: 1 })
@@ -3396,9 +3519,14 @@ GO
     case 'ssis.packageRuns': return ssisPackageRunsOf(id, params)
     case 'activity.details': return respond(id, activityDetails(params))
     case 'activity.kill': return respond(id, activityKill(params))
+    case 'activity.sessionPlan': return respond(id, activitySessionPlan(params))
+    case 'activity.bufferPoolSnapshot': return respond(id, activityBufferPoolSnapshot())
     // SQL Server Agent's capability read: a sysadmin on Windows with Agent XPs on, in no Agent role (sysadmin is dbo in msdb).
     case 'agent.historyMessage': return respond(id, agentHistoryMessage(params))
-    case 'agent.errorLogs': return respond(id, { logs: agentErrorLogs.map((log, archive) => ({ archive, date: log.date, bytes: log.rows.length * 120 })), archives: true, elapsedMs: 1 })
+    case 'agent.errorLogs': {
+      const list = params?.source === 'server' ? serverErrorLogs : agentErrorLogs
+      return respond(id, { logs: list.map((log, archive) => ({ archive, date: log.date, bytes: log.rows.length * 120 })), archives: true, elapsedMs: 1 })
+    }
     case 'agent.profile': return respond(id, { profile: { platform: 'windows', engineEdition: 3, msdbAccess: true, sysadmin: true, userRole: false, readerRole: false, operatorRole: false, purgeHistory: true, serverServices: true, sessions: true, alterAnyCredential: true, clustered: false, agentXps: true, databaseMailXps: false, databaseMail: true }, elapsedMs: 1 })
     case 'ssis.execute': return respond(id, ssisExecute(params))
     case 'query.execute': {

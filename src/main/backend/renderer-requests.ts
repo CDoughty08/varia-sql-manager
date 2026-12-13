@@ -88,7 +88,8 @@ export class RendererRequests {
  *  always find them; any other method is not cancellable by `requestId`. A connect or Load databases is, only when the
  *  dialog gave it one (`connectRequestId`, from its context). `language.complete`, `language.hover` and `language.lookup`
  *  are, only when their validated params carry a `requestId` (`languageRequestId`), so a non-waiting lookup never
- *  registers. Of the Activity Monitor's methods only Details is: Kill carries no requestId. */
+ *  registers. Of the Activity Monitor's methods, Details (`activity.details`), Plan Peek (`activity.sessionPlan`), and
+ *  Buffer Pool Snapshot (`activity.bufferPoolSnapshot`) are cancellable; Kill carries no requestId. */
 export function cancellableRequests<T>(
   method: string,
   channels: { readonly explorer: T; readonly scripting: T; readonly actions: T; readonly ssis: T; readonly activity: T; readonly connections: T; readonly language?: T },
@@ -96,12 +97,12 @@ export function cancellableRequests<T>(
   languageRequestId?: string
 ): T | undefined {
   if (method === 'connections.connect' || method === 'connections.databases' || method === 'connections.changePassword') return connectRequestId ? channels.connections : undefined
-  if (method === 'language.complete' || method === 'language.hover' || method === 'language.lookup') return languageRequestId ? channels.language : undefined
+  if (method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement') return languageRequestId ? channels.language : undefined
   // explorer.indexStatus carries no requestId: it is a quick read with nothing to stop. explorer.search.more and
   // explorer.search.close are driven by searchId (closed explicitly via explorer.search.close, never varia:explorer-cancel).
   // The saved index's and index limit methods are main's own. bigquery.properties shares varia:explorer-cancel with Peek/Details.
   return (method === 'bigquery.properties' || (method.startsWith('explorer.') && method !== 'explorer.indexStatus' && method !== 'explorer.search.more' && method !== 'explorer.search.close' && method !== 'explorer.index.setMemoryLimit' && !method.startsWith('explorer.indexStore.'))) ? channels.explorer : method === 'scripting.script' ? channels.scripting : method.startsWith('actions.') ? channels.actions
-    : method.startsWith('ssis.') ? channels.ssis : method === 'activity.details' ? channels.activity : undefined
+    : method.startsWith('ssis.') ? channels.ssis : (method === 'activity.details' || method === 'activity.sessionPlan' || method === 'activity.bufferPoolSnapshot') ? channels.activity : undefined
 }
 
 /** The Connect dialog's requests: few run at once (one connect and one Load databases per dialog). */

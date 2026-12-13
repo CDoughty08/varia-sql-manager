@@ -101,6 +101,7 @@ View
   Activity &Monitor  +++-
   I&ntegration Services Operations  -+++
   Jo&b Activity Monitor  -+++
+  Flee&t Job Activity Monitor  ----
   ---
   T&heme >
     &Color Theme…  ++++
@@ -139,6 +140,7 @@ Query
   Change &Database…  Ctrl+U  -+--
   ---
   E&xecute  F5  ++--
+  Exec&ute Current Statement  Ctrl+Shift+Enter  ++--
   &Cancel Executing Query  Alt+Pause  --+-
   &Parse  Ctrl+F5  -+--
   &Include Actual Execution Plan  Ctrl+M [ ]  ++--

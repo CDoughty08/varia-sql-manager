@@ -87,15 +87,15 @@ internal static class AgentListings
     ];
 
     /// <summary>The listings that read through <see cref="AgentReader"/> rather than catalog SQL.</summary>
-    public static readonly IReadOnlyList<string> ReaderLists = ["agentErrorLogs"];
+    public static readonly IReadOnlyList<string> ReaderLists = ["agentErrorLogs", "serverErrorLogs"];
 
     /// <summary>An error log row: keyed by archive number (0 is Current), labelled as SSMS does.</summary>
-    public static ExplorerNode ErrorLog(RowContext context, int archive, object? date)
+    public static ExplorerNode ErrorLog(RowContext context, int archive, object? date, string kind = "agentErrorLog")
     {
         // The Log File Viewer's Select logs labels its rows from the same parse (ActionService.ErrorLogTime); text that does not parse shows no time.
         var when = Varia.Backend.Actions.ActionService.ErrorLogTime(date)?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         var label = (archive == 0 ? "Current" : "Archive #" + archive.ToString(CultureInfo.InvariantCulture)) + (when is null ? "" : " - " + when);
-        return ExplorerQueries.Node(context, new ObjectRefDto("agentErrorLog", Name: archive.ToString(CultureInfo.InvariantCulture)), label, hasChildren: false);
+        return ExplorerQueries.Node(context, new ObjectRefDto(kind, Name: archive.ToString(CultureInfo.InvariantCulture)), label, hasChildren: false);
     }
 
     /// <summary>An Agent read's failure as the node's error value; a code Object Explorer does not declare (an unexpected result
@@ -131,10 +131,13 @@ internal sealed partial class ExplorerService
         return (role, result.Error);
     }
 
-    /// <summary>The Error Logs folder: <c>xp_enumerrorlogs 2</c> through <see cref="AgentReader"/> on the Object Explorer pool under
-    /// the tree's gates, every archive in number order (at most the catalogue's listRows, a handful in practice), in one page.</summary>
+    /// <summary>The Error Logs / SQL Server Logs folder: <c>xp_enumerrorlogs 2</c> (Agent) or <c>xp_enumerrorlogs 1</c> (SQL Server)
+    /// through <see cref="AgentReader"/> on the Object Explorer pool under the tree's gates, every archive in number order, in one page.</summary>
     private async Task<ExplorerChildrenResult> AgentErrorLogsAsync(ExplorerRequest request, ExplorerProfile profile, List<ExplorerNode> nodes, CancellationToken token)
     {
+        var isServer = request.List == "serverErrorLogs";
+        var statement = isServer ? AgentSql.ServerErrorLogs : AgentSql.ErrorLogs;
+        var kind = isServer ? "serverErrorLog" : "agentErrorLog";
         var context = new RowContext(catalog, profile, null, request.Object);
         var gate = gates.GetOrAdd(request.ConnectionId, _ => new SemaphoreSlim(Options.PerConnection));
         await gate.WaitAsync(token);
@@ -146,18 +149,18 @@ internal sealed partial class ExplorerService
             await using var connection = host.Connection(request.ConnectionId, null);
             await OpenBoundedAsync(connection, budget.Token);
             using var globalLease = await globalGate.WaitAsync(request.ConnectionId, budget.Token);
-            var (results, errors) = await (Options.AgentReader ?? new AgentReader()).ReadAsync(connection, CatalogSql.Prologue, [AgentSql.ErrorLogs], (_, _) => null, budget.Token);
+            var (results, errors) = await (Options.AgentReader ?? new AgentReader()).ReadAsync(connection, CatalogSql.Prologue, [statement], (_, _) => null, budget.Token);
             // Where xp_enumerrorlogs returns no list (SQL Server on Linux), the current log still exists: Current alone.
             if (errors is [{ Code: "NOT_SUPPORTED" }])
             {
-                nodes.Add(AgentListings.ErrorLog(context, 0, null));
+                nodes.Add(AgentListings.ErrorLog(context, 0, null, kind));
                 return new(nodes, 0, Total: nodes.Count);
             }
-            if (errors.Count > 0) return new(nodes, 0, Error: AgentListings.From(errors[0]));
-            var logs = results[AgentSql.ErrorLogs.Id];
+            if (errors.Count > 0) return new(nodes, 0, Error: AgentListings.From(isServer ? ServerLogReader.NormalizeError(errors[0]) : errors[0]));
+            var logs = results[statement.Id];
             foreach (var row in logs.Rows.Select(row => (Archive: Convert.ToInt32(logs.Value(row, "Archive #"), CultureInfo.InvariantCulture), Date: logs.Value(row, "Date"))).OrderBy(row => row.Archive))
-                nodes.Add(AgentListings.ErrorLog(context, row.Archive, row.Date));
-            // Agent keeps at most 99 archives, far under the read's cap.
+                nodes.Add(AgentListings.ErrorLog(context, row.Archive, row.Date, kind));
+            // SQL Server and Agent keep at most 99 archives, far under the read's cap.
             return new(nodes, 0, Total: nodes.Count);
         }
         catch (TimeoutException)
@@ -166,7 +169,7 @@ internal sealed partial class ExplorerService
         }
         catch (Exception error) when (error is OperationCanceledException or SqlException && budget.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            return new(nodes, 0, Error: new("TIMEOUT", "Listing SQL Server Agent's error logs took longer than "
+            return new(nodes, 0, Error: new("TIMEOUT", (isServer ? "Listing SQL Server's error logs took longer than " : "Listing SQL Server Agent's error logs took longer than ")
                 + Math.Ceiling(Options.Budget.TotalSeconds).ToString(CultureInfo.InvariantCulture) + " seconds. Refresh to retry.", true));
         }
         catch (SqlException error) when (!token.IsCancellationRequested) { return new(nodes, 0, Error: ExplorerErrors.From(error, ErrorPhase.Statement, Subject(request), null)); }

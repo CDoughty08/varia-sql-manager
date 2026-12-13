@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, pane, dockPopoutBack, popoutTabs, queryServer, resultGrid,
+  activeDocument, documentTabId, gridCell, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
   shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -151,7 +151,7 @@ try {
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark')
   for (const name of ['Text Editor', 'Transact-SQL', 'Query Execution', 'Query Results', 'SQL Server Object Explorer']) await node(name).click()
   expect(await treeNames()).toEqual([
-    'Environment', '  General', '  AutoRecover', '  Documents', '  Fonts and Colors', '  Shortcuts', '  Product Updates', '  Live Data', '  Object Explorer', '  Network', '  Connections', '  Query History', 'Text Editor', '  General', '  Editor Tab and Status Bar', '  Transact-SQL', '    General', '    IntelliSense', '    Tabs', '  GoogleSQL', '  Monaco Advanced', 'Query Execution', '  SQL Server', '    General', '    Advanced', '  BigQuery', '  Safety & Guardrails',
+    'Environment', '  General', '  AutoRecover', '  Documents', '  Fonts and Colors', '  Shortcuts', '  Product Updates', '  Live Data', '  Object Explorer', '  Network', '  Connections', '  Query History', 'Text Editor', '  General', '  Editor Tab and Status Bar', '  Transact-SQL', '    General', '    IntelliSense', '    Tabs', '  GoogleSQL', '  Monaco Advanced', 'Query Execution', '  General', '  SQL Server', '  BigQuery', '  Safety & Guardrails',
     'Query Results', '  SQL Server', '    Results to Grid', '  BigQuery', 'SQL Server Object Explorer', '  Commands', '  Scripting', 'Activity Monitor',
     'SQL Server Integration Services'
   ])
@@ -377,7 +377,7 @@ try {
 
   // 4. OK refuses an out-of-range value, shows why and focuses the field; Cancel discards a draft across pages.
   await openOptions()
-  await node('Query Execution').click()
+  await showPage('Query Execution', 'SQL Server')
   const validBorder = await field('Execution time-out').evaluate(element => getComputedStyle(element).borderTopColor)
   await field('Execution time-out').fill('99999')
   await showPage('Text Editor', 'Transact-SQL', 'Tabs')
@@ -630,26 +630,43 @@ try {
     await expect.poll(fileMenuKeys).toBe('Shift+F9')
     await opens(page, () => editor().focus(), 'Control+n', 0)
     await opens(page, () => editor().focus(), 'Shift+F9', 1)
-    // A popout routes keys through the same rules: Shift+F9 in the Results window opens a query in the main window.
+    // Check Shift+F9 with focus in a Results grid and in Object Explorer, each in its own window.
     await toolbarButton(page, 'Connect').click()
     const { window: popoutConnectWin, dialog: popoutConnectDialog } = await connectDialogWindow(application)
     await popoutConnectDialog.getByLabel('Server Name', { exact: true }).fill('server-a')
     await popoutConnectDialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
     await submitConnect(popoutConnectWin, popoutConnectDialog)
+    await expect(queryServer(page)).not.toHaveValue('')
+    const documentId = await documentTabId(activeDocument(page))
     await editor().focus()
-    await page.keyboard.press('Control+A')
+    await page.keyboard.press('ControlOrMeta+A')
     await page.keyboard.insertText('SELECT 1')
     await page.keyboard.press('F5')
-    await expect(pane(page, 'results')).toBeVisible()
-    const popped = application.waitForEvent('window', { timeout: 30000 })
-    await movePane(page, 'results', 'window')
-    const results = await popped
-    results.setDefaultTimeout(15000)
+    const rows = target => resultGrid(outputPane(target, { panel: 'results', documentId }))
+    await expect(gridCell(rows(page), 0, 0)).toBeVisible()
+    const [results] = await Promise.all([application.waitForEvent('window', { timeout: 30000 }), movePane(page, 'results', 'window')])
     results.on('pageerror', error => failures.push(error.message))
-    await expect(popoutTabs(results)).toBeVisible()
-    await opens(results, () => resultGrid(results).click(), 'Shift+F9', 1)
+    await expect(popoutTab(results, 'results')).toHaveAttribute('aria-selected', 'true')
+    await opens(results, async () => {
+      await results.bringToFront()
+      await gridCell(rows(results), 0, 0).click()
+      await expect(rows(results)).toBeFocused()
+    }, 'Shift+F9', 1)
     await dockPopoutBack(results)
-    await expect(pane(page, 'results')).toBeVisible()
+    await expect(explorerTree(page)).toBeVisible()
+    const popped = application.waitForEvent('window', { timeout: 30000 })
+    await movePane(page, 'explorer', 'window')
+    const explorer = await popped
+    explorer.setDefaultTimeout(15000)
+    explorer.on('pageerror', error => failures.push(error.message))
+    await expect(popoutTab(explorer, 'explorer')).toHaveAttribute('aria-selected', 'true')
+    await opens(explorer, async () => {
+      await explorer.bringToFront()
+      await explorerTree(explorer).focus()
+      await expect(explorerTree(explorer)).toBeFocused()
+    }, 'Shift+F9', 1)
+    await dockPopoutBack(explorer)
+    await expect(explorerTree(page)).toBeVisible()
 
     // Import refuses a file that is not a shortcuts file, and says nothing changed.
     const notShortcuts = join(control, 'not-shortcuts.json')
@@ -687,7 +704,7 @@ try {
   expect((await readdir(workbenchProfile(profile))).filter(name => /^settings\.json\.invalid-[0-9a-f-]{36}\.json$/.test(name))).toHaveLength(1)
   expect(await stored()).toEqual({ version: 1, values: { 'queryExecution.executionTimeout': 30 } })
   await openOptions()
-  await node('Query Execution').click()
+  await showPage('Query Execution', 'SQL Server')
   await expect(field('Execution time-out')).toHaveValue('30')
   await pressToClose(options, 'Escape')
   await closed()

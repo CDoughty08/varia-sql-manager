@@ -755,8 +755,8 @@ try {
   const tree = explorerTree(page)
   const loads = async () => (await calls()).filter(call => call.method === 'explorer.children').map(call => [call.params.connectionId === idA ? 'a' : 'b', call.params.node.type === 'folder' ? call.params.node.folder : call.params.node.object.kind])
   expect(await loads()).toEqual([['a', 'server'], ['b', 'server']])
-  await expect.poll(() => explorerLines(page)).toEqual(['1 server-a [true]', '2 Databases [false]', '2 Security [false]', '2 Server Objects [false]', '2 Integration Services Catalogs [false]',
-    '1 server-b [true]', '2 Databases [false]', '2 Security [false]', '2 Server Objects [false]', '2 Integration Services Catalogs [false]'])
+  await expect.poll(() => explorerLines(page)).toEqual(['1 server-a [true]', '2 Databases [false]', '2 Security [false]', '2 Server Objects [false]', '2 Management [false]', '2 Integration Services Catalogs [false]',
+    '1 server-b [true]', '2 Databases [false]', '2 Security [false]', '2 Server Objects [false]', '2 Management [false]', '2 Integration Services Catalogs [false]'])
   // The keyboard: one tab stop whose active descendant is the selected row; arrows, Home and End move, Right and Left
   // expand and step in and out, Enter toggles, Numpad minus and plus collapse and expand, and typing selects by name.
   const selectedLabel = () => tree.evaluate((element, label) => element.querySelector('#' + CSS.escape(element.getAttribute('aria-activedescendant') ?? ''))?.querySelector(label)?.textContent ?? null, part.explorerLabel)

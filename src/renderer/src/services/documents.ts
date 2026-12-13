@@ -49,7 +49,7 @@ interface DocumentEntry {
   syncing?: boolean
 }
 /** A text document opened from a value: its tab name, its text, and what it holds. */
-export interface TextDocument { readonly name: string; readonly text: string; readonly kind: Exclude<DocumentKind, 'sql'>; readonly file?: QueryDocument['file']; readonly eol?: LineEnding }
+export interface TextDocument { readonly name: string; readonly text: string; readonly kind: Exclude<DocumentKind, 'sql'>; readonly file?: QueryDocument['file']; readonly eol?: LineEnding; readonly connectionId?: string; readonly database?: string }
 export interface OpenMultiQueryOptions {
   readonly mode: 'same' | 'cross'
   readonly targets: readonly MultiDocumentTarget[]
@@ -702,7 +702,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   newQuery(sql = '', name?: string, connectionId: string | null = this.active?.connectionId ?? null, database?: string, unsaved = false, provider?: ProviderId): QueryDocument {
     const conn = connectionId ?? undefined
     const inheritActiveDb = connectionId === undefined || (conn !== undefined && conn === this.active?.connectionId)
-    const db = database ?? (inheritActiveDb ? (this.active?.database || this.defaultDatabase(conn)) : (provider === 'bigquery' ? '' : this.defaultDatabase(conn)))
+    const fallbackDb = conn ? this.defaultDatabase(conn) : (provider === 'bigquery' ? '' : 'master')
+    const db = database ?? (inheritActiveDb ? (this.active?.database || fallbackDb) : (provider === 'bigquery' ? '' : fallbackDb))
     return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, db, conn, unsaved, undefined, undefined, provider)
   }
   /** `eol` is an opened file's line ending: the model takes it, normalizing a file whose line endings were mixed. */
@@ -809,7 +810,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
    */
   openText(o: TextDocument): QueryDocument {
     const first = chunkEnd(o.text, 0, gridLimits.documentFirstChunk)
-    const document = this.add(o.name, o.text.slice(0, first), '', undefined, false, o.file, o.kind, o.text.length > gridLimits.documentBracketChars, o.eol)
+    const document = this.add(o.name, o.text.slice(0, first), o.database ?? '', o.connectionId, false, o.file, o.kind, o.text.length > gridLimits.documentBracketChars, o.eol)
     if (first < o.text.length) this.fill(document.id, o.text, first)
     return document
   }

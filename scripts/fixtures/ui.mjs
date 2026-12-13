@@ -71,6 +71,10 @@ export const part = {
   tabIcon: '.tab-icon',
   // Query output
   outputPanel: 'section[data-output-panel]',
+  outputSash: `${sqlScope} .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash:not(.dv-disabled, .editor-groups-root *)`,
+  /** Include CSS-hidden and detached-from-drawer Monaco instances, excluding only the Messages viewer. */
+  nonMessageEditors: '.monaco-editor[role="code"]:not([data-messages-editor] *)',
+  previewEditor: '.cell-preview-panel .monaco-editor[role="code"]',
   outputAnnouncer: '[data-output-announcer]',
   resultsSearchIcon: '.results-search-icon',
   /** The results search box's count, drawn only: the toolbar's live region says the settled count (resultsSearchAnnouncer). */
@@ -325,12 +329,14 @@ export const gridPart = {
   strip: '.rg-strip',
   overlay: '.rg-overlay',
   head: '.rg-head',
+  headPin: '.rg-head-pin',
   corner: '.rg-corner',
   columnHeader: '.rg-ch',
   /** The SQL type after a header's name, drawn only (screen readers read it in the tooltip). */
   columnType: '.rg-ct',
   selectedColumnHeader: '.rg-ch.sel',
   row: '[role="rowgroup"] > [role="row"]',
+  pinRow: '.rg-pin-row',
   rowHeader: '[role="rowheader"]',
   /** The drawn row numbers (screen readers read each row's own header instead). */
   rowNumber: '.rg-rn',
@@ -495,7 +501,7 @@ const reportMs = 5000
  * content was (workbenchPanes), so a launch that never shows its panels names the cause instead of only "hidden".
  */
 export async function expectEditorShown(page, { timeout = 30000 } = {}) {
-  try { await expect(page.locator('.monaco-editor[role=code]')).toBeVisible({ timeout }) } catch (error) {
+  try { await expect(editorSurface(page)).toBeVisible({ timeout }) } catch (error) {
     let timer
     const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${reportMs / 1000} s`)), reportMs) })
     const panes = await Promise.race([workbenchPanes(page), late])
@@ -540,10 +546,19 @@ export const documentTab = (page, name) => documentTabs(page).getByRole('tab', n
 /** The active document's tab: the tab its group shows, in the active group (each group has a tab strip and a selected tab). */
 export const activeDocument = page => page.locator(part.activeEditorGroup).getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab', { selected: true })
 export const activeDocumentName = page => activeDocument(page).getAttribute('aria-label')
+/** Capture before switching tabs or windows. The ID stays with a document across renames, splits and moves. */
+export const documentTabId = async tab => {
+  const id = await tab.evaluate(element => element.querySelector('[data-tab-id]')?.dataset.tabId)
+  if (!id) throw new Error('Expected a document tab with a non-empty data-tab-id.')
+  return id
+}
+const tabIdSelector = id => `[data-tab-id="${id.replace(/["\\]/g, '\\$&')}"]`
 /** The editor groups in order, and the tabs of one. */
 export const editorGroups = page => page.locator(part.editorGroup)
-/** The editor group showing a particular query. Query editors stay in the main window. */
-export const editorGroupForDocument = (page, name) => page.getByRole('region', { name: `Editor group: ${name}`, exact: true })
+/** The group showing this document in the given window. Pass { id } when two tabs share a name. */
+export const editorGroupForDocument = (page, document) => typeof document === 'string'
+  ? page.getByRole('region', { name: `Editor group: ${document}`, exact: true })
+  : editorGroups(page).filter({ has: documentTabs(page).getByRole('tab', { selected: true }).locator(tabIdSelector(document.id)) })
 export const editorGroupTabs = group => group.getByRole('tablist', { name: 'Query documents', exact: true }).getByRole('tab')
 export const editorGroupSash = (page, orientation = 'horizontal') =>
   page.locator(part.editorArea).locator(`.dv-split-view-container.dv-${orientation} > .dv-sash-container > .dv-sash:not(.dv-disabled)`)
@@ -612,9 +627,11 @@ export const readOnlyMark = scope => scope.getByRole('img', { name: 'Read-only',
 export const executingMark = scope => scope.getByRole('img', { name: 'Executing', exact: true })
 /** A tab's kind icon, drawn before its name and named by the kind: Transact-SQL, XML document, JSON document, Execution plan or Table Designer. */
 export const kindIcon = (tab, kind) => tab.getByRole('img', { name: kind, exact: true })
-export const editorTextbox = page => page.locator('.monaco-editor [role="textbox"]:not([data-messages-editor] *)')
-export const editorViewLines = page => page.locator('.monaco-editor .view-lines:not([data-messages-editor] *)')
-export const editorFindWidget = page => page.locator('.monaco-editor .find-widget:not([data-messages-editor] *)')
+/** A Monaco view in the given window, group or document, excluding output viewers (Cell Preview and Messages). */
+export const editorSurface = scope => scope.locator('.monaco-editor[role="code"]:not([data-messages-editor] *, .cell-preview-panel *)')
+export const editorTextbox = scope => editorSurface(scope).locator('[role="textbox"]')
+export const editorViewLines = scope => editorSurface(scope).locator('.view-lines')
+export const editorFindWidget = scope => editorSurface(scope).locator('.find-widget')
 export const editorText = page => editorViewLines(page).innerText()
 /**
  * The boxes around the query editor that are scrolled or can be, each as `tag.class by N` (asked to scroll 200 pixels
@@ -651,8 +668,6 @@ export const editorSlotMismatches = page => page.locator(part.editorPane).evalua
 })
 /** The query editor's rendered lines (one each, whatever their text). */
 export const editorLines = page => editorViewLines(page).locator('.view-line')
-/** A real Monaco editor view, excluding detached overflow widget hosts and the read-only Messages Monaco viewer. */
-export const editorSurface = scope => scope.locator('.monaco-editor[role="code"]:not([data-messages-editor] *)')
 export const editorOverflowHosts = scope => scope.locator('.editor-overflow-widgets')
 export const editorHover = (scope, contents) => scope.locator('.monaco-hover').filter({ hasText: contents })
 /** Rendered Monaco marker spans, including the SVG underline paint applied by Monaco's theme. */
@@ -666,7 +681,7 @@ export const suggestionOption = (scope, label) => {
   return scope.getByRole('listbox', { name: 'Suggest', exact: true }).getByRole(process.platform === 'win32' ? 'listitem' : 'option', { name })
 }
 /** The text of the active editor group's editor, where several groups each show a query. */
-export const activeGroupEditorText = page => page.locator(part.activeEditorGroup).locator('.monaco-editor .view-lines').innerText()
+export const activeGroupEditorText = page => editorText(page.locator(part.activeEditorGroup))
 /** The lines Monaco draws in the editor inside `scope`: a Peek card's or Peek tab's read-only definition editor. */
 export const editorTextIn = scope => scope.locator('.monaco-editor .view-lines').innerText()
 /** The active group's query editor text, where a Peek tab in the same group has a Monaco editor of its own. */
@@ -780,10 +795,15 @@ export async function dockQueryPopoutBack(page) {
 // Query output
 
 // Dockview names its active group's region after the panel too, so a panel's own region is its section.
-/** The output panels showing (Results, Messages, Execution plan): in the default layout, the one their group shows. */
-export const outputPane = page => page.locator(part.outputPanel).filter({ visible: true })
-/** One output panel, shown or not: results, messages or plan. */
-export const outputPanel = (page, id) => page.locator(`${part.outputPanel}[data-output-panel="${id}"]`)
+/** One panel, shown or not. Use the document's tab ID to wait for the shared dock to show its output. */
+export const outputPanel = (scope, id, documentId) => {
+  const selector = part.outputPanel + (id === undefined ? '' : `[data-output-panel="${id}"]`) + (documentId === undefined ? '' : tabIdSelector(documentId))
+  // Callers can pass a panel itself to outputStatus, resultTabs, the sizing helpers, etc.
+  const panels = scope.locator(selector)
+  return typeof scope.page === 'function' ? panels.or(scope.and(scope.page().locator(selector))) : panels
+}
+/** The visible panels in this window or dock. Narrow to a specific panel when several are visible. */
+export const outputPane = (scope, { panel, documentId } = {}) => outputPanel(scope, panel, documentId).filter({ visible: true })
 /** The tabs of the output panels showing, each panel's toolbar listing the output panels of its group. */
 export const outputViews = page => page.getByRole('tablist', { name: 'Query output views', exact: true })
 export const outputView = (page, name) => outputViews(page).getByRole('tab', named(name))
@@ -1268,6 +1288,13 @@ export const ssisPage = frame => frame.locator(part.ssisPage)
 export const activityBanner = frame => frame.locator(part.activityBanner)
 export const bannerGlyph = banner => banner.locator(':scope > .codicon')
 export const tileCaptions = frame => frame.locator(part.tileCaption)
+/** TempDB & Memory pane toolbar, grids, and manual Buffer Pool state surface. */
+export const tempdbMemoryTools = frame => frame.getByRole('toolbar', { name: 'TempDB and Memory views', exact: true })
+export const tempdbFilesGrid = frame => frame.getByRole('grid', { name: /^TempDB Files/ })
+export const tempdbSessionsGrid = frame => frame.getByRole('grid', { name: /^TempDB Sessions/ })
+export const memoryClerksGrid = frame => frame.getByRole('grid', { name: /^Memory Clerks/ })
+export const bufferPoolGrid = frame => frame.getByRole('grid', { name: /^Buffer Pool by Database/ })
+export const bufferPoolSurface = frame => frame.locator('[data-activity-buffer-pool]')
 
 // Menus and the quick input
 
@@ -1324,6 +1351,11 @@ export async function chooseJamMoreAction(page, frame, name) {
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await jamMenu(page, 'More actions').getByRole('menuitem', named(name)).click()
 }
+export const jamSuspendChip = (frame, count) => jamToolbar(frame).getByRole('button', { name: `Suspended (${count}) maintenance snapshots`, exact: true })
+export const jamSuspendDialog = page => page.getByRole('dialog', { name: 'Suspend Jobs for Maintenance', exact: true })
+export const jamSuspendPopover = page => page.getByRole('dialog', { name: 'Maintenance suspend snapshot', exact: true })
+export const fleetToolbar = frame => frame.getByRole('toolbar', { name: 'Fleet job actions', exact: true })
+export const fleetServerChips = frame => frame.getByRole('group', { name: 'Filter by server', exact: true })
 
 /** Where a PropertyField control's focus ring ends (its outline drawn outside it, if any) and where the field's note starts, in px from the top. */
 export const fieldRingAndNote = control => control.evaluate(element => {
@@ -1339,3 +1371,9 @@ export const tabStudioGroups = scope => scope.locator(part.tabStudioGroups)
 export const tabStudioTabIcon = scope => scope.locator(part.tabStudioTabIcon)
 export const tabStudioTabEnvironment = scope => scope.locator(part.tabStudioTabEnvironment)
 export const sqlEditorGroups = page => page.locator(part.sqlEditorGroups)
+
+// Object / Schema Diff document (QOL-14).
+export const objectDiffDocument = page => page.locator('[data-object-diff]')
+export const objectDiffToolbar = page => page.getByRole('toolbar', { name: 'Object diff actions', exact: true })
+export const objectDiffSide = (page, side) => objectDiffDocument(page).locator(`[data-diff-side="${side}"]`)
+export const objectDiffEditor = page => objectDiffDocument(page).locator('.monaco-diff-editor')

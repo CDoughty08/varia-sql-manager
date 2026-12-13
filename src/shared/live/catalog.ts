@@ -159,12 +159,12 @@ const ssisWatchedSeries: readonly LiveSeriesSpec[] = Array.from({ length: ssisLi
   ssisWatchedFields.map((field): LiveSeriesSpec => ({ id: `exec${slot}${field}`, unit: 'count', label: `Watched execution ${slot + 1}: ${field}`, counter: 'gauge' }))
 ).flat()
 
-export const liveSourceIds = ['debug.synthetic', 'activity', 'explorer', 'ssis.catalog', 'ssis.operations', 'ssis.execution', 'ssis.explorer', 'ssis.watched', 'query.plan', 'agent.jobs', 'agent.history', 'agent.errorLog', 'bigquery.jobs', 'agent.tree', 'agent.overview', 'bigquery.explorer'] as const
+export const liveSourceIds = ['debug.synthetic', 'activity', 'explorer', 'ssis.catalog', 'ssis.operations', 'ssis.execution', 'ssis.explorer', 'ssis.watched', 'query.plan', 'agent.jobs', 'agent.history', 'agent.errorLog', 'server.errorLog', 'bigquery.jobs', 'agent.tree', 'agent.overview', 'bigquery.explorer'] as const
 export type LiveSourceId = typeof liveSourceIds[number]
 export const liveProbeIds = [
   'debug.synthetic.metrics', 'debug.synthetic.table', 'debug.synthetic.status', 'debug.synthetic.grid', 'debug.synthetic.log', 'debug.synthetic.wide', ...activityLiveProbes,
   'explorer.databases', 'explorer.progress', 'explorer.agent', 'explorer.availability', 'ssis.catalogProbe', 'ssis.operations.list', 'ssis.execution.live', 'ssis.explorer.status', 'ssis.watched.runs', 'query.plan.operators',
-  'explorer.agentService', 'agent.jobs.list', 'agent.jobs.service', 'agent.jobs.watched', 'agent.history.list', 'agent.errorLog.read', 'bigquery.jobs.list', 'agent.treeProbe', 'agent.overview.read',
+  'explorer.agentService', 'agent.jobs.list', 'agent.jobs.service', 'agent.jobs.watched', 'agent.history.list', 'agent.errorLog.read', 'server.errorLog.read', 'bigquery.jobs.list', 'agent.treeProbe', 'agent.overview.read',
   'explorer.bigquery'
 ] as const
 export type LiveProbeId = typeof liveProbeIds[number]
@@ -218,6 +218,10 @@ export const liveSources: { readonly [S in LiveSourceId]: LiveSourceSpec } = {
     id: 'agent.errorLog', label: 'SQL Server Agent error logs', scope: 'server', testOnly: false, probes: ['agent.errorLog.read'], hidden: 'pause',
     description: `SQL Server Agent's error logs (docs/sql-server-agent.md, Log File Viewer), sysadmin only, read on the server pool (" - Activity Monitor": READ UNCOMMITTED, LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW) opened in master through master's own error log readers (AgentReader, linted by AgentSql.LintRead). The Log File Viewer opens one view per document while a log is checked; hidden views pause. Args: the checked logs by archive number (logs), the date window in days and a message text.`
   },
+  'server.errorLog': {
+    id: 'server.errorLog', label: 'SQL Server error logs', scope: 'server', testOnly: false, probes: ['server.errorLog.read'], hidden: 'pause',
+    description: `SQL Server's own error logs (docs/sql-server-agent.md, Log File Viewer), including SQL Server Express and Managed Instance (gated off Azure SQL Database), read on the server pool (" - Activity Monitor": READ UNCOMMITTED, LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW) opened in master through master's own error log readers (xp_readerrorlog log type 1, or sp_readmierrorlog on Managed Instance; AgentReader, linted by AgentSql.LintRead). The Log File Viewer opens one view per document while a SQL Server log is checked; hidden views pause. Args: the checked logs by archive number (logs), the date window in days and a message text.`
+  },
   'agent.tree': {
     id: 'agent.tree', label: 'SQL Server Agent tree', scope: 'server', testOnly: false, probes: ['agent.treeProbe'],
     description: 'What SQL Server Agent\'s Object Explorer node lists (docs/sql-server-agent.md, Object Explorer), read on the server pool (" - Activity Monitor": READ UNCOMMITTED, LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW) opened in master. Object Explorer holds one per connection while a SQL Server Agent node is open and shown, and re-lists only what changed, keeping expansion and selection: the node when Agent XPs or the service state changed, a folder when its fingerprint did. Hidden views pause.'
@@ -242,7 +246,8 @@ const activityDescriptions: { readonly [P in ActivityLiveProbe]: string } = {
   'activity.overview': 'The server at a glance, in seven statements: SQL Server\'s CPU (its schedulers\' non-preemptive time) and scheduler delay, waiting tasks (wait time less signal wait of every type that is not benign), database I/O and its latency (moved only by databases read in both samples, so one dropped or closed takes only its own counts with it), batch requests, compilations and re-compilations, blocked sessions and the longest block, active requests, user sessions and logins, runnable tasks per scheduler and the work queue, memory grants, page life expectancy, deadlocks and lock waits. Rates use the server\'s own clock (ms_ticks), and a restart starts them again; a statement the login may not run leaves only its own series null.',
   'activity.sessions': 'Sessions (one row per session, its MARS requests folded), the blocking chains as rows (built in the backend from task waits, each session once) and Active Expensive Queries, from one sample. Rates are per session and per request between samples, keyed by login time and each request\'s id and start time, so a reused id never gives a rate across two sessions and a MARS session\'s requests never stand in for each other. Varia\'s own sessions are marked, and system sessions and Varia\'s pools are hidden unless the filter shows them. Without server state, Sessions shows only the monitor\'s own session and the other two tables report PERMISSION_DENIED without running SQL. Its two series follow the Details flyout\'s session (focusSession).',
   'activity.resources': 'Resource Waits (by category and by type) and Data File I/O, from one sample. Wait rates are per wait type between samples over the server\'s own clock (ms_ticks), rolled up to Query Store\'s categories plus Varia\'s benign list (Unknown shown, never dropped), with a 1-minute mean per category; a first sample, a restart or cleared statistics have no rate. File rates are per file, keyed by database and file id, with read, write and response latency, toned by the files filter\'s latency thresholds. Names fall back to ids without VIEW ANY DEFINITION. Its series are each category\'s wait time less signal wait, and the signal wait of every type, per second.',
-  'activity.queries': 'Recent Expensive Queries: the plan cache\'s statements whose last execution ended since the previous sample (sys.dm_exec_query_stats, MAXDOP 1), each statement\'s change since its kept totals summed per query_hash, rates over the window since the previous sample. A first sample shows the last 10 minutes\' groups by their plans\' totals, without rates. Statement texts and databases come from a cache filled for the shown rows in batches; a row whose text has not arrived says "Loading text…". Rank chips sort in memory: the last sample\'s rows at once, then each sample.'
+  'activity.queries': 'Recent Expensive Queries: the plan cache\'s statements whose last execution ended since the previous sample (sys.dm_exec_query_stats, MAXDOP 1), each statement\'s change since its kept totals summed per query_hash, rates over the window since the previous sample. A first sample shows the last 10 minutes\' groups by their plans\' totals, without rates. Statement texts and databases come from a cache filled for the shown rows in batches; a row whose text has not arrived says "Loading text…". Rank chips sort in memory: the last sample\'s rows at once, then each sample.',
+  'activity.memory': 'TempDB & Memory: TempDB data file space allocation (tempdb.sys.dm_db_file_space_usage), active net TempDB-holding sessions (tempdb.sys.dm_db_session_space_usage and tempdb.sys.dm_db_task_space_usage), and top 30 memory clerks (sys.dm_os_memory_clerks, aggregated across distinct NUMA memory nodes excluding DAC node 64, publishing bufferPoolMb from MEMORYCLERK_SQLBUFFERPOOL), paused whenever the TempDB & Memory pane is hidden or showing the Buffer Pool sub-view and gated off on Azure SQL Database. Buffer pool breakdown (sys.dm_os_buffer_descriptors) is intentionally not sampled here; it runs only on explicit user demand via activity.bufferPoolSnapshot.'
 }
 
 /** The Activity Monitor's probes as live entries, built from its catalogue (src/shared/activity/catalog.ts), so the two never
@@ -276,14 +281,18 @@ function activityLiveEntries(): { readonly [P in ActivityLiveProbe]: LiveProbeSp
       budgetMs: { min: limits.live.budgetMs.min, max: spec.budgetMs }, maxDutyCycle: spec.maxDutyCycle, gates: { minMajor: activityBands.min, editions },
       ...spec.minGapMs ? { minGapMs: spec.minGapMs } : {},
       // Without server state the sessions probe still shows the monitor's own session; the others need it.
-      ...id === 'activity.sessions' ? { status: Object.keys(activityStatuses) } : { permission: 'serverState' as const },
+      ...id === 'activity.sessions'
+        ? { status: Object.keys(activityStatuses) }
+        : id === 'activity.memory'
+          ? { permission: 'serverState' as const, status: ['bufferPoolMb'] }
+          : { permission: 'serverState' as const },
       ...series.length ? { series } : {},
       ...tables.length ? { tables, filterMode: spec.filterMode } : {}
     }
   }
   return {
     'activity.overview': entry('activity.overview'), 'activity.sessions': entry('activity.sessions'), 'activity.resources': entry('activity.resources'),
-    'activity.queries': entry('activity.queries')
+    'activity.queries': entry('activity.queries'), 'activity.memory': entry('activity.memory')
   }
 }
 
@@ -460,6 +469,20 @@ export const liveProbes: { readonly [P in LiveProbeId]: LiveProbeSpec } = {
         id: 'entries', mode: 'snapshot', key: ['logKey'], rowCap: agentLimits.logRows,
         columns: [
           { id: 'logDate', name: 'Date', dataType: 'datetime2' }, { id: 'logSource', name: 'Log', dataType: 'nvarchar' }, { id: 'logType', name: 'Type', dataType: 'nvarchar' },
+          { id: 'logMessage', name: 'Message', dataType: 'nvarchar' }, { id: 'logKey', name: 'Entry', dataType: 'nvarchar' }, { id: 'logArchive', name: 'Archive', dataType: 'int' }, { ...toneColumn, id: 'logTone' }
+        ]
+      }
+    ]
+  },
+  'server.errorLog.read': {
+    id: 'server.errorLog.read', source: 'server.errorLog', label: 'SQL Server error log', intervalMs: { default: 30_000, min: 10_000, max: 300_000 }, gates: { minMajor: 13, editions: boxAndManaged }, budgetMs: { min: 1000, max: 10_000 },
+    description: `The checked SQL Server error logs (args.logs, by archive number; 0 is Current) through master.dbo.xp_readerrorlog <log>, 1 (including SQL Server Express; gated off Azure SQL Database), newest first, with the message text as its search argument (master.dbo.sp_readmierrorlog on Managed Instance, which takes no sort argument and reads oldest first: status errorLogOldestFirst). It cannot page, so at most ${agentLimits.logRows} rows are read across the checked logs, in archive order, and the rest are cancelled (the table says it was cut). The date window counts back from the server's clock, in backend memory. Rows are merged newest first with ProcessInfo as Source; a message keeps at most 4,000 characters. Without permission the read is refused (PERMISSION_DENIED).`,
+    status: ['errorLogOldestFirst'],
+    tables: [
+      {
+        id: 'entries', mode: 'snapshot', key: ['logKey'], rowCap: agentLimits.logRows,
+        columns: [
+          { id: 'logDate', name: 'Date', dataType: 'datetime2' }, { id: 'logSource', name: 'Log', dataType: 'nvarchar' }, { id: 'logProcessInfo', name: 'Source', dataType: 'nvarchar' },
           { id: 'logMessage', name: 'Message', dataType: 'nvarchar' }, { id: 'logKey', name: 'Entry', dataType: 'nvarchar' }, { id: 'logArchive', name: 'Archive', dataType: 'int' }, { ...toneColumn, id: 'logTone' }
         ]
       }

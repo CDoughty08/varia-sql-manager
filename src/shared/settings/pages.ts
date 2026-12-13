@@ -16,7 +16,7 @@ export const settingPages = [
   { id: 'environment.fontsAndColors', providers: bothProviders, title: 'Fonts and Colors', parent: 'environment', layout: 'form', description: 'Colors come from the color theme (View › Theme).', sections: [{ label: 'Text Editor' }] },
   { id: 'environment.shortcuts', providers: bothProviders, title: 'Shortcuts', parent: 'environment', layout: 'shortcuts', description: 'Keyboard and mouse shortcuts: the defaults, your changes, and the scope each works in. Changes apply when you choose OK. Copy on a row copies its columns as shown.' },
   { id: 'environment.productUpdates', providers: bothProviders, title: 'Product Updates', parent: 'environment', layout: 'form', description: 'How Varia SQL Manager finds, downloads and installs new releases.' },
-  { id: 'environment.liveData', title: 'Live Data', parent: 'environment', layout: 'form', description: 'Live views, such as the Activity Monitor: when they pause while hidden, and how much chart history they keep.', sections: [{ label: 'Hidden views', description: 'Live views in tabs that are not shown, or in a minimized window.' }, { label: 'Object Explorer' }, { label: 'Charts' }] },
+  { id: 'environment.liveData', title: 'Live Data', parent: 'environment', layout: 'form', description: 'Live views, such as the Activity Monitor and Fleet Job Activity: when they pause while hidden, how much chart history they keep, and Fleet polling bounds.', sections: [{ label: 'Hidden views', description: 'Live views in tabs that are not shown, or in a minimized window.' }, { label: 'Object Explorer' }, { label: 'Charts' }, { label: 'Fleet Job Activity', description: 'Live-subscription cap and polling interval for Fleet Job Activity Monitor.' }] },
   { id: 'environment.objectExplorer', title: 'Object Explorer', parent: 'environment', layout: 'form' },
   { id: 'environment.network', providers: bothProviders, title: 'Network', parent: 'environment', layout: 'form', description: 'How Varia SQL Manager reaches BigQuery, Microsoft Entra sign-in and its update checks through a proxy. New requests use a change at once; open connections keep theirs until they close.',
     sections: [{ label: 'Default route', description: 'What every kind of traffic uses unless Per use says otherwise.' }, { label: 'Per use', description: 'Each kind of traffic can take its own route.' }] },
@@ -45,6 +45,7 @@ export const settingPages = [
     ]
   },
   { id: 'queryExecution', title: 'Query Execution' },
+  { id: 'queryExecution.general', providers: bothProviders, title: 'General', parent: 'queryExecution', layout: 'form', description: 'Statement-at-caret execution options shared by SQL Server and BigQuery.' },
   { id: 'queryExecution.sqlServer', title: 'SQL Server', parent: 'queryExecution' },
   { id: 'queryExecution.sqlServer.general', title: 'General', parent: 'queryExecution.sqlServer', layout: 'form' },
   { id: 'queryExecution.sqlServer.advanced', title: 'Advanced', parent: 'queryExecution.sqlServer', layout: 'form' },

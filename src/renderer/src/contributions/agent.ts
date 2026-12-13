@@ -1,5 +1,8 @@
 import { agentLimits } from '../../../shared/agent/catalog'
+import { isFleetEligibleConnection } from '../../../shared/agent/fleet'
 import { agentBulkCommands, agentBulkFormVerbs, agentBulkVerbs, bulkUnavailable } from '../../../shared/agent/jobs'
+import { snapshotMatchesServer, snapshotServerDisplay } from '../../../shared/agent/suspend-snapshot'
+import { serverEngineOf } from '../../../shared/explorer/catalog'
 import type { LogViewerOpen } from '../agent/LogViewerService'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
@@ -20,7 +23,7 @@ import { serverItems } from './query'
  * (AG-5b) opens the viewer on that log (Current from the folder) with no job checked, and their Recycle opens it on Current with Recycle's
  * confirmation; Recycle from the palette or the viewer's header asks in the viewer it runs on.
  */
-export function agentContribution({ commands, jobActivity, logViewer, documents, connections, explorer, quickInput, jobDocuments, schedules, scripting, agentOverview }: Pick<Workbench, 'commands' | 'jobActivity' | 'logViewer' | 'documents' | 'connections' | 'explorer' | 'quickInput' | 'jobDocuments' | 'schedules' | 'agentOverview'> & Partial<Pick<Workbench, 'scripting'>>): Disposable {
+export function agentContribution({ commands, jobActivity, fleetJobActivity, suspendSnapshots, notifications, logViewer, documents, connections, explorer, quickInput, jobDocuments, schedules, scripting, agentOverview }: Pick<Workbench, 'commands' | 'jobActivity' | 'fleetJobActivity' | 'suspendSnapshots' | 'notifications' | 'logViewer' | 'documents' | 'connections' | 'explorer' | 'quickInput' | 'jobDocuments' | 'schedules' | 'agentOverview'> & Partial<Pick<Workbench, 'scripting'>>): Disposable {
   const live = (id: string | undefined) => id !== undefined && connections.isLiveSqlServer(id) ? id : undefined
   const target = (args?: CommandArgs): string | undefined => {
     const node = explorerNodeOf(args)
@@ -54,7 +57,7 @@ export function agentContribution({ commands, jobActivity, logViewer, documents,
   /** The error log an Error Logs menu names: a log node's archive number, else Current (the folder). */
   const errorLogOf = (args?: CommandArgs): number => {
     const node = explorerNodeOf(args)
-    const archive = node?.kind === 'agentErrorLog' && node.ref.type === 'object' ? Number(node.ref.object.name) : 0
+    const archive = (node?.kind === 'agentErrorLog' || node?.kind === 'serverErrorLog') && node.ref.type === 'object' ? Number(node.ref.object.name) : 0
     return Number.isInteger(archive) && archive >= 0 ? archive : 0
   }
   const monitorOf = (args?: CommandArgs): string | undefined => { const id = args?.tabId ?? documents.getSnapshot().activeId; return jobActivity.get(id) ? id : undefined }
@@ -68,6 +71,35 @@ export function agentContribution({ commands, jobActivity, logViewer, documents,
     const choices = connections.liveSqlServer()
     if (choices.length === 1) return then(choices[0].id)
     if (!choices.length) { commands.reportError('Connect to a SQL Server first.'); return }
+    quickInput.show({ ariaLabel: title, placeholder: 'Select a server', noun: 'servers', items: serverItems(choices), onDidAccept: item => then(item.id) })
+  }
+  const engineOf = (id: string | undefined) => {
+    const item = id ? connections.getSnapshot().find(connection => connection.id === id) : undefined
+    return item ? serverEngineOf(item.engineEdition) : undefined
+  }
+  const liveNonCloud = () => connections.liveSqlServer().filter(connection => serverEngineOf(connection.engineEdition) !== 'cloud')
+  const liveBox = () => connections.liveSqlServer().filter(connection => serverEngineOf(connection.engineEdition) === 'box')
+  const withFilteredServer = (
+    args: CommandArgs | undefined,
+    title: string,
+    accepts: (engine: ReturnType<typeof serverEngineOf>) => boolean,
+    choicesOf: () => ReturnType<typeof connections.liveSqlServer>,
+    refused: string,
+    then: (connectionId: string) => void
+  ) => {
+    const node = explorerNodeOf(args)
+    if (node) {
+      if (node.lost || !connections.isLiveSqlServer(node.connectionId)) return
+      const engine = node.engine ?? engineOf(node.connectionId)
+      if (engine && !accepts(engine)) { commands.reportError(refused); return }
+      return then(node.connectionId)
+    }
+    const preferred = target(args)
+    const preferredEngine = engineOf(preferred)
+    if (preferred && preferredEngine && accepts(preferredEngine)) return then(preferred)
+    const choices = choicesOf()
+    if (choices.length === 1) return then(choices[0].id)
+    if (!choices.length) { commands.reportError(connections.liveSqlServer().length > 0 ? refused : 'Connect to a SQL Server first.'); return }
     quickInput.show({ ariaLabel: title, placeholder: 'Select a server', noun: 'servers', items: serverItems(choices), onDidAccept: item => then(item.id) })
   }
   const report = (run: () => void, fallback: string) => { try { run() } catch (error) { commands.reportError(error instanceof Error ? error.message : fallback) } }
@@ -145,6 +177,139 @@ export function agentContribution({ commands, jobActivity, logViewer, documents,
         quickInput.show({ ariaLabel: 'Job Activity Monitor', placeholder: 'Select a server', noun: 'servers', items: serverItems(choices), onDidAccept: item => open(item.id) })
       }
     }),
+    commands.register('agent.fleetJobActivity', {
+      when: args => {
+        const node = explorerNodeOf(args)
+        if (node) {
+          const multi = explorer.multiSelectedTargets()
+          if (multi.length >= 2) {
+            return multi.some(item => {
+              const conn = connections.get(item.connectionId)
+              return !!conn && isFleetEligibleConnection(conn)
+            })
+          }
+          const conn = connections.get(node.connectionId)
+          return !node.lost && !!conn && isFleetEligibleConnection(conn)
+        }
+        return connections.live().some(isFleetEligibleConnection)
+      },
+      unavailable: args => {
+        const node = explorerNodeOf(args)
+        if (node) {
+          const multi = explorer.multiSelectedTargets()
+          if (multi.length >= 2) {
+            const anyEligible = multi.some(item => {
+              const conn = connections.get(item.connectionId)
+              return !!conn && isFleetEligibleConnection(conn)
+            })
+            if (!anyEligible) return 'None of the selected servers support SQL Server Agent (Express, Azure SQL Database, and BigQuery do not run Agent).'
+          } else {
+            const conn = connections.get(node.connectionId)
+            if (node.lost || !conn || !isFleetEligibleConnection(conn)) {
+              return 'This server does not support SQL Server Agent (Express, Azure SQL Database, and BigQuery do not run Agent).'
+            }
+          }
+        }
+        return connections.live().some(isFleetEligibleConnection)
+          ? undefined
+          : 'Connect to one or more Agent-capable SQL Servers (Standard, Enterprise, Developer, or Managed Instance) first.'
+      },
+      run: args => {
+        const node = explorerNodeOf(args)
+        if (node) {
+          const multi = explorer.multiSelectedTargets()
+          if (multi.length >= 2) {
+            const eligibleIds = multi
+              .map(item => connections.get(item.connectionId))
+              .filter((conn): conn is NonNullable<typeof conn> => !!conn && isFleetEligibleConnection(conn))
+              .map(conn => conn.id)
+            if (eligibleIds.length === 0) {
+              commands.reportError('None of the selected servers support SQL Server Agent (Express, Azure SQL Database, and BigQuery do not run Agent).')
+              return
+            }
+            report(() => fleetJobActivity.open({ connectionIds: eligibleIds }), 'Fleet Job Activity Monitor could not open.')
+            return
+          }
+        }
+        if (!connections.live().some(isFleetEligibleConnection)) {
+          commands.reportError('Connect to one or more Agent-capable SQL Servers first.')
+          return
+        }
+        report(() => fleetJobActivity.open(), 'Fleet Job Activity Monitor could not open.')
+      }
+    }),
+    commands.register('agent.refreshFleetJobs', {
+      when: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; return !!fleetJobActivity.get(id) },
+      run: () => fleetJobActivity.refreshAll()
+    }),
+    commands.register('agent.suspendJobs', {
+      when: args => { const id = monitorOf(args); return !!id && jobActivity.canBulk(id, 'disable') },
+      unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id, 'disable') : undefined },
+      run: args => { const id = monitorOf(args); if (id) jobActivity.setSuspendOpen(id, true) }
+    }),
+    commands.register('agent.manageSuspendSnapshots', {
+      run: async () => {
+        const ok = await suspendSnapshots.ensureLoaded()
+        if (!ok) {
+          commands.reportError(suspendSnapshots.getSnapshot().unreadable ?? 'Agent suspend snapshots could not be loaded.')
+          return
+        }
+        const list = suspendSnapshots.getSnapshot().snapshots
+        if (list.length === 0) {
+          notifications.notify({ severity: 'info', message: 'No active Maintenance Suspend snapshots.' })
+          return
+        }
+        const matchConn = (snapshot: typeof list[number]) => connections.liveSqlServer().find(conn =>
+          snapshotMatchesServer(snapshot, { server: conn.server, targetId: conn.targetId })
+        )
+        quickInput.show({
+          ariaLabel: 'Maintenance Suspend Snapshots',
+          title: 'Maintenance Suspend Snapshots',
+          placeholder: 'Select a snapshot to restore or dismiss',
+          noun: 'snapshots',
+          items: list.map(snap => {
+            const conn = matchConn(snap)
+            const serverName = conn?.displayName || conn?.server || snapshotServerDisplay(snap)
+            const count = snap.originallyEnabledJobIds.length
+            return {
+              id: snap.id,
+              label: `${snap.label} (${count} ${count === 1 ? 'job' : 'jobs'})`,
+              description: `${serverName} · ${conn ? 'Connected' : 'Disconnected'}`,
+              icon: 'warning' as const
+            }
+          }),
+          onDidAccept: picked => {
+            const targetSnap = suspendSnapshots.getSnapshot().snapshots.find(item => item.id === picked.id)
+            if (!targetSnap) return
+            const conn = matchConn(targetSnap)
+            const actions: { id: 'open' | 'dismiss'; label: string; description: string }[] = []
+            if (conn) {
+              actions.push({ id: 'open', label: 'Open Job Activity Monitor to Restore…', description: `Review live diff and restore on ${conn.displayName || conn.server}` })
+            }
+            actions.push({ id: 'dismiss', label: 'Dismiss Snapshot', description: 'Remove snapshot without re-enabling jobs' })
+            quickInput.show({
+              ariaLabel: targetSnap.label,
+              title: `${targetSnap.label} — ${conn?.displayName || conn?.server || snapshotServerDisplay(targetSnap)}`,
+              placeholder: 'Choose an action',
+              noun: 'actions',
+              sort: 'none',
+              items: actions,
+              onDidAccept: async action => {
+                if (action.id === 'open' && conn) {
+                  open(conn.id)
+                  return
+                }
+                if (action.id === 'dismiss') {
+                  const removed = await suspendSnapshots.remove(targetSnap.id)
+                  if (!removed.ok) notifications.notify({ severity: 'error', message: removed.error })
+                  else notifications.notify({ severity: 'info', message: `Dismissed maintenance snapshot "${targetSnap.label}".` })
+                }
+              }
+            })
+          }
+        })
+      }
+    }),
     commands.register('agent.viewHistory', {
       when: args => { const node = explorerNodeOf(args); return (!node || (!node.lost && connections.isLiveSqlServer(node.connectionId))) && !historyUnavailable(args) },
       unavailable: historyUnavailable,
@@ -174,6 +339,32 @@ export function agentContribution({ commands, jobActivity, logViewer, documents,
         const id = explorerNodeOf(args) ? undefined : viewerOf(args)
         if (id) return logViewer.askRecycle(id)
         withServer(args, 'Recycle Agent Error Log', connectionId => openHistory(connectionId, { errorLog: 0, recycle: true }))
+      }
+    }),
+    commands.register('server.viewErrorLog', {
+      when: args => {
+        const node = explorerNodeOf(args)
+        if (node) return !node.lost && node.engine !== 'cloud' && connections.isLiveSqlServer(node.connectionId)
+        return liveNonCloud().length > 0
+      },
+      run: args => withFilteredServer(args, 'View SQL Server Log', engine => engine !== 'cloud', liveNonCloud,
+        'SQL Server error logs are not available on Azure SQL Database.',
+        connectionId => openHistory(connectionId, { serverLog: errorLogOf(args) }))
+    }),
+    commands.register('server.recycleErrorLog', {
+      when: args => {
+        const node = explorerNodeOf(args)
+        if (node) return !node.lost && node.engine === 'box' && connections.isLiveSqlServer(node.connectionId)
+        const id = viewerOf(args)
+        return id ? logViewer.canServerRecycle(id) : liveBox().length > 0
+      },
+      unavailable: args => { const id = explorerNodeOf(args) ? undefined : viewerOf(args); return id ? logViewer.serverRecycleUnavailable(id) : undefined },
+      run: args => {
+        const id = explorerNodeOf(args) ? undefined : viewerOf(args)
+        if (id) return logViewer.askServerRecycle(id)
+        withFilteredServer(args, 'Recycle SQL Server Error Log', engine => engine === 'box', liveBox,
+          'Recycle SQL Server Error Log is available only on box SQL Server.',
+          connectionId => openHistory(connectionId, { serverLog: 0, recycleServer: true }))
       }
     }),
     commands.register('agent.refreshHistory', {

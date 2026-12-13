@@ -22,6 +22,7 @@ import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, WorkbenchEvent } from '../core/types'
 import type { ExplorerService, ReconcileOptions, TreeNode } from '../explorer/ExplorerService'
+import { isServerRoot } from '../explorer/tree-model'
 import { readRows, type RowStatus } from '../explorer/ExplorerStatusService'
 import type { LiveHandle, LiveOwner, LiveService, LiveSettingsSource } from '../live/LiveService'
 
@@ -241,7 +242,7 @@ export class AgentTreeLive extends SnapshotStore<AgentTreeSnapshot> implements D
     if (!keys.length) return
     const refreshed = this.o.explorer.node(nodeId)
     if (refreshed?.connectionId !== connectionId) return
-    let related = refreshed.parent === 0
+    let related = isServerRoot(refreshed)
     for (let node: TreeNode | undefined = refreshed; node && !related; node = node.parent ? this.o.explorer.node(node.parent) : undefined) related = node.kind === 'agent'
     if (!related) return
     for (const key of keys) this.forget(key)

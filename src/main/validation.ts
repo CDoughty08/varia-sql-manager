@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { maxSafetyScriptCharacters, safetyCategories } from '../shared/safety/guardrails'
+import { lineMapSchema, resolveStatementResultSchema } from '../shared/statement-scope'
 import { deleteProfileRequestSchema, formatSqlRequestSchema, formatSqlResultSchema, setScopedDefaultRequestSchema, sqlFormatProfileSchema } from '../shared/formatting'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
@@ -25,7 +26,7 @@ import { languageHydrateRequestSchema, languageHydrateResultSchema, languageLook
 import { scriptRequestSchema } from '../shared/scripting/schema.ts'
 import { actionDescribeSchema, actionExecuteRequestSchema, actionExecuteResultSchema, actionScriptRequestSchema } from '../shared/actions/schema.ts'
 import { ssisCatalogSetupSchema, ssisDescribeSchema, ssisExecuteSchema, ssisExecutionSchema, ssisPackageRunsSchema } from '../shared/ssis/schema.ts'
-import { activityDetailsRequestSchema, activityKillRequestSchema } from '../shared/activity/schema.ts'
+import { activityBufferPoolSnapshotRequestSchema, activityDetailsRequestSchema, activityKillRequestSchema, activitySessionPlanRequestSchema } from '../shared/activity/schema.ts'
 import { agentProfileResultSchema, agentProfileSchema } from '../shared/agent/profile.ts'
 import { agentHistoryMessageResultSchema, agentHistoryMessageSchema } from '../shared/agent/history.ts'
 import { agentCounterValuesResultSchema, agentCounterValuesSchema } from '../shared/actions/agent-alert.ts'
@@ -149,7 +150,7 @@ export const requestSchemas = {
     timeoutSeconds: z.number().int().min(0).max(86400), stopOnError: z.boolean().optional(), includeActualPlan: z.boolean().optional(), includeClientStatistics: z.boolean().optional(), includeLivePlan: z.boolean().optional(), discardResults: z.boolean().optional(),
     maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), prices: z.boolean().optional(), preview: bigQueryPreviewTargetSchema.optional(),
     residence: z.enum(['automatic', 'memory', 'windowed']).optional(), windowCacheMiB: z.number().int().min(16).max(4096).optional(), jobKey: jobKeySchema.optional(),
-    noSession: z.literal(true).optional(), probeTransactionFallback: z.boolean().optional(), readOnly: z.boolean().optional(), allowDeclareInReadOnly: z.boolean().optional()
+    noSession: z.literal(true).optional(), probeTransactionFallback: z.boolean().optional(), readOnly: z.boolean().optional(), allowDeclareInReadOnly: z.boolean().optional(), lineMap: lineMapSchema.optional()
   }).strict().refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A query cannot name both a dataset and no default dataset.'),
   'query.executeMulti': queryExecuteMultiSchema,
   'query.parse': queryParseRequestSchema,
@@ -188,6 +189,8 @@ export const requestSchemas = {
   'ssis.packageRuns': ssisPackageRunsSchema,
   'activity.details': activityDetailsRequestSchema,
   'activity.kill': activityKillRequestSchema,
+  'activity.sessionPlan': activitySessionPlanRequestSchema,
+  'activity.bufferPoolSnapshot': activityBufferPoolSnapshotRequestSchema,
   'agent.profile': agentProfileSchema,
   'agent.historyMessage': agentHistoryMessageSchema,
   'agent.counterValues': agentCounterValuesSchema,
@@ -201,6 +204,15 @@ export const requestSchemas = {
     connectionId: connectionId.optional(),
     startLine: lineNumber.optional(),
     allowDeclareInReadOnly: z.boolean().optional()
+  }).strict(),
+  'language.resolveStatement': z.object({
+    sql: z.string().max(maxScriptCharacters, tooLargeScript),
+    line: lineNumber,
+    column: lineNumber,
+    dialect: z.enum(['sqlserver', 'bigquery']).optional(),
+    connectionId: connectionId.optional(),
+    includeBatchSetPreamble: z.boolean().optional(),
+    requestId: z.uuid().optional()
   }).strict(),
   'language.formatSql': formatSqlRequestSchema
 } satisfies Record<RpcMethod, z.ZodType>
@@ -283,6 +295,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
     hasSyntaxErrors: z.boolean(),
     readOnlySafe: z.boolean()
   }).strict(),
+  'language.resolveStatement': resolveStatementResultSchema,
   'language.formatSql': formatSqlResultSchema
 }
 

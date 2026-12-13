@@ -35,6 +35,8 @@ import { SsisDocumentService } from '../../src/renderer/src/ssis-studio/SsisDocu
 import { SsisStudioService } from '../../src/renderer/src/ssis-studio/SsisStudioService'
 import { ssisStudioContribution } from '../../src/renderer/src/contributions/ssis-studio'
 import { ExplorerService } from '../../src/renderer/src/explorer/ExplorerService'
+import { ExplorerPinsService } from '../../src/renderer/src/services/explorer-pins'
+import { ConnectionFoldersService } from '../../src/renderer/src/services/connection-folders'
 import { DatabaseListService } from '../../src/renderer/src/services/database-list'
 import { ResultSelectionService } from '../../src/renderer/src/services/result-selection'
 import { ResultsService } from '../../src/renderer/src/results/ResultsService'
@@ -53,6 +55,7 @@ import { compareContribution } from '../../src/renderer/src/contributions/compar
 import { ResultsSearchService } from '../../src/renderer/src/results/search'
 import { browserTimers } from '../../src/renderer/src/core/timers'
 import { explorerContribution } from '../../src/renderer/src/contributions/explorer'
+import { ObjectDiffService } from '../../src/renderer/src/diff/ObjectDiffService'
 import { outputContribution } from '../../src/renderer/src/contributions/output'
 import { messagesContribution } from '../../src/renderer/src/contributions/messages'
 import { editorContribution } from '../../src/renderer/src/contributions/editor'
@@ -105,6 +108,9 @@ import { documentOwner } from '../../src/renderer/src/live/LiveService'
 import { fakeLiveViews } from './live-views'
 import { SsisOperationsService } from '../../src/renderer/src/ssis/SsisOperationsService'
 import { JobActivityService } from '../../src/renderer/src/agent/JobActivityService'
+import { FleetJobActivityService } from '../../src/renderer/src/agent/FleetJobActivityService'
+import { SuspendSnapshotService } from '../../src/renderer/src/agent/SuspendSnapshotService'
+import { upsertSnapshot, type SuspendSnapshot } from '../../src/shared/agent/suspend-snapshot'
 import { LogViewerService } from '../../src/renderer/src/agent/LogViewerService'
 import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } from '../../src/renderer/src/agent/AgentOverviewService'
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
@@ -326,6 +332,10 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     disconnect: vi.fn<VariaApi['disconnect']>(async () => ({ ok: true, value: { disconnected: true } })),
     cancelConnectionRequests: vi.fn<VariaApi['cancelConnectionRequests']>(async ids => ({ ok: true, value: { cancelled: ids.length } })),
     acceptConnectionRequest: vi.fn<VariaApi['acceptConnectionRequest']>(async () => ({ ok: true, value: { accepted: true, retained: true } })),
+    loadConnectionLibrary: vi.fn<VariaApi['loadConnectionLibrary']>(async () => ({
+      ok: true,
+      value: { library: { version: 1, profiles: [] }, savedPasswords: [], windowsIdentity: 'CONTOSO\\reader', passwordStorage: { available: true }, bigQuery: { profiles: [] } }
+    })),
     pruneConnectionTargets: vi.fn<VariaApi['pruneConnectionTargets']>(async ids => ({ ok: true, value: { pruned: ids.length } })),
     execute: vi.fn<QueryApi['execute']>(async () => ({ ok: true, value: queryOutput })),
     parseQuery: vi.fn<VariaApi['parseQuery']>(async () => ({ ok: true, value: { status: 'completed', messages: [{ text: 'Commands completed successfully.', kind: 'info' }], messagesTruncated: false, completedBatches: 1, totalBatches: 1, elapsedMs: 1, completedAt: '2026-01-01T00:00:00.0000000+00:00', database: 'master' } })),
@@ -372,6 +382,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     // The Activity Monitor's session actions: an ended session and an untried kill unless a test says otherwise.
     activityDetails: vi.fn<VariaApi['activityDetails']>(async params => ({ ok: true, value: { sessionId: params.sessionId, state: 'ended', elapsedMs: 1 } })),
     activityKill: vi.fn<VariaApi['activityKill']>(async () => ({ ok: true, value: { results: [], elapsedMs: 1 } })),
+    activitySessionPlan: vi.fn<VariaApi['activitySessionPlan']>(async params => ({ ok: true, value: { sessionId: params.sessionId, mode: params.mode, state: 'noRequest', elapsedMs: 1 } })),
+    activityBufferPoolSnapshot: vi.fn<VariaApi['activityBufferPoolSnapshot']>(async () => ({ ok: true, value: { databases: [], totalCachedMb: 0, totalDirtyMb: 0, totalFreeSpaceMb: 0, totalPages: 0, truncated: false, elapsedMs: 1 } })),
     cancelActivity: vi.fn<VariaApi['cancelActivity']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
     revealSqlFile: vi.fn<VariaApi['revealSqlFile']>(async () => ({ ok: true, value: undefined })),
     tableColumns: vi.fn<VariaApi['tableColumns']>(async () => ({ ok: true, value: { columns: [{ name: 'Id', dataType: 'int' }, { name: 'CustomerName', dataType: 'nvarchar' }], truncated: false } })),
@@ -396,6 +408,22 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     agentHistoryMessage: vi.fn<VariaApi['agentHistoryMessage']>(async () => ({ ok: true, value: { message: '', elapsedMs: 1 } })),
     agentErrorLogs: vi.fn<VariaApi['agentErrorLogs']>(async () => ({ ok: true, value: { logs: [{ archive: 0, date: '2026-11-22T14:31:00' }, { archive: 1, date: '2026-11-13T07:48:00' }], archives: true, elapsedMs: 1 } })),
     agentCounterValues: vi.fn<VariaApi['agentCounterValues']>(async () => ({ ok: true, value: { values: [], elapsedMs: 1 } })),
+    ...(() => {
+      let stored: readonly SuspendSnapshot[] = []
+      return {
+        loadAgentSuspendSnapshots: vi.fn<VariaApi['loadAgentSuspendSnapshots']>(async () => ({ ok: true, value: { snapshots: [...stored] } })),
+        saveAgentSuspendSnapshot: vi.fn<VariaApi['saveAgentSuspendSnapshot']>(async snapshot => {
+          const result = upsertSnapshot(stored, snapshot)
+          if (!result.ok) return { ok: false as const, error: result.error }
+          stored = result.snapshots
+          return { ok: true, value: { snapshot, snapshots: [...stored], pruned: result.pruned } }
+        }),
+        removeAgentSuspendSnapshot: vi.fn<VariaApi['removeAgentSuspendSnapshot']>(async id => {
+          stored = stored.filter(item => item.id !== id)
+          return { ok: true, value: [...stored] }
+        })
+      }
+    })(),
     executeObjectAction: vi.fn<VariaApi['executeObjectAction']>(async () => ({ ok: true, value: { steps: [{ status: 'done', title: 'Drop the object' }], messages: [], elapsedMs: 1 } })),
     cancelObjectActions: vi.fn<VariaApi['cancelObjectActions']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
     // Create Catalog: a server without a catalog and with CLR off; creating it succeeds.
@@ -407,6 +435,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     packageRunsSsis: vi.fn<VariaApi['packageRunsSsis']>(async () => ({ ok: true, value: { elapsedMs: 1, error: { code: 'CATALOG_MISSING', message: 'The SSIS Catalog does not exist on this server.', retryable: false } } })),
     describeSsis: vi.fn<VariaApi['describeSsis']>(async () => ({ ok: true, value: { elapsedMs: 1, error: { code: 'CATALOG_MISSING', message: 'The SSIS Catalog does not exist on this server.', retryable: false } } })),
     cancelSsis: vi.fn<VariaApi['cancelSsis']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
+    listSsisExecutePresets: vi.fn<VariaApi['listSsisExecutePresets']>(async () => ({ ok: true, value: [] })),
+    saveSsisExecutePreset: vi.fn<VariaApi['saveSsisExecutePreset']>(async input => ({ ok: true, value: { ...input, id: input.id ?? '00000000-0000-4000-8000-000000000001', updatedAt: new Date().toISOString() } })),
+    deleteSsisExecutePreset: vi.fn<VariaApi['deleteSsisExecutePreset']>(async () => ({ ok: true, value: { deleted: true } })),
     checkSqlFiles: vi.fn<VariaApi['checkSqlFiles']>(async () => ({ ok: true, value: [] })),
     reloadSqlFile: vi.fn<VariaApi['reloadSqlFile']>(async () => ({ ok: false, error: 'Not in this fixture.' })),
     confirmReload: vi.fn<VariaApi['confirmReload']>(async () => ({ ok: true, value: 'no' })),
@@ -425,9 +456,14 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const editorGroups = new EditorGroupService(documents)
   // Monaco's command and keybinding registries, for the editor chords the bridge registers.
   const monaco = { editor: { registerCommand: vi.fn<BridgeMonaco['editor']['registerCommand']>(() => ({ dispose: vi.fn() })), addKeybindingRules: vi.fn<BridgeMonaco['editor']['addKeybindingRules']>(() => ({ dispose: vi.fn() })) } }
+  const explorerPins = new ExplorerPinsService({})
+  const connectionFolders = new ConnectionFoldersService({})
   const explorer = new ExplorerService({
     api, connections, events, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}),
     groupBySchema: { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe },
+    groupConnectionsByFolder: { get: () => settings.get('objectExplorer.groupConnectionsByFolder'), subscribe: settings.subscribe },
+    pins: explorerPins,
+    connectionFolders,
     // The Agent node's service verbs need Varia on Windows (AG-2); a test asks for it.
     ...(options.windowsClient ? { windowsClient: true } : {})
   })
@@ -498,7 +534,14 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   // Activity Monitors subscribe through a stand-in for LiveService that records each view.
   const liveViews = fakeLiveViews()
   const activity = new ActivityMonitorService({ api, documents, connections, live: liveViews, targetIdOf, owner: id => documentOwner(id, documents, panes), settings: () => settings.getSnapshot().values,
-    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') } })
+    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') },
+    openPlan: (xml, title, connectionId, database) => {
+      documents.openText({ name: title, text: xml, kind: 'sqlplan', connectionId, database })
+      documents.focusActive()
+    },
+    notify: (kind, message) => {
+      notifications.notify({ severity: kind, message })
+    } })
   const workspace = new WorkspaceService({ settings })
   const page = { hidden: () => false, workspaceHidden: workspace.sqlHidden.hidden, subscribe: workspace.sqlHidden.subscribe }
   const live = { ...fakeLive(), page, pageHidden: page.hidden, workspaceHidden: page.workspaceHidden }
@@ -506,7 +549,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const operations = new SsisOperationsService({ api, documents, panes, live, places: ssisPlaces, connections, settings, targetIdOf })
   const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
-  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
+  const suspendSnapshots = new SuspendSnapshotService(api)
+  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
+  const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt) })
   const jobDocuments = new JobDocumentService({ api, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }, ...(options.timers ? { timers: options.timers } : {}) })
   const agentObjectOptions = { api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
   const alertDocuments = new AlertOperatorDocumentService(alertSpec, agentObjectOptions)
@@ -516,8 +561,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
   const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
   const logViewerRecycled = vi.fn<(connectionId: string) => void>()
+  const logViewerServerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerAgentProperties = vi.fn<(connectionId: string) => void>()
-  const logViewer = new LogViewerService({ api, documents, panes, live, connections, targetIdOf, recycled: logViewerRecycled, agentProperties: logViewerAgentProperties })
+  const logViewer = new LogViewerService({ api, documents, panes, live, connections, targetIdOf, recycled: logViewerRecycled, serverRecycled: logViewerServerRecycled, agentProperties: logViewerAgentProperties })
   const overviewFixes = {
     failedJobs: vi.fn<AgentOverviewFixes['failedJobs']>(), jobsView: vi.fn<NonNullable<AgentOverviewFixes['jobsView']>>(),
     alerts: vi.fn<NonNullable<AgentOverviewFixes['alerts']>>(), changeOwner: vi.fn<AgentOverviewFixes['changeOwner']>(),
@@ -530,6 +576,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
     api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
     onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }
   })
@@ -632,7 +679,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const indexCompletion = { refreshCache: vi.fn(async (_id?: string) => true) }
   const sqlDiagnostics = { getSnapshot: () => ({ documents: new Map() }), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined }
   // BigQuery's estimate chip: no estimates (the cost service's own tests cover it).
-  const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {} }
+  const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
+  const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
   const workbench = {
     retainedPlans,
     planHistory,
@@ -676,6 +724,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisStudio,
     menus,
     explorer,
+    explorerPins,
+    connectionFolders,
     databaseList,
     menuTargets,
     resultSelection,
@@ -712,6 +762,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     operations,
     jobHistory,
     jobActivity,
+    fleetJobActivity,
+    suspendSnapshots,
     logViewer,
     agentOverview,
     agentJobs,
@@ -723,6 +775,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     proxyDocuments,
     credentialDocuments,
     objectSearch,
+    objectDiff,
     inspector,
     workspace
   }
@@ -812,6 +865,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     results.dispose()
     resultVisibility.dispose()
     explorer.dispose()
+    explorerPins.dispose()
+    connectionFolders.dispose()
     databaseList.dispose()
     scripting.dispose()
     actions.dispose()
@@ -831,10 +886,13 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisPlaces.dispose()
     jobHistory.dispose()
     jobActivity.dispose()
+    fleetJobActivity.dispose()
+    suspendSnapshots.dispose()
     logViewer.dispose()
     agentOverview.dispose()
     agentJobs.dispose()
     objectSearch.dispose()
+    objectDiff.dispose()
     inspector.dispose()
     bookmarks.dispose()
     editorDialogs.dispose()
@@ -893,6 +951,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     planPreparation,
     ssisStudio,
     explorer,
+    explorerPins,
+    connectionFolders,
     databaseList,
     resultSelection,
     results,
@@ -926,6 +986,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     operations,
     jobHistory,
     jobActivity,
+    fleetJobActivity,
+    suspendSnapshots,
     jobDocuments,
     alertDocuments,
     operatorDocuments,
@@ -935,11 +997,13 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     credentialDocuments,
     logViewer,
     logViewerRecycled,
+    logViewerServerRecycled,
     logViewerAgentProperties,
     overviewFixes,
     agentOverview,
     agentJobs,
     objectSearch,
+    objectDiff,
     inspector,
     live,
     focusEditor,

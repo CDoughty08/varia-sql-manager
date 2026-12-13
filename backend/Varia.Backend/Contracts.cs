@@ -78,7 +78,7 @@ internal sealed record QueryArgs(string ConnectionId, string SessionId, string? 
     bool StopOnError = false, bool IncludeActualPlan = false, bool IncludeClientStatistics = false, bool IncludeLivePlan = false, bool DiscardResults = false, string? Dataset = null,
     long? MaximumBytesBilled = null, bool? Prices = null, int StartColumn = 1, string? Residence = null, int? WindowCacheMiB = null, BigQuery.BigQueryPreviewTarget? Preview = null,
     string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null, bool ProbeTransactionFallback = false,
-    bool ReadOnly = false, bool AllowDeclareInReadOnly = false);
+    bool ReadOnly = false, bool AllowDeclareInReadOnly = false, IReadOnlyList<LineMapSegment>? LineMap = null);
 /// <summary>query.parse: SQL Server syntax-only parse (SET PARSEONLY ON) on an isolated non-pooled connection.</summary>
 internal sealed record QueryParseArgs(string ConnectionId, string SessionId, string RequestId, string Database, string Sql, int StartLine = 1);
 internal sealed record QueryParseResult(string Status, List<MessageEntry> Messages, bool MessagesTruncated, int CompletedBatches, int TotalBatches,
@@ -913,6 +913,41 @@ internal sealed record ClassifiedStatement(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetName = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReadOnlyReason = null);
 internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe);
+/// <summary>Compact line-mapping segment translating effective (synthesized) SQL lines back to 1-based source editor lines.
+/// Bounded to <see cref="QueryMessages.MaxLineMapSegments"/> (256) segments in both Zod and C#.</summary>
+internal sealed record LineMapSegment(
+    int EffectiveStartLine,
+    int SourceStartLine,
+    int LineCount,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SourceStartColumn = null);
+/// <summary>1-based inclusive range in the source editor document for a resolved statement, preamble, or batch.</summary>
+internal sealed record StatementRange(
+    int StartLine,
+    int StartColumn,
+    int EndLine,
+    int EndColumn,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Kind = null);
+/// <summary>language.resolveStatement (QOL-06): resolves the enclosing statement at caret plus pure in-scope preamble.</summary>
+internal sealed record ResolveStatementArgs(
+    string Sql,
+    int Line,
+    int Column,
+    string? Dialect = null,
+    string? ConnectionId = null,
+    bool IncludeBatchSetPreamble = true,
+    string? RequestId = null);
+internal sealed record ResolveStatementResult(
+    string Dialect,
+    bool Found,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StatementRange? PrimaryRange,
+    IReadOnlyList<StatementRange> PreambleRanges,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StatementRange? BatchRange,
+    string EffectiveSql,
+    IReadOnlyList<LineMapSegment> LineMap,
+    string Summary,
+    IReadOnlyList<string> Notes,
+    bool IsSingleQuery = false,
+    bool FallbackToBatch = false);
 /// <summary>language.formatSql (QOL-07a1): unified Doc-IR SQL formatter for T-SQL and GoogleSQL scripts.</summary>
 internal sealed record FormatSqlRange(int StartLine, int StartColumn, int EndLine, int EndColumn);
 internal sealed record FormatSqlArgs(
@@ -993,8 +1028,8 @@ internal sealed record AgentHistoryDeleteDto(List<string>? Jobs, bool? All = nul
 internal sealed record AgentHistoryMessageArgs(string ConnectionId, string RequestId, string JobId, int InstanceId, int? StepId = null, int? RunDate = null);
 /// <summary>The row's message (null when the row has none), or why it could not be read.</summary>
 internal sealed record AgentHistoryMessageResult(string? Message, long ElapsedMs, ActionError? Error = null);
-/// <summary>agent.errorLogs (AG-5b): the Log File Viewer's SQL Server Agent error logs.</summary>
-internal sealed record AgentErrorLogsArgs(string ConnectionId, string RequestId);
+/// <summary>agent.errorLogs (AG-5b, QOL-15): the Log File Viewer's SQL Server Agent (default) or SQL Server error logs.</summary>
+internal sealed record AgentErrorLogsArgs(string ConnectionId, string RequestId, string? Source = null);
 /// <summary>One error log: its archive number (0 is Current), its date (server time, yyyy-MM-ddTHH:mm:ss) and size, where listed.</summary>
 internal sealed record AgentErrorLogDto(int Archive, string? Date = null, long? Bytes = null);
 /// <summary>The logs in archive order; Archives is false where the server lists none (Current alone).</summary>
@@ -1405,21 +1440,36 @@ internal sealed record SsisPropertyOverrideDto(string Path, string Value, bool S
         return true;
     }
 }
+internal sealed record SsisCloneVariableDto(string Name, string DataType, bool Sensitive, string Value, string? Description = null)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Name = ").Append(Name).Append(", DataType = ").Append(DataType)
+            .Append(", Sensitive = ").Append(Sensitive).Append(", Value = <redacted>");
+        return true;
+    }
+}
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.
-/// Sensitive fields (Password, Parameters, PropertyOverrides) are never printed.</summary>
+/// Sensitive fields (Password, Value, PropertyValue, Parameters, PropertyOverrides, Variables) are never printed.</summary>
 internal sealed record SsisActionDto(string Verb, long? OperationId = null, string? Password = null, bool? EnableClr = null, bool? StartupProcedure = null,
     string? Folder = null, string? Project = null, string? Type = null, string? EnvironmentFolder = null, string? Environment = null, long? ReferenceId = null, List<SsisPropertyDto>? Properties = null,
     string? Package = null, bool? Use32bit = null, bool? RunInScaleOut = null, bool? UseAnyWorker = null, int? RetryCount = null, int? LoggingLevel = null,
     string? CustomizedLoggingLevel = null, bool? DumpOnError = null, bool? DumpOnEvent = null, string? DumpEventCode = null,
-    List<SsisExecuteParameterDto>? Parameters = null, List<SsisPropertyOverrideDto>? PropertyOverrides = null)
+    List<SsisExecuteParameterDto>? Parameters = null, List<SsisPropertyOverrideDto>? PropertyOverrides = null,
+    string? Description = null, string? VariableName = null, string? DataType = null, bool? Sensitive = null, string? Value = null,
+    string? PropertyName = null, string? PropertyValue = null, string? TargetFolder = null, string? TargetEnvironment = null,
+    List<SsisCloneVariableDto>? Variables = null, int? ObjectType = null, string? ParameterName = null, string? ValueType = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("Verb = ").Append(Verb).Append(", OperationId = ").Append(OperationId).Append(", Password = ").Append(Password is null ? "null" : "<redacted>")
             .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure).Append(", ReferenceId = ").Append(ReferenceId)
             .Append(", Properties = ").Append(Properties is null ? "null" : Properties.Count + " properties")
-            .Append(", Parameters = ").Append(Parameters?.Count ?? 0).Append(", PropertyOverrides = ").Append(PropertyOverrides?.Count ?? 0);
+            .Append(", Parameters = ").Append(Parameters?.Count ?? 0).Append(", PropertyOverrides = ").Append(PropertyOverrides?.Count ?? 0)
+            .Append(", Value = ").Append(Value is null ? "null" : "<redacted>")
+            .Append(", PropertyValue = ").Append(PropertyValue is null ? "null" : "<redacted>")
+            .Append(", Variables = ").Append(Variables?.Count ?? 0);
         return true;
     }
 }
@@ -1491,6 +1541,18 @@ internal sealed record ActivityDetailsResult(int SessionId, string State, long E
 internal sealed record ActivityKillOutcomeDto(int SessionId, string Outcome, string? Message = null);
 /// <summary>Results: the sessions tried, in order; Error says why the rest were not.</summary>
 internal sealed record ActivityKillResult(List<ActivityKillOutcomeDto> Results, long ElapsedMs, ActivityError? Error = null);
+/// <summary>activity.sessionPlan (src/shared/activity/schema.ts): View Live Plan or View Cached Plan bound against SPID reuse.</summary>
+internal sealed record ActivitySessionPlanArgs(string RequestId, string ConnectionId, string Mode, int SessionId, string LoginTime,
+    int? SqlRequestId = null, string? StartTime = null, string? SqlConnectionId = null);
+internal sealed record ActivitySessionPlanResult(int SessionId, string Mode, string State, long ElapsedMs,
+    string? PlanXml = null, string? Source = null, int? RequestId = null, string? Database = null, long? XmlBytes = null,
+    string? Note = null, ActivityError? Error = null);
+/// <summary>activity.bufferPoolSnapshot (src/shared/activity/schema.ts): manual one-shot buffer pool breakdown (OPTION (MAXDOP 1)).</summary>
+internal sealed record ActivityBufferPoolSnapshotArgs(string RequestId, string ConnectionId);
+internal sealed record ActivityBufferPoolDatabaseDto(int DatabaseId, string Database, double CachedMb, double DirtyMb, double CleanMb,
+    double FreeSpaceMb, double SharePercent, long PageCount);
+internal sealed record ActivityBufferPoolSnapshotResult(List<ActivityBufferPoolDatabaseDto> Databases, double TotalCachedMb, double TotalDirtyMb,
+    double TotalFreeSpaceMb, long TotalPages, bool Truncated, string? CapturedAt, long ElapsedMs, ActivityError? Error = null);
 
 /// <summary>What the Connect dialog shows under a failed connection: SQL Server's error number, state and class (level), and
 /// the server that answered, plus <c>Reason</c> "certificate" when the server's TLS certificate was not trusted (the dialog

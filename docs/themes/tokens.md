@@ -80,7 +80,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (317)
+## Color keys (319)
 
 ### Base
 
@@ -258,6 +258,8 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `editorOverviewRuler.selectionHighlightForeground` | VS Code | `$accent/70` | `#8f9cffb3` | `#4453d0b3` | Overview ruler marks for other occurrences of the selected text. |
 | `editor.wordHighlightBackground` | VS Code | Dark `$hover/80`, Light `$hover/65` | `#262a32cc` | `#dfe2e7a6` | Other occurrences of the symbol at the caret. |
 | `editor.wordHighlightBorder` | VS Code | `$accent/0` | `#8f9cff00` | `#4453d000` | Outline of other occurrences of the symbol at the caret; none by default. |
+| `editor.statementPreviewBg` | Varia | Dark `$accent/14`, Light `$accent/12` | `#8f9cff24` | `#4453d01f` | Soft highlight of the SQL statement at the caret while holding Ctrl+Shift (⌘⇧ on macOS), and the brief execution flash. |
+| `editor.statementPreviewPreambleBg` | Varia | Dark `$teal/12`, Light `$teal/10` | `#38bdb21f` | `#0e7c741a` | Soft highlight of in-scope preamble statements (DECLARE, SET, USE, TEMP FUNCTION) included with Execute Current Statement. |
 | `editorLineNumber.foreground` | VS Code | `$textMuted` | `#9298a4` | `#5c6370` | Line numbers. Made opaque over `editor.background`. |
 | `editorLineNumber.activeForeground` | VS Code | `$textSecondary` | `#bcc1cb` | `#3a404b` | Line number of the current line. |
 | `editorWhitespace.foreground` | VS Code | `$textMuted/50` | `#9298a480` | `#5c637080` | Whitespace glyphs when View White Space is on. |

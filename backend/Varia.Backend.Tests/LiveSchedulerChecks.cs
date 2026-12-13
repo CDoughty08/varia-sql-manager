@@ -39,7 +39,7 @@ internal static class LiveSchedulerChecks
         check(catalog.Limits is { StatementsPerConnection: 2, Statements: 8, BudgetMs: { Min: 500, Max: 10_000 }, BackoffMs: 60_000, IdleMs: 30_000 },
             "the live limits carry the scheduler's gates (2 per connection, 8 in all), budget range, back-off cap and idle threshold");
         check(catalog.Sources.TryGetValue("activity", out var activity) && activity is { Scope: "server", TestOnly: false } && activity.Probes.SequenceEqual(ActivityCatalog.Current.LiveProbes)
-            && activity.Probes.SequenceEqual([ActivityReader.OverviewProbe, ActivityReader.SessionsProbe, "activity.resources", ActivityReader.QueriesProbe])
+            && activity.Probes.SequenceEqual([ActivityReader.OverviewProbe, ActivityReader.SessionsProbe, "activity.resources", ActivityReader.QueriesProbe, ActivityReader.MemoryProbe])
             && catalog.Probes[ActivityReader.OverviewProbe] is { IntervalMs: { Default: 2000, Min: 1000, Max: 60_000 }, MaxDutyCycle: 0.2, Permission: "serverState", Gates: { MinMajor: 13 } } overview
             && overview.Gates.Editions.SequenceEqual([1, 2, 3, 4, 8]) && overview.Budget is { Min: 500, Max: 5000 }
             && overview.Series.Select(series => series.Id).SequenceEqual(ActivityCatalog.Current.Probes[ActivityReader.OverviewProbe].Series)
@@ -160,9 +160,9 @@ internal static class LiveSchedulerChecks
                 .Concat(LiveSql.Lint(query.Text(LiveSql.CommittedPrologue, admin: false))).Select(problem => query.Probe + " band " + query.Band + ", restricted: " + problem))).ToList();
         // The one-batch probes are Object Explorer's status probes and the SSIS tree's catalog probe and the Agent tree's (agent.treeProbe); the Activity Monitor's and the
         // Operations document's run several statements each (ActivityReader, SsisOperationsReader), checked by their own lints, and
-        // agent.jobs, agent.history, agent.errorLog and agent.overview run msdb's and master's procedures through AgentReader (AgentSql.LintRead) and explorer.agentService's text. The bigquery scope's sources run no SQL (BigQuery's REST jobs API).
+        // agent.jobs, agent.history, agent.errorLog, server.errorLog and agent.overview run msdb's and master's procedures through AgentReader (AgentSql.LintRead) and explorer.agentService's text. The bigquery scope's sources run no SQL (BigQuery's REST jobs API).
         var oneBatch = catalog.Probes.Values.Where(probe => catalog.Sources[probe.Source].Scope is not ("none" or "bigquery") && !ActivityCatalog.Current.LiveProbes.Contains(probe.Id) && probe.Id != LiveSql.OperationsProbe && probe.Id != LiveSql.ExecutionLiveProbe && probe.Id != LiveSql.SsisExplorerProbe && probe.Id != LiveSql.SsisWatchedProbe && probe.Id != Plans.LivePlanSampler.Probe
-            && probe.Source != Agent.AgentJobsReader.Source && probe.Source != Agent.AgentHistoryReader.Source && probe.Source != Agent.AgentErrorLogReader.Source && probe.Source != Agent.AgentOverviewReader.Source).ToList();
+            && probe.Source != Agent.AgentJobsReader.Source && probe.Source != Agent.AgentHistoryReader.Source && probe.Source != Agent.AgentErrorLogReader.Source && probe.Source != Agent.ServerLogReader.Source && probe.Source != Agent.AgentOverviewReader.Source).ToList();
         check(oneBatch.Count == 7 && queries.Count == oneBatch.Count * (LiveSql.MaxBand - LiveSql.MinBand + 1) && problems.Count == 0,
             "every one-batch SQL probe's text passes the live lint at every band, with the session probe, the catalog state read and the catalog probe's restricted and read-committed texts (" + queries.Count + "): " + string.Join("; ", problems.Take(5)));
         // The Activity Monitor's statements run through the live layer too, so they pass its lint as well as their own; @@SPID is

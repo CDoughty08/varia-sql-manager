@@ -23,7 +23,21 @@ import { turnableKinds } from '../results/ResultsService'
  * whose connection was lost with its backend generation, whether it is a folder with a filter, and whether it is a folder
  * with names to copy (a fully loaded Columns folder).
  */
-export interface ExplorerMenuNode extends ObjectMenuNode { readonly id: number; readonly filtered?: boolean; readonly insertable?: boolean; readonly multiSelected?: boolean; readonly sameEngineMultiple?: boolean; readonly packageRunning?: boolean }
+export interface ExplorerMenuNode extends ObjectMenuNode {
+  readonly id: number
+  readonly filtered?: boolean
+  readonly insertable?: boolean
+  readonly multiSelected?: boolean
+  readonly sameEngineMultiple?: boolean
+  readonly packageRunning?: boolean
+  readonly pinnable?: boolean
+  readonly pinned?: boolean
+  readonly pinnedItem?: boolean
+  readonly pinKey?: string
+  readonly pinnedFolder?: boolean
+  readonly connectionFolder?: boolean
+  readonly connectionFolderId?: string
+}
 /** An object a menu is for, with or without a tree row: whether its server's connection was lost with its backend generation. */
 export interface ObjectMenuNode extends ExplorerTarget { readonly lost: boolean }
 /**
@@ -138,9 +152,9 @@ export interface LiveOutput {
    *  Details and Kill Process); none for a grid whose rows have no actions. */
   readonly rows?: LiveRowActions
 }
-/** Details and Kill Process on any session; Open Job and Stop Job (AG-16) on one that runs a SQL Server Agent job step; Add and
- *  Remove Reference on Project Properties' References. */
-export type LiveRowAction = 'details' | 'kill' | 'openJob' | 'stopJob' | 'addReference' | 'removeReference'
+/** Details, Kill Process, View Live Plan and View Cached Plan on any session; Open Job and Stop Job (AG-16) on one that
+ *  runs a SQL Server Agent job step; Add and Remove Reference on Project Properties' References. */
+export type LiveRowAction = 'details' | 'kill' | 'openJob' | 'stopJob' | 'viewLivePlan' | 'viewCachedPlan' | 'addReference' | 'removeReference'
 /** An owner's actions on a live grid's active row; `can` reads what the owner knows now, so the menu and keys agree. */
 export interface LiveRowActions {
   readonly kind: 'session' | 'ssisReference'
@@ -272,6 +286,10 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     explorerServerLinux: target?.kind === 'explorer' && !!target.node?.linux,
     explorerProvider: target?.kind === 'explorer' ? explorerNodeProvider(target.node) : '',
     explorerBigQueryProjectRole: target?.kind === 'explorer' && target.node?.kind === 'bqProject' ? target.node.bigQueryProjectRole ?? '' : '',
+    explorerNodePinnable: target?.kind === 'explorer' && !!target.node?.pinnable,
+    explorerNodePinned: target?.kind === 'explorer' && !!target.node?.pinned,
+    explorerPinnedFolder: target?.kind === 'explorer' && !!target.node?.pinnedFolder,
+    explorerConnectionFolder: target?.kind === 'explorer' && !!target.node?.connectionFolder,
     // No Agent node is served before AG-1 (docs/agent-plan.md › Object Explorer).
     agentRole: '',
     outputView: target?.kind === 'output' ? target.view : '',

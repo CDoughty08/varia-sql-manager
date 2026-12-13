@@ -145,7 +145,7 @@ describe('live catalogue', () => {
     expect(Object.keys(liveArgsSchemas).sort()).toEqual([...liveSourceIds].sort())
     expect(productionSourceIds).toEqual(liveSourceIds.filter(id => !liveSources[id].testOnly))
     expect(liveSources['debug.synthetic']).toMatchObject({ testOnly: true, scope: 'none' })
-    expect(productionSourceIds).toEqual(['activity', 'explorer', 'ssis.catalog', 'ssis.operations', 'ssis.execution', 'ssis.explorer', 'ssis.watched', 'query.plan', 'agent.jobs', 'agent.history', 'agent.errorLog', 'bigquery.jobs', 'agent.tree', 'agent.overview', 'bigquery.explorer'])
+    expect(productionSourceIds).toEqual(['activity', 'explorer', 'ssis.catalog', 'ssis.operations', 'ssis.execution', 'ssis.explorer', 'ssis.watched', 'query.plan', 'agent.jobs', 'agent.history', 'agent.errorLog', 'server.errorLog', 'bigquery.jobs', 'agent.tree', 'agent.overview', 'bigquery.explorer'])
     // Object Explorer's BigQuery chip: the bigquery scope and engine only, no args, no table, a running-jobs count and a
     // cap flag, 10 s by default and never under 5 s, with the load guard off (a REST listing's cost is network waits).
     expect(liveSources['bigquery.explorer']).toMatchObject({ testOnly: false, scope: 'bigquery', providers: ['bigquery'], probes: ['explorer.bigquery'], hidden: 'pause' })
@@ -164,7 +164,7 @@ describe('live catalogue', () => {
     expect(history.tables![0].columns.at(-1)).toMatchObject({ id: 'tone', role: 'tone' })
     // No other probe has an idle interval yet, and none is below its probe's default.
     for (const id of liveProbeIds) if (liveProbes[id].idleIntervalMs !== undefined) expect(liveProbes[id].idleIntervalMs!, id).toBeGreaterThan(liveProbes[id].intervalMs.default)
-    expect(liveSources.activity).toMatchObject({ testOnly: false, scope: 'server', probes: ['activity.overview', 'activity.sessions', 'activity.resources', 'activity.queries'] })
+    expect(liveSources.activity).toMatchObject({ testOnly: false, scope: 'server', probes: ['activity.overview', 'activity.sessions', 'activity.resources', 'activity.queries', 'activity.memory'] })
     // Object Explorer's status chips: database states need no permission (a low-privilege login still gets them), the
     // DMV probes need server state, the Agent probe skips Express and the availability probe runs only where Always On can.
     expect(liveSources.explorer).toMatchObject({ testOnly: false, scope: 'server', probes: ['explorer.databases', 'explorer.progress', 'explorer.agent', 'explorer.availability', 'explorer.agentService'] })
@@ -190,7 +190,7 @@ describe('live catalogue', () => {
     expect(liveProbes['activity.overview']).toMatchObject({ intervalMs: { default: 2000, min: 1000 }, maxDutyCycle: 0.2, permission: 'serverState', gates: { minMajor: 13 } })
   })
   it('builds the Activity Monitor\'s probes from its own catalogue: tables, columns in order, keys, facets, series and gates', () => {
-    expect(activityLiveProbes).toEqual(['activity.overview', 'activity.sessions', 'activity.resources', 'activity.queries'])
+    expect(activityLiveProbes).toEqual(['activity.overview', 'activity.sessions', 'activity.resources', 'activity.queries', 'activity.memory'])
     for (const id of activityLiveProbes) {
       const live = liveProbes[id], spec = probeSpecs[id]
       expect(live, id).toMatchObject({ source: activitySource, label: spec.title, intervalMs: { default: spec.defaultIntervalMs, min: spec.minIntervalMs, max: spec.maxIntervalMs },
@@ -216,10 +216,12 @@ describe('live catalogue', () => {
       }
     }
     // A probe's first table keeps the catalogue's ids, so Processes sorts by sessionId; the others are prefixed.
-    expect([liveColumnId('sessions', 'login'), liveColumnId('blocking', 'sessionId'), liveColumnId('activeQueries', 'cpuMs'), liveColumnId('waitCategories', 'waitRate'), liveColumnId('waitTypes', 'waitRate'), liveColumnId('files', 'file')])
-      .toEqual(['login', 'chainSessionId', 'activeCpuMs', 'waitRate', 'typeWaitRate', 'ioFile'])
+    expect([liveColumnId('sessions', 'login'), liveColumnId('blocking', 'sessionId'), liveColumnId('activeQueries', 'cpuMs'), liveColumnId('waitCategories', 'waitRate'), liveColumnId('waitTypes', 'waitRate'), liveColumnId('files', 'file'),
+      liveColumnId('tempdbSpace', 'fileId'), liveColumnId('tempdbSessions', 'sessionId'), liveColumnId('memoryClerks', 'type')])
+      .toEqual(['login', 'chainSessionId', 'activeCpuMs', 'waitRate', 'typeWaitRate', 'ioFile', 'fileId', 'tdbSessionId', 'clerkType'])
     // Without server state, only the sessions probe runs (the monitor's own session); it reports what the login may do.
-    expect([liveProbes['activity.overview'].permission, liveProbes['activity.sessions'].permission, liveProbes['activity.resources'].permission, liveProbes['activity.queries'].permission]).toEqual(['serverState', undefined, 'serverState', 'serverState'])
+    expect([liveProbes['activity.overview'].permission, liveProbes['activity.sessions'].permission, liveProbes['activity.resources'].permission, liveProbes['activity.queries'].permission, liveProbes['activity.memory'].permission])
+      .toEqual(['serverState', undefined, 'serverState', 'serverState', 'serverState'])
     // Query statistics sample every 30 s by default, at most every 15 s, Refresh Now at most every 15 s; one table keyed by query_hash, no series.
     expect(liveProbes['activity.queries']).toMatchObject({ intervalMs: { default: 30_000, min: 15_000, max: 60_000 }, minGapMs: 15_000, budgetMs: { max: 10_000 }, filterMode: 'memory' })
     expect([liveProbes['activity.queries'].series, liveProbes['activity.queries'].tables?.map(table => [table.id, table.key, table.rowCap])]).toEqual([undefined, [['recentQueries', ['queryHash'], 200]]])
