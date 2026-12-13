@@ -1424,6 +1424,39 @@ internal static class BigQueryFormatterChecks
                 $"R7-L1: SplitTrailingCommentDoc recomputes HasForcedBreak=false on IndentDoc/AlignDoc/GroupDoc (ind={indCore.HasForcedBreak}, al={alCore.HasForcedBreak}, grp={grpCore.HasForcedBreak})");
         }
 
+        // 23. Adversarial Review Round 8 Regressions (H1: block+line trailing comment on short SELECT, H2: aligned SET/DECLARE trailing -- across ';')
+        {
+            // R8-H1: Preceding single-line block comment before trailing line comment does not block shortStatementInline
+            var r8h1a = Fmt("SELECT a FROM t; /* c1 */ -- c2",
+                options: new { shortStatementInline = "inlineIfFits", semicolons = "finalOptional" });
+            var r8h1b = Fmt("SELECT a FROM t /* c1 */ /* c2 */",
+                options: new { shortStatementInline = "inlineIfFits", commentStyle = "line", semicolons = "preserve" });
+            check(!r8h1a.Aborted && r8h1a.Report.Verified && r8h1a.Report.Idempotent
+                && r8h1a.FormattedSql == "SELECT a FROM t /* c1 */  -- c2"
+                && !r8h1b.Aborted && r8h1b.Report.Verified && r8h1b.Report.Idempotent
+                && r8h1b.FormattedSql == "SELECT a FROM t /* c1 */  -- c2",
+                $"R8-H1: Short SELECT with `/* c1 */ -- c2` / `/* c1 */ /* c2 */` is 100% idempotent (a={r8h1a.FormattedSql} | b={r8h1b.FormattedSql})");
+
+            // R8-H2: Aligned SET and DECLARE runs with trailing `-- note` across `;` insertion (`always`) and omission (`finalOptional`)
+            var r8h2SetAlways = Fmt("SET a = 1;\nSET longer_b = 2 -- note",
+                options: new { alignEquals = true, semicolons = "always" });
+            var r8h2SetFinalOpt = Fmt("SET a = 1;\nSET longer_b = 2; -- note",
+                options: new { alignEquals = true, semicolons = "finalOptional" });
+            var r8h2DeclAlways = Fmt("DECLARE a INT64 DEFAULT 1;\nDECLARE longer_b INT64 DEFAULT 2 -- note",
+                options: new { alignEquals = true, semicolons = "always" });
+            var r8h2DeclFinalOpt = Fmt("DECLARE a INT64 DEFAULT 1;\nDECLARE longer_b INT64 DEFAULT 2; -- note",
+                options: new { alignEquals = true, semicolons = "finalOptional" });
+            check(!r8h2SetAlways.Aborted && r8h2SetAlways.Report.Verified && r8h2SetAlways.Report.Idempotent
+                && r8h2SetAlways.FormattedSql == "SET a        = 1;\nSET longer_b = 2;  -- note"
+                && !r8h2SetFinalOpt.Aborted && r8h2SetFinalOpt.Report.Verified && r8h2SetFinalOpt.Report.Idempotent
+                && r8h2SetFinalOpt.FormattedSql == "SET a        = 1;\nSET longer_b = 2  -- note"
+                && !r8h2DeclAlways.Aborted && r8h2DeclAlways.Report.Verified && r8h2DeclAlways.Report.Idempotent
+                && r8h2DeclAlways.FormattedSql == "DECLARE a INT64        DEFAULT 1;\nDECLARE longer_b INT64 DEFAULT 2;  -- note"
+                && !r8h2DeclFinalOpt.Aborted && r8h2DeclFinalOpt.Report.Verified && r8h2DeclFinalOpt.Report.Idempotent
+                && r8h2DeclFinalOpt.FormattedSql == "DECLARE a INT64        DEFAULT 1;\nDECLARE longer_b INT64 DEFAULT 2  -- note",
+                $"R8-H2: Aligned SET/DECLARE runs with trailing '-- note' are 100% idempotent across ';' migration (setA={r8h2SetAlways.AbortReason}, setF={r8h2SetFinalOpt.AbortReason}, decA={r8h2DeclAlways.AbortReason}, decF={r8h2DeclFinalOpt.AbortReason})");
+        }
+
         await Task.CompletedTask;
     }
 }

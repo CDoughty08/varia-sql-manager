@@ -113,12 +113,13 @@ internal static class BqDmlDdlScriptFormatter
         if (count < 2) return false;
 
         // Validate all can render without comments on `=` BEFORE building (H5)
+        // R8-H2: Do NOT pre-reject trailing line comments on st.Value; TryRenderDocFlatWithSuffix +
+        // BuildStatementRhsWithSemicolon handle trailing comments identically across `;` insertion/omission!
         for (var k = startIndex; k < end; k++)
         {
             var st = (GoogleSqlSetStatement)statements[k];
             if (BqLayoutHelpers.HasAnyComment(st.EqualsToken)
-                || BqLayoutHelpers.ContainsCommentWithNewline(st.Target)
-                || BqLayoutHelpers.ContainsCommentWithNewline(st.Value))
+                || BqLayoutHelpers.ContainsCommentWithNewline(st.Target))
                 return false;
         }
 
@@ -144,7 +145,7 @@ internal static class BqDmlDdlScriptFormatter
             var valueDoc = BqExpressionFormatter.FormatExpression(ctx, st.Value, ectx);
             var semiDoc = EmitStatementSemicolon(ctx, st.Semicolon, isFinalTop);
             var lhsDoc = Doc.Concat(setKwDoc, Doc.Text(" "), targetDoc);
-            var rhsDoc = Doc.Concat(valueDoc, semiDoc);
+            var rhsDoc = BuildStatementRhsWithSemicolon(valueDoc, semiDoc);
             var (beforeEq, afterEq) = BqExpressionFormatter.OperatorPadding(
                 ctx, "assignment", BqLayoutHelpers.LastToken(st.Target), st.EqualsToken, st.EqualsToken, BqLayoutHelpers.FirstToken(st.Value));
             var fullDoc = Doc.Concat(lhsDoc, Doc.Text(beforeEq), BqLayoutHelpers.EmitToken(ctx, st.EqualsToken, "="), Doc.Text(afterEq), rhsDoc);
@@ -222,9 +223,7 @@ internal static class BqDmlDdlScriptFormatter
             var decl = (GoogleSqlDeclareStatement)statements[k];
             if (BqLayoutHelpers.HasAnyComment(decl.DefaultKeyword!))
                 return false;
-            if (k > startIndex && BqLayoutHelpers.ContainsCommentWithNewline(decl))
-                return false;
-            if (k == startIndex && (BqLayoutHelpers.ContainsCommentWithNewline(decl.DefaultExpression!) || (decl.Type is not null && BqLayoutHelpers.ContainsCommentWithNewline(decl.Type))))
+            if (decl.Type is not null && BqLayoutHelpers.ContainsCommentWithNewline(decl.Type))
                 return false;
         }
 
@@ -259,9 +258,9 @@ internal static class BqDmlDdlScriptFormatter
             }
             var lhsDoc = Doc.Concat(leftParts);
             var defaultKw = BqTokenRules.FormatKeyword(ctx, decl.DefaultKeyword!);
-            var rhsDoc = Doc.Concat(
-                BqExpressionFormatter.FormatExpression(ctx, decl.DefaultExpression!, ectx),
-                EmitStatementSemicolon(ctx, decl.Semicolon, isFinalTop));
+            var defaultExprDoc = BqExpressionFormatter.FormatExpression(ctx, decl.DefaultExpression!, ectx);
+            var semiDoc = EmitStatementSemicolon(ctx, decl.Semicolon, isFinalTop);
+            var rhsDoc = BuildStatementRhsWithSemicolon(defaultExprDoc, semiDoc);
             var fullDoc = Doc.Concat(lhsDoc, Doc.Text(" "), BqLayoutHelpers.EmitToken(ctx, decl.DefaultKeyword!, defaultKw), Doc.Text(" "), rhsDoc);
             built.Add((lhsDoc, defaultKw, rhsDoc, fullDoc));
         }
@@ -300,6 +299,19 @@ internal static class BqDmlDdlScriptFormatter
         }
         result = Doc.Concat(fallback);
         return true;
+    }
+
+    private static Doc BuildStatementRhsWithSemicolon(Doc valueDoc, Doc semiDoc)
+    {
+        // R8-H2: Hoist a trailing LineSuffixDoc off valueDoc to AFTER semiDoc (e.g. `SET b = 2 -- note` + `;` -> `2;  -- note`)
+        // so TryRenderDocFlatWithSuffix sees identical structure on Pass 1 and Pass 2 across `;` insertion/omission!
+        if (semiDoc is not EmptyDoc && valueDoc.HasForcedBreak)
+        {
+            var (valCore, valTrail) = BqLayoutHelpers.SplitTrailingCommentDoc(valueDoc);
+            if (valTrail is LineSuffixDoc)
+                return Doc.Concat(valCore, semiDoc, valTrail);
+        }
+        return Doc.Concat(valueDoc, semiDoc);
     }
 
     public static Doc FormatStatement(BqFormatContext ctx, GoogleSqlStatementNode stmt, bool isFinalTopLevel)

@@ -506,7 +506,7 @@ internal static class BqQueryFormatter
                 }
             }
             var isLastTok = ReferenceEquals(tok, last);
-            var trailCommentCount = 0;
+            var trailLineCommentCount = 0;
             for (var i = 0; i < tok.TrailingTrivia.Count; i++)
             {
                 var tr = tok.TrailingTrivia[i];
@@ -514,14 +514,10 @@ internal static class BqQueryFormatter
                     return true;
                 if (tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment)
                 {
-                    // C1: A single trailing line comment on the final token of `sel` is an end-of-statement comment
-                    // (identical to Pass-1 `/* note */` -> Pass-2 `-- note`), NOT an internal break!
-                    if (!isLastTok || ++trailCommentCount > 1 || BqLayoutHelpers.HasCommentAfter(tok.TrailingTrivia, i + 1))
+                    // C1 & R8-H1: A single trailing line comment on the final token of `sel` is an end-of-statement comment
+                    // (even when preceded by inline single-line block comments like `/* c1 */ -- c2`), NOT an internal break!
+                    if (!isLastTok || ++trailLineCommentCount > 1 || BqLayoutHelpers.HasCommentAfter(tok.TrailingTrivia, i + 1))
                         return true;
-                }
-                else if (tr.Kind == GoogleSqlTriviaKind.BlockComment)
-                {
-                    trailCommentCount++;
                 }
             }
         }
