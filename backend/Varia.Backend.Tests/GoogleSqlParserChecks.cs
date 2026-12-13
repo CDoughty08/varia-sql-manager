@@ -614,37 +614,46 @@ internal static class GoogleSqlParserChecks
                 && edge.Statements[1] is GoogleSqlQueryStatement,
                 "edge-case GoogleSQL constructs parse cleanly");
 
-            // Oversized input (> 1,000,000 chars)
+            // Oversized input (> 1,000,000 chars) + consistent EOF offset/line/column
             var oversizedSql = "SELECT '" + new string('a', GoogleSqlParser.DefaultMaxInputLength) + "';";
             var oversized = ParseAndAssertRoundTrip(oversizedSql, "oversized > 1,000,000 chars", expectClean: false);
             check(oversized.Statements.Count == 1
                 && oversized.Statements[0] is GoogleSqlUnparsedStatement { Reason.Code: GoogleSqlDiagnosticCode.InputTooLong }
-                && oversized.Diagnostics.Single().Code == GoogleSqlDiagnosticCode.InputTooLong,
-                "oversized input > 1,000,000 chars returns InputTooLong fail-closed UnparsedStatement with exact round-trip");
+                && oversized.Diagnostics.Single().Code == GoogleSqlDiagnosticCode.InputTooLong
+                && oversized.EndOfFile.Start == 0
+                && oversized.EndOfFile.Line == 1
+                && oversized.EndOfFile.Column == 1,
+                "oversized input > 1,000,000 chars returns InputTooLong fail-closed UnparsedStatement with consistent EOF (0, L1C1) and exact round-trip");
+
+            var oversizedNewlines = new string('\n', GoogleSqlParser.DefaultMaxInputLength + 1);
+            var oversizedNl = ParseAndAssertRoundTrip(oversizedNewlines, "oversized 1,000,001 newlines", expectClean: false);
+            check(oversizedNl.EndOfFile.Start == 0 && oversizedNl.EndOfFile.Line == 1 && oversizedNl.EndOfFile.Column == 1,
+                "oversized newline-only input keeps consistent EOF offset/line/column (0, L1C1)");
         }
 
         // 11. Adversarial review regressions (C1-C3, H4-H5, M6-M10, L11-L15)
         {
-            // C1: 40 nested unclosed IF blocks must NOT backtrack exponentially (must finish well under 5,000 ms)
+            // C1: 40 nested unclosed IF blocks must recover linearly (verified via work counter, not a loose wall-clock cap)
             var unclosedIfs = string.Concat(Enumerable.Repeat("IF 1 THEN SELECT 1; ", 40));
-            // Warm up JIT once on a tiny sample before timing.
-            _ = GoogleSqlParser.Parse("IF 1 THEN SELECT 1; ");
-            var swIf = Stopwatch.StartNew();
-            var unclosedIfResult = ParseAndAssertRoundTrip(unclosedIfs, "C1: 40 nested unclosed IF blocks", expectClean: false);
-            swIf.Stop();
-            check(unclosedIfResult.HasErrors && unclosedIfResult.HasUnparsedStatements && swIf.ElapsedMilliseconds < 5_000,
-                $"C1: 40 nested unclosed IF blocks recover linearly without O(2^n) blowup ({swIf.ElapsedMilliseconds} ms)");
+            var (unclosedIfResult, c1Stats) = GoogleSqlParser.ParseWithStats(unclosedIfs);
+            check(string.Equals(unclosedIfResult.ToFullText(), unclosedIfs, StringComparison.Ordinal)
+                && unclosedIfResult.HasErrors
+                && unclosedIfResult.HasUnparsedStatements
+                && c1Stats.TotalSteps <= c1Stats.TokenCount * 3,
+                $"C1: 40 nested unclosed IF blocks recover linearly (steps={c1Stats.TotalSteps}, tokens={c1Stats.TokenCount})");
 
-            // C2: 30-deep nested SUBSTRING(SUBSTRING(..., 1, 2), 1, 2) must parse cleanly in linear time (< 5,000 ms)
+            // C2: 30-deep nested SUBSTRING(SUBSTRING(..., 1, 2), 1, 2) must parse cleanly with zero backtracking
             var nestedSub = "s";
             for (var i = 0; i < 30; i++) nestedSub = $"SUBSTRING({nestedSub}, 1, 2)";
             var nestedSubSql = $"SELECT {nestedSub} FROM t;";
-            var swSub = Stopwatch.StartNew();
-            var nestedSubResult = ParseAndAssertRoundTrip(nestedSubSql, "C2: 30-deep nested SUBSTRING");
-            swSub.Stop();
+            var (nestedSubResult, c2Stats) = GoogleSqlParser.ParseWithStats(nestedSubSql);
             var subSel = (GoogleSqlSelectExpression)((GoogleSqlQueryStatement)nestedSubResult.Statements.Single()).Query;
-            check(((GoogleSqlExpressionSelectItem)subSel.Items.Single()).Expression is GoogleSqlFunctionCallExpression && swSub.ElapsedMilliseconds < 5_000,
-                $"C2: 30-deep nested SUBSTRING parses cleanly without O(2^n) backtracking ({swSub.ElapsedMilliseconds} ms)");
+            check(string.Equals(nestedSubResult.ToFullText(), nestedSubSql, StringComparison.Ordinal)
+                && !nestedSubResult.HasErrors
+                && ((GoogleSqlExpressionSelectItem)subSel.Items.Single()).Expression is GoogleSqlFunctionCallExpression
+                && c2Stats.RewoundTokens == 0
+                && c2Stats.TotalSteps <= c2Stats.TokenCount * 2,
+                $"C2: 30-deep nested SUBSTRING parses cleanly with zero backtracking (steps={c2Stats.TotalSteps}, tokens={c2Stats.TokenCount})");
 
             // C3 Path A: Deeply nested INTERVAL must hit NestingDepthExceeded cleanly (never StackOverflow)
             var deepIntervalSql = "SELECT " + string.Concat(Enumerable.Repeat("INTERVAL ", 200)) + "1" + string.Concat(Enumerable.Repeat(" DAY", 200)) + "; SELECT 1;";
@@ -670,24 +679,53 @@ internal static class GoogleSqlParserChecks
                 && flatMemberSel.Items.Single() is GoogleSqlStarSelectItem { Qualifier.Segments.Count: 30_001 },
                 "C3b: 30,000-segment member-access chain + TryExtractName + Span run iteratively without StackOverflow");
 
-            // H4: Unquoted hyphenated BigQuery project IDs in FROM/DDL (while a - b remains subtraction in expressions)
+            // H4: Unquoted hyphenated BigQuery project IDs in FROM/DDL/CALL (including e2 dataset names; while a - b and x-1.e2 remain subtraction)
             const string hyphenSql = """
-                SELECT a - b AS diff
+                SELECT a - b AS diff, x-1.e2 AS sub_float, 5.e3 AS sci_float
                 FROM bigquery-public-data.samples.shakespeare AS s;
                 CREATE TABLE my-proj-123.ds.tbl (id INT64);
+                SELECT * FROM my-proj-1.e2.t;
+                SELECT * FROM my-proj-1.d2.t;
+                CREATE SCHEMA my-proj-1.e2;
+                CALL my-proj-1.e2.run_job(1);
                 """;
-            var hyphen = ParseAndAssertRoundTrip(hyphenSql, "H4: unquoted hyphenated BigQuery project IDs + subtraction");
-            check(hyphen.Statements.Count == 2, "H4: both hyphenated-project statements parsed");
+            var hyphen = ParseAndAssertRoundTrip(hyphenSql, "H4: unquoted hyphenated BigQuery project IDs (including my-proj-1.e2.t) + subtraction");
+            check(hyphen.Statements.Count == 6, $"H4: all 6 hyphenated-project statements parsed (got {hyphen.Statements.Count})");
             var hyphenSel = (GoogleSqlSelectExpression)((GoogleSqlQueryStatement)hyphen.Statements[0]).Query;
-            var diffItem = (GoogleSqlExpressionSelectItem)hyphenSel.Items.Single();
+            var diffItem = (GoogleSqlExpressionSelectItem)hyphenSel.Items[0];
+            var subFloatItem = (GoogleSqlExpressionSelectItem)hyphenSel.Items[1];
+            var sciFloatItem = (GoogleSqlExpressionSelectItem)hyphenSel.Items[2];
             var tblRef = (GoogleSqlTableReference)hyphenSel.FromClause!.Source;
             var hyphenDdl = (GoogleSqlCreateStatement)hyphen.Statements[1];
+            var e2Ref = (GoogleSqlTableReference)((GoogleSqlSelectExpression)((GoogleSqlQueryStatement)hyphen.Statements[2]).Query).FromClause!.Source;
+            var d2Ref = (GoogleSqlTableReference)((GoogleSqlSelectExpression)((GoogleSqlQueryStatement)hyphen.Statements[3]).Query).FromClause!.Source;
+            var e2Schema = (GoogleSqlCreateStatement)hyphen.Statements[4];
+            var e2Call = (GoogleSqlCallStatement)hyphen.Statements[5];
             check(diffItem.Expression is GoogleSqlBinaryExpression { Operators: [{ Kind: GoogleSqlTokenKind.Minus }] }
+                && subFloatItem.Expression is GoogleSqlBinaryExpression { Operators: [{ Kind: GoogleSqlTokenKind.Minus }], Right: GoogleSqlLiteralExpression { Token.Text: "1.e2" } }
+                && sciFloatItem.Expression is GoogleSqlLiteralExpression { Token.Text: "5.e3" }
                 && tblRef.Name.Segments.Count == 3
                 && tblRef.Name.Segments[0].Text == "bigquery-public-data"
                 && hyphenDdl.Name.Segments.Count == 3
-                && hyphenDdl.Name.Segments[0].Text == "my-proj-123",
-                "H4: bigquery-public-data & my-proj-123 parse as 3-segment names while a - b parses as subtraction");
+                && hyphenDdl.Name.Segments[0].Text == "my-proj-123"
+                && e2Ref.Name.Segments.Count == 3 && e2Ref.Name.Segments[0].Text == "my-proj-1" && e2Ref.Name.Segments[1].Text == "e2" && e2Ref.Name.Segments[2].Text == "t"
+                && d2Ref.Name.Segments.Count == 3 && d2Ref.Name.Segments[0].Text == "my-proj-1" && d2Ref.Name.Segments[1].Text == "d2" && d2Ref.Name.Segments[2].Text == "t"
+                && e2Schema.Name.Segments.Count == 2 && e2Schema.Name.Segments[0].Text == "my-proj-1" && e2Schema.Name.Segments[1].Text == "e2"
+                && e2Call.ProcedureName.Segments.Count == 3 && e2Call.ProcedureName.Segments[0].Text == "my-proj-1" && e2Call.ProcedureName.Segments[1].Text == "e2" && e2Call.ProcedureName.Segments[2].Text == "run_job",
+                "H4: my-proj-1.e2.t, my-proj-1.d2.t, my-proj-1.e2, and CALL my-proj-1.e2.run_job split cleanly while x-1.e2 and 5.e3 remain float literals");
+
+            // M2: Non-integer floats or double dots inside hyphenated project IDs must fail closed (never produce clean 2-segment refs)
+            foreach (var badHyphen in new[]
+            {
+                "SELECT * FROM my-proj-1.5.t;",
+                "SELECT * FROM my-proj-1.e+2.t;",
+                "SELECT * FROM my-proj-1..t;"
+            })
+            {
+                var badHyphenRes = ParseAndAssertRoundTrip(badHyphen, $"M2 invalid hyphenated project: {badHyphen}", expectClean: false);
+                check(badHyphenRes.HasErrors && badHyphenRes.Statements is [GoogleSqlUnparsedStatement],
+                    $"M2: invalid non-integer hyphenated project fails closed: {badHyphen}");
+            }
 
             // H5: Parenthesized expressions containing subqueries (never misclassified as parenthesized queries)
             const string parenSubquerySql = """
@@ -821,15 +859,73 @@ internal static class GoogleSqlParserChecks
                 && likeAll is { Right: GoogleSqlUnnestExpression },
                 "L15: `a + b || c` parses as `a + (b || c)` and LIKE ANY/ALL UNNEST(...) parses cleanly");
 
-            // Round 2 H1: 5,000 repeated unclosed IF blocks must finish in O(N) (< 5,000 ms) with exact round-trip
-            var manyUnclosedIfs = string.Concat(Enumerable.Repeat("IF 1 THEN SELECT 1; ", 5_000));
-            var swManyIf = Stopwatch.StartNew();
-            var manyUnclosedResult = ParseAndAssertRoundTrip(manyUnclosedIfs, "R2-H1: 5,000 unclosed IF blocks", expectClean: false);
-            swManyIf.Stop();
-            check(manyUnclosedResult.HasErrors
-                && manyUnclosedResult.Statements.Count == 5_000
-                && swManyIf.ElapsedMilliseconds < 5_000,
-                $"R2-H1: 5,000 unclosed IF blocks recover linearly without O(N^2) blowup ({swManyIf.ElapsedMilliseconds} ms)");
+            // Round 2 H1 + PR #958 Must fix #1 & Should fix #4: Linear-time scaling on END-bearing unclosed blocks (N vs 4N)
+            {
+                // 5,000 unclosed IFs without END (O(1) fast path)
+                var manyUnclosedIfs = string.Concat(Enumerable.Repeat("IF 1 THEN SELECT 1; ", 5_000));
+                var (manyUnclosedResult, r2h1Stats) = GoogleSqlParser.ParseWithStats(manyUnclosedIfs);
+                check(string.Equals(manyUnclosedResult.ToFullText(), manyUnclosedIfs, StringComparison.Ordinal)
+                    && manyUnclosedResult.HasErrors
+                    && manyUnclosedResult.Statements.Count == 5_000
+                    && r2h1Stats.TotalSteps <= r2h1Stats.TokenCount * 2,
+                    $"R2-H1: 5,000 unclosed IF blocks recover linearly (steps={r2h1Stats.TotalSteps}, tokens={r2h1Stats.TokenCount})");
+
+                // Must fix #1: "BEGIN SELECT 1; " x N + "END IF;" at N=3,000 (~48 KB) and 4N=12,000 (~192 KB)
+                var beginEndIf1 = string.Concat(Enumerable.Repeat("BEGIN SELECT 1; ", 3_000)) + "END IF;";
+                var beginEndIf4 = string.Concat(Enumerable.Repeat("BEGIN SELECT 1; ", 12_000)) + "END IF;";
+                var (resBegin1, statsBegin1) = GoogleSqlParser.ParseWithStats(beginEndIf1);
+                var (resBegin4, statsBegin4) = GoogleSqlParser.ParseWithStats(beginEndIf4);
+                var beginRatio = (double)statsBegin4.TotalSteps / Math.Max(1, statsBegin1.TotalSteps);
+                check(string.Equals(resBegin1.ToFullText(), beginEndIf1, StringComparison.Ordinal)
+                    && string.Equals(resBegin4.ToFullText(), beginEndIf4, StringComparison.Ordinal)
+                    && resBegin4.HasErrors
+                    && resBegin4.Statements.Count == 12_001
+                    && statsBegin4.TotalSteps <= statsBegin4.TokenCount * 5
+                    && beginRatio <= 4.5,
+                    $"PR958-MF1: BEGIN x 3k vs 12k (~192 KB) + END IF scales linearly (steps={statsBegin1.TotalSteps}->{statsBegin4.TotalSteps}, ratio={beginRatio:F2}x, tokens={statsBegin4.TokenCount})");
+
+                // Must fix #1 variants: IF... + END IF x;, BEGIN... + END x y;, and unbalanced utility DROP TABLE t ( ;
+                var ifEndIfX = string.Concat(Enumerable.Repeat("IF a THEN SELECT 1; ", 2_000)) + "END IF x;";
+                var (resIfX, statsIfX) = GoogleSqlParser.ParseWithStats(ifEndIfX);
+                check(string.Equals(resIfX.ToFullText(), ifEndIfX, StringComparison.Ordinal)
+                    && resIfX.HasErrors
+                    && resIfX.Statements.Count == 2_001
+                    && statsIfX.TotalSteps <= Math.Max(160_000, statsIfX.TokenCount * 5),
+                    $"PR958-MF1b: IF x 2k + END IF x; recovers linearly (steps={statsIfX.TotalSteps}, tokens={statsIfX.TokenCount})");
+
+                var beginEndXY = string.Concat(Enumerable.Repeat("BEGIN SELECT 1; ", 2_000)) + "END x y;";
+                var (resBeginXY, statsBeginXY) = GoogleSqlParser.ParseWithStats(beginEndXY);
+                check(string.Equals(resBeginXY.ToFullText(), beginEndXY, StringComparison.Ordinal)
+                    && resBeginXY.HasErrors
+                    && resBeginXY.Statements.Count == 2_001
+                    && statsBeginXY.TotalSteps <= Math.Max(160_000, statsBeginXY.TokenCount * 5),
+                    $"PR958-MF1c: BEGIN x 2k + END x y; recovers linearly (steps={statsBeginXY.TotalSteps}, tokens={statsBeginXY.TokenCount})");
+
+                var badUtility = string.Concat(Enumerable.Repeat("DROP TABLE t ( ; ", 2_000));
+                var (resBadUtil, statsBadUtil) = GoogleSqlParser.ParseWithStats(badUtility);
+                check(string.Equals(resBadUtil.ToFullText(), badUtility, StringComparison.Ordinal)
+                    && resBadUtil.HasErrors
+                    && resBadUtil.Statements.Count == 2_000
+                    && statsBadUtil.TotalSteps <= statsBadUtil.TokenCount * 3,
+                    $"PR958-MF1d: unbalanced utility DROP TABLE t ( ; x 2k recovers linearly (steps={statsBadUtil.TotalSteps}, tokens={statsBadUtil.TokenCount})");
+
+                // Should fix #3: N x "IF 1 THEN SELECT 1; " + N x "END; " scaling at N=9,999 (~250 KB) vs 4N=39,999 (999,975 chars, ~1 MB cap)
+                var mismatch10k = string.Concat(Enumerable.Repeat("IF 1 THEN SELECT 1; ", 9_999)) + string.Concat(Enumerable.Repeat("END; ", 9_999));
+                var mismatch1Mb = string.Concat(Enumerable.Repeat("IF 1 THEN SELECT 1; ", 39_999)) + string.Concat(Enumerable.Repeat("END; ", 39_999));
+                var (resMis10k, statsMis10k) = GoogleSqlParser.ParseWithStats(mismatch10k);
+                var (resMis1Mb, statsMis1Mb) = GoogleSqlParser.ParseWithStats(mismatch1Mb);
+                var misRatio = (double)statsMis1Mb.TotalSteps / Math.Max(1, statsMis10k.TotalSteps);
+                check(mismatch1Mb.Length == 999_975
+                    && string.Equals(resMis10k.ToFullText(), mismatch10k, StringComparison.Ordinal)
+                    && string.Equals(resMis1Mb.ToFullText(), mismatch1Mb, StringComparison.Ordinal)
+                    && resMis1Mb.HasErrors
+                    && resMis1Mb.Statements.Count == 79_998
+                    && statsMis1Mb.BudgetExhausted
+                    && resMis1Mb.Diagnostics.Any(d => d.Message.Contains("Speculative recovery budget exhausted", StringComparison.Ordinal))
+                    && statsMis1Mb.TotalSteps <= statsMis1Mb.TokenCount * 4
+                    && misRatio <= 4.5,
+                    $"PR958-SF3: mismatched IF/END; scales linearly 10k->39,999 (999,975 chars, steps={statsMis10k.TotalSteps}->{statsMis1Mb.TotalSteps}, ratio={misRatio:F2}x, tokens={statsMis1Mb.TokenCount})");
+            }
 
             // Round 2 M2: Never cache NestingDepthExceeded — valid SELECT after 127 unclosed IFs inside BEGIN...END must still parse cleanly
             var depthPoisonSql = "BEGIN " + string.Concat(Enumerable.Repeat("IF 1 THEN SELECT 0; ", 127)) + "SELECT 1 AS valid_stmt; END;";
@@ -866,6 +962,281 @@ internal static class GoogleSqlParserChecks
                 && m3Ref1.Name.Segments.Count == 3 && m3Ref1.Name.Segments[0].Text == "my-proj-123" && m3Ref1.Name.Segments[1].Text == "e2e_tests"
                 && m3Ref2.Name.Segments.Count == 3 && m3Ref2.Name.Segments[0].Text == "my-proj-123" && m3Ref2.Name.Segments[1].Text == "e1_prod",
                 "R2-M3: digit-ending project IDs with e2e_tests / e1_prod datasets and float literals (5., 5.e3, 5.e+3, 1.5e-3, 2E+10) all parse cleanly");
+        }
+
+        // 12. PR #958 Must fix #2: Unbalanced (, [, or CASE must stop at ';' and keep parsing valid sibling statements
+        {
+            var unbal3 = ParseAndAssertRoundTrip("SELECT (1;\nSELECT 2;\nSELECT 3;", "MF2: SELECT (1; SELECT 2; SELECT 3;", expectClean: false);
+            check(unbal3.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement, GoogleSqlQueryStatement],
+                "MF2: SELECT (1; recovers at ';' and parses SELECT 2; SELECT 3;");
+
+            foreach (var (sql, label) in new[]
+            {
+                ("SELECT (; SELECT 2;", "SELECT (;"),
+                ("SELECT [1, 2; SELECT 2;", "SELECT [1, 2;"),
+                ("SELECT COUNT(* FROM t; SELECT 2;", "SELECT COUNT(* FROM t;"),
+                ("INSERT INTO t VALUES (1; SELECT 2;", "INSERT INTO t VALUES (1;"),
+                ("SELECT * FROM (SELECT 1; SELECT 2;", "SELECT * FROM (SELECT 1;"),
+                ("SELECT CASE WHEN a THEN 1 FROM t; SELECT 2;", "SELECT CASE WHEN a THEN 1 FROM t;"),
+                ("SELECT 1 FROM t WHERE\n;\nSELECT 2;", "control: WHERE ;")
+            })
+            {
+                var r = ParseAndAssertRoundTrip(sql, $"MF2: {label}", expectClean: false);
+                check(r.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement],
+                    $"MF2: unbalanced opener recovers sibling statement: {label}");
+            }
+
+            // Inside scripting blocks & procedures
+            var inBegin = ParseAndAssertRoundTrip("BEGIN SELECT (; END; SELECT 3;", "MF2: BEGIN SELECT (; END; SELECT 3;", expectClean: false);
+            check(inBegin.Statements is [GoogleSqlBeginEndStatement { Statements: [GoogleSqlUnparsedStatement] }, GoogleSqlQueryStatement],
+                "MF2: BEGIN SELECT (; END; SELECT 3; recovers block and sibling");
+
+            var inBeginNoSemi = ParseAndAssertRoundTrip("BEGIN SELECT ( END; SELECT 3;", "MF2: BEGIN SELECT ( END; SELECT 3;", expectClean: false);
+            check(inBeginNoSemi.Statements is [GoogleSqlBeginEndStatement { Statements: [GoogleSqlUnparsedStatement] }, GoogleSqlQueryStatement],
+                "MF2: BEGIN SELECT ( END; SELECT 3; stops at END boundary and recovers sibling");
+
+            var inBeginBeforeEnd = ParseAndAssertRoundTrip("BEGIN SELECT (1 + * 2 END; SELECT 3;", "M1: BEGIN SELECT (1 + * 2 END; SELECT 3;", expectClean: false);
+            check(inBeginBeforeEnd.Statements is [GoogleSqlBeginEndStatement { Statements: [GoogleSqlUnparsedStatement] }, GoogleSqlQueryStatement],
+                "M1: BEGIN SELECT (1 + * 2 END; SELECT 3; preserves enclosing BEGIN block and sibling");
+
+            var inBeginCaseInParens = ParseAndAssertRoundTrip("BEGIN SELECT (1 + * CASE WHEN a THEN 1 END); END; SELECT 3;", "M1: CASE inside parens after failPos", expectClean: false);
+            check(inBeginCaseInParens.Statements is [GoogleSqlBeginEndStatement { Statements: [GoogleSqlUnparsedStatement] }, GoogleSqlQueryStatement],
+                "M1: broken expression containing CASE ... END inside parens stays intact inside BEGIN...END");
+
+            var inIf = ParseAndAssertRoundTrip("IF x THEN SELECT (; SELECT 2; END IF; SELECT 3;", "MF2: IF x THEN SELECT (; SELECT 2; END IF; SELECT 3;", expectClean: false);
+            check(inIf.Statements is [GoogleSqlIfStatement { ThenStatements: [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement] }, GoogleSqlQueryStatement],
+                "MF2: IF x THEN SELECT (; SELECT 2; END IF; SELECT 3; recovers inner and outer siblings");
+
+            var inIfControl = ParseAndAssertRoundTrip("IF x THEN SELECT 1 +; END IF; SELECT 3;", "MF2: control IF x THEN SELECT 1 +;", expectClean: false);
+            check(inIfControl.Statements is [GoogleSqlIfStatement { ThenStatements: [GoogleSqlUnparsedStatement] }, GoogleSqlQueryStatement],
+                "MF2: control IF x THEN SELECT 1 +; END IF; SELECT 3; parses cleanly");
+
+            var inProc = ParseAndAssertRoundTrip("CREATE PROCEDURE d.p() BEGIN SELECT (; END; SELECT 9;", "MF2: CREATE PROCEDURE d.p() BEGIN SELECT (; END; SELECT 9;", expectClean: false);
+            check(inProc.Statements is [GoogleSqlCreateStatement { ProcedureBody.Statements: [GoogleSqlUnparsedStatement] }, GoogleSqlQueryStatement],
+                "MF2: CREATE PROCEDURE d.p() BEGIN SELECT (; END; SELECT 9; recovers procedure and sibling");
+
+            // Preserve ${...} / {{...}} template brace handling even when ';' appears inside braces
+            var tmplSemi = ParseAndAssertRoundTrip("SELECT ${foo(1; 2)}; SELECT 2;", "MF2: template braces protect inner ';'", expectClean: false);
+            check(tmplSemi.Statements is [GoogleSqlUnparsedStatement { Reason.Code: GoogleSqlDiagnosticCode.TemplateSyntaxDetected }, GoogleSqlQueryStatement],
+                "MF2: template ${...} brace depth still protects semicolons inside template expressions");
+        }
+
+        // 13. PR #958 Should fix #6: Newly supported forms + pinned fail-closed out-of-scope forms
+        {
+            // Supported: UNION ALL BY NAME, GROUP BY GROUPING SETS, ANY_VALUE(x HAVING MAX/MIN y), FROM p.d.events_*
+            const string supportedExtSql = """
+                SELECT 1 AS a, 2 AS b
+                UNION ALL BY NAME
+                SELECT 2 AS b, 1 AS a;
+
+                FROM t1
+                |> UNION ALL BY NAME (SELECT 1 AS a);
+
+                SELECT a, b, SUM(c) AS total
+                FROM p.d.events_* AS e
+                GROUP BY GROUPING SETS ((a, b), (a), (), b);
+
+                SELECT ANY_VALUE(x HAVING MAX y) AS hi, ANY_VALUE(x HAVING MIN y) AS lo
+                FROM my-proj-1.e2.events_*;
+
+                SELECT
+                  ANY_VALUE(x IGNORE NULLS HAVING MAX y) AS hi_ign,
+                  ARRAY_AGG(x RESPECT NULLS HAVING MIN y ORDER BY z DESC LIMIT 5) AS agg_full
+                FROM t;
+                """;
+            var ext = ParseAndAssertRoundTrip(supportedExtSql, "SF6: UNION ALL BY NAME, GROUPING SETS, HAVING MAX/MIN, events_*");
+            check(ext.Statements.Count == 5, $"SF6: all 5 extended GoogleSQL statements parsed (got {ext.Statements.Count})");
+            var unionByName = ((GoogleSqlQueryStatement)ext.Statements[0]).Query as GoogleSqlSetOperationExpression;
+            var pipeByName = ((GoogleSqlQueryStatement)ext.Statements[1]).Query as GoogleSqlPipeQueryExpression;
+            var grpSetsSel = ((GoogleSqlQueryStatement)ext.Statements[2]).Query as GoogleSqlSelectExpression;
+            var havingExtSel = ((GoogleSqlQueryStatement)ext.Statements[3]).Query as GoogleSqlSelectExpression;
+            var aggOrderSel = ((GoogleSqlQueryStatement)ext.Statements[4]).Query as GoogleSqlSelectExpression;
+            check(unionByName is { ColumnMatchKeywords.Count: 2 }
+                && pipeByName is { Stages: [{ Kind: GoogleSqlPipeOperatorKind.SetOperation, OperatorKeywords.Count: 4 }] }
+                && grpSetsSel is { FromClause.Source: GoogleSqlTableReference { Name.Segments: [_, _, { Text: "events_*" }] }, GroupByClause.Items: [GoogleSqlGroupingSetsGroupByItem { Sets.Count: 4 }] }
+                && havingExtSel is { FromClause.Source: GoogleSqlTableReference { Name.Segments: [{ Text: "my-proj-1" }, { Text: "e2" }, { Text: "events_*" }] } }
+                && ((GoogleSqlExpressionSelectItem)havingExtSel.Items[0]).Expression is GoogleSqlFunctionCallExpression { HavingExtreme.ExtremeKeyword.Text: "MAX" }
+                && ((GoogleSqlExpressionSelectItem)havingExtSel.Items[1]).Expression is GoogleSqlFunctionCallExpression { HavingExtreme.ExtremeKeyword.Text: "MIN" }
+                && ((GoogleSqlExpressionSelectItem)aggOrderSel!.Items[0]).Expression is GoogleSqlFunctionCallExpression { NullsHandlingKeyword.Text: "IGNORE", HavingExtreme.ExtremeKeyword.Text: "MAX" }
+                && ((GoogleSqlExpressionSelectItem)aggOrderSel.Items[1]).Expression is GoogleSqlFunctionCallExpression { NullsHandlingKeyword.Text: "RESPECT", HavingExtreme.ExtremeKeyword.Text: "MIN", InCallOrderBy: not null, InCallLimit: not null },
+                "SF6/H2: UNION ALL BY NAME, GROUPING SETS, IGNORE/RESPECT NULLS before HAVING MAX/MIN + ORDER BY + LIMIT, and p.d.events_* parsed cleanly");
+
+            // H2 negative: reversed HAVING MAX before IGNORE NULLS must fail closed
+            var badAggOrder = ParseAndAssertRoundTrip("SELECT ANY_VALUE(x HAVING MAX y IGNORE NULLS) FROM t;", "H2 invalid aggregate clause order", expectClean: false);
+            check(badAggOrder.HasErrors && badAggOrder.Statements is [GoogleSqlUnparsedStatement],
+                "H2: invalid HAVING MAX y IGNORE NULLS order fails closed");
+
+            // L1 negative: invalid wildcard table suffixes (double star, backtick-glued star, TVF with star) must fail closed
+            foreach (var badWildcard in new[]
+            {
+                "SELECT * FROM p.d.**;",
+                "SELECT * FROM `p.d.events_`*;",
+                "SELECT * FROM foo*(1);",
+                "SELECT * FROM p.d.*(1);"
+            })
+            {
+                var badWcRes = ParseAndAssertRoundTrip(badWildcard, $"L1 invalid wildcard table: {badWildcard}", expectClean: false);
+                check(badWcRes.HasErrors && badWcRes.Statements is [GoogleSqlUnparsedStatement],
+                    $"L1: invalid wildcard table syntax fails closed: {badWildcard}");
+            }
+
+            // Pinned fail-closed out-of-scope forms (documented on GoogleSqlParser; exact round-trip + valid sibling survival)
+            foreach (var (sql, label) in new[]
+            {
+                ("SELECT * FROM t PIVOT(SUM(sales) FOR quarter IN ('Q1', 'Q2')); SELECT 1 AS sibling;", "PIVOT"),
+                ("SELECT * FROM t UNPIVOT(val FOR col IN (q1, q2)); SELECT 1 AS sibling;", "UNPIVOT"),
+                ("SELECT * FROM ML.PREDICT(MODEL d.m, (SELECT 1 AS x)); SELECT 1 AS sibling;", "ML.PREDICT(MODEL ...)"),
+                ("SELECT * FROM APPENDS(TABLE d.t, NULL, NULL); SELECT 1 AS sibling;", "APPENDS(TABLE ...)"),
+                ("CREATE SEARCH INDEX my_idx ON d.t (ALL COLUMNS); SELECT 1 AS sibling;", "CREATE SEARCH INDEX (ALL COLUMNS)")
+            })
+            {
+                var pinned = ParseAndAssertRoundTrip(sql, $"SF6 fail-closed: {label}", expectClean: false);
+                check(pinned.HasErrors
+                    && pinned.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement],
+                    $"SF6: known out-of-scope form fails closed with exact round-trip and sibling survival: {label}");
+            }
+        }
+
+        // 14. PR #958 Should fix #7: Shared lexical golden comparing GoogleSqlScanner and GoogleSqlParser
+        {
+            const string sharedGoldenSql = """"
+                # hash header with ORDER BY fake and 'unclosed quote in comment
+                SELECT
+                  'single\'s -- not comment',
+                  "double\"s # not comment",
+                  '''triple
+                single ; not boundary''',
+                  """triple
+                double /* not comment */""",
+                  r'raw\path',
+                  R"raw_double",
+                  b'bytes',
+                  rb'''raw_bytes_triple''',
+                  br"""bytes_raw_triple""",
+                  `my-proj.my_ds.my_table`,
+                  0xFF0a,
+                  123,
+                  45.67,
+                  .5,
+                  5.,
+                  5.e3,
+                  1.5e-3,
+                  2E+10
+                FROM my-proj-1.e2.t /* non-nested /* comment */
+                ORDER BY 1;
+                SELECT @@dataset_project_id FROM `my-proj.my_ds.my_table`;
+                FROM my-proj-123.e2e_tests.events |> ORDER BY 1 DESC;
+                """";
+            var parsedGolden = ParseAndAssertRoundTrip(sharedGoldenSql, "SF7: shared lexical golden");
+            var scannedGolden = GoogleSqlScanner.ScanScript(sharedGoldenSql);
+            check(!scannedGolden.Unbalanced
+                && scannedGolden.Statements.Count == parsedGolden.Statements.Count
+                && scannedGolden.Statements.Count == 3
+                && scannedGolden.Statements[0].StartLine == parsedGolden.Statements[0].Span.StartLine
+                && scannedGolden.Statements[1].StartLine == parsedGolden.Statements[1].Span.StartLine
+                && scannedGolden.Statements[2].StartLine == parsedGolden.Statements[2].Span.StartLine,
+                "SF7: GoogleSqlScanner.ScanScript and GoogleSqlParser agree on statement counts and 1-based start lines across tricky GoogleSQL tokens");
+
+            // Single-query read-only & ORDER BY & session-default agreement across strings, comments, floats, backticks, hyphenated paths, and pipes
+            const string singleReadOnly = """"
+                # comment with ORDER BY and @@dataset_project_id
+                SELECT 'ORDER BY @@dataset_project_id', r'raw\x', rb'''multi
+                line''', 5., 5.e3, 1.5e-3, 0xAB
+                FROM my-proj-1.e2.t /* a /* b */
+                """";
+            var roParsed = ParseAndAssertRoundTrip(singleReadOnly, "SF7: single read-only golden");
+            var roInspected = GoogleSqlScanner.InspectReadOnlySelect(singleReadOnly);
+            var roOrder = GoogleSqlScanner.HasTopLevelOrderBy(singleReadOnly);
+            var roSession = GoogleSqlScanner.SessionDefaults(singleReadOnly);
+            check(roParsed.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { OrderByClause: null } }]
+                && roInspected.Allowed
+                && !roOrder
+                && !roSession.Mentions,
+                "SF7: GoogleSqlScanner and GoogleSqlParser agree on comments/strings/raw/bytes/triple quotes/floats/hyphenated paths");
+
+            // Pipe ORDER BY agreement
+            const string pipeOrderSql = "FROM my-proj-1.e2.t |> ORDER BY a DESC;";
+            var pipeOrderParsed = ParseAndAssertRoundTrip(pipeOrderSql, "SF7: pipe ORDER BY golden");
+            check(pipeOrderParsed.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlPipeQueryExpression { Stages: [{ Kind: GoogleSqlPipeOperatorKind.OrderBy }] } }]
+                && GoogleSqlScanner.HasTopLevelOrderBy(pipeOrderSql),
+                "SF7: GoogleSqlScanner and GoogleSqlParser agree on |> ORDER BY");
+
+            // Template boundary agreement
+            const string tmplGoldenSql = "SELECT * FROM ${ref('orders')}; SELECT * FROM {{ ref('items') }}; SELECT 1;";
+            var tmplParsed = ParseAndAssertRoundTrip(tmplGoldenSql, "SF7: template golden", expectClean: false);
+            var tmplScanned = GoogleSqlScanner.ScanScript(tmplGoldenSql);
+            check(tmplParsed.Statements.Count == 3
+                && tmplScanned.Statements.Count == 3
+                && tmplParsed.Statements[2] is GoogleSqlQueryStatement,
+                "SF7: GoogleSqlScanner and GoogleSqlParser agree on statement count around ${...} and {{...}} templates");
+
+            // Unterminated literal / comment error line agreement
+            foreach (var (badSql, expectedCode, label) in new[]
+            {
+                ("SELECT 1,\n'unterminated", GoogleSqlDiagnosticCode.UnterminatedString, "unterminated string"),
+                ("SELECT 1,\n`unterminated", GoogleSqlDiagnosticCode.UnterminatedIdentifier, "unterminated backtick"),
+                ("SELECT 1;\n/* unterminated", GoogleSqlDiagnosticCode.UnterminatedBlockComment, "unterminated block comment")
+            })
+            {
+                var pBad = ParseAndAssertRoundTrip(badSql, $"SF7: {label}", expectClean: false);
+                var sBad = GoogleSqlScanner.InspectReadOnlySelect(badSql);
+                var diag = pBad.Diagnostics.FirstOrDefault(d => d.Code == expectedCode);
+                check(!sBad.Allowed && diag is not null && diag.Line == sBad.Line,
+                    $"SF7: GoogleSqlScanner and GoogleSqlParser agree on 1-based error line for {label} (line={diag?.Line})");
+            }
+        }
+
+        // 15. PR #958 Nit: O(1) cached GoogleSqlNode.Span across an 8,000-term expression chain + record equality stability
+        {
+            var chainSql = "SELECT " + string.Join(" + ", Enumerable.Repeat("1", 8_000)) + ";";
+            var chainScript = ParseAndAssertRoundTrip(chainSql, "Nit: 8,000-term chain cached Span");
+            var chainSel = (GoogleSqlSelectExpression)((GoogleSqlQueryStatement)chainScript.Statements.Single()).Query;
+            var rootExpr = ((GoogleSqlExpressionSelectItem)chainSel.Items.Single()).Expression;
+
+            // Collect all 7,999 binary nodes top-down
+            var binNodes = new List<GoogleSqlBinaryExpression>(8_000);
+            var cur = rootExpr;
+            while (cur is GoogleSqlBinaryExpression bin)
+            {
+                binNodes.Add(bin);
+                cur = bin.Left;
+            }
+
+            // Record equality & with-clone Span invalidation checks
+            var tok1 = new GoogleSqlToken(GoogleSqlTokenKind.NumberLiteral, GoogleSqlTokenRole.Literal, "1", 0, 1, 1, [], []);
+            var tokPlus = new GoogleSqlToken(GoogleSqlTokenKind.Plus, GoogleSqlTokenRole.Operator, "+", 2, 1, 3, [], []);
+            var tok2 = new GoogleSqlToken(GoogleSqlTokenKind.NumberLiteral, GoogleSqlTokenRole.Literal, "2", 4, 1, 5, [], []);
+            var tok3 = new GoogleSqlToken(GoogleSqlTokenKind.NumberLiteral, GoogleSqlTokenRole.Literal, "345", 4, 1, 5, [], []);
+            var sharedOps = new[] { tokPlus };
+            var eqNodeA = new GoogleSqlBinaryExpression(new GoogleSqlLiteralExpression(tok1), sharedOps, new GoogleSqlLiteralExpression(tok2));
+            var eqNodeB = new GoogleSqlBinaryExpression(new GoogleSqlLiteralExpression(tok1), sharedOps, new GoogleSqlLiteralExpression(tok2));
+            var eqBefore = eqNodeA.Equals(eqNodeB) && eqNodeA.GetHashCode() == eqNodeB.GetHashCode();
+            var spanBeforeClone = eqNodeA.Span;
+            var eqAfter = eqNodeA.Equals(eqNodeB) && eqNodeA.GetHashCode() == eqNodeB.GetHashCode();
+            var withClone = eqNodeA with { Right = new GoogleSqlLiteralExpression(tok3) };
+            var withCloneSpanOk = spanBeforeClone.End == 5 && withClone.Span.Start == 0 && withClone.Span.End == 7 && withClone.Span.Length == 7;
+
+            var swSpan = Stopwatch.StartNew();
+            var totalSpanLen = 0L;
+            // Read .Span top-down across every binary node
+            for (var i = 0; i < binNodes.Count; i++)
+                totalSpanLen += binNodes[i].Span.Length;
+            // Read .Span bottom-up across every binary node (all cache hits)
+            for (var i = binNodes.Count - 1; i >= 0; i--)
+                totalSpanLen += binNodes[i].Span.Length;
+            swSpan.Stop();
+
+            var rootSpan = binNodes[0].Span;
+            var leafBinSpan = binNodes[^1].Span;
+            check(binNodes.Count == 7_999
+                && eqBefore && eqAfter && withCloneSpanOk
+                && rootSpan.Start == 7
+                && rootSpan.End == chainSql.Length - 1
+                && rootSpan.StartLine == 1 && rootSpan.EndLine == 1
+                && leafBinSpan.Start == 7 && leafBinSpan.Length == 5
+                && totalSpanLen > 0
+                && swSpan.ElapsedMilliseconds < 1_000,
+                $"Nit: reading .Span on all 7,999 binary nodes of 8k-term chain is O(1) amortized ({swSpan.ElapsedMilliseconds} ms, rootSpan={rootSpan.Start}..{rootSpan.End}), preserves record equality, and invalidates on `with` clone");
         }
     }
 }

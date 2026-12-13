@@ -211,6 +211,28 @@ internal sealed record GoogleSqlDiagnostic(
 /// <summary>Base type for all immutable GoogleSQL CST/AST nodes with iterative, stack-safe traversal.</summary>
 internal abstract record GoogleSqlNode
 {
+    private sealed class CachedSpan(GoogleSqlTextSpan value, bool isEmpty)
+    {
+        public static readonly CachedSpan Empty = new(new(0, 0, 1, 1, 1, 1), isEmpty: true);
+        public readonly GoogleSqlTextSpan Value = value;
+        public readonly bool IsEmpty = isEmpty;
+    }
+
+    private CachedSpan? _spanCache;
+
+    protected GoogleSqlNode() { }
+
+    protected GoogleSqlNode(GoogleSqlNode original)
+    {
+        // Intentionally leave _spanCache = null so `with` copies recompute their span.
+    }
+
+    public virtual bool Equals(GoogleSqlNode? other) =>
+        ReferenceEquals(this, other) || (other is not null && EqualityContract == other.EqualityContract);
+
+    public override int GetHashCode() =>
+        EqualityComparer<Type>.Default.GetHashCode(EqualityContract);
+
     /// <summary>Appends this node's direct child tokens and child nodes in exact source order.</summary>
     internal abstract void CollectChildren(List<object> children);
 
@@ -245,21 +267,132 @@ internal abstract record GoogleSqlNode
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Source span covering this node's first to last non-EOF token, computed iteratively
+    /// by descending only first/last child chains and published via a single immutable reference
+    /// cache on every visited node so per-node Span queries across deep expression chains run in
+    /// O(1) amortized time and remain thread-safe on weakly ordered architectures (e.g. ARM64).
+    /// </summary>
     public GoogleSqlTextSpan Span
     {
         get
         {
-            GoogleSqlToken? first = null;
-            GoogleSqlToken? last = null;
-            foreach (var token in DescendantTokens())
+            var cached = Volatile.Read(ref _spanCache);
+            return cached is not null ? cached.Value : EnsureSpan().Value;
+        }
+    }
+
+    CachedSpan EnsureSpan()
+    {
+        var children = new List<object>(16);
+        Stack<GoogleSqlNode>? stack = null;
+        var current = this;
+
+        while (true)
+        {
+            if (Volatile.Read(ref current._spanCache) is not null)
             {
-                if (token.Kind == GoogleSqlTokenKind.EndOfFile) continue;
-                first ??= token;
-                last = token;
+                if (stack is null || stack.Count == 0)
+                    return Volatile.Read(ref _spanCache) ?? CachedSpan.Empty;
+                current = stack.Pop();
+                continue;
             }
-            if (first is null || last is null) return new(0, 0, 1, 1, 1, 1);
-            var (endLine, endCol) = EndPosition(last);
-            return new(first.Start, last.End - first.Start, first.Line, first.Column, endLine, endCol);
+
+            children.Clear();
+            current.CollectChildren(children);
+
+            GoogleSqlNode? pendingFirst = null;
+            GoogleSqlTextSpan firstSpan = default;
+            var hasFirst = false;
+            for (var i = 0; i < children.Count; i++)
+            {
+                if (children[i] is GoogleSqlToken tok)
+                {
+                    if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
+                    var (el, ec) = EndPosition(tok);
+                    firstSpan = new(tok.Start, tok.Length, tok.Line, tok.Column, el, ec);
+                    hasFirst = true;
+                    break;
+                }
+                if (children[i] is GoogleSqlNode child)
+                {
+                    var childCache = Volatile.Read(ref child._spanCache);
+                    if (childCache is not null)
+                    {
+                        if (childCache.IsEmpty) continue;
+                        firstSpan = childCache.Value;
+                        hasFirst = true;
+                        break;
+                    }
+                    pendingFirst = child;
+                    break;
+                }
+            }
+
+            if (pendingFirst is not null)
+            {
+                stack ??= new Stack<GoogleSqlNode>();
+                stack.Push(current);
+                current = pendingFirst;
+                continue;
+            }
+
+            if (!hasFirst)
+            {
+                Volatile.Write(ref current._spanCache, CachedSpan.Empty);
+                if (stack is null || stack.Count == 0)
+                    return CachedSpan.Empty;
+                current = stack.Pop();
+                continue;
+            }
+
+            GoogleSqlNode? pendingLast = null;
+            GoogleSqlTextSpan lastSpan = firstSpan;
+            for (var i = children.Count - 1; i >= 0; i--)
+            {
+                if (children[i] is GoogleSqlToken tok)
+                {
+                    if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
+                    var (el, ec) = EndPosition(tok);
+                    lastSpan = new(tok.Start, tok.Length, tok.Line, tok.Column, el, ec);
+                    break;
+                }
+                if (children[i] is GoogleSqlNode child)
+                {
+                    var childCache = Volatile.Read(ref child._spanCache);
+                    if (childCache is not null)
+                    {
+                        if (childCache.IsEmpty) continue;
+                        lastSpan = childCache.Value;
+                        break;
+                    }
+                    pendingLast = child;
+                    break;
+                }
+            }
+
+            if (pendingLast is not null)
+            {
+                stack ??= new Stack<GoogleSqlNode>();
+                stack.Push(current);
+                current = pendingLast;
+                continue;
+            }
+
+            var computed = new CachedSpan(
+                new(
+                    firstSpan.Start,
+                    lastSpan.End - firstSpan.Start,
+                    firstSpan.StartLine,
+                    firstSpan.StartColumn,
+                    lastSpan.EndLine,
+                    lastSpan.EndColumn),
+                isEmpty: false);
+            Volatile.Write(ref current._spanCache, computed);
+
+            if (stack is null || stack.Count == 0)
+                return computed;
+            current = stack.Pop();
         }
     }
 
@@ -1391,6 +1524,7 @@ internal sealed record GoogleSqlSetOperationExpression(
     GoogleSqlQueryExpression Left,
     GoogleSqlToken OperatorKeyword,
     GoogleSqlToken? ModifierKeyword,
+    IReadOnlyList<GoogleSqlToken> ColumnMatchKeywords,
     GoogleSqlQueryExpression Right,
     GoogleSqlOrderByClause? OrderByClause,
     GoogleSqlLimitClause? LimitClause) : GoogleSqlQueryExpression
@@ -1400,6 +1534,7 @@ internal sealed record GoogleSqlSetOperationExpression(
         children.Add(Left);
         children.Add(OperatorKeyword);
         AddChild(children, ModifierKeyword);
+        AddChildren(children, ColumnMatchKeywords);
         children.Add(Right);
         AddChild(children, OrderByClause);
         AddChild(children, LimitClause);
@@ -1823,6 +1958,42 @@ internal sealed record GoogleSqlRollupGroupByItem(
         children.Add(RollupOrCubeKeyword);
         children.Add(OpenParen);
         AddChildren(children, Expressions);
+        children.Add(CloseParen);
+        AddChild(children, TrailingComma);
+    }
+}
+
+/// <summary>A single set inside <c>GROUP BY GROUPING SETS (...)</c>: either <c>(expr, ...)</c>, <c>()</c>, or a bare expression.</summary>
+internal sealed record GoogleSqlGroupingSetElement(
+    GoogleSqlToken? OpenParen,
+    IReadOnlyList<GoogleSqlExpressionItem> Expressions,
+    GoogleSqlToken? CloseParen,
+    GoogleSqlToken? TrailingComma) : GoogleSqlNode
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        AddChild(children, OpenParen);
+        AddChildren(children, Expressions);
+        AddChild(children, CloseParen);
+        AddChild(children, TrailingComma);
+    }
+}
+
+/// <summary><c>GROUPING SETS ((a, b), (a), ())</c> item in a <c>GROUP BY</c> clause.</summary>
+internal sealed record GoogleSqlGroupingSetsGroupByItem(
+    GoogleSqlToken GroupingKeyword,
+    GoogleSqlToken SetsKeyword,
+    GoogleSqlToken OpenParen,
+    IReadOnlyList<GoogleSqlGroupingSetElement> Sets,
+    GoogleSqlToken CloseParen,
+    GoogleSqlToken? TrailingComma) : GoogleSqlGroupByItem(TrailingComma)
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(GroupingKeyword);
+        children.Add(SetsKeyword);
+        children.Add(OpenParen);
+        AddChildren(children, Sets);
         children.Add(CloseParen);
         AddChild(children, TrailingComma);
     }
@@ -2480,6 +2651,20 @@ internal sealed record GoogleSqlArgumentNode(
     }
 }
 
+/// <summary>Aggregate <c>HAVING MAX|MIN expr</c> modifier inside a function call such as <c>ANY_VALUE(x HAVING MAX y)</c>.</summary>
+internal sealed record GoogleSqlHavingExtremeClause(
+    GoogleSqlToken HavingKeyword,
+    GoogleSqlToken ExtremeKeyword,
+    GoogleSqlExpressionNode Expression) : GoogleSqlNode
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(HavingKeyword);
+        children.Add(ExtremeKeyword);
+        children.Add(Expression);
+    }
+}
+
 internal sealed record GoogleSqlFunctionCallExpression(
     GoogleSqlNameNode Name,
     GoogleSqlToken OpenParen,
@@ -2487,6 +2672,7 @@ internal sealed record GoogleSqlFunctionCallExpression(
     IReadOnlyList<GoogleSqlArgumentNode> Arguments,
     GoogleSqlToken? NullsHandlingKeyword,
     GoogleSqlToken? NullsKeyword,
+    GoogleSqlHavingExtremeClause? HavingExtreme,
     GoogleSqlOrderByClause? InCallOrderBy,
     GoogleSqlLimitClause? InCallLimit,
     GoogleSqlToken CloseParen,
@@ -2500,6 +2686,7 @@ internal sealed record GoogleSqlFunctionCallExpression(
         AddChildren(children, Arguments);
         AddChild(children, NullsHandlingKeyword);
         AddChild(children, NullsKeyword);
+        AddChild(children, HavingExtreme);
         AddChild(children, InCallOrderBy);
         AddChild(children, InCallLimit);
         children.Add(CloseParen);

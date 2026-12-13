@@ -5,12 +5,32 @@ internal sealed record GoogleSqlParserOptions(
     int MaxInputLength = GoogleSqlParser.DefaultMaxInputLength,
     int MaxNestingDepth = GoogleSqlParser.DefaultMaxNestingDepth);
 
+/// <summary>Internal work counters emitted by <see cref="GoogleSqlParser.ParseWithStats"/> for linearity verification.</summary>
+internal readonly record struct GoogleSqlParseStats(
+    int TokenCount,
+    int ConsumedSteps,
+    int RecoverySteps,
+    int RewoundTokens,
+    bool BudgetExhausted)
+{
+    public int TotalSteps => ConsumedSteps + RecoverySteps;
+}
+
 /// <summary>
 /// Zero-dependency, trivia-preserving, bounded recursive-descent GoogleSQL CST/AST parser.
 /// Never throws on malformed, unsupported, oversized, or deeply nested input: every failed
 /// statement falls back cleanly to <see cref="GoogleSqlUnparsedStatement"/> while preserving
 /// exact byte-for-byte source round-trip and continuing to parse valid sibling statements.
 /// </summary>
+/// <remarks>
+/// Known out-of-scope GoogleSQL forms intentionally fail closed as a single lossless
+/// <see cref="GoogleSqlUnparsedStatement"/> (leaving valid sibling statements unaffected):
+/// <list type="bullet">
+/// <item><description><c>PIVOT</c> and <c>UNPIVOT</c> table operators.</description></item>
+/// <item><description>TVF keyword-prefixed descriptors such as <c>ML.PREDICT(MODEL d.m, ...)</c> and <c>APPENDS(TABLE d.t, ...)</c>.</description></item>
+/// <item><description><c>CREATE SEARCH INDEX ... (ALL COLUMNS)</c> and <c>CREATE VECTOR INDEX</c> DDL.</description></item>
+/// </list>
+/// </remarks>
 internal static class GoogleSqlParser
 {
     public const int DefaultMaxInputLength = 1_000_000;
@@ -67,8 +87,24 @@ internal static class GoogleSqlParser
         "DROP", "ALTER", "TRUNCATE", "UNDROP", "EXPORT", "LOAD", "GRANT", "REVOKE", "ASSERT", "ANALYZE", "EXPLAIN", "DESCRIBE"
     };
 
+    static readonly HashSet<string> ValidStatementStarters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "WITH", "FROM",
+        "INSERT", "UPDATE", "DELETE", "MERGE",
+        "CREATE", "DECLARE", "SET",
+        "BEGIN", "COMMIT", "ROLLBACK",
+        "IF", "LOOP", "WHILE", "FOR", "REPEAT", "CASE",
+        "CALL", "EXECUTE", "RAISE",
+        "BREAK", "CONTINUE", "LEAVE", "ITERATE", "RETURN",
+        "DROP", "ALTER", "TRUNCATE", "UNDROP", "EXPORT", "LOAD", "GRANT", "REVOKE", "ASSERT", "ANALYZE", "EXPLAIN", "DESCRIBE"
+    };
+
     /// <summary>Parses a GoogleSQL script into a lossless CST with structured diagnostics.</summary>
-    public static GoogleSqlScript Parse(string sql, GoogleSqlParserOptions? options = null)
+    public static GoogleSqlScript Parse(string sql, GoogleSqlParserOptions? options = null) =>
+        ParseWithStats(sql, options).Script;
+
+    /// <summary>Parses a GoogleSQL script and returns internal work counters for linearity checks.</summary>
+    internal static (GoogleSqlScript Script, GoogleSqlParseStats Stats) ParseWithStats(string sql, GoogleSqlParserOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(sql);
         var opts = options ?? new GoogleSqlParserOptions();
@@ -97,19 +133,20 @@ internal static class GoogleSqlParser
                 GoogleSqlTokenKind.EndOfFile,
                 GoogleSqlTokenRole.EndOfFile,
                 "",
-                sql.Length,
+                0,
                 1,
                 1,
                 [],
                 []);
             var unparsed = new GoogleSqlUnparsedStatement([rawToken], null, diag);
-            return new GoogleSqlScript([unparsed], eof, [diag]);
+            return (new GoogleSqlScript([unparsed], eof, [diag]), new GoogleSqlParseStats(1, 0, 1, 0, false));
         }
 
         var diagnostics = new List<GoogleSqlDiagnostic>();
         var tokens = Lex(sql, diagnostics);
         var state = new ParserState(tokens, diagnostics, maxDepth);
-        return state.ParseScript();
+        var script = state.ParseScript();
+        return (script, state.GetStats());
     }
 
     // ========================================================================
@@ -564,17 +601,23 @@ internal static class GoogleSqlParser
         readonly Dictionary<(int Pos, bool InBlock), GoogleSqlDiagnostic> _failedStatements = [];
         readonly HashSet<(GoogleSqlDiagnosticCode Code, int Start)> _seenDiagnostics = [];
 
+        const string BudgetExhaustedMessage = "Speculative recovery budget exhausted; preserving scripting block verbatim.";
+
         int _pos;
         int _depth;
         int _openBlocks;
         int _backtrackBudget;
+        bool _budgetExhausted;
+        int _consumedSteps;
+        int _recoverySteps;
+        int _rewoundTokens;
 
         public ParserState(List<GoogleSqlToken> tokens, List<GoogleSqlDiagnostic> diagnostics, int maxDepth)
         {
             _tokens = tokens;
             _diagnostics = diagnostics;
             _maxDepth = maxDepth;
-            _backtrackBudget = Math.Max(131_072, tokens.Count * 8);
+            _backtrackBudget = Math.Max(131_072, tokens.Count + (tokens.Count >> 1));
             foreach (var d in diagnostics) _seenDiagnostics.Add((d.Code, d.Start));
 
             // Precompute matching ')' indices in O(N) so StartsQuery / PeekStartsQuery runs in O(1) per paren level.
@@ -595,6 +638,9 @@ internal static class GoogleSqlParser
             for (var i = tokens.Count - 1; i >= 0; i--)
                 _remainingEnds[i] = _remainingEnds[i + 1] + (tokens[i].IsKeyword("END") ? 1 : 0);
         }
+
+        public GoogleSqlParseStats GetStats() =>
+            new(_tokens.Count, _consumedSteps, _recoverySteps, _rewoundTokens, _budgetExhausted);
 
         GoogleSqlToken Current => _pos < _tokens.Count ? _tokens[_pos] : _tokens[^1];
         GoogleSqlToken Peek(int offset) => _pos + offset < _tokens.Count ? _tokens[_pos + offset] : _tokens[^1];
@@ -618,8 +664,22 @@ internal static class GoogleSqlParser
 
         void ExitDepth() => _depth--;
 
+        GoogleSqlDiagnostic CreateBudgetExhaustedDiagnostic(GoogleSqlToken tok) =>
+            new(
+                GoogleSqlDiagnosticCode.MissingToken,
+                BudgetExhaustedMessage,
+                tok.Start,
+                tok.Length,
+                tok.Line,
+                tok.Column);
+
         void EnterBlock()
         {
+            if (_budgetExhausted || _backtrackBudget <= 0)
+            {
+                _budgetExhausted = true;
+                throw new BacktrackBudgetExhaustedException(CreateBudgetExhaustedDiagnostic(Current));
+            }
             if (_openBlocks + 1 > _remainingEnds[_pos])
                 throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Unclosed scripting block; expected END.");
             _openBlocks++;
@@ -672,6 +732,7 @@ internal static class GoogleSqlParser
             if (IsTemplateStart(tok, Peek(1)))
                 throw Fail(GoogleSqlDiagnosticCode.TemplateSyntaxDetected, "Template syntax encountered; preserving statement verbatim.", tok);
             _pos++;
+            _consumedSteps++;
             return tok with { Role = role };
         }
 
@@ -755,8 +816,78 @@ internal static class GoogleSqlParser
             if (Current.Kind == GoogleSqlTokenKind.Semicolon)
                 return new GoogleSqlEmptyStatement(Consume(GoogleSqlTokenRole.Punctuation));
 
+            // Non-throwing fast-fail for template syntax at statement start.
+            if (IsTemplateStart(Current, Peek(1)))
+            {
+                var tok = Current;
+                var tmplDiag = new GoogleSqlDiagnostic(
+                    GoogleSqlDiagnosticCode.TemplateSyntaxDetected,
+                    "Template syntax encountered; preserving statement verbatim.",
+                    tok.Start,
+                    tok.Length,
+                    tok.Line,
+                    tok.Column);
+                return RecoverUnparsedStatement(stmtStart, inBlock, tmplDiag, stmtStart);
+            }
+
+            var hasLabel = IsIdentifierToken(Current, allowReserved: false) && Peek(1).Kind == GoogleSqlTokenKind.Colon;
+            var blockOffset = hasLabel ? 2 : 0;
+
+            // Non-throwing fast-fail for unrecognized/non-statement starters (e.g. stray END;, stray punctuation).
+            if (!hasLabel && Current.Kind != GoogleSqlTokenKind.OpenParen)
+            {
+                if (Current.Kind != GoogleSqlTokenKind.Word)
+                {
+                    var tok = Current;
+                    var badStartDiag = new GoogleSqlDiagnostic(
+                        GoogleSqlDiagnosticCode.UnexpectedToken,
+                        $"Unexpected {DescribeToken(tok)} at start of statement.",
+                        tok.Start,
+                        tok.Length,
+                        tok.Line,
+                        tok.Column);
+                    return RecoverUnparsedStatement(stmtStart, inBlock, badStartDiag, stmtStart);
+                }
+                if (!ValidStatementStarters.Contains(Current.Text))
+                {
+                    var tok = Current;
+                    var unsupDiag = new GoogleSqlDiagnostic(
+                        GoogleSqlDiagnosticCode.UnsupportedStatement,
+                        "Unsupported or unrecognized statement starter.",
+                        tok.Start,
+                        tok.Length,
+                        tok.Line,
+                        tok.Column);
+                    return RecoverUnparsedStatement(stmtStart, inBlock, unsupDiag, stmtStart);
+                }
+            }
+
+            // Once the global speculative recovery budget is exhausted, refuse further scripting-block
+            // descent at every depth (including top-level) so total recovery work stays strictly O(N).
+            if (_budgetExhausted)
+            {
+                var exhaustedDiag = CreateBudgetExhaustedDiagnostic(Current);
+                if (inBlock)
+                    throw new BacktrackBudgetExhaustedException(exhaustedDiag);
+                if (IsScriptingBlockStarterAt(blockOffset))
+                    return RecoverUnparsedStatement(stmtStart, inBlock: false, exhaustedDiag, stmtStart);
+            }
+
+            // Non-throwing fast-fail when statement entry would exceed max nesting depth (never cached).
+            if (_depth + 1 > _maxDepth)
+            {
+                var tok = Current;
+                var depthDiag = new GoogleSqlDiagnostic(
+                    GoogleSqlDiagnosticCode.NestingDepthExceeded,
+                    $"Maximum nesting depth of {_maxDepth} exceeded.",
+                    tok.Start,
+                    tok.Length,
+                    tok.Line,
+                    tok.Column);
+                return RecoverUnparsedStatement(stmtStart, inBlock, depthDiag, stmtStart);
+            }
+
             // O(1) non-throwing fast-fail for unclosed scripting blocks when fewer END tokens remain than open blocks require.
-            var blockOffset = IsIdentifierToken(Current, allowReserved: false) && Peek(1).Kind == GoogleSqlTokenKind.Colon ? 2 : 0;
             if (IsScriptingBlockStarterAt(blockOffset) && _openBlocks + 1 > _remainingEnds[_pos + blockOffset])
             {
                 var tok = Current;
@@ -767,15 +898,18 @@ internal static class GoogleSqlParser
                     tok.Length,
                     tok.Line,
                     tok.Column);
-                return RecoverUnparsedStatement(stmtStart, inBlock, unclosedDiag);
+                return RecoverUnparsedStatement(stmtStart, inBlock, unclosedDiag, stmtStart);
             }
 
             // Memoize failed (stmtStart, inBlock) positions to prevent O(2^n) backtracking on nested unclosed blocks.
             if (_failedStatements.TryGetValue((stmtStart, inBlock), out var priorReason))
             {
-                if (inBlock && _backtrackBudget <= 0)
-                    throw new BacktrackBudgetExhaustedException(priorReason);
-                return RecoverUnparsedStatement(stmtStart, inBlock, priorReason);
+                if (inBlock && (_budgetExhausted || _backtrackBudget <= 0))
+                {
+                    _budgetExhausted = true;
+                    throw new BacktrackBudgetExhaustedException(CreateBudgetExhaustedDiagnostic(Current));
+                }
+                return RecoverUnparsedStatement(stmtStart, inBlock, priorReason, stmtStart);
             }
 
             var diagStart = _diagnostics.Count;
@@ -790,6 +924,9 @@ internal static class GoogleSqlParser
             }
             catch (BacktrackBudgetExhaustedException ex)
             {
+                var rewound = Math.Max(0, _pos - stmtStart) + 1;
+                _rewoundTokens += rewound;
+                _budgetExhausted = true;
                 _pos = stmtStart;
                 _depth = savedDepth;
                 _openBlocks = savedOpenBlocks;
@@ -800,12 +937,16 @@ internal static class GoogleSqlParser
                     _diagnostics.RemoveRange(diagStart, _diagnostics.Count - diagStart);
                 }
                 if (inBlock) throw;
-                return RecoverUnparsedStatement(stmtStart, inBlock: false, ex.Diagnostic);
+                return RecoverUnparsedStatement(stmtStart, inBlock: false, ex.Diagnostic, stmtStart);
             }
             catch (ParseFailureException ex)
             {
-                var rewound = Math.Max(0, _pos - stmtStart) + 1;
+                var failPos = _pos;
+                var rewound = Math.Max(0, failPos - stmtStart) + 1;
+                _rewoundTokens += rewound;
                 _backtrackBudget -= rewound;
+                if (_backtrackBudget <= 0)
+                    _budgetExhausted = true;
                 _pos = stmtStart;
                 _depth = savedDepth;
                 _openBlocks = savedOpenBlocks;
@@ -823,13 +964,13 @@ internal static class GoogleSqlParser
                     if (ex.Diagnostic.Code == GoogleSqlDiagnosticCode.MissingToken && ex.Diagnostic.Start >= _tokens[^1].Start)
                         _failedStatements[(stmtStart, !inBlock)] = ex.Diagnostic;
                 }
-                if (inBlock && _backtrackBudget <= 0)
-                    throw new BacktrackBudgetExhaustedException(ex.Diagnostic);
-                return RecoverUnparsedStatement(stmtStart, inBlock, ex.Diagnostic);
+                if (inBlock && _budgetExhausted)
+                    throw new BacktrackBudgetExhaustedException(CreateBudgetExhaustedDiagnostic(TokenAt(stmtStart)));
+                return RecoverUnparsedStatement(stmtStart, inBlock, ex.Diagnostic, failPos);
             }
         }
 
-        GoogleSqlUnparsedStatement RecoverUnparsedStatement(int stmtStart, bool inBlock, GoogleSqlDiagnostic reason)
+        GoogleSqlUnparsedStatement RecoverUnparsedStatement(int stmtStart, bool inBlock, GoogleSqlDiagnostic reason, int failPos)
         {
             RecordDiagnosticOnce(reason);
 
@@ -843,16 +984,27 @@ internal static class GoogleSqlParser
             {
                 var tok = Current;
                 var atZero = parenDepth == 0 && bracketDepth == 0 && braceDepth == 0;
-                if (atZero)
+                if (braceDepth == 0)
                 {
-                    if (tok.Kind == GoogleSqlTokenKind.Semicolon && caseDepth == 0)
+                    // In GoogleSQL, ';' is never legal inside (...), [...], or CASE expressions,
+                    // so outside template braces (${...} / {{...}}) it always terminates statement recovery.
+                    if (tok.Kind == GoogleSqlTokenKind.Semicolon)
                     {
                         var semi = _tokens[_pos++] with { Role = GoogleSqlTokenRole.Punctuation };
-                        if (inBlock) _backtrackBudget -= raw.Count + 1;
+                        _recoverySteps++;
+                        if (inBlock && --_backtrackBudget <= 0)
+                        {
+                            _budgetExhausted = true;
+                            throw new BacktrackBudgetExhaustedException(CreateBudgetExhaustedDiagnostic(TokenAt(stmtStart)));
+                        }
                         return new GoogleSqlUnparsedStatement(raw, semi, reason);
                     }
-                    if (inBlock && raw.Count > 0 && caseDepth == 0 && IsBlockStopBoundary())
-                        break;
+                    if (inBlock && raw.Count > 0 && IsBlockStopBoundary())
+                    {
+                        var isUnclosedStop = _pos >= failPos && caseDepth == 0 && !tok.IsKeyword("WHEN");
+                        if ((atZero && caseDepth == 0) || isUnclosedStop)
+                            break;
+                    }
                 }
 
                 if (tok.Kind == GoogleSqlTokenKind.OpenParen) parenDepth++;
@@ -861,7 +1013,7 @@ internal static class GoogleSqlParser
                 else if (tok.Kind == GoogleSqlTokenKind.CloseBracket && bracketDepth > 0) bracketDepth--;
                 else if (tok.Kind == GoogleSqlTokenKind.Unknown && tok.Text == "{") braceDepth++;
                 else if (tok.Kind == GoogleSqlTokenKind.Unknown && tok.Text == "}" && braceDepth > 0) braceDepth--;
-                else if (atZero && tok.Kind == GoogleSqlTokenKind.Word)
+                else if (braceDepth == 0 && tok.Kind == GoogleSqlTokenKind.Word)
                 {
                     var prev = raw.Count > 0 ? raw[^1] : null;
                     var isQualified = prev is { Kind: GoogleSqlTokenKind.Dot };
@@ -876,15 +1028,26 @@ internal static class GoogleSqlParser
 
                 raw.Add(tok with { Role = GoogleSqlTokenRole.Unparsed });
                 _pos++;
+                _recoverySteps++;
+                if (inBlock && --_backtrackBudget <= 0)
+                {
+                    _budgetExhausted = true;
+                    throw new BacktrackBudgetExhaustedException(CreateBudgetExhaustedDiagnostic(TokenAt(stmtStart)));
+                }
             }
 
             if (raw.Count == 0 && !IsEof)
             {
                 raw.Add(Current with { Role = GoogleSqlTokenRole.Unparsed });
                 _pos++;
+                _recoverySteps++;
+                if (inBlock && --_backtrackBudget <= 0)
+                {
+                    _budgetExhausted = true;
+                    throw new BacktrackBudgetExhaustedException(CreateBudgetExhaustedDiagnostic(TokenAt(stmtStart)));
+                }
             }
 
-            if (inBlock) _backtrackBudget -= raw.Count + 1;
             return new GoogleSqlUnparsedStatement(raw, null, reason);
         }
 
@@ -997,10 +1160,16 @@ internal static class GoogleSqlParser
                         GoogleSqlToken? mod = null;
                         if (Current.IsKeyword("ALL") || Current.IsKeyword("DISTINCT"))
                             mod = Consume(GoogleSqlTokenRole.Keyword);
+                        var colMatch = new List<GoogleSqlToken>();
+                        if (Current.IsKeyword("BY") && Peek(1).IsKeyword("NAME"))
+                        {
+                            colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
+                            colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
+                        }
                         var right = ParseQueryTerm();
                         var orderBy = Current.IsKeyword("ORDER") ? ParseOrderByClause() : null;
                         var limit = Current.IsKeyword("LIMIT") ? ParseLimitClause() : null;
-                        query = new GoogleSqlSetOperationExpression(query, op, mod, right, orderBy, limit);
+                        query = new GoogleSqlSetOperationExpression(query, op, mod, colMatch, right, orderBy, limit);
                         continue;
                     }
 
@@ -1336,6 +1505,11 @@ internal static class GoogleSqlParser
                     var kws = new List<GoogleSqlToken> { Consume(GoogleSqlTokenRole.Keyword) };
                     if (Current.IsKeyword("ALL") || Current.IsKeyword("DISTINCT"))
                         kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+                    if (Current.IsKeyword("BY") && Peek(1).IsKeyword("NAME"))
+                    {
+                        kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+                        kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+                    }
                     var payload = new List<GoogleSqlNode>();
                     while (Current.Kind == GoogleSqlTokenKind.OpenParen)
                     {
@@ -1393,6 +1567,7 @@ internal static class GoogleSqlParser
             var bracket = 0;
             while (!IsEof)
             {
+                if (Current.Kind == GoogleSqlTokenKind.Semicolon) break;
                 if (paren == 0 && bracket == 0 && IsPipeStageTerminator()) break;
                 if (Current.Kind == GoogleSqlTokenKind.OpenParen) paren++;
                 else if (Current.Kind == GoogleSqlTokenKind.CloseParen)
@@ -1404,6 +1579,8 @@ internal static class GoogleSqlParser
                 else if (Current.Kind == GoogleSqlTokenKind.CloseBracket && bracket > 0) bracket--;
                 collected.Add(Consume(Current.Role));
             }
+            if (paren != 0 || bracket != 0)
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Unclosed delimiter in pipe stage.");
             return collected;
         }
 
@@ -1541,8 +1718,9 @@ internal static class GoogleSqlParser
 
         GoogleSqlTableExpression ParseTableFunctionOrReference()
         {
-            var name = ParseDottedName(GoogleSqlTokenRole.TableIdentifier);
-            if (Current.Kind == GoogleSqlTokenKind.OpenParen)
+            var name = ParseDottedName(GoogleSqlTokenRole.TableIdentifier, allowWildcardSuffix: true);
+            var endsWithWildcard = name.Segments[^1].Tokens[^1].Kind == GoogleSqlTokenKind.Star;
+            if (Current.Kind == GoogleSqlTokenKind.OpenParen && !endsWithWildcard)
             {
                 var fnName = ReclassifyCallableName(name);
                 var open = Consume(GoogleSqlTokenRole.Punctuation);
@@ -1601,7 +1779,41 @@ internal static class GoogleSqlParser
             var items = new List<GoogleSqlGroupByItem>();
             while (!IsEof && !IsClauseTerminator())
             {
-                if (Current.IsKeyword("ROLLUP") || Current.IsKeyword("CUBE"))
+                if (Current.IsKeyword("GROUPING") && Peek(1).IsKeyword("SETS"))
+                {
+                    var grpKw = Consume(GoogleSqlTokenRole.Keyword);
+                    var setsKw = Consume(GoogleSqlTokenRole.Keyword);
+                    var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
+                    var sets = new List<GoogleSqlGroupingSetElement>();
+                    while (!IsEof && Current.Kind != GoogleSqlTokenKind.CloseParen)
+                    {
+                        if (Current.Kind == GoogleSqlTokenKind.OpenParen)
+                        {
+                            var setOpen = Consume(GoogleSqlTokenRole.Punctuation);
+                            var setExprs = Current.Kind == GoogleSqlTokenKind.CloseParen
+                                ? new List<GoogleSqlExpressionItem>()
+                                : ParseExpressionList();
+                            var setClose = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+                            var setComma = TryConsumeKind(GoogleSqlTokenKind.Comma, GoogleSqlTokenRole.Punctuation);
+                            sets.Add(new(setOpen, setExprs, setClose, setComma));
+                            if (setComma is null) break;
+                        }
+                        else
+                        {
+                            var singleExpr = ParseExpression();
+                            var setComma = TryConsumeKind(GoogleSqlTokenKind.Comma, GoogleSqlTokenRole.Punctuation);
+                            sets.Add(new(null, [new GoogleSqlExpressionItem(singleExpr, null)], null, setComma));
+                            if (setComma is null) break;
+                        }
+                    }
+                    if (sets.Count == 0)
+                        throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected at least one set in GROUPING SETS.");
+                    var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+                    var comma = TryConsumeKind(GoogleSqlTokenKind.Comma, GoogleSqlTokenRole.Punctuation);
+                    items.Add(new GoogleSqlGroupingSetsGroupByItem(grpKw, setsKw, open, sets, close, comma));
+                    if (comma is null) break;
+                }
+                else if (Current.IsKeyword("ROLLUP") || Current.IsKeyword("CUBE"))
                 {
                     var fnKw = Consume(GoogleSqlTokenRole.Keyword);
                     var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
@@ -2204,6 +2416,7 @@ internal static class GoogleSqlParser
                     var paren = 0;
                     while (!IsEof)
                     {
+                        if (Current.Kind == GoogleSqlTokenKind.Semicolon) break;
                         if (paren == 0 && (Current.Kind is GoogleSqlTokenKind.Comma or GoogleSqlTokenKind.CloseParen)) break;
                         if (Current.Kind == GoogleSqlTokenKind.OpenParen) paren++;
                         else if (Current.Kind == GoogleSqlTokenKind.CloseParen) paren--;
@@ -2240,6 +2453,7 @@ internal static class GoogleSqlParser
                             var paren = 0;
                             while (!IsEof)
                             {
+                                if (Current.Kind == GoogleSqlTokenKind.Semicolon) break;
                                 if (paren == 0 && (Current.Kind is GoogleSqlTokenKind.Comma or GoogleSqlTokenKind.CloseParen || Current.IsKeyword("OPTIONS") || Current.IsKeyword("DEFAULT")))
                                     break;
                                 if (Current.Kind == GoogleSqlTokenKind.OpenParen) paren++;
@@ -2354,7 +2568,7 @@ internal static class GoogleSqlParser
             var bracket = 0;
             while (!IsEof)
             {
-                if (paren == 0 && bracket == 0 && Current.Kind == GoogleSqlTokenKind.Semicolon) break;
+                if (Current.Kind == GoogleSqlTokenKind.Semicolon) break;
                 if (Current.Kind == GoogleSqlTokenKind.OpenParen) paren++;
                 else if (Current.Kind == GoogleSqlTokenKind.CloseParen)
                 {
@@ -3290,7 +3504,7 @@ internal static class GoogleSqlParser
             {
                 var emptyClose = Consume(GoogleSqlTokenRole.Punctuation);
                 var nameNode = new GoogleSqlNameNode([new GoogleSqlNameSegment([kw])], []);
-                return new GoogleSqlFunctionCallExpression(nameNode, open, null, [], null, null, null, null, emptyClose, TryParseOverClause());
+                return new GoogleSqlFunctionCallExpression(nameNode, open, null, [], null, null, null, null, null, emptyClose, TryParseOverClause());
             }
 
             if (IsIdentifierToken(Current, allowReserved: false) && Peek(1).Kind == GoogleSqlTokenKind.Arrow)
@@ -3357,6 +3571,7 @@ internal static class GoogleSqlParser
             GoogleSqlToken? distinct,
             List<GoogleSqlArgumentNode> args)
         {
+            // Official GoogleSQL aggregate clause order: [{IGNORE | RESPECT} NULLS] [HAVING {MAX | MIN} expr] [ORDER BY ...] [LIMIT n]
             GoogleSqlToken? nullsHandling = null;
             GoogleSqlToken? nullsKw = null;
             if ((Current.IsKeyword("IGNORE") || Current.IsKeyword("RESPECT")) && Peek(1).IsKeyword("NULLS"))
@@ -3365,12 +3580,21 @@ internal static class GoogleSqlParser
                 nullsKw = Consume(GoogleSqlTokenRole.Keyword);
             }
 
+            GoogleSqlHavingExtremeClause? havingExtreme = null;
+            if (Current.IsKeyword("HAVING") && (Peek(1).IsKeyword("MAX") || Peek(1).IsKeyword("MIN")))
+            {
+                var havingKw = Consume(GoogleSqlTokenRole.Keyword);
+                var extremeKw = Consume(GoogleSqlTokenRole.Keyword);
+                var extremeExpr = ParseExpression();
+                havingExtreme = new(havingKw, extremeKw, extremeExpr);
+            }
+
             var orderBy = Current.IsKeyword("ORDER") ? ParseOrderByClause() : null;
             var limit = Current.IsKeyword("LIMIT") ? ParseLimitClause() : null;
             var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
             var over = TryParseOverClause();
 
-            return new(name, open, distinct, args, nullsHandling, nullsKw, orderBy, limit, close, over);
+            return new(name, open, distinct, args, nullsHandling, nullsKw, havingExtreme, orderBy, limit, close, over);
         }
 
         GoogleSqlOverClause? TryParseOverClause()
@@ -3392,6 +3616,7 @@ internal static class GoogleSqlParser
         void ParseArgumentListInto(List<GoogleSqlArgumentNode> args, bool allowAlias)
         {
             while (!IsEof && Current.Kind != GoogleSqlTokenKind.CloseParen
+                && !Current.IsKeyword("HAVING")
                 && !Current.IsKeyword("IGNORE") && !Current.IsKeyword("RESPECT")
                 && !Current.IsKeyword("ORDER") && !Current.IsKeyword("LIMIT"))
             {
@@ -3619,37 +3844,117 @@ internal static class GoogleSqlParser
 
         /// <summary>
         /// Parses a dotted path, supporting unquoted hyphenated BigQuery project IDs (e.g.
-        /// <c>bigquery-public-data.samples.shakespeare</c> or <c>my-proj-123.ds.tbl</c>) when
-        /// the hyphenated first segment is immediately followed by <c>'.'</c>.
+        /// <c>bigquery-public-data.samples.shakespeare</c>, <c>my-proj-123.ds.tbl</c>, or
+        /// <c>my-proj-1.e2.t</c>) when the hyphenated first segment is immediately followed by <c>'.'</c>,
+        /// and optional glued wildcard table suffixes (e.g. <c>p.d.events_*</c>) in table positions.
         /// </summary>
-        GoogleSqlNameNode ParseDottedName(GoogleSqlTokenRole partRole)
+        GoogleSqlNameNode ParseDottedName(GoogleSqlTokenRole partRole, bool allowWildcardSuffix = false)
         {
             var segments = new List<GoogleSqlNameSegment>();
             var dots = new List<GoogleSqlToken>();
 
-            if (TryLookAheadHyphenatedFirstSegment(out var hyphenatedCount))
+            if (TryLookAheadHyphenatedFirstSegment(out var hyphenatedCount, out var splitLastDotIndex))
             {
-                var segTokens = new List<GoogleSqlToken>(hyphenatedCount);
-                for (var i = 0; i < hyphenatedCount; i++)
-                    segTokens.Add(Consume(partRole));
-                segments.Add(new GoogleSqlNameSegment(segTokens));
+                if (splitLastDotIndex >= 0)
+                {
+                    var segTokens = new List<GoogleSqlToken>(hyphenatedCount);
+                    for (var i = 0; i < hyphenatedCount - 1; i++)
+                        segTokens.Add(Consume(partRole));
+                    var numTok = Consume(partRole);
+                    var headTok = new GoogleSqlToken(
+                        GoogleSqlTokenKind.NumberLiteral,
+                        partRole,
+                        numTok.Text[..splitLastDotIndex],
+                        numTok.Start,
+                        numTok.Line,
+                        numTok.Column,
+                        numTok.LeadingTrivia,
+                        []);
+                    var dotTok = new GoogleSqlToken(
+                        GoogleSqlTokenKind.Dot,
+                        GoogleSqlTokenRole.Punctuation,
+                        ".",
+                        numTok.Start + splitLastDotIndex,
+                        numTok.Line,
+                        numTok.Column + splitLastDotIndex,
+                        [],
+                        []);
+                    var tailTok = new GoogleSqlToken(
+                        GoogleSqlTokenKind.Word,
+                        partRole,
+                        numTok.Text[(splitLastDotIndex + 1)..],
+                        numTok.Start + splitLastDotIndex + 1,
+                        numTok.Line,
+                        numTok.Column + splitLastDotIndex + 1,
+                        [],
+                        numTok.TrailingTrivia);
+                    segTokens.Add(headTok);
+                    segments.Add(new GoogleSqlNameSegment(segTokens));
+                    dots.Add(dotTok);
+                    segments.Add(new GoogleSqlNameSegment([tailTok]));
+                }
+                else
+                {
+                    var segTokens = new List<GoogleSqlToken>(hyphenatedCount);
+                    for (var i = 0; i < hyphenatedCount; i++)
+                        segTokens.Add(Consume(partRole));
+                    segments.Add(new GoogleSqlNameSegment(segTokens));
+                }
             }
             else
             {
                 segments.Add(new GoogleSqlNameSegment([ConsumeIdentifier(partRole, allowReserved: false)]));
             }
 
+            var hasWildcardSuffix = false;
             while (Current.Kind == GoogleSqlTokenKind.Dot)
             {
                 dots.Add(Consume(GoogleSqlTokenRole.Punctuation));
+                if (allowWildcardSuffix && Current.Kind == GoogleSqlTokenKind.Star)
+                {
+                    segments.Add(new GoogleSqlNameSegment([Consume(partRole)]));
+                    hasWildcardSuffix = true;
+                    break;
+                }
                 segments.Add(new GoogleSqlNameSegment([ConsumeIdentifier(partRole, allowReserved: true)]));
             }
+
+            if (allowWildcardSuffix && !hasWildcardSuffix
+                && Current.Kind == GoogleSqlTokenKind.Star
+                && Current.Start == segments[^1].Tokens[^1].End
+                && segments[^1].Tokens[^1].Kind is GoogleSqlTokenKind.Word or GoogleSqlTokenKind.NumberLiteral
+                && Peek(1).Kind != GoogleSqlTokenKind.OpenParen)
+            {
+                var lastSeg = segments[^1];
+                var expanded = new List<GoogleSqlToken>(lastSeg.Tokens.Count + 1);
+                expanded.AddRange(lastSeg.Tokens);
+                expanded.Add(Consume(partRole));
+                segments[^1] = new GoogleSqlNameSegment(expanded);
+            }
+
             return new(segments, dots);
         }
 
-        bool TryLookAheadHyphenatedFirstSegment(out int tokenCount)
+        static bool TrySplitDottedIdentifierNumber(GoogleSqlToken tok, out int dotIndex)
+        {
+            dotIndex = -1;
+            if (tok.Kind != GoogleSqlTokenKind.NumberLiteral) return false;
+            var text = tok.Text;
+            var dot = text.IndexOf('.');
+            if (dot <= 0 || dot + 1 >= text.Length) return false;
+            for (var i = 0; i < dot; i++)
+                if (!char.IsAsciiDigit(text[i])) return false;
+            if (!IsWordStart(text[dot + 1])) return false;
+            for (var i = dot + 2; i < text.Length; i++)
+                if (!IsWordPart(text[i])) return false;
+            dotIndex = dot;
+            return true;
+        }
+
+        bool TryLookAheadHyphenatedFirstSegment(out int tokenCount, out int splitLastDotIndex)
         {
             tokenCount = 0;
+            splitLastDotIndex = -1;
             if (!IsIdentifierToken(Current, allowReserved: false) || Current.Kind == GoogleSqlTokenKind.BacktickIdentifier)
                 return false;
 
@@ -3667,12 +3972,28 @@ internal static class GoogleSqlParser
                     sawHyphen = true;
                     prev = Peek(count + 1);
                     count += 2;
+                    if (TrySplitDottedIdentifierNumber(prev, out var dotIdx))
+                    {
+                        tokenCount = count;
+                        splitLastDotIndex = dotIdx;
+                        return true;
+                    }
+                    if (prev.Kind == GoogleSqlTokenKind.NumberLiteral && prev.Text.AsSpan().IndexOfAny('.', '+', '-') >= 0)
+                        return false;
                     continue;
                 }
                 if (sawHyphen && next.Kind is GoogleSqlTokenKind.Word or GoogleSqlTokenKind.NumberLiteral)
                 {
                     prev = next;
                     count++;
+                    if (TrySplitDottedIdentifierNumber(prev, out var dotIdx))
+                    {
+                        tokenCount = count;
+                        splitLastDotIndex = dotIdx;
+                        return true;
+                    }
+                    if (prev.Kind == GoogleSqlTokenKind.NumberLiteral && prev.Text.AsSpan().IndexOfAny('.', '+', '-') >= 0)
+                        return false;
                     continue;
                 }
                 break;
