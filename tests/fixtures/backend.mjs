@@ -1434,6 +1434,13 @@ const fixtures = {
       print('third batch')], elapsedMs: 3, status: 'completedWithErrors',
     error: { code: 'SQL_ERROR', message: 'Msg 137, Level 15, State 2, Line 8\nMust declare the scalar variable.', batchNumber: 2, iteration: 1 }, completedBatches: 3, totalBatches: 3
   }),
+  // scripts/editor-smoke.mjs: Execute Current Statement (Ctrl+Shift+Enter) on a two-statement buffer returns 1 set instead of 2.
+  STMT_AT_CARET_: (id, params) => {
+    const sets = []
+    if (params.sql.includes('STMT_AT_CARET_FIRST')) sets.push({ columns: [column('stmt', 'nvarchar')], rows: [['STMT_AT_CARET_FIRST']] })
+    if (params.sql.includes('STMT_AT_CARET_SECOND')) sets.push({ columns: [column('stmt', 'nvarchar')], rows: [['STMT_AT_CARET_SECOND']] })
+    return summary(id, params.database, sets)
+  },
   // scripts/menus-smoke.mjs: Select Top 1000 Rows on dbo.Orders, a grid to select and copy, and a grid with a plan.
   SelectTopNRows: (id, params) => summary(id, params.database, [{ columns: [column('Id', 'int'), column('CustomerName', 'nvarchar')], rows: [['1', 'Contoso']] }]),
   MENUS_GRID_FIXTURE: (id, params) => summary(id, params.database, [{ columns: [column('Id', 'int'), column('', 'nvarchar'), column('Note', 'nvarchar')], rows: [['1', 'a', null], ['2', 'b', 'n2'], ['3', 'c', 'n3']] }], {
@@ -2738,6 +2745,30 @@ async function workbench(id, method, params, credit) {
         return respond(id, { index: 'ready', answers: params.requests.map(request => bigQueryLookup(request, tierMode)) })
       }
       return respond(id, { index: 'ready', answers: params.requests.map(sqlServerLookup) })
+    }
+    case 'language.resolveStatement': {
+      const sql = String(params?.sql ?? '')
+      const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+      const lines = sql.split(/\r?\n/)
+      const line = Math.max(1, Math.min(Number(params?.line) || 1, lines.length))
+      if (!sql.trim()) {
+        return respond(id, { dialect, found: false, preambleRanges: [], effectiveSql: '', lineMap: [], summary: 'No statement', notes: [] })
+      }
+      const lineText = lines[line - 1] ?? ''
+      const range = { startLine: line, startColumn: 1, endLine: line, endColumn: Math.max(1, lineText.length + 1), kind: 'SELECT' }
+      return respond(id, {
+        dialect,
+        found: true,
+        primaryRange: range,
+        preambleRanges: [],
+        batchRange: { startLine: 1, startColumn: 1, endLine: lines.length, endColumn: Math.max(1, (lines.at(-1) ?? '').length + 1), kind: 'BATCH' },
+        effectiveSql: lineText || sql,
+        lineMap: [{ effectiveStartLine: 1, sourceStartLine: line, lineCount: 1 }],
+        summary: `Line ${line}`,
+        notes: [],
+        isSingleQuery: true,
+        fallbackToBatch: false
+      })
     }
     case 'language.classifySafety': {
       const sql = String(params?.sql ?? '')

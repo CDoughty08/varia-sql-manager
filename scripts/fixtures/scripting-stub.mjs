@@ -19,7 +19,7 @@ export const viewDefinitionWarning = label => `You do not have VIEW DEFINITION p
 
 /** Installs the stub; pass it to `application.evaluate` with `scriptingStubData()`. Runs in main, so it is self-contained. */
 export function installScriptingStub({ ipcMain }, { statics }) {
-  const stub = globalThis.variaStub = { calls: [], cancels: [], held: new Map() }
+  const stub = globalThis.variaStub = { calls: [], cancels: [], held: new Map(), servers: new Map() }
   const ok = value => ({ ok: true, value })
   const folders = (owner, ids) => ids.map(folder => ({ ref: { type: 'folder', owner, folder }, label: statics.labels[folder], icon: 'folder', hasChildren: true }))
   const object = (value, label, icon, extra = {}) => ({ ref: { type: 'object', object: value }, label, icon, hasChildren: true, ...extra })
@@ -53,7 +53,9 @@ export function installScriptingStub({ ipcMain }, { statics }) {
     if (target.name === 'Secret' && ['create', 'alter', 'createOrAlter', 'dropAndCreate'].includes(params.verb)) {
       return ok({ ...result, error: { code: 'ENCRYPTED', message: `${label} is encrypted (WITH ENCRYPTION), so its definition cannot be scripted. DROP and EXECUTE scripts still work.`, retryable: false } })
     }
-    return ok({ ...result, text: `-- ${params.verb} ${label}` })
+    const server = stub.servers.get(params.connectionId)
+    const suffix = server && server !== 'server-a' ? `\n-- ${server}` : ''
+    return ok({ ...result, text: `-- ${params.verb} ${label}${suffix}` })
   }
   // This UI fixture replaces the request owner, so its verified receipts are acknowledged within the same fixture.
   ipcMain.removeHandler('varia:connections-accept')
@@ -64,19 +66,39 @@ export function installScriptingStub({ ipcMain }, { statics }) {
     switch (method) {
       case 'system.health': return ok({ protocolVersion: 2, runtime: 'stub', platform: process.platform, smoVersion: 'stub', sqlClientVersion: 'stub', sqliteVersion: '3.0.0' })
       case 'connections.connect': {
+        const id = crypto.randomUUID()
+        stub.servers.set(id, params.server)
         const principalId = params.authentication.startsWith('entra') ? 'entra:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222' : 'sid:01020304'
-        return ok({ id: crypto.randomUUID(), server: params.server, database: params.database || 'master', serverVersion: '16.00.4135', productVersion: '16.0.4135.4', login: 'sa', engineEdition: 3, generation: 1,
+        return ok({ id, server: params.server, database: params.database || 'master', serverVersion: '16.00.4135', productVersion: '16.0.4135.4', login: 'sa', engineEdition: 3, generation: 1,
           targetId: context?.targetId ?? crypto.randomUUID(), principalId, authentication: { principal: { provider: 'sqlserver', authentication: params.authentication, id: principalId } } })
       }
       case 'connections.disconnect': return ok({ disconnected: true })
       case 'databases.list': return ok([{ name: 'master', isSystem: true, isSnapshot: false }, { name: 'msdb', isSystem: true, isSnapshot: false }, { name: 'AppData', isSystem: false, isSnapshot: false }])
       case 'explorer.children': return children(params)
+      case 'language.lookup': return ok({
+        index: 'ready',
+        answers: params.requests.map(req => ({
+          state: 'ready',
+          path: [...req.path],
+          truncated: false,
+          items: req.path.length === 0
+            ? [{ name: 'AppData', kind: 'database' }]
+            : [{ name: 'Orders', kind: 'table' }]
+        }))
+      })
+      case 'explorer.search': return ok({
+        hits: [{ object: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' }, folder: 'tables', label: 'dbo.Orders' }],
+        total: 1, partial: false, elapsedMs: 1,
+        index: { state: 'ready', databases: 1, indexed: 1, objects: 1, modules: 0, cut: 0, skipped: [], definitions: false }
+      })
       case 'scripting.script': return script(params)
       case 'query.session.close': return ok({ closed: true })
       case 'query.session.state': return ok({ transactionCount: 0, checked: true })
       default: return { ok: false, error: 'Unsupported stub operation.' }
     }
   })
+  ipcMain.removeHandler('varia:explorer-cancel')
+  ipcMain.handle('varia:explorer-cancel', async () => ok({ cancelled: 0 }))
   ipcMain.removeHandler('varia:scripting-cancel')
   ipcMain.handle('varia:scripting-cancel', async (_event, { requestIds }) => {
     stub.cancels.push(...requestIds)

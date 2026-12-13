@@ -20,6 +20,8 @@ import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder } from './backend/index-store'
 import { SearchIndexKeyStore, searchIndexKeyFile } from './search-index-key'
+import { QueryHistoryKeyStore, queryHistoryKeyFile } from './query-history-key'
+import { QueryHistoryStore } from './query-history-store'
 import { rendererUrlVerifier } from './trusted-renderer'
 import { appIndexUrl, appProtocolHandler, appScheme, appSchemePrivileges } from './app-protocol'
 import { installTestHooks, type BackendTestHooks, type RendererLossSource } from './backend/test-hooks'
@@ -38,7 +40,7 @@ import { LanguageRequests } from './backend/language-requests'
 import { cancellableRequests, connectionRequestLimits, RendererRequests } from './backend/renderer-requests'
 import { dialogQueue } from './dialog-queue'
 import { saveDefaultPath } from './file-names'
-import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema, connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, indexStoreClearedSchema, proxySignInSaveSchema, secretStorageStateSchema, validateRequest, validateResult } from './validation'
+import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema, connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, indexStoreClearedSchema, proxySignInSaveSchema, queryHistoryClearSchema, queryHistoryDeleteSchema, queryHistoryGetSchema, queryHistoryListSchema, queryHistoryRecordSchema, queryHistoryTogglePinSchema, secretStorageStateSchema, validateRequest, validateResult } from './validation'
 import { SqlFileStore, fileKinds, reloadPromptSchema, saveDocument, saveFileError, saveFileSchema, type TargetCache } from './sql-files'
 import { isKeptCustomKind } from '../shared/files/session'
 import { openRecentEntry, RecentFilesStore, systemRecentDocuments } from './recent-files-store'
@@ -46,7 +48,10 @@ import { deliverLaunchFiles as deliverWaiting, droppedPathsSchema, fileArguments
 import { recentFilesMenuModel } from '../shared/files/recent'
 import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
+import { SqlFormattingProfileStore } from './sql-formatting-profiles'
 import { InspectorVitalsStore } from './inspector-vitals-store'
+import { ExplorerPinsStore } from './explorer-pins-store'
+import { ConnectionFoldersStore } from './connection-folders-store'
 import { ConnectionStore } from './connection-store'
 import { SavedPasswordStore } from './saved-passwords'
 import { ProxyCredentialStore, proxyCredentialsFile } from './proxy-credentials'
@@ -152,6 +157,7 @@ let ssisStudioSession: SsisStudioSessionService | undefined
 let ssisWinForms: SsisWinFormsService | undefined
 let ssisExecution: SsisExecutionService | undefined
 let ssisScriptBuildRunner: ScriptBuildRunner | undefined
+let queryHistoryStoreRef: QueryHistoryStore | undefined
 let gitDiffRunner: GitDiffRunner | undefined
 let ssisDiff: SsisDiffService | undefined
 let ssisDeployCoordinator: SsisDeployCoordinator | undefined
@@ -1335,6 +1341,9 @@ app.whenReady().then(async () => {
     smokeProfile
   })
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
+  const explorerPins = new ExplorerPinsStore(join(app.getPath('userData'), 'explorer-pins.json'), { pathsRefused })
+  const connectionFolders = new ConnectionFoldersStore(join(app.getPath('userData'), 'connection-folders.json'), { pathsRefused })
+  const formattingProfiles = new SqlFormattingProfileStore(join(app.getPath('userData'), 'sql-formatting-profiles.json'), { smokeProfile })
   const connectionStore = new ConnectionStore(join(profileDirectory, profileFiles.connections.current))
   bigQueryStore = new BigQueryConnectionStore(join(profileDirectory, profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
   const history = connectionHistory(connectionStore, bigQueryStore)
@@ -1697,8 +1706,29 @@ app.whenReady().then(async () => {
     settings: () => indexSettingsRead && !indexStoreSettingKeys.some(key => settings.wasReset(key)) ? indexStoreSettings(settings.current()) : undefined,
     folder: storeFolder, ...legacyStoreFolder ? { legacyFolder: legacyStoreFolder } : {}, keys: searchIndexKeys
   })
+  // Dedicated encrypted local query execution history store (never shares search-index-key's lifecycle; honors pathsRefused).
+  const queryHistoryKeys = new QueryHistoryKeyStore(join(app.getPath('userData'), queryHistoryKeyFile), secretCipher, { pathsRefused })
+  const queryHistoryStore = new QueryHistoryStore(join(app.getPath('userData'), 'query-history'), queryHistoryKeys, {
+    pathsRefused,
+    enabled: settings.current()['environment.queryHistory.enabled']
+  })
+  queryHistoryStoreRef = queryHistoryStore
+  const syncQueryHistoryLimits = (): void => {
+    const current = settings.current()
+    const limits: { enabled?: boolean; maxEntries?: number; maxPayloadBytes?: number } = {
+      enabled: settings.wasReset('environment.queryHistory.enabled') ? false : current['environment.queryHistory.enabled']
+    }
+    if (!settings.wasReset('environment.queryHistory.maxEntries')) {
+      limits.maxEntries = current['environment.queryHistory.maxEntries']
+    }
+    if (!settings.wasReset('environment.queryHistory.maxPayloadMiB')) {
+      limits.maxPayloadBytes = current['environment.queryHistory.maxPayloadMiB'] * 1024 * 1024
+    }
+    void queryHistoryStore.configure(limits).catch(() => {})
+  }
+  settings.onDidChange(syncQueryHistoryLimits)
   // Nothing is configured until the settings are read: the first read fires no change, so the store is configured then.
-  const indexSettingsLoaded = (): void => { indexSettingsRead = true; indexStore?.settingsChanged() }
+  const indexSettingsLoaded = (): void => { indexSettingsRead = true; indexStore?.settingsChanged(); syncQueryHistoryLimits() }
   settings.onDidLoad(indexSettingsLoaded)
   void loaded.then(indexSettingsLoaded, () => {})
   // A smoke profile disables secret storage on purpose, as a keyring-less desktop does.
@@ -1946,6 +1976,14 @@ app.whenReady().then(async () => {
   handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
   handle('varia:inspector-vitals-save', value => inspectorVitals.save(value))
+  handle('varia:explorer-pins-load', () => explorerPins.load())
+  handle('varia:explorer-pins-save', value => explorerPins.save(value))
+  handle('varia:connection-folders-load', () => connectionFolders.load())
+  handle('varia:connection-folders-save', value => connectionFolders.save(value))
+  handle('formatting:listState', () => formattingProfiles.listState())
+  handle('formatting:saveProfile', value => formattingProfiles.saveProfile(value))
+  handle('formatting:deleteProfile', value => formattingProfiles.deleteProfile(value))
+  handle('formatting:setScopedDefault', value => formattingProfiles.setScopedDefault(value))
   handle('varia:layout-import', async () => {
     const selection = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Load workspace layout', filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['openFile'] }), { canceled: true, filePaths: [] })
     return selection.canceled || !selection.filePaths[0] ? null : layouts.import(selection.filePaths[0])
@@ -2142,7 +2180,7 @@ app.whenReady().then(async () => {
       // An Object Explorer load, a script, an object action, an SSIS Catalog read or write, a session's Details, a waiting
       // language lookup/completion/hover with a requestId, or a connect with a requestId is registered before it is sent, so its cancel
       // channel can always find it.
-      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' ? (validated as { requestId?: string }).requestId : undefined
+      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' ? (validated as { requestId?: string }).requestId : undefined
       const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests }, prepared.context?.requestId, languageRequestId)
       const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).
@@ -2238,6 +2276,18 @@ app.whenReady().then(async () => {
   handle('varia:proxy-sign-in', () => proxyCredentials.state())
   handle('varia:proxy-sign-in-save', value => { const signIn = proxySignInSaveSchema.parse(value); return proxyCredentials.save(signIn.user, signIn.password, signIn.proxy) })
   handle('varia:proxy-sign-in-remove', () => proxyCredentials.remove())
+  handle('varia:query-history-list', value => queryHistoryStore.list(queryHistoryListSchema.parse(value)))
+  handle('varia:query-history-get', value => queryHistoryStore.get(queryHistoryGetSchema.parse(value)))
+  handle('varia:query-history-record', async value => {
+    const parsed = queryHistoryRecordSchema.parse(value)
+    const values = (await settings.load().catch(() => ({ values: settings.current() }))).values
+    if (!values['environment.queryHistory.enabled']) return null
+    return queryHistoryStore.record(parsed)
+  })
+  handle('varia:query-history-toggle-pin', value => queryHistoryStore.togglePin(queryHistoryTogglePinSchema.parse(value)))
+  handle('varia:query-history-delete', value => queryHistoryStore.delete(queryHistoryDeleteSchema.parse(value)))
+  handle('varia:query-history-clear', value => queryHistoryStore.clear(queryHistoryClearSchema.parse(value)))
+  handle('varia:query-history-status', () => queryHistoryStore.status())
   handle('varia:files-open', async () => {
     const selected = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Open SQL query', filters: [{ name: 'SQL files', extensions: ['sql'] }, ...fileKinds.sqlplan.filters, { name: 'Text files', extensions: ['txt'] }], properties: ['openFile', 'multiSelections'] }), { canceled: true, filePaths: [] })
     if (selected.canceled) return { files: [], errors: [] }
@@ -2744,7 +2794,7 @@ app.on('will-quit', event => {
       : undefined,
     preventDefault: () => event.preventDefault(),
     releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
-    flushWindowTracker: () => windowTracker.flush(),
+    flushWindowTracker: () => Promise.allSettled([windowTracker.flush(), queryHistoryStoreRef?.dispose()]),
     markStopped: () => { backendStopped = true; ssisHostStopped = true; ssisRunnerStopped = true; scriptLangStopped = true; scriptBuildsStopped = true; remoteHostsStopped = true },
     installArmedUpdate,
     exit: code => app.exit(code)

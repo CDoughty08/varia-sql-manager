@@ -1,0 +1,1751 @@
+{
+  "schemaVersion": 1,
+  "behavior": {
+    "defaults": {
+      "parseFailurePolicy": "skipStatement",
+      "verifyFormattingOutput": true,
+      "lintOnlyMode": false,
+      "confirmRewriteDiff": false,
+      "formatOnSave": false,
+      "formatOnPaste": false,
+      "formatOnExecute": false,
+      "trimTrailingWhitespace": true,
+      "insertFinalNewline": true,
+      "lineEndings": "preserve"
+    },
+    "rules": [
+      {
+        "key": "parseFailurePolicy",
+        "kind": "enum",
+        "values": [
+          "skipStatement",
+          "casingOnly",
+          "abort"
+        ]
+      },
+      {
+        "key": "verifyFormattingOutput",
+        "kind": "bool"
+      },
+      {
+        "key": "lintOnlyMode",
+        "kind": "bool"
+      },
+      {
+        "key": "confirmRewriteDiff",
+        "kind": "bool"
+      },
+      {
+        "key": "formatOnSave",
+        "kind": "bool"
+      },
+      {
+        "key": "formatOnPaste",
+        "kind": "bool"
+      },
+      {
+        "key": "formatOnExecute",
+        "kind": "bool"
+      },
+      {
+        "key": "trimTrailingWhitespace",
+        "kind": "bool"
+      },
+      {
+        "key": "insertFinalNewline",
+        "kind": "bool"
+      },
+      {
+        "key": "lineEndings",
+        "kind": "enum",
+        "values": [
+          "preserve",
+          "lf",
+          "crlf"
+        ]
+      }
+    ]
+  },
+  "defaults": {
+    "tsql": {
+      "maxLineWidthMode": "fixed",
+      "maxLineWidth": 100,
+      "indentStyle": "spaces",
+      "indentSize": 4,
+      "tabWidth": 4,
+      "continuationIndentMode": "sameAsIndent",
+      "continuationIndentSize": 4,
+      "indentBlocks": true,
+      "indentCase": true,
+      "indentDdlCols": true,
+      "indentProcParams": true,
+      "shortStatementInline": "preserve",
+      "shortStatementMaxChars": 60,
+      "blankBetweenStatements": 1,
+      "maxBlankLines": 1,
+      "blankBetweenCtes": 1,
+      "blankBeforeGo": 1,
+      "blankAfterGo": 1,
+      "preserveSelectBlankLines": true,
+      "kwCase": "upper",
+      "insertedKwCase": "matchPrevailing",
+      "kwCaseOverrides": {},
+      "typeCase": "lower",
+      "fnCase": "upper",
+      "fnLikeKwCase": "followKw",
+      "literalCase": "upper",
+      "asCase": "followKw",
+      "sysFnCase": "upper",
+      "varCase": "matchDeclaration",
+      "hexLiteralCase": "preserve",
+      "exponentCase": "preserve",
+      "clauseAlign": "left",
+      "riverAnchor": "longestPhrase",
+      "riverIncludeJoins": true,
+      "maxAlignmentPadding": 28,
+      "alignOutlierPolicy": "outlierOptsOut",
+      "alignAs": false,
+      "alignEquals": false,
+      "alignOnEquals": false,
+      "alignDdl": true,
+      "alignCaseThen": false,
+      "alignTrailComments": false,
+      "colLayout": "alwaysBreak",
+      "colBreakOverN": 3,
+      "cteColLayout": "alwaysBreak",
+      "commaPos": "trailing",
+      "commaPosContexts": {
+        "select": "inherit",
+        "inList": "inherit",
+        "ddl": "inherit",
+        "fnArgs": "inherit",
+        "values": "inherit",
+        "set": "inherit",
+        "procParams": "inherit",
+        "struct": "inherit",
+        "options": "inherit",
+        "except": "inherit"
+      },
+      "nlAfterSelect": true,
+      "selectFirstColAlign": "indent",
+      "colAliasAs": "always",
+      "tableAliasAs": "preserve",
+      "joinInner": "explicit",
+      "joinOuter": "omit",
+      "indentJoin": false,
+      "nlBeforeOn": "off",
+      "shortOnInline": true,
+      "onPredicateLayout": "inlineIfFits",
+      "applyLayout": "sameAsJoin",
+      "setOpBlankLines": 1,
+      "distinctTopPlacement": "sameLine",
+      "subqueryParenStyle": "sameLine",
+      "whereAnchor": "preserve",
+      "anchorSpacing": "spaced",
+      "whereAnchorOrPolicy": "parenthesize",
+      "whereAnchorScope": "selectOnly",
+      "havingAnchor": "preserve",
+      "qualifyAnchor": "preserve",
+      "boolPos": "before",
+      "andBreakPolicy": "alwaysBreak",
+      "orBreakPolicy": "alwaysBreak",
+      "parenOrLayout": "inlineIfFits",
+      "indentBool": true,
+      "shortWhereInline": true,
+      "opSpacing": "spaced",
+      "opSpacingComparison": "inherit",
+      "opSpacingArithmetic": "inherit",
+      "opSpacingAssignment": "inherit",
+      "opSpacingConcat": "inherit",
+      "commaSpacing": "afterOnly",
+      "betweenInline": "keepInline",
+      "qualifyColumns": "preserve",
+      "qualifySingleTableExempt": true,
+      "qualifyExpandStarPrefix": false,
+      "autoGenAliases": "preserve",
+      "qualifyDefaultSchema": "preserve",
+      "identCase": "preserve",
+      "identCaseTargets": {
+        "tables": true,
+        "columns": true,
+        "schemas": true
+      },
+      "inequalityOp": "<>",
+      "inListLayout": "fill",
+      "inListBreakOverN": 5,
+      "windowLayout": "inlineIfFits",
+      "groupOrderLayout": "inlineIfFits",
+      "groupOrderBreakOverN": 3,
+      "explicitAsc": "preserve",
+      "inlineShortCase": true,
+      "caseInlineMaxChars": 60,
+      "caseWhenAlign": "indent",
+      "cteAsPlacement": "sameLine",
+      "insertColLayout": "inlineIfFits",
+      "insertValuesLayout": "inlineIfFits",
+      "updateSetLayout": "onePerLine",
+      "ddlOpenParen": "sameLine",
+      "ddlConstraintLayout": "preserve",
+      "mergeLayout": "standard",
+      "semicolons": "always",
+      "parenSpace": "none",
+      "fnParenSpace": "none",
+      "kwBeforeParenSpace": "spaced",
+      "sqlBrackets": "preserve",
+      "bracketSchema": true,
+      "bracketTableCol": true,
+      "bracketAlias": false,
+      "colAliasStyle": "preserve",
+      "topParens": "always",
+      "semicolonWith": "onlyWhenPreviousUnterminated",
+      "nolockWith": "addWith",
+      "tsqlSynProc": "procedure",
+      "tsqlSynTran": "transaction",
+      "tsqlSynExec": "preserve",
+      "forceBeginEnd": "preserve",
+      "tsqlOptionClauseLayout": "newLine",
+      "tsqlProcParamAlign": true,
+      "goCase": "upper",
+      "nestedBlockComments": "preserve",
+      "lintVarcharWithoutLength": true,
+      "lintUnicodePrefix": false,
+      "bqBackticks": "preserve",
+      "bqPipeLayout": "alwaysBreak",
+      "bqPipeBreakOverN": 2,
+      "bqPipeIndent": false,
+      "bqTrailingComma": "preserve",
+      "bqHashComments": "preserve",
+      "bqStringQuotes": "preserve",
+      "bqTypeAliases": "preserve",
+      "bqStructLayout": "inlineIfFits",
+      "bqDdlOptionsLayout": "inlineIfFits",
+      "bqExceptLayout": "inlineIfFits",
+      "bqUnnestOffsetLayout": "sameLine",
+      "normCommentSpace": true,
+      "trailCommentGap": 2,
+      "commentWrapAtWidth": false,
+      "commentStyle": "preserve"
+    },
+    "bigquery": {
+      "maxLineWidthMode": "fixed",
+      "maxLineWidth": 100,
+      "indentStyle": "spaces",
+      "indentSize": 4,
+      "tabWidth": 4,
+      "continuationIndentMode": "sameAsIndent",
+      "continuationIndentSize": 4,
+      "indentBlocks": true,
+      "indentCase": true,
+      "indentDdlCols": true,
+      "indentProcParams": true,
+      "shortStatementInline": "preserve",
+      "shortStatementMaxChars": 60,
+      "blankBetweenStatements": 1,
+      "maxBlankLines": 1,
+      "blankBetweenCtes": 1,
+      "blankBeforeGo": 1,
+      "blankAfterGo": 1,
+      "preserveSelectBlankLines": true,
+      "kwCase": "upper",
+      "insertedKwCase": "matchPrevailing",
+      "kwCaseOverrides": {},
+      "typeCase": "upper",
+      "fnCase": "upper",
+      "fnLikeKwCase": "followKw",
+      "literalCase": "upper",
+      "asCase": "followKw",
+      "sysFnCase": "upper",
+      "varCase": "matchDeclaration",
+      "hexLiteralCase": "preserve",
+      "exponentCase": "preserve",
+      "clauseAlign": "left",
+      "riverAnchor": "longestPhrase",
+      "riverIncludeJoins": true,
+      "maxAlignmentPadding": 28,
+      "alignOutlierPolicy": "outlierOptsOut",
+      "alignAs": false,
+      "alignEquals": false,
+      "alignOnEquals": false,
+      "alignDdl": true,
+      "alignCaseThen": false,
+      "alignTrailComments": false,
+      "colLayout": "alwaysBreak",
+      "colBreakOverN": 3,
+      "cteColLayout": "alwaysBreak",
+      "commaPos": "trailing",
+      "commaPosContexts": {
+        "select": "inherit",
+        "inList": "inherit",
+        "ddl": "inherit",
+        "fnArgs": "inherit",
+        "values": "inherit",
+        "set": "inherit",
+        "procParams": "inherit",
+        "struct": "inherit",
+        "options": "inherit",
+        "except": "inherit"
+      },
+      "nlAfterSelect": true,
+      "selectFirstColAlign": "indent",
+      "colAliasAs": "always",
+      "tableAliasAs": "preserve",
+      "joinInner": "explicit",
+      "joinOuter": "omit",
+      "indentJoin": false,
+      "nlBeforeOn": "off",
+      "shortOnInline": true,
+      "onPredicateLayout": "inlineIfFits",
+      "applyLayout": "sameAsJoin",
+      "setOpBlankLines": 1,
+      "distinctTopPlacement": "sameLine",
+      "subqueryParenStyle": "sameLine",
+      "whereAnchor": "preserve",
+      "anchorSpacing": "spaced",
+      "whereAnchorOrPolicy": "parenthesize",
+      "whereAnchorScope": "selectOnly",
+      "havingAnchor": "preserve",
+      "qualifyAnchor": "preserve",
+      "boolPos": "before",
+      "andBreakPolicy": "alwaysBreak",
+      "orBreakPolicy": "alwaysBreak",
+      "parenOrLayout": "inlineIfFits",
+      "indentBool": true,
+      "shortWhereInline": true,
+      "opSpacing": "spaced",
+      "opSpacingComparison": "inherit",
+      "opSpacingArithmetic": "inherit",
+      "opSpacingAssignment": "inherit",
+      "opSpacingConcat": "inherit",
+      "commaSpacing": "afterOnly",
+      "betweenInline": "keepInline",
+      "qualifyColumns": "preserve",
+      "qualifySingleTableExempt": true,
+      "qualifyExpandStarPrefix": false,
+      "autoGenAliases": "preserve",
+      "qualifyDefaultSchema": "preserve",
+      "identCase": "preserve",
+      "identCaseTargets": {
+        "tables": true,
+        "columns": true,
+        "schemas": true
+      },
+      "inequalityOp": "preserve",
+      "inListLayout": "fill",
+      "inListBreakOverN": 5,
+      "windowLayout": "inlineIfFits",
+      "groupOrderLayout": "inlineIfFits",
+      "groupOrderBreakOverN": 3,
+      "explicitAsc": "preserve",
+      "inlineShortCase": true,
+      "caseInlineMaxChars": 60,
+      "caseWhenAlign": "indent",
+      "cteAsPlacement": "sameLine",
+      "insertColLayout": "inlineIfFits",
+      "insertValuesLayout": "inlineIfFits",
+      "updateSetLayout": "onePerLine",
+      "ddlOpenParen": "sameLine",
+      "ddlConstraintLayout": "preserve",
+      "mergeLayout": "standard",
+      "semicolons": "always",
+      "parenSpace": "none",
+      "fnParenSpace": "none",
+      "kwBeforeParenSpace": "spaced",
+      "sqlBrackets": "preserve",
+      "bracketSchema": true,
+      "bracketTableCol": true,
+      "bracketAlias": false,
+      "colAliasStyle": "preserve",
+      "topParens": "always",
+      "semicolonWith": "onlyWhenPreviousUnterminated",
+      "nolockWith": "addWith",
+      "tsqlSynProc": "procedure",
+      "tsqlSynTran": "transaction",
+      "tsqlSynExec": "preserve",
+      "forceBeginEnd": "preserve",
+      "tsqlOptionClauseLayout": "newLine",
+      "tsqlProcParamAlign": true,
+      "goCase": "upper",
+      "nestedBlockComments": "preserve",
+      "lintVarcharWithoutLength": true,
+      "lintUnicodePrefix": false,
+      "bqBackticks": "preserve",
+      "bqPipeLayout": "alwaysBreak",
+      "bqPipeBreakOverN": 2,
+      "bqPipeIndent": false,
+      "bqTrailingComma": "preserve",
+      "bqHashComments": "preserve",
+      "bqStringQuotes": "preserve",
+      "bqTypeAliases": "preserve",
+      "bqStructLayout": "inlineIfFits",
+      "bqDdlOptionsLayout": "inlineIfFits",
+      "bqExceptLayout": "inlineIfFits",
+      "bqUnnestOffsetLayout": "sameLine",
+      "normCommentSpace": true,
+      "trailCommentGap": 2,
+      "commentWrapAtWidth": false,
+      "commentStyle": "preserve"
+    }
+  },
+  "rules": [
+    {
+      "key": "maxLineWidthMode",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "fixed",
+        "editorRuler",
+        "off"
+      ]
+    },
+    {
+      "key": "maxLineWidth",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 40,
+      "max": 240
+    },
+    {
+      "key": "indentStyle",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "spaces",
+        "tabs",
+        "useEditor"
+      ]
+    },
+    {
+      "key": "indentSize",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 1,
+      "max": 8
+    },
+    {
+      "key": "tabWidth",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 1,
+      "max": 8
+    },
+    {
+      "key": "continuationIndentMode",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "sameAsIndent",
+        "custom"
+      ]
+    },
+    {
+      "key": "continuationIndentSize",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 0,
+      "max": 8
+    },
+    {
+      "key": "indentBlocks",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "indentCase",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "indentDdlCols",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "indentProcParams",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "shortStatementInline",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "never",
+        "inlineIfFits"
+      ]
+    },
+    {
+      "key": "shortStatementMaxChars",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 20,
+      "max": 240
+    },
+    {
+      "key": "blankBetweenStatements",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 0,
+      "max": 3
+    },
+    {
+      "key": "maxBlankLines",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 0,
+      "max": 5
+    },
+    {
+      "key": "blankBetweenCtes",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 0,
+      "max": 2
+    },
+    {
+      "key": "blankBeforeGo",
+      "allowDialectSplit": false,
+      "kind": "int",
+      "min": 0,
+      "max": 2
+    },
+    {
+      "key": "blankAfterGo",
+      "allowDialectSplit": false,
+      "kind": "int",
+      "min": 0,
+      "max": 2
+    },
+    {
+      "key": "preserveSelectBlankLines",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "kwCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "upper",
+        "lower",
+        "capitalize"
+      ]
+    },
+    {
+      "key": "insertedKwCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "matchPrevailing",
+        "upper",
+        "lower",
+        "capitalize"
+      ]
+    },
+    {
+      "key": "kwCaseOverrides",
+      "allowDialectSplit": false,
+      "kind": "kwCaseOverrides",
+      "maxEntries": 64
+    },
+    {
+      "key": "typeCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "lower",
+        "upper"
+      ]
+    },
+    {
+      "key": "fnCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "upper",
+        "lower",
+        "capitalize"
+      ]
+    },
+    {
+      "key": "fnLikeKwCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "followKw",
+        "followFn",
+        "upper",
+        "lower"
+      ]
+    },
+    {
+      "key": "literalCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "upper",
+        "lower"
+      ]
+    },
+    {
+      "key": "asCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "followKw",
+        "upper",
+        "lower"
+      ]
+    },
+    {
+      "key": "sysFnCase",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "upper",
+        "lower"
+      ]
+    },
+    {
+      "key": "varCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "matchDeclaration",
+        "lower",
+        "upper"
+      ]
+    },
+    {
+      "key": "hexLiteralCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "lower",
+        "upper"
+      ]
+    },
+    {
+      "key": "exponentCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "lower",
+        "upper"
+      ]
+    },
+    {
+      "key": "clauseAlign",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "left",
+        "river",
+        "riverIndent"
+      ]
+    },
+    {
+      "key": "riverAnchor",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "firstKeyword",
+        "longestPhrase"
+      ]
+    },
+    {
+      "key": "riverIncludeJoins",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "maxAlignmentPadding",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 8,
+      "max": 60
+    },
+    {
+      "key": "alignOutlierPolicy",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "outlierOptsOut",
+        "unalignGroup"
+      ]
+    },
+    {
+      "key": "alignAs",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "alignEquals",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "alignOnEquals",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "alignDdl",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "alignCaseThen",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "alignTrailComments",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "colLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "colBreakOverN",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 1,
+      "max": 20
+    },
+    {
+      "key": "cteColLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "commaPos",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "trailing",
+        "leading"
+      ]
+    },
+    {
+      "key": "commaPosContexts",
+      "allowDialectSplit": false,
+      "kind": "object",
+      "fields": {
+        "select": {
+          "kind": "enum",
+          "values": [
+            "inherit",
+            "preserve",
+            "trailing",
+            "leading"
+          ]
+        },
+        "inList": {
+          "kind": "enum",
+          "values": [
+            "inherit",
+            "preserve",
+            "trailing",
+            "leading"
+          ]
+        },
+        "ddl": {
+          "kind": "enum",
+          "values": [
+            "inherit",
+            "preserve",
+            "trailing",
+            "leading"
+          ]
+        },
+        "fnArgs": {
+          "kind": "enum",
+          "values": [
+            "inherit",
+            "preserve",
+            "trailing",
+            "leading"
+          ]
+        },
+        "values": {
+          "kind": "enum",
+          "values": [
+            "inherit",
+            "preserve",
+            "trailing",
+            "leading"
+          ]
+        },
+        "set": {
+          "kind": "enum",
+          "values": [
+            "inherit",
+            "preserve",
+            "trailing",
+            "leading"
+          ]
+        },
+        "procParams": {
+          "kind": "enum",
+          "values": [
+            "inherit",
+            "preserve",
+            "trailing",
+            "leading"
+          ]
+        },
+        "struct": {
+          "kind": "enum",
+          "values": [
+            "inherit",
+            "preserve",
+            "trailing",
+            "leading"
+          ]
+        },
+        "options": {
+          "kind": "enum",
+          "values": [
+            "inherit",
+            "preserve",
+            "trailing",
+            "leading"
+          ]
+        },
+        "except": {
+          "kind": "enum",
+          "values": [
+            "inherit",
+            "preserve",
+            "trailing",
+            "leading"
+          ]
+        }
+      }
+    },
+    {
+      "key": "nlAfterSelect",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "selectFirstColAlign",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "indent",
+        "afterKeyword"
+      ]
+    },
+    {
+      "key": "colAliasAs",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "always",
+        "omit"
+      ]
+    },
+    {
+      "key": "tableAliasAs",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "always",
+        "omit"
+      ]
+    },
+    {
+      "key": "joinInner",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "explicit",
+        "implicit"
+      ]
+    },
+    {
+      "key": "joinOuter",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "explicit",
+        "omit"
+      ]
+    },
+    {
+      "key": "indentJoin",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "nlBeforeOn",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "on",
+        "off"
+      ]
+    },
+    {
+      "key": "shortOnInline",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "onPredicateLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "applyLayout",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "sameAsJoin",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "setOpBlankLines",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 0,
+      "max": 2
+    },
+    {
+      "key": "distinctTopPlacement",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "sameLine",
+        "breakAfter"
+      ]
+    },
+    {
+      "key": "subqueryParenStyle",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "sameLine",
+        "newLine"
+      ]
+    },
+    {
+      "key": "whereAnchor",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "removeExisting",
+        "1=1",
+        "TRUE"
+      ]
+    },
+    {
+      "key": "anchorSpacing",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "spaced",
+        "compact"
+      ]
+    },
+    {
+      "key": "whereAnchorOrPolicy",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "parenthesize",
+        "skip"
+      ]
+    },
+    {
+      "key": "whereAnchorScope",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "selectOnly",
+        "allDml"
+      ]
+    },
+    {
+      "key": "havingAnchor",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "removeExisting",
+        "1=1",
+        "TRUE"
+      ]
+    },
+    {
+      "key": "qualifyAnchor",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "removeExisting",
+        "1=1",
+        "TRUE"
+      ]
+    },
+    {
+      "key": "boolPos",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "before",
+        "after"
+      ]
+    },
+    {
+      "key": "andBreakPolicy",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "orBreakPolicy",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "parenOrLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "indentBool",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "shortWhereInline",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "opSpacing",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "spaced",
+        "compact"
+      ]
+    },
+    {
+      "key": "opSpacingComparison",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "inherit",
+        "preserve",
+        "spaced",
+        "compact"
+      ]
+    },
+    {
+      "key": "opSpacingArithmetic",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "inherit",
+        "preserve",
+        "spaced",
+        "compact"
+      ]
+    },
+    {
+      "key": "opSpacingAssignment",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "inherit",
+        "preserve",
+        "spaced",
+        "compact"
+      ]
+    },
+    {
+      "key": "opSpacingConcat",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "inherit",
+        "preserve",
+        "spaced",
+        "compact"
+      ]
+    },
+    {
+      "key": "commaSpacing",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "afterOnly",
+        "none"
+      ]
+    },
+    {
+      "key": "betweenInline",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "keepInline",
+        "breakAndIndent"
+      ]
+    },
+    {
+      "key": "qualifyColumns",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "qualify"
+      ]
+    },
+    {
+      "key": "qualifySingleTableExempt",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "qualifyExpandStarPrefix",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "autoGenAliases",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "initials",
+        "firstLetter"
+      ]
+    },
+    {
+      "key": "qualifyDefaultSchema",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "connectionDefault"
+      ]
+    },
+    {
+      "key": "identCase",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "lower",
+        "upper",
+        "matchCatalog"
+      ]
+    },
+    {
+      "key": "identCaseTargets",
+      "allowDialectSplit": false,
+      "kind": "object",
+      "fields": {
+        "tables": {
+          "kind": "bool"
+        },
+        "columns": {
+          "kind": "bool"
+        },
+        "schemas": {
+          "kind": "bool"
+        }
+      }
+    },
+    {
+      "key": "inequalityOp",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "<>",
+        "!="
+      ]
+    },
+    {
+      "key": "inListLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak",
+        "fill"
+      ]
+    },
+    {
+      "key": "inListBreakOverN",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 1,
+      "max": 50
+    },
+    {
+      "key": "windowLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "groupOrderLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "groupOrderBreakOverN",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 1,
+      "max": 20
+    },
+    {
+      "key": "explicitAsc",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "always",
+        "omit"
+      ]
+    },
+    {
+      "key": "inlineShortCase",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "caseInlineMaxChars",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 20,
+      "max": 200
+    },
+    {
+      "key": "caseWhenAlign",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "indent",
+        "alignWithCase"
+      ]
+    },
+    {
+      "key": "cteAsPlacement",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "sameLine",
+        "newLine"
+      ]
+    },
+    {
+      "key": "insertColLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "insertValuesLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak",
+        "fill"
+      ]
+    },
+    {
+      "key": "updateSetLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "onePerLine",
+        "inlineIfFits",
+        "inlineIfSingle"
+      ]
+    },
+    {
+      "key": "ddlOpenParen",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "sameLine",
+        "newLine"
+      ]
+    },
+    {
+      "key": "ddlConstraintLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "newLine"
+      ]
+    },
+    {
+      "key": "mergeLayout",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "standard",
+        "compact"
+      ]
+    },
+    {
+      "key": "semicolons",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "always",
+        "onlyWhereRequired",
+        "finalOptional"
+      ]
+    },
+    {
+      "key": "parenSpace",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "none",
+        "inside"
+      ]
+    },
+    {
+      "key": "fnParenSpace",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "none",
+        "before"
+      ]
+    },
+    {
+      "key": "kwBeforeParenSpace",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "spaced",
+        "compact"
+      ]
+    },
+    {
+      "key": "sqlBrackets",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "always",
+        "strip"
+      ]
+    },
+    {
+      "key": "bracketSchema",
+      "allowDialectSplit": false,
+      "kind": "bool"
+    },
+    {
+      "key": "bracketTableCol",
+      "allowDialectSplit": false,
+      "kind": "bool"
+    },
+    {
+      "key": "bracketAlias",
+      "allowDialectSplit": false,
+      "kind": "bool"
+    },
+    {
+      "key": "colAliasStyle",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "asRight",
+        "equalsLeft"
+      ]
+    },
+    {
+      "key": "topParens",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "always"
+      ]
+    },
+    {
+      "key": "semicolonWith",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "onlyWhenPreviousUnterminated",
+        "always",
+        "never"
+      ]
+    },
+    {
+      "key": "nolockWith",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "addWith"
+      ]
+    },
+    {
+      "key": "tsqlSynProc",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "procedure",
+        "proc"
+      ]
+    },
+    {
+      "key": "tsqlSynTran",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "transaction",
+        "tran"
+      ]
+    },
+    {
+      "key": "tsqlSynExec",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "execute",
+        "exec"
+      ]
+    },
+    {
+      "key": "forceBeginEnd",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "on",
+        "removeRedundant"
+      ]
+    },
+    {
+      "key": "tsqlOptionClauseLayout",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "sameLine",
+        "newLine"
+      ]
+    },
+    {
+      "key": "tsqlProcParamAlign",
+      "allowDialectSplit": false,
+      "kind": "bool"
+    },
+    {
+      "key": "goCase",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "upper",
+        "lower"
+      ]
+    },
+    {
+      "key": "nestedBlockComments",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "flatten"
+      ]
+    },
+    {
+      "key": "lintVarcharWithoutLength",
+      "allowDialectSplit": false,
+      "kind": "bool"
+    },
+    {
+      "key": "lintUnicodePrefix",
+      "allowDialectSplit": false,
+      "kind": "bool"
+    },
+    {
+      "key": "bqBackticks",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "always",
+        "perSegment",
+        "strip"
+      ]
+    },
+    {
+      "key": "bqPipeLayout",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "bqPipeBreakOverN",
+      "allowDialectSplit": false,
+      "kind": "int",
+      "min": 1,
+      "max": 10
+    },
+    {
+      "key": "bqPipeIndent",
+      "allowDialectSplit": false,
+      "kind": "bool"
+    },
+    {
+      "key": "bqTrailingComma",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "add",
+        "remove"
+      ]
+    },
+    {
+      "key": "bqHashComments",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "toDash",
+        "toHash"
+      ]
+    },
+    {
+      "key": "bqStringQuotes",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "single",
+        "double"
+      ]
+    },
+    {
+      "key": "bqTypeAliases",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "canonical"
+      ]
+    },
+    {
+      "key": "bqStructLayout",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "bqDdlOptionsLayout",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "bqExceptLayout",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "inline",
+        "inlineIfFits",
+        "breakOverN",
+        "respectFirstBreak",
+        "alwaysBreak"
+      ]
+    },
+    {
+      "key": "bqUnnestOffsetLayout",
+      "allowDialectSplit": false,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "sameLine",
+        "newLine"
+      ]
+    },
+    {
+      "key": "normCommentSpace",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "trailCommentGap",
+      "allowDialectSplit": true,
+      "kind": "int",
+      "min": 1,
+      "max": 8
+    },
+    {
+      "key": "commentWrapAtWidth",
+      "allowDialectSplit": true,
+      "kind": "bool"
+    },
+    {
+      "key": "commentStyle",
+      "allowDialectSplit": true,
+      "kind": "enum",
+      "values": [
+        "preserve",
+        "line",
+        "block"
+      ]
+    }
+  ]
+}

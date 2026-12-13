@@ -130,14 +130,16 @@ function ExplorerFooter({ servers, live }: { readonly servers: number; readonly 
   useServiceSelector(explorer, snapshot => {
     const fresh = explorer.listingFreshness(snapshot.selected)
     let root = snapshot.selected === undefined ? undefined : explorer.node(rowOwner(snapshot.selected))
-    while (root && root.parent !== 0) root = explorer.node(root.parent)
+    while (root && root.kind !== 'server' && root.parent !== 0) root = explorer.node(root.parent)
+    if (root && root.kind !== 'server') root = undefined
     root ??= explorer.rootIds.length ? explorer.node(explorer.rootIds[0]) : undefined
     return `${fresh?.label ?? ''}|${fresh?.updatedAt ?? ''}|${fresh?.staleSince ?? ''}|${root?.connectionId ?? ''}|${root?.label ?? ''}`
   })
   const fresh = explorer.listingFreshness(selected)
   // The selected row's server, else the first: Object Explorer's live views there are slowed or waiting (docs/object-explorer.md).
   let root = selected === undefined ? undefined : explorer.node(rowOwner(selected))
-  while (root && root.parent !== 0) root = explorer.node(root.parent)
+  while (root && root.kind !== 'server' && root.parent !== 0) root = explorer.node(root.parent)
+  if (root && root.kind !== 'server') root = undefined
   root ??= explorer.rootIds.length ? explorer.node(explorer.rootIds[0]) : undefined
   const health = useExplorerLiveHealth(liveData, root?.connectionId)
   const footer = useRef<HTMLDivElement>(null)

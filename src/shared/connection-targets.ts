@@ -189,12 +189,16 @@ export function shouldAutoReconnect(target: Pick<PersistedConnectionTarget, 'det
   return target.inExplorer && target.resumeWanted && effectiveAutoReconnect(target.details.autoReconnect, globalDefault)
 }
 const interactiveReconnectReasons: ReadonlySet<ConnectionFailureReason> = new Set(['credentials-required', 'sign-in-required', 'secret-storage-unavailable', 'identity-changed'])
-/** Whether an offline Explorer target with resume intent can run through the bounded noninteractive bulk reconnect pass. */
-export function canBulkReconnect(target: Pick<ConnectionTarget, 'options' | 'inExplorer' | 'resumeWanted' | 'expectedPrincipal' | 'credential' | 'lifecycle'>): boolean {
-  return target.inExplorer && target.resumeWanted && !!target.expectedPrincipal
+/** Whether an offline Explorer target can run through an explicit noninteractive bulk reconnect pass (e.g. Connect Folder), ignoring prior Disconnect's `resumeWanted: false`. */
+export function canExplicitBulkReconnect(target: Pick<ConnectionTarget, 'options' | 'inExplorer' | 'expectedPrincipal' | 'credential' | 'lifecycle'>): boolean {
+  return target.inExplorer && !!target.expectedPrincipal
     && !(targetUsesPassword(target.options) && !target.credential)
     && (target.lifecycle.state === 'disconnected' || target.lifecycle.state === 'lost')
     && (!target.lifecycle.reason || !interactiveReconnectReasons.has(target.lifecycle.reason))
+}
+/** Whether an offline Explorer target with resume intent can run through the bounded noninteractive bulk reconnect pass. */
+export function canBulkReconnect(target: Pick<ConnectionTarget, 'options' | 'inExplorer' | 'resumeWanted' | 'expectedPrincipal' | 'credential' | 'lifecycle'>): boolean {
+  return target.resumeWanted && canExplicitBulkReconnect(target)
 }
 
 export const connectionDetailFields = ['displayName', 'color', 'environment', 'readOnly', 'autoReconnect'] as const

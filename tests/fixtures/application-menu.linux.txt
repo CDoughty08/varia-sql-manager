@@ -88,6 +88,7 @@
   {"accelerator":"Ctrl+P","id":"workbench.quickOpen","label":"Go to Query…","registerAccelerator":false,"type":"normal","click":[["command","workbench.quickOpen"]]}
   {"id":"workbench.search","label":"Search…","registerAccelerator":false,"type":"normal","click":[["command","workbench.search"]]}
   {"id":"explorer.searchObjects","label":"Search Objects…","registerAccelerator":false,"type":"normal","click":[["command","explorer.searchObjects"]]}
+  {"accelerator":"Shift+Alt+H","id":"view.queryHistory","label":"Query History","registerAccelerator":false,"type":"normal","click":[["command","view.queryHistory"]]}
   {"type":"separator"}
   {"id":"workspace.switchSql","label":"SQL Workbench","registerAccelerator":false,"type":"checkbox","click":[["command","workspace.switchSql"]],"checkedAfterClick":false}
   {"id":"workspace.switchSsis","label":"SSIS Studio","registerAccelerator":false,"type":"checkbox","click":[["command","workspace.switchSsis"]],"checkedAfterClick":false}
@@ -143,6 +144,7 @@
   {"accelerator":"Ctrl+U","id":"query.changeDatabase","label":"Change Database…","registerAccelerator":false,"type":"normal","click":[["command","query.changeDatabase"]]}
   {"type":"separator"}
   {"accelerator":"F5","id":"query.execute","label":"Execute","registerAccelerator":false,"type":"normal","click":[["command","query.execute"]]}
+  {"accelerator":"Ctrl+Shift+Enter","id":"query.executeStatementAtCaret","label":"Execute Current Statement","registerAccelerator":false,"type":"normal","click":[["command","query.executeStatementAtCaret"]]}
   {"id":"query.cancel","label":"Cancel Executing Query","registerAccelerator":false,"type":"normal","click":[["command","query.cancel"]]}
   {"accelerator":"Ctrl+F5","id":"query.parse","label":"Parse","registerAccelerator":false,"type":"normal","click":[["command","query.parse"]]}
   {"accelerator":"Ctrl+M","id":"query.includeActualPlan","label":"Include Actual Execution Plan","registerAccelerator":false,"type":"checkbox","click":[["command","query.includeActualPlan"]],"checkedAfterClick":false}

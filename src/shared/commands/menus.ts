@@ -32,6 +32,7 @@ export const submenuIds = [
   'output.highlight',
   'output.filter',
   'output.transposeMenu',
+  'output.columnsMenu',
   'search.copy',
   'agent.steps.success',
   'agent.steps.failure',
@@ -76,6 +77,7 @@ export const menuIds: readonly MenuId[] = [
   'output.highlight',
   'output.filter',
   'output.transposeMenu',
+  'output.columnsMenu',
   'dockTab.context',
   'input.context',
   'ssis.operation.context',
@@ -173,6 +175,8 @@ export const submenus: Readonly<Record<SubmenuId, SubmenuDescriptor>> = {
   'output.filter': { providers: bothProviders, title: 'Filter', nativeId: 'output.filter', placements: [{ menu: 'output.context', group: '2_sort', order: 6, mnemonic: 'e', when: "outputView == 'grid' || outputLiveFilterable" }] },
   // The results grid's Transpose submenu: the grid drawn with its columns as rows (a toggle), of the selected rows only, and the column that heads the drawn columns.
   'output.transposeMenu': { providers: bothProviders, title: 'Transpose', nativeId: 'output.transposeMenu', placements: [{ menu: 'output.context', group: '2_sort', order: 12, mnemonic: 'n', when: 'outputGridTransposable' }] },
+  // The results grid's Columns submenu: pin/unpin columns on the left, hide/show columns, or open the Column Visibility & Jump Picker.
+  'output.columnsMenu': { providers: bothProviders, title: 'Columns', nativeId: 'output.columnsMenu', placements: [{ menu: 'output.context', group: '2_width', order: 2, when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }] },
   // A Search Objects hit's names, from src/shared/explorer/search.ts' `searchHitNames`.
   'search.copy': { title: 'Copy', nativeId: 'search.copy', placements: [{ menu: 'search.hit.context', group: '5_copy', order: 1, mnemonic: 'c' }] },
   // A job step's menu in the Steps section's Flow view (mock rx-flow-menu): SSMS's four actions with "Go to step N: name" for every other step.

@@ -26,6 +26,7 @@ export interface ConnectIncomingRequest {
   readonly options?: ProviderConnectionOptions
   readonly autoReconnect?: ConnectionDetails['autoReconnect']
   readonly pendingExecute?: string
+  readonly pendingExecuteKind?: 'batch' | 'statement'
   readonly pendingMonitor?: boolean
   readonly pendingBridgeSql?: PendingBridgeSql
 }
@@ -36,13 +37,14 @@ export interface ConnectRequestTrigger {
   readonly options?: ProviderConnectionOptions
   readonly autoReconnect?: ConnectionDetails['autoReconnect']
   readonly pendingExecute?: string
+  readonly pendingExecuteKind?: 'batch' | 'statement'
   readonly pendingBridgeSql?: PendingBridgeSql
   /** The engine a request without server details is for (F5 on a query tab, Activity Monitor): a closed dialog opens a
    *  new connection of that type, not the type History used last. An open dialog keeps its form. */
   readonly engine?: ProviderId
 }
 export type ConnectRequestPlan =
-  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql }
+  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingExecuteKind?: 'batch' | 'statement'; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql }
   | { readonly action: 'raise'; readonly ignoredKind?: ConnectIncomingRequest['kind'] }
   | { readonly action: 'incoming'; readonly request: ConnectIncomingRequest }
 
@@ -80,6 +82,7 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       options: trigger.options ?? (trigger.engine === 'bigquery' ? bigQueryDefaults() : blank),
       ...!trigger.options && trigger.engine ? { engine: trigger.engine } : {},
       pendingExecute: trigger.pendingExecute,
+      ...(trigger.pendingExecuteKind ? { pendingExecuteKind: trigger.pendingExecuteKind } : {}),
       pendingMonitor: trigger.kind === 'monitor',
       ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {})
     }
@@ -96,6 +99,7 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       options: trigger.options,
       autoReconnect: trigger.autoReconnect,
       pendingExecute: trigger.pendingExecute,
+      ...(trigger.pendingExecuteKind ? { pendingExecuteKind: trigger.pendingExecuteKind } : {}),
       pendingMonitor: trigger.kind === 'monitor',
       ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {})
     }

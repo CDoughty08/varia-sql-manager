@@ -3,6 +3,8 @@ import type { MainDiagnosticsSnapshot } from './diagnostics'
 import type { LayoutLoad, LayoutState, WorkspaceLayout } from './layouts'
 import type { SsisLayoutLoad, SsisLayoutState, SsisWorkspaceLayout } from './ssis-studio/layouts'
 import type { InspectorVitalsLoad, InspectorVitalsPrefs } from './inspector-vitals'
+import type { ExplorerPinsLoad, ExplorerPinsState } from './explorer/pins'
+import type { ConnectionFoldersLoad, ConnectionFoldersState } from './connection-folders'
 import type { EstimatedPlanRequest, EstimatedPlanResult } from './estimated-plans'
 import type { QueryParseRequest, QueryParseResult } from './query-parse'
 import type { ConnectContext, ConnectionEnvironmentInput, ConnectionLibraryView, ConnectionProfileInput, ConnectionSaveView, SecretStorageState } from './connections'
@@ -53,6 +55,16 @@ import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
+import type { LineMapSegment, ResolveStatementParams, ResolveStatementResult } from './statement-scope'
+import type { DeleteProfileRequest, FormatSqlParams, FormatSqlResult, SetScopedDefaultRequest, SqlFormatProfile, SqlFormatProfilesState } from './formatting'
+import type {
+  QueryHistoryEntry,
+  QueryHistoryListParams,
+  QueryHistoryListResult,
+  QueryHistoryRecord,
+  QueryHistoryRecordInput,
+  QueryHistoryStatusInfo
+} from './query-history'
 import type {
   SsisPluginEntry,
   SsisPluginProbeToolsResult,
@@ -513,6 +525,8 @@ export interface QueryOptions {
   readOnly?: boolean
   /** Permits local DECLARE / scalar variable assignments when Read-Only mode is enabled. */
   allowDeclareInReadOnly?: boolean
+  /** Optional bounded line-mapping segments (max 256) translating synthesized effective SQL lines back to source editor lines. */
+  lineMap?: LineMapSegment[]
 }
 /** A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults): its default project and dataset as
  *  Varia last read them (`defaultProjectSet` when the project is set, even to a value not shown), the temp tables its
@@ -1124,8 +1138,12 @@ export type ColumnRange = readonly [first: number, last: number]
 export interface CopyPart { rows: readonly RowRange[]; columns: readonly ColumnRange[] }
 /** The backend's descriptor, before main stamps its generation. */
 export type BackendResultDescriptor = Omit<ResultDescriptor, 'generation'>
-/** Save Results As formats: CSV, tab-delimited text (.txt, .tsv, .tab) and JSON. */
-export type ResultsFormat = 'csv' | 'tsv' | 'json'
+/** Local table Save Results As formats (Peek, Properties, Live grids): strictly CSV, TSV, and JSON. */
+export type LocalSaveFormat = 'csv' | 'tsv' | 'json'
+/** Backend Save Results As formats: CSV, tab-delimited text (.txt, .tsv, .tab), JSON, and native Excel (.xlsx). */
+export type ResultsExportFormat = LocalSaveFormat | 'xlsx'
+/** Backward-compatible alias for backend export formats. */
+export type ResultsFormat = ResultsExportFormat
 /** Copy a grid selection: main runs results.copy and writes the text to the clipboard. `jobId` names the job for
  *  cancellation and progress. */
 /** `viewId` copies through a sorted view (results.view): rows are then view positions. */
@@ -1138,26 +1156,30 @@ export type SqlDialect = 'sqlserver' | 'bigquery'
 export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json' | 'sqlIn' | 'sqlInsert' | 'markdown'
 export interface ResultsCopyRequest { jobId: string; generation: number; resultId: number; headers: boolean; parts: readonly CopyPart[]; format?: CopyFormat; dialect?: SqlDialect; tableName?: string; distinct?: boolean; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** Save Results As: main shows the save dialog (the renderer never supplies a path) and runs results.export.
- *  `transposed` and `headerColumn` are as a copy's. */
+ *  `transposed` and `headerColumn` are as a copy's. For multi-sheet Excel export, `resultIds` (1-64 distinct ids, first
+ *  equal to `resultId`), optional `sheetNames`, optional per-sheet `viewIds`, and optional per-sheet `sheetTransposed` /
+ *  `sheetHeaderColumns` export multiple in-memory result sets into one `.xlsx` workbook. `windowed` marks a remote
+ *  BigQuery result whose save dialog excludes Excel (`.xlsx`). */
 /** `suggestedSuffix` ends `suggestedName` and tells results apart ('-Result2-Pivot'): main never cuts it when it shortens the name. */
-export interface ResultsSaveRequest { jobId: string; generation: number; resultId: number; format?: ResultsFormat; suggestedName: string; suggestedSuffix?: string; viewId?: number; transposed?: boolean; headerColumn?: number }
+export interface ResultsSaveRequest { jobId: string; generation: number; resultId: number; resultIds?: readonly number[]; sheetNames?: readonly string[]; viewIds?: readonly (number | null)[]; sheetTransposed?: readonly boolean[]; sheetHeaderColumns?: readonly (number | null)[]; format?: ResultsExportFormat; suggestedName: string; suggestedSuffix?: string; viewId?: number; transposed?: boolean; headerColumn?: number; windowed?: boolean }
 /** `rows`: the result's rows written. `partial`: the set was still open, so open-ended selections ended at the rows stored
- *  then. `capped`: the rows a transposed copy or save left out, for lying past the rows a transposed grid draws (0 otherwise). */
-export interface ResultsJobResult { rows: number; bytes: number; truncatedCells: number; partial: boolean; capped: number; nullsOmitted?: number }
+ *  then. `capped`: the rows a transposed copy or save left out, for lying past the rows a transposed grid draws (0 otherwise).
+ *  `sheets`, `xlsxRowsTruncated`, and `xlsxColumnsTruncated` report multi-sheet Excel workbooks and Excel sheet bounds. */
+export interface ResultsJobResult { rows: number; bytes: number; truncatedCells: number; partial: boolean; capped: number; nullsOmitted?: number; sheets?: number; xlsxRowsTruncated?: number; xlsxColumnsTruncated?: number }
 /** Save Results As of a local table (a Peek list, a Properties table: src/shared/results/local-table.ts): main shows the
  *  save dialog, writes the rows given, in their order, with the TypeScript twin of ResultTextWriter, and returns only the
  *  file's name. Bounded by `localTableLimits`. */
 export interface LocalSaveRequest { suggestedName: string; columns: { name: string; kind?: 'text' | 'number' }[]; rows: (string | null)[][] }
-export interface SavedLocalResults { fileName: string; format: ResultsFormat; rows: number }
+export interface SavedLocalResults { fileName: string; format: LocalSaveFormat; rows: number }
 /** Only the file's name returns to the renderer, never its path. */
-export interface SavedResults extends ResultsJobResult { fileName: string; format: ResultsFormat }
+export interface SavedResults extends ResultsJobResult { fileName: string; format: ResultsExportFormat }
 /** Pushed on `varia:results-job` at most 4 times a second per job. A save reports once as soon as its file is chosen;
  *  its reports carry the file's name (never its path). */
 export interface ResultsJobProgress { jobId: string; kind: 'copy' | 'save'; rowsDone: number; rowsTotal: number; bytes: number; fileName?: string }
 export interface ResultsCopyParams { resultId: number; parts: readonly CopyPart[]; headers: boolean; eol: 'crlf' | 'lf'; maxBytes: number; format?: CopyFormat; dialect?: SqlDialect; tableName?: string; distinct?: boolean; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** `temporaryId` (32 hex digits) names the file written beside the target, `.varia-{temporaryId}.tmp`, which main removes
  *  if the backend dies before it does. */
-export interface ResultsExportParams { resultId: number; path: string; format: ResultsFormat; headers: boolean; nullText: 'empty' | 'NULL'; temporaryId: string; viewId?: number; transposed?: boolean; headerColumn?: number }
+export interface ResultsExportParams { resultId: number; resultIds?: readonly number[]; sheetNames?: readonly string[]; viewIds?: readonly (number | null)[]; sheetTransposed?: readonly boolean[]; sheetHeaderColumns?: readonly (number | null)[]; path: string; format: ResultsExportFormat; headers: boolean; nullText: 'empty' | 'NULL'; temporaryId: string; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** One Object Explorer node. Labels are SSMS's text (≤ 300), sublabels the "(…)" part (≤ 200), detail tooltip-only facts
  *  (≤ 512); `created` is server local time, `yyyy-MM-ddTHH:mm:ss`; `database`, a database node's runtime state as listed;
  *  `connectDenied`, a login denied CONNECT SQL (its status says `disabled` when it is disabled too). */
@@ -1304,6 +1326,9 @@ export interface RpcMethods {
   'language.lookup': { params: LanguageLookupRequest; result: LanguageLookupResult }
   'language.hydrate': { params: LanguageHydrateRequest; result: LanguageHydrateResult }
   'language.classifySafety': { params: ClassifySafetyParams; result: ClassifySafetyResult }
+  'language.resolveStatement': { params: ResolveStatementParams; result: ResolveStatementResult }
+  /** Unified SQL formatting for T-SQL and GoogleSQL (QOL-07a1). */
+  'language.formatSql': { params: FormatSqlParams; result: FormatSqlResult }
 }
 export type RpcMethod = keyof RpcMethods
 /** results.visibility: distinct result ids of the backend's current generation, at most limits.visibility.maxResults.
@@ -1651,6 +1676,17 @@ export interface VariaApi {
   languageParse(params: LanguageParseRequest): Promise<ApiResult<LanguageParseResult>>
   /** Static safety & Read-Only classification for T-SQL and GoogleSQL scripts (QOL-02). */
   classifySafety(params: ClassifySafetyParams): Promise<ApiResult<ClassifySafetyResult>>
+  /** Resolves the enclosing statement at caret plus pure in-scope preamble (QOL-06). */
+  resolveStatement(params: ResolveStatementParams): Promise<ApiResult<ResolveStatementResult>>
+  /** Unified SQL formatting for T-SQL and GoogleSQL scripts (QOL-07a1). */
+  formatSql(params: FormatSqlParams): Promise<ApiResult<FormatSqlResult>>
+  /** Persistent all-dialect SQL formatting profiles and scoped defaults (QOL-07a1). */
+  formattingProfiles: {
+    listState(): Promise<ApiResult<SqlFormatProfilesState>>
+    saveProfile(profile: SqlFormatProfile): Promise<ApiResult<SqlFormatProfilesState>>
+    deleteProfile(request: DeleteProfileRequest): Promise<ApiResult<SqlFormatProfilesState>>
+    setScopedDefault(request: SetScopedDefaultRequest): Promise<ApiResult<SqlFormatProfilesState>>
+  }
   /** The Search Objects index by path, for the editor's completion and hover (BigQuery connections; src/shared/language-lookup.ts). */
   languageLookup(params: LanguageLookupRequest): Promise<ApiResult<LanguageLookupResult>>
   /** Free on-demand REST tables.get / routines.get schema hydration for referenced BigQuery objects (src/shared/language-lookup.ts). */
@@ -1807,6 +1843,10 @@ export interface VariaApi {
   saveSsisLayouts(state: SsisLayoutState): Promise<ApiResult<void>>
   loadInspectorVitals(): Promise<ApiResult<InspectorVitalsLoad>>
   saveInspectorVitals(prefs: InspectorVitalsPrefs): Promise<ApiResult<InspectorVitalsPrefs>>
+  loadExplorerPins(): Promise<ApiResult<ExplorerPinsLoad>>
+  saveExplorerPins(state: ExplorerPinsState): Promise<ApiResult<ExplorerPinsState>>
+  loadConnectionFolders(): Promise<ApiResult<ConnectionFoldersLoad>>
+  saveConnectionFolders(state: ConnectionFoldersState): Promise<ApiResult<ConnectionFoldersState>>
   importLayout(): Promise<ApiResult<WorkspaceLayout | null>>
   exportLayout(layout: WorkspaceLayout): Promise<ApiResult<boolean>>
   importSsisLayout(): Promise<ApiResult<SsisWorkspaceLayout | null>>
@@ -1840,8 +1880,20 @@ export interface VariaApi {
   /** Whether the main window is minimized or hidden, as main sees it: popouts turn its background throttling off, so the
    *  page's own visibility stays visible then. Sent on each change. */
   onMainWindowHidden(callback: (hidden: boolean) => void): () => void
+  /** Opt-in encrypted local query execution history (main-process owned). */
+  queryHistory?: QueryHistoryApi
   /** SSIS Studio: opaque-handle workspace, trust, OS-encrypted vault, recent list, and host readiness API. */
   ssisStudio?: SsisStudioApi
+}
+
+export interface QueryHistoryApi {
+  list(params?: QueryHistoryListParams): Promise<ApiResult<QueryHistoryListResult>>
+  get(entryId: string): Promise<ApiResult<QueryHistoryRecord | null>>
+  record(input: QueryHistoryRecordInput): Promise<ApiResult<QueryHistoryEntry | null>>
+  togglePin(entryId: string, pinned?: boolean): Promise<ApiResult<QueryHistoryEntry | null>>
+  delete(entryId: string): Promise<ApiResult<boolean>>
+  clear(options?: { readonly keepPinned?: boolean }): Promise<ApiResult<{ readonly deleted: number }>>
+  status(): Promise<ApiResult<QueryHistoryStatusInfo>>
 }
 
 export interface SsisStudioApi {

@@ -707,7 +707,7 @@ internal static class TextChecks
             {
                 Code(args with { Path = "relative.csv" }), Code(args with { Path = Path.Combine(folder.FullName, "nul\0.csv") }), Code(args with { Path = @"\\.\pipe\x" }),
                 Code(args with { Path = @"\\?\C:\x.csv" }), Code(args with { Path = "//./pipe/x" }), Code(args with { Path = new string('a', 32_768) }),
-                Code(args with { Format = "xlsx" }), Code(args with { NullText = "null" })
+                Code(args with { Format = "xml" }), Code(args with { NullText = "null" })
             };
             check(codes.All(code => code == "INVALID_PARAMS:The export request is invalid."), "export rejects relative, NUL, device and extended paths, unknown formats and NULL texts: " + string.Join(" | ", codes));
             var missing = Code(args with { Path = Path.Combine(folder.FullName, "missing", "x.csv") });

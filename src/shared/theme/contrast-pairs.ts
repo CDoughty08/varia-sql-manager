@@ -153,7 +153,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['documentTabs.iconForeground'], strip, ['documentTabs.background', 'documentTabs.activeBackground'], ['documentTabs.background', 'documentTabs.elevatedBackground']),
   ...graphic(['documentTabs.tsqlIconForeground', 'documentTabs.bigqueryIconForeground', 'documentTabs.crossEngineIconForeground'], strip, ['documentTabs.background', 'documentTabs.activeBackground'], ['documentTabs.background', 'documentTabs.elevatedBackground'], ['documentTabs.background', 'list.inactiveSelectionBackground']),
   ...text(['breadcrumb.foreground', 'breadcrumb.separatorForeground', 'editorLineNumber.foreground', 'editorLineNumber.activeForeground', 'emptyState.foreground'], editor),
-  ...text(['editor.foreground'], editor, ['editor.background', 'editor.lineHighlightBackground'], ['editor.background', 'editor.selectionHighlightBackground'], ['editor.background', 'editor.wordHighlightBackground']),
+  ...text(['editor.foreground'], editor, ['editor.background', 'editor.lineHighlightBackground'], ['editor.background', 'editor.selectionHighlightBackground'], ['editor.background', 'editor.wordHighlightBackground'], ['editor.background', 'editor.statementPreviewBg'], ['editor.background', 'editor.statementPreviewPreambleBg']),
   ...text(['emptyState.foreground', 'emptyState.titleForeground'], panel),
   ...text(['panelTitle.activeForeground', 'panelTitle.inactiveForeground'], panelTitle),
   ...text(['panelTitle.activeForeground'], widget),

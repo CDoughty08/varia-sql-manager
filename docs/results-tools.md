@@ -30,10 +30,35 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
   (first 4,096 rows plus visible rows, within width limits). From the keyboard menu, the active column.
+- **Columns** (grid menu › **Columns**, results toolbar **Columns** button, **More results tools**, or Command Palette):
+  the grid context menu offers **Pin / Unpin Column**, **Pin Columns Up to Here**, **Hide Column**, **Unpin All Columns**,
+  **Show All Columns**, and **Choose Columns…** on the clicked or active column; the Command Palette offers
+  **Choose Columns…**, **Unpin All Columns**, and **Show All Hidden Columns**.
 - **Close Results** (grid menu, results toolbar, palette): releases all the query's result sets, keeps Messages. Once a
   BigQuery job starts you can use the palette even before rows arrive. Choose whether to cancel the job or leave it running, unless a choice was remembered
   ([BigQuery](bigquery.md#re-attaching-to-jobs)); otherwise it is unavailable while executing.
   Hiding the results pane keeps results. The toolbar never switches or closes documents.
+
+## Column pinning, visibility and jump picker
+
+- **Freeze columns on the left:** Pin up to **8 columns** (and at most **60% of the grid viewport width**, whichever limit
+  is reached first) from the grid context menu (**Columns › Pin / Unpin Column** or **Pin Columns Up to Here**) or the
+  **Columns** picker popover (and clear all pins or hidden columns from the Command Palette via **Unpin All Columns** and
+  **Show All Hidden Columns**). Pinned columns stay fixed at the left edge beside the row-number
+  gutter while scrolling horizontally, scroll vertically in lockstep with the rest of the grid, and support seamless
+  keyboard navigation (`ArrowLeft`/`ArrowRight`, `Home`/`End`, `Shift+Arrow`, `Ctrl+A`), drag selection, sorting,
+  filtering, and column resizing across the pinned divider.
+- **Columns picker & jump-to-column:** Click the **Columns** button in the results toolbar (or run **Choose Columns…**)
+  to open a searchable floating picker listing every column with its SQL data type. Filter live by column name or SQL type,
+  tick or untick visibility checkboxes (at least one column always remains visible), pin or unpin columns, move columns up
+  or down within their group, click a column name (or press Enter in the search box) to scroll straight to it (unhiding it
+  automatically if hidden), or use **Show All**, **Unpin All**, and **Reset Order**. When any column is pinned, hidden, or
+  reordered, the toolbar button highlights as a compact chip (for example `12/48` or `2 pinned`).
+- **Scope & copy behavior:** Pinned, hidden, and reordered column state is kept per result set while you switch between
+  Result tabs and resets cleanly when a new query runs. **Copy** (`Ctrl+C`, Copy with Headers, Copy Special) and the
+  selection summary bar exclude user-hidden columns (copying the selected visible columns in result-set column order);
+  **Save Results As** exports the full result set's columns. Column layout controls are unavailable on bare preview grids
+  and while a grid is transposed.
 
 ## Sorting, filtering and highlighting
 
@@ -149,6 +174,10 @@ to column commands in Tools > Options > Environment > Shortcuts.
   needs space, Varia releases the least recently viewed hidden pins first and tells you when you return.
   Visible pins stay in place. If releasing all hidden pins would still leave too little room, Varia keeps every
   existing pin. Unpin a value in another query and try again.
+
+  Hiding the preview releases its editor and unpinned text. When you return, the preview reads the
+  current cell or shows its pin. **Copy Raw** preserves the stored line breaks. Selecting and copying
+  text in the editor uses the displayed line breaks, with Windows clipboard conventions on Windows.
 - **Row size** draws a bar behind each row number for the row's size (the sum of DATALENGTH over its columns), flagging
   only genuine large outliers (over half the largest row and either at least 4 KiB or 2.5× the mean) in the warning
   colour so uniform rows stay calm; hover a row number for the exact bytes.
@@ -500,7 +529,14 @@ A [named result](#named-results) shows its name wherever an unnamed one says "Re
 - The first-launch query names its result ("Sample Query"); a hot-exit session with the earlier text keeps it, still
   treated as the untouched welcome query.
 
-## Save Results As names
+## Save Results As names and Excel (.xlsx) export
+
+**Save Results As…** saves the focused grid to **CSV (Comma delimited)**, **Text (Tab delimited)**, **JSON**, or native **Excel Workbook (`*.xlsx`)** (local tables in Peek and Properties and windowed BigQuery results stay CSV/TSV/JSON). **Export All Results to Excel…** (results toolbar button, grid context menu, **⋯** More results tools, or the Command Palette) exports every in-memory result set of the current query run (up to 64 sheets) into one multi-sheet `.xlsx` workbook, honouring each grid's active sort, filter and transposed view and using each result's `#Name` or `Result N` as its sanitized worksheet name. Windowed BigQuery results must be loaded into memory first (`Load into Memory`) or saved individually as CSV/TSV/JSON.
+
+Native `.xlsx` export streams OOXML directly from the backend with zero third-party packages:
+- **Formula injection safety:** all text strings are written as `inlineStr` (never `<f>` formulas), and cells starting with `=`, `+`, `-`, `@`, tab, or CR are marked with `quotePrefix="1"`.
+- **Type & precision fidelity:** numbers up to 15 significant digits write as Excel numeric cells (wider `bigint`/`decimal` values and `NaN`/`±Infinity` fall back to text without precision loss), `bit`/booleans write as native Excel booleans, `NULL` cells are omitted, dates `>= 1900-01-01` and millisecond-accurate datetimes write as Excel date serials (including Excel's Lotus 1-2-3 serial-60 offset; `yyyy-mm-dd hh:mm:ss.000` for `datetime`, `datetime2` with scale > 0, and BigQuery `DATETIME`; `yyyy-mm-dd hh:mm:ss` for `smalldatetime` and `datetime2(0)`), and pre-1900 dates, `datetimeoffset`, and sub-millisecond `datetime2(7)` values fall back to ISO text. Carriage returns (`\r`) are entitized so Windows line endings round-trip unchanged.
+- **Excel bounds & widths:** the first 1,000 rows (up to 8 MiB) auto-size columns before streaming the remaining rows in constant memory; rows past Excel's 1,048,576-row limit or columns past 16,384 are truncated cleanly and reported in the completion toast.
 
 A save can finish after you switch tabs, run the query again or close its results. Check the notification
 for the outcome. **Show results** opens that query's Results pane while the saved result is still available.
@@ -529,7 +565,7 @@ only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active so th
 widths.
 
 The toolbar fits its own pane, so a docked or popped-out Results panel folds like a narrow window. Tools give way in
-order: **Tabs**; the search box's magnifier, Previous and Next (Clear stays; Enter, Shift+Enter, F3, Shift+F3 still step) and tighter
+order: **Export All Results to Excel** and **Tabs**; the search box's magnifier, Previous and Next (Clear stays; Enter, Shift+Enter, F3, Shift+F3 still step) and tighter
 padding; **Transposed**, **Headers**, **Compare**; **Sort text by**; **White space**; the Profile, Row size and Pivot
 group. The search field keeps its placeholder ("Search cells", "Search column names", or "Search cells & columns") and narrows last. Below
 400 px, the tools move to a second row so the search field, **Cells**, **Columns**, **Both**, **⋯**, and **Close Results** stay
