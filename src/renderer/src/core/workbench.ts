@@ -8,6 +8,8 @@ import { MultiExecutePromptService } from '../services/multi-execute'
 import { SafetyGuardService } from '../services/safety-guard'
 import { SafetyPromptService } from '../services/safety-prompts'
 import { BigQueryStarredService, bindBigQueryExplorerSync } from '../services/bigquery-starred'
+import { ExplorerPinsService } from '../services/explorer-pins'
+import { ConnectionFoldersService } from '../services/connection-folders'
 import { languagesContribution } from '../contributions/languages'
 import { EditorPeekService } from '../languages/EditorPeekService'
 import { indexDefinitionOpener } from '../languages/bigquery-definition'
@@ -80,6 +82,7 @@ import { ResultSelectionService } from '../services/result-selection'
 import { PeekService } from '../explorer/PeekService'
 import { PeekTabService } from '../explorer/PeekTabService'
 import { BigQueryPropertiesService } from '../explorer/BigQueryPropertiesService'
+import { ObjectDiffService } from '../diff/ObjectDiffService'
 import { InspectorService } from '../services/inspector'
 import { inspectorContribution } from '../contributions/inspector'
 import type { ThemeService } from '../services/theme'
@@ -114,6 +117,7 @@ import { settingsContribution } from '../contributions/settings'
 import { editingContribution } from '../contributions/editing'
 import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
+import { StatementPreviewService } from '../editor/statement-preview'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
 import type { SettingsService } from '../settings/SettingsService'
 import { ScriptingService } from '../scripting/ScriptingService'
@@ -220,6 +224,10 @@ export interface Workbench extends Disposable {
   readonly safetyGuard: SafetyGuardService
   /** Per-principal BigQuery Starred Projects shown in Object Explorer. */
   readonly bigQueryStarred: BigQueryStarredService
+  /** Per-server Object Explorer ★ Pinned Objects. */
+  readonly explorerPins: ExplorerPinsService
+  /** User-named Connection Folders shared by Connect Dialog and Object Explorer. */
+  readonly connectionFolders: ConnectionFoldersService
   readonly queries: QueryService
   /** Opt-in encrypted local query execution history tab and recording service. */
   readonly queryHistory: QueryHistoryService
@@ -266,6 +274,8 @@ export interface Workbench extends Disposable {
   readonly shellOptions: ShellOptionsService
   /** Edit › Bookmarks: each open query's bookmarks, for this session. */
   readonly bookmarks: BookmarkService
+  /** Ctrl+Shift (⌘⇧) statement-at-caret highlight preview, QueryBar pill state, and execution flash (QOL-06). */
+  readonly statementPreview: StatementPreviewService
   /** The query editor's dialogs (Go To Line). */
   readonly editorDialogs: EditorDialogs
   /** Load sample's dialog for a windowed BigQuery result. */
@@ -314,6 +324,8 @@ export interface Workbench extends Disposable {
   /** Peek promoted to document tabs: each tab's view. */
   readonly peekTabs: PeekTabService
   readonly bigQueryProperties: BigQueryPropertiesService
+  /** In-workbench 1-Click Object / Schema Diff across connected servers (QOL-14). */
+  readonly objectDiff: ObjectDiffService
   /** Shared ObjectInspectorFrame state: per-surface Vitals persistence, modifier-hold badge state and focused Ctrl+1-9 routing. */
   readonly inspector: InspectorService
   /** The column profile's Ctrl+hover peek at the selected columns: the tab whose panel peeks. */
@@ -475,21 +487,34 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notify: input => { notifications.notify(input) }
   })
   const mainWorkspaceBinding = windows.setMainWorkspace(() => workspace.active)
-  // Group by Schema follows its setting (the toolbar button and the palette flip it).
+  // Group by Schema & Group Connections by Folder follow their settings.
   const groupBySchema = { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe }
+  const groupConnectionsByFolder = { get: () => settings.get('objectExplorer.groupConnectionsByFolder'), subscribe: settings.subscribe }
   // Smoke runs (followSystemMotion) reduce motion whenever their emulated media asks, whatever the setting says; they
   // re-read the media after each emulateMedia (scripts/fixtures/smoke.mjs).
   const reducedMotion = followReducedMotion(document.documentElement, { enabled: () => api.followSystemMotion || settings.get('environment.reduceMotionWithSystem'), subscribe: settings.subscribe,
     media: typeof matchMedia === 'function' ? matchMedia(reducedMotionQuery) : undefined })
   if (api.testMode) Object.assign(window, { __variaMotion: { refresh: () => reducedMotion.refresh() } })
   const bigQueryStarred = new BigQueryStarredService({ api })
+  const explorerPins = new ExplorerPinsService({ api, onWarning: message => notifications.notify({ severity: 'warning', key: 'explorer.pins.io', message }) })
+  const connectionFolders = new ConnectionFoldersService({ api, onWarning: message => notifications.notify({ severity: 'warning', key: 'explorer.folders.io', message }) })
+  void explorerPins.load()
+  void connectionFolders.load()
   let onBigQueryStarredLoaded: (() => void) | undefined
   const loadBigQueryStarred = (connectionId: string, principal: string) => {
     void bigQueryStarred.load(connectionId, principal).then(() => { if (!disposed) onBigQueryStarredLoaded?.() }, onUnexpectedError)
   }
   const explorer = new ExplorerService({
-    api, connections, events, schedule: nextFrame, groupBySchema, targets: connectionTargets, windowsClient: platform === 'win32', bigQueryStarred,
-    onMultiSelectNotice: message => { notifications.notify({ severity: 'info', key: 'explorer.multiSelect.engineLock', message }) }
+    api, connections, events, schedule: nextFrame, groupBySchema, groupConnectionsByFolder, pins: explorerPins, connectionFolders, targets: connectionTargets, windowsClient: platform === 'win32', bigQueryStarred,
+    onMultiSelectNotice: message => { notifications.notify({ severity: 'info', key: 'explorer.multiSelect.engineLock', message }) },
+    onMissingPin: ({ label, serverKey, pinKey }) => {
+      notifications.notify({
+        severity: 'warning',
+        key: `explorer.pins.missing.${serverKey}:${pinKey}`,
+        message: `Pinned object “${label}” was not found or is currently inaccessible.`,
+        actions: [{ label: 'Remove Pin', run: () => { explorerPins.unpin(serverKey, pinKey) } }]
+      })
+    }
   }), databaseList = new DatabaseListService(api, connections, events)
   const backend = new BackendStateService(api, connections)
   const updates = new UpdateService(api)
@@ -594,10 +619,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   costChoiceChanged = () => bigQueryCost.optOutChanged()
   queries.estimateOf = (id, sql) => bigQueryCost.estimateFor(id, sql)
-  queries.setCostGate((tabId, sql, origin, signal, rerunOf) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf))
+  queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap))
   const safetyPrompts = new SafetyPromptService()
   const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
-  queries.setSafetyGate((tabId, sql, origin, signal) => safetyGuard.beforeExecute(tabId, sql, origin, signal))
+  queries.setSafetyGate((tabId, sql, origin, signal, lineMap) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap))
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
   const planPreparation = new PlanPreparationCache()
   const planReleases = resultClient.onRelease(keys => planPreparation.release(keys))
@@ -817,6 +842,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     focus: id => focusLater(() => findInWindows(`[data-lfv="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     // A Recycle renames every Agent error log: Object Explorer's Error Logs folder of that server, if listed, reloads.
     recycled: connectionId => { const folder = explorer.folderNode(connectionId, { kind: 'agent' }, 'agentErrorLogs'); if (folder !== undefined) explorer.reconcile(folder) },
+    // A SQL Server Recycle renames every SQL Server error log: Management › SQL Server Logs reloads if listed.
+    serverRecycled: connectionId => { const folder = explorer.folderNode(connectionId, { kind: 'server' }, 'sqlServerLogs'); if (folder !== undefined) explorer.reconcile(folder) },
     // Removed last runs point at Agent's history limits: SQL Server Agent Properties on History, as the overview's fix opens it.
     agentProperties: connectionId => agentFixes.agentProperties(connectionId, 'history')
   })
@@ -868,6 +895,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       const root = findInWindows(`[data-bigquery-properties="${CSS.escape(id)}"]`)
       ;(root?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? root?.querySelector<HTMLElement>('button'))?.focus()
     })
+  })
+  const objectDiff = new ObjectDiffService({
+    api, documents, connections, quickInput, scriptingOptions, notifications,
+    billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-object-diff="${CSS.escape(id)}"]`)
+      root?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+    }),
+    focusQueryEditor: () => focusLater(() => documents.focusActive())
   })
   const peekTabs = new PeekTabService({
     peek, documents, connections, targetIdOf, tableProperties, bigQueryProperties,
@@ -997,6 +1033,25 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
     menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api })
+  const statementPreview = new StatementPreviewService({
+    platform,
+    api,
+    documents,
+    connections,
+    settings,
+    modalOpen,
+    menuOpen: () => menus.ownsKeyboard(),
+    quickInputOpen: () => context.getState().quickInputVisible,
+    isSqlWorkspace: () => windows.activeWorkspace() === 'sql',
+    queryBarHasFocus: () => context.getState().queryBarFocus,
+    onPreviewChange: (tabId, resolved) => {
+      if (resolved && resolved.found && !resolved.fallbackToBatch && resolved.effectiveSql.trim() && resolved.dialect === 'bigquery') {
+        bigQueryCost.previewStatement(tabId, resolved.effectiveSql, resolved.lineMap, resolved.primaryRange?.startColumn)
+      } else {
+        bigQueryCost.clearStatementPreview(tabId)
+      }
+    }
+  })
   const keybindings = new KeybindingService({ platform, commands, context, modalOpen, menus,
     workspace: () => windows.activeWorkspace(),
     keyArgs: command => {
@@ -1024,8 +1079,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
         || !!documents.boundEditor?.getContainerDomNode().contains(target)
         || ssisDocuments.scripts.containsTarget(target)
     },
-    keyDown: event => { peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat) },
-    keyUp: event => { peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key) }, blur: () => { peek.blur(); profilePeek.blur(); inspector.blur() } })
+    keyDown: event => { peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat); statementPreview.handleKeyDown(event) },
+    keyUp: event => { peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key); statementPreview.handleKeyUp(event) }, blur: () => { peek.blur(); profilePeek.blur(); inspector.blur(); statementPreview.clear() } })
   const shortcutsBinding = userShortcuts.bind({ keybindings, gestures: gesturesFor(platform) })
   if (!shortcuts) void userShortcuts.load()
   const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), send: state => api.setMenuState(state) })
@@ -1085,6 +1140,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     safetyPrompts,
     safetyGuard,
     bigQueryStarred,
+    explorerPins,
+    connectionFolders,
     queries,
     connections,
     backend,
@@ -1116,6 +1173,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editorOptions,
     shellOptions,
     bookmarks,
+    statementPreview,
     editorDialogs,
     sampleDialog,
     editorStatus,
@@ -1141,6 +1199,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     peek,
     peekTabs,
     bigQueryProperties,
+    objectDiff,
     inspector,
     profilePeek,
     editorPeek,
@@ -1240,6 +1299,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       peekTabs.dispose()
       tableProperties.dispose()
       bigQueryProperties.dispose()
+      objectDiff.dispose()
       inspector.dispose()
       results.dispose()
       resultMemory.dispose()
@@ -1300,6 +1360,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       backend.dispose()
       explorer.dispose()
       bigQueryStarred.dispose()
+      explorerPins.dispose()
+      connectionFolders.dispose()
       databaseList.dispose()
       scripting.dispose()
       actions.dispose()
@@ -1313,6 +1375,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       editorOptions.dispose()
       shellOptions.dispose()
       bookmarks.dispose()
+      statementPreview.dispose()
       editorDialogs.dispose()
       sampleDialog.dispose()
       editorStatus.dispose()

@@ -35,6 +35,8 @@ import { SsisDocumentService } from '../../src/renderer/src/ssis-studio/SsisDocu
 import { SsisStudioService } from '../../src/renderer/src/ssis-studio/SsisStudioService'
 import { ssisStudioContribution } from '../../src/renderer/src/contributions/ssis-studio'
 import { ExplorerService } from '../../src/renderer/src/explorer/ExplorerService'
+import { ExplorerPinsService } from '../../src/renderer/src/services/explorer-pins'
+import { ConnectionFoldersService } from '../../src/renderer/src/services/connection-folders'
 import { DatabaseListService } from '../../src/renderer/src/services/database-list'
 import { ResultSelectionService } from '../../src/renderer/src/services/result-selection'
 import { ResultsService } from '../../src/renderer/src/results/ResultsService'
@@ -53,6 +55,7 @@ import { compareContribution } from '../../src/renderer/src/contributions/compar
 import { ResultsSearchService } from '../../src/renderer/src/results/search'
 import { browserTimers } from '../../src/renderer/src/core/timers'
 import { explorerContribution } from '../../src/renderer/src/contributions/explorer'
+import { ObjectDiffService } from '../../src/renderer/src/diff/ObjectDiffService'
 import { outputContribution } from '../../src/renderer/src/contributions/output'
 import { messagesContribution } from '../../src/renderer/src/contributions/messages'
 import { editorContribution } from '../../src/renderer/src/contributions/editor'
@@ -326,6 +329,10 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     disconnect: vi.fn<VariaApi['disconnect']>(async () => ({ ok: true, value: { disconnected: true } })),
     cancelConnectionRequests: vi.fn<VariaApi['cancelConnectionRequests']>(async ids => ({ ok: true, value: { cancelled: ids.length } })),
     acceptConnectionRequest: vi.fn<VariaApi['acceptConnectionRequest']>(async () => ({ ok: true, value: { accepted: true, retained: true } })),
+    loadConnectionLibrary: vi.fn<VariaApi['loadConnectionLibrary']>(async () => ({
+      ok: true,
+      value: { library: { version: 1, profiles: [] }, savedPasswords: [], windowsIdentity: 'CONTOSO\\reader', passwordStorage: { available: true }, bigQuery: { profiles: [] } }
+    })),
     pruneConnectionTargets: vi.fn<VariaApi['pruneConnectionTargets']>(async ids => ({ ok: true, value: { pruned: ids.length } })),
     execute: vi.fn<QueryApi['execute']>(async () => ({ ok: true, value: queryOutput })),
     parseQuery: vi.fn<VariaApi['parseQuery']>(async () => ({ ok: true, value: { status: 'completed', messages: [{ text: 'Commands completed successfully.', kind: 'info' }], messagesTruncated: false, completedBatches: 1, totalBatches: 1, elapsedMs: 1, completedAt: '2026-01-01T00:00:00.0000000+00:00', database: 'master' } })),
@@ -425,9 +432,14 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const editorGroups = new EditorGroupService(documents)
   // Monaco's command and keybinding registries, for the editor chords the bridge registers.
   const monaco = { editor: { registerCommand: vi.fn<BridgeMonaco['editor']['registerCommand']>(() => ({ dispose: vi.fn() })), addKeybindingRules: vi.fn<BridgeMonaco['editor']['addKeybindingRules']>(() => ({ dispose: vi.fn() })) } }
+  const explorerPins = new ExplorerPinsService({})
+  const connectionFolders = new ConnectionFoldersService({})
   const explorer = new ExplorerService({
     api, connections, events, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}),
     groupBySchema: { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe },
+    groupConnectionsByFolder: { get: () => settings.get('objectExplorer.groupConnectionsByFolder'), subscribe: settings.subscribe },
+    pins: explorerPins,
+    connectionFolders,
     // The Agent node's service verbs need Varia on Windows (AG-2); a test asks for it.
     ...(options.windowsClient ? { windowsClient: true } : {})
   })
@@ -516,8 +528,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
   const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
   const logViewerRecycled = vi.fn<(connectionId: string) => void>()
+  const logViewerServerRecycled = vi.fn<(connectionId: string) => void>()
   const logViewerAgentProperties = vi.fn<(connectionId: string) => void>()
-  const logViewer = new LogViewerService({ api, documents, panes, live, connections, targetIdOf, recycled: logViewerRecycled, agentProperties: logViewerAgentProperties })
+  const logViewer = new LogViewerService({ api, documents, panes, live, connections, targetIdOf, recycled: logViewerRecycled, serverRecycled: logViewerServerRecycled, agentProperties: logViewerAgentProperties })
   const overviewFixes = {
     failedJobs: vi.fn<AgentOverviewFixes['failedJobs']>(), jobsView: vi.fn<NonNullable<AgentOverviewFixes['jobsView']>>(),
     alerts: vi.fn<NonNullable<AgentOverviewFixes['alerts']>>(), changeOwner: vi.fn<AgentOverviewFixes['changeOwner']>(),
@@ -632,7 +645,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const indexCompletion = { refreshCache: vi.fn(async (_id?: string) => true) }
   const sqlDiagnostics = { getSnapshot: () => ({ documents: new Map() }), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined }
   // BigQuery's estimate chip: no estimates (the cost service's own tests cover it).
-  const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {} }
+  const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
+  const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
   const workbench = {
     retainedPlans,
     planHistory,
@@ -676,6 +690,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisStudio,
     menus,
     explorer,
+    explorerPins,
+    connectionFolders,
     databaseList,
     menuTargets,
     resultSelection,
@@ -723,6 +739,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     proxyDocuments,
     credentialDocuments,
     objectSearch,
+    objectDiff,
     inspector,
     workspace
   }
@@ -812,6 +829,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     results.dispose()
     resultVisibility.dispose()
     explorer.dispose()
+    explorerPins.dispose()
+    connectionFolders.dispose()
     databaseList.dispose()
     scripting.dispose()
     actions.dispose()
@@ -835,6 +854,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     agentOverview.dispose()
     agentJobs.dispose()
     objectSearch.dispose()
+    objectDiff.dispose()
     inspector.dispose()
     bookmarks.dispose()
     editorDialogs.dispose()
@@ -893,6 +913,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     planPreparation,
     ssisStudio,
     explorer,
+    explorerPins,
+    connectionFolders,
     databaseList,
     resultSelection,
     results,
@@ -935,11 +957,13 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     credentialDocuments,
     logViewer,
     logViewerRecycled,
+    logViewerServerRecycled,
     logViewerAgentProperties,
     overviewFixes,
     agentOverview,
     agentJobs,
     objectSearch,
+    objectDiff,
     inspector,
     live,
     focusEditor,

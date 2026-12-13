@@ -50,6 +50,7 @@ export function remapSelection(selection: GridSelection | undefined, mapRow: Row
   const column = (cell: Cell) => Math.max(0, Math.min(cell.column, columns - 1))
   const active: Cell = { row: survivingRow(selection.active.row, mapRow, rows), column: column(selection.active) }
   const blocks: SelectionBlock[] = []
+  const seen = new Set<string>()
   for (const block of selection.blocks) {
     let next: SelectionBlock
     if (block.kind === 'columns' || block.kind === 'all') {
@@ -61,7 +62,8 @@ export function remapSelection(selection: GridSelection | undefined, mapRow: Row
         ? { kind: 'cells', anchor: active, focus: active }
         : { kind: block.kind, anchor: { row: clampRow(anchor, rows), column: column(block.anchor) }, focus: { row: clampRow(focus, rows), column: column(block.focus) } }
     }
-    if (!blocks.some(kept => sameBlock(kept, next))) blocks.push(next)
+    const key = `${next.kind}:${next.anchor.row}:${next.anchor.column}:${next.focus.row}:${next.focus.column}`
+    if (!seen.has(key)) { seen.add(key); blocks.push(next) }
   }
   return { entry: selection.entry, blocks: blocks.length > 0 ? blocks : [{ kind: 'cells', anchor: active, focus: active }], active }
 }

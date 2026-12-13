@@ -59,6 +59,11 @@ export const objectExplorerSettings = [
     description: 'Maximum number of off-screen server headers to show at the bottom of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers.'
   },
   {
+    key: 'objectExplorer.groupConnectionsByFolder', page: 'environment.objectExplorer', label: 'Group connections by folder',
+    type: 'boolean', default: false, keywords: ['folders', 'group', 'connections', 'servers', 'organize', 'tree'],
+    description: 'Group connected and remembered servers under their Connection Folders in Object Explorer. Connections without a folder stay at the top level.'
+  },
+  {
     key: 'objectExplorer.search.indexOnConnect', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index objects when a server connects', type: 'boolean', default: true,
     keywords: ['search', 'index', 'objects', 'find', 'definitions'],
     description: 'Reads the names of every object Object Explorer lists that you may see, from logins and databases down to columns and parameters, two databases at a time on a session of their own, so Search Objects finds them whether or not Object Explorer has loaded them. The index is held in memory and dropped when the server disconnects (Save index between sessions keeps a copy on disk). While it is False, a server is indexed only when you ask: Build index in Search Objects, or Rebuild Search Index.'

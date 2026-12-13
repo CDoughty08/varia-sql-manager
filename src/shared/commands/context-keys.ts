@@ -228,6 +228,7 @@ export const contextKeys = {
   ...ssisVerbKeys,
   explorerLoading: { type: 'boolean', scope: 'state', description: 'Object Explorer is loading or waiting to load nodes.' },
   explorerGroupBySchema: { type: 'boolean', scope: 'state', description: "Object Explorer groups each database's objects by schema (Group by Schema)." },
+  explorerGroupConnectionsByFolder: { type: 'boolean', scope: 'state', description: 'Object Explorer groups server roots under their Connection Folders (Group Connections by Folder).' },
   scriptingRunning: { type: 'boolean', scope: 'state', description: 'A Script As request is running.' },
   hasNotifications: { type: 'boolean', scope: 'state', description: 'A notification toast is showing or waiting to show.' },
   explorerNode: {
@@ -265,6 +266,10 @@ export const contextKeys = {
     type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', 'billing', 'starred', 'session'],
     description: "The role of the BigQuery project node the menu is for: 'billing', 'starred', or 'session' (shown for this session only), or '' for any other node."
   },
+  explorerNodePinnable: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for a live Object Explorer object that can be pinned to Server Favorites.' },
+  explorerNodePinned: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for an Object Explorer object that is currently pinned to Server Favorites.' },
+  explorerPinnedFolder: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for the synthetic ★ Pinned (N) folder under a connected server.' },
+  explorerConnectionFolder: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for a Connection Folder group header in Object Explorer.' },
   agentRole: {
     type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', ...agentRoleValues],
     description: "The login's SQL Server Agent role on the server of the Object Explorer node the menu is for, when that node is an Agent node: 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' (not read yet) or 'profileFailed'; '' for any other node."

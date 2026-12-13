@@ -31,6 +31,7 @@ those declarations.
     - General (`textEditor.googleSql.general`)
   - Monaco Advanced (`textEditor.monacoAdvanced`)
 - Query Execution
+  - General (`queryExecution.general`)
   - SQL Server
     - General (`queryExecution.sqlServer.general`)
     - Advanced (`queryExecution.sqlServer.advanced`)
@@ -135,6 +136,7 @@ Sections: **Hidden views** (Live views in tabs that are not shown, or in a minim
 | `objectExplorer.autoExpandSingleChild` | Auto-expand single children | Boolean | True | All | At once | When you expand a node whose only child can expand too, keep expanding down to the first node with more than one child, and select it. Each level loads as it goes; selecting another row stops it. |
 | `objectExplorer.pinnedServerHeadersTop` | Pinned server headers at top | Integer 0–10 | 2 | All | At once | Maximum number of off-screen server headers to show at the top of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers. |
 | `objectExplorer.pinnedServerHeadersBottom` | Pinned server headers at bottom | Integer 0–10 | 2 | All | At once | Maximum number of off-screen server headers to show at the bottom of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers. |
+| `objectExplorer.groupConnectionsByFolder` | Group connections by folder | Boolean | False | All | At once | Group connected and remembered servers under their Connection Folders in Object Explorer. Connections without a folder stay at the top level. |
 
 ### Environment › Network
 
@@ -302,6 +304,15 @@ Sections: **Highlights & Selection** (Matching text highlights, bracket pairs, a
 | Editing, Auto-Closing & Find | `textEditor.monaco.wordBasedSuggestions` | Document word suggestions | One of `off` (Off), `currentDocument` (Current query), `matchingDocuments` (Open queries) | Off | All | At once | Suggests plain words from your script alongside SQL IntelliSense. Off by default to keep SQL completions focused. |
 | Editing, Auto-Closing & Find | `textEditor.monaco.findLoop` | Wrap Find around document ends | Boolean | True | All | At once | Wraps Find Next and Find Previous automatically when reaching the start or end of the file. |
 | Editing, Auto-Closing & Find | `textEditor.monaco.autoFindInSelection` | Auto-scope Find to selection | One of `never` (Never), `multiline` (Multi-line), `always` (Always) | Multi-line | All | At once | Automatically turns on Find in Selection when opening Find while text is selected. |
+
+### Query Execution › General
+
+Statement-at-caret execution options shared by SQL Server and BigQuery.
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `queryExecution.statementAtCaret.withSelection` | Execute Current Statement when text is selected | One of `runSelection` (Run selection), `expandToStatement` (Expand to enclosing statement) | Run selection | All | At once | Controls what Execute Current Statement runs when the editor has a nonempty selection: run only the selected text (default), or expand to the full enclosing statement and its in-scope preamble. |
+| `queryExecution.statementAtCaret.includeBatchSetPreamble` | Include preceding USE and session SET options with current statement | Boolean | True | All | At once | Automatically prepends preceding top-level USE and safe session SET options from the same batch (or session SET @@... options on BigQuery) when executing the statement at the caret. |
 
 ### Query Execution › SQL Server › General
 
@@ -542,4 +553,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (236 today).
+A patch holds at most one entry per setting (239 today).

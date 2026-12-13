@@ -24,7 +24,8 @@ describe('Options page tree', () => {
     ])
   })
   it('shows a category\'s first page when it is selected, with the path to it expanded', () => {
-    expect(firstPage('queryExecution')).toBe('queryExecution.sqlServer.general')
+    expect(firstPage('queryExecution')).toBe('queryExecution.general')
+    expect(firstPage('queryExecution.sqlServer')).toBe('queryExecution.sqlServer.general')
     expect(firstPage('textEditor.transactSql')).toBe('textEditor.transactSql.general')
     expect(firstPage('objectExplorer.scripting')).toBe('objectExplorer.scripting')
     // A top-level category selects its first child page; a top-level leaf page is its own first page.

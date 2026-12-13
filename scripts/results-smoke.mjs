@@ -366,6 +366,52 @@ try {
   }
   await page.evaluate(() => window.__variaGrid.setScrollCap())
 
+  // 3b. Column pinning sticky geometry in Chromium: pin two columns via the Columns picker, scroll right, and verify
+  // pinned headers and pinned row cells stay aligned to the row-header edge; then unpin all and confirm zero pinned DOM.
+  await scroller().evaluate(element => { element.scrollTop = 0; element.scrollLeft = 0 })
+  const showGroup = resultsToolbar(page).getByRole('group', { name: 'Show', exact: true })
+  const openColumnsPicker = async (name) => {
+    const btn = showGroup.getByRole('button', typeof name === 'string' ? { name, exact: true } : { name })
+    if (await btn.isVisible()) {
+      await btn.click()
+    } else {
+      await moreResultsTools(page).click()
+      await resultsToolsMenu(page).getByRole('menuitem', { name: 'Columns…', exact: true }).click()
+    }
+  }
+  await openColumnsPicker('Columns')
+  const colPicker = page.getByRole('dialog', { name: 'Columns', exact: true })
+  await expect(colPicker).toBeVisible()
+  await colPicker.getByRole('button', { name: 'Pin c000', exact: true }).click()
+  await colPicker.getByRole('button', { name: 'Pin c001', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(colPicker).toHaveCount(0)
+  await scroller().evaluate(element => { element.scrollLeft = Math.min(2000, element.scrollWidth - element.clientWidth) })
+  await expect.poll(() => scroller().evaluate(element => element.scrollLeft)).toBeGreaterThan(500)
+  await expect.poll(() => grid().evaluate((root, gp) => {
+    const corner = root.querySelector(gp.corner)?.getBoundingClientRect()
+    const headPin = root.querySelector(gp.headPin)?.getBoundingClientRect()
+    const firstRow = [...root.querySelectorAll(gp.row)].find(row => row.style.display !== 'none' && Number(row.getAttribute('aria-rowindex')) === 2)
+    const pinRow = firstRow?.querySelector(gp.pinRow)
+    const pinRowRect = pinRow?.getBoundingClientRect()
+    const pinnedCells = pinRow ? [...pinRow.querySelectorAll(gp.cell)].filter(item => item.style.display !== 'none') : []
+    return {
+      headAligned: !!corner && !!headPin && Math.abs(headPin.left - corner.right) <= 1.5,
+      rowAligned: !!corner && !!pinRowRect && Math.abs(pinRowRect.left - corner.right) <= 1.5,
+      pinnedCellsInRow1: pinnedCells.length
+    }
+  }, gridPart)).toEqual({ headAligned: true, rowAligned: true, pinnedCellsInRow1: 2 })
+  await openColumnsPicker(/^Columns \(/)
+  await expect(colPicker).toBeVisible()
+  await colPicker.getByRole('button', { name: 'Unpin All', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(colPicker).toHaveCount(0)
+  await expect.poll(() => grid().evaluate((root, gp) => ({
+    headPins: root.querySelectorAll(gp.headPin).length,
+    pinRows: root.querySelectorAll(gp.pinRow).length
+  }), gridPart)).toEqual({ headPins: 0, pinRows: 0 })
+  console.log('Results checks: pinned headers and row cells stay aligned at the row-header edge while scrolling horizontally, and unpinning tears down pinned DOM.')
+
   // 4. Stacked sets: equal heights; a splitter by mouse and keys; Tab order; a thousand one-row sets.
   const fullSize = await page.evaluate(() => [innerWidth, innerHeight])
   const resize = async (width, height) => {
@@ -1920,7 +1966,7 @@ try {
   await page.keyboard.press('Shift+F10')
   const outputMenu = page.getByRole('menu', { name: 'Query output', exact: true })
   await expect(outputMenu).toBeVisible()
-  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
+  expect(await menuItemNames(outputMenu)).toEqual(['Copy', 'Copy with Headers', 'Copy Raw', 'Copy Special', 'Copy Column Name', 'Preview Cell', 'Select All', 'Sort Ascending', 'Sort Descending', 'Then Sort Ascending', 'Then Sort Descending', 'Clear Sort', 'Filter', 'Highlight', 'Compare with Previous Result', 'Compare…', 'Pivot Results…', 'Update Pivot', 'Transpose', 'Fit Column', 'Columns', 'Save Results As…', 'Export All Results to Excel…', 'Show Spaces and Tabs', 'Show All White Space', 'Cell Preview', 'Column Profile', 'Show Row Size', 'Close Just This Result', 'Close Results'])
   await page.keyboard.press('Escape')
   await expect(outputMenu).toHaveCount(0)
   // Shift+F10 right after a click opens at the cell just clicked, though the grid paints it as active only on its next

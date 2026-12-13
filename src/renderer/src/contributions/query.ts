@@ -33,11 +33,11 @@ export function databaseItems(databases: readonly DatabaseInfo[], datasets = fal
 export const noDefaultDataset = '<no default dataset>'
 
 export function queryContribution(
-  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, safetyPrompts, notifications, bigQueryCost }:
+  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, safetyPrompts, notifications, bigQueryCost, statementPreview }:
     Pick<Workbench, 'commands' | 'queries' | 'documents' | 'connections' | 'targets' | 'quickInput' | 'events' | 'backend'>
-    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'safetyPrompts' | 'notifications'>>
+    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'safetyPrompts' | 'notifications' | 'statementPreview'>>
     & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings' | 'optOutForTab' | 'tabPrompt' | 'toggleTabPrompt'>> },
-  api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun' | 'classifySafety'>>
+  api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun' | 'classifySafety' | 'resolveStatement'>>
 ): Disposable {
   const canCancel = (args?: CommandArgs) => args?.outputQueryId === undefined
     || !!args.tabId && queries.getSnapshot()[args.tabId]?.running?.queryId === args.outputQueryId
@@ -99,6 +99,62 @@ export function queryContribution(
         }
         if (executesAttached(tab.id)) return queries.execute(tab.id)
         if (connectsFirst(tab.id)) events.emit({ type: 'query.connectRequested', tabId: tab.id })
+      }
+    }),
+    commands.register('query.executeStatementAtCaret', {
+      when: args => {
+        const tab = targetTab(args?.tabId)
+        return !!tab && !tab.multiMode && (executesAttached(tab.id) || connectsFirst(tab.id))
+      },
+      run: async args => {
+        const tab = targetTab(args?.tabId)
+        if (!tab || tab.multiMode) return
+        if (!executesAttached(tab.id)) {
+          if (connectsFirst(tab.id)) events.emit({ type: 'query.connectRequested', tabId: tab.id, mode: 'statement' })
+          return
+        }
+        statementPreview?.clear()
+        if (!statementPreview) {
+          return queries.execute(tab.id)
+        }
+        const choice = await statementPreview.resolveForExecution(tab.id)
+        if (!executesAttached(tab.id)) return
+        if (choice.kind === 'selection') {
+          return queries.execute(tab.id)
+        }
+        if (choice.kind === 'cancelled') {
+          return
+        }
+        if (choice.kind === 'error') {
+          notifications?.notify({ severity: 'error', message: choice.message })
+          return
+        }
+        if (choice.kind === 'refused') {
+          notifications?.notify({ severity: 'warning', message: choice.message })
+          return
+        }
+        if (choice.kind === 'empty') {
+          if (choice.hasText) notifications?.notify({ severity: 'info', message: 'No executable statement at the caret.' })
+          return
+        }
+        const { resolved } = choice
+        if (resolved.fallbackToBatch) {
+          notifications?.notify({
+            severity: 'warning',
+            message: resolved.notes.join(' ') || 'Could not isolate the current statement. Select text or press F5 to run the full batch.'
+          })
+          return
+        }
+        statementPreview.flashExecuted(tab.id, resolved)
+        const startLine = resolved.primaryRange?.startLine ?? 1
+        const startColumn = resolved.primaryRange?.startColumn ?? 1
+        return queries.execute(tab.id, undefined, undefined, {
+          sql: resolved.effectiveSql,
+          startLine,
+          startColumn,
+          lineMap: resolved.lineMap,
+          notes: resolved.notes
+        })
       }
     }),
     // A results strip's Stop query and a split group's query bar name their own tab; menus and keys cancel the active one.

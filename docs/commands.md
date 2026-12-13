@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (640)
+## Commands (656)
 
 ### File
 
@@ -58,7 +58,7 @@ keys it uses are listed below.
 | Copy Line Down | `edit.copyLinesDown` | Shift+Alt+Down * | Ctrl+Shift+Alt+Down * | ⌥⇧↓ * | `activeDocumentIsText` | Edit › Advanced › Copy Line Down |
 | Delete Line | `edit.deleteLines` | Ctrl+Shift+K * | Ctrl+Shift+K * | ⇧⌘K * | `activeDocumentIsText` | — |
 | Duplicate Selection | `edit.duplicateSelection` | — | — | — | `activeDocumentIsText` | — |
-| Insert Line Above | `edit.insertLineAbove` | Ctrl+Shift+Enter * | Ctrl+Shift+Enter * | ⇧⌘↩ * | `activeDocumentIsText` | — |
+| Insert Line Above | `edit.insertLineAbove` | — | — | — | `activeDocumentIsText` | — |
 | Insert Line Below | `edit.insertLineBelow` | — | — | — | `activeDocumentIsText` | — |
 | Join Lines | `edit.joinLines` | — | — | ⌃J * | `activeDocumentIsText` | — |
 | Sort Lines Ascending | `edit.sortLinesAscending` | — | — | — | `activeDocumentIsText` | — |
@@ -191,6 +191,7 @@ keys it uses are listed below.
 | Command | Id | Windows | Linux | macOS | Available when | Menus |
 | --- | --- | --- | --- | --- | --- | --- |
 | Execute | `query.execute` | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), ⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected \|\| backendReady)` | Query › Execute; Editor context menu › Execute |
+| Execute Current Statement | `query.executeStatementAtCaret` | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | ⇧⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && (activeDocumentConnected \|\| backendReady)` | Query › Execute Current Statement; Editor context menu › Execute Current Statement |
 | Cancel Executing Query | `query.cancel` | Alt+Pause | Alt+Pause | — | `queryRunning` | Query › Cancel Executing Query; Editor context menu › Cancel Executing Query |
 | Parse | `query.parse` | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | ⌥⌘F5 (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Parse; Editor context menu › Parse |
 | Include Actual Execution Plan | `query.includeActualPlan` | Ctrl+M (`editorFocus \|\| queryBarFocus`) | Ctrl+M (`editorFocus \|\| queryBarFocus`) | — | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer`; checked when `includeActualPlan` | Query › Include Actual Execution Plan |
@@ -229,6 +230,12 @@ keys it uses are listed below.
 | Then Sort Descending (not in the palette) | `output.thenSortDescending` | — | — | — | Always | Query Output context menu › Then Sort Descending |
 | Clear Sort (not in the palette) | `output.clearSort` | — | — | — | Always | Query Output context menu › Clear Sort |
 | Fit Column (not in the palette) | `output.fitColumn` | — | — | — | Always | Query Output context menu › Fit Column |
+| Choose Columns… | `output.columnPicker` | — | — | — | Always | Query Output context menu › Columns › Choose Columns…; Results toolbar › More results tools › Columns… |
+| Pin or Unpin Column (not in the palette) | `output.pinColumn` | — | — | — | Always | Query Output context menu › Columns › Pin / Unpin Column |
+| Pin Columns Up to Here (not in the palette) | `output.pinColumnsUpToHere` | — | — | — | Always | Query Output context menu › Columns › Pin Columns Up to Here |
+| Unpin All Columns | `output.unpinAllColumns` | — | — | — | Always | Query Output context menu › Columns › Unpin All Columns |
+| Hide Column (not in the palette) | `output.hideColumn` | — | — | — | Always | Query Output context menu › Columns › Hide Column |
+| Show All Columns | `output.showAllColumns` | — | — | — | Always | Query Output context menu › Columns › Show All Columns |
 | Go to Error Line (not in the palette) | `output.revealError` | — | — | — | `!documentBusy` | — |
 | Find in Results | `output.find` | Ctrl+F (`outputGridFocus`) | Ctrl+F (`outputGridFocus`) | ⌘F (`outputGridFocus`) | Always | — |
 | Find Next in Results | `output.findNext` | F3 (`outputGridFocus`) | F3 (`outputGridFocus`) | ⌘G (`outputGridFocus`), F3 (`outputGridFocus`) | `hasResultSets` | — |
@@ -337,6 +344,12 @@ keys it uses are listed below.
 | Move Down | `explorer.moveServerDown` | Alt+Down (`explorerFocus && !textInputFocus`) | Alt+Down (`explorerFocus && !textInputFocus`) | ⌥↓ (`explorerFocus && !textInputFocus`) | Always | Object Explorer context menu › Move Down |
 | Collapse All | `explorer.collapseAll` | — | — | — | `hasConnection` | Object Explorer header › More actions › Collapse All |
 | Group by Schema | `explorer.groupBySchema` | — | — | — | Always; checked when `explorerGroupBySchema` | Object Explorer header › More actions › Group by Schema |
+| Pin to Server Favorites | `explorer.pinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Pin to Server Favorites |
+| Unpin from Server Favorites | `explorer.unpinObject` | — | — | — | `hasConnection` | Object Explorer context menu › Unpin from Server Favorites |
+| Clear Pinned Objects | `explorer.clearPinnedObjects` | — | — | — | `hasConnection` | Object Explorer context menu › Clear Pinned Objects |
+| Group Connections by Folder | `explorer.groupConnectionsByFolder` | — | — | — | Always; checked when `explorerGroupConnectionsByFolder` | Object Explorer header › More actions › Group Connections by Folder |
+| Connect Folder (not in the palette) | `explorer.connectFolder` | — | — | — | `backendReady` | Object Explorer context menu › Connect Folder |
+| Disconnect Folder (not in the palette) | `explorer.disconnectFolder` | — | — | — | `hasConnection` | Object Explorer context menu › Disconnect Folder |
 | New Query | `explorer.newQuery` | — | — | — | `!documentBusy` | Object Explorer context menu › New Query; Search Objects result context menu › New Query |
 | New Multi-Server Query | `explorer.newMultiServerQuery` | — | — | — | `hasConnection && !documentBusy` | Object Explorer context menu › New Multi-Server Query |
 | New Cross-Engine SELECT… | `explorer.newCrossEngineQuery` | — | — | — | `hasConnection && !documentBusy` | Object Explorer context menu › New Cross-Engine SELECT… |
@@ -373,6 +386,8 @@ keys it uses are listed below.
 | New Credential… | `agent.newCredential` | — | — | — | `backendReady && (explorerSelectionFolder == 'credentials' \|\| explorerSelectionKind == 'credential')` | Object Explorer context menu › New Credential… |
 | Save Credential | `credential.save` | — | — | — | `backendReady && activeDocumentIsCredential` | — |
 | Reload Credential | `credential.reload` | — | — | — | `backendReady && activeDocumentIsCredential` | — |
+| View SQL Server Log | `server.viewErrorLog` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › View SQL Server Log |
+| Recycle SQL Server Error Log… | `server.recycleErrorLog` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Recycle |
 | Script as CREATE to New Query Editor Window (not in the palette) | `explorer.scriptCreateToNewQuery` | — | — | — | `backendReady && explorerScriptCreate == 'enabled' && !documentBusy` | Object Explorer context menu › Script … as › CREATE To › New Query Editor Window |
 | Script as CREATE to File… (not in the palette) | `explorer.scriptCreateToFile` | — | — | — | `backendReady && explorerScriptCreate == 'enabled' && !documentBusy` | Object Explorer context menu › Script … as › CREATE To › File… |
 | Script as CREATE to Clipboard (not in the palette) | `explorer.scriptCreateToClipboard` | — | — | — | `backendReady && explorerScriptCreate == 'enabled'` | Object Explorer context menu › Script … as › CREATE To › Clipboard |
@@ -404,6 +419,7 @@ keys it uses are listed below.
 | Script as EXECUTE to File… (not in the palette) | `explorer.scriptExecuteToFile` | — | — | — | `backendReady && explorerScriptExecute == 'enabled' && !documentBusy` | Object Explorer context menu › Script … as › EXECUTE To › File… |
 | Script as EXECUTE to Clipboard (not in the palette) | `explorer.scriptExecuteToClipboard` | — | — | — | `backendReady && explorerScriptExecute == 'enabled'` | Object Explorer context menu › Script … as › EXECUTE To › Clipboard |
 | Script As… | `explorer.scriptAs` | — | — | — | `backendReady && explorerScriptTitle != ''` | — |
+| Compare With… | `explorer.compareWith` | — | — | — | `backendReady && explorerScriptCreate == 'enabled'` | Object Explorer context menu › Compare With…; Search Objects result context menu › Compare With… |
 | Modify | `explorer.modify` | — | — | — | `backendReady && explorerSelectionModifiable && explorerScriptAlter == 'enabled' && !documentBusy` | Object Explorer context menu › Modify; Search Objects result context menu › Modify |
 | Cancel Scripting | `explorer.cancelScripting` | — | — | — | `scriptingRunning` | — |
 | Peek | `explorer.peek` | Alt+F12 (`activePanel == 'explorer' && !inputFocus && !searchHitsFocus`), Space (`explorerFocus && !textInputFocus && !explorerTypeAhead && !explorerServerFocus`) | Alt+F12 (`activePanel == 'explorer' && !inputFocus && !searchHitsFocus`), Space (`explorerFocus && !textInputFocus && !explorerTypeAhead && !explorerServerFocus`) | ⌥F12 (`activePanel == 'explorer' && !inputFocus && !searchHitsFocus`), Space (`explorerFocus && !textInputFocus && !explorerTypeAhead && !explorerServerFocus`) | `backendReady && explorerSelectionPeekable` | Object Explorer context menu › Peek |
@@ -906,6 +922,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_connection` | C**o**nnection › | Submenu: Query › Connection | Always |
 | `0_connection` | Change **D**atabase… | `query.changeDatabase` | Always |
 | `1_execute` | E**x**ecute | `query.execute` | Always |
+| `1_execute` | Exec**u**te Current Statement | `query.executeStatementAtCaret` | Always |
 | `1_execute` | **C**ancel Executing Query | `query.cancel` | Always |
 | `1_execute` | **P**arse | `query.parse` | Always |
 | `1_execute` | **I**nclude Actual Execution Plan | `query.includeActualPlan` | Always |
@@ -994,6 +1011,7 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | `2_definition` | Pee**k** Definition | `edit.peekDefinition` | Always |
 | `2_definition` | Open De**f**inition in Peek Tab | `edit.openPeekTab` | Always |
 | `2_execute` | E**x**ecute | `query.execute` | Always |
+| `2_execute` | Exec**u**te Current Statement | `query.executeStatementAtCaret` | Always |
 | `2_execute` | Ca**n**cel Executing Query | `query.cancel` | Always |
 | `2_execute` | Pa**r**se | `query.parse` | Always |
 | `2_execute` | **D**isplay Estimated Execution Plan | `query.estimatePlan` | Always |
@@ -1012,8 +1030,10 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_connect` | **C**onnect Folder | `explorer.connectFolder` | `explorerConnectionFolder` |
 | `0_connect` | **C**onnect… | `connection.connect` | `(explorerNode == 'server' && !explorerMultiSelected) \|\| explorerNode == 'background'` |
 | `0_connect` | **D**isconnect | `connection.disconnect` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
+| `0_connect` | **D**isconnect Folder | `explorer.disconnectFolder` | `explorerConnectionFolder` |
 | `0_connect` | Disc**o**nnect and Remove from Explorer | `connection.disconnectAndRemove` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
 | `0_connect` | **R**econnect… | `connection.reconnect` | `explorerServerLost && !explorerMultiSelected` |
 | `0_connect` | R**e**connect All | `connection.reconnectAll` | `((explorerNode == 'server' && explorerServerLost) \|\| explorerNode == 'background') && hasReconnectableConnection && !explorerMultiSelected` |
@@ -1039,8 +1059,10 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_monitor` | View **H**istory | `agent.viewHistory` | `(explorerNode == 'agent' \|\| (explorerNode == 'folder' && explorerFolder == 'agentJobs') \|\| explorerNode == 'agentJob') && !explorerServerLost` |
 | `1_monitor` | **M**anage Schedules | `agent.schedules` | `explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost` |
 | `1_monitor` | View A**g**ent Log | `agent.viewAgentLog` | `((explorerNode == 'folder' && explorerFolder == 'agentErrorLogs') \|\| explorerNode == 'agentErrorLog') && !explorerServerLost` |
+| `1_monitor` | View SQL Server Lo**g** | `server.viewErrorLog` | `((explorerNode == 'folder' && explorerFolder == 'sqlServerLogs') \|\| explorerNode == 'serverErrorLog') && !explorerServerLost` |
 | `1_monitor` | Agent Overvie**w** | `agent.overview` | `explorerNode == 'agent' && !explorerServerLost` |
 | `1_monitor` | Rec**y**cle | `agent.recycleErrorLog` | `((explorerNode == 'folder' && explorerFolder == 'agentErrorLogs') \|\| explorerNode == 'agentErrorLog') && !explorerServerLost && explorerServerEngine == 'box'` |
+| `1_monitor` | Rec**y**cle | `server.recycleErrorLog` | `((explorerNode == 'folder' && explorerFolder == 'sqlServerLogs') \|\| explorerNode == 'serverErrorLog') && !explorerServerLost && explorerServerEngine == 'box'` |
 | `1_operations` | A**c**tive Operations | `ssis.activeOperations` | `explorerNode == 'ssisCatalog' && !explorerServerLost` |
 | `1_operations` | **E**xecute… | `ssis.executePackage` | `explorerNode == 'ssisPackage' && !explorerServerLost` |
 | `1_operations` | All E**x**ecutions | `ssis.allExecutions` | `explorerNode == 'ssisCatalog' && !explorerServerLost` |
@@ -1068,6 +1090,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
+| `2_script` | **C**ompare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost` |
 | `2_service` | **S**tart | `explorer.startAgent` | `explorerActionStartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | S**t**op | `explorer.stopAgent` | `explorerActionStopAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | R**e**start | `explorer.restartAgent` | `explorerActionRestartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
@@ -1082,6 +1105,9 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `6_state` | **U**nlock… | `explorer.unlock` | `explorerActionUnlock != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `7_edit` | Rena**m**e | `explorer.rename` | `explorerActionRename != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `7_edit` | D**e**lete | `explorer.delete` | `explorerActionDelete != '' && explorerNode != 'background' && !explorerMultiSelected` |
+| `7_favorites` | P**i**n to Server Favorites | `explorer.pinObject` | `explorerNodePinnable && !explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
+| `7_favorites` | Unp**i**n from Server Favorites | `explorer.unpinObject` | `explorerNodePinnable && explorerNodePinned && !explorerServerLost && !explorerMultiSelected` |
+| `7_favorites` | **C**lear Pinned Objects | `explorer.clearPinnedObjects` | `explorerPinnedFolder && !explorerServerLost && !explorerMultiSelected` |
 | `7_multi` | **R**efresh Selected | `explorer.refreshSelected` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
 | `7_multi` | **C**lear Selection | `explorer.clearMultiSelect` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
 | `7_multidisconnect` | **D**isconnect Selected | `explorer.disconnectSelected` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
@@ -1089,7 +1115,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `7_order` | Move Do**w**n | `explorer.moveServerDown` | `explorerNode == 'server' && !explorerMultiSelected` |
 | `7_select` | **S**elect All SQL Servers | `explorer.selectAllSqlServers` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected && explorerProvider == 'sqlserver' && explorerSameEngineMultiple` |
 | `7_select` | **S**elect All BigQuery Projects | `explorer.selectAllBigQueryProjects` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected && explorerProvider == 'bigquery' && explorerSameEngineMultiple` |
-| `8_refresh` | Re**f**resh | `explorer.refresh` | `!explorerServerLost && !explorerMultiSelected` |
+| `8_refresh` | Re**f**resh | `explorer.refresh` | `!explorerServerLost && !explorerMultiSelected && !explorerPinnedFolder` |
 | `9_properties` | **P**roperties | `explorer.properties` | `explorerActionProperties != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `9_properties` | **P**roperties | `ssis.folderProperties` | `explorerNode == 'ssisFolder' && ssisVerbFolderProperties != ''` |
 | `9_properties` | **P**roperties | `ssis.projectProperties` | `explorerNode == 'ssisProject' && ssisVerbProjectProperties != ''` |
@@ -1303,6 +1329,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_sort` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Tra**n**spose › | Submenu: Query Output context menu › Transpose | `outputGridTransposable` |
 | `2_width` | F**i**t Column | `output.fitColumn` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `2_width` | Columns › | Submenu: Query Output context menu › Columns | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 | `3_compare` | Go to Ne**x**t Difference | `output.compareNextDifference` | `outputGridComparison` |
 | `3_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `outputGridComparison` |
 | `3_compare` | Go to Possible Match | `output.compareGoToPossibleMatch` | `outputGridComparison` |
@@ -1362,6 +1389,17 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `1_rows` | **S**elected Rows | `output.transposeSelectedRows` | `outputGridTransposable` |
 | `2_headers` | Using Column as **H**eaders | `output.transposeWithHeaders` | `outputGridTransposable` |
 | `2_headers` | **C**hoose Headers… | `output.transposeChooseHeaders` | `outputGridTransposable` |
+
+#### Query Output context menu › Columns
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_pin` | **P**in / Unpin Column | `output.pinColumn` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `1_pin` | Pin Columns **U**p to Here | `output.pinColumnsUpToHere` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `1_pin` | Unpin **A**ll Columns | `output.unpinAllColumns` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `2_visibility` | **H**ide Column | `output.hideColumn` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `2_visibility` | **S**how All Columns | `output.showAllColumns` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `3_picker` | **C**hoose Columns… | `output.columnPicker` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 
 #### Panel tab context menu (`dockTab.context`)
 
@@ -1524,6 +1562,7 @@ Right-click a Search Objects result (in the Search Objects tab or Object Explore
 | `1_query` | Select Top 1000 Ro**w**s | `explorer.selectTopRows` | `explorerActionSelectTop != ''` |
 | `1_query` | Modif**y** | `explorer.modify` | `explorerSelectionModifiable` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != ''` |
+| `2_script` | Co**m**pare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled'` |
 | `5_copy` | **C**opy › | Submenu: Search Objects result context menu › Copy | Always |
 
 #### Search Objects result context menu › Copy
@@ -1551,6 +1590,7 @@ Click the ⋯ button at the end of the Object Explorer header, or press Enter or
 | `1_tools` | F**i**lter Settings… | `explorer.filter` | Always |
 | `1_tools` | Refres**h** | `explorer.refresh` | Always |
 | `1_tools` | **G**roup by Schema | `explorer.groupBySchema` | Always |
+| `1_tools` | Group Connections by **F**older | `explorer.groupConnectionsByFolder` | Always |
 | `1_tools` | Collapse **A**ll | `explorer.collapseAll` | Always |
 | `2_move` | Dock **L**eft | `pane.dockLeft` | Always |
 | `2_move` | Dock **R**ight | `pane.dockRight` | Always |
@@ -1579,6 +1619,7 @@ Click the ⋯ button at the end of the results toolbar (More results tools), or 
 | `2_view` | Choose **H**eaders… | `output.transposeChooseHeaders` | `resultsGridTransposed` |
 | `2_view` | Load **i**nto Memory | `output.loadIntoMemory` | Always |
 | `2_view` | Load Sa**m**ple… | `output.loadSample` | `!resultsGridComparison` |
+| `2_view` | Columns… | `output.columnPicker` | Always |
 | `3_show` | Cell Preview | `output.toggleCellPreview` | Always |
 | `3_show` | Cell Preview on Left | `output.toggleCellPreviewLeft` | Always |
 | `3_show` | Column Pro**f**ile | `output.toggleColumnProfile` | Always |
@@ -1706,7 +1747,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (251)
+## Context keys (256)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1860,8 +1901,8 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `updateReady` | boolean | state | A newer release was downloaded and verified: Help › Restart to Update installs it. |
 | `explorerHasSelection` | boolean | state | A node is selected in Object Explorer (a loading, error, or progress row is not a node). |
 | `explorerSelectionProvider` | `''`, `'sqlserver'`, `'bigquery'` | state | The engine of the server the selected Object Explorer node is on: 'sqlserver' or 'bigquery', or '' with no selection. The `providers` of an Object Explorer command, and of any command run on an Object Explorer node or a search result (whose arguments stand the object's engine in), is checked against it (`commandProviderKey`). Keep it out of keybinding `when` clauses. |
-| `explorerSelectionKind` | `''`, `'folder'`, `'server'`, `'login'`, `'serverRole'`, `'credential'`, `'cryptographicProvider'`, `'audit'`, `'serverAuditSpecification'`, `'backupDevice'`, `'linkedServer'`, `'serverTrigger'`, `'database'`, `'user'`, `'databaseRole'`, `'applicationRole'`, `'schema'`, `'assembly'`, `'asymmetricKey'`, `'certificate'`, `'symmetricKey'`, `'columnMasterKey'`, `'columnEncryptionKey'`, `'databaseAuditSpecification'`, `'databaseTrigger'`, `'externalDataSource'`, `'externalFileFormat'`, `'fullTextCatalog'`, `'fullTextStoplist'`, `'partitionScheme'`, `'partitionFunction'`, `'searchPropertyList'`, `'planGuide'`, `'table'`, `'view'`, `'synonym'`, `'procedure'`, `'function'`, `'sequence'`, `'type'`, `'tableType'`, `'xmlSchemaCollection'`, `'rule'`, `'default'`, `'securityPolicy'`, `'column'`, `'key'`, `'constraint'`, `'trigger'`, `'index'`, `'statistic'`, `'parameter'`, `'returnValue'`, `'ssisCatalog'`, `'ssisFolder'`, `'ssisProject'`, `'ssisPackage'`, `'ssisEnvironment'`, `'agent'`, `'agentJobActivity'`, `'agentJob'`, `'agentAlert'`, `'agentOperator'`, `'agentProxySubsystem'`, `'agentProxy'`, `'agentErrorLog'`, `'bqProject'`, `'bqDataset'`, `'bqTable'`, `'bqView'`, `'bqMaterializedView'`, `'bqExternalTable'`, `'bqRoutine'`, `'bqModel'`, `'bqColumn'` | state | The kind of the selected Object Explorer node: 'folder', an object kind from `src/shared/explorer/catalog.ts`, or '' for none. Keep it out of keybinding `when` clauses. |
-| `explorerSelectionFolder` | `''`, `'databases'`, `'systemDatabases'`, `'databaseSnapshots'`, `'serverSecurity'`, `'logins'`, `'serverRoles'`, `'credentials'`, `'cryptographicProviders'`, `'audits'`, `'serverAuditSpecifications'`, `'serverObjects'`, `'backupDevices'`, `'linkedServers'`, `'serverTriggers'`, `'tables'`, `'systemTables'`, `'fileTables'`, `'externalTables'`, `'graphTables'`, `'droppedLedgerTables'`, `'views'`, `'systemViews'`, `'droppedLedgerViews'`, `'externalResources'`, `'externalDataSources'`, `'externalFileFormats'`, `'synonyms'`, `'programmability'`, `'storedProcedures'`, `'systemStoredProcedures'`, `'functions'`, `'tableValuedFunctions'`, `'scalarValuedFunctions'`, `'aggregateFunctions'`, `'databaseTriggers'`, `'assemblies'`, `'types'`, `'userDefinedDataTypes'`, `'userDefinedTableTypes'`, `'userDefinedTypes'`, `'xmlSchemaCollections'`, `'rules'`, `'defaults'`, `'planGuides'`, `'sequences'`, `'storage'`, `'fullTextCatalogs'`, `'partitionSchemes'`, `'partitionFunctions'`, `'fullTextStoplists'`, `'searchPropertyLists'`, `'databaseSecurity'`, `'users'`, `'roles'`, `'databaseRoles'`, `'applicationRoles'`, `'schemas'`, `'asymmetricKeys'`, `'certificates'`, `'symmetricKeys'`, `'alwaysEncryptedKeys'`, `'columnMasterKeys'`, `'columnEncryptionKeys'`, `'databaseAuditSpecifications'`, `'securityPolicies'`, `'columns'`, `'keys'`, `'constraints'`, `'tableTriggers'`, `'indexes'`, `'statistics'`, `'parameters'`, `'integrationServicesCatalogs'`, `'ssisProjects'`, `'ssisEnvironments'`, `'ssisPackages'`, `'agentJobs'`, `'agentAlerts'`, `'agentOperators'`, `'agentProxies'`, `'agentUnassignedProxies'`, `'agentErrorLogs'`, `'bqTables'`, `'bqViews'`, `'bqMaterializedViews'`, `'bqExternalTables'`, `'bqRoutines'`, `'bqModels'`, `'bqColumns'` | state | The selected Object Explorer folder's id from `src/shared/explorer/catalog.ts`, or '' when the selection is not a folder. Keep it out of keybinding `when` clauses. |
+| `explorerSelectionKind` | `''`, `'folder'`, `'server'`, `'login'`, `'serverRole'`, `'credential'`, `'cryptographicProvider'`, `'audit'`, `'serverAuditSpecification'`, `'backupDevice'`, `'linkedServer'`, `'serverTrigger'`, `'serverErrorLog'`, `'database'`, `'user'`, `'databaseRole'`, `'applicationRole'`, `'schema'`, `'assembly'`, `'asymmetricKey'`, `'certificate'`, `'symmetricKey'`, `'columnMasterKey'`, `'columnEncryptionKey'`, `'databaseAuditSpecification'`, `'databaseTrigger'`, `'externalDataSource'`, `'externalFileFormat'`, `'fullTextCatalog'`, `'fullTextStoplist'`, `'partitionScheme'`, `'partitionFunction'`, `'searchPropertyList'`, `'planGuide'`, `'table'`, `'view'`, `'synonym'`, `'procedure'`, `'function'`, `'sequence'`, `'type'`, `'tableType'`, `'xmlSchemaCollection'`, `'rule'`, `'default'`, `'securityPolicy'`, `'column'`, `'key'`, `'constraint'`, `'trigger'`, `'index'`, `'statistic'`, `'parameter'`, `'returnValue'`, `'ssisCatalog'`, `'ssisFolder'`, `'ssisProject'`, `'ssisPackage'`, `'ssisEnvironment'`, `'agent'`, `'agentJobActivity'`, `'agentJob'`, `'agentAlert'`, `'agentOperator'`, `'agentProxySubsystem'`, `'agentProxy'`, `'agentErrorLog'`, `'bqProject'`, `'bqDataset'`, `'bqTable'`, `'bqView'`, `'bqMaterializedView'`, `'bqExternalTable'`, `'bqRoutine'`, `'bqModel'`, `'bqColumn'` | state | The kind of the selected Object Explorer node: 'folder', an object kind from `src/shared/explorer/catalog.ts`, or '' for none. Keep it out of keybinding `when` clauses. |
+| `explorerSelectionFolder` | `''`, `'databases'`, `'systemDatabases'`, `'databaseSnapshots'`, `'serverSecurity'`, `'logins'`, `'serverRoles'`, `'credentials'`, `'cryptographicProviders'`, `'audits'`, `'serverAuditSpecifications'`, `'serverObjects'`, `'backupDevices'`, `'linkedServers'`, `'serverTriggers'`, `'management'`, `'sqlServerLogs'`, `'tables'`, `'systemTables'`, `'fileTables'`, `'externalTables'`, `'graphTables'`, `'droppedLedgerTables'`, `'views'`, `'systemViews'`, `'droppedLedgerViews'`, `'externalResources'`, `'externalDataSources'`, `'externalFileFormats'`, `'synonyms'`, `'programmability'`, `'storedProcedures'`, `'systemStoredProcedures'`, `'functions'`, `'tableValuedFunctions'`, `'scalarValuedFunctions'`, `'aggregateFunctions'`, `'databaseTriggers'`, `'assemblies'`, `'types'`, `'userDefinedDataTypes'`, `'userDefinedTableTypes'`, `'userDefinedTypes'`, `'xmlSchemaCollections'`, `'rules'`, `'defaults'`, `'planGuides'`, `'sequences'`, `'storage'`, `'fullTextCatalogs'`, `'partitionSchemes'`, `'partitionFunctions'`, `'fullTextStoplists'`, `'searchPropertyLists'`, `'databaseSecurity'`, `'users'`, `'roles'`, `'databaseRoles'`, `'applicationRoles'`, `'schemas'`, `'asymmetricKeys'`, `'certificates'`, `'symmetricKeys'`, `'alwaysEncryptedKeys'`, `'columnMasterKeys'`, `'columnEncryptionKeys'`, `'databaseAuditSpecifications'`, `'securityPolicies'`, `'columns'`, `'keys'`, `'constraints'`, `'tableTriggers'`, `'indexes'`, `'statistics'`, `'parameters'`, `'integrationServicesCatalogs'`, `'ssisProjects'`, `'ssisEnvironments'`, `'ssisPackages'`, `'agentJobs'`, `'agentAlerts'`, `'agentOperators'`, `'agentProxies'`, `'agentUnassignedProxies'`, `'agentErrorLogs'`, `'bqTables'`, `'bqViews'`, `'bqMaterializedViews'`, `'bqExternalTables'`, `'bqRoutines'`, `'bqModels'`, `'bqColumns'` | state | The selected Object Explorer folder's id from `src/shared/explorer/catalog.ts`, or '' when the selection is not a folder. Keep it out of keybinding `when` clauses. |
 | `explorerSelectionFilterable` | boolean | state | The selected Object Explorer node is a folder that Filter Settings can filter. |
 | `explorerSelectionFiltered` | boolean | state | The selected Object Explorer folder has a filter. |
 | `explorerSelectionInsertable` | boolean | state | The selected Object Explorer node has a name to copy: a server, an object, or a fully loaded Columns folder. |
@@ -1907,15 +1948,16 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisVerbEnvironmentProperties` | `''`, `'disabled'`, `'enabled'` | state | How the selected Object Explorer node offers Environment Properties: 'enabled', 'disabled' (shown greyed), or '' (not offered). Keep it out of keybinding `when` clauses. |
 | `explorerLoading` | boolean | state | Object Explorer is loading or waiting to load nodes. |
 | `explorerGroupBySchema` | boolean | state | Object Explorer groups each database's objects by schema (Group by Schema). |
+| `explorerGroupConnectionsByFolder` | boolean | state | Object Explorer groups server roots under their Connection Folders (Group Connections by Folder). |
 | `scriptingRunning` | boolean | state | A Script As request is running. |
 | `hasNotifications` | boolean | state | A notification toast is showing or waiting to show. |
-| `explorerNode` | `'background'`, `'folder'`, `'server'`, `'login'`, `'serverRole'`, `'credential'`, `'cryptographicProvider'`, `'audit'`, `'serverAuditSpecification'`, `'backupDevice'`, `'linkedServer'`, `'serverTrigger'`, `'database'`, `'user'`, `'databaseRole'`, `'applicationRole'`, `'schema'`, `'assembly'`, `'asymmetricKey'`, `'certificate'`, `'symmetricKey'`, `'columnMasterKey'`, `'columnEncryptionKey'`, `'databaseAuditSpecification'`, `'databaseTrigger'`, `'externalDataSource'`, `'externalFileFormat'`, `'fullTextCatalog'`, `'fullTextStoplist'`, `'partitionScheme'`, `'partitionFunction'`, `'searchPropertyList'`, `'planGuide'`, `'table'`, `'view'`, `'synonym'`, `'procedure'`, `'function'`, `'sequence'`, `'type'`, `'tableType'`, `'xmlSchemaCollection'`, `'rule'`, `'default'`, `'securityPolicy'`, `'column'`, `'key'`, `'constraint'`, `'trigger'`, `'index'`, `'statistic'`, `'parameter'`, `'returnValue'`, `'ssisCatalog'`, `'ssisFolder'`, `'ssisProject'`, `'ssisPackage'`, `'ssisEnvironment'`, `'agent'`, `'agentJobActivity'`, `'agentJob'`, `'agentAlert'`, `'agentOperator'`, `'agentProxySubsystem'`, `'agentProxy'`, `'agentErrorLog'`, `'bqProject'`, `'bqDataset'`, `'bqTable'`, `'bqView'`, `'bqMaterializedView'`, `'bqExternalTable'`, `'bqRoutine'`, `'bqModel'`, `'bqColumn'`, `''` | target | The kind of Object Explorer node the menu is for: 'folder', an object kind from `src/shared/explorer/catalog.ts`, or 'background' for the empty area below the servers. |
+| `explorerNode` | `'background'`, `'folder'`, `'server'`, `'login'`, `'serverRole'`, `'credential'`, `'cryptographicProvider'`, `'audit'`, `'serverAuditSpecification'`, `'backupDevice'`, `'linkedServer'`, `'serverTrigger'`, `'serverErrorLog'`, `'database'`, `'user'`, `'databaseRole'`, `'applicationRole'`, `'schema'`, `'assembly'`, `'asymmetricKey'`, `'certificate'`, `'symmetricKey'`, `'columnMasterKey'`, `'columnEncryptionKey'`, `'databaseAuditSpecification'`, `'databaseTrigger'`, `'externalDataSource'`, `'externalFileFormat'`, `'fullTextCatalog'`, `'fullTextStoplist'`, `'partitionScheme'`, `'partitionFunction'`, `'searchPropertyList'`, `'planGuide'`, `'table'`, `'view'`, `'synonym'`, `'procedure'`, `'function'`, `'sequence'`, `'type'`, `'tableType'`, `'xmlSchemaCollection'`, `'rule'`, `'default'`, `'securityPolicy'`, `'column'`, `'key'`, `'constraint'`, `'trigger'`, `'index'`, `'statistic'`, `'parameter'`, `'returnValue'`, `'ssisCatalog'`, `'ssisFolder'`, `'ssisProject'`, `'ssisPackage'`, `'ssisEnvironment'`, `'agent'`, `'agentJobActivity'`, `'agentJob'`, `'agentAlert'`, `'agentOperator'`, `'agentProxySubsystem'`, `'agentProxy'`, `'agentErrorLog'`, `'bqProject'`, `'bqDataset'`, `'bqTable'`, `'bqView'`, `'bqMaterializedView'`, `'bqExternalTable'`, `'bqRoutine'`, `'bqModel'`, `'bqColumn'`, `''` | target | The kind of Object Explorer node the menu is for: 'folder', an object kind from `src/shared/explorer/catalog.ts`, or 'background' for the empty area below the servers. |
 | `explorerServerLost` | boolean | target | The menu is for a disconnected server, including a connection lost when the SQL backend restarted. |
 | `explorerMultiSelected` | boolean | target | The menu is for a connected server belonging to a multi-server selection of two or more servers. |
 | `explorerSameEngineMultiple` | boolean | target | Two or more connected servers of the target server's engine exist in Object Explorer. |
 | `explorerFolderFilterable` | boolean | target | The menu is for an Object Explorer folder that Filter Settings can filter. |
 | `explorerFolderFiltered` | boolean | target | The menu is for an Object Explorer folder that has a filter. |
-| `explorerFolder` | `''`, `'databases'`, `'systemDatabases'`, `'databaseSnapshots'`, `'serverSecurity'`, `'logins'`, `'serverRoles'`, `'credentials'`, `'cryptographicProviders'`, `'audits'`, `'serverAuditSpecifications'`, `'serverObjects'`, `'backupDevices'`, `'linkedServers'`, `'serverTriggers'`, `'tables'`, `'systemTables'`, `'fileTables'`, `'externalTables'`, `'graphTables'`, `'droppedLedgerTables'`, `'views'`, `'systemViews'`, `'droppedLedgerViews'`, `'externalResources'`, `'externalDataSources'`, `'externalFileFormats'`, `'synonyms'`, `'programmability'`, `'storedProcedures'`, `'systemStoredProcedures'`, `'functions'`, `'tableValuedFunctions'`, `'scalarValuedFunctions'`, `'aggregateFunctions'`, `'databaseTriggers'`, `'assemblies'`, `'types'`, `'userDefinedDataTypes'`, `'userDefinedTableTypes'`, `'userDefinedTypes'`, `'xmlSchemaCollections'`, `'rules'`, `'defaults'`, `'planGuides'`, `'sequences'`, `'storage'`, `'fullTextCatalogs'`, `'partitionSchemes'`, `'partitionFunctions'`, `'fullTextStoplists'`, `'searchPropertyLists'`, `'databaseSecurity'`, `'users'`, `'roles'`, `'databaseRoles'`, `'applicationRoles'`, `'schemas'`, `'asymmetricKeys'`, `'certificates'`, `'symmetricKeys'`, `'alwaysEncryptedKeys'`, `'columnMasterKeys'`, `'columnEncryptionKeys'`, `'databaseAuditSpecifications'`, `'securityPolicies'`, `'columns'`, `'keys'`, `'constraints'`, `'tableTriggers'`, `'indexes'`, `'statistics'`, `'parameters'`, `'integrationServicesCatalogs'`, `'ssisProjects'`, `'ssisEnvironments'`, `'ssisPackages'`, `'agentJobs'`, `'agentAlerts'`, `'agentOperators'`, `'agentProxies'`, `'agentUnassignedProxies'`, `'agentErrorLogs'`, `'bqTables'`, `'bqViews'`, `'bqMaterializedViews'`, `'bqExternalTables'`, `'bqRoutines'`, `'bqModels'`, `'bqColumns'` | target | The id of the Object Explorer folder the menu is for, from `src/shared/explorer/catalog.ts` ('tables' offers New › Table…), or '' for anything else. |
+| `explorerFolder` | `''`, `'databases'`, `'systemDatabases'`, `'databaseSnapshots'`, `'serverSecurity'`, `'logins'`, `'serverRoles'`, `'credentials'`, `'cryptographicProviders'`, `'audits'`, `'serverAuditSpecifications'`, `'serverObjects'`, `'backupDevices'`, `'linkedServers'`, `'serverTriggers'`, `'management'`, `'sqlServerLogs'`, `'tables'`, `'systemTables'`, `'fileTables'`, `'externalTables'`, `'graphTables'`, `'droppedLedgerTables'`, `'views'`, `'systemViews'`, `'droppedLedgerViews'`, `'externalResources'`, `'externalDataSources'`, `'externalFileFormats'`, `'synonyms'`, `'programmability'`, `'storedProcedures'`, `'systemStoredProcedures'`, `'functions'`, `'tableValuedFunctions'`, `'scalarValuedFunctions'`, `'aggregateFunctions'`, `'databaseTriggers'`, `'assemblies'`, `'types'`, `'userDefinedDataTypes'`, `'userDefinedTableTypes'`, `'userDefinedTypes'`, `'xmlSchemaCollections'`, `'rules'`, `'defaults'`, `'planGuides'`, `'sequences'`, `'storage'`, `'fullTextCatalogs'`, `'partitionSchemes'`, `'partitionFunctions'`, `'fullTextStoplists'`, `'searchPropertyLists'`, `'databaseSecurity'`, `'users'`, `'roles'`, `'databaseRoles'`, `'applicationRoles'`, `'schemas'`, `'asymmetricKeys'`, `'certificates'`, `'symmetricKeys'`, `'alwaysEncryptedKeys'`, `'columnMasterKeys'`, `'columnEncryptionKeys'`, `'databaseAuditSpecifications'`, `'securityPolicies'`, `'columns'`, `'keys'`, `'constraints'`, `'tableTriggers'`, `'indexes'`, `'statistics'`, `'parameters'`, `'integrationServicesCatalogs'`, `'ssisProjects'`, `'ssisEnvironments'`, `'ssisPackages'`, `'agentJobs'`, `'agentAlerts'`, `'agentOperators'`, `'agentProxies'`, `'agentUnassignedProxies'`, `'agentErrorLogs'`, `'bqTables'`, `'bqViews'`, `'bqMaterializedViews'`, `'bqExternalTables'`, `'bqRoutines'`, `'bqModels'`, `'bqColumns'` | target | The id of the Object Explorer folder the menu is for, from `src/shared/explorer/catalog.ts` ('tables' offers New › Table…), or '' for anything else. |
 | `explorerNodePeekable` | boolean | target | The menu is for an Object Explorer node of a kind Peek describes (`peekKinds` in `src/shared/explorer/peek.ts` or `bigQueryPropertyKinds` in `src/shared/bigquery/objects.ts`). |
 | `explorerNodeDependencies` | boolean | target | The menu is for an Object Explorer node that offers View Dependencies (`dependencyKinds` in `src/shared/explorer/dependencies.ts`). |
 | `explorerFolderInsertable` | boolean | target | The menu is for a Columns folder whose columns have all loaded, so Copy Name copies their list. |
@@ -1926,6 +1968,10 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `explorerServerLinux` | boolean | target | The menu is for a node on SQL Server on Linux. |
 | `explorerProvider` | `''`, `'sqlserver'`, `'bigquery'` | target | The engine of the server the Object Explorer node the menu is for is on: 'sqlserver' or 'bigquery', or '' for the empty area. Items whose `providers` lack it are left out. |
 | `explorerBigQueryProjectRole` | `''`, `'billing'`, `'starred'`, `'session'` | target | The role of the BigQuery project node the menu is for: 'billing', 'starred', or 'session' (shown for this session only), or '' for any other node. |
+| `explorerNodePinnable` | boolean | target | The menu is for a live Object Explorer object that can be pinned to Server Favorites. |
+| `explorerNodePinned` | boolean | target | The menu is for an Object Explorer object that is currently pinned to Server Favorites. |
+| `explorerPinnedFolder` | boolean | target | The menu is for the synthetic ★ Pinned (N) folder under a connected server. |
+| `explorerConnectionFolder` | boolean | target | The menu is for a Connection Folder group header in Object Explorer. |
 | `agentRole` | `''`, `'sysadmin'`, `'operator'`, `'reader'`, `'user'`, `'none'`, `'unknown'`, `'profileFailed'` | target | The login's SQL Server Agent role on the server of the Object Explorer node the menu is for, when that node is an Agent node: 'sysadmin', 'operator', 'reader', 'user', 'none', 'unknown' (not read yet) or 'profileFailed'; '' for any other node. |
 | `outputView` | `'grid'`, `'messages'`, `'live'`, `''` | target | The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list). |
 | `outputGridTransposable` | boolean | target | The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set. |

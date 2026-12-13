@@ -14,7 +14,7 @@ import { agentPlatform, agentPlatformGates, agentPlatforms, type AgentPlatform }
 /** What a node is, independent of the folder showing it. Folders are not a kind. */
 export const nodeKinds = [
   'server',
-  'login', 'serverRole', 'credential', 'cryptographicProvider', 'audit', 'serverAuditSpecification', 'backupDevice', 'linkedServer', 'serverTrigger',
+  'login', 'serverRole', 'credential', 'cryptographicProvider', 'audit', 'serverAuditSpecification', 'backupDevice', 'linkedServer', 'serverTrigger', 'serverErrorLog',
   'database',
   'user', 'databaseRole', 'applicationRole', 'schema', 'assembly', 'asymmetricKey', 'certificate', 'symmetricKey', 'columnMasterKey', 'columnEncryptionKey',
   'databaseAuditSpecification', 'databaseTrigger', 'externalDataSource', 'externalFileFormat', 'fullTextCatalog', 'fullTextStoplist', 'partitionScheme',
@@ -69,6 +69,7 @@ export const folderIds = [
   'databases', 'systemDatabases', 'databaseSnapshots',
   'serverSecurity', 'logins', 'serverRoles', 'credentials', 'cryptographicProviders', 'audits', 'serverAuditSpecifications',
   'serverObjects', 'backupDevices', 'linkedServers', 'serverTriggers',
+  'management', 'sqlServerLogs',
   'tables', 'systemTables', 'fileTables', 'externalTables', 'graphTables', 'droppedLedgerTables',
   'views', 'systemViews', 'droppedLedgerViews',
   'externalResources', 'externalDataSources', 'externalFileFormats',
@@ -108,7 +109,7 @@ export type NodeSubtype = typeof nodeSubtypes[number]
 /** The backend's catalog queries: one per listing folder, plus the history row of temporal and ledger tables. */
 export const queryIds = [
   'userDatabases', 'systemDatabases', 'databaseSnapshots',
-  'logins', 'serverRoles', 'credentials', 'cryptographicProviders', 'audits', 'serverAuditSpecifications', 'backupDevices', 'linkedServers', 'serverTriggers',
+  'logins', 'serverRoles', 'credentials', 'cryptographicProviders', 'audits', 'serverAuditSpecifications', 'backupDevices', 'linkedServers', 'serverTriggers', 'serverErrorLogs',
   'tables', 'systemTables', 'fileTables', 'externalTables', 'graphTables', 'droppedLedgerTables', 'historyTable',
   'views', 'systemViews', 'droppedLedgerViews', 'externalDataSources', 'externalFileFormats', 'synonyms',
   'procedures', 'systemProcedures', 'tableValuedFunctions', 'scalarFunctions', 'aggregateFunctions', 'databaseTriggers', 'assemblies',
@@ -288,6 +289,10 @@ const folderData: { readonly [F in FolderId]: Omit<FolderSpec, 'id'> } = {
   backupDevices: { label: 'Backup Devices', owner: 'server', parent: 'serverObjects', order: 1, list: 'backupDevices', rows: ['backupDevice'] },
   linkedServers: { label: 'Linked Servers', owner: 'server', parent: 'serverObjects', order: 3, list: 'linkedServers', rows: ['linkedServer'], filter: named },
   serverTriggers: { label: 'Triggers', owner: 'server', parent: 'serverObjects', order: 4, list: 'serverTriggers', rows: ['serverTrigger'] },
+  // Explorer `serverOnly` (`['box']`) includes box SQL Server, Express, and Azure SQL Managed Instance (engineOf(8) === 'box');
+  // Recycle SQL Server Error Log is gated separately via `explorerServerEngine == 'box'` (ServerEngine excludes managedInstance).
+  management: { label: 'Management', owner: 'server', order: 7, engines: serverOnly },
+  sqlServerLogs: { label: 'SQL Server Logs', owner: 'server', parent: 'management', order: 6, engines: serverOnly, list: 'serverErrorLogs', rows: ['serverErrorLog'] },
 
   tables: { label: 'Tables', owner: 'database', order: 2, list: 'tables', rows: ['table'], filter: full },
   systemTables: { label: 'System Tables', owner: 'database', parent: 'tables', order: 1, list: 'systemTables', rows: ['table'], filter: schemaNamed },
@@ -380,11 +385,14 @@ export const laterFolders: readonly LaterFolder[] = [
   { label: 'Replication', owner: 'server', order: 4 },
   { label: 'PolyBase', owner: 'server', order: 5, since: 15 },
   { label: 'Always On High Availability', owner: 'server', order: 6 },
-  {
-    label: 'Management', owner: 'server', order: 7,
-    contents: ['Policy Management', 'Data Collection', 'Resource Governor', 'Extended Events', 'Maintenance Plans', 'SQL Server Logs', 'Database Mail',
-      'Distributed Transaction Coordinator', 'Legacy']
-  },
+  { label: 'Policy Management', owner: 'server', parent: 'management', order: 1 },
+  { label: 'Data Collection', owner: 'server', parent: 'management', order: 2 },
+  { label: 'Resource Governor', owner: 'server', parent: 'management', order: 3 },
+  { label: 'Extended Events', owner: 'server', parent: 'management', order: 4 },
+  { label: 'Maintenance Plans', owner: 'server', parent: 'management', order: 5 },
+  { label: 'Database Mail', owner: 'server', parent: 'management', order: 7 },
+  { label: 'Distributed Transaction Coordinator', owner: 'server', parent: 'management', order: 8 },
+  { label: 'Legacy', owner: 'server', parent: 'management', order: 9 },
   { label: 'XEvent Profiler', owner: 'server', order: 10 },
   { label: 'Endpoints', owner: 'server', parent: 'serverObjects', order: 2, contents: ['System Endpoints', 'Database Mirroring', 'Service Broker', 'TSQL'] },
   { label: 'Providers', owner: 'server', parent: 'linkedServers', order: 1 },
@@ -407,7 +415,7 @@ type KindData = Omit<KindSpec, 'kind' | 'folders' | 'scriptable'> & { readonly f
 const kindData: { readonly [K in NodeKind]: KindData } = {
   // Both engines' root: a SQL Server lists these folders, a BigQuery connection its projects (BigQueryService.Explorer).
   server: {
-    providers: bothProviders, title: 'Server', scope: 'server', icon: 'server', folders: ['databases', 'serverSecurity', 'serverObjects', 'integrationServicesCatalogs'], smo: 'Server', scriptable: false, insert: 'none',
+    providers: bothProviders, title: 'Server', scope: 'server', icon: 'server', folders: ['databases', 'serverSecurity', 'serverObjects', 'management', 'integrationServicesCatalogs'], smo: 'Server', scriptable: false, insert: 'none',
     singletons: [{ kind: 'agent', order: 9, platforms: agentPlatforms }]
   },
   // One icon for every login, as SSMS draws them (recalled).
@@ -420,6 +428,7 @@ const kindData: { readonly [K in NodeKind]: KindData } = {
   backupDevice: { title: 'Backup Device', scope: 'serverObject', icon: 'archive', smo: 'BackupDevice', insert: 'onePart' },
   linkedServer: { title: 'Linked Server', scope: 'serverObject', icon: 'remote', smo: 'LinkedServer', insert: 'onePart' },
   serverTrigger: { title: 'Trigger', scope: 'serverObject', icon: 'zap', smo: 'ServerDdlTrigger', insert: 'onePart' },
+  serverErrorLog: { title: 'SQL Server Log', scope: 'serverObject', icon: 'output', scriptable: false, insert: 'none' },
   database: {
     title: 'Database', scope: 'database', icon: 'database', subtypes: ['system', 'snapshot'], subtypeIcons: { snapshot: 'device-camera' },
     folders: ['tables', 'views', 'externalResources', 'synonyms', 'programmability', 'storage', 'databaseSecurity'], smo: 'Database', insert: 'onePart'

@@ -12,7 +12,7 @@ import { activityLiveArgsSchema } from '../activity/schema'
 import { ssisExecutionLiveArgsSchema, ssisOperationsArgsSchema, ssisWatchedLiveArgsSchema } from '../ssis/schema'
 import { agentJobsArgsSchema } from '../agent/jobs'
 import { agentHistoryArgsSchema } from '../agent/history'
-import { agentErrorLogArgsSchema } from '../agent/error-log'
+import { agentErrorLogArgsSchema, serverErrorLogArgsSchema } from '../agent/error-log'
 import { jobHistoryArgsSchema } from '../bigquery/history'
 import { liveProbes, liveSources, type LiveProbeId, type LiveProbeSpec, type LiveSourceId, type LiveTableSpec, type LiveSourceSpec } from './catalog'
 
@@ -69,6 +69,8 @@ export const liveArgsSchemas = {
   'agent.history': agentHistoryArgsSchema,
   // SQL Server Agent's error logs (AG-5b): the Log File Viewer's checked logs and its window and text filters.
   'agent.errorLog': agentErrorLogArgsSchema,
+  // SQL Server's own error logs (QOL-15): the Log File Viewer's checked server logs and its window and text filters.
+  'server.errorLog': serverErrorLogArgsSchema,
   // SQL Server Agent's overview (AG-15) takes no args.
   'agent.overview': z.never(),
   // BigQuery's Job History: the scope, filters, pinned jobs, expanded scripts and price setting. Each args replaces the last

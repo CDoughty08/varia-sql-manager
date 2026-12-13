@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { maxClipboardText } from '../../../shared/contracts'
+import type { LiveTone } from '../../../shared/live/catalog'
 import { gridTarget } from './anchor'
 import { boundTable, LocalCopyTooLarge, localCopyText, localTableLimits, type LocalTableData } from '../../../shared/results/local-table'
 import { onUnexpectedError } from '../core/errors'
@@ -13,6 +14,7 @@ import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridS
 import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
 import { buildSelectionPlan, SelectionStatsAccumulator } from '../results/selection-stats-math'
 import type { GridView, HeaderSortKey } from './GridView'
+import { isHiddenColumn } from './hidden-columns'
 import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters } from './local-filter'
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
@@ -21,6 +23,12 @@ import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, isSingleColu
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
+
+const visibleLocalColumnCount = (columns: LocalTableData['columns']): number => {
+  let count = columns.length
+  while (count > 0 && isHiddenColumn(columns[count - 1])) count--
+  return count
+}
 
 /**
  * `card`: a short list inside a card or panel (hover Peek, Session Details): as tall as its rows up to `maxRows`, then
@@ -58,6 +66,10 @@ export interface LocalGridProps {
   readonly onActivateRow?: (row: number, column: number) => boolean | void
   /** What the rows are to their owner, with its actions on the active row, which the grid's menu offers (LiveOutput.rows). */
   readonly rows?: LiveRowActions
+  /** What a screen reader hears for a toned row when the table ends with a `role: 'tone'` column. */
+  readonly toneLabel?: (tone: LiveTone) => string | undefined
+  /** Stable per-row keys (matching `table.rows` indexes) so live swaps remap selection to the same row instead of positional index. */
+  readonly rowKeys?: readonly string[]
 }
 
 /** The most keys a local table sorts by, as a results view's. */
@@ -92,7 +104,7 @@ const keptOf = new WeakMap<object, readonly number[]>()
 /** The owner's row of a source's drawn row (its sort, then its filters). */
 const tableRow = (source: LocalSource, row: number): number => { const at = source.rowOf(row); return keptOf.get(source.table)?.[at] ?? at }
 /** A table's columns, which its sort keys name: a table with other columns starts unsorted. */
-const columnsOf = (table: LocalTableData) => table.columns.map(column => `${column.kind ?? ''}:${column.name}`).join('\u0000')
+const columnsOf = (table: LocalTableData) => table.columns.map(column => `${column.kind ?? ''}:${column.role ?? ''}:${column.name}`).join('\u0000')
 
 /**
  * A local table in the results grid (GridShell over GridView): rows the renderer already holds, never a backend result
@@ -100,7 +112,7 @@ const columnsOf = (table: LocalTableData) => table.columns.map(column => `${colu
  * work as in a results grid; Copy and Save write the same text through the TypeScript twin of ResultTextWriter (copy
  * here, a save in main). The menu reaches it as a grid with its own source (OutputTarget view `live`, LiveOutput).
  */
-function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, onActiveRow, onActivateRow, rows: rowActions }: LocalGridProps) {
+function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys }: LocalGridProps) {
   const { commands, platform, settings } = useWorkbench()
   const bound = useMemo(() => boundTable(table), [table])
   const columnsKey = useMemo(() => columnsOf(bound), [bound])
@@ -132,22 +144,24 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   const apiRef = useRef<GridShellApi | undefined>(undefined)
   const sourceRef = useRef<LocalSource | undefined>(undefined)
   const own = useMemo<GridViewState>(() => state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }, [state, bound])
-  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow, rowActions })
-  latest.current = { label, suggestedName, onActiveRow, onActivateRow, rowActions }
+  const latest = useRef({ label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel })
+  latest.current = { label, suggestedName, onActiveRow, onActivateRow, rowActions, toneLabel }
   const rowKind = rowActions?.kind
   const rows = shown.rows.length, columns = shown.columns.length
-  /** The keys and filters the current source was built with. */
+  const dataColumns = visibleLocalColumnCount(shown.columns)
+  /** The keys, filters and row keys the current source was built with. */
   const sourceKeys = useRef(keys)
   const sourceFilters = useRef(filters)
+  const sourceRowKeys = useRef(rowKeys)
   const showSummary = !fit && (preset === 'page' || fill)
   const [localSummary, setLocalSummary] = useState<SelectionSummaryState>({ kind: 'idle' })
   const computeLocalSummary = useCallback((source: LocalSource | undefined, selection: GridSelection | undefined): SelectionSummaryState => {
     if (!showSummary || !source || !selection) return { kind: 'idle' }
     const rowCount = source.table.rows.length
-    const colCount = source.table.columns.length
+    const colCount = visibleLocalColumnCount(source.table.columns)
     if (rowCount <= 0 || colCount <= 0) return { kind: 'idle' }
     const parts = copyPlan(selection, colCount)
-    const plan = buildSelectionPlan(parts, rowCount, source.table.columns.map(() => ({ role: undefined })), false)
+    const plan = buildSelectionPlan(parts, rowCount, source.table.columns.slice(0, colCount).map(() => ({ role: undefined })), false)
     if (plan.totalCells <= 1) return { kind: 'idle' }
     const acc = new SelectionStatsAccumulator(plan.totalCells)
     const numKinds = source.table.columns.map(c => c.kind === 'number' ? 'exact' as const : 'none' as const)
@@ -179,15 +193,17 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     // A kept state can come back over a table with fewer rows or columns (remounted after an owner's Refresh, or a table
     // with other columns; one with the same columns swaps in below): its selection is held to them, or Copy would copy
     // rows that are gone and keys would move from there.
-    if (own.selection) own.selection = remapSelection(own.selection, row => row, rows, columns)
+    if (own.selection) own.selection = remapSelection(own.selection, row => row, rows, dataColumns)
     const source = sourceRef.current = new LocalSource(shown, sortOrder(shown, keys), shown.cutCells, shown.cut)
     sourceKeys.current = keys
     sourceFilters.current = filters
+    sourceRowKeys.current = rowKeys
     // The card keeps the last view's width until this one reports its own on its first frame (GridView always does), so a
     // wide card does not shrink and grow back on each new table.
     const view = create({
       handle: source, descriptor: localDescriptor(shown, shown.cutCells), state: own, entry: 'local', resultNumber: 1, resultCount: 1, label: latest.current.label,
       showTypes: false, clipboardKeys: false, sortable, outerScroll, onWide: setWide,
+      ...latest.current.toneLabel ? { toneLabel: tone => latest.current.toneLabel?.(tone) } : {},
       onSelection: selection => { reportActiveRow(sourceRef.current, selection); if (showSummary) setLocalSummary(computeLocalSummary(sourceRef.current, selection)) },
       // Edit › Copy's copy event: output.copy, as in a results grid.
       onCopy: headers => { void commands.execute(headers ? 'output.copyWithHeaders' : 'output.copy', undefined, 'keybinding') },
@@ -199,59 +215,80 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     return () => { view.dispose(); sourceRef.current = undefined }
   }
   // A new sort swaps a source in the new order into the view, so the selection follows its rows. Under an owner-kept state a
-  // new table with the same columns (a live chart's next sample) swaps in too, its selection where it was on screen: the view
-  // and a drag, column resize or double-click under way survive it.
+  // new table with the same columns (a live chart's next sample) swaps in too, remapping selection by rowKeys when provided
+  // (or keeping positional index otherwise): the view and a drag, column resize or double-click under way survive it.
   useEffect(() => {
     const view = apiRef.current?.view(), old = sourceRef.current
     if (!view || !old || (sourceKeys.current === keys && old.table === shown)) return
     const order = sortOrder(shown, keys), sameTable = old.table === shown, filteredChanged = sourceFilters.current !== filters
+    const oldKeys = sourceRowKeys.current
     sourceKeys.current = keys
     sourceFilters.current = filters
+    sourceRowKeys.current = rowKeys
     const next = new LocalSource(shown, order, shown.cutCells, shown.cut), place = new Int32Array(rows)
     for (let row = 0; row < rows; row++) place[next.rowOf(row)] = row
     sourceRef.current = next
+    let mapRow: (row: number) => number
+    if (sameTable) {
+      mapRow = row => row < 0 || row >= rows ? -1 : place[old.rowOf(row)]
+    } else if (oldKeys && rowKeys) {
+      const destByKey = new Map<string, number>()
+      for (let drawn = 0; drawn < rows; drawn++) {
+        const key = rowKeys[tableRow(next, drawn)]
+        if (key !== undefined && !destByKey.has(key)) destByKey.set(key, drawn)
+      }
+      mapRow = row => {
+        if (row < 0 || row >= old.table.rows.length) return -1
+        const key = oldKeys[tableRow(old, row)]
+        return key === undefined ? -1 : (destByKey.get(key) ?? -1)
+      }
+    } else {
+      mapRow = row => row < 0 || row >= rows ? -1 : row
+    }
     // A filter keeps the selection where it was on screen, held to the rows left (remapSelection at the next mount does the same),
     // and resets scroll to the top so a narrowed result is never stranded below its new height.
-    view.swap(next, localDescriptor(shown, shown.cutCells), row => row < 0 || row >= rows ? -1 : sameTable ? place[old.rowOf(row)] : row, filteredChanged ? { top: 0 } : undefined)
+    view.swap(next, localDescriptor(shown, shown.cutCells), mapRow, filteredChanged ? { top: 0 } : undefined)
     reportActiveRow(next, view.currentSelection())
     if (showSummary) setLocalSummary(computeLocalSummary(next, view.currentSelection()))
-  }, [shown, keys, filters, rows, showSummary, computeLocalSummary])
+  }, [shown, keys, filters, rows, rowKeys, showSummary, computeLocalSummary])
   const sortBy = useCallback((column: number | undefined, descending = false, add = false) =>
     setKeys(current => column === undefined ? unsorted : sortKeysBy(current, column, descending ? 'descending' : 'ascending', add, maxSortKeys, desc => ({ column, descending: desc }))), [setKeys])
   const report = useCallback((what: string, error: unknown) => setNotice({ text: `Could not ${what}: ${error instanceof Error ? error.message : String(error)}`, error: true }), [setNotice])
   const output = useMemo<LiveOutput>(() => {
     const view = () => apiRef.current?.view()
-    const hasRows = () => rows > 0 && columns > 0
+    const visibleCols = (source: LocalSource) => visibleLocalColumnCount(source.table.columns)
+    const hasRows = () => rows > 0 && dataColumns > 0
     return {
       sortable, filterable,
       hasRows, hasSelection: () => hasRows() && !!view()?.currentSelection(),
       hasSingleColumnSelection: () => {
         const source = sourceRef.current, selection = view()?.currentSelection()
-        return !!source && !!selection && isSingleColumnSelection(selection, source.order?.length ?? source.table.rows.length, source.table.columns.length)
+        return !!source && !!selection && isSingleColumnSelection(selection, source.order?.length ?? source.table.rows.length, visibleCols(source))
       },
       activeColumn: () => view()?.currentSelection()?.active.column,
-      columnName: column => bound.columns[column]?.name,
-      canSort: column => sortable && column >= 0 && column < columns,
-      canFilter: column => filterable && column >= 0 && column < columns, sorted: () => keys.length > 0, filtered: () => filters.size > 0,
+      columnName: column => column >= 0 && column < dataColumns ? bound.columns[column]?.name : undefined,
+      canSort: column => sortable && column >= 0 && column < dataColumns,
+      canFilter: column => filterable && column >= 0 && column < dataColumns, sorted: () => keys.length > 0, filtered: () => filters.size > 0,
       // Copy and Save read the shown source's table and order together, never this render's table with a later order: a
       // menu opened before a new table holds this LiveOutput.
       copy: (headers, format, options) => {
         const source = sourceRef.current, selection = view()?.currentSelection()
         if (!source || !selection) return
         const rowCount = source.order?.length ?? source.table.rows.length
-        if (hasOverlappingCopyBlocks(selection, source.table.columns.length, rowCount)) {
+        const colCount = visibleCols(source)
+        if (hasOverlappingCopyBlocks(selection, colCount, rowCount)) {
           setNotice({ text: overlappingSelectionMessage, error: true })
           return
         }
-        const parts = copyPlan(selection, source.table.columns.length)
+        const parts = copyPlan(selection, colCount)
         if (!parts.length) return
         setNotice(undefined)
         const resolvedFormat = format ?? resolveCopyFormat({
           headers,
-          singleCell: isSingleCellSelection(selection, rowCount, source.table.columns.length),
+          singleCell: isSingleCellSelection(selection, rowCount, colCount),
           multiline: settings.getSnapshot().values['queryResults.grid.copyMultiline']
         })
-        if (resolvedFormat === 'sqlIn' && !isSingleColumnSelection(selection, rowCount, source.table.columns.length)) {
+        if (resolvedFormat === 'sqlIn' && !isSingleColumnSelection(selection, rowCount, colCount)) {
           setNotice({ text: 'Select cells from a single column for SQL IN.', error: true })
           return
         }
@@ -287,10 +324,15 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
       canSave: () => preset === 'page',
       save: () => {
         const source = sourceRef.current
-        if (preset !== 'page' || !source || source.table.rows.length === 0 || source.table.columns.length === 0) return
+        const colCount = source ? visibleCols(source) : 0
+        if (preset !== 'page' || !source || source.table.rows.length === 0 || colCount === 0) return
         const { table: shown, order } = source
         setNotice(undefined)
-        void window.varia.saveLocalResults({ suggestedName: (latest.current.suggestedName || latest.current.label || 'Results').slice(0, wire.jobs.suggestedName), columns: shown.columns.map(column => ({ name: column.name, ...column.kind ? { kind: column.kind } : {} })), rows: (order ?? shown.rows.map((_, index) => index)).map(index => [...shown.rows[index]]) })
+        void window.varia.saveLocalResults({
+          suggestedName: (latest.current.suggestedName || latest.current.label || 'Results').slice(0, wire.jobs.suggestedName),
+          columns: shown.columns.slice(0, colCount).map(column => ({ name: column.name, ...column.kind ? { kind: column.kind } : {} })),
+          rows: (order ?? shown.rows.map((_, index) => index)).map(index => shown.rows[index].slice(0, colCount))
+        })
           .then(saved => {
             if (!saved.ok) report('save the rows', saved.error)
             else if (saved.value) setNotice({ text: `Saved ${formatCount(saved.value.rows)} ${plural(saved.value.rows, 'row')} to ${saved.value.fileName}.` })
@@ -299,7 +341,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
       canFind: () => false, find: () => {},
       ...rowKind ? { rows: { kind: rowKind, can: action => !!latest.current.rowActions?.can(action), run: action => latest.current.rowActions?.run(action) } satisfies LiveRowActions } : {}
     }
-  }, [bound, rows, columns, keys, sortable, filterable, filters, setFilter, preset, platform, settings, sortBy, report, setNotice, rowKind])
+  }, [bound, rows, dataColumns, keys, sortable, filterable, filters, setFilter, preset, platform, settings, sortBy, report, setNotice, rowKind])
   const [root, setRoot] = useState<HTMLDivElement | null>(null)
   useEffect(() => root ? registerLiveOutput(root, output) : undefined, [output, root])
   const onApi = useCallback((api: GridShellApi | undefined) => { apiRef.current = api }, [])

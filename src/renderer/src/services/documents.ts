@@ -702,7 +702,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   newQuery(sql = '', name?: string, connectionId: string | null = this.active?.connectionId ?? null, database?: string, unsaved = false, provider?: ProviderId): QueryDocument {
     const conn = connectionId ?? undefined
     const inheritActiveDb = connectionId === undefined || (conn !== undefined && conn === this.active?.connectionId)
-    const db = database ?? (inheritActiveDb ? (this.active?.database || this.defaultDatabase(conn)) : (provider === 'bigquery' ? '' : this.defaultDatabase(conn)))
+    const fallbackDb = conn ? this.defaultDatabase(conn) : (provider === 'bigquery' ? '' : 'master')
+    const db = database ?? (inheritActiveDb ? (this.active?.database || fallbackDb) : (provider === 'bigquery' ? '' : fallbackDb))
     return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, db, conn, unsaved, undefined, undefined, provider)
   }
   /** `eol` is an opened file's line ending: the model takes it, normalizing a file whose line endings were mixed. */
