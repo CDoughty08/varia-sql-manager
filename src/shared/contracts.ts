@@ -54,6 +54,14 @@ import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
 import type {
+  QueryHistoryEntry,
+  QueryHistoryListParams,
+  QueryHistoryListResult,
+  QueryHistoryRecord,
+  QueryHistoryRecordInput,
+  QueryHistoryStatusInfo
+} from './query-history'
+import type {
   SsisPluginEntry,
   SsisPluginProbeToolsResult,
   SsisPluginsInstallInput,
@@ -1848,8 +1856,20 @@ export interface VariaApi {
   /** Whether the main window is minimized or hidden, as main sees it: popouts turn its background throttling off, so the
    *  page's own visibility stays visible then. Sent on each change. */
   onMainWindowHidden(callback: (hidden: boolean) => void): () => void
+  /** Opt-in encrypted local query execution history (main-process owned). */
+  queryHistory?: QueryHistoryApi
   /** SSIS Studio: opaque-handle workspace, trust, OS-encrypted vault, recent list, and host readiness API. */
   ssisStudio?: SsisStudioApi
+}
+
+export interface QueryHistoryApi {
+  list(params?: QueryHistoryListParams): Promise<ApiResult<QueryHistoryListResult>>
+  get(entryId: string): Promise<ApiResult<QueryHistoryRecord | null>>
+  record(input: QueryHistoryRecordInput): Promise<ApiResult<QueryHistoryEntry | null>>
+  togglePin(entryId: string, pinned?: boolean): Promise<ApiResult<QueryHistoryEntry | null>>
+  delete(entryId: string): Promise<ApiResult<boolean>>
+  clear(options?: { readonly keepPinned?: boolean }): Promise<ApiResult<{ readonly deleted: number }>>
+  status(): Promise<ApiResult<QueryHistoryStatusInfo>>
 }
 
 export interface SsisStudioApi {
