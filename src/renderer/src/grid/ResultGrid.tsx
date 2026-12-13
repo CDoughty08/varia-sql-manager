@@ -498,6 +498,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     const dest = targetTabId ?? tabId
     if (dest !== tabId) documents.activate(dest)
     results.focusEntry(dest, target)
+    results.setView(dest, 'results')
     focusResultGrid(rootEl.current?.ownerDocument, dest, target)
   }, [documents, results, tabId])
   const lead: StripLead | undefined = compared && sources?.length === 2 && note === compareNote

@@ -72,16 +72,43 @@ export interface PinnedBaselinesProps {
   readonly onRename?: (resultId: number, label: string) => void | { readonly error?: string } | Promise<void | { readonly error?: string } | unknown>
   readonly onRelease?: (resultId: number) => void | Promise<unknown>
   readonly onReleaseAll?: (resultIds: readonly number[]) => void | Promise<unknown>
+  readonly onFocusFallback?: () => void
 }
 
 /** Dedicated Pinned Baselines section inside the Memory popover: always lists every pinned baseline (at most 8) from
  *  `ResultMemoryDetail.baselines` independently of `largest`, with inline Rename, Release, and Release All actions. */
-export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRename, onRelease, onReleaseAll }: PinnedBaselinesProps) {
+export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRename, onRelease, onReleaseAll, onFocusFallback }: PinnedBaselinesProps) {
   const [editingId, setEditingId] = useState<number | null>(null)
   const [draft, setDraft] = useState('')
   const [renameError, setRenameError] = useState<string | undefined>()
   const renameButtonsRef = useRef(new Map<number, HTMLButtonElement>())
+  const releaseButtonsRef = useRef(new Map<number, HTMLButtonElement>())
+  const releaseAllRef = useRef<HTMLButtonElement>(null)
+  const pendingFocusRef = useRef<{ readonly kind: 'row'; readonly removedId: number; readonly candidates: readonly number[] } | { readonly kind: 'all' } | null>(null)
   const tabIndex = pinned ? undefined : -1
+
+  useLayoutEffect(() => {
+    const pending = pendingFocusRef.current
+    if (!pending) return
+    if (pending.kind === 'row') {
+      const removed = releaseButtonsRef.current.get(pending.removedId)
+      if (removed && removed.isConnected && !removed.disabled) return
+      pendingFocusRef.current = null
+      for (const id of pending.candidates) {
+        const next = releaseButtonsRef.current.get(id)
+        if (next && next.isConnected && !next.disabled) { next.focus({ preventScroll: true }); return }
+      }
+      if (releaseAllRef.current && releaseAllRef.current.isConnected && !releaseAllRef.current.disabled) {
+        releaseAllRef.current.focus({ preventScroll: true })
+        return
+      }
+      onFocusFallback?.()
+      return
+    }
+    if (releaseAllRef.current && releaseAllRef.current.isConnected && !releaseAllRef.current.disabled) return
+    pendingFocusRef.current = null
+    onFocusFallback?.()
+  }, [baselines, onFocusFallback])
 
   if (baselines.length === 0) return null
 
@@ -96,6 +123,7 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
   const commitEdit = async (resultId: number) => {
     const trimmed = draft.trim()
     setEditingId(null)
+    restoreFocus(resultId)
     if (trimmed && onRename) {
       const outcome = await onRename(resultId, trimmed)
       if (outcome && typeof outcome === 'object' && 'error' in outcome && typeof outcome.error === 'string' && outcome.error) {
@@ -104,7 +132,24 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
         setRenameError(undefined)
       }
     }
-    restoreFocus(resultId)
+  }
+  const handleRelease = (resultId: number) => {
+    setRenameError(undefined)
+    const button = releaseButtonsRef.current.get(resultId)
+    if (button && button.ownerDocument.activeElement === button) {
+      const ids = baselines.map(b => b.resultId)
+      const at = ids.indexOf(resultId)
+      const candidates = at === -1 ? [] : [...ids.slice(at + 1), ...ids.slice(0, at).reverse()]
+      pendingFocusRef.current = { kind: 'row', removedId: resultId, candidates }
+    }
+    void onRelease?.(resultId)
+  }
+  const handleReleaseAll = () => {
+    setRenameError(undefined)
+    if (releaseAllRef.current && releaseAllRef.current.ownerDocument.activeElement === releaseAllRef.current) {
+      pendingFocusRef.current = { kind: 'all' }
+    }
+    void onReleaseAll?.(baselines.map(b => b.resultId))
   }
 
   return <div className="memory-group memory-baselines-group">
@@ -112,7 +157,7 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
       <span className="memory-baselines-title"><Icon name="pin" /><span>Pinned baselines</span></span>
       <span className="memory-group-aside">
         {usage && <span>{usage}</span>}
-        {onReleaseAll && <button type="button" className="memory-close-all" tabIndex={tabIndex} onClick={() => { setRenameError(undefined); void onReleaseAll(baselines.map(b => b.resultId)) }}>Release all</button>}
+        {onReleaseAll && <button ref={releaseAllRef} type="button" className="memory-close-all" tabIndex={tabIndex} onClick={handleReleaseAll}>Release all</button>}
       </span>
     </h4>
     <ul className="memory-baselines" aria-label="Pinned baselines">
@@ -141,13 +186,14 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
             <span className="memory-baseline-actions">
               {onRename && <button ref={node => { if (node) renameButtonsRef.current.set(row.resultId, node); else renameButtonsRef.current.delete(row.resultId) }}
                 type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Rename baseline ${row.label}`} title={`Rename ${row.label}`} onClick={() => startEdit(row)}><Icon name="edit" /></button>}
-              {onRelease && <button type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Release baseline ${row.label}`} title={`Release ${row.label} to free memory`} onClick={() => { setRenameError(undefined); void onRelease(row.resultId) }}><Icon name="close" /></button>}
+              {onRelease && <button ref={node => { if (node) releaseButtonsRef.current.set(row.resultId, node); else releaseButtonsRef.current.delete(row.resultId) }}
+                type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Release baseline ${row.label}`} title={`Release ${row.label} to free memory`} onClick={() => handleRelease(row.resultId)}><Icon name="close" /></button>}
             </span>
           </>}
         </li>
       })}
     </ul>
-    {renameError && <p className="memory-baseline-error" role="status">{renameError}</p>}
+    <p className={renameError ? 'memory-baseline-error' : 'visually-hidden'} role="status">{renameError ?? ''}</p>
   </div>
 }
 
@@ -251,7 +297,7 @@ export function NerdDetails({ model, pinned = true, targets, onRemove, canCloseA
       </ul>}
     </div>
     {!hideBaselines && <PinnedBaselinesSection baselines={model.baselines} usage={model.baselineUsage} pinned={pinned}
-      onRename={onRenameBaseline} onRelease={onReleaseBaseline} onReleaseAll={onReleaseAllBaselines} />}
+      onRename={onRenameBaseline} onRelease={onReleaseBaseline} onReleaseAll={onReleaseAllBaselines} onFocusFallback={onFocusFallback} />}
     <div className="memory-group">
       <h4>Codec<span className="memory-group-aside">{model.codecOn ? 'since start' : 'off'}</span></h4>
       <Counters counters={model.counters} label="Codec counters" />

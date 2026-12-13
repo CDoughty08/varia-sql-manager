@@ -118,6 +118,18 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     view?.addEventListener('blur', blur)
     return () => { doc.removeEventListener('pointerdown', press, true); view?.removeEventListener('blur', blur) }
   }, [compare])
+  useEffect(() => {
+    if (!host) return
+    const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) compare.closePinPicker() })
+    return () => adoption.dispose()
+  }, [compare, host])
+
+  const leave = (event: FocusEvent<HTMLFormElement>) => {
+    const to = event.relatedTarget as Element | null
+    if (!to || event.currentTarget.contains(to) || to.closest('[role="dialog"]')) return
+    if (to.closest('.results-pin-baseline') && home.current?.closest('[data-pane]')?.contains(to)) return
+    compare.closePinPicker()
+  }
 
   const dismiss = () => {
     const element = home.current
@@ -146,6 +158,7 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
     {host && createPortal(<form ref={card} className="state-chip-popover pin-baseline-popover" role="dialog" aria-label="Pin as Baseline" aria-busy={pinning || undefined}
       style={place ?? { visibility: 'hidden' }}
       onKeyDown={event => { trapFocus(event); if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss() } }}
+      onBlur={leave}
       onSubmit={event => { event.preventDefault(); void submit() }}>
       <div className="compare-head">
         <h2>Pin as Baseline</h2>
@@ -216,7 +229,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
   const remoteOtherTabs = active ? compare.remoteOtherTabTargetsOf(tabId, active.key) : []
   const totalTargets = targets.length + baselineTargets.length + otherTabTargets.length
   const queryText = filter.trim().toLowerCase()
-  const showSearch = totalTargets > 8
+  const showSearch = totalTargets + remoteOtherTabs.length > 8
   const shownTargets = showSearch && queryText
     ? targets.filter(target => {
       const tMeta = targetOfEntry(tab, target.entry)
@@ -230,7 +243,10 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
   const shownOtherTabs = showSearch && queryText
     ? otherTabTargets.filter(target => `${target.tabName} ${entryName(target.entry)}`.toLowerCase().includes(queryText))
     : otherTabTargets
-  const shownCount = shownTargets.length + shownBaselines.length + shownOtherTabs.length
+  const shownRemoteOtherTabs = showSearch && queryText
+    ? remoteOtherTabs.filter(target => `${target.tabName} ${entryName(target.entry)}`.toLowerCase().includes(queryText))
+    : remoteOtherTabs
+  const shownCount = shownTargets.length + shownBaselines.length + shownOtherTabs.length + shownRemoteOtherTabs.length
   const sides = compare.sidesOf(tabId)
   const running = !!sides && !!picker && compare.isRunning(tabId, sides.oldSide.id, sides.newSide.id)
   const shown = sides && picker ? compare.existing(tabId, sides.oldSide.id, sides.newSide.id) : undefined
@@ -294,7 +310,12 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
       const left = (drawn.get(tabId) ?? 1) - 1
       if (left > 0) drawn.set(tabId, left)
       else drawn.delete(tabId)
-      queueMicrotask(() => { if (!drawn.has(tabId)) compare.close(tabId) })
+      queueMicrotask(() => {
+        if (!drawn.has(tabId)) {
+          compare.close(tabId)
+          if (compare.getSnapshot().pinPicker?.tabId === tabId) compare.closePinPicker()
+        }
+      })
     }
   }, [compare, tabId])
 
@@ -368,13 +389,13 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
     renameCommittedRef.current = true
     const trimmed = renameDraft.trim()
     setRenamingId(null)
+    if (restoreFocus) {
+      queueMicrotask(() => baselineRenameButtonsRef.current.get(resultId)?.focus({ preventScroll: true }))
+    }
     if (trimmed) {
       const outcome = await compare.renameBaseline(resultId, trimmed)
       if ('error' in outcome) setStatusError(outcome.error)
       else setStatusError(undefined)
-    }
-    if (restoreFocus) {
-      queueMicrotask(() => baselineRenameButtonsRef.current.get(resultId)?.focus({ preventScroll: true }))
     }
   }
   const keyDown = (event: KeyboardEvent<HTMLFormElement>) => {
@@ -457,7 +478,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
         </label>}
         {list && <fieldset className="compare-targets">
           <legend className="visually-hidden">Compare {name} with</legend>
-          {shownCount === 0 && remoteOtherTabs.length === 0 ? <p className="compare-note">No matching results.</p> : <>
+          {shownCount === 0 ? <p className="compare-note">No matching results.</p> : <>
             {shownTargets.length > 0 && <div className="compare-group">
               {hasMultipleGroups && <div className="compare-group-head">This tab</div>}
               {shownTargets.map(target => {
@@ -513,7 +534,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
                 </div>
               })}
             </div>}
-            {(shownOtherTabs.length > 0 || remoteOtherTabs.length > 0) && <div className="compare-group">
+            {(shownOtherTabs.length > 0 || shownRemoteOtherTabs.length > 0) && <div className="compare-group">
               <div className="compare-group-head">Open Results from Other Tabs</div>
               {shownOtherTabs.map(target => {
                 const paired = target.pairing.pairs.length, all = paired + target.pairing.oldOnly.length + target.pairing.newOnly.length
@@ -529,26 +550,27 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
                   </span>
                 </label>
               })}
-              {remoteOtherTabs.map(target => {
+              {shownRemoteOtherTabs.map(target => {
                 const cleanTab = target.tabName.replace(/\.sql$/i, '')
                 const busy = loadingRemote === target.id
                 const expired = typeof results.isExpired === 'function' && results.isExpired(target.tabId, target.entry.key)
+                const needsRoom = !expired && typeof results.loadNeedsRoom === 'function' && results.loadNeedsRoom(target.tabId, target.entry.key)
                 return <div key={target.id} className="compare-target compare-target-remote" aria-disabled="true">
                   <span className="compare-target-body">
                     <span className="compare-target-name" title={`${cleanTab} · ${entryName(target.entry)}`}>{cleanTab} · {entryName(target.entry)}</span>
                     <span className="compare-target-meta">
-                      <span className="compare-chip">{expired ? 'Expired in BigQuery' : 'Windowed BigQuery'}</span>
-                      <button type="button" className="compare-load-remote" disabled={busy || expired}
-                        title={expired ? 'BigQuery no longer keeps this result. Re-run its query in that tab.' : undefined}
+                      <span className="compare-chip">{expired ? 'Expired in BigQuery' : needsRoom ? 'Exceeds free memory' : 'Windowed BigQuery'}</span>
+                      <button type="button" className="compare-load-remote" disabled={busy || expired || needsRoom}
+                        title={expired ? 'BigQuery no longer keeps this result. Re-run its query in that tab.' : needsRoom ? 'Projected size exceeds free result memory. Close other results first.' : undefined}
                         onClick={() => {
-                          if (typeof results.loadIntoMemory !== 'function' || expired) return
+                          if (typeof results.loadIntoMemory !== 'function' || expired || needsRoom) return
                           setStatusError(undefined)
                           setLoadingRemote(target.id)
-                          void results.loadIntoMemory(target.tabId, target.entry.key).then(refused => {
+                          void results.loadIntoMemory(target.tabId, target.entry.key, { returnFailure: true }).then(refused => {
                             if (typeof refused === 'string' && refused) setStatusError(refused)
                           }).finally(() => setLoadingRemote(current => current === target.id ? null : current))
                         }}>
-                        {expired ? 'Expired in BigQuery' : busy ? 'Loading…' : 'Load result into memory first'}
+                        {expired ? 'Expired in BigQuery' : needsRoom ? 'Not enough free memory' : busy ? 'Loading…' : 'Load result into memory first'}
                       </button>
                     </span>
                   </span>

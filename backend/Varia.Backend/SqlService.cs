@@ -777,7 +777,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.endIdleSessions" => await bigQuery.EndIdleSessionsAsync(Read<BigQueryEndIdleArgs>(parameters, json), Token(context)),
         "bigquery.cancelJobs" => await bigQuery.CancelJobsAsync(Read<BigQueryCancelJobsArgs>(parameters, json), Token(context)),
         "results.close" => CloseResults(Read<ResultsCloseArgs>(parameters, json)),
-        "results.pinBaseline" => PinBaseline(Read<ResultsPinBaselineArgs>(parameters, json)),
+        "results.pinBaseline" => PinBaseline(Read<ResultsPinBaselineArgs>(parameters, json), context),
         "results.unpinBaseline" => UnpinBaseline(Read<ResultsUnpinBaselineArgs>(parameters, json)),
         "results.renameBaseline" => RenameBaseline(Read<ResultsRenameBaselineArgs>(parameters, json)),
         "results.visibility" => SetVisibility(Read<ResultsVisibilityArgs>(parameters, json)),
@@ -3862,12 +3862,22 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         return new ResultsCloseResult(closed, store.UsedBytes);
     }
 
-    private ResultsPinBaselineResult PinBaseline(ResultsPinBaselineArgs args)
+    private ResultsPinBaselineResult PinBaseline(ResultsPinBaselineArgs args, RequestContext? context = null)
     {
         if (args.ResultId == 0 || args.Generation <= 0)
             throw new RequestException("INVALID_PARAMS", "A result ID and generation are required.");
         var source = Stored(store.Find(args.ResultId) ?? throw Unavailable(args.ResultId));
         var baseline = store.PinBaseline(source, out var info, args.Label);
+        void Release()
+        {
+            if (store.UnpinBaseline(baseline.ResultId))
+            {
+                visibility.Forget([baseline.ResultId]);
+                lock (memoryGate) detailPending = true;
+                ReportMemory();
+            }
+        }
+        if (context is not null) context.Unsent = context.Dropped = Release;
         lock (memoryGate) detailPending = true;
         ReportMemory();
         return new ResultsPinBaselineResult(baseline.Describe(), info.Label, info.CreatedAt, info.SourceResultId, store.BaselineUsedBytes, store.BaselineBytes);

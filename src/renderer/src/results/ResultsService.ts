@@ -1158,7 +1158,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    * here after the run ended (a run's own stop once it finishes); the summary settles it, loaded or windowed again, and its
    * messages join the run's. Returns why it cannot start, or undefined.
    */
-  async loadIntoMemory(tabId: string, key: EntryKey): Promise<string | undefined> {
+  async loadIntoMemory(tabId: string, key: EntryKey, o?: { readonly returnFailure?: boolean }): Promise<string | undefined> {
     const run = this.runs.get(tabId), set = run?.entries.get(key)
     if (!run || !set || !this.api.remoteQuery || this.disposed) return undefined
     if (this.expiredSets.has(set)) return expiredRefusal
@@ -1194,7 +1194,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       this.addMessage(tabId, refusal, 'error')
       this.announce(tabId, refusal)
     }
-    return undefined
+    return o?.returnFailure ? refusal : undefined
   }
 
   /** Whether Load into memory can start for this entry: a windowed BigQuery result whose run has finished, not loading,

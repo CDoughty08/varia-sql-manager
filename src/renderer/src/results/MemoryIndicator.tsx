@@ -169,7 +169,7 @@ function OpenNerdBody({ memory, pinned, onFocusFallback }: { memory: MemoryUsage
 
 const baselineStateLabels = { raw: 'Raw', partial: 'Partly packed', packed: 'Packed', unpacking: 'Unpacking' } as const
 
-function MemoryBaselines({ memory, pinned }: { memory: MemoryUsage; pinned: boolean }) {
+function MemoryBaselines({ memory, pinned, onFocusFallback }: { memory: MemoryUsage; pinned: boolean; onFocusFallback: () => void }) {
   const { compare } = useWorkbench()
   const [released, setReleased] = useState<ReadonlySet<string>>(() => new Set())
   const [renamed, setRenamed] = useState<ReadonlyMap<string, string>>(() => new Map())
@@ -223,7 +223,7 @@ function MemoryBaselines({ memory, pinned }: { memory: MemoryUsage; pinned: bool
       })
     }
   }
-  return <PinnedBaselinesSection baselines={rows} usage={usage} pinned={pinned}
+  return <PinnedBaselinesSection baselines={rows} usage={usage} pinned={pinned} onFocusFallback={onFocusFallback}
     onRename={compare && typeof compare.renameBaseline === 'function' ? onRename : undefined}
     onRelease={compare && typeof compare.unpinBaseline === 'function' ? onRelease : undefined}
     onReleaseAll={compare && typeof compare.unpinAllBaselines === 'function' ? onReleaseAll : undefined} />
@@ -328,7 +328,7 @@ export default function MemoryIndicator() {
       }} />}
       <div className="memory-heading"><h2 id={heading}>Memory usage</h2><span>SQL backend</span></div>
       {readings.map(item => <MemoryRow key={item.feature} item={item} />)}
-      {open && <MemoryBaselines memory={resultUsage} pinned={mode === 'pinned'} />}
+      {open && <MemoryBaselines memory={resultUsage} pinned={mode === 'pinned'} onFocusFallback={focusPanelHeader} />}
       {open && <NerdSection memory={resultUsage} service={resultMemory} pinned={mode === 'pinned'} onFocusFallback={focusPanelHeader} />}
       {mode === 'pinned' && <span tabIndex={0} className="visually-hidden" onFocus={event => {
         const from = event.relatedTarget, details = panel.current!, leaving = from === null ? pressed.current : from instanceof Node && details.contains(from)

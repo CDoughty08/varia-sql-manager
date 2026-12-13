@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Varia.Backend;
+using Varia.Backend.Protocol;
 using Varia.Backend.Results;
 
 namespace Varia.Backend.Tests;
@@ -242,5 +243,31 @@ internal static partial class DiffChecks
             && !spareStore.HasSpare(b2.Budget)
             && !spareStore.TryReserveSpare(b2.Budget, 1024),
             $"HasSpare/TryReserveSpare check shared BaselineBudget.UsedBytes across baselines: used={spareStore.BaselineUsedBytes} limit={spareStore.BaselineBytes}");
+
+        // 9. M1: Unsent / Dropped RequestContext releases the newly pinned baseline and zeroes BaselineCount & BaselineUsedBytes.
+        var dropStore = new ResultStore(1L << 30, 1L << 29) { Packing = PagePacking.Off, SealBytes = 16 * 1024 };
+        using var dropService = new SqlService(dropStore);
+        var dropBudget = dropStore.BeginQuery("drop-tab");
+        var dropSet = Fill(dropStore, dropBudget, 0, [["1", "alpha", "1.00"], ["2", "beta", "2.00"]]);
+        using (var unsentCtx = new RequestContext(1, "results.pinBaseline", RequestLane.Control, 0))
+        {
+            var res = (ResultsPinBaselineResult)dropService.DispatchAsync("results.pinBaseline",
+                JsonSerializer.SerializeToElement(new { resultId = dropSet.ResultId, generation = 1, label = "Unsent" }, HostChecks.Json),
+                HostChecks.Json, unsentCtx).GetAwaiter().GetResult()!;
+            check(dropStore.BaselineCount == 1 && dropStore.BaselineUsedBytes > 0 && unsentCtx.Unsent is not null && unsentCtx.Dropped is not null,
+                "PinBaseline registers Unsent and Dropped cleanup callbacks on RequestContext");
+            unsentCtx.Unsent?.Invoke();
+            check(dropStore.BaselineCount == 0 && dropStore.BaselineUsedBytes == 0 && dropStore.Find(res.Descriptor.ResultId) is null,
+                $"context.Unsent releases leaked baseline and zeroes BaselineBudget: count={dropStore.BaselineCount} used={dropStore.BaselineUsedBytes}");
+        }
+        using (var droppedCtx = new RequestContext(2, "results.pinBaseline", RequestLane.Control, 0))
+        {
+            var res = (ResultsPinBaselineResult)dropService.DispatchAsync("results.pinBaseline",
+                JsonSerializer.SerializeToElement(new { resultId = dropSet.ResultId, generation = 1, label = "Dropped" }, HostChecks.Json),
+                HostChecks.Json, droppedCtx).GetAwaiter().GetResult()!;
+            droppedCtx.Dropped?.Invoke();
+            check(dropStore.BaselineCount == 0 && dropStore.BaselineUsedBytes == 0 && dropStore.Find(res.Descriptor.ResultId) is null,
+                $"context.Dropped releases leaked baseline and zeroes BaselineBudget: count={dropStore.BaselineCount} used={dropStore.BaselineUsedBytes}");
+        }
     }
 }

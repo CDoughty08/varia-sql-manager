@@ -66,11 +66,15 @@ function makeFixture() {
     ok: true,
     value: { resultId: args.resultId, label: args.label.trim() }
   }))
+  const remoteQuery = vi.fn<NonNullable<VariaApi['remoteQuery']>>(async () => ({
+    ok: false, code: 'TOO_LARGE', error: 'Not enough result memory to load this BigQuery result.'
+  }))
   const api = {
     copyResults: vi.fn<VariaApi['copyResults']>(),
     saveResults: vi.fn<VariaApi['saveResults']>(),
     cancelResultsJob: vi.fn<VariaApi['cancelResultsJob']>(),
     onResultsJob: vi.fn<VariaApi['onResultsJob']>(listener => { progress.add(listener); return () => { progress.delete(listener) } }),
+    remoteQuery,
     pinBaseline,
     unpinBaseline,
     renameBaseline
@@ -89,7 +93,7 @@ function makeFixture() {
     void results.finish(tabId, queryId, { summary: summaryOf(sets) })
     return results.getSnapshot()[tabId].sets.map(set => set.key)
   }
-  return { client, api, results, compare, tabNames, loadTab, pinBaseline, unpinBaseline, renameBaseline }
+  return { client, api, results, compare, tabNames, loadTab, pinBaseline, unpinBaseline, renameBaseline, remoteQuery }
 }
 
 describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
@@ -233,7 +237,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     const loadBtn = dialog.querySelector<HTMLButtonElement>('.compare-load-remote')!
     expect(loadBtn.textContent).toBe('Load result into memory first')
     act(() => { loadBtn.click() })
-    expect(loadIntoMemory).toHaveBeenCalledWith('t3', f.results.getSnapshot().t3.sets[0].key)
+    expect(loadIntoMemory).toHaveBeenCalledWith('t3', f.results.getSnapshot().t3.sets[0].key, { returnFailure: true })
 
     // Inline unpin removes the baseline cleanly
     const unpinBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Unpin baseline Release 1.0"]')!
@@ -399,10 +403,11 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     await f.compare.pinBaseline('t1', k1, 'Orig')
     f.compare.open('t1', k1)
 
-    const loadIntoMemory = vi.fn(async () => 'Not enough result memory to load this BigQuery result.')
-    const isExpired = vi.fn(() => false)
-    ;(f.results as unknown as { loadIntoMemory: typeof loadIntoMemory; isExpired: typeof isExpired }).loadIntoMemory = loadIntoMemory
-    ;(f.results as unknown as { isExpired: typeof isExpired }).isExpired = isExpired
+    // Real ResultsService.loadIntoMemory: default returns undefined on backend error (no double-announce),
+    // while { returnFailure: true } (used by ComparePopover) returns the refusal string!
+    const remoteKey = f.results.getSnapshot().t3.sets[0].key
+    expect(await f.results.loadIntoMemory('t3', remoteKey)).toBeUndefined()
+    expect(f.remoteQuery).toHaveBeenCalledTimes(1)
 
     const workbench = { results: f.results, compare: f.compare } as unknown as Workbench
     const container = document.createElement('div')
@@ -443,13 +448,15 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     expect(f.renameBaseline).toHaveBeenCalledTimes(1)
     expect(dialog.querySelector('[role="status"]')?.textContent).toContain('Duplicate baseline name.')
 
-    // H4: Clicking Load result into memory surfaces refusal message in status
+    // H1/H4: Clicking Load result into memory calls REAL ResultsService.loadIntoMemory({ returnFailure: true })
+    // and surfaces backend TOO_LARGE error in the popover status region
     const loadBtn = dialog.querySelector<HTMLButtonElement>('.compare-load-remote')!
     await act(async () => { loadBtn.click(); await new Promise(resolve => setTimeout(resolve, 0)) })
-    expect(dialog.querySelector('[role="status"]')?.textContent).toContain('Not enough result memory')
+    expect(f.remoteQuery).toHaveBeenCalledTimes(2)
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain('Not enough result memory to load this BigQuery result.')
 
-    // H4: Expired remote target disables the button and labels it Expired in BigQuery
-    isExpired.mockReturnValue(true)
+    // H1/H4: Marking the remote target expired via real ResultsService.markExpired disables and labels it Expired in BigQuery
+    act(() => { f.results.markExpired('t3', remoteKey) })
     draw()
     const expiredBtn = dialog.querySelector<HTMLButtonElement>('.compare-load-remote')!
     expect(expiredBtn.disabled).toBe(true)
