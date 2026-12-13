@@ -69,6 +69,7 @@ import { WorkspaceService, withSqlWorkspace } from '../services/workspace'
 import { workspaceContribution } from '../contributions/workspace'
 import { SsisStudioService } from '../ssis-studio/SsisStudioService'
 import { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
+import { SsisDbStudioBridge } from '../ssis-studio/services/ssisdb-bridge'
 import { ssisStudioContribution } from '../contributions/ssis-studio'
 import { EditorGroupService } from '../services/editor-groups'
 import { ExplorerService } from '../explorer/ExplorerService'
@@ -302,6 +303,8 @@ export interface Workbench extends Disposable {
   readonly ssisStudio: SsisStudioService
   /** Durable SSIS Studio document tab list and per-surface session stores (survives React unmount). */
   readonly ssisDocuments: SsisDocumentService
+  /** Deep link & Heat Map telemetry bridge between SSISDB runs/comparisons and SSIS Studio. */
+  readonly ssisDbBridge: SsisDbStudioBridge
   /** Object Explorer's tree: its nodes, loads, selection, and context keys. */
   readonly explorer: ExplorerService
   /** Object Explorer's live status chips: one background live view per connected server while the pane shows. */
@@ -810,6 +813,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }
   })
   const ssisPlaces = new SsisPlacesService({ api })
+  const ssisDbBridge = new SsisDbStudioBridge({ ssisStudio, workspace, api })
   const operations = new SsisOperationsService({
     api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
     focus: id => focusLater(() => findInWindows(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)?.focus())
@@ -1216,6 +1220,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     workspace,
     ssisStudio,
     ssisDocuments,
+    ssisDbBridge,
     explorer,
     explorerStatus,
     ssisTree,
@@ -1342,6 +1347,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       objectSearch.dispose()
       operations.dispose()
       ssisPlaces.dispose()
+      ssisDbBridge.dispose()
       ssisWatched.dispose()
       jobHistory.dispose()
       jobActivity.dispose()

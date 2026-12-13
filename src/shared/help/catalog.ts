@@ -169,7 +169,8 @@ export const guideCatalog = {
       { id: 'ssis.newEnvironment', context: 'workbench' },
       { id: 'ssis.cloneEnvironment', context: 'workbench' },
       { id: 'ssis.editParameterBinding', context: 'workbench' },
-      { id: 'ssis.executePackage', context: 'workbench' }
+      { id: 'ssis.executePackage', context: 'workbench' },
+      { id: 'ssis.compareExecutions', context: 'workbench' }
     ],
     settings: ['ssisStudio.enabled'],
     gestures: ['ssisLibrary.insertCopy'],
@@ -186,7 +187,9 @@ export const guideCatalog = {
       'src/renderer/src/ssis/SsisEnvironmentEditor.tsx',
       'src/renderer/src/ssis/SsisExecutePackage.tsx',
       'src/renderer/src/ssis/SsisExecutePackageService.ts',
+      'src/renderer/src/ssis/SsisExecutionCompare.tsx',
       'src/renderer/src/ssis/SsisPropertiesService.ts',
+      'src/shared/ssis/execution-compare.ts',
       'src/shared/ssis/presets.ts',
       'src/main/ssis-presets-store.ts',
       'src/renderer/src/help/SsisGuideVisuals.tsx',

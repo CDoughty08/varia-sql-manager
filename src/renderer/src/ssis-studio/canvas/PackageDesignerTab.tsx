@@ -125,6 +125,7 @@ export interface SsisPackageNavigationRequest {
   readonly dataFlowTaskId?: string
   readonly nodeId?: string
   readonly openEditor?: boolean
+  readonly openTimeline?: boolean
 }
 
 export interface PackageDesignerTabProps {
@@ -432,8 +433,14 @@ export default function PackageDesignerTab({
     setSubTab(navigationRequest.subTab)
     if (navigationRequest.subTab === 'dataFlow') {
       const dfTasks = collectDataFlowTasks(model.executables, model.eventHandlers)
-      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
-      const resolvedDfId = navigationRequest.dataFlowTaskId
+      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').replace(/^\\+|\\+$/g, '').toLowerCase()
+      const resolvedDfId = (navigationRequest.dataFlowTaskId
+        ? dfTasks.find(t => {
+            const want = norm(navigationRequest.dataFlowTaskId!)
+            return norm(t.id) === want || norm(t.dtsId) === want || norm(t.refId) === want || norm(t.objectName) === want
+          })?.id
+        : undefined)
+        ?? navigationRequest.dataFlowTaskId
         ?? (navigationRequest.nodeId
           ? dfTasks.find(t => {
               const ref = norm(t.refId || '')
@@ -451,7 +458,7 @@ export default function PackageDesignerTab({
         }))
       }
     } else if (navigationRequest.subTab === 'controlFlow' && navigationRequest.nodeId) {
-      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
+      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').replace(/^\\+|\\+$/g, '').toLowerCase()
       const wanted = norm(navigationRequest.nodeId)
       const findExec = (list: readonly SsisExecutableDto[]): SsisExecutableDto | undefined => {
         for (const e of list) {
@@ -476,6 +483,10 @@ export default function PackageDesignerTab({
     } else if (navigationRequest.subTab === 'eventHandlers') {
       if (navigationRequest.nodeId) setEhTargetId(navigationRequest.nodeId)
       setEhEventName('OnError')
+    }
+    if (navigationRequest.openTimeline) {
+      setActiveDockTab('timeline')
+      setOutputOpen(true)
     }
   }, [model, navigationRequest])
 
@@ -3483,6 +3494,31 @@ export default function PackageDesignerTab({
       </>}
 
       <div className="ssis-designer-stage">
+        {perfSnapshot?.source === 'ssisdb' && perfSnapshot.executionId !== undefined && heatMapEnabled && (
+          <div className="ssis-ssisdb-overlay-chip" role="region" aria-label={`SSISDB execution ${perfSnapshot.executionId} telemetry overlay`}>
+            <Icon name="graph-line" />
+            <span className="ssis-ssisdb-overlay-label">
+              SSISDB #{perfSnapshot.executionId} · {perfSnapshot.statusLabel}
+            </span>
+            <button
+              type="button"
+              className="ssis-ssisdb-overlay-action"
+              title="Show Execution Gantt Timeline"
+              onClick={() => { setActiveDockTab('timeline'); setOutputOpen(true) }}
+            >
+              Timeline
+            </button>
+            <button
+              type="button"
+              className="ssis-ssisdb-overlay-dismiss"
+              aria-label={`Dismiss SSISDB execution ${perfSnapshot.executionId} overlay`}
+              title="Dismiss SSISDB telemetry overlay"
+              onClick={() => ssisStudio.setPerfSnapshot(packageId, null)}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        )}
         {/* M-02: Keep ControlFlowCanvasView mounted across sub-tab switches so WebGL is never torn down & recreated */}
         <div
           className="ssis-cf-slot-host"

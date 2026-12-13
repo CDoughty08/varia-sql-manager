@@ -46,7 +46,16 @@ export interface SsisPackageState extends PlaceRead<SsisPackageRunsModel> {
   readonly package: string
   readonly grid: GridViewState
 }
-export type SsisPlaceState = SsisRunState | SsisPackageState
+export interface SsisCompareModels {
+  readonly left: SsisExecutionModel
+  readonly right: SsisExecutionModel
+}
+export interface SsisCompareState extends PlaceRead<SsisCompareModels> {
+  readonly kind: 'compare'
+  readonly leftExecutionId: number
+  readonly rightExecutionId: number
+}
+export type SsisPlaceState = SsisRunState | SsisPackageState | SsisCompareState
 export interface SsisPlacesSnapshot { readonly places: Readonly<Record<string, SsisPlaceState>> }
 
 export interface SsisPlacesServiceOptions {
@@ -62,7 +71,7 @@ const retryableCodes: ReadonlySet<ErrorCode> = new Set(['BACKEND_LOST', 'BACKEND
 export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> implements Disposable {
   private readonly newId: () => string
   private readonly now: () => number
-  private readonly requests = new Map<string, string>()
+  private readonly requests = new Map<string, readonly string[]>()
   private disposed = false
 
   constructor(private readonly options: SsisPlacesServiceOptions) {
@@ -74,6 +83,7 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   get(key: string | undefined): SsisPlaceState | undefined { return key === undefined ? undefined : this.getSnapshot().places[key] }
   run(key: string | undefined): SsisRunState | undefined { const state = this.get(key); return state?.kind === 'execution' ? state : undefined }
   package(key: string | undefined): SsisPackageState | undefined { const state = this.get(key); return state?.kind === 'package' ? state : undefined }
+  compare(key: string | undefined): SsisCompareState | undefined { const state = this.get(key); return state?.kind === 'compare' ? state : undefined }
 
   /** A run page shown: read it unless its read is kept (Back to it) on this connection. */
   showRun(key: string, connectionId: string, executionId: number, types: readonly number[] | undefined, source: string | undefined): void {
@@ -94,16 +104,24 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   }
 
 
+  /** A compare page shown: read both executions in parallel unless kept on this connection. */
+  showCompare(key: string, connectionId: string, leftExecutionId: number, rightExecutionId: number): void {
+    const state = this.compare(key)
+    if (state && state.connectionId === connectionId && state.leftExecutionId === leftExecutionId && state.rightExecutionId === rightExecutionId) return
+    this.put({ kind: 'compare', key, connectionId, leftExecutionId, rightExecutionId, loading: false, gone: false })
+    void this.read(key)
+  }
+
   /** Refresh (F5), Retry, a run page's new filters: read once more; the shown model stays until the answer. */
   refresh(key: string, types?: readonly number[], source?: string): void { if (this.get(key)) void this.read(key, types, source) }
 
   /** Reads still going on a connection that went away end, and their pages keep what they showed. */
   stopReads(keys: Iterable<string>): void {
     for (const key of keys) {
-      const requestId = this.requests.get(key)
-      if (!requestId) continue
+      const requestIds = this.requests.get(key)
+      if (!requestIds?.length) continue
       this.requests.delete(key)
-      this.cancel([requestId])
+      this.cancel(requestIds)
       this.patch(key, { loading: false })
     }
   }
@@ -112,7 +130,7 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   keepOnly(keep: ReadonlySet<string>, among: Iterable<string>): void {
     const drop = [...among].filter(key => !keep.has(key) && this.get(key))
     if (!drop.length) return
-    this.cancel(drop.flatMap(key => { const id = this.requests.get(key); this.requests.delete(key); return id ? [id] : [] }))
+    this.cancel(drop.flatMap(key => { const ids = this.requests.get(key); this.requests.delete(key); return ids ? [...ids] : [] }))
     this.publish({ places: Object.fromEntries(Object.entries(this.getSnapshot().places).filter(([key]) => !drop.includes(key))) })
   }
 
@@ -120,9 +138,45 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
     const state = this.get(key)
     if (!state || this.disposed) return
     const previous = this.requests.get(key)
-    if (previous) this.cancel([previous])
+    if (previous?.length) this.cancel(previous)
+    if (state.kind === 'compare') {
+      const leftReqId = this.newId()
+      const rightReqId = this.newId()
+      const pair = [leftReqId, rightReqId] as const
+      this.requests.set(key, pair)
+      this.patch(key, { loading: true })
+      const fetchOne = async (executionId: number, requestId: string) => {
+        try {
+          return await this.options.api.executionSsis({ connectionId: state.connectionId, requestId, executionId })
+        } catch (failure) {
+          return { ok: false as const, error: failure instanceof Error ? failure.message : 'The request failed.' }
+        }
+      }
+      const [leftRes, rightRes] = await Promise.all([
+        fetchOne(state.leftExecutionId, leftReqId),
+        fetchOne(state.rightExecutionId, rightReqId)
+      ])
+      if (this.disposed || this.requests.get(key) !== pair) return
+      this.requests.delete(key)
+      const current = this.get(key)
+      if (!current || current.kind !== 'compare' || current.connectionId !== state.connectionId) return
+      const leftModel = leftRes.ok ? leftRes.value.model : undefined
+      const rightModel = rightRes.ok ? rightRes.value.model : undefined
+      if (leftModel && rightModel && leftModel.overview.id === current.leftExecutionId && rightModel.overview.id === current.rightExecutionId) {
+        this.patch(key, { loading: false, model: { left: leftModel, right: rightModel }, error: undefined, gone: false, loadedAt: this.now() } as Partial<SsisPlaceState>)
+        return
+      }
+      const failedRes = !leftModel ? leftRes : rightRes
+      const error: SsisPlaceError = failedRes.ok
+        ? failedRes.value.error ?? { code: 'BACKEND_ERROR', message: 'The SSIS Catalog sent no answer.', retryable: true }
+        : { code: failedRes.code ?? 'BACKEND_ERROR', message: failedRes.error, retryable: failedRes.code !== undefined && retryableCodes.has(failedRes.code), ...failedRes.details ? { details: failedRes.details } : {} }
+      const gone = goneCodes.has(error.code)
+      this.patch(key, { loading: false, error, gone, ...gone ? { model: undefined, loadedAt: undefined } : {} })
+      return
+    }
     const requestId = this.newId()
-    this.requests.set(key, requestId)
+    const pair = [requestId] as const
+    this.requests.set(key, pair)
     this.patch(key, { loading: true })
     let result: Awaited<ReturnType<VariaApi['executionSsis']>> | Awaited<ReturnType<VariaApi['packageRunsSsis']>>
     try {
@@ -130,7 +184,7 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
         ? await this.options.api.executionSsis({ connectionId: state.connectionId, requestId, executionId: state.executionId, ...types ? { types: [...types] } : {}, ...source ? { source } : {} })
         : await this.options.api.packageRunsSsis({ connectionId: state.connectionId, requestId, folder: state.folder, project: state.project, package: state.package })
     } catch (failure) { result = { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
-    if (this.disposed || this.requests.get(key) !== requestId) return
+    if (this.disposed || this.requests.get(key) !== pair) return
     this.requests.delete(key)
     const current = this.get(key)
     if (!current || current.connectionId !== state.connectionId) return
@@ -153,7 +207,7 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    this.cancel([...this.requests.values()])
+    this.cancel([...this.requests.values()].flatMap(ids => [...ids]))
     this.requests.clear()
     this.clearListeners()
   }

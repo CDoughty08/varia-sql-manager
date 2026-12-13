@@ -299,7 +299,8 @@ export function useSsisDocumentSync({
         subTab: desiredSubTab,
         ...(target.parentTaskId ? { dataFlowTaskId: target.parentTaskId } : {}),
         ...(target.nodeId ? { nodeId: target.nodeId } : {}),
-        ...(nav.openEditor ? { openEditor: true } : {})
+        ...(nav.openEditor ? { openEditor: true } : {}),
+        ...(nav.openTimeline ? { openTimeline: true } : {})
       }
       const solId = target.solutionId ?? ownerSol?.solutionId ?? workspaceRef.current.solutionId
       ssisStudio.openPackage({

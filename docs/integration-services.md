@@ -191,6 +191,35 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
   Database (`EngineEdition = 5`) and Azure SQL Managed Instance (`EngineEdition = 8`) hosting an Azure-SSIS integration
   runtime remain permitted.
 
+## Execution comparison and SSIS Studio deep link
+
+Any two `SSISDB` executions can be compared in place inside the Integration Services document (preserving Back/Forward
+navigation), and any run, failing callout, task timeline row, or comparison row can deep-link directly into SSIS Studio:
+
+- **Compare Two Executions (`ssis.compareExecutions`):** Open from a package's **Run History** (toggle **Select 2 Runs**
+  or `Shift+Click` two bars → **Compare Executions**, or **Compare With…**), from a Run Page (**Compare with Previous
+  Succeeded** or **Compare With…**), from the Operations grid context menu (**Compare With…**), or from the Command
+  Palette (**Integration Services: Compare Executions…**). The comparison view displays:
+  - **Header Delta Strip:** Baseline vs. Target execution IDs, status pills, start times, total duration delta
+    (e.g., `+14.2s / +38%`), environment/server/package summary, **Swap Sides**, **Refresh**, **Copy Comparison Summary**
+    (Markdown), and **Open in SSIS Studio**.
+  - **Parameters & Overrides Diff:** Compares parameter values and sources (`Design Default`, `Literal`, `Environment`,
+    `Runtime Override`). For `sensitive = 1` parameters, Varia never reads or renders plaintext values — sensitive rows
+    show strictly `Sensitive · source changed` or `Sensitive · source unchanged` across both the UI and copied summaries.
+  - **Task Duration Delta Table & Bars:** Matches tasks across runs by executable GUID/`DTSID`, normalized `package_path`,
+    or task name, sorts by largest absolute delta, regressions first, or execution order, renders Calm Pro side-by-side
+    duration bars highlighting regressions vs. improvements, and surfaces status-change badges.
+  - **Data Flow Row-Count Deltas:** Compares `catalog.execution_data_statistics` per Data Flow path (`source → destination`)
+    showing baseline rows, target rows, signed delta, percentage change, and buffer counts.
+- **Open in SSIS Studio (`SsisDbStudioBridge`):** Click **Open in SSIS Studio** from any Run Page header, Failure Callout,
+  Task Timeline row, or Execution Comparison row. When the matching package is open in SSIS Studio, Varia switches to
+  SSIS Studio, activates the matching Control Flow or Data Flow tab, selects and centers the target executable/task by
+  `DTSID` (falling back to normalized path/name), and loads that execution's task durations, outcomes, and Data Flow row
+  counts directly into SSIS Studio's **Performance Heat Map & Parallel Container Gantt Timeline** with a calm floating,
+  dismissible `SSISDB #<execution_id>` indicator chip (zero layout shift). When the package is not open in SSIS Studio,
+  a non-blocking dialog offers **Open Solution or Project…**, **Open Standalone `.dtsx`…**, or **Import from SSISDB or
+  `.ispac`…** and automatically applies the navigation and Heat Map telemetry overlay as soon as the package opens.
+
 ## What the SSIS work builds on
 
 This page records what is known about the catalog that the SSIS work builds on, how it was found out, and the test

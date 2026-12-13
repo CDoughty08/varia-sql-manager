@@ -146,7 +146,7 @@ try {
   await grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^108$/ }) }).locator(gridPart.cell).nth(2).click({ button: 'right' })
   const operationsMenu = menuNamed('Integration Services Operations')
   await expect(operationsMenu).toBeVisible()
-  expect(await menuItemNames(operationsMenu)).toEqual(['Open', 'Stop Operation', 'Copy', 'Copy with Headers', 'Refresh', 'Pause'])
+  expect(await menuItemNames(operationsMenu)).toEqual(['Open', 'Stop Operation', 'Compare With…', 'Copy', 'Copy with Headers', 'Refresh', 'Pause'])
   await operationsMenu.getByRole('menuitem', { name: 'Stop Operation', exact: true }).click()
   const question = frame().getByRole('alertdialog', { name: 'Stop Operation', exact: true })
   await expect(question).toContainText('Stop Daily.dtsx? It stops after its current work.')

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (665)
+## Commands (666)
 
 ### File
 
@@ -503,6 +503,7 @@ keys it uses are listed below.
 | Copy Operations | `ssis.copyOperations` | — | — | — | `activeDocumentIsSsisOperations` | Integration Services Operations context menu › Copy |
 | Copy Operations with Headers | `ssis.copyOperationsWithHeaders` | — | — | — | `activeDocumentIsSsisOperations` | Integration Services Operations context menu › Copy with Headers |
 | Open Execution | `ssis.openExecution` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open |
+| Compare Executions… | `ssis.compareExecutions` | — | — | — | `backendReady && hasConnection` | Integration Services Operations context menu › Compare With… |
 | Go Back | `ssis.goBack` | Alt+Left (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Left (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘[ (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoBack` | — |
 | Go Forward | `ssis.goForward` | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘] (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoForward` | — |
 | Execute Package… | `ssis.executePackage` | — | — | — | `backendReady && (ssisVerbPackageProperties == 'enabled' \|\| activeDocumentIsSsis \|\| activeDocumentIsSsisOperations)` | Object Explorer context menu › Execute… |
@@ -1465,6 +1466,7 @@ Right-click the Integration Services Operations grid (a right-click outside the 
 | --- | --- | --- | --- |
 | `1_operation` | **O**pen | `ssis.openExecution` | Always |
 | `1_operation` | **S**top Operation | `ssis.stopOperation` | Always |
+| `1_operation` | Co**m**pare With… | `ssis.compareExecutions` | Always |
 | `5_copy` | **C**opy | `ssis.copyOperations` | Always |
 | `5_copy` | Copy with **H**eaders | `ssis.copyOperationsWithHeaders` | Always |
 | `8_view` | **R**efresh | `ssis.refreshOperations` | Always |
@@ -1819,7 +1821,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `activeDocumentIsSsisExecute` | boolean | state | The active document is Execute Package for an SSIS Catalog package. |
 | `ssisPackageRunning` | boolean | state | The selected SSIS Catalog package in Object Explorer currently has a running or pending execution. |
 | `activeDocumentIsSsisOperations` | boolean | state | The active document is Integration Services: the catalog's operations, a package's runs or a run's page. |
-| `ssisPlace` | `'list'`, `'package'`, `'execution'`, `''` | state | What the active Integration Services document shows: list, package or execution (empty outside it). |
+| `ssisPlace` | `'list'`, `'package'`, `'execution'`, `'compare'`, `''` | state | What the active Integration Services document shows: list, package, execution or compare (empty outside it). |
 | `ssisCanGoBack` | boolean | state | The active Integration Services document has a place to go Back to. |
 | `ssisCanGoForward` | boolean | state | The active Integration Services document has a place to go Forward to. |
 | `activeDocumentIsJobActivity` | boolean | state | The active document is SQL Server Agent's Job Activity Monitor. |

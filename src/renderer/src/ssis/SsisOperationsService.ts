@@ -380,6 +380,22 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.options.documents.activate(id)
     return id
   }
+  /** Side-by-side comparison of two executions in its connection's document. */
+  openCompare(connectionId: string, leftExecutionId: number, rightExecutionId: number): string {
+    if (!isExecutionId(leftExecutionId) || !isExecutionId(rightExecutionId)) {
+      throw new Error('SSIS execution ids must be positive integers.')
+    }
+    const id = this.ensure(connectionId)
+    this.go(id, { kind: 'compare', leftExecutionId, rightExecutionId })
+    this.options.documents.activate(id)
+    return id
+  }
+  /** Swaps baseline (left) and target (right) executions on the currently shown compare place. */
+  swapCompare(id: string): void {
+    const place = this.place(id)
+    if (!place || place.kind !== 'compare') return
+    this.go(id, { kind: 'compare', leftExecutionId: place.rightExecutionId, rightExecutionId: place.leftExecutionId })
+  }
   private clearPendingLastRun(id: string): void {
     const stop = this.pendingLastRuns.get(id)
     if (!stop) return
@@ -543,6 +559,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.syncLiveExecution(id)
     } else if (place.kind === 'package') {
       this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package)
+    } else if (place.kind === 'compare') {
+      this.options.places.showCompare(place.key, state.connectionId, place.leftExecutionId, place.rightExecutionId)
     }
   }
   /** Refresh (F5): the shown place reads again (the list's live view, or the page's read + live execution view). */
