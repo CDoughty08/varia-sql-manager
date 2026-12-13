@@ -328,7 +328,7 @@ function StartTools({ state, service }: { readonly state: JobDocumentState; read
   </>
 }
 
-/** Confirmation modal when creating a cross-server promoted job on a Production server. */
+/** Confirmation modal when creating or updating a cross-server promoted job on a Production server. */
 function PromoteProductionModal({ state, service }: { readonly state: JobDocumentState; readonly service: JobDocumentService }) {
   const titleId = useId()
   const cancelRef = useRef<HTMLButtonElement>(null)
@@ -338,6 +338,7 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
   if (!open) return null
   const preflight = service.promotePreflight(state.id)
   const warnings = preflight?.warningCount ?? 0
+  const isUpdate = state.promote!.mode === 'update' || !!state.model?.job
   return <div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget) service.cancelProductionSave(state.id) }}>
     <div className="modal agent-suspend-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
       onKeyDown={event => {
@@ -351,20 +352,20 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
         }
       }}>
       <div className="modal-header">
-        <h2 id={titleId}>Create Job on Production</h2>
+        <h2 id={titleId}>{isUpdate ? 'Update Job on Production' : 'Create Job on Production'}</h2>
       </div>
       <div className="modal-body">
         <p className="agent-suspend-prod-warn" role="note">
-          <Icon name="warning" /><strong>Production destination:</strong> Creating job <strong>{state.draft!.name.trim()}</strong> on <strong>{state.server}</strong> (copied from {state.promote!.sourceServer}).
+          <Icon name="warning" /><strong>Production destination:</strong> {isUpdate ? 'Updating existing job' : 'Creating job'} <strong>{state.draft!.name.trim()}</strong> on <strong>{state.server}</strong> ({isUpdate ? `from ${state.promote!.sourceServer}` : `copied from ${state.promote!.sourceServer}`}).
         </p>
         <p className="field-note">
-          State on creation: <strong>{state.draft!.enabled ? 'Enabled' : 'Disabled'}</strong> · {state.draft!.steps.steps.length} {state.draft!.steps.steps.length === 1 ? 'step' : 'steps'} · {state.draft!.schedules.filter(s => !s.remove).length} {state.draft!.schedules.filter(s => !s.remove).length === 1 ? 'schedule' : 'schedules'}.
+          State {isUpdate ? 'after save' : 'on creation'}: <strong>{state.draft!.enabled ? 'Enabled' : 'Disabled'}</strong> · {state.draft!.steps.steps.length} {state.draft!.steps.steps.length === 1 ? 'step' : 'steps'} · {state.draft!.schedules.filter(s => !s.remove).length} {state.draft!.schedules.filter(s => !s.remove).length === 1 ? 'schedule' : 'schedules'}.
           {warnings > 0 && ` Destination preflight reported ${warnings} ${warnings === 1 ? 'warning' : 'warnings'}.`}
         </p>
       </div>
       <div className="modal-footer">
         <button ref={cancelRef} type="button" onClick={() => service.cancelProductionSave(state.id)}>Cancel</button>
-        <button ref={confirmRef} type="button" className="danger" onClick={() => void service.confirmProductionSave(state.id)}>Create on Production</button>
+        <button ref={confirmRef} type="button" className="danger" onClick={() => void service.confirmProductionSave(state.id)}>{isUpdate ? 'Update on Production' : 'Create on Production'}</button>
       </div>
     </div>
   </div>
@@ -478,13 +479,15 @@ export default function JobDocument({ documentId }: { documentId: string }) {
     {state.row && <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{rowLinked && rowAt ? jobDocuments.rowPaused(state.id) ? createSeveralText.editorPaused(rowAt) : createSeveralText.editorBanner(rowAt) : createSeveralText.editorOrphan}</span>
       {rowLinked && <button type="button" className="link-button" onClick={() => jobDocuments.backToTable(state.id)}>{createSeveralText.backToTable}</button>}</div>}
     {state.source && !state.row && <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{state.promote
-      ? `Copying "${state.promote.sourceJobName}" from ${state.promote.sourceServer} to ${state.server}. Review Destination Preflight before creating.`
+      ? state.promote.mode === 'update'
+        ? `Updating "${model?.job?.name ?? draft?.name ?? state.promote.sourceJobName}" on ${state.server} from "${state.promote.sourceJobName}" (${state.promote.sourceServer}). Review Destination Preflight before saving.`
+        : `Copying "${state.promote.sourceJobName}" from ${state.promote.sourceServer} to ${state.server}. Review Destination Preflight before creating.`
       : createFromText.banner(state.source.base.name)}</span>
       <button type="button" className="link-button" aria-expanded={!!state.compareOpen} onClick={() => jobDocuments.toggleCompare(state.id)}>{state.compareOpen ? createFromText.compareHide : createFromText.compare}</button></div>}
     {state.source && state.compareOpen && <CopyCompare state={state} service={jobDocuments} />}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.job ? agentJobText.readOnly(model.job.owner) : model.readOnly}</p>}
   </>
-  const header = { title: name, subtitle: state.promote ? `Copy from ${state.promote.sourceServer}` : state.source ? `New Job like ${state.source.base.name}` : model?.job || state.phase !== 'choosing' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
+  const header = { title: name, subtitle: state.promote ? (state.promote.mode === 'update' ? `Update from ${state.promote.sourceServer}` : `Copy from ${state.promote.sourceServer}`) : state.source ? `New Job like ${state.source.base.name}` : model?.job || state.phase !== 'choosing' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
   if (state.phase === 'choosing') return <DocumentFrame id={frameId} {...header} banner={banner} attributes={{ 'data-agent-job': state.id }}>
     <StartPanel state={state} service={jobDocuments} />
   </DocumentFrame>
@@ -518,7 +521,9 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id: jobCopySection,
       title: state.promote ? 'Destination Preflight' : createFromText.section,
       layout: 'flow' as const,
-      problem: problemSections.has('general') || problems.some(problem => problem.severity === 'error'),
+      problem: state.promote
+        ? (problemSections.has('general') || problems.some(problem => problem.severity === 'error'))
+        : (problemSections.has('general') || problems.some(problem => problem.field === 'steps' && problem.severity === 'error')),
       content: <JobCopyChanges state={state} model={model} draft={draft} editable={editable} problems={problems} service={jobDocuments} goTo={goTo} />
     }] : []),
     {

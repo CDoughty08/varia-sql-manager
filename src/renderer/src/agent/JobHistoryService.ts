@@ -26,11 +26,17 @@ export interface JobHistoryState {
   readonly failedOnly: boolean
   /** Analytics & chart window (`20`, `50`, `100`, or `'all'` up to `jobHistoryLimits.maxRuns`). */
   readonly window: JobHistoryWindow
-  /** The newest runs that pass the filter, up to `jobHistoryLimits.maxRuns`; `more` when the job has more. */
+  /** The newest runs that pass the filter, up to the current window's read cap; `more` when the probe holds more. */
   readonly runs: readonly JobHistoryRun[]
   readonly more: boolean
   /** The newest runs whatever the filter (the last read with no filter), for the analytics chart & KPIs. */
   readonly spark: readonly JobHistoryRun[]
+  /** Whether the probe held more unfiltered runs than `spark` read (e.g. > 50 at window 50, or > 1,000 under All). */
+  readonly sparkMore: boolean
+  /** Wall-clock ms when `spark` was last read from an unfiltered All sample (used to label tiles when Failed filter is on). */
+  readonly sparkSampledAt?: number
+  /** True while Failed filter is active and a failed run appeared in `runs` that is not in the last All snapshot (`spark`). */
+  readonly sparkHasNewerFailure?: boolean
   /** A sample has arrived. */
   readonly loaded: boolean
   /** Waiting for the backend to return older failed runs when none of the locally held runs failed and more exist. */
@@ -141,22 +147,28 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       filtering,
       pinned: false,
       runs: nextRuns,
+      sparkHasNewerFailure: failedOnly ? state.sparkHasNewerFailure : undefined,
       selected: nextSelected,
       ...keepSteps ? {} : { steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined }
     })
     this.settling.set(id, 0)
     this.sendArgs(id)
   }
-  /** Switches the Run History analytics window (`20`, `50`, `100`, `'all'`) and re-slices / re-reads from the live table immediately. */
+  /** Switches the Run History analytics window (`20`, `50`, `100`, `'all'`) and re-slices immediately; only re-reads when the held runs do not yet cover the new window. */
   setWindow(id: string, window: JobHistoryWindow): void {
     const state = this.get(id)
     if (!state || state.window === window) return
+    const targetLimit = windowReadLimit(window)
+    const covered = state.failedOnly
+      ? (!state.more || state.runs.length >= targetLimit)
+      : (!state.sparkMore || state.spark.length >= targetLimit)
     const nextRuns = !state.failedOnly && state.spark.length > 0 ? sliceHistoryWindow(state.spark, window) : undefined
+    const nextMore = nextRuns ? (state.sparkMore || state.spark.length > nextRuns.length) : state.more
     this.patch(id, {
       window,
-      ...(nextRuns ? { runs: nextRuns } : {})
+      ...(nextRuns ? { runs: nextRuns, more: nextMore } : {})
     })
-    if (state.loaded) void this.read(id).catch(onUnexpectedError)
+    if (state.loaded && !covered) void this.read(id).catch(onUnexpectedError)
   }
   /** Selects a run clicked in the Duration Bar Chart: if Failed-only is active and that run isn't listed, switches to All first. */
   selectRunFromChart(id: string, key: HistoryRunKey): void {
@@ -167,6 +179,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       this.patch(id, {
         failedOnly: false,
         filtering: undefined,
+        sparkHasNewerFailure: undefined,
         runs: sliceHistoryWindow(state.spark, state.window),
         selected: key,
         pinned: true,
@@ -278,19 +291,19 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     }
   }
 
-  /** After each sample: the runs, the selected run's rows and the usual durations; then the selection follows the newest run unless pinned. */
+  /** After each sample: the runs (bounded to the active window's read cap), the selected run's rows and the usual durations; skips publishing when nothing changed. */
   private async read(id: string): Promise<void> {
     const handle = this.views.get(id)?.handle
-    if (!handle) return
+    const before = this.get(id)
+    if (!handle || !before) return
     const read = (this.reads.get(id) ?? 0) + 1
     this.reads.set(id, read)
-    // Read up to maxRuns in a single in-memory getWindow call (zero extra SQL) so `spark` always holds the full
-    // available history for 20/50/100/All window switching even when the Failed filter is toggled on.
+    const runLimit = windowReadLimit(before.window)
     const [runTable, stepTable, usualTable] = [handle.table(agentHistoryProbe, 0), handle.table(agentHistoryProbe, 1), handle.table(agentHistoryProbe, 3)]
     let runCells: Awaited<ReturnType<typeof cells>>, stepCells: Awaited<ReturnType<typeof cells>>, usualCells: Awaited<ReturnType<typeof cells>>
     try {
       [runCells, stepCells, usualCells] = await Promise.all([
-        cells(runTable, 0, jobHistoryLimits.maxRuns), cells(stepTable, 1, jobHistoryLimits.messageRows), cells(usualTable, 3, historySpec.tables![3].rowCap ?? 1001)
+        cells(runTable, 0, runLimit), cells(stepTable, 1, jobHistoryLimits.messageRows), cells(usualTable, 3, historySpec.tables![3].rowCap ?? 1001)
       ])
     } catch (error) {
       if (this.reads.get(id) !== read || this.disposed || isTransientResultError(error)) return
@@ -300,9 +313,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const state = this.get(id)
     if (this.reads.get(id) !== read || !state || this.disposed) return
     const allRuns = runCells.rows.map(cell => runOf(cell)).filter((run): run is JobHistoryRun => !!run)
-    const runs = sliceHistoryWindow(allRuns, state.window)
+    const slicedRuns = sliceHistoryWindow(allRuns, state.window)
     // After a change of filter: under Failed, a run that did not fail is from a sample taken before, so it is dropped. Under All, the
-    // sparkline waits for a sample with a run that did not fail, or the second one, since only failed runs may be a sample from before.
+    // unfiltered analytics snapshot waits for a sample with a run that did not fail, or the second one, since only failed runs may be from before.
     let sparkReady = !state.failedOnly
     const settling = this.settling.get(id)
     if (settling !== undefined) {
@@ -311,8 +324,20 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       if (state.failedOnly || unfailed || settling >= 1) this.settling.delete(id)
       else { this.settling.set(id, settling + 1); sparkReady = false }
     }
-    const steps = stepCells.rows.map(cell => stepOf(cell))
-    const usual = usualOf(usualCells.rows)
+    const rawSteps = stepCells.rows.map(cell => stepOf(cell))
+    const rawUsual = usualOf(usualCells.rows)
+    // Preserve array/object identity when a live tick brings identical rows so unchanged ticks trigger zero React re-renders.
+    const runs = sameRuns(slicedRuns, state.runs) ? state.runs : slicedRuns
+    const sparkChanged = sparkReady && (!sameRuns(allRuns, state.spark) || state.sparkSampledAt === undefined)
+    const spark = sparkReady ? (sameRuns(allRuns, state.spark) ? state.spark : allRuns) : state.spark
+    const sparkMore = sparkReady ? runCells.total > allRuns.length : state.sparkMore
+    const sparkSampledAt = sparkReady ? (sparkChanged ? Date.now() : state.sparkSampledAt) : state.sparkSampledAt
+    const sparkKeys = state.failedOnly ? new Set(spark.map(item => historyRunKeyText(item.key))) : undefined
+    const sparkHasNewerFailure = state.failedOnly && sparkKeys
+      ? runs.some(run => !sparkKeys.has(historyRunKeyText(run.key)))
+      : undefined
+    const steps = sameSteps(rawSteps, state.steps) ? state.steps : rawSteps
+    const usual = sameUsual(rawUsual, state.usual) ? state.usual : rawUsual
     const listed = (key: HistoryRunKey | undefined) => !!key && runs.some(run => sameRun(run.key, key))
     // Follow the newest run (the running one while the job runs) unless the person picked one that is still listed.
     const keep = state.pinned && listed(state.selected)
@@ -324,7 +349,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const ownRows = !changed && !!state.selected && steps.some(step => step.instance === state.selected!.instance)
     const next: Partial<JobHistoryState> = {
       runs, more: runCells.total > runs.length, loaded: true, filtering: undefined, usual, pinned: keep,
-      ...sparkReady ? { spark: allRuns } : {},
+      ...sparkReady ? { spark, sparkMore, sparkSampledAt, sparkHasNewerFailure: undefined } : { sparkHasNewerFailure },
       ...changed ? { selected, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined } : ownRows ? { steps, stepsFor, stepsCut: stepCells.total > steps.length } : {}
     }
     this.patch(id, next)
@@ -362,11 +387,53 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   private put(id: string, state: JobHistoryState): void { this.publish({ documents: { ...this.getSnapshot().documents, [id]: state } }) }
   private patch(id: string, patch: Partial<JobHistoryState>): void {
     const state = this.get(id)
-    if (state) this.put(id, { ...state, ...patch })
+    if (!state) return
+    let dirty = false
+    for (const key of Object.keys(patch) as (keyof JobHistoryState)[]) {
+      if (!Object.is(state[key], patch[key])) { dirty = true; break }
+    }
+    if (dirty) this.put(id, { ...state, ...patch })
   }
 }
 
-const fresh = (jobId: string): JobHistoryState => ({ jobId, failedOnly: false, window: 50, runs: [], more: false, spark: [], loaded: false, pinned: false, steps: [] })
+/** How many runs to read from the live table for `window`: bounded to max(window, listRuns) unless All is selected. */
+export const windowReadLimit = (window: JobHistoryWindow): number =>
+  window === 'all' ? jobHistoryLimits.maxRuns : Math.max(window, jobHistoryLimits.listRuns)
+
+function sameRuns(a: readonly JobHistoryRun[], b: readonly JobHistoryRun[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!, y = b[i]!
+    if (x.key.instance !== y.key.instance || x.key.job !== y.key.job || x.started !== y.started || x.outcome !== y.outcome || x.seconds !== y.seconds || x.duration !== y.duration || x.message !== y.message || x.tone !== y.tone) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameSteps(a: readonly JobHistoryStep[], b: readonly JobHistoryStep[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!, y = b[i]!
+    if (x.instance !== y.instance || x.stepId !== y.stepId || x.name !== y.name || x.outcome !== y.outcome || x.started !== y.started || x.seconds !== y.seconds || x.duration !== y.duration || x.retries !== y.retries || x.message !== y.message || x.tone !== y.tone) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameUsual(a: JobUsual | undefined, b: JobUsual | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b || a.job !== b.job || a.runs !== b.runs) return false
+  const aKeys = Object.keys(a.bySteps), bKeys = Object.keys(b.bySteps)
+  if (aKeys.length !== bKeys.length) return false
+  for (const key of aKeys) if (a.bySteps[Number(key)] !== b.bySteps[Number(key)]) return false
+  return true
+}
+
+const fresh = (jobId: string): JobHistoryState => ({ jobId, failedOnly: false, window: 50, runs: [], more: false, spark: [], sparkMore: false, loaded: false, pinned: false, steps: [] })
 /** The first `limit` rows of a table as cell texts, with how many it has. */
 async function cells(table: LiveTable | undefined, index: number, limit: number): Promise<{ readonly rows: readonly ((column: string) => string)[]; readonly total: number }> {
   if (!table) return { rows: [], total: 0 }

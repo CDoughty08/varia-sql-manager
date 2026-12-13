@@ -10,7 +10,7 @@ import {
   agentJobFieldLabels, agentJobFieldText, initialAgentJobDraft, notifyLevelLabel, uncategorizedCategory,
   type AgentJobAlert, type AgentJobDocumentModel, type AgentJobDraft, type AgentJobField, type AgentJobOperator, type AgentJobStep, type AgentNotifyLevel
 } from '../actions/agent-job.ts'
-import { scheduleFieldsOf, type AgentScheduleRecord, type JobScheduleEntry } from '../actions/agent-schedule.ts'
+import { initialJobSchedules, scheduleFieldsOf, type AgentScheduleRecord, type JobScheduleEntry } from '../actions/agent-schedule.ts'
 import {
   agentGateOpen, agentLimits, platformSubsystems, stepFlags, subsystems, type AgentPlatform, type SubsystemId
 } from './catalog.ts'
@@ -91,6 +91,10 @@ export interface JobDiffReport {
   readonly alertDifferences: number
   readonly totalDifferences: number
   readonly identical: boolean
+  /** True when either job exceeded `agentLimits.stepsPerJob` (50) and could not be compared whole; `identical` is never true when set. */
+  readonly truncated: boolean
+  readonly leftStepsTruncated: boolean
+  readonly rightStepsTruncated: boolean
 }
 
 const emptyText = '(none)'
@@ -369,6 +373,10 @@ export function diffAgentJobs(left: AgentJobDocumentModel, right: AgentJobDocume
   const schedules = diffSchedules(left.schedules ?? [], right.schedules ?? [])
   const alerts = diffAlerts(left.alerts ?? [], right.alerts ?? [])
 
+  const leftStepsTruncated = !!left.stepsTruncated
+  const rightStepsTruncated = !!right.stepsTruncated
+  const truncated = leftStepsTruncated || rightStepsTruncated
+
   const generalDifferences = general.filter(row => row.changed).length
   const stepDifferences = steps.filter(step => step.status !== 'same').length
   const scheduleDifferences = schedules.filter(sched => sched.status !== 'same').length
@@ -388,7 +396,10 @@ export function diffAgentJobs(left: AgentJobDocumentModel, right: AgentJobDocume
     notificationDifferences,
     alertDifferences,
     totalDifferences,
-    identical: totalDifferences === 0
+    identical: totalDifferences === 0 && !truncated,
+    truncated,
+    leftStepsTruncated,
+    rightStepsTruncated
   }
 }
 
@@ -398,13 +409,20 @@ export function formatJobDiffSummary(
   rightLabel: string,
   diff: JobDiffReport
 ): string {
+  const summaryText = diff.truncated
+    ? diff.totalDifferences === 0
+      ? `Incomplete comparison (steps truncated at ${agentLimits.stepsPerJob}; first ${agentLimits.stepsPerJob} steps match — differences may exist after step ${agentLimits.stepsPerJob})`
+      : `${diff.totalDifferences} ${diff.totalDifferences === 1 ? 'difference' : 'differences'} (steps truncated at ${agentLimits.stepsPerJob}; differences may also exist after step ${agentLimits.stepsPerJob})`
+    : diff.identical
+      ? 'Identical (0 differences)'
+      : `${diff.totalDifferences} ${diff.totalDifferences === 1 ? 'difference' : 'differences'}`
   const lines: string[] = [
     `# SQL Server Agent Job Diff`,
     `Left:  ${leftLabel}`,
     `Right: ${rightLabel}`,
-    `Summary: ${diff.identical ? 'Identical (0 differences)' : `${diff.totalDifferences} ${diff.totalDifferences === 1 ? 'difference' : 'differences'}`}`
+    `Summary: ${summaryText}`
   ]
-  if (diff.identical) return lines.join('\n')
+  if (diff.identical || (diff.truncated && diff.totalDifferences === 0)) return lines.join('\n')
 
   const changedGeneral = diff.general.filter(row => row.changed)
   if (changedGeneral.length > 0) {
@@ -463,6 +481,8 @@ export type PromoteSsisStatus =
   | { readonly state: 'missing'; readonly reason?: string }
 
 export interface PromoteContext {
+  /** Whether this promotion creates a new job on destination (default) or updates an existing job on destination. */
+  readonly mode?: 'create' | 'update'
   readonly sourceConnectionId: string
   readonly sourceServer: string
   readonly sourceEnvironment?: string
@@ -574,6 +594,105 @@ export function buildPromoteDraft(
   return { draft, sourceProxyNames, sourceSsisEnvRefs }
 }
 
+/**
+ * Builds an update draft on an existing `destination` job (`destination.job` present) with `source`'s values applied.
+ * - Keeps destination's `name` (so Save updates this job in place with its `version`/`modified` STALE guard), `enabled`
+ *   state (never silently flipping an existing job's enabled state), and existing `schedules` (never detaching shared schedules).
+ * - Matches source steps to destination steps by name so unchanged/edited steps keep their `from` id for minimal `sp_update_jobstep` plans,
+ *   remaps `proxyId` by proxy name on destination, and records `sourceProxyNames` & `sourceSsisEnvRefs` for Destination Preflight.
+ */
+export function buildPromoteUpdateDraft(
+  source: AgentJobDocumentModel,
+  destination: AgentJobDocumentModel
+): {
+  readonly draft: AgentJobDraft
+  readonly sourceProxyNames: Readonly<Record<string, string>>
+  readonly sourceSsisEnvRefs: Readonly<Record<string, number>>
+} {
+  const from = initialAgentJobDraft(source)
+  const destBase = initialAgentJobDraft(destination)
+  const sourceProxyNames: Record<string, string> = {}
+  const sourceSsisEnvRefs: Record<string, number> = {}
+  const proxiesSupported = agentGateOpen('proxies', destination.platform)
+
+  const usedDestStepIds = new Set<number>()
+  const destStepsByName = destination.steps
+  const steps: readonly AgentStepDraft[] = destination.stepsTruncated
+    ? destBase.steps.steps
+    : from.steps.steps.map(({ from: _from, ...step }) => {
+        const canonical = canonicalSubsystem(step.subsystem)
+        if (canonical === 'SSIS') {
+          const parsed = parseSsisCommand(step.command)
+          if (parsed?.environmentReference !== undefined) sourceSsisEnvRefs[step.key] = parsed.environmentReference
+        }
+        let proxyId = 0
+        if (step.proxyId > 0) {
+          const sourceProxy = source.proxies?.find(item => item.id === step.proxyId)
+          const proxyLabel = sourceProxy?.name ?? `Proxy #${step.proxyId}`
+          sourceProxyNames[step.key] = proxyLabel
+          if (proxiesSupported && destination.proxies) {
+            const matched = destination.proxies.find(item =>
+              item.name.toLowerCase() === proxyLabel.toLowerCase()
+              && item.enabled
+              && item.subsystems.some(sub => canonicalSubsystem(sub) === canonical)
+            )
+            if (matched) proxyId = matched.id
+          }
+        }
+        const matchedDest = destStepsByName.find(cand =>
+          !usedDestStepIds.has(cand.id) && cand.name.trim().toLowerCase() === step.name.trim().toLowerCase()
+        )
+        if (matchedDest) usedDestStepIds.add(matchedDest.id)
+        return {
+          ...step,
+          ...(matchedDest ? { from: matchedDest.id } : {}),
+          subsystem: canonical,
+          proxyId
+        }
+      })
+
+  let owner = destBase.owner
+  if (destination.sysadmin && from.owner.trim()) {
+    if (!destination.owners) {
+      owner = from.owner
+    } else {
+      const matchedOwner = destination.owners.find(candidate => candidate.toLowerCase() === from.owner.toLowerCase())
+      if (matchedOwner) owner = matchedOwner
+    }
+  }
+
+  const matchedCategory = destination.categories.find(cat => cat.toLowerCase() === from.category.toLowerCase())
+  const category = matchedCategory ?? (from.category || uncategorizedCategory)
+
+  const matchOperator = (name: string): string => {
+    if (!name) return ''
+    return destination.operators?.find(op => op.name.toLowerCase() === name.toLowerCase())?.name ?? name
+  }
+
+  const draft: AgentJobDraft = {
+    name: destBase.name,
+    owner,
+    category,
+    description: from.description,
+    enabled: destBase.enabled,
+    emailLevel: from.emailLevel,
+    emailOperator: from.emailLevel ? matchOperator(from.emailOperator) : '',
+    pageLevel: from.pageLevel,
+    pageOperator: from.pageLevel ? matchOperator(from.pageOperator) : '',
+    netSendLevel: from.netSendLevel,
+    netSendOperator: from.netSendLevel ? matchOperator(from.netSendOperator) : '',
+    eventLogLevel: from.eventLogLevel,
+    deleteLevel: from.deleteLevel,
+    removeAlerts: [],
+    steps: destination.stepsTruncated
+      ? destBase.steps
+      : { steps, ...(from.steps.startKey ? { startKey: from.steps.startKey } : {}) },
+    schedules: initialJobSchedules(destination.schedules)
+  }
+
+  return { draft, sourceProxyNames, sourceSsisEnvRefs }
+}
+
 export type PromotePreflightCategory = 'subsystem' | 'platform' | 'name' | 'database' | 'proxy' | 'operator' | 'category' | 'ssis' | 'schedule' | 'alerts'
 export type PromotePreflightSeverity = 'error' | 'warning' | 'info'
 
@@ -653,7 +772,7 @@ export function runPromotePreflight(input: {
   }
   const findings: PromotePreflightFinding[] = []
 
-  // 1. Source truncation check
+  // 1. Source/destination truncation check
   if (context.sourceModel.stepsTruncated) {
     findings.push({
       id: 'source:truncated',
@@ -665,10 +784,26 @@ export function runPromotePreflight(input: {
       remediation: 'Use Script Job as CREATE to copy jobs with more than 50 steps.'
     })
   }
+  if (context.mode === 'update' && destination.stepsTruncated) {
+    findings.push({
+      id: 'destination:truncated',
+      category: 'subsystem',
+      severity: 'error',
+      field: 'steps',
+      title: 'Destination job steps were truncated',
+      message: `The destination job has more than ${agentLimits.stepsPerJob} steps, so its steps cannot be updated here.`,
+      remediation: 'Use Script Job as CREATE or msdb.dbo.sp_update_jobstep in a query window to update jobs with more than 50 steps.'
+    })
+  }
 
-  // 2. Destination job name collision
+  // 2. Destination job name collision (when updating an existing job, its own current name is not a collision)
   const trimmedName = draft.name.trim()
-  if (trimmedName && destination.jobs?.some(existing => existing.trim().toLowerCase() === trimmedName.toLowerCase())) {
+  const ownDestName = context.mode === 'update' ? destination.job?.name.trim().toLowerCase() : undefined
+  if (
+    trimmedName
+    && trimmedName.toLowerCase() !== ownDestName
+    && destination.jobs?.some(existing => existing.trim().toLowerCase() === trimmedName.toLowerCase())
+  ) {
     findings.push({
       id: 'name:collision',
       category: 'name',
@@ -676,7 +811,7 @@ export function runPromotePreflight(input: {
       field: 'name',
       title: `Job "${trimmedName}" already exists on destination`,
       message: `A SQL Server Agent job named "${trimmedName}" already exists on the destination server.`,
-      remediation: 'Rename this draft before creating it, or delete the existing job on destination first.',
+      remediation: 'Rename this draft to create a new copy, or update the existing destination job instead.',
       missingName: trimmedName
     })
   }
@@ -700,7 +835,7 @@ export function runPromotePreflight(input: {
         field: 'steps',
         title: `${stepLabel}: ${stepTypeShort(canonical)} is not supported on ${agentPlatformShortLabels[platform]}`,
         message: `${stepLabel} uses subsystem ${canonical} (${stepTypeShort(canonical)}), which ${platformLabel} cannot run. Supported on ${agentPlatformShortLabels[platform]}: ${allowedByPlatform.join(', ')}.`,
-        remediation: `Convert ${stepLabel} to a supported subsystem (${allowedByPlatform.join(', ')}) or remove the step before saving.`,
+        remediation: `Edit ${stepLabel} to switch to a supported subsystem (${allowedByPlatform.join(', ')}) and rewrite its command, or remove the step before saving.`,
         stepKey: step.key,
         stepNumber,
         missingName: canonical
@@ -763,11 +898,11 @@ export function runPromotePreflight(input: {
         findings.push({
           id: `proxy:missing:${step.key}`,
           category: 'proxy',
-          severity: 'warning',
+          severity: 'error',
           field: 'steps',
           title: `${stepLabel}: proxy "${sourceProxyName}" unavailable on destination`,
-          message: `${detail} Currently defaulted to the SQL Server Agent Service Account.`,
-          remediation: 'Map this step to an active destination proxy, create the proxy on destination, or confirm running as the Agent Service Account.',
+          message: `${detail} Falling back to the SQL Server Agent Service Account requires explicit confirmation to prevent unintended privilege elevation.`,
+          remediation: 'Map this step to an active destination proxy, create the proxy on destination, or explicitly confirm running as the Agent Service Account.',
           stepKey: step.key,
           stepNumber,
           missingName: sourceProxyName

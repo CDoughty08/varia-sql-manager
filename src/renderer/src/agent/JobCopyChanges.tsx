@@ -48,13 +48,17 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
     if (!editable) return null
     if (finding.category === 'name') {
       const next = suggestedPromoteJobName(draft.name, model.jobs ?? [])
-      return <button type="button" onClick={() => service.renamePromoteCollision(state.id)}>Rename to &ldquo;{next}&rdquo;</button>
+      return <>
+        <button type="button" onClick={() => service.renamePromoteCollision(state.id)}>Rename to &ldquo;{next}&rdquo;</button>
+        {!model.job && draft.name.trim() && (
+          <button type="button" onClick={() => service.switchPromoteToUpdate(state.id)}>Update existing &ldquo;{draft.name.trim()}&rdquo;</button>
+        )}
+      </>
     }
     if (finding.category === 'subsystem' && finding.stepKey) {
       const stepKey = finding.stepKey
       return <>
-        <button type="button" onClick={() => service.updateStep(state.id, stepKey, { subsystem: 'TSQL', databaseName: model.databases?.find(db => db.toLowerCase() === 'master') ?? model.databases?.[0] ?? 'master' })}>Convert to T-SQL</button>
-        <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
+        <button type="button" onClick={() => goTo('steps', stepKey)}>Edit step</button>
         <button type="button" className="link-button" onClick={() => service.deleteStepOf(state.id, stepKey)}>Remove step</button>
       </>
     }
@@ -136,7 +140,10 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
       const stepKey = finding.stepKey
       if (finding.id.startsWith('ssis:checking:')) return null
       if (finding.id.startsWith('ssis:missing:')) {
-        return <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Change package</button>
+        return <>
+          <button type="button" onClick={() => void service.recheckPromoteSsis(state.id)}>Re-check package</button>
+          <button type="button" className="link-button" onClick={() => goTo('steps', stepKey)}>Change package</button>
+        </>
       }
       if (finding.id.startsWith('ssis:envref:')) {
         return <>
@@ -168,7 +175,7 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
       </div>
     </div>
     {report.findings.length === 0 ? (
-      <p className="agent-preflight-ok"><Icon name="pass" />All destination compatibility, database, proxy, operator, category, and package checks passed. Ready to Create or Script.</p>
+      <p className="agent-preflight-ok"><Icon name="pass" />All destination compatibility, database, proxy, operator, category, and package checks passed. Ready to {promote.mode === 'update' ? 'Save' : 'Create'} or Script.</p>
     ) : (
       <ul className="agent-preflight-list" aria-label="Preflight findings">
         {report.findings.map(finding => {
@@ -304,6 +311,15 @@ function StepKeys({ state, model, editable, service, goTo, step, at }: Props & {
 function Schedules({ state, draft, editable, service, goTo }: Props) {
   const records = state.source!.model.schedules ?? []
   const crossServer = !!state.promote
+  if (state.promote?.mode === 'update') {
+    return <div role="group" className="agent-copy-group" aria-label={createFromText.schedulesGroup}>
+      <h3>{createFromText.schedulesTitle}</h3>
+      <p className="field-note">
+        Existing schedules on {state.server} are kept while updating this job.{' '}
+        <button type="button" className="link-button" onClick={() => goTo('schedules')}>Edit schedules</button>
+      </p>
+    </div>
+  }
   if (!records.length) return <div role="group" className="agent-copy-group" aria-label={createFromText.schedulesGroup}><h3>{createFromText.schedulesTitle}</h3><p className="field-note">{createFromText.schedulesNone}</p></div>
   return <div role="group" className="agent-copy-group" aria-label={createFromText.schedulesGroup}>
     <h3>{createFromText.schedulesTitle}</h3>

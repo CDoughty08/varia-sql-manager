@@ -65,7 +65,7 @@ export interface JobDiffServiceOptions {
   }
   readonly quickInput: Pick<QuickInputService, 'show' | 'setMessage'>
   readonly notifications?: Pick<NotificationService, 'notify'>
-  readonly onPromote?: (sourceConnectionId: string, sourceJobName: string, destConnectionId: string, sourceModel?: AgentJobDocumentModel) => void
+  readonly onPromote?: (sourceConnectionId: string, sourceJobName: string, destConnectionId: string, sourceModel?: AgentJobDocumentModel, updateDestJobName?: string) => void
   readonly focus?: (id: string) => void
   readonly newId?: () => string
 }
@@ -84,6 +84,22 @@ interface ActiveFlight {
 
 const sameNameGroup = 'Same job on other servers'
 const otherJobsGroup = 'Other jobs on connected Agent servers'
+/** Bounds concurrent New Job describes when the Compare picker scans a large fleet. */
+export const maxPickerDescribeConcurrency = 4
+
+async function mapConcurrent<T, R>(items: readonly T[], limit: number, signal: AbortSignal, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (!signal.aborted) {
+      const idx = next++
+      if (idx >= items.length) return
+      results[idx] = await run(items[idx]!)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
 
 function serverLabelOf(connection: LiveConnection): string {
   return displayText(connection.displayName || connection.server)
@@ -180,10 +196,10 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
       sort: 'grouped',
       matchOnDescription: true,
       items: async signal => {
-        const results = await Promise.all(eligible.map(async conn => ({
+        const results = await mapConcurrent(eligible, maxPickerDescribeConcurrency, signal, async conn => ({
           conn,
           jobs: await this.listJobNames(conn.id, signal)
-        })))
+        }))
         if (signal.aborted) return []
 
         const sameItems: JobCandidatePickItem[] = []
@@ -361,8 +377,17 @@ export class JobDiffService extends SnapshotStore<JobDiffSnapshot> implements Cu
       this.o.notifications?.notify({ severity: 'warning', message: `Reconnect to ${view.left.target.serverLabel} to read the source job.` })
       return
     }
+    const updateExisting = view.right.status === 'ready'
+      && !!view.right.model?.job
+      && view.left.target.jobName.trim().toLowerCase() === view.right.target.jobName.trim().toLowerCase()
     try {
-      this.o.onPromote(leftConn?.id ?? view.left.target.connectionId, view.left.target.jobName, rightConn.id, view.left.model)
+      this.o.onPromote(
+        leftConn?.id ?? view.left.target.connectionId,
+        view.left.target.jobName,
+        rightConn.id,
+        view.left.model,
+        updateExisting ? view.right.target.jobName : undefined
+      )
     } catch (error) {
       this.o.notifications?.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Could not open Copy Job to Server.' })
     }

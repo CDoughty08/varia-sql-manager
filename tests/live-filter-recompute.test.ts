@@ -4,7 +4,7 @@ import { act, createElement, Profiler } from 'react'
 import { createRoot } from 'react-dom/client'
 import BigQueryJobHistory from '../src/renderer/src/bigquery/JobHistory'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
-import AgentJobHistory, { SparkRing } from '../src/renderer/src/agent/JobHistory'
+import AgentJobHistory, { HistoryBarRing } from '../src/renderer/src/agent/JobHistory'
 import { JobHistoryService } from '../src/renderer/src/agent/JobHistoryService'
 import ProcessesPane from '../src/renderer/src/activity/panes/ProcessesPane'
 import { usePendingFilter } from '../src/renderer/src/activity/panes/ResourcePanes'
@@ -310,16 +310,20 @@ describe('Live filter recompute & UI interaction regressions', () => {
     expect(latest).toBe(false)
   })
 
-  it('P11: Agent JobHistory skips re-renders on routine live ticks and SparkRing updates in place without reallocating', async () => {
-    const ring = new SparkRing(14, 2)
-    ring.replace([{ time: 0, values: [10, 12] }, { time: 1, values: [20, 12] }, { time: 2, values: [5, 12] }])
+  it('P11: Agent JobHistory skips re-renders on unchanged 1,000-row live ticks, bounds getWindow by window size, and HistoryBarRing updates in place', async () => {
+    const ring = new HistoryBarRing(1000)
+    const sampleBar = (instance: number, seconds: number) => ({
+      key: { job: '11111111-1111-1111-1111-111111111111', instance }, keyText: `11111111-1111-1111-1111-111111111111:${instance}`,
+      started: '2026-11-01 02:00:00', outcome: 'succeeded' as const, outcomeLabel: 'Succeeded', seconds, duration: '00:00:10', height: 0.5, message: '', label: ''
+    })
+    ring.replace([sampleBar(1, 10), sampleBar(2, 20), sampleBar(3, 5)])
     expect(ring.length).toBe(3)
     expect(ring.revision).toBe(1)
     expect(ring.lastTime).toBe(2)
     expect(ring.value(1, 0)).toBe(20)
     expect(ring.minMax(0, 0, 3)).toEqual([5, 20])
     expect(ring.range(1, 2)).toEqual({ first: 1, count: 2 })
-    ring.replace([{ time: 0, values: [30, 15] }])
+    ring.replace([sampleBar(4, 30)])
     expect(ring.length).toBe(1)
     expect(ring.revision).toBe(2)
     expect(ring.value(0, 0)).toBe(30)
@@ -347,7 +351,7 @@ describe('Live filter recompute & UI interaction regressions', () => {
     const service = { ...fixture.jobDocuments, history } as never
     const workbenchWithTheme = {
       ...fixture,
-      theme: { getSnapshot: () => ({ active: { colors: { 'editor.background': '#1e1e1e', 'editor.foreground': '#d4d4d4' } } }), subscribe: () => () => {} }
+      theme: { getSnapshot: () => ({ active: { colors: { 'editor.background': '#1e1e1e', 'editor.foreground': '#d4d4d4', 'charts.blue': '#3794ff', 'charts.red': '#f14c4c', 'charts.orange': '#d18616', 'charts.gray': '#808080', 'charts.yellow': '#cca700', 'charts.purple': '#b180d7', 'charts.lines': '#444444', 'charts.foreground': '#cccccc' } } }), subscribe: () => () => {} }
     }
     let renders = 0
     const host = document.createElement('div')
@@ -362,18 +366,56 @@ describe('Live filter recompute & UI interaction regressions', () => {
       await settled()
     })
     const handle = live.handles[0] as FakeLiveHandle
-    handle.tables.set(`${agentHistoryProbe}:0`, historyTable(0, [historyRow(0, { runKey: `${jobId}:1`, runDate: '2026-11-01 02:00:00', runOutcome: 'Succeeded', runDuration: '00:01:00' })]))
-    handle.tables.set(`${agentHistoryProbe}:1`, historyTable(1, [historyRow(1, { stepInstance: '1', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded' })]))
-    handle.tables.set(`${agentHistoryProbe}:3`, historyTable(3, [historyRow(3, { usualStep: '0', usualSeconds: '60', usualRuns: '1' })]))
+    const rows1000 = Array.from({ length: 1000 }, (_, i) => historyRow(0, {
+      runKey: `${jobId}:${1000 - i}`,
+      runDate: '2026-11-01 02:00:00',
+      runOutcome: 'Succeeded',
+      runDuration: '00:01:00',
+      runMessage: 'The job succeeded.  The Job was invoked by Schedule 4 (Nightly).  The last step to run was step 1 (Extract).'
+    }))
+    const baseRunTable = historyTable(0, rows1000)
+    const readBytes: { count: number; utf16Bytes: number }[] = []
+    const measuredRunTable = {
+      ...baseRunTable,
+      handle: {
+        getWindow: async (first: number, count: number, opts?: unknown) => {
+          const result = await (baseRunTable.handle as { getWindow: (f: number, c: number, o?: unknown) => Promise<{ count: number; text: string[] }> }).getWindow(first, count, opts)
+          const utf16Bytes = result.text.reduce((sum, cell) => sum + cell.length * 2, 0)
+          readBytes.push({ count: result.count, utf16Bytes })
+          return result
+        }
+      }
+    }
+    handle.tables.set(`${agentHistoryProbe}:0`, measuredRunTable as never)
+    handle.tables.set(`${agentHistoryProbe}:1`, historyTable(1, [historyRow(1, { stepInstance: '1000', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded' })]))
+    handle.tables.set(`${agentHistoryProbe}:3`, historyTable(3, [historyRow(3, { usualStep: '0', usualSeconds: '60', usualRuns: '10' })]))
+    // Initial tick at default window 50 -> reads only 50 rows (~20x less than 1,000).
     await act(async () => {
       handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1000, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15000 }] })
       await settled()
     })
+    expect(readBytes[0]!.count).toBe(50)
+    // Switch to All -> reads 1,000 rows, chart stays 1 canvas (0 per-bar DOM buttons).
+    await act(async () => {
+      history.setWindow('doc-1', 'all')
+      await settled()
+    })
+    expect(readBytes.at(-1)!.count).toBe(1000)
+    expect(readBytes.at(-1)!.utf16Bytes).toBeGreaterThan(readBytes[0]!.utf16Bytes * 15)
+    expect(host.querySelectorAll('canvas')).toHaveLength(1)
+    expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(0)
 
+    // Deliver 10 REAL unchanged agent.history.list ticks with 1,000 rows + 15 handle snapshot updates: render count must stay completely flat!
     const before = renders
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < 10; i++) {
       await act(async () => {
-        handle.set({ probes: { ...handle.getSnapshot().probes, [agentHistoryProbe]: { state: 'fresh', intervalMs: 15000, effectiveIntervalMs: 15000, lastSampleAt: 2000 + i * 1000, costMs: 5 } } })
+        handle.deliver({ type: 'live.tick', seq: 2 + i, sampledAt: 2000 + i * 15000, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15000 }] })
+        await settled()
+      })
+    }
+    for (let i = 0; i < 15; i++) {
+      await act(async () => {
+        handle.set({ probes: { ...handle.getSnapshot().probes, [agentHistoryProbe]: { state: 'fresh', intervalMs: 15000, effectiveIntervalMs: 15000, lastSampleAt: 200000 + i * 1000, costMs: 5 } } })
       })
     }
     expect(renders).toBe(before)

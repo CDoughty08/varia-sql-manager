@@ -3,6 +3,7 @@
 // General / Steps (with inline Monaco Diff Editor for command text) / Schedules / Notifications & Alerts views.
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { editor } from 'monaco-editor'
+import { agentLimits } from '../../../shared/agent/catalog.ts'
 import {
   agentPlatformShortLabels, type JobDiffFieldRow, type JobDiffStatus, type JobStepDiffItem
 } from '../../../shared/agent/job-promote.ts'
@@ -244,7 +245,11 @@ function StepsDiffView({ view, onSelectStep }: { readonly view: JobDiffView; rea
   if (steps.length === 0) {
     return <div className="agent-job-diff-scroll">
       <p className="field-note agent-job-diff-same">
-        {diff.steps.length === 0 ? 'Neither job has any steps.' : 'All job steps and commands match identically.'}
+        {diff.steps.length === 0
+          ? 'Neither job has any steps.'
+          : diff.truncated
+            ? `First ${agentLimits.stepsPerJob} steps match; additional steps past ${agentLimits.stepsPerJob} were not compared.`
+            : 'All job steps and commands match identically.'}
       </p>
     </div>
   }
@@ -333,7 +338,11 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
   const busy = view.status === 'loading' || view.refreshing
   const diff = view.diff
   const hasDiff = view.status === 'ready' && !!diff
-  const canPromote = hasDiff && !!view.left.model && view.right.target.connectionId !== ''
+  // Enabled whenever the left model is loaded (including when the right job is notFound so a new copy can be created).
+  const canPromote = !busy && !!view.left.model && view.right.target.connectionId !== ''
+  const isUpdateExisting = view.right.status === 'ready'
+    && !!view.right.model?.job
+    && view.left.target.jobName.trim().toLowerCase() === view.right.target.jobName.trim().toLowerCase()
   const leftCol = `Left (${view.left.target.serverLabel})`
   const rightCol = `Right (${view.right.target.serverLabel})`
 
@@ -352,7 +361,9 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
         {!busy && diff && (
           diff.identical
             ? <StatusPill size="small" tone="success" label="Identical" />
-            : <StatusPill size="small" tone="warning" label={`${diff.totalDifferences} ${diff.totalDifferences === 1 ? 'difference' : 'differences'}`} />
+            : diff.truncated && diff.totalDifferences === 0
+              ? <StatusPill size="small" tone="warning" label={`Truncated (first ${agentLimits.stepsPerJob} steps match)`} title={`One or both jobs exceed ${agentLimits.stepsPerJob} steps; differences may exist after step ${agentLimits.stepsPerJob}.`} />
+              : <StatusPill size="small" tone="warning" label={`${diff.totalDifferences} ${diff.totalDifferences === 1 ? 'difference' : 'differences'}${diff.truncated ? ' (truncated)' : ''}`} />
         )}
       </div>
       <div className="object-diff-toolbar-actions">
@@ -371,10 +382,12 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
           className="object-diff-btn agent-job-diff-promote-btn"
           disabled={!canPromote}
           onClick={() => jobDiff.promoteLeftToRight(documentId)}
-          title={`Open a New Job draft on ${view.right.target.serverLabel} prefilled from ${view.left.target.jobName} with destination preflight checks`}
-          aria-label="Copy Job to Right Server"
+          title={isUpdateExisting
+            ? `Open "${view.right.target.jobName}" on ${view.right.target.serverLabel} with changes from ${view.left.target.serverLabel} applied as an editable draft (with destination preflight, STALE guard, and Production confirmation)`
+            : `Open a New Job draft on ${view.right.target.serverLabel} prefilled from ${view.left.target.jobName} with destination preflight checks`}
+          aria-label={isUpdateExisting ? 'Update Job on Right Server' : 'Copy Job to Right Server'}
         >
-          <Icon name="export" /><span>Copy Job to Right Server…</span>
+          <Icon name="export" /><span>{isUpdateExisting ? 'Update Right Job…' : 'Copy Job to Right Server…'}</span>
         </button>
       </div>
     </div>

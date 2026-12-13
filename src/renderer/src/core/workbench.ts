@@ -945,8 +945,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const jobDiff = new JobDiffService({
     api, documents, connections, quickInput, notifications,
-    onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel) => {
-      jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel)
+    onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => {
+      if (updateDestJobName) {
+        jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel)
+      } else {
+        jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel)
+      }
     },
     focus: id => focusLater(() => {
       const root = findInWindows(`[data-agent-job-diff="${CSS.escape(id)}"]`)

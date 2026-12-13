@@ -1,11 +1,12 @@
-// The job document's History section and its live run view (AG-6d, docs/sql-server-agent.md › Job document › History): the args its
-// agent.history view sends, and the pure rules it draws by: durations, the usual time, the sparkline's bars, what a run's outcome
-// message says (who invoked it, its last step), an SSIS step's catalog execution, and each step's state while the job runs. The backend
-// reads and groups the runs and works out the usual durations (Agent/AgentHistoryReader.cs); nothing here reads a server. No React here.
+// The job document's History section and its live run view (AG-6d & QOL-20, docs/sql-server-agent.md › Job document › History):
+// the args its agent.history view sends, and the pure rules it draws by: durations, the usual time, run history analytics, what a
+// run's outcome message says (who invoked it, its last step), an SSIS step's catalog execution, and each step's state while the
+// job runs. The backend reads and groups the runs and works out the usual durations (Agent/AgentHistoryReader.cs); nothing here
+// reads a server. No React here.
 import { historyRunKeyText, type AgentHistoryArgs, type HistoryRunKey } from './history.ts'
 
-/** How many of the newest runs the sparkline draws, how many runs the list shows by default, and the bounded analytics cap. */
-export const jobHistoryLimits = { sparkRuns: 14, listRuns: 50, maxRuns: 1000, messageRows: 200 } as const
+/** How many runs the list shows by default, the bounded analytics cap, and the step message row cap. */
+export const jobHistoryLimits = { listRuns: 50, maxRuns: 1000, messageRows: 200 } as const
 
 /** The analytics window selector choices in Job History. */
 export const jobHistoryWindows = [20, 50, 100, 'all'] as const
@@ -69,26 +70,6 @@ export interface JobUsual { readonly bySteps: Readonly<Record<number, number>>; 
 export const inProgressTone = 'running'
 export const runIsInProgress = (run: JobHistoryRun): boolean => run.tone === inProgressTone
 export const sameRun = (a: HistoryRunKey | undefined, b: HistoryRunKey | undefined): boolean => !!a && !!b && historyRunKeyText(a) === historyRunKeyText(b)
-
-/** One step of the sparkline's time axis: runs are drawn evenly spaced, oldest first, since they are runs and not samples over time. */
-export const sparkStepMs = 1000
-/**
- * The sparkline's samples for ChartView (AG-10): the newest finished runs with a duration, oldest first, each at `index × sparkStepMs`
- * with [its seconds, the usual time] (the usual time a line where known); the scale's top (the longest run or the usual time, at least 1 s);
- * and its accessible name, which says how many failed (status colours are never a series).
- */
-export function sparkSamples(runs: readonly JobHistoryRun[], usual?: number): {
-  readonly samples: readonly { readonly time: number; readonly values: readonly (number | null)[] }[]; readonly top: number; readonly label: string
-} {
-  const finished = runs.filter(run => run.seconds !== undefined && !runIsInProgress(run)).slice(0, jobHistoryLimits.sparkRuns).reverse()
-  const failed = finished.filter(run => run.tone === 'error').length
-  const label = finished.length ? `Durations of the last ${finished.length} ${finished.length === 1 ? 'run' : 'runs'}${failed ? `, ${failed} failed` : ''}${usual !== undefined ? `; usual ${durationWords(usual)}` : ''}` : ''
-  return {
-    samples: finished.map((run, at) => ({ time: at * sparkStepMs, values: [run.seconds!, usual ?? null] })),
-    top: Math.max(1, usual ?? 0, ...finished.map(run => run.seconds!)),
-    label
-  }
-}
 
 /** Who started a run, from its job outcome message ("The Job was invoked by Schedule 4 (Nightly 02:30).  The last step to run was …"). */
 export function invokedBy(message: string): string | undefined {
@@ -169,7 +150,7 @@ export function runProgress(elapsed: number | undefined, usual: number | undefin
 // --- Run history analytics (QOL-20, parity with SSISDB RunHistory) ---------------------------------------------------------
 
 /** Normalized run/step outcome category for outcome-colored analytics bars and KPI aggregations. */
-export type JobHistoryOutcomeKind = 'succeeded' | 'failed' | 'retry' | 'canceled' | 'running'
+export type JobHistoryOutcomeKind = 'succeeded' | 'failed' | 'retry' | 'canceled' | 'running' | 'unknown'
 
 export function jobRunOutcomeKind(run: Pick<JobHistoryRun, 'outcome' | 'tone'>): JobHistoryOutcomeKind {
   const label = run.outcome.trim().toLowerCase()
@@ -178,11 +159,11 @@ export function jobRunOutcomeKind(run: Pick<JobHistoryRun, 'outcome' | 'tone'>):
   if (label === 'succeeded') return 'succeeded'
   if (label === 'retry') return 'retry'
   if (label === 'canceled' || label === 'cancelled') return 'canceled'
-  if (label.length > 0) return 'canceled'
+  if (label.length > 0) return 'unknown'
   if (run.tone === 'error') return 'failed'
   if (run.tone === 'warning') return 'retry'
   if (run.tone === 'success') return 'succeeded'
-  return 'canceled'
+  return 'unknown'
 }
 
 /** Runs on each side of the trend delta comparison, minimum runs per side, and warning threshold (+10% slower). */
@@ -261,6 +242,7 @@ export interface JobHistoryAnalytics {
   readonly retried: number
   readonly canceled: number
   readonly running: number
+  readonly unknown: number
   readonly rate?: number
   readonly trend?: number
   readonly baselineMedian?: number
@@ -286,7 +268,7 @@ function historyAxisText(stamp: string, sameDay: boolean): string {
  * - 0 runs: empty bars, undefined rate/median/p90/band/trend, streak 0.
  * - 1 succeeded run: median is set, p90/band/trend are undefined.
  * - `00:00:00` durations (`seconds === 0`): preserved as 0 s for median/p90/IQR; never divides by zero for trend or bar delta.
- * - In-progress runs: excluded from finished counts, rate, streak, and succeeded duration statistics.
+ * - In-progress and Unknown (including Agent XPs off) runs: excluded from finished counts, rate, streak, and succeeded duration statistics.
  * - Retry and Canceled runs: counted in finished (affecting success rate and breaking succeeded streak), distinct from Failed.
  */
 export function computeJobHistoryAnalytics(
@@ -300,6 +282,7 @@ export function computeJobHistoryAnalytics(
   let retried = 0
   let canceled = 0
   let running = 0
+  let unknown = 0
   let lastFailed: { readonly key: HistoryRunKey; readonly started: string } | undefined
   const succeededDurations: number[] = []
 
@@ -307,6 +290,10 @@ export function computeJobHistoryAnalytics(
     const kind = jobRunOutcomeKind(run)
     if (kind === 'running') {
       running++
+      continue
+    }
+    if (kind === 'unknown') {
+      unknown++
       continue
     }
     finished++
@@ -325,11 +312,11 @@ export function computeJobHistoryAnalytics(
     }
   }
 
-  // Consecutive succeeded runs among finished runs, newest first.
+  // Consecutive succeeded runs among finished runs, newest first (in-progress and unknown runs do not affect streak).
   let streak = 0
   for (const run of windowed) {
     const kind = jobRunOutcomeKind(run)
-    if (kind === 'running') continue
+    if (kind === 'running' || kind === 'unknown') continue
     if (kind === 'succeeded') streak++
     else break
   }
@@ -405,6 +392,7 @@ export function computeJobHistoryAnalytics(
     retried,
     canceled,
     running,
+    unknown,
     ...(finished > 0 ? { rate: succeeded / finished } : {}),
     ...(trend !== undefined ? { trend } : {}),
     ...(baselineMedian !== undefined ? { baselineMedian } : {}),

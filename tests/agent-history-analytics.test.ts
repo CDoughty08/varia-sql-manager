@@ -9,7 +9,7 @@ import {
   type JobHistoryRun, type JobHistoryStep
 } from '../src/shared/agent/job-history'
 import { liveProbes } from '../src/shared/live/catalog'
-import JobHistory, { AgentHistoryTiles } from '../src/renderer/src/agent/JobHistory'
+import JobHistory, { AgentHistoryLegend, AgentHistoryTiles } from '../src/renderer/src/agent/JobHistory'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
@@ -48,11 +48,26 @@ const makeStep = (instance: number, stepId: number, patch: Partial<JobHistorySte
   ...patch
 })
 
+const fakeTheme = {
+  getSnapshot: () => ({
+    active: {
+      colors: {
+        'editor.background': '#1e1e1e', 'editor.foreground': '#d4d4d4',
+        'charts.blue': '#3794ff', 'charts.red': '#f14c4c', 'charts.orange': '#d18616',
+        'charts.gray': '#808080', 'charts.yellow': '#cca700', 'charts.purple': '#b180d7',
+        'charts.lines': '#444444', 'charts.foreground': '#cccccc'
+      }
+    }
+  }),
+  subscribe: () => () => {}
+}
+
 async function mount(workbench: Workbench, element: ReturnType<typeof createElement>): Promise<HTMLElement> {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
-  await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: element })) })
+  const withTheme = { ...workbench, theme: fakeTheme } as unknown as Workbench
+  await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: withTheme, children: element })) })
   cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
   return host
 }
@@ -99,6 +114,7 @@ describe('QOL-20 Agent Run History analytics math & edge cases', () => {
       retried: 0,
       canceled: 0,
       running: 0,
+      unknown: 0,
       streak: 0,
       top: 10
     })
@@ -170,10 +186,43 @@ describe('QOL-20 Agent Run History analytics math & edge cases', () => {
     expect(analytics.bars.at(-1)!.outcome).toBe('running')
   })
 
-  it('breaks succeeded streak on Retry and Canceled runs too', () => {
+  it('breaks succeeded streak on Retry and Canceled runs, while keeping Unknown/Agent-XPs-off out of finished, rate, and streak', async () => {
     expect(computeJobHistoryAnalytics([makeRun(2, { outcome: 'Retry', tone: 'warning' }), makeRun(1)], 20).streak).toBe(0)
     expect(computeJobHistoryAnalytics([makeRun(2, { outcome: 'Canceled', tone: 'muted' }), makeRun(1)], 20).streak).toBe(0)
-    expect(jobRunOutcomeKind(makeRun(1, { outcome: 'Unknown', tone: '' }))).toBe('canceled')
+    expect(jobRunOutcomeKind(makeRun(1, { outcome: 'Unknown', tone: '' }))).toBe('unknown')
+    // Exact backend labels from AgentHistoryReader.cs (tone: 'warning'):
+    expect(jobRunOutcomeKind({ outcome: 'Unknown (no job outcome)', tone: 'warning' })).toBe('unknown')
+    expect(jobRunOutcomeKind({ outcome: 'In progress or unknown (Agent XPs off)', tone: 'warning' })).toBe('unknown')
+
+    // [Unknown, Succeeded x3] => rate 1.0 (3 of 3 finished), canceled 0, unknown 1, streak 3
+    const withUnknown = computeJobHistoryAnalytics([
+      makeRun(4, { outcome: 'Unknown (no job outcome)', tone: 'warning', seconds: undefined, duration: '' }),
+      makeRun(3, { seconds: 60 }),
+      makeRun(2, { seconds: 60 }),
+      makeRun(1, { seconds: 60 })
+    ], 50)
+    expect(withUnknown.unknown).toBe(1)
+    expect(withUnknown.canceled).toBe(0)
+    expect(withUnknown.finished).toBe(3)
+    expect(withUnknown.rate).toBe(1)
+    expect(withUnknown.streak).toBe(3)
+
+    // XPs-off run may still be running: excluded from finished, rate, and streak, and shown in legend
+    const withXpsOff = computeJobHistoryAnalytics([
+      makeRun(4, { outcome: 'In progress or unknown (Agent XPs off)', tone: 'warning', seconds: undefined, duration: '' }),
+      makeRun(3, { seconds: 60 }),
+      makeRun(2, { seconds: 60 })
+    ], 50)
+    expect(withXpsOff.unknown).toBe(1)
+    expect(withXpsOff.finished).toBe(2)
+    expect(withXpsOff.rate).toBe(1)
+    expect(withXpsOff.streak).toBe(2)
+
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const legendHost = await mount(fixture as unknown as Workbench, createElement(AgentHistoryLegend, { analytics: withUnknown }))
+    expect(legendHost.textContent).toContain('Unknown')
+    expect(legendHost.querySelector('i[data-outcome="unknown"]')).not.toBeNull()
   })
 
   it('slices windows (20 / 50 / 100 / All) and formats same-day vs multi-day axis labels', () => {
@@ -215,9 +264,9 @@ describe('QOL-20 Agent Run History analytics math & edge cases', () => {
     expect(breakdown.items[2]).toMatchObject({ outcome: 'failed', ssisExecutionId: 98765 })
   })
 
-  it('M1: classifies explicit outcome labels before tone fallback so unknown/warning rows are not counted as retry', () => {
-    expect(jobRunOutcomeKind({ outcome: 'Unknown (no job outcome)', tone: 'warning' })).toBe('canceled')
-    expect(jobRunOutcomeKind({ outcome: 'Agent XPs off', tone: 'warning' })).toBe('canceled')
+  it('M1: classifies explicit outcome labels before tone fallback so unknown/warning rows are classified as unknown, not retry or canceled', () => {
+    expect(jobRunOutcomeKind({ outcome: 'Unknown (no job outcome)', tone: 'warning' })).toBe('unknown')
+    expect(jobRunOutcomeKind({ outcome: 'In progress or unknown (Agent XPs off)', tone: 'warning' })).toBe('unknown')
     expect(jobRunOutcomeKind({ outcome: 'Retry', tone: 'warning' })).toBe('retry')
     expect(jobRunOutcomeKind({ outcome: 'In progress', tone: 'warning' })).toBe('running')
     expect(jobRunOutcomeKind({ outcome: '', tone: 'warning' })).toBe('retry')
@@ -330,46 +379,54 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     expect(host.textContent).toContain('Trend')
     expect(host.textContent).toContain('Streak')
 
-    // Verify duration bars rendered (25 runs under default window 50)
-    expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(25)
-    expect(host.querySelector('.agent-job-history-median')?.textContent).toContain('median')
-    expect(host.querySelector('.agent-job-history-band')).not.toBeNull()
+    // Verify ChartView duration chart rendered as a single canvas (zero per-bar DOM buttons)
+    const chartGroup = host.querySelector<HTMLElement>('[role="group"][aria-label^="Duration of the last 25 runs"]')!
+    expect(chartGroup).not.toBeNull()
+    const canvas = chartGroup.querySelector<HTMLCanvasElement>('canvas')!
+    expect(canvas).not.toBeNull()
+    expect(chartGroup.querySelectorAll('canvas')).toHaveLength(1)
+    expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(0)
 
     // Verify step breakdown rendered
     expect(host.textContent).toContain('Per-step duration breakdown')
     expect(host.querySelectorAll('.agent-step-track')).toHaveLength(3)
 
-    // Switch window to 20 -> bars slice down to 20
+    // Switch window to 20 -> analytics subtitle and chart label slice down to 20 runs
     const btn20 = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === '20')!
     await act(async () => {
       btn20.click()
       await settled()
     })
-    expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(20)
+    expect(host.textContent).toContain('Last 20 runs')
+    expect(host.querySelector('[role="group"][aria-label^="Duration of the last 20 runs"]')).not.toBeNull()
 
-    // Click a specific bar -> selects that run in JobHistoryService
-    const failedBar = host.querySelector<HTMLButtonElement>('.agent-job-history-bar[data-outcome="failed"]')!
-    expect(failedBar).not.toBeNull()
+    // Focus the ChartView canvas, step with ArrowLeft to the failed run (index 16 = instance 97), press Enter to select it, and Escape to dismiss tooltip
     await act(async () => {
-      failedBar.click()
-      await settled()
-    })
-    expect(fixture.jobDocuments.history.get(docId)?.selected).toEqual({ job: jobId, instance: 97 })
-
-    // M4: Focusing a bar opens tooltip card, and pressing Escape dismisses it.
-    await act(async () => {
-      failedBar.focus()
+      canvas.focus()
       await settled()
     })
     expect(host.querySelector('[role="tooltip"]')).not.toBeNull()
+    // Initial focus is on selected/newest bar (index 19 = instance 100); ArrowLeft 3 times reaches instance 97 (Failed)
+    for (let step = 0; step < 3; step++) {
+      await act(async () => {
+        canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+        await settled()
+      })
+    }
+    expect(host.querySelector('[role="tooltip"]')?.textContent).toContain('Failed')
     await act(async () => {
-      failedBar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await settled()
+    })
+    expect(fixture.jobDocuments.history.get(docId)?.selected).toEqual({ job: jobId, instance: 97 })
+    await act(async () => {
+      canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       await settled()
     })
     expect(host.querySelector('[role="tooltip"]')).toBeNull()
   })
 
-  it('H3: retains up to maxRuns in spark so 20/50/100/All window switching remains accurate even while Failed filter is active', async () => {
+  it('H3: reads bounded to max(window, 50) per tick, skips covered setWindow reads, labels Failed sample time, and says Newest 1,000 runs when capped', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
@@ -397,7 +454,18 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
         runTone: failed ? 'error' : ''
       }
     })
-    handle.tables.set('agent.history.list:0', makeTable(0, rows75))
+    const getWindowCounts: number[] = []
+    const baseTable75 = makeTable(0, rows75)
+    const trackedTable75 = {
+      ...baseTable75,
+      handle: {
+        getWindow: async (first: number, count: number, opts?: unknown) => {
+          getWindowCounts.push(count)
+          return (baseTable75.handle as { getWindow: (f: number, c: number, o?: unknown) => Promise<unknown> }).getWindow(first, count, opts)
+        }
+      }
+    } as unknown as LiveTable
+    handle.tables.set('agent.history.list:0', trackedTable75)
     handle.tables.set('agent.history.list:1', makeTable(1, []))
     handle.tables.set('agent.history.list:3', makeTable(3, []))
 
@@ -405,20 +473,72 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
       await settled()
     })
-    // Default window 50: spark holds all 75 runs while runs/chart show 50 and more is true.
-    expect(fixture.jobDocuments.history.get(docId)?.spark).toHaveLength(75)
-    expect(fixture.jobDocuments.history.get(docId)?.more).toBe(true)
-    expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(50)
+    // Default window 50: reads only 50 rows (not 1,000!), sparkMore is true because 75 > 50.
+    expect(getWindowCounts).toEqual([50])
+    expect(fixture.jobDocuments.history.get(docId)?.spark).toHaveLength(50)
+    expect(fixture.jobDocuments.history.get(docId)?.sparkMore).toBe(true)
 
-    // Toggle Failed filter ON and switch window to 100 -> chart must reflect all 75 unfiltered runs from spark!
-    const failedRadio = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'Failed')!
+    // Switch 50 -> 20: spark already covers 20, so setWindow skips re-reading!
+    const btn20 = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === '20')!
+    await act(async () => {
+      btn20.click()
+      await settled()
+    })
+    expect(getWindowCounts).toEqual([50])
+    expect(host.textContent).toContain('Last 20 runs')
+
+    // Switch 20 -> 100: not covered (50 < 100 & sparkMore true), so reads 75 (min(100, 75)) and sets sparkMore = false.
     const btn100 = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === '100')!
     await act(async () => {
-      failedRadio.click()
-      await settled()
       btn100.click()
       await settled()
     })
-    expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(75)
+    expect(getWindowCounts).toEqual([50, 75])
+    expect(fixture.jobDocuments.history.get(docId)?.spark).toHaveLength(75)
+    expect(fixture.jobDocuments.history.get(docId)?.sparkMore).toBe(false)
+
+    // Switch 100 -> All: spark already holds all 75 runs (!sparkMore), so skips re-reading and says "All 75 runs".
+    const btnAll = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'All runs')!
+    await act(async () => {
+      btnAll.click()
+      await settled()
+    })
+    expect(getWindowCounts).toEqual([50, 75])
+    expect(host.textContent).toContain('All 75 runs')
+
+    // Toggle Failed filter ON -> subtitle labels the All sample time, and a newer failed run flags "(newer failure in list)".
+    const failedRadio = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'Failed')!
+    await act(async () => {
+      failedRadio.click()
+      await settled()
+    })
+    expect(host.textContent).toContain('from All at')
+    handle.tables.set('agent.history.list:0', makeTable(0, [
+      {
+        runDate: '2026-11-29 03:00:00', runJob: 'Nightly Warehouse Load', runOutcome: 'Failed',
+        runDuration: '00:00:10', runSteps: '1', runMessage: 'The job failed.', runKey: `${jobId}:201`, runJobId: jobId, runTone: 'error'
+      }
+    ]))
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    expect(host.textContent).toContain('newer failure in list')
+
+    // Switch back to All with >1,000 rows in probe -> subtitle says "Newest 1,000 runs" (never "All 1,000 runs").
+    const allRadio = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'All')!
+    const rows1200 = Array.from({ length: 1200 }, (_, i) => ({
+      runDate: '2026-11-20 02:30:00', runJob: 'Nightly Warehouse Load', runOutcome: 'Succeeded',
+      runDuration: '00:00:30', runSteps: '1', runMessage: 'The job succeeded.', runKey: `${jobId}:${3000 - i}`, runJobId: jobId, runTone: ''
+    }))
+    handle.tables.set('agent.history.list:0', makeTable(0, rows1200))
+    await act(async () => {
+      allRadio.click()
+      await settled()
+      handle.deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    expect(host.textContent).toContain('Newest 1,000 runs')
+    expect(host.textContent).not.toContain('All 1,000 runs')
   })
 })

@@ -6,9 +6,10 @@ import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared
 import { platformSubsystems } from '../src/shared/agent/catalog'
 import { copyScheduleChoice, createFromCompare, jobCopySource, withCopyScheduleChoice } from '../src/shared/agent/create-from'
 import {
-  buildPromoteDraft, diffAgentJobs, formatJobDiffSummary, runPromotePreflight, suggestedPromoteJobName,
+  buildPromoteDraft, buildPromoteUpdateDraft, diffAgentJobs, formatJobDiffSummary, runPromotePreflight, suggestedPromoteJobName,
   type PromoteContext
 } from '../src/shared/agent/job-promote'
+import { maxPickerDescribeConcurrency } from '../src/renderer/src/agent/JobDiffService'
 import JobDiffDocument from '../src/renderer/src/agent/JobDiffDocument'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -312,7 +313,7 @@ describe('QOL-20 Copy Job to Server & Destination Preflight (platformSubsystems 
 })
 
 describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
-  it('opens JobDiffDocument, swaps sides, copies diff summary, and hands off Copy Job to Right Server with Production confirmation', async () => {
+  it('opens JobDiffDocument, swaps sides, copies diff summary, and hands off Update Right Job for same-name jobs with Production confirmation and STALE guard', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
@@ -323,17 +324,21 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     const prodModel = makeJobModel({
       steps: [
         { ...devModel.steps[0]!, command: 'TRUNCATE TABLE dbo.StageOrders_Old;' },
-        devModel.steps[1]!,
-        devModel.steps[2]!
+        { ...devModel.steps[1]!, proxyId: 55 },
+        { ...devModel.steps[2]!, proxyId: 55 }
       ],
+      proxies: [{ id: 55, name: 'ETL_Proxy', enabled: true, subsystems: ['PowerShell', 'SSIS'] }],
+      databases: ['master', 'StagingDB'],
+      jobs: ['Nightly ETL', 'Existing Job'],
       alerts: []
-    }, { enabled: false })
+    }, { enabled: false, jobId: '22222222-2222-2222-2222-222222222222', version: 9 })
     const prodDestShell = makeDestinationShell('windows', {
       databases: ['master', 'StagingDB'],
       categories: [uncategorizedCategory, 'Data Collector'],
       operators: [{ name: 'DBA OnCall', enabled: true, email: true, pager: false, netSend: false, pagerDays: 0, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } }],
       proxies: [{ id: 55, name: 'ETL_Proxy', enabled: true, subsystems: ['PowerShell', 'SSIS'] }],
-      jobs: ['Existing Job']
+      // Realistic server state: PROD already holds the compared job "Nightly ETL".
+      jobs: ['Nightly ETL', 'Existing Job']
     })
 
     fixture.api.describeObject.mockImplementation(async req => {
@@ -381,14 +386,18 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
       await settled()
     })
 
-    // Click "Copy Job to Right Server" -> opens New Job draft on PROD-SQL with Destination Preflight
+    // Same-name job exists on PROD -> action offers "Update Job on Right Server" (not a colliding New Job!)
+    const updateBtn = diffHost.querySelector<HTMLButtonElement>('button[aria-label="Update Job on Right Server"]')!
+    expect(updateBtn).not.toBeNull()
+    expect(updateBtn.disabled).toBe(false)
     await act(async () => {
-      diffHost.querySelector<HTMLButtonElement>('button[aria-label="Copy Job to Right Server"]')!.click()
+      updateBtn.click()
       await settled()
     })
 
     const promoteDocId = fixture.documents.getSnapshot().activeId!
     expect(promoteDocId).not.toBe(diffId)
+    expect(fixture.jobDocuments.get(promoteDocId)?.promote?.mode).toBe('update')
     expect(fixture.jobDocuments.get(promoteDocId)?.promote?.sourceServer).toBe('DEV-SQL')
     expect(fixture.jobDocuments.get(promoteDocId)?.server).toBe('PROD-SQL')
 
@@ -402,10 +411,10 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
       await settled()
     })
     expect(fixture.api.executeObjectAction).not.toHaveBeenCalled()
-    expect(jobHost.textContent).toContain('Create Job on Production')
+    expect(jobHost.textContent).toContain('Update Job on Production')
 
-    // Confirming executes actions.execute (`agentJob`) on PROD-SQL!
-    const confirmBtn = [...jobHost.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Create on Production')!
+    // Confirming executes actions.execute (`agentJob` update with jobId identity and version STALE guard) on PROD-SQL!
+    const confirmBtn = [...jobHost.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Update on Production')!
     await act(async () => {
       confirmBtn.click()
       await settled()
@@ -413,6 +422,65 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(fixture.api.executeObjectAction).toHaveBeenCalledWith(expect.objectContaining({
       action: 'agentJob',
       connectionId: 'c-prod',
+      target: { kind: 'agentJob', name: 'Nightly ETL' },
+      agentIdentity: { jobId: '22222222-2222-2222-2222-222222222222' },
+      agentJob: expect.objectContaining({ version: 9 })
+    }))
+  })
+
+  it('enables Copy Job to Right Server when right job is notFound and creates a new job on destination', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-dev'), server: 'DEV-SQL', displayName: 'DEV-SQL', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-qa'), server: 'QA-SQL', displayName: 'QA-SQL', engineEdition: 3 })
+
+    const devModel = makeJobModel({ alerts: [] })
+    const qaShell = makeDestinationShell('windows', {
+      databases: ['master', 'StagingDB'],
+      categories: [uncategorizedCategory, 'Data Collector'],
+      operators: [{ name: 'DBA OnCall', enabled: true, email: true, pager: false, netSend: false, pagerDays: 0, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } }],
+      proxies: [{ id: 55, name: 'ETL_Proxy', enabled: true, subsystems: ['PowerShell', 'SSIS'] }],
+      jobs: ['Other Job']
+    })
+
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: qaShell, elapsedMs: 1 } }
+      }
+      if (req.connectionId === 'c-qa') {
+        return { ok: true, value: { error: { code: 'NOT_FOUND', message: 'Job not found on QA-SQL.', retryable: false }, elapsedMs: 1 } }
+      }
+      return { ok: true, value: { agentJobDocument: devModel, elapsedMs: 1 } }
+    })
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: { view: 'package', parameters: [] } as never, elapsedMs: 1 } })
+    fixture.api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+
+    const diffId = fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-qa', jobName: 'Nightly ETL' })
+    await settled()
+    expect(fixture.jobDiff.view(diffId)?.left.status).toBe('ready')
+    expect(fixture.jobDiff.view(diffId)?.right.status).toBe('notFound')
+
+    const diffHost = await mount(fixture as unknown as Workbench, createElement(JobDiffDocument, { documentId: diffId }))
+    const copyBtn = diffHost.querySelector<HTMLButtonElement>('button[aria-label="Copy Job to Right Server"]')!
+    expect(copyBtn).not.toBeNull()
+    expect(copyBtn.disabled).toBe(false)
+
+    await act(async () => {
+      copyBtn.click()
+      await settled()
+    })
+    const promoteDocId = fixture.documents.getSnapshot().activeId!
+    expect(fixture.jobDocuments.get(promoteDocId)?.promote?.mode).toBe('create')
+    expect(fixture.jobDocuments.canSave(promoteDocId)).toBe(true)
+    await act(async () => {
+      const saved = await fixture.jobDocuments.save(promoteDocId)
+      expect(saved).toBe(true)
+      await settled()
+    })
+    expect(fixture.api.executeObjectAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'agentJob',
+      connectionId: 'c-qa',
       target: { kind: 'agent' }
     }))
   })
@@ -602,7 +670,10 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     const prodModel = makeJobModel({ job: { ...makeJobModel().job!, enabled: false } })
     fixture.api.describeObject.mockImplementation(async req => {
       if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
-        return { ok: true, value: { agentJobDocument: makeDestinationShell('windows', { jobs: [] }), elapsedMs: 1 } }
+        return { ok: true, value: { agentJobDocument: makeDestinationShell('windows', {
+          jobs: [],
+          proxies: [{ id: 7, name: 'ETL_Proxy', enabled: true, subsystems: ['PowerShell', 'CmdExec', 'SSIS'] }]
+        }), elapsedMs: 1 } }
       }
       return { ok: true, value: { agentJobDocument: req.connectionId === 'c-prod' ? prodModel : devModel, elapsedMs: 1 } }
     })
@@ -772,5 +843,163 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
       command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Load.dtsx\"" /SERVER "\"prod-sql-01.corp,1433\"" /CALLERINFO SQLAGENT /REPORTING E`
     })
     expect(fixture.jobDocuments.promotePreflight(docId)!.findings.some(f => f.id === 'ssis:server:s1')).toBe(false)
+  })
+
+  it('PR review fixes: truncated diff never reports Identical, missing proxy blocks Save until mapped or confirmed, Convert to T-SQL removed, missing SSIS not re-described on unrelated edits, picker bounds concurrency, and Create Job Like This keeps steps-only tab dot', async () => {
+    // 1. Compare respects stepsTruncated (never reports Identical when 50 matching steps are truncated)
+    const steps50 = Array.from({ length: 50 }, (_, idx) => ({
+      id: idx + 1, name: `Step ${idx + 1}`, subsystem: 'TSQL', databaseName: 'master',
+      command: `SELECT ${idx + 1};`, onSuccessAction: 3, onFailAction: 2, proxyId: 0
+    }))
+    const truncLeft = makeJobModel({ steps: steps50, stepsTruncated: true })
+    const truncRight = makeJobModel({ steps: steps50, stepsTruncated: true })
+    const truncDiff = diffAgentJobs(truncLeft, truncRight)
+    expect(truncDiff.truncated).toBe(true)
+    expect(truncDiff.totalDifferences).toBe(0)
+    expect(truncDiff.identical).toBe(false)
+    const truncSummary = formatJobDiffSummary('DEV / Big', 'PROD / Big', truncDiff)
+    expect(truncSummary).not.toContain('Identical (0 differences)')
+    expect(truncSummary).toContain('truncated')
+
+    // 2. Missing proxy on non-T-SQL step is a blocking error and refuses Save until mapped or acceptedServiceAccountKeys confirmed
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-src'), server: 'SRC-SQL', displayName: 'SRC-SQL', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-dst'), server: 'DST-SQL', displayName: 'DST-SQL', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-lin'), server: 'LIN-SQL', displayName: 'LIN-SQL', engineEdition: 3 })
+
+    const proxiedSource = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Run PowerShell', subsystem: 'PowerShell', databaseName: '', command: 'Get-Process', onSuccessAction: 1, onFailAction: 2, proxyId: 7 }
+      ]
+    })
+    const dstNoProxy = makeDestinationShell('windows', {
+      databases: ['master', 'StagingDB'],
+      categories: [uncategorizedCategory, 'Data Collector'],
+      operators: [{ name: 'DBA OnCall', enabled: true, email: true, pager: false, netSend: false, pagerDays: 0, weekday: { start: 0, end: 235959 }, saturday: { start: 0, end: 235959 }, sunday: { start: 0, end: 235959 } }],
+      proxies: [],
+      jobs: []
+    })
+    const linuxShell = makeDestinationShell('linux', { databases: ['master'], jobs: [] })
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: req.connectionId === 'c-lin' ? linuxShell : dstNoProxy, elapsedMs: 1 } }
+      }
+      return { ok: true, value: { agentJobDocument: proxiedSource, elapsedMs: 1 } }
+    })
+    fixture.api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+
+    const proxyDocId = fixture.jobDocuments.promoteJob('c-src', 'Nightly ETL', 'c-dst')
+    await settled()
+    const proxyReport = fixture.jobDocuments.promotePreflight(proxyDocId)!
+    expect(proxyReport.ready).toBe(false)
+    expect(proxyReport.findings.find(f => f.id === 'proxy:missing:s1')?.severity).toBe('error')
+    expect(fixture.jobDocuments.canSave(proxyDocId)).toBe(false)
+    expect(await fixture.jobDocuments.save(proxyDocId)).toBe(false)
+    expect(fixture.api.executeObjectAction).not.toHaveBeenCalled()
+
+    // Confirming "Use Agent Service Account" clears the blocking error and allows Save
+    fixture.jobDocuments.acceptPromoteServiceAccount(proxyDocId, 's1')
+    expect(fixture.jobDocuments.promotePreflight(proxyDocId)!.ready).toBe(true)
+    expect(fixture.jobDocuments.canSave(proxyDocId)).toBe(true)
+
+    // 3. One-click "Convert to T-SQL" is NOT rendered on Linux subsystem error (must edit step or remove step)
+    const linDocId = fixture.jobDocuments.promoteJob('c-src', 'Nightly ETL', 'c-lin')
+    await settled()
+    const linHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: linDocId }))
+    expect(linHost.textContent).not.toContain('Convert to T-SQL')
+    expect(linHost.textContent).toContain('Edit step')
+    expect(linHost.textContent).toContain('Remove step')
+
+    // 4. Missing SSIS package is NOT re-described on unrelated /SERVER or parameter edits, but IS re-checked on package path change or explicit recheckPromoteSsis
+    const ssisSrc = makeJobModel({
+      alerts: [],
+      steps: [{
+        id: 1, name: 'Load', subsystem: 'SSIS', databaseName: '', proxyId: 0,
+        command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Missing.dtsx\"" /SERVER "\"SRC-SQL\"" /CALLERINFO SQLAGENT /REPORTING E`
+      }]
+    })
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: dstNoProxy, elapsedMs: 1 } }
+      }
+      return { ok: true, value: { agentJobDocument: ssisSrc, elapsedMs: 1 } }
+    })
+    fixture.api.describeSsis.mockClear()
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { error: { code: 'NOT_FOUND', message: 'Not deployed', retryable: false }, elapsedMs: 1 } })
+
+    const ssisDocId = fixture.jobDocuments.promoteJob('c-src', 'Nightly ETL', 'c-dst')
+    await settled()
+    expect(fixture.api.describeSsis).toHaveBeenCalledTimes(1)
+    expect(fixture.jobDocuments.get(ssisDocId)?.promoteSsis?.['ETL\\Sales\\Missing.dtsx']?.state).toBe('missing')
+
+    // Edit /SERVER on the same missing package -> MUST NOT call describeSsis again!
+    fixture.jobDocuments.updateStep(ssisDocId, 's1', {
+      command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Missing.dtsx\"" /SERVER "\"DST-SQL\"" /CALLERINFO SQLAGENT /REPORTING E`
+    })
+    await settled()
+    expect(fixture.api.describeSsis).toHaveBeenCalledTimes(1)
+
+    // Explicit Re-check DOES call describeSsis again
+    await fixture.jobDocuments.recheckPromoteSsis(ssisDocId)
+    expect(fixture.api.describeSsis).toHaveBeenCalledTimes(2)
+
+    // Changing the package path DOES call describeSsis for the new package
+    fixture.jobDocuments.updateStep(ssisDocId, 's1', {
+      command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Other.dtsx\"" /SERVER "\"DST-SQL\"" /CALLERINFO SQLAGENT /REPORTING E`
+    })
+    await settled()
+    expect(fixture.api.describeSsis).toHaveBeenCalledTimes(3)
+
+    // 5. Compare picker bounds concurrent New Job describes to maxPickerDescribeConcurrency (4) across 8 servers
+    const fleetFixture = workbenchFixture()
+    cleanups.push(() => fleetFixture.dispose())
+    fleetFixture.api.push(readyBackend())
+    for (let i = 1; i <= 8; i++) {
+      fleetFixture.connect({ ...connectionInfo(`c-f${i}`), server: `SQL-${i}`, displayName: `SQL-${i}`, engineEdition: 3 })
+    }
+    let inFlight = 0
+    let maxInFlight = 0
+    fleetFixture.api.describeObject.mockImplementation(async () => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      inFlight--
+      return { ok: true, value: { agentJobDocument: makeDestinationShell('windows', { jobs: ['Nightly ETL'] }), elapsedMs: 1 } }
+    })
+    fleetFixture.jobDiff.pickAndCompare({ connectionId: 'c-f1', jobName: 'Nightly ETL' })
+    await new Promise(resolve => setTimeout(resolve, 120))
+    expect(maxInFlight).toBeGreaterThan(0)
+    expect(maxInFlight).toBeLessThanOrEqual(maxPickerDescribeConcurrency)
+
+    // 6. Plain Create Job Like This does NOT light Changes from source tab dot for notification/schedule-only errors
+    const likeSrc = makeJobModel({
+      alerts: [],
+      steps: [{ id: 1, name: 'S1', subsystem: 'TSQL', databaseName: 'master', command: 'SELECT 1;', proxyId: 0 }]
+    }, { emailLevel: 2, emailOperator: '' }) // notification error (operatorRequired), no general/steps error
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.dialog === 'agentJob' && req.target.kind === 'agent') {
+        return { ok: true, value: { agentJobDocument: dstNoProxy, elapsedMs: 1 } }
+      }
+      return { ok: true, value: { agentJobDocument: likeSrc, elapsedMs: 1 } }
+    })
+    const likeId = fixture.jobDocuments.createLike('c-src', 'Nightly ETL')
+    await settled()
+    const likeHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: likeId }))
+    const changesTab = [...likeHost.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(el => el.textContent?.includes('Changes from source'))!
+    expect(changesTab).not.toBeNull()
+    expect(changesTab.querySelector('.inspector-tab-dot[data-kind="problem"]')).toBeNull()
+
+    // 7. buildPromoteUpdateDraft preserves destination name/enabled/schedules and matches steps by name
+    const updDest = makeJobModel({
+      steps: [{ id: 1, name: 'Run PowerShell', subsystem: 'PowerShell', command: 'Old', proxyId: 0 }]
+    }, { name: 'Prod ETL', enabled: true })
+    const { draft: updDraft } = buildPromoteUpdateDraft(proxiedSource, updDest)
+    expect(updDraft.name).toBe('Prod ETL')
+    expect(updDraft.enabled).toBe(true)
+    expect(updDraft.steps.steps[0]?.from).toBe(1)
+    expect(updDraft.steps.steps[0]?.command).toBe('Get-Process')
   })
 })

@@ -84,7 +84,8 @@ try {
   await expect(runsList.getByRole('button')).toHaveCount(2)
   await expect(runsList.getByRole('button', { name: /Failed at step 2/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(history.getByRole('group', { name: 'Run history metrics', exact: true })).toContainText('50%')
-  await expect(history.getByRole('group', { name: /^Duration of the last 2 runs of Nightly$/ }).getByRole('button')).toHaveCount(2)
+  // AG-10 & QOL-20: the Run History duration bar chart draws through ChartView, whose single canvas sits inside the named chart group.
+  await expect(history.getByRole('group', { name: /^Duration of the last 2 runs of Nightly$/ }).locator('canvas')).toHaveCount(1)
   expect((await calls('live.subscribe')).find(call => call.source === 'agent.history')).toMatchObject({ args: { jobs: ['a1b2c3d4-0000-4000-8000-000000000001'], usual: true } })
   await expect(history.getByRole('region', { name: 'Step 2 message', exact: true })).toContainText('Violation of PRIMARY KEY constraint.')
   await expect(history.getByRole('table', { name: 'Steps of the selected run', exact: true })).toContainText('Truncate')

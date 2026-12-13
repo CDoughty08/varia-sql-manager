@@ -13921,43 +13921,29 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .agent-job-history-legend { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .agent-job-history-legend > span { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .agent-job-history-legend i { display: inline-block; width: 8px; height: 8px; border-radius: var(--varia-radius-sm); }
-.agent-job-history-legend i[data-outcome="succeeded"], .agent-job-history-bar[data-outcome="succeeded"], .agent-step-track > i[data-outcome="succeeded"] { background: var(--varia-list-highlightForeground); }
-.agent-job-history-legend i[data-outcome="failed"], .agent-job-history-bar[data-outcome="failed"], .agent-step-track > i[data-outcome="failed"] { background: var(--varia-errorForeground); }
-.agent-job-history-legend i[data-outcome="retry"], .agent-job-history-bar[data-outcome="retry"], .agent-step-track > i[data-outcome="retry"] { background: var(--varia-warningForeground); }
-.agent-job-history-legend i[data-outcome="canceled"], .agent-job-history-bar[data-outcome="canceled"], .agent-step-track > i[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
-.agent-job-history-legend i[data-outcome="running"], .agent-job-history-bar[data-outcome="running"], .agent-step-track > i[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-warningForeground) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-warningForeground); }
-.agent-job-history-legend .agent-job-history-key-median { width: 12px; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); border-radius: 0; }
-.agent-job-history-legend .agent-job-history-key-band { background: var(--varia-list-highlightForeground); opacity: .28; }
+.agent-job-history-legend i[data-outcome="succeeded"], .agent-step-track > i[data-outcome="succeeded"] { background: var(--varia-charts-blue); }
+.agent-job-history-legend i[data-outcome="failed"], .agent-step-track > i[data-outcome="failed"] { background: var(--varia-errorForeground); }
+.agent-job-history-legend i[data-outcome="retry"], .agent-step-track > i[data-outcome="retry"] { background: var(--varia-charts-orange); }
+.agent-job-history-legend i[data-outcome="canceled"], .agent-step-track > i[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
+.agent-job-history-legend i[data-outcome="running"], .agent-step-track > i[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-charts-yellow) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-charts-yellow); }
+.agent-job-history-legend i[data-outcome="unknown"], .agent-step-track > i[data-outcome="unknown"] { background: var(--varia-charts-purple); }
+.agent-job-history-legend .agent-job-history-key-median { width: 12px; height: 0; border-top: 1px dashed var(--varia-charts-foreground); border-radius: 0; }
+.agent-job-history-legend .agent-job-history-key-band { background: var(--varia-charts-blue); opacity: .28; }
 .agent-job-history-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--varia-space-2); }
 @container agent-job-history-analytics (max-width: 820px) { .agent-job-history-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @container agent-job-history-analytics (max-width: 440px) { .agent-job-history-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .agent-job-history-tiles > .tile { padding: var(--varia-space-2) var(--varia-space-3); }
-.agent-job-history-chart { display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 18px; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
-.agent-job-history-y { position: relative; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
-.agent-job-history-y > span { position: absolute; right: var(--varia-space-2); transform: translateY(50%); white-space: nowrap; }
-.agent-job-history-plot { position: relative; display: flex; align-items: flex-end; gap: 2px; min-width: 0; border-bottom: 1px solid var(--varia-panel-border); }
-.agent-job-history-plot[data-dense] { gap: 0; }
-.agent-job-history-grid { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--varia-panel-border); pointer-events: none; }
-.agent-job-history-band { position: absolute; left: 0; right: 0; background: var(--varia-list-highlightForeground); opacity: .16; pointer-events: none; }
-.agent-job-history-median { position: absolute; z-index: 2; left: 0; right: 0; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); pointer-events: none; }
-.agent-job-history-median > span { position: absolute; right: 0; bottom: 1px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-descriptionForeground); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.agent-job-history-bar { position: relative; z-index: 1; flex: 1 1 0; min-width: 0; max-width: 48px; padding: 0; border: none; border-top-left-radius: var(--varia-radius-sm); border-top-right-radius: var(--varia-radius-sm); opacity: .78; cursor: pointer; }
-.agent-job-history-plot[data-dense] .agent-job-history-bar { border-top-left-radius: 0; border-top-right-radius: 0; }
-.agent-job-history-bar:hover, .agent-job-history-bar:focus-visible { opacity: 1; }
-.agent-job-history-bar[data-outcome="failed"] { opacity: .92; }
-.agent-job-history-bar[data-selected] { opacity: 1; outline: 1px solid var(--varia-focusBorder); outline-offset: 1px; }
-.agent-job-history-bar:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
-.agent-job-history-x { grid-column: 2; display: flex; gap: 2px; min-width: 0; color: var(--varia-descriptionForeground); }
-.agent-job-history-x[data-dense] { gap: 0; }
-.agent-job-history-x > span { position: relative; flex: 1 1 0; min-width: 0; max-width: 48px; }
-.agent-job-history-x > span > span { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); white-space: nowrap; }
-.agent-job-history-card { position: absolute; z-index: 4; top: calc(100% + 22px); min-width: 240px; max-width: 340px; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); pointer-events: none; transform: translateX(-50%); }
+.agent-job-history-chart { position: relative; display: flex; flex-direction: column; width: 100%; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.agent-job-history-canvas-wrap { position: relative; flex: 1; width: 100%; height: 100%; min-height: 0; }
+.agent-job-history-canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
+.agent-job-history-canvas:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; border-radius: var(--varia-radius-sm); }
+.agent-job-history-card { position: absolute; z-index: 4; top: calc(100% + 6px); min-width: 240px; max-width: 340px; padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); color: var(--varia-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); pointer-events: none; transform: translateX(-50%); }
 .agent-job-history-card[data-align="start"] { transform: translateX(-12px); }
 .agent-job-history-card[data-align="end"] { transform: translateX(calc(-100% + 12px)); }
 .agent-job-history-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); margin-bottom: var(--varia-space-1); font-weight: 600; font-variant-numeric: tabular-nums; }
 .agent-job-history-card-status { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); font-size: var(--varia-size-xs); }
 .agent-job-history-card-status[data-outcome="failed"] { color: var(--varia-errorForeground); }
-.agent-job-history-card-status[data-outcome="retry"], .agent-job-history-card-status[data-outcome="running"] { color: var(--varia-warningForeground); }
+.agent-job-history-card-status[data-outcome="retry"], .agent-job-history-card-status[data-outcome="running"], .agent-job-history-card-status[data-outcome="unknown"] { color: var(--varia-warningForeground); }
 .agent-job-history-card dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 var(--varia-space-3); margin: 0; }
 .agent-job-history-card dl > div { display: contents; }
 .agent-job-history-card dt { color: var(--varia-descriptionForeground); }

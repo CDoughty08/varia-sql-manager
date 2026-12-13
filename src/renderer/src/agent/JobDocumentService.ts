@@ -37,7 +37,7 @@ import type { CustomDocumentProvider, DocumentService } from '../services/docume
 import { agentLimits, platformSubsystems } from '../../../shared/agent/catalog.ts'
 import { environmentPreset } from '../../../shared/environments.ts'
 import {
-  buildPromoteDraft, runPromotePreflight, suggestedPromoteJobName,
+  buildPromoteDraft, buildPromoteUpdateDraft, runPromotePreflight, suggestedPromoteJobName,
   type PromoteContext, type PromotePreflightReport, type PromoteSsisStatus
 } from '../../../shared/agent/job-promote.ts'
 import { addStep, agentStepProblems, deleteStep, initialStepsDraft, moveStep, newStepDraft, newStepKey, undoStepDeletion, withSubsystem, type AgentStepDraft, type AgentStepProblem, type StepAction, type StepDeletion } from '../../../shared/agent/steps.ts'
@@ -143,19 +143,22 @@ export interface JobDocumentState {
   readonly several?: JobSeveral
   /** A Create several row opened in the full editor: the table's document and the row its edits go back to. */
   readonly row?: { readonly table: string; readonly key: string }
-  /** Cross-server Copy Job to Server (QOL-20): pending source job details while destination describe loads. */
+  /** Cross-server Copy/Update Job to Server (QOL-20): pending source job details while destination describe loads. */
   readonly promotePending?: {
+    readonly mode: 'create' | 'update'
     readonly sourceConnectionId: string
     readonly sourceServer: string
     readonly sourceEnvironment?: string
     readonly sourceJobName: string
     readonly sourceModel?: AgentJobDocumentModel
   }
-  /** Cross-server Copy Job to Server (QOL-20): origin metadata & proxy mapping for Destination Preflight. */
+  /** Cross-server Copy/Update Job to Server (QOL-20): origin metadata & proxy mapping for Destination Preflight. */
   readonly promote?: PromoteContext
   /** Destination SSISDB package verification statuses keyed by `folder\\project\\package`. */
   readonly promoteSsis?: Readonly<Record<string, PromoteSsisStatus>>
-  /** Production confirmation dialog pending before creating a promoted job on a Production server. */
+  /** Connection ID for which `promoteSsis` entries were checked (a connection switch invalidates cached statuses). */
+  readonly promoteSsisConnectionId?: string
+  /** Production confirmation dialog pending before creating or updating a promoted job on a Production server. */
   readonly pendingProdConfirm?: true
 }
 /** Create several's state: the table, the selected row, the open fill panel, and where Review and create is. */
@@ -387,6 +390,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       script: { state: 'idle', message: noScriptNotice },
       copying: sourceJobName,
       promotePending: {
+        mode: 'create',
         sourceConnectionId,
         sourceServer,
         ...(sourceConn?.environment ? { sourceEnvironment: sourceConn.environment } : {}),
@@ -396,6 +400,62 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     })
     void this.describe(document.id)
     return document.id
+  }
+  /**
+   * Update Existing Job from Server (QOL-20): opens the existing destination job's document (`agentJob`),
+   * describes it live (preserving its `version`, `modified`, `jobId`, `enabled`, and schedules), applies
+   * `source`'s values as an editable draft with proxy-name remapping, and runs Destination Preflight checks
+   * alongside the existing ActionService STALE guard and Production confirmation.
+   */
+  promoteUpdateJob(
+    sourceConnectionId: string,
+    sourceJobName: string,
+    destConnectionId: string,
+    destJobName: string,
+    preloadedSource?: AgentJobDocumentModel
+  ): string {
+    const dest = this.connection(destConnectionId)
+    const sourceConn = this.options.connections.getSnapshot().find(item => item.id === sourceConnectionId)
+    const sourceServer = sourceConn?.displayName || sourceConn?.server || 'Source server'
+    const document = this.options.documents.openCustom('agentJob', agentJobTabName(destJobName), dest.id, 'msdb')
+    this.targetBindings.bind(document.id, dest.id)
+    this.put({
+      id: document.id,
+      target: { kind: 'agentJob', name: destJobName },
+      server: dest.displayName || dest.server,
+      ...dest.login ? { login: dest.login } : {},
+      phase: 'loading',
+      revision: 0,
+      edits: 0,
+      changes: 0,
+      frame: initialFrameState(jobSections),
+      script: { state: 'idle', message: noScriptNotice },
+      copying: sourceJobName,
+      promotePending: {
+        mode: 'update',
+        sourceConnectionId,
+        sourceServer,
+        ...(sourceConn?.environment ? { sourceEnvironment: sourceConn.environment } : {}),
+        sourceJobName,
+        ...(preloadedSource ? { sourceModel: preloadedSource } : {})
+      }
+    })
+    void this.describe(document.id)
+    return document.id
+  }
+  /** Switches a colliding Create promotion draft to Update the existing destination job of the same name. */
+  switchPromoteToUpdate(id: string): string | undefined {
+    const state = this.get(id)
+    const destConnectionId = this.connectionOf(id)
+    const destJobName = state?.draft?.name.trim()
+    if (!state?.promote || !destConnectionId || !destJobName) return undefined
+    return this.promoteUpdateJob(
+      state.promote.sourceConnectionId,
+      state.promote.sourceJobName,
+      destConnectionId,
+      destJobName,
+      state.promote.sourceModel
+    )
   }
   private connection(connectionId: string): LiveConnection {
     if (this.disposed) throw new Error('The job document is not available.')
@@ -462,10 +522,11 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.afterDraft(id)
   }
 
-  /** Completes cross-server Copy Job to Server once the destination server's New Job describe has landed. */
+  /** Completes cross-server Copy/Update Job to Server once the destination describe has landed. */
   private async startPromote(id: string, pending: NonNullable<JobDocumentState['promotePending']>): Promise<void> {
     const state = this.get(id)
-    if (!state?.model || state.phase !== 'choosing') return
+    const validPhase = pending.mode === 'update' ? (state?.phase === 'ready' && !!state.model?.job) : state?.phase === 'choosing'
+    if (!state?.model || !validPhase) return
     let source = pending.sourceModel
     if (!source) {
       const requestId = this.begin(id, 'copy')
@@ -478,7 +539,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       }))
       if (!this.end(id, requestId)) return
       const current = this.get(id)
-      if (!current || current.phase !== 'choosing' || !current.model) {
+      const stillValid = pending.mode === 'update' ? (current?.phase === 'ready' && !!current.model?.job) : current?.phase === 'choosing'
+      if (!current || !stillValid || !current.model) {
         if (current) this.patch(id, { copying: undefined, promotePending: undefined })
         return
       }
@@ -491,9 +553,14 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       }
     }
     const current = this.get(id)
-    if (!current?.model || current.phase !== 'choosing') return
-    const { draft, sourceProxyNames, sourceSsisEnvRefs } = buildPromoteDraft(source, current.model)
+    const stillValid = pending.mode === 'update' ? (current?.phase === 'ready' && !!current.model?.job) : current?.phase === 'choosing'
+    if (!current?.model || !stillValid) return
+    const built = pending.mode === 'update'
+      ? buildPromoteUpdateDraft(source, current.model)
+      : buildPromoteDraft(source, current.model)
+    const { draft, sourceProxyNames, sourceSsisEnvRefs } = built
     const promote: PromoteContext = {
+      mode: pending.mode,
       sourceConnectionId: pending.sourceConnectionId,
       sourceServer: pending.sourceServer,
       ...(pending.sourceEnvironment ? { sourceEnvironment: pending.sourceEnvironment } : {}),
@@ -509,6 +576,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       promotePending: undefined,
       promote,
       promoteSsis: undefined,
+      promoteSsisConnectionId: undefined,
       draft,
       revision: current.revision + 1,
       edits: current.edits + 1,
@@ -541,8 +609,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     })
   }
 
-  /** Verifies every SSIS step's catalog package on the destination server via existing `describeSsis`. */
-  async verifyPromoteSsis(id: string): Promise<void> {
+  /** Verifies SSIS step catalog packages on the destination server via `describeSsis`. Already-checked keys (found, missing, or checking) are skipped unless `force` is true or the destination connection changed. */
+  async verifyPromoteSsis(id: string, force = false): Promise<void> {
     const state = this.get(id)
     const connectionId = this.connectionOf(id)
     const describe = this.options.api.describeSsis
@@ -559,15 +627,18 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     }
     if (paths.size === 0) return
 
-    const initial: Record<string, PromoteSsisStatus> = { ...state.promoteSsis }
+    const sameConn = state.promoteSsisConnectionId === connectionId
+    const initial: Record<string, PromoteSsisStatus> = sameConn ? { ...state.promoteSsis } : {}
     const toCheck: [string, { readonly folder: string; readonly project: string; readonly pkg: string }][] = []
     for (const [key, entry] of paths) {
-      if (initial[key]?.state === 'checking' || initial[key]?.state === 'found') continue
+      const existing = initial[key]
+      if (existing?.state === 'checking') continue
+      if (!force && existing !== undefined) continue
       initial[key] = { state: 'checking' }
       toCheck.push([key, entry])
     }
     if (toCheck.length === 0) return
-    this.patch(id, { promoteSsis: initial })
+    this.patch(id, { promoteSsis: initial, promoteSsisConnectionId: connectionId })
 
     await Promise.all(toCheck.map(async ([key, entry]) => {
       const result = await this.call(() => describe({
@@ -589,8 +660,13 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const ok = result.ok && !result.value.error && result.value.model?.view === 'package'
       const reason = !result.ok ? result.error : result.value.error?.message
       const nextStatus: PromoteSsisStatus = ok ? { state: 'found' } : { state: 'missing', ...(reason ? { reason } : {}) }
-      this.patch(id, { promoteSsis: { ...latest.promoteSsis, [key]: nextStatus } })
+      this.patch(id, { promoteSsis: { ...latest.promoteSsis, [key]: nextStatus }, promoteSsisConnectionId: connectionId })
     }))
+  }
+
+  /** Explicitly re-checks SSISDB packages on the destination server (e.g. after deploying a missing package). */
+  recheckPromoteSsis(id: string): Promise<void> {
+    return this.verifyPromoteSsis(id, true)
   }
 
   /** Accepts running a promoted step under the SQL Server Agent Service Account when the source proxy is absent on destination. */
@@ -879,11 +955,14 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const next = { ...typed, ...rest }
       changed = JSON.stringify(next) !== JSON.stringify(step)
       if (changed && state.promote && (step.subsystem === 'SSIS' || next.subsystem === 'SSIS') && (patch.command !== undefined || patch.subsystem !== undefined)) {
-        reverifySsis = true
+        const prevParsed = step.subsystem === 'SSIS' ? parseSsisCommand(step.command) : undefined
+        const nextParsed = next.subsystem === 'SSIS' ? parseSsisCommand(next.command) : undefined
+        const prevPkgKey = prevParsed ? `${prevParsed.folder}\\${prevParsed.project}\\${prevParsed.package}` : undefined
+        const nextPkgKey = nextParsed ? `${nextParsed.folder}\\${nextParsed.project}\\${nextParsed.package}` : undefined
+        // Only trigger SSISDB package verification when the parsed folder\project\package path changed (not on /SERVER or parameter edits).
+        if (nextPkgKey && nextPkgKey !== prevPkgKey) reverifySsis = true
         if (next.subsystem === 'SSIS' && patch.command !== undefined) {
-          const prevEnv = parseSsisCommand(step.command)?.environmentReference
-          const nextEnv = parseSsisCommand(next.command)?.environmentReference
-          if (prevEnv !== nextEnv) envRefChanged = true
+          if (prevParsed?.environmentReference !== nextParsed?.environmentReference) envRefChanged = true
         }
       }
       return next
@@ -1039,7 +1118,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (kept) { this.pendingSteps.delete(id); this.restoreOn(id, kept, model); return }
     const create = !model.job
     const like = create ? current.like : undefined
-    const promotePending = create ? current.promotePending : undefined
+    const promotePending = current.promotePending && (current.promotePending.mode === 'update' ? !create : create) ? current.promotePending : undefined
     const wantedStep = this.pendingSteps.get(id)
     if (wantedStep !== undefined) this.pendingSteps.delete(id)
     const matchedStep = wantedStep === undefined ? undefined : model.steps.find(step => step.name === wantedStep) ?? model.steps.find(step => step.name.toLowerCase() === wantedStep.toLowerCase())
@@ -1050,7 +1129,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       // The shared schedules and their jobs are read again when the section next asks: a save may have changed them.
       ...this.restartScheduleReads(id), scheduleSelected: undefined,
       // A read starts the document over: a copy's source and its Replace and Compare go with the draft (AG-6e).
-      source: undefined, replace: undefined, compareOpen: undefined, like: undefined, promote: undefined, promotePending: undefined, promoteSsis: undefined, pendingProdConfirm: undefined,
+      source: undefined, replace: undefined, compareOpen: undefined, like: undefined, promote: undefined, promotePending: undefined, promoteSsis: undefined, promoteSsisConnectionId: undefined, pendingProdConfirm: undefined,
       ...current.frame.section === jobCopySection ? { frame: { ...current.frame, section: jobSections[0]!.id } } : {}
     })
     this.options.documents.setDirty(id, false)
@@ -1092,7 +1171,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const running = this.saving.get(id)
     if (running) return running
     const state = this.get(id)
-    if (state?.promote && !state.model?.job && !confirmedProduction && this.canSave(id) && this.isProductionDestination(id)) {
+    if (state?.promote && !confirmedProduction && this.canSave(id) && this.isProductionDestination(id)) {
       this.show(id)
       this.patch(id, { pendingProdConfirm: true })
       return Promise.resolve(false)
