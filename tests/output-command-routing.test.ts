@@ -156,10 +156,71 @@ describe('output commands addressed to another query', () => {
     const menu = capture(a)
     const toolbar = argsFor({ kind: 'resultsTools', tabId: a, queryId: tab(a).queryId })
     await run(a, 5)
-    for (const id of ['output.find', 'output.findPrevious', 'output.nextResult', 'output.goToResult'] as const) {
+    for (const id of ['output.find', 'output.findPrevious', 'output.nextResult', 'output.goToResult', 'output.exportAllExcel'] as const) {
       for (const args of [menu, toolbar]) expect(commands.isEnabled(id, args), id).toBe(false)
     }
     expect(tab(b).view).toBe('messages')
+  })
+
+  it('routes Export All Results to Excel to the named tab, refuses bare Peek grids, and keeps save-source ownership across sorted views', async () => {
+    const { a, commands, results, capture, tab, api, resultClient, run } = await pair()
+    const saveResults = vi.spyOn(api, 'saveResults').mockResolvedValue({ ok: true, value: { format: 'xlsx', rows: 4, bytes: 100, partial: false, capped: 0, sheets: 2, truncatedCells: 0, fileName: 'Query.xlsx' } })
+    const key = tab(a).sets[0].key, base = resultClient.handle(1)!
+    const sorted: ResultView = {
+      ...base, base, viewId: 7, keys: [{ column: 0, descending: false, mode: 'value' }], filters: [],
+      rows: 2, baseRows: 2, complete: true, approximate: false, close: vi.fn(async () => {})
+    }
+    base.sort.mockResolvedValueOnce(sorted)
+    results.sortBy(a, key, 0, 'ascending')
+    await vi.waitFor(() => expect(results.sortOf(a, key)?.view).toBe(sorted))
+    results.viewShown(a, key, sorted)
+
+    expect(await commands.execute('output.exportAllExcel', capture(a), 'menu')).toBe(true)
+    expect(saveResults).toHaveBeenCalledTimes(1)
+    expect(saveResults.mock.calls[0][0]).toMatchObject({ format: 'xlsx', resultIds: [1, 2], viewIds: [7, null] })
+    const source = { tabId: a, queryId: tab(a).queryId, entry: key, generation: 1, resultId: 1, resultIds: [1, 2] }
+    expect(results.hasSaveSource(source)).toBe(true)
+
+    const peek = 'peek-excel'
+    results.begin(peek, 'peek', undefined, { bare: true })
+    await results.finish(peek, 'peek', { summary: summaryOf([descriptor(9, { index: 0 })]) })
+    expect(commands.isEnabled('output.exportAllExcel', capture(peek))).toBe(false)
+    expect(await commands.execute('output.exportAllExcel', { tabId: peek }, 'toolbar')).toBe(false)
+    expect(saveResults).toHaveBeenCalledTimes(1)
+
+    await run(a, 10)
+    expect(results.hasSaveSource(source)).toBe(false)
+  })
+
+  it('refuses Export All Results to Excel while a run is still running with one complete set, then exports both sets after finish', async () => {
+    const { a, commands, results, capture, tab, api, resultClient } = await pair()
+    const saveResults = vi.spyOn(api, 'saveResults').mockResolvedValue({
+      ok: true,
+      value: { format: 'xlsx', rows: 4, bytes: 100, partial: false, capped: 0, sheets: 2, truncatedCells: 0, fileName: 'Query.xlsx' }
+    })
+
+    const first = descriptor(21, { index: 0, batchNumber: 1, state: 'complete' })
+    const second = descriptor(22, { index: 1, batchNumber: 2, state: 'complete' })
+    results.begin(a, 'query-running')
+    resultClient.emit('query-running', { type: 'resultSet.opened', descriptor: first })
+    resultClient.emit('query-running', { type: 'resultSet.closed', descriptor: first })
+
+    expect(tab(a).status).toBe('running')
+    expect(resultClient.handle(21)!.getSnapshot().state).toBe('complete')
+    expect(commands.isEnabled('output.exportAllExcel', capture(a))).toBe(false)
+    expect(commands.isEnabled('output.exportAllExcel', { tabId: a })).toBe(false)
+    expect(await commands.execute('output.exportAllExcel', capture(a), 'menu')).toBe(false)
+    expect(await results.saveAllAsExcel(a, 'Query')).toBe('Wait for the query to finish before exporting all results to Excel.')
+    expect(saveResults).not.toHaveBeenCalled()
+
+    resultClient.emit('query-running', { type: 'resultSet.opened', descriptor: second })
+    resultClient.emit('query-running', { type: 'resultSet.closed', descriptor: second })
+    await results.finish(a, 'query-running', { summary: summaryOf([first, second], { completedBatches: 2, totalBatches: 2 }) })
+
+    expect(commands.isEnabled('output.exportAllExcel', capture(a))).toBe(true)
+    expect(await commands.execute('output.exportAllExcel', capture(a), 'menu')).toBe(true)
+    expect(saveResults).toHaveBeenCalledTimes(1)
+    expect(saveResults.mock.calls[0][0]).toMatchObject({ format: 'xlsx', resultId: 21, resultIds: [21, 22] })
   })
 
   it('opens the captured cell even if the active cell and active query have changed', async () => {
