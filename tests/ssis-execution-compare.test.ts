@@ -734,11 +734,12 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     expect(container.textContent).not.toContain('Basic, Performance')
   })
 
-  it('caps task delta rows at compareTaskRows with Show all toggle and displays tasksTruncated notice', () => {
+  it('caps task delta rows at compareTaskRows with Show all toggle, displays tasksTruncated notice, and labels truncated unmatched side as Truncated rather than Absent', () => {
     const tasks = Array.from({ length: 40 }, (_, i): SsisExecutionTask => ({
       path: `\\Pkg\\Task_${i}`, name: `Task_${i}`, durationMs: 1000 + i * 100, runs: 1, failed: false
     }))
-    const left = makeExecution({ id: 1, tasks, tasksTruncated: true })
+    const leftOnlyTask: SsisExecutionTask = { path: '\\Pkg\\OnlyLeftTrunc', name: 'OnlyLeftTrunc', durationMs: 2_500, runs: 1, failed: false }
+    const left = makeExecution({ id: 1, tasks: [leftOnlyTask, ...tasks], tasksTruncated: true })
     const right = makeExecution({ id: 2, tasks: tasks.map(t => ({ ...t, durationMs: (t.durationMs ?? 0) + 500 })), tasksTruncated: true })
     const fixture = workbenchFixture()
     disposers.push(fixture.dispose)
@@ -756,10 +757,13 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     })
 
     expect(container.querySelectorAll('tr.ssis-cmp-task-row')).toHaveLength(compareTaskRows)
-    expect(container.textContent).toContain('Showing the first 40 baseline tasks and 40 target tasks')
-    const showAllBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Show all 40 tasks'))!
+    expect(container.textContent).toContain('Showing the first 41 baseline tasks and 40 target tasks')
+    const showAllBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Show all 41 tasks'))!
     act(() => showAllBtn.click())
-    expect(container.querySelectorAll('tr.ssis-cmp-task-row')).toHaveLength(40)
+    expect(container.querySelectorAll('tr.ssis-cmp-task-row')).toHaveLength(41)
+    const truncRow = [...container.querySelectorAll('tr.ssis-cmp-task-row')].find(tr => tr.textContent?.includes('OnlyLeftTrunc'))!
+    expect(truncRow.textContent).toContain('Truncated')
+    expect(truncRow.textContent).not.toContain('Absent')
     const showFewerBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Show fewer tasks'))!
     act(() => showFewerBtn.click())
     expect(container.querySelectorAll('tr.ssis-cmp-task-row')).toHaveLength(compareTaskRows)
@@ -871,6 +875,61 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     await vi.waitFor(() => { expect(executionSsis).toHaveBeenCalledTimes(2) })
     expect(executionSsis).toHaveBeenCalledWith(expect.objectContaining({ executionId: 98, summaryOnly: true }))
     expect(executionSsis).toHaveBeenCalledWith(expect.objectContaining({ executionId: 99, summaryOnly: true }))
+    places.dispose()
+  })
+
+  it('cancels in-flight showCompare requests when superseded on the same key by a fully-seeded showCompare without writing stale errors', async () => {
+    const connId = '11111111-1111-1111-1111-111111111111'
+    const run300 = makeExecution({ id: 300, status: 7 })
+    const run301 = makeExecution({ id: 301, status: 4 })
+    const resolvers: ((val: { ok: true; value: { model: SsisExecutionModel; elapsedMs: number } }) => void)[] = []
+    const cancelSsis = vi.fn(async () => ({ ok: true as const, value: { cancelled: 2 } }))
+    const executionSsis = vi.fn((req: { readonly executionId: number }) => {
+      if (req.executionId === 300 || req.executionId === 301) {
+        return Promise.resolve({ ok: true as const, value: { model: req.executionId === 300 ? run300 : run301, elapsedMs: 1 } })
+      }
+      return new Promise<{ ok: true; value: { model: SsisExecutionModel; elapsedMs: number } }>(resolve => {
+        resolvers.push(resolve)
+      })
+    })
+    let seq = 0
+    const places = new SsisPlacesService({
+      api: { executionSsis, packageRunsSsis: vi.fn(), cancelSsis },
+      newId: () => `req-${++seq}`
+    })
+
+    // Seed finished runs 300 and 301 into places cache.
+    places.showRun('run-300', connId, 300, undefined, undefined)
+    places.showRun('run-301', connId, 301, undefined, undefined)
+    await vi.waitFor(() => {
+      expect(places.run('run-300')?.model?.overview.id).toBe(300)
+      expect(places.run('run-301')?.model?.overview.id).toBe(301)
+    })
+
+    // Start slow unseeded compare on key 'cmp-race' (200 vs 201).
+    places.showCompare('cmp-race', connId, 200, 201)
+    expect(places.compare('cmp-race')?.loading).toBe(true)
+    expect(resolvers).toHaveLength(2)
+
+    // Supersede the same key with a fully-seeded compare (300 vs 301).
+    places.showCompare('cmp-race', connId, 300, 301)
+    expect(cancelSsis).toHaveBeenCalledWith(['req-3', 'req-4'])
+    expect(places.compare('cmp-race')).toMatchObject({
+      leftExecutionId: 300,
+      rightExecutionId: 301,
+      loading: false
+    })
+    expect(places.compare('cmp-race')?.error).toBeUndefined()
+
+    // Now resolve the stale slow promises for 200 & 201 -> MUST be ignored without overwriting model or setting BACKEND_ERROR.
+    resolvers[0]!({ ok: true, value: { model: makeExecution({ id: 200, status: 7 }), elapsedMs: 50 } })
+    resolvers[1]!({ ok: true, value: { model: makeExecution({ id: 201, status: 4 }), elapsedMs: 50 } })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(places.compare('cmp-race')?.leftExecutionId).toBe(300)
+    expect(places.compare('cmp-race')?.rightExecutionId).toBe(301)
+    expect(places.compare('cmp-race')?.model?.left.overview.id).toBe(300)
+    expect(places.compare('cmp-race')?.model?.right.overview.id).toBe(301)
+    expect(places.compare('cmp-race')?.error).toBeUndefined()
     places.dispose()
   })
 

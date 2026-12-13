@@ -5522,16 +5522,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-cmp-table .ssis-cmp-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ssis-cmp-badge { display: inline-flex; align-items: center; padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
 .ssis-cmp-badge.is-warning { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
-.ssis-cmp-param-row[data-status="changed"], .ssis-cmp-param-row[data-status="added"], .ssis-cmp-param-row[data-status="removed"] { background: var(--varia-resultsGrid-rowRunningBackground); }
-.ssis-cmp-param-name { font-weight: 500; margin-right: var(--varia-space-2); }
-.ssis-cmp-param-type { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-family: var(--varia-font-mono); }
-.ssis-cmp-value-cell { max-width: 280px; }
-.ssis-cmp-val-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
-.ssis-cmp-sensitive-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 2px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); font-weight: 500; color: var(--varia-descriptionForeground); background: var(--varia-editorWidget-background); }
-.ssis-cmp-sensitive-pill[data-changed] { border-color: var(--varia-warningForeground); color: var(--varia-statusPill-warningForeground); background: var(--varia-statusPill-warningBackground); }
-.ssis-cmp-source-pair { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
-.ssis-cmp-source-pair[data-changed] .is-target { color: var(--varia-foreground); font-weight: 600; }
-.ssis-cmp-source-tag { padding: 1px var(--varia-space-1); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); }
 
 .ssis-cmp-task-name { max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ssis-cmp-task-title { font-weight: 500; }
@@ -5547,15 +5537,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-cmp-delta { font-weight: 600; }
 .ssis-cmp-delta[data-class="regression"] { color: var(--varia-warningForeground); }
 .ssis-cmp-delta[data-class="improvement"] { color: var(--varia-notificationsSuccessIcon-foreground); }
-.ssis-cmp-delta[data-df-status="increased"] { color: var(--varia-list-highlightForeground); }
-.ssis-cmp-delta[data-df-status="decreased"] { color: var(--varia-warningForeground); }
 .ssis-cmp-status-change { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .ssis-cmp-status-tag { display: inline-flex; align-items: center; padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); white-space: nowrap; }
 .ssis-cmp-status-tag[data-tone="error"] { border-color: var(--varia-errorForeground); color: var(--varia-errorForeground); }
 .ssis-cmp-status-tag[data-tone="warning"] { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
 .ssis-cmp-status-tag[data-tone="success"] { border-color: var(--varia-notificationsSuccessIcon-foreground); color: var(--varia-notificationsSuccessIcon-foreground); }
 .ssis-cmp-status-tag[data-tone="muted"] { color: var(--varia-descriptionForeground); }
-.ssis-cmp-df-path { display: flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
 .ssis-cmp-action-col, .ssis-cmp-action-cell { width: 42px; text-align: center; }
 .ssis-cmp-studio-btn { padding: 0 var(--varia-space-1); height: 22px; }
 

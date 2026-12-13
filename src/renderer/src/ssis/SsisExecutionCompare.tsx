@@ -53,13 +53,13 @@ export interface SsisExecutionCompareProps {
 const sideTone = (running: boolean, tone: 'error' | 'warning' | 'muted' | undefined): StatusTone =>
   running ? 'running' : tone === 'error' ? 'critical' : tone === 'warning' ? 'warning' : tone === 'muted' ? 'neutral' : 'success'
 
-const taskOutcomeLabel = (outcome: TaskCompareRow['leftStatus']): string => {
+const taskOutcomeLabel = (outcome: TaskCompareRow['leftStatus'], sideTruncated = false): string => {
   switch (outcome) {
     case 'succeeded': return 'Succeeded'
     case 'failed': return 'Failed'
     case 'running': return 'Running'
     case 'notRun': return 'Not run'
-    case 'missing': return 'Absent'
+    case 'missing': return sideTruncated ? 'Truncated' : 'Absent'
   }
 }
 
@@ -162,10 +162,14 @@ export function compareDataFlowsTable(
 const TaskDeltaRow = memo(function TaskDeltaRow({
   row,
   maxDurationMs,
+  leftTasksTruncated,
+  rightTasksTruncated,
   onOpenTaskInStudio
 }: {
   readonly row: TaskCompareRow
   readonly maxDurationMs: number
+  readonly leftTasksTruncated: boolean
+  readonly rightTasksTruncated: boolean
   readonly onOpenTaskInStudio?: (row: TaskCompareRow) => void
 }) {
   const scale = maxDurationMs > 0 ? maxDurationMs : 1
@@ -196,10 +200,10 @@ const TaskDeltaRow = memo(function TaskDeltaRow({
     <td className="ssis-cmp-num ssis-cmp-delta" data-class={row.classification}>{row.deltaText}</td>
     <td className="ssis-cmp-status-cell">
       {row.statusChanged ? <span className="ssis-cmp-status-change">
-        <span className="ssis-cmp-status-tag" data-tone={taskOutcomeTone(row.leftStatus)}>{taskOutcomeLabel(row.leftStatus)}</span>
+        <span className="ssis-cmp-status-tag" data-tone={taskOutcomeTone(row.leftStatus)}>{taskOutcomeLabel(row.leftStatus, leftTasksTruncated)}</span>
         <Icon name="arrow-right" />
-        <span className="ssis-cmp-status-tag" data-tone={taskOutcomeTone(row.rightStatus)}>{taskOutcomeLabel(row.rightStatus)}</span>
-      </span> : <span className="ssis-cmp-status-tag" data-tone={taskOutcomeTone(row.rightStatus)}>{taskOutcomeLabel(row.rightStatus)}</span>}
+        <span className="ssis-cmp-status-tag" data-tone={taskOutcomeTone(row.rightStatus)}>{taskOutcomeLabel(row.rightStatus, rightTasksTruncated)}</span>
+      </span> : <span className="ssis-cmp-status-tag" data-tone={taskOutcomeTone(row.rightStatus)}>{taskOutcomeLabel(row.rightStatus, rightTasksTruncated)}</span>}
     </td>
     {onOpenTaskInStudio && <td className="ssis-cmp-action-cell">
       <button
@@ -582,6 +586,8 @@ function SsisExecutionCompareInner({
                     key={row.key}
                     row={row}
                     maxDurationMs={comparison.maxTaskDurationMs}
+                    leftTasksTruncated={comparison.leftTasksTruncated}
+                    rightTasksTruncated={comparison.rightTasksTruncated}
                     onOpenTaskInStudio={openTaskInStudio}
                   />
                 ))}

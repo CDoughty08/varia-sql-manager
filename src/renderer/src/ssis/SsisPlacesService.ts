@@ -141,6 +141,11 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
     const seededRight = this.findLoadedExecution(connectionId, rightExecutionId)
     const grids = { parameters: emptyGrid(), dataFlows: emptyGrid() }
     if (seededLeft && seededRight) {
+      const pending = this.requests.get(key)
+      if (pending?.length) {
+        this.requests.delete(key)
+        this.cancel(pending)
+      }
       this.put({
         kind: 'compare',
         key,
@@ -239,7 +244,8 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
       if (this.disposed || this.requests.get(key) !== pair) return
       this.requests.delete(key)
       const current = this.get(key)
-      if (!current || current.kind !== 'compare' || current.connectionId !== state.connectionId) return
+      if (!current || current.kind !== 'compare' || current.connectionId !== state.connectionId
+        || current.leftExecutionId !== state.leftExecutionId || current.rightExecutionId !== state.rightExecutionId) return
       const leftModel = leftRes.ok ? leftRes.value.model : undefined
       const rightModel = rightRes.ok ? rightRes.value.model : undefined
       if (leftModel && rightModel && leftModel.overview.id === current.leftExecutionId && rightModel.overview.id === current.rightExecutionId) {

@@ -545,10 +545,16 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     if (!model) return undefined
     if (!overlay) return model
     const usualByPath = new Map(model.tasks.map(task => [task.path, task.usualMs]))
+    const guidByPath = new Map(model.tasks.map(task => [task.path, task.executableGuid]))
     const tasks = overlay.tasks
       ? overlay.tasks.map(task => {
           const usualMs = usualByPath.get(task.path)
-          return usualMs !== undefined ? { ...task, usualMs } : task
+          const executableGuid = task.executableGuid ?? guidByPath.get(task.path)
+          return {
+            ...task,
+            ...(usualMs !== undefined ? { usualMs } : {}),
+            ...(executableGuid !== undefined ? { executableGuid } : {})
+          }
         })
       : model.tasks
     const overview = {

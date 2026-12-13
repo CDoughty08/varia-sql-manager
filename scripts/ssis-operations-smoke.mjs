@@ -357,7 +357,7 @@ try {
   await expect(compareFrame).toBeVisible()
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Compare #102 vs #103'])
   await expect(compareFrame).toContainText('Execution #102 vs #103')
-  await expect(compareFrame.getByRole('button', { name: 'Refresh', exact: true }).first()).toBeVisible()
+  await expect(compareFrame.getByRole('toolbar', { name: 'Comparison actions', exact: true }).getByRole('button', { name: 'Refresh', exact: true })).toBeVisible()
   // Only execution 102 should be fetched (with summaryOnly: true), reusing the already-loaded finished execution 103.
   const compareCalls = (await calls('ssis.execution')).slice(compareReadsBefore)
   expect(compareCalls).toHaveLength(1)
