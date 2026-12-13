@@ -1,8 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { editor } from 'monaco-editor'
 import { onUnexpectedError } from '../core/errors'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
-import SubDialog from '../dialogs/SubDialog'
 import { queryLanguages } from '../documents'
 import EnvironmentTag from '../EnvironmentTag'
 import { editorFontFamily } from '../fonts'
@@ -11,7 +10,7 @@ import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import StatusPill from '../kit/StatusPill'
 import { settingsDocumentOptions } from '../services/documents'
-import type { DiffCostConfirmation, DiffSideState, ObjectDiffView } from './ObjectDiffService'
+import type { DiffSideState, ObjectDiffView } from './ObjectDiffService'
 
 interface DiffSummary {
   readonly identical: boolean
@@ -59,6 +58,22 @@ function SideMetadataHeader({ side, roleLabel }: { readonly side: DiffSideState;
             title="Definition exceeded BigQuery metadata character limit and was truncated"
           />
         )}
+        {side.stale && (
+          <StatusPill
+            size="small"
+            tone="warning"
+            label="Stale"
+            title={side.error ? `Refresh failed — showing previous definition: ${side.error}` : 'Refresh failed — showing previous definition'}
+          />
+        )}
+        {side.warnings && side.warnings.length > 0 && (
+          <StatusPill
+            size="small"
+            tone="warning"
+            label={side.warnings.length === 1 ? 'Warning' : `${side.warnings.length} warnings`}
+            title={side.warnings.join('\n')}
+          />
+        )}
         {side.status === 'notFound' && (
           <StatusPill
             size="small"
@@ -81,61 +96,44 @@ function SideMetadataHeader({ side, roleLabel }: { readonly side: DiffSideState;
   )
 }
 
-function CostConfirmationDetails({ confirmation }: { readonly confirmation: DiffCostConfirmation }) {
-  return (
-    <div className="object-diff-cost-details">
-      <p className="object-diff-cost-lead">
-        Scripting BigQuery table DDL runs a billed <code>INFORMATION_SCHEMA</code> query. Confirm before executing:
-      </p>
-      <ul className="object-diff-cost-list">
-        {confirmation.items.map(item => (
-          <li key={`${item.side}:${item.target.connectionId}:${item.target.displayName}`} className="object-diff-cost-item">
-            <span className="object-diff-cost-target">
-              <strong>{item.side === 'left' ? 'Left' : 'Right'}:</strong> {item.target.serverLabel} · {item.target.displayName}
-            </span>
-            <span className="object-diff-cost-bytes">
-              {item.estimateText}
-              {item.costText ? ` (${item.costText})` : ''}
-              {item.incomplete ? ' · estimate may be incomplete' : ''}
-            </span>
-          </li>
-        ))}
-      </ul>
-      <p className="object-diff-cost-note">
-        Total estimated scan: <strong>{confirmation.totalBytesText}</strong>
-        {confirmation.totalCostText ? ` (${confirmation.totalCostText})` : ''}
-        {confirmation.hasUnknownEstimate ? ' — at least one target had no dry-run byte estimate' : ''}. BigQuery views, materialized views, and routines use free metadata reads and are never billed.
-      </p>
-    </div>
-  )
-}
-
 function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiffView; readonly onDiffSummary: (summary: DiffSummary | undefined) => void }) {
   const workbench = useWorkbench()
   const slotRef = useRef<HTMLDivElement>(null)
   const diffRef = useRef<editor.IStandaloneDiffEditor | undefined>(undefined)
   const modelsRef = useRef<{ readonly original: editor.ITextModel; readonly modified: editor.ITextModel } | undefined>(undefined)
+  const langsRef = useRef<{ left: string; right: string } | undefined>(undefined)
   const onDiffSummaryRef = useRef(onDiffSummary)
   onDiffSummaryRef.current = onDiffSummary
   const leftLang = queryLanguages[view.left.target.provider]
   const rightLang = queryLanguages[view.right.target.provider]
-
-  const disposeModels = () => {
-    const current = modelsRef.current
-    if (!current) return
-    modelsRef.current = undefined
-    try { diffRef.current?.setModel(null) } catch (error) { onUnexpectedError(error) }
-    try { if (!current.original.isDisposed()) current.original.dispose() } catch (error) { onUnexpectedError(error) }
-    try { if (!current.modified.isDisposed()) current.modified.dispose() } catch (error) { onUnexpectedError(error) }
+  const latestRef = useRef({
+    leftText: view.left.text,
+    rightText: view.right.text,
+    leftLang,
+    rightLang,
+    sideBySide: view.sideBySide,
+    ignoreWhitespace: view.ignoreWhitespace,
+    ariaLabel: `Schema diff: ${view.left.target.displayName} vs ${view.right.target.displayName}`
+  })
+  latestRef.current = {
+    leftText: view.left.text,
+    rightText: view.right.text,
+    leftLang,
+    rightLang,
+    sideBySide: view.sideBySide,
+    ignoreWhitespace: view.ignoreWhitespace,
+    ariaLabel: `Schema diff: ${view.left.target.displayName} vs ${view.right.target.displayName}`
   }
 
   useLayoutEffect(() => {
     const slot = slotRef.current
     if (!slot || !workbench.monaco) return
+    let disposed = false
     const host = slot.ownerDocument.createElement('div')
     host.className = 'object-diff-monaco-host'
     slot.append(host)
 
+    const snapshot = latestRef.current
     const initialOptions = workbench.editorOptions.monacoOptions()
     const diffEditor = workbench.monaco.editor.createDiffEditor(host, {
       ...initialOptions,
@@ -148,19 +146,21 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
       selectionClipboard: false,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
-      renderSideBySide: view.sideBySide,
-      ignoreTrimWhitespace: view.ignoreWhitespace,
+      renderSideBySide: snapshot.sideBySide,
+      ignoreTrimWhitespace: snapshot.ignoreWhitespace,
       renderIndicators: true,
       enableSplitViewResizing: true,
-      ariaLabel: `Schema diff: ${view.left.target.displayName} vs ${view.right.target.displayName}`
+      ariaLabel: snapshot.ariaLabel
     })
     diffRef.current = diffEditor
 
     const diffListener = diffEditor.onDidUpdateDiff?.(() => {
+      if (disposed) return
       onDiffSummaryRef.current(summarizeLineChanges(diffEditor.getLineChanges?.() ?? null))
     })
 
     const unsubOptions = workbench.editorOptions.subscribe(() => {
+      if (disposed) return
       const next = workbench.editorOptions.monacoOptions()
       diffEditor.updateOptions({
         ...next,
@@ -173,32 +173,19 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
       })
     })
 
-    return () => {
-      diffListener?.dispose()
-      unsubOptions()
-      disposeModels()
-      diffRef.current = undefined
-      try { diffEditor.dispose() } catch (error) { onUnexpectedError(error) }
-      host.remove()
-    }
-  }, [workbench])
-
-  useLayoutEffect(() => {
-    const diffEditor = diffRef.current
-    if (!diffEditor || !workbench.monaco) return
     const modelOptions = settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions()
     const stamp = crypto.randomUUID()
     let original: editor.ITextModel | undefined
     let modified: editor.ITextModel | undefined
-    const previous = modelsRef.current
     let attached = false
     try {
-      original = workbench.monaco.editor.createModel(view.left.text, leftLang, workbench.monaco.Uri.parse(`varia-diff://left/${stamp}`))
-      modified = workbench.monaco.editor.createModel(view.right.text, rightLang, workbench.monaco.Uri.parse(`varia-diff://right/${stamp}`))
+      original = workbench.monaco.editor.createModel(snapshot.leftText, snapshot.leftLang, workbench.monaco.Uri.parse(`varia-diff://left/${stamp}`))
+      modified = workbench.monaco.editor.createModel(snapshot.rightText, snapshot.rightLang, workbench.monaco.Uri.parse(`varia-diff://right/${stamp}`))
       original.updateOptions(modelOptions)
       modified.updateOptions(modelOptions)
       diffEditor.setModel({ original, modified })
       modelsRef.current = { original, modified }
+      langsRef.current = { left: snapshot.leftLang, right: snapshot.rightLang }
       attached = true
       const changes = diffEditor.getLineChanges?.() ?? null
       if (changes) onDiffSummaryRef.current(summarizeLineChanges(changes))
@@ -209,9 +196,50 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
       }
       onUnexpectedError(error)
     }
-    if (attached && previous) {
-      try { if (!previous.original.isDisposed()) previous.original.dispose() } catch (error) { onUnexpectedError(error) }
-      try { if (!previous.modified.isDisposed()) previous.modified.dispose() } catch (error) { onUnexpectedError(error) }
+
+    return () => {
+      disposed = true
+      diffListener?.dispose()
+      unsubOptions()
+      const current = modelsRef.current
+      modelsRef.current = undefined
+      langsRef.current = undefined
+      diffRef.current = undefined
+      // Detach and dispose the diff editor BEFORE disposing its text models: Monaco defers
+      // releasing the previous DiffEditorViewModel on setModel(null) until setTimeout(0), while
+      // diffEditor.dispose() cancels in-flight worker diff computations synchronously.
+      try { diffEditor.setModel(null) } catch (error) { onUnexpectedError(error) }
+      try { diffEditor.dispose() } catch (error) { onUnexpectedError(error) }
+      if (current) {
+        try { if (!current.original.isDisposed()) current.original.dispose() } catch (error) { onUnexpectedError(error) }
+        try { if (!current.modified.isDisposed()) current.modified.dispose() } catch (error) { onUnexpectedError(error) }
+      }
+      host.remove()
+    }
+  }, [workbench])
+
+  useLayoutEffect(() => {
+    const current = modelsRef.current
+    if (!current || !workbench.monaco) return
+    try {
+      if (!current.original.isDisposed() && current.original.getValue() !== view.left.text) {
+        current.original.setValue(view.left.text)
+      }
+      if (!current.modified.isDisposed() && current.modified.getValue() !== view.right.text) {
+        current.modified.setValue(view.right.text)
+      }
+      const prevLangs = langsRef.current
+      if (workbench.monaco.editor.setModelLanguage) {
+        if (!current.original.isDisposed() && prevLangs?.left !== leftLang) {
+          workbench.monaco.editor.setModelLanguage(current.original, leftLang)
+        }
+        if (!current.modified.isDisposed() && prevLangs?.right !== rightLang) {
+          workbench.monaco.editor.setModelLanguage(current.modified, rightLang)
+        }
+      }
+      langsRef.current = { left: leftLang, right: rightLang }
+    } catch (error) {
+      onUnexpectedError(error)
     }
   }, [workbench, view.left.text, view.right.text, leftLang, rightLang, view.version])
 
@@ -244,19 +272,11 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
 export default function ObjectDiffDocument({ documentId }: { readonly documentId: string }) {
   const { objectDiff } = useWorkbench()
   const view = useServiceSelector(objectDiff, snapshot => snapshot.views[documentId])
-  const costDescId = useId()
-  const cancelInitialRef = useRef<HTMLButtonElement>(null)
   const [summary, setSummary] = useState<DiffSummary | undefined>(undefined)
 
   useEffect(() => {
     if (view?.status !== 'ready') setSummary(undefined)
   }, [view?.status])
-
-  useEffect(() => {
-    if (view?.costConfirmation?.mode === 'initial') {
-      cancelInitialRef.current?.focus()
-    }
-  }, [view?.costConfirmation?.mode])
 
   if (!view) {
     return (
@@ -268,18 +288,19 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
 
   const busy = view.status === 'loading' || view.refreshing
   const hasDiff = view.status === 'ready'
+  const hasErrorSide = view.left.status === 'error' || view.right.status === 'error'
   const canOpenLeft = hasDiff && !!view.left.text
   const canOpenRight = hasDiff && !!view.right.text
+  const canCopyDiff = hasDiff && !hasErrorSide
 
   return (
     <div className="object-diff-document" data-object-diff={documentId}>
       <div className="object-diff-toolbar" role="toolbar" aria-label="Object diff actions">
         <div className="object-diff-toolbar-status">
           {busy && <StatusPill size="small" tone="running" label={view.refreshing ? 'Refreshing…' : 'Loading…'} />}
-          {!busy && view.status === 'confirming' && <StatusPill size="small" tone="warning" label="Cost confirmation required" />}
           {!busy && view.status === 'cancelled' && <StatusPill size="small" tone="neutral" label="Cancelled" />}
           {!busy && view.status === 'error' && <StatusPill size="small" tone="critical" label="Failed" />}
-          {!busy && summary && (
+          {!busy && !hasErrorSide && summary && (
             summary.identical
               ? <StatusPill size="small" tone="success" label="Identical" />
               : <StatusPill size="small" tone="info" label={`+${summary.added} −${summary.removed}`} title={`${summary.added} added, ${summary.removed} removed`} />
@@ -357,9 +378,9 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
           <button
             type="button"
             className="object-diff-btn"
-            disabled={!hasDiff}
+            disabled={!canCopyDiff}
             onClick={() => void objectDiff.copyDiff(documentId)}
-            title="Copy unified diff to clipboard"
+            title={hasErrorSide ? 'Cannot copy diff while one side failed to load' : 'Copy unified diff to clipboard'}
             aria-label="Copy Diff"
           >
             <Icon name="copy" />
@@ -380,41 +401,13 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
           </div>
         )}
 
-        {view.status === 'confirming' && view.costConfirmation?.mode === 'initial' && (
-          <div className="object-diff-empty">
-            <div className="object-diff-cost-card" role="region" aria-label="BigQuery DDL cost confirmation">
-              <div className="object-diff-cost-heading">
-                <Icon name="warning" />
-                <h3>Confirm Billed BigQuery Table DDL Query</h3>
-              </div>
-              <CostConfirmationDetails confirmation={view.costConfirmation} />
-              <div className="object-diff-cost-actions">
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void objectDiff.confirmBilledDdl(documentId)}
-                >
-                  Fetch Billed DDL
-                </button>
-                <button
-                  type="button"
-                  ref={cancelInitialRef}
-                  onClick={() => objectDiff.cancelBilledDdl(documentId)}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
         {view.status === 'cancelled' && (
           <div className="object-diff-empty">
             <EmptyState
               icon="git-compare"
-              title="BigQuery DDL query cancelled"
+              title="Cancelled — no bytes billed"
               detail="No billed BigQuery queries were executed. You can retry when ready."
-              actions={[{ label: 'Fetch Billed DDL…', primary: true, run: () => void objectDiff.refresh(documentId) }]}
+              actions={[{ label: 'Retry', primary: true, run: () => void objectDiff.refresh(documentId) }]}
             />
           </div>
         )}
@@ -430,22 +423,6 @@ export default function ObjectDiffDocument({ documentId }: { readonly documentId
 
         {hasDiff && <MonacoDiffViewport view={view} onDiffSummary={setSummary} />}
       </div>
-
-      {view.costConfirmation?.mode === 'refresh' && (
-        <SubDialog
-          title="Confirm Billed BigQuery Table DDL Query"
-          okLabel="Fetch Billed DDL"
-          cancelLabel="Cancel"
-          alert
-          describedBy={costDescId}
-          onOk={() => void objectDiff.confirmBilledDdl(documentId)}
-          onCancel={() => objectDiff.cancelBilledDdl(documentId)}
-        >
-          <div id={costDescId}>
-            <CostConfirmationDetails confirmation={view.costConfirmation} />
-          </div>
-        </SubDialog>
-      )}
     </div>
   )
 }

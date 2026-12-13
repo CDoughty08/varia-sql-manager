@@ -1339,3 +1339,9 @@ export const tabStudioGroups = scope => scope.locator(part.tabStudioGroups)
 export const tabStudioTabIcon = scope => scope.locator(part.tabStudioTabIcon)
 export const tabStudioTabEnvironment = scope => scope.locator(part.tabStudioTabEnvironment)
 export const sqlEditorGroups = page => page.locator(part.sqlEditorGroups)
+
+// Object / Schema Diff document (QOL-14).
+export const objectDiffDocument = page => page.locator('[data-object-diff]')
+export const objectDiffToolbar = page => page.getByRole('toolbar', { name: 'Object diff actions', exact: true })
+export const objectDiffSide = (page, side) => objectDiffDocument(page).locator(`[data-diff-side="${side}"]`)
+export const objectDiffEditor = page => objectDiffDocument(page).locator('.monaco-diff-editor')

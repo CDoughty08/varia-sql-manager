@@ -3,6 +3,7 @@ import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
 import { act } from 'react'
+import { defaultScriptingOptions, type ScriptingOptions } from '../src/shared/scripting/options'
 import {
   canCompareObject,
   diffTargetFromNode,
@@ -18,6 +19,8 @@ import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { ObjectMenuNode } from '../src/renderer/src/menus/targets'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import { NotificationService } from '../src/renderer/src/core/notifications'
+import { argsFor } from '../src/renderer/src/menus/targets'
+import { searchHitTarget } from '../src/renderer/src/search/hit-actions'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const cleanups: (() => void)[] = []
@@ -94,6 +97,13 @@ function createHarness(initialConnections: readonly LiveConnection[], apiOverrid
   const notifications = new NotificationService()
   const quickInput = new QuickInputService({ capture: () => undefined, restore: () => {} })
   const focusQueryEditor = vi.fn()
+  const billedGate = 'billedGate' in apiOverrides
+    ? apiOverrides.billedGate as (connectionId: string, estimate: { bytesProcessed: number; incomplete?: string }, signal: AbortSignal) => Promise<{ run: boolean; maximumBytesBilled?: number }> | undefined
+    : vi.fn(async () => ({ run: true }))
+  const scriptingOptions = 'scriptingOptions' in apiOverrides
+    ? apiOverrides.scriptingOptions as { getSnapshot(): { readonly options: ScriptingOptions }; subscribe(listener: () => void): () => void }
+    : { getSnapshot: () => ({ options: defaultScriptingOptions }), subscribe: () => () => {} }
+  const focus = typeof apiOverrides.focus === 'function' ? apiOverrides.focus as (id: string) => void : undefined
 
   const api = {
     scriptObjects: vi.fn(async () => ({ ok: true as const, value: { text: 'CREATE TABLE dbo.Orders (Id INT);\n', database: 'AppData', warnings: [] } })),
@@ -114,13 +124,15 @@ function createHarness(initialConnections: readonly LiveConnection[], apiOverrid
     documents: documents as never,
     connections,
     quickInput,
+    scriptingOptions,
     notifications,
     focusQueryEditor,
-    ...(typeof apiOverrides.maximumBytesBilledFor === 'function' ? { maximumBytesBilledFor: apiOverrides.maximumBytesBilledFor as (id: string) => number | undefined } : {})
+    ...(billedGate ? { billedGate: billedGate as never } : {}),
+    ...(focus ? { focus } : {})
   })
   cleanups.push(() => { service.dispose(); quickInput.dispose(); notifications.dispose() })
 
-  return { service, api, connections, documents, docs, openedQueries, notifications, quickInput, focusQueryEditor, closeDoc: (id: string) => providerHolder.provider?.closed(id) }
+  return { service, api, billedGate, connections, documents, docs, openedQueries, notifications, quickInput, focusQueryEditor, closeDoc: (id: string) => providerHolder.provider?.closed(id) }
 }
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -178,7 +190,7 @@ describe('unified diff generator', () => {
     expect(result.unified).toContain('+  col_10 BIGINT NOT NULL,')
     expect(result.unified).toContain('+  extra_a NVARCHAR(50),')
 
-    // Completely divergent >maxMyersD input falls back cleanly without throwing or excessive memory.
+    // Completely divergent >maxMyersHalfSteps input falls back cleanly without throwing or excessive memory.
     const hugeLeft = Array.from({ length: 2200 }, (_, i) => `LEFT_${i}`).join('\n') + '\n'
     const hugeRight = Array.from({ length: 2200 }, (_, i) => `RIGHT_${i}`).join('\n') + '\n'
     const fallback = buildUnifiedDiff(hugeLeft, hugeRight, { leftLabel: 'L', rightLabel: 'R' })
@@ -186,6 +198,130 @@ describe('unified diff generator', () => {
     expect(fallback.removed).toBe(2200)
     expect(fallback.added).toBe(2200)
     expect(fallback.unified).toContain('@@ -1,2200 +1,2200 @@')
+  })
+
+  it('handles 12,000-line scripts with two far-apart edits accurately without tripping a premature span cap', () => {
+    const leftLines = Array.from({ length: 12_000 }, (_, i) => `  col_${i} INT NOT NULL,`)
+    const rightLines = [...leftLines]
+    rightLines[50] = '  col_50 BIGINT NOT NULL,'
+    rightLines[11_950] = '  col_11950 NVARCHAR(200) NULL,'
+    const result = buildUnifiedDiff(leftLines.join('\n') + '\n', rightLines.join('\n') + '\n', { leftLabel: 'L', rightLabel: 'R' })
+    expect(result.identical).toBe(false)
+    expect(result.removed).toBe(2)
+    expect(result.added).toBe(2)
+    expect(result.unified.length).toBeLessThan(2000)
+  })
+
+  it('computes optimal diff for n=4,000 at 40% churn and preserves anchors on partially similar files above the half-step cap', () => {
+    // 4,000 lines with deterministic 40% churn (~1,600 changed lines, D≈3,200 <= 8,192 -> exact Myers).
+    const left4k = Array.from({ length: 4000 }, (_, i) => `line_${i}`)
+    const right4k = left4k.map((line, i) => (i % 5 < 2 ? `changed_${i}` : line))
+    const res4k = buildUnifiedDiff(left4k.join('\n') + '\n', right4k.join('\n') + '\n', { leftLabel: 'L', rightLabel: 'R' })
+    expect(res4k.removed).toBe(1600)
+    expect(res4k.added).toBe(1600)
+
+    // 12,000 lines with 5,000 replaced lines (D=10,000 > 2 * maxMyersHalfSteps = 8,192):
+    // Patience unique-line anchors must keep exact 5,000/5,000 instead of collapsing to -12000 +12000.
+    const leftAbove = Array.from({ length: 12_000 }, (_, i) => `row_${i}`)
+    const rightAbove = leftAbove.map((line, i) => (i % 12 < 5 ? `alt_${i}` : line))
+    const resAbove = buildUnifiedDiff(leftAbove.join('\n') + '\n', rightAbove.join('\n') + '\n', { leftLabel: 'L', rightLabel: 'R' })
+    expect(resAbove.removed).toBe(5000)
+    expect(resAbove.added).toBe(5000)
+  })
+
+  it('diffs a 10,000-line pair at 20% churn with exact counts and bounded latency', () => {
+    const left10k = Array.from({ length: 10_000 }, (_, i) => `  col_${i} INT NOT NULL,`)
+    const right10k = left10k.map((line, i) => (i % 5 === 0 ? `  col_${i} BIGINT NULL,` : line))
+    const t0 = performance.now()
+    const result = buildUnifiedDiff(left10k.join('\n') + '\n', right10k.join('\n') + '\n', { leftLabel: 'L', rightLabel: 'R' })
+    const elapsedMs = performance.now() - t0
+    expect(result.identical).toBe(false)
+    expect(result.removed).toBe(2000)
+    expect(result.added).toBe(2000)
+    expect(elapsedMs).toBeLessThan(2000)
+  })
+
+  it('handles >70,000-line divergent hunks without RangeError stack overflow', () => {
+    const n = 70_000
+    const left = Array.from({ length: n }, (_, i) => `L_${i}`).join('\n') + '\n'
+    const right = Array.from({ length: n }, (_, i) => `R_${i}`).join('\n') + '\n'
+    const result = buildUnifiedDiff(left, right, { leftLabel: 'L', rightLabel: 'R' })
+    expect(result.identical).toBe(false)
+    expect(result.removed).toBe(n)
+    expect(result.added).toBe(n)
+    expect(result.unified).toContain(`@@ -1,${n} +1,${n} @@`)
+  })
+
+  it('handles trailing newline differences consistently with Monaco and emits No newline markers', () => {
+    const missingVsPresent = buildUnifiedDiff('a', 'a\n', { leftLabel: 'L', rightLabel: 'R' })
+    expect(missingVsPresent.identical).toBe(false)
+    expect(missingVsPresent.removed).toBe(1)
+    expect(missingVsPresent.added).toBe(1)
+    expect(missingVsPresent.unified).toContain('-a\n\\ No newline at end of file\n+a\n')
+
+    expect(buildUnifiedDiff('a', 'a', { leftLabel: 'L', rightLabel: 'R' })).toEqual({
+      unified: '',
+      added: 0,
+      removed: 0,
+      identical: true
+    })
+
+    const appended = buildUnifiedDiff('a\nb', 'a\nb\nc\n', { leftLabel: 'L', rightLabel: 'R' })
+    expect(appended.identical).toBe(false)
+    expect(appended.unified).toContain(' a\n-b\n\\ No newline at end of file\n+b\n+c\n')
+
+    // Canonical delete-before-insert hunk ordering when trailing lines are deleted and EOF newline changes (M2).
+    const trimmedWithNl = buildUnifiedDiff('a\nb\n', 'a', { leftLabel: 'L', rightLabel: 'R' })
+    expect(trimmedWithNl.identical).toBe(false)
+    expect(trimmedWithNl.removed).toBe(2)
+    expect(trimmedWithNl.added).toBe(1)
+    expect(trimmedWithNl.unified).toContain('@@ -1,2 +1 @@\n-a\n-b\n+a\n\\ No newline at end of file\n')
+
+    const trimmedNoNl = buildUnifiedDiff('a\nb', 'a', { leftLabel: 'L', rightLabel: 'R' })
+    expect(trimmedNoNl.identical).toBe(false)
+    expect(trimmedNoNl.removed).toBe(2)
+    expect(trimmedNoNl.added).toBe(1)
+    expect(trimmedNoNl.unified).toContain('@@ -1,2 +1 @@\n-a\n-b\n\\ No newline at end of file\n+a\n\\ No newline at end of file\n')
+
+    // Canonical delete-before-insert hunk ordering even when trailing newline state matches on both sides.
+    const sameNoNl = buildUnifiedDiff('a\nb', 'a ', { leftLabel: 'L', rightLabel: 'R' })
+    expect(sameNoNl.identical).toBe(false)
+    expect(sameNoNl.removed).toBe(2)
+    expect(sameNoNl.added).toBe(1)
+    expect(sameNoNl.unified).toContain('@@ -1,2 +1 @@\n-a\n-b\n\\ No newline at end of file\n+a \n\\ No newline at end of file\n')
+
+    const sameWithNl = buildUnifiedDiff('a\nb\n', 'a \n', { leftLabel: 'L', rightLabel: 'R' })
+    expect(sameWithNl.identical).toBe(false)
+    expect(sameWithNl.removed).toBe(2)
+    expect(sameWithNl.added).toBe(1)
+    expect(sameWithNl.unified).toContain('@@ -1,2 +1 @@\n-a\n-b\n+a \n')
+  })
+
+  it('bounds cumulative Myers work on adversarial multi-gap inputs (80 anchors x 4,100 divergent lines per gap)', () => {
+    const anchors = 80
+    const gap = 4100
+    const leftLines: string[] = []
+    const rightLines: string[] = []
+    for (let a = 0; a < anchors; a++) {
+      const anchor = `-- ANCHOR_${a}`
+      leftLines.push(anchor)
+      rightLines.push(anchor)
+      for (let g = 0; g < gap; g++) {
+        leftLines.push(`L_${a}_${g}`)
+        rightLines.push(`R_${a}_${g}`)
+      }
+    }
+    const leftText = leftLines.join('\n') + '\n'
+    const rightText = rightLines.join('\n') + '\n'
+    const t0 = performance.now()
+    const result = buildUnifiedDiff(leftText, rightText, { leftLabel: 'L', rightLabel: 'R' })
+    const elapsedMs = performance.now() - t0
+    expect(result.identical).toBe(false)
+    expect(result.removed).toBe(anchors * gap)
+    expect(result.added).toBe(anchors * gap)
+    expect(result.unified).toContain(' -- ANCHOR_0\n')
+    expect(result.unified).toContain(` -- ANCHOR_${anchors - 1}\n`)
+    expect(elapsedMs).toBeLessThan(1000)
   })
 })
 
@@ -433,7 +569,7 @@ describe('ObjectDiffService BigQuery zero-surprise-billing guard', () => {
         definitionCut: req.connectionId === bqStage.id
       }
     }))
-    const { service, api } = createHarness([bqProd, bqStage], { bigQueryProperties })
+    const { service, api, billedGate } = createHarness([bqProd, bqStage], { bigQueryProperties })
 
     for (const kind of ['bqView', 'bqMaterializedView', 'bqRoutine'] as const) {
       const left: DiffObjectTarget = {
@@ -448,7 +584,6 @@ describe('ObjectDiffService BigQuery zero-surprise-billing guard', () => {
       await flush()
       const view = service.view(docId)!
       expect(view.status).toBe('ready')
-      expect(view.costConfirmation).toBeUndefined()
       expect(view.left.source).toBe('bigQueryProperties')
       expect(view.right.source).toBe('bigQueryProperties')
       expect(view.right.truncated).toBe(true)
@@ -456,14 +591,15 @@ describe('ObjectDiffService BigQuery zero-surprise-billing guard', () => {
       expect(view.right.text).toBe('SELECT 1 AS a, 2 AS b')
     }
     expect(api.scriptObjects).not.toHaveBeenCalled()
+    expect(billedGate).not.toHaveBeenCalled()
     expect(bigQueryProperties).toHaveBeenCalledTimes(6)
   })
 
-  it('guards BigQuery table billed DDL with dry-run estimate + explicit confirmation (cancel and confirm paths, including refresh)', async () => {
+  it('routes BigQuery table billed DDL through shared billedGate (cancel, confirm with cap, and refresh)', async () => {
     const bqProd = bqConnection('77777777-7777-4777-8777-777777777777', 'proj-prod', 'sales', 'Production')
     const bqStage = bqConnection('88888888-8888-4888-8888-888888888888', 'proj-stage', 'sales', 'Staging')
     let billedCalls = 0
-    const scriptObjects = vi.fn(async (req: { connectionId: string; estimateOnly?: boolean; maximumBytesBilled?: number }) => {
+    const scriptObjects = vi.fn(async (req: { connectionId: string; estimateOnly?: boolean; maximumBytesBilled?: number; options: ScriptingOptions }) => {
       if (req.estimateOnly) {
         return {
           ok: true as const,
@@ -482,8 +618,8 @@ describe('ObjectDiffService BigQuery zero-surprise-billing guard', () => {
         }
       }
     })
-    const maximumBytesBilledFor = vi.fn(() => 50 * 1024 * 1024)
-    const { service, notifications } = createHarness([bqProd, bqStage], { scriptObjects, maximumBytesBilledFor })
+    const billedGate = vi.fn(async () => ({ run: false as boolean, maximumBytesBilled: undefined as number | undefined }))
+    const { service, notifications } = createHarness([bqProd, bqStage], { scriptObjects, billedGate })
 
     const left: DiffObjectTarget = {
       connectionId: bqProd.id, provider: 'bigquery', serverLabel: 'proj-prod', environment: 'Production', database: 'proj-prod.sales',
@@ -494,26 +630,22 @@ describe('ObjectDiffService BigQuery zero-surprise-billing guard', () => {
       ref: { kind: 'bqTable', project: 'proj-stage', dataset: 'sales', name: 'orders' }, displayName: 'proj-stage.sales.orders'
     }
 
-    // 1. Cancel path on initial open: dry-run runs, zero billed queries run.
+    // 1. Decline path on initial open: estimateOnly runs, billedGate declines on first side -> cancelled, zero billed runs.
     const cancelledId = service.openDiff(left, right)
     await flush()
-    const awaiting = service.view(cancelledId)!
-    expect(awaiting.status).toBe('confirming')
-    expect(awaiting.costConfirmation?.mode).toBe('initial')
-    expect(awaiting.costConfirmation?.items).toHaveLength(2)
-    expect(awaiting.costConfirmation?.totalBytes).toBe(20 * 1024 * 1024)
-    expect(billedCalls).toBe(0)
-
-    service.cancelBilledDdl(cancelledId)
     expect(service.view(cancelledId)?.status).toBe('cancelled')
-    expect(service.view(cancelledId)?.costConfirmation).toBeUndefined()
+    expect(billedGate).toHaveBeenCalledTimes(1)
+    expect(billedGate).toHaveBeenCalledWith(bqProd.id, { bytesProcessed: 10 * 1024 * 1024 }, expect.any(AbortSignal))
     expect(billedCalls).toBe(0)
+    // Both estimateOnly calls stripped scriptUseDatabase and includeHeaders.
+    expect(scriptObjects.mock.calls.every(([arg]) => arg.options.scriptUseDatabase === false && arg.options.includeHeaders === false)).toBe(true)
 
-    // 2. Confirm path on initial open: executes billed DDL with maximumBytesBilled cap.
+    // 2. Approve path on initial open: billedGate runs per side and passes returned maximumBytesBilled cap.
+    billedGate.mockClear()
+    billedGate.mockResolvedValue({ run: true, maximumBytesBilled: 50 * 1024 * 1024 })
     const confirmedId = service.openDiff(left, right)
     await flush()
-    expect(service.view(confirmedId)?.status).toBe('confirming')
-    await service.confirmBilledDdl(confirmedId)
+    expect(billedGate).toHaveBeenCalledTimes(2)
     expect(billedCalls).toBe(2)
     const ready = service.view(confirmedId)!
     expect(ready.status).toBe('ready')
@@ -522,20 +654,17 @@ describe('ObjectDiffService BigQuery zero-surprise-billing guard', () => {
     const nonEstimateCalls = scriptObjects.mock.calls.filter(([arg]) => !arg.estimateOnly)
     expect(nonEstimateCalls.every(([arg]) => arg.maximumBytesBilled === 50 * 1024 * 1024)).toBe(true)
 
-    // 3. Refresh still requires BigQuery table cost confirmation; cancelling keeps existing DDL intact.
-    const refreshPromise = service.refresh(confirmedId)
-    await refreshPromise
-    expect(service.view(confirmedId)?.costConfirmation?.mode).toBe('refresh')
-    expect(billedCalls).toBe(2)
-
-    service.cancelBilledDdl(confirmedId)
+    // 3. Refresh still routes through billedGate; declining preserves existing loaded DDL and notifies user.
+    billedGate.mockResolvedValueOnce({ run: false, maximumBytesBilled: undefined })
+    await service.refresh(confirmedId)
     expect(service.view(confirmedId)?.status).toBe('ready')
+    expect(service.view(confirmedId)?.refreshing).toBe(false)
     expect(service.view(confirmedId)?.left.text).toContain('proj-prod.sales.orders')
     expect(billedCalls).toBe(2)
     expect(notifications.getSnapshot().visible.some(n => n.message.includes('no BigQuery bytes were billed'))).toBe(true)
   })
 
-  it('fetches free BigQuery view immediately while guarding a paired BigQuery table behind cost confirmation', async () => {
+  it('fetches free BigQuery view while gating a paired BigQuery table through billedGate (cancel preserves mixed refresh)', async () => {
     const bq = bqConnection('99999999-9999-4999-8999-999999999999', 'proj-a', 'analytics')
     const bigQueryProperties = vi.fn(async () => ({
       ok: true as const,
@@ -547,7 +676,8 @@ describe('ObjectDiffService BigQuery zero-surprise-billing guard', () => {
       billedRuns++
       return { ok: true as const, value: { text: 'CREATE TABLE `proj-a.analytics.orders` (id INT64);', database: 'analytics', warnings: [] } }
     })
-    const { service } = createHarness([bq], { bigQueryProperties, scriptObjects })
+    const billedGate = vi.fn(async () => ({ run: true }))
+    const { service } = createHarness([bq], { bigQueryProperties, scriptObjects, billedGate })
     const left: DiffObjectTarget = {
       connectionId: bq.id, provider: 'bigquery', serverLabel: 'proj-a', database: 'proj-a.analytics',
       ref: { kind: 'bqView', project: 'proj-a', dataset: 'analytics', name: 'v_orders' }, displayName: 'proj-a.analytics.v_orders'
@@ -558,48 +688,132 @@ describe('ObjectDiffService BigQuery zero-surprise-billing guard', () => {
     }
     const docId = service.openDiff(left, right)
     await flush()
-    const confirming = service.view(docId)!
-    expect(confirming.status).toBe('confirming')
-    expect(confirming.left.status).toBe('ready')
-    expect(confirming.left.source).toBe('bigQueryProperties')
-    expect(confirming.costConfirmation?.items.map(i => i.side)).toEqual(['right'])
-    expect(billedRuns).toBe(0)
-
-    await service.confirmBilledDdl(docId)
+    expect(billedGate).toHaveBeenCalledTimes(1)
     expect(billedRuns).toBe(1)
     expect(service.view(docId)?.status).toBe('ready')
     expect(service.view(docId)?.left.source).toBe('bigQueryProperties')
     expect(service.view(docId)?.right.source).toBe('script')
 
-    // M2: Mixed-side Refresh must NOT mutate the pre-refresh free side if the user cancels billed confirmation.
+    // Declining billedGate on mixed-side Refresh must NOT overwrite the pre-refresh free side.
     bigQueryProperties.mockResolvedValueOnce({
       ok: true as const,
       value: { name: 'v_orders', type: 'VIEW', groups: [], elapsedMs: 4, definition: 'SELECT id, new_col FROM `proj-a.analytics.orders`' }
     })
+    billedGate.mockResolvedValueOnce({ run: false })
     await service.refresh(docId)
-    expect(service.view(docId)?.costConfirmation?.mode).toBe('refresh')
-    expect(service.view(docId)?.left.text).toBe('SELECT id FROM `proj-a.analytics.orders`')
-    service.cancelBilledDdl(docId)
     expect(service.view(docId)?.left.text).toBe('SELECT id FROM `proj-a.analytics.orders`')
     expect(billedRuns).toBe(1)
 
-    // Confirming a mixed-side Refresh commits BOTH the newly fetched free view and the newly scripted billed table.
+    // Approving a mixed-side Refresh commits BOTH the newly fetched free view and the newly scripted billed table.
     bigQueryProperties.mockResolvedValueOnce({
       ok: true as const,
       value: { name: 'v_orders', type: 'VIEW', groups: [], elapsedMs: 4, definition: 'SELECT id, confirmed_col FROM `proj-a.analytics.orders`' }
     })
+    billedGate.mockResolvedValueOnce({ run: true })
     await service.refresh(docId)
-    await service.confirmBilledDdl(docId)
     expect(billedRuns).toBe(2)
     expect(service.view(docId)?.left.text).toBe('SELECT id, confirmed_col FROM `proj-a.analytics.orders`')
   })
 
-  it('fails closed for non-free BigQuery kinds (M1), includes routine header metadata, and marks partial unknown estimates (L3)', async () => {
+  it('skips billedGate and billed execution when the paired free side already failed', async () => {
+    const sqlProd = sqlConnection('12121212-1212-4121-8121-121212121212', 'sql-prod', 'AppData')
+    const bq = bqConnection('13131313-1313-4131-8131-131313131313', 'proj-a', 'analytics')
+    let bqBilledRuns = 0
+    const scriptObjects = vi.fn(async (req: { connectionId: string; estimateOnly?: boolean }) => {
+      if (req.connectionId === sqlProd.id) {
+        return { ok: false as const, error: 'Login failed for user sa.' }
+      }
+      if (req.estimateOnly) {
+        return { ok: true as const, value: { warnings: [], estimate: { bytesProcessed: 10 * 1024 * 1024 } } }
+      }
+      bqBilledRuns++
+      return { ok: true as const, value: { text: 'CREATE TABLE ...;', database: 'analytics', warnings: [] } }
+    })
+    const billedGate = vi.fn(async () => ({ run: true }))
+    const { service } = createHarness([sqlProd, bq], { scriptObjects, billedGate })
+
+    const docId = service.openDiff(
+      { connectionId: sqlProd.id, provider: 'sqlserver', serverLabel: 'sql-prod', database: 'AppData', ref: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' }, displayName: 'dbo.Orders' },
+      { connectionId: bq.id, provider: 'bigquery', serverLabel: 'proj-a', database: 'proj-a.analytics', ref: { kind: 'bqTable', project: 'proj-a', dataset: 'analytics', name: 'orders' }, displayName: 'proj-a.analytics.orders' }
+    )
+    await flush()
+    expect(billedGate).not.toHaveBeenCalled()
+    expect(bqBilledRuns).toBe(0)
+    expect(service.view(docId)?.status).toBe('error')
+    expect(service.view(docId)?.error).toContain('Login failed')
+  })
+
+  it('aborts an open billedGate prompt immediately when its BigQuery connection disconnects', async () => {
+    const bq = bqConnection('13131313-1313-4131-8131-131313131314', 'proj-live', 'analytics')
+    let billedRuns = 0
+    const scriptObjects = vi.fn(async (req: { estimateOnly?: boolean }) => {
+      if (req.estimateOnly) {
+        return { ok: true as const, value: { warnings: [], estimate: { bytesProcessed: 10 * 1024 * 1024 } } }
+      }
+      billedRuns++
+      return { ok: true as const, value: { text: 'CREATE TABLE ...;', database: 'analytics', warnings: [] } }
+    })
+    let capturedSignal: AbortSignal | undefined
+    const billedGate = vi.fn((_connId: string, _estimate: unknown, signal: AbortSignal) => {
+      capturedSignal = signal
+      return new Promise<{ run: boolean }>(resolve => {
+        signal.addEventListener('abort', () => resolve({ run: false }), { once: true })
+      })
+    })
+    const { service, connections } = createHarness([bq], { scriptObjects, billedGate })
+
+    const docId = service.openDiff(
+      { connectionId: bq.id, provider: 'bigquery', serverLabel: 'proj-live', database: 'proj-live.analytics', ref: { kind: 'bqTable', project: 'proj-live', dataset: 'analytics', name: 'orders' }, displayName: 'proj-live.analytics.orders' },
+      { connectionId: bq.id, provider: 'bigquery', serverLabel: 'proj-live', database: 'proj-live.analytics', ref: { kind: 'bqTable', project: 'proj-live', dataset: 'analytics', name: 'orders_2' }, displayName: 'proj-live.analytics.orders_2' }
+    )
+    await flush()
+    expect(billedGate).toHaveBeenCalledTimes(1)
+    expect(capturedSignal?.aborted).toBe(false)
+
+    // Disconnecting aborts the open prompt's signal and transitions the view cleanly without running billed SQL.
+    connections.disconnect(bq.id)
+    expect(capturedSignal?.aborted).toBe(true)
+    await flush()
+    expect(billedRuns).toBe(0)
+    expect(service.view(docId)?.status).toBe('error')
+    expect(service.view(docId)?.error).toContain('disconnected')
+
+    // Disconnecting a targetId-rebound side mid-flight attributes the error to that exact side.
+    const reconnectedLeft = { ...bqConnection('13131313-1313-4131-8131-131313131315', 'proj-rebound', 'analytics'), targetId: 'target-rebound' }
+    const otherRight = sqlConnection('13131313-1313-4131-8131-131313131316', 'sql-other', 'AppData')
+    let reboundSignal: AbortSignal | undefined
+    const reboundHarness = createHarness([reconnectedLeft, otherRight], {
+      scriptObjects: vi.fn(async (req: { connectionId: string; estimateOnly?: boolean }) => {
+        if (req.estimateOnly) return { ok: true as const, value: { warnings: [], estimate: { bytesProcessed: 10 * 1024 * 1024 } } }
+        return { ok: true as const, value: { text: 'CREATE TABLE dbo.T (Id INT);\n', database: 'AppData', warnings: [] } }
+      }),
+      billedGate: vi.fn((_connId: string, _est: unknown, signal: AbortSignal) => {
+        reboundSignal = signal
+        return new Promise<{ run: boolean }>(resolve => {
+          signal.addEventListener('abort', () => resolve({ run: false }), { once: true })
+        })
+      })
+    })
+    const reboundDoc = reboundHarness.service.openDiff(
+      { connectionId: 'stale-old-conn-id', targetId: 'target-rebound', provider: 'bigquery', serverLabel: 'proj-rebound', database: 'proj-rebound.analytics', ref: { kind: 'bqTable', project: 'proj-rebound', dataset: 'analytics', name: 'orders' }, displayName: 'proj-rebound.analytics.orders' },
+      { connectionId: otherRight.id, provider: 'sqlserver', serverLabel: 'sql-other', database: 'AppData', ref: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'T' }, displayName: 'dbo.T' }
+    )
+    await flush()
+    reboundHarness.connections.disconnect(reconnectedLeft.id)
+    expect(reboundSignal?.aborted).toBe(true)
+    await flush()
+    const reboundView = reboundHarness.service.view(reboundDoc)!
+    expect(reboundView.status).toBe('error')
+    expect(reboundView.left.status).toBe('error')
+    expect(reboundView.left.error).toContain('proj-rebound')
+    expect(reboundView.right.status).not.toBe('error')
+  })
+
+  it('fails closed for non-free BigQuery kinds, handles missing estimate as incomplete, and includes routine header metadata', async () => {
     const bq = bqConnection('99999999-9999-4999-8999-999999999998', 'proj-a', 'analytics')
     let billedCalls = 0
     const scriptObjects = vi.fn(async (req: { targets: readonly { name?: string }[]; estimateOnly?: boolean }) => {
       if (req.estimateOnly) {
-        // First target has byte estimate; second target has no estimate -> partial unknown total.
         const hasEstimate = req.targets[0]?.name === 't_known'
         return {
           ok: true as const,
@@ -620,9 +834,10 @@ describe('ObjectDiffService BigQuery zero-surprise-billing guard', () => {
         routine: { routineType: 'SCALAR_FUNCTION', language: 'SQL', determinism: 'DETERMINISTIC', signature: '(amount NUMERIC)', returnType: 'NUMERIC' }
       }
     }))
-    const { service } = createHarness([bq], { scriptObjects, bigQueryProperties })
+    const billedGate = vi.fn(async () => ({ run: true }))
+    const { service } = createHarness([bq], { scriptObjects, bigQueryProperties, billedGate })
 
-    // M1: Non-free BigQuery kind (e.g. bqModel) fails closed into cost confirmation instead of running executeScriptDdl unguarded.
+    // Non-free BigQuery kind (e.g. bqModel) with absent estimate passes { bytesProcessed: 0, incomplete: 'unknown' } to billedGate.
     const modelLeft: DiffObjectTarget = {
       connectionId: bq.id, provider: 'bigquery', serverLabel: 'proj-a', database: 'proj-a.analytics',
       ref: { kind: 'bqTable', project: 'proj-a', dataset: 'analytics', name: 't_known' }, displayName: 'proj-a.analytics.t_known'
@@ -631,17 +846,21 @@ describe('ObjectDiffService BigQuery zero-surprise-billing guard', () => {
       connectionId: bq.id, provider: 'bigquery', serverLabel: 'proj-a', database: 'proj-a.analytics',
       ref: { kind: 'bqModel', project: 'proj-a', dataset: 'analytics', name: 'm_unknown' }, displayName: 'proj-a.analytics.m_unknown'
     }
-    const docId = service.openDiff(modelLeft, modelRight)
+    service.openDiff(modelLeft, modelRight)
     await flush()
-    const confirming = service.view(docId)!
-    expect(confirming.status).toBe('confirming')
-    expect(confirming.costConfirmation?.items).toHaveLength(2)
-    expect(confirming.costConfirmation?.hasUnknownEstimate).toBe(true)
-    expect(confirming.costConfirmation?.totalBytesText).toContain('+ unknown')
-    expect(confirming.costConfirmation?.totalCostText).toMatch(/\+$/)
-    expect(billedCalls).toBe(0)
+    expect(billedGate).toHaveBeenCalledTimes(2)
+    expect(billedGate).toHaveBeenNthCalledWith(1, bq.id, { bytesProcessed: 10 * 1024 * 1024 }, expect.any(AbortSignal))
+    expect(billedGate).toHaveBeenNthCalledWith(2, bq.id, { bytesProcessed: 0, incomplete: 'unknown' }, expect.any(AbortSignal))
+    expect(billedCalls).toBe(2)
 
-    // L3: BigQuery routine header metadata (signature, returnType, language, determinism) is prepended above definition.
+    // Without a billedGate configured, billed BigQuery kinds fail closed with zero scriptObjects execution.
+    const noGate = createHarness([bq], { scriptObjects, billedGate: undefined })
+    const noGateDoc = noGate.service.openDiff(modelLeft, modelRight)
+    await flush()
+    expect(noGate.service.view(noGateDoc)?.status).toBe('error')
+    expect(billedCalls).toBe(2)
+
+    // BigQuery routine header metadata (signature, returnType, language, determinism) is prepended above definition.
     const routineLeft: DiffObjectTarget = {
       connectionId: bq.id, provider: 'bigquery', serverLabel: 'proj-a', database: 'proj-a.analytics',
       ref: { kind: 'bqRoutine', project: 'proj-a', dataset: 'analytics', name: 'fn_tax' }, displayName: 'proj-a.analytics.fn_tax'
@@ -788,8 +1007,9 @@ describe('ObjectDiffService actions & error handling', () => {
     expect(afterLoadSwap.right.target.serverLabel).toBe('sql-prod')
     expect(afterLoadSwap.right.text).toBe('LEFT_PROD_DDL')
 
-    // Swap during in-flight confirmBilledDdl (BigQuery view + BigQuery table).
+    // Swap during in-flight billedGate + billed script execution (BigQuery view + BigQuery table).
     const bq = bqConnection('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1', 'proj-a', 'analytics')
+    let resolveGate!: (answer: { run: boolean }) => void
     let resolveBilled!: () => void
     const bqScript = vi.fn((req: { estimateOnly?: boolean }) => {
       if (req.estimateOnly) {
@@ -803,21 +1023,142 @@ describe('ObjectDiffService actions & error handling', () => {
       ok: true as const,
       value: { name: 'v_orders', type: 'VIEW', groups: [], elapsedMs: 2, definition: 'VIEW_DDL_BODY' }
     }))
-    const bqHarness = createHarness([bq], { scriptObjects: bqScript, bigQueryProperties: bqProps })
+    const bqGate = vi.fn(() => new Promise<{ run: boolean }>(resolve => { resolveGate = resolve }))
+    const bqHarness = createHarness([bq], { scriptObjects: bqScript, bigQueryProperties: bqProps, billedGate: bqGate })
     const bqDoc = bqHarness.service.openDiff(
       { connectionId: bq.id, provider: 'bigquery', serverLabel: 'proj-a', database: 'proj-a.analytics', ref: { kind: 'bqView', project: 'proj-a', dataset: 'analytics', name: 'v_orders' }, displayName: 'proj-a.analytics.v_orders' },
       { connectionId: bq.id, provider: 'bigquery', serverLabel: 'proj-a', database: 'proj-a.analytics', ref: { kind: 'bqTable', project: 'proj-a', dataset: 'analytics', name: 'orders' }, displayName: 'proj-a.analytics.orders' }
     )
     await flush()
-    const confirmPromise = bqHarness.service.confirmBilledDdl(bqDoc)
+    resolveGate({ run: true })
+    await flush()
     bqHarness.service.swapSides(bqDoc)
     resolveBilled()
-    await confirmPromise
+    await flush()
     const bqView = bqHarness.service.view(bqDoc)!
     expect(bqView.left.target.ref.kind).toBe('bqTable')
     expect(bqView.left.text).toBe('TABLE_DDL_BODY')
     expect(bqView.right.target.ref.kind).toBe('bqView')
     expect(bqView.right.text).toBe('VIEW_DDL_BODY')
+  })
+
+  it('strips scriptUseDatabase and includeHeaders when scripting so identical objects across databases compare as identical', async () => {
+    const prod = sqlConnection('14141414-1414-4141-8141-141414141414', 'sql-prod', 'Sales')
+    const dev = sqlConnection('15151515-1515-4151-8151-151515151515', 'sql-dev', 'Sales_Dev')
+    let callIdx = 0
+    // Realistic SMO-like mock that honors scriptUseDatabase and includeHeaders (with a per-second timestamp).
+    const scriptObjects = vi.fn(async (req: { targets: readonly { database?: string }[]; options: ScriptingOptions }) => {
+      callIdx++
+      const db = req.targets[0]?.database ?? 'Sales'
+      const parts: string[] = []
+      if (req.options.scriptUseDatabase) parts.push(`USE [${db}]\nGO`)
+      if (req.options.includeHeaders) parts.push(`/****** Object:  Table [dbo].[Orders]    Script Date: 2026-12-13 04:00:0${callIdx} ******/`)
+      parts.push('CREATE TABLE [dbo].[Orders] ([Id] INT NOT NULL);\nGO\n')
+      return { ok: true as const, value: { text: parts.join('\n'), database: db, warnings: [] } }
+    })
+    // Confirm default scripting options have both scriptUseDatabase and includeHeaders enabled.
+    expect(defaultScriptingOptions.scriptUseDatabase).toBe(true)
+    expect(defaultScriptingOptions.includeHeaders).toBe(true)
+
+    const { service } = createHarness([prod, dev], { scriptObjects })
+    const docId = service.openDiff(
+      { connectionId: prod.id, provider: 'sqlserver', serverLabel: 'sql-prod', database: 'Sales', ref: { kind: 'table', database: 'Sales', schema: 'dbo', name: 'Orders' }, displayName: 'dbo.Orders' },
+      { connectionId: dev.id, provider: 'sqlserver', serverLabel: 'sql-dev', database: 'Sales_Dev', ref: { kind: 'table', database: 'Sales_Dev', schema: 'dbo', name: 'Orders' }, displayName: 'dbo.Orders' }
+    )
+    await flush()
+
+    expect(scriptObjects).toHaveBeenCalledTimes(2)
+    for (const [req] of scriptObjects.mock.calls) {
+      expect(req.options.scriptUseDatabase).toBe(false)
+      expect(req.options.includeHeaders).toBe(false)
+    }
+    const diff = service.computeDiff(docId)
+    expect(diff?.identical).toBe(true)
+    expect(service.view(docId)?.left.text).not.toContain('USE [Sales]')
+    expect(service.view(docId)?.left.text).not.toContain('Script Date:')
+  })
+
+  it('retains previous DDL and marks side stale on partial refresh failure, and blocks Copy Diff on error sides', async () => {
+    const prod = sqlConnection('16161616-1616-4161-8161-161616161616', 'sql-prod', 'AppData')
+    const dev = sqlConnection('17171717-1717-4171-8171-171717171717', 'sql-dev', 'AppData')
+    let refreshAttempt = false
+    const scriptObjects = vi.fn(async (req: { connectionId: string }) => {
+      if (refreshAttempt && req.connectionId === prod.id) {
+        return { ok: false as const, error: 'Timeout expired' }
+      }
+      return {
+        ok: true as const,
+        value: {
+          text: req.connectionId === prod.id
+            ? 'CREATE TABLE dbo.Orders (Id INT);\n'
+            : refreshAttempt
+              ? 'CREATE TABLE dbo.Orders (Id INT, Note NVARCHAR(50));\n'
+              : 'CREATE TABLE dbo.Orders (Id INT);\n',
+          database: 'AppData',
+          warnings: []
+        }
+      }
+    })
+    const { service, api, notifications } = createHarness([prod, dev], { scriptObjects })
+    const left: DiffObjectTarget = {
+      connectionId: prod.id, provider: 'sqlserver', serverLabel: 'sql-prod', database: 'AppData',
+      ref: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' }, displayName: 'dbo.Orders'
+    }
+    const right: DiffObjectTarget = {
+      connectionId: dev.id, provider: 'sqlserver', serverLabel: 'sql-dev', database: 'AppData',
+      ref: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' }, displayName: 'dbo.Orders'
+    }
+
+    const docId = service.openDiff(left, right)
+    await flush()
+    expect(service.computeDiff(docId)?.identical).toBe(true)
+
+    // Partial refresh error: left times out while right succeeds -> left keeps its loaded DDL, marked stale.
+    refreshAttempt = true
+    await service.refresh(docId)
+    const afterRefresh = service.view(docId)!
+    expect(afterRefresh.status).toBe('ready')
+    expect(afterRefresh.left.status).toBe('ready')
+    expect(afterRefresh.left.stale).toBe(true)
+    expect(afterRefresh.left.error).toBe('Timeout expired')
+    expect(afterRefresh.left.text).toBe('CREATE TABLE dbo.Orders (Id INT);\n')
+    expect(afterRefresh.right.status).toBe('ready')
+    expect(afterRefresh.right.stale).toBeUndefined()
+    expect(afterRefresh.right.text).toContain('Note NVARCHAR(50)')
+    expect(notifications.getSnapshot().visible.some(n => n.severity === 'warning' && n.message.includes('Timeout expired'))).toBe(true)
+
+    // Copy Diff diffs retained left vs new right (not a whole-object add from empty string).
+    expect(await service.copyDiff(docId)).toBe(true)
+    expect(api.writeClipboardText).toHaveBeenCalledWith(expect.stringContaining('-CREATE TABLE dbo.Orders (Id INT);'))
+
+    // Initial load with one hard-error side: computeDiff returns undefined and copyDiff refuses to emit a false whole-object diff.
+    api.writeClipboardText.mockClear()
+    const initialErrDoc = service.openDiff(left, right)
+    await flush()
+    expect(service.view(initialErrDoc)?.status).toBe('ready')
+    expect(service.view(initialErrDoc)?.left.status).toBe('error')
+    expect(service.computeDiff(initialErrDoc)).toBeUndefined()
+    expect(await service.copyDiff(initialErrDoc)).toBe(false)
+    expect(api.writeClipboardText).not.toHaveBeenCalled()
+
+    // copyDiff catches synchronous exceptions from computeDiff and surfaces an error toast instead of rejecting.
+    notifications.clear()
+    vi.spyOn(service, 'computeDiff').mockImplementationOnce(() => { throw new RangeError('Diff exploded') })
+    expect(await service.copyDiff(docId)).toBe(false)
+    expect(notifications.getSnapshot().visible.some(n => n.severity === 'error' && n.message.includes('Diff exploded'))).toBe(true)
+
+    // Refresh where both previously-ready sides now return NOT_FOUND keeps loaded DDL and marks both sides stale (L1).
+    scriptObjects.mockImplementation(async () => ({
+      ok: true as const,
+      value: { warnings: [], error: { code: 'NOT_FOUND' as const, message: 'Object was dropped.' } }
+    }) as never)
+    await service.refresh(docId)
+    const afterMissing = service.view(docId)!
+    expect(afterMissing.status).toBe('ready')
+    expect(afterMissing.left.stale).toBe(true)
+    expect(afterMissing.left.error).toContain('Object was dropped')
+    expect(afterMissing.right.stale).toBe(true)
+    expect(afterMissing.right.error).toContain('Object was dropped')
   })
 
   it('opens disconnected BigQuery sides with provider=bigquery and empty database (M3), skips anonymous datasets, and rebinds by targetId (L3)', async () => {
@@ -871,25 +1212,43 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     fixture.connections.add(prod, { ...connectionOptions, server: 'sql-prod', database: 'AppData' })
     fixture.connections.add(stage, { ...connectionOptions, server: 'sql-stage', database: 'AppData' })
 
-    const createdModels: Array<{ disposed: boolean; dispose: ReturnType<typeof vi.fn>; isDisposed: () => boolean; updateOptions: ReturnType<typeof vi.fn> }> = []
+    const createdModels: Array<{
+      value: string
+      disposed: boolean
+      getValue: ReturnType<typeof vi.fn>
+      setValue: ReturnType<typeof vi.fn>
+      dispose: ReturnType<typeof vi.fn>
+      isDisposed: () => boolean
+      updateOptions: ReturnType<typeof vi.fn>
+    }> = []
+    const teardownOrder: string[] = []
     const setModelCalls: unknown[] = []
     const updateOptions = vi.fn()
-    const disposeDiffEditor = vi.fn()
+    const disposeDiffEditor = vi.fn(() => { teardownOrder.push('diff.dispose') })
     let diffUpdateCb: (() => void) | undefined
     const getLineChanges = vi.fn(() => [{ originalStartLineNumber: 1, originalEndLineNumber: 1, modifiedStartLineNumber: 1, modifiedEndLineNumber: 2 }])
     const createDiffEditor = vi.fn(() => ({
-      setModel: vi.fn((model: unknown) => { setModelCalls.push(model) }),
+      setModel: vi.fn((model: unknown) => {
+        setModelCalls.push(model)
+        if (model === null) teardownOrder.push('diff.setModel(null)')
+      }),
       updateOptions,
       getLineChanges,
       onDidUpdateDiff: vi.fn((cb: () => void) => { diffUpdateCb = cb; return { dispose: vi.fn() } }),
       dispose: disposeDiffEditor
     }))
-    const createModel = vi.fn(() => {
+    const createModel = vi.fn((initialValue: string) => {
       const m = {
+        value: initialValue,
         disposed: false,
+        getValue: vi.fn(() => m.value),
+        setValue: vi.fn((next: string) => { m.value = next }),
         updateOptions: vi.fn(),
         isDisposed: () => m.disposed,
-        dispose: vi.fn(() => { m.disposed = true })
+        dispose: vi.fn(() => {
+          m.disposed = true
+          teardownOrder.push('model.dispose')
+        })
       }
       createdModels.push(m)
       return m
@@ -949,26 +1308,176 @@ describe('ObjectDiffDocument Monaco lifecycle', () => {
     await act(async () => { diffUpdateCb?.() })
     expect(container.textContent).toContain('Identical')
 
-    // L3: An exception disposing previous models during swap does NOT dispose the newly attached active models,
-    // and Monaco's ariaLabel updates to reflect the swapped side order.
-    createdModels[0]!.dispose.mockImplementationOnce(() => { throw new Error('old dispose failed') })
+    // Swap updates the existing models in place (no model churn or Monaco deferred-disposal race)
+    // and updates Monaco's ariaLabel to reflect the swapped side order.
     await act(async () => { fixture.objectDiff.swapSides(docId) })
-    expect(createdModels).toHaveLength(4)
-    expect(createdModels[2]!.disposed).toBe(false)
-    expect(createdModels[3]!.disposed).toBe(false)
+    expect(createdModels).toHaveLength(2)
+    expect(createdModels[0]!.disposed).toBe(false)
+    expect(createdModels[1]!.disposed).toBe(false)
+    expect(createdModels[0]!.value).toContain('Id BIGINT')
+    expect(createdModels[1]!.value).toContain('CREATE TABLE dbo.T (Id INT);')
     expect(updateOptions).toHaveBeenLastCalledWith(expect.objectContaining({
       ariaLabel: 'Schema diff: dbo.T_stage vs dbo.T'
     }))
 
-    // Unmount detaches models via setModel(null), disposes active models, then disposes the diff editor.
+    // Unmount detaches models via setModel(null), disposes the diff editor synchronously (cancelling
+    // in-flight worker diffs), and only then disposes the text models.
     await act(async () => {
       root?.unmount()
     })
     container.remove()
 
     expect(setModelCalls.at(-1)).toBeNull()
-    expect(createdModels[2]!.disposed).toBe(true)
-    expect(createdModels[3]!.disposed).toBe(true)
+    expect(createdModels[0]!.disposed).toBe(true)
+    expect(createdModels[1]!.disposed).toBe(true)
     expect(disposeDiffEditor).toHaveBeenCalledTimes(1)
+    expect(teardownOrder).toEqual(['diff.setModel(null)', 'diff.dispose', 'model.dispose', 'model.dispose'])
+  })
+
+  it('renders scripting warnings, stale pill, and disables Copy Diff when a side is in error', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    fixture.api.push(readyBackend())
+    const prod = { ...connectionInfo('prod-w'), server: 'sql-prod', database: 'AppData' }
+    const stage = { ...connectionInfo('stage-w'), server: 'sql-stage', database: 'AppData' }
+    fixture.connections.add(prod, { ...connectionOptions, server: 'sql-prod', database: 'AppData' })
+    fixture.connections.add(stage, { ...connectionOptions, server: 'sql-stage', database: 'AppData' })
+
+    const viewDefWarning = 'You do not have VIEW DEFINITION permission on dbo.Warned; parts you cannot see may be missing.'
+    let failStage = false
+    vi.mocked(fixture.api.scriptObjects).mockImplementation(async req => {
+      if (req.connectionId === 'stage-w' && failStage) {
+        return { ok: false, error: 'Stage timeout' }
+      }
+      return {
+        ok: true,
+        value: {
+          text: req.connectionId === 'prod-w' ? 'CREATE TABLE dbo.Warned (Id INT);\n' : 'CREATE TABLE dbo.Warned (Id INT, X INT);\n',
+          database: 'AppData',
+          warnings: req.connectionId === 'prod-w' ? [viewDefWarning] : []
+        }
+      }
+    })
+
+    const docId = fixture.objectDiff.openDiff(
+      { connectionId: 'prod-w', provider: 'sqlserver', serverLabel: 'sql-prod', database: 'AppData', ref: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Warned' }, displayName: 'dbo.Warned' },
+      { connectionId: 'stage-w', provider: 'sqlserver', serverLabel: 'sql-stage', database: 'AppData', ref: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Warned' }, displayName: 'dbo.Warned' }
+    )
+    await flush()
+
+    // Warning toast was emitted on load.
+    expect(fixture.notifications.getSnapshot().visible.some(n => n.severity === 'warning' && n.message.includes('VIEW DEFINITION'))).toBe(true)
+
+    const workbench = {
+      ...fixture,
+      monaco: {
+        ...fixture.monaco,
+        Uri: { parse: (s: string) => ({ toString: () => s }) },
+        editor: {
+          ...fixture.monaco.editor,
+          createDiffEditor: vi.fn(() => ({
+            setModel: vi.fn(),
+            updateOptions: vi.fn(),
+            getLineChanges: vi.fn(() => []),
+            onDidUpdateDiff: vi.fn(() => ({ dispose: vi.fn() })),
+            dispose: vi.fn()
+          })),
+          createModel: vi.fn((initialValue: string) => {
+            let value = initialValue
+            return {
+              getValue: () => value,
+              setValue: (next: string) => { value = next },
+              updateOptions: vi.fn(),
+              isDisposed: () => false,
+              dispose: vi.fn()
+            }
+          })
+        }
+      }
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    let root: Root | undefined
+    await act(async () => {
+      root = createRoot(container)
+      root.render(React.createElement(WorkbenchProvider, { workbench: workbench as never, children: React.createElement(ObjectDiffDocument, { documentId: docId }) }))
+    })
+
+    // Warning StatusPill renders in left SideMetadataHeader with full warning text in title.
+    const leftHeader = container.querySelector('[data-diff-side="left"]')!
+    const warningPill = [...leftHeader.querySelectorAll('[title]')].find(el => el.getAttribute('title')?.includes('VIEW DEFINITION'))
+    expect(warningPill).toBeDefined()
+    expect(warningPill?.textContent).toContain('Warning')
+
+    // Partial refresh error renders Stale StatusPill on the retained side.
+    failStage = true
+    await act(async () => { await fixture.objectDiff.refresh(docId) })
+    const rightHeader = container.querySelector('[data-diff-side="right"]')!
+    const stalePill = [...rightHeader.querySelectorAll('[title]')].find(el => el.getAttribute('title')?.includes('Stage timeout'))
+    expect(stalePill).toBeDefined()
+    expect(stalePill?.textContent).toContain('Stale')
+
+    // Initial load with an error side disables Copy Diff button.
+    const errDocId = fixture.objectDiff.openDiff(
+      { connectionId: 'prod-w', provider: 'sqlserver', serverLabel: 'sql-prod', database: 'AppData', ref: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Warned' }, displayName: 'dbo.Warned' },
+      { connectionId: 'stage-w', provider: 'sqlserver', serverLabel: 'sql-stage', database: 'AppData', ref: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Warned' }, displayName: 'dbo.Warned' }
+    )
+    await flush()
+    await act(async () => {
+      root!.render(React.createElement(WorkbenchProvider, { workbench: workbench as never, children: React.createElement(ObjectDiffDocument, { documentId: errDocId }) }))
+    })
+    const copyBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Copy Diff"]')!
+    expect(copyBtn.disabled).toBe(true)
+
+    await act(async () => { root?.unmount() })
+    container.remove()
+  })
+
+  it('routes explorer.compareWith for searchHit targets and wires billedGate & focus cleanly', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    fixture.api.push(readyBackend())
+    const prod = { ...connectionInfo('prod-cmd'), server: 'sql-prod', database: 'Sales' }
+    fixture.connections.add(prod, { ...connectionOptions, server: 'sql-prod', database: 'Sales' })
+
+    const searchTarget = searchHitTarget(
+      fixture.explorer,
+      'prod-cmd',
+      'search-1',
+      0,
+      {
+        object: { kind: 'table', database: 'Sales', schema: 'dbo', name: 'Orders' },
+        folder: 'tables',
+        label: 'dbo.Orders'
+      },
+      false
+    )
+    const searchArgs = argsFor(searchTarget)
+    expect(fixture.commands.isEnabled('explorer.compareWith', searchArgs)).toBe(true)
+    expect(await fixture.commands.execute('explorer.compareWith', searchArgs, 'menu')).toBe(true)
+    await flush()
+    expect(fixture.quickInput.getSnapshot().visible).toBe(true)
+    expect(fixture.quickInput.getSnapshot().title).toBe('Compare dbo.Orders (sql-prod) With…')
+
+    // Workbench fixture wires ObjectDiffService.billedGate -> bigQueryCost.beforeScript.
+    const bqInfo = { ...connectionInfo('bq-cmd'), server: 'proj-prod', database: 'sales', providerId: 'bigquery' as const }
+    fixture.connections.add(bqInfo, { provider: 'bigquery', project: 'proj-prod', dataset: 'sales', authentication: 'gcloud' })
+    vi.mocked(fixture.api.scriptObjects).mockImplementation(async req => {
+      if (req.estimateOnly) return { ok: true, value: { warnings: [], estimate: { bytesProcessed: 10 * 1024 * 1024 } } }
+      return { ok: true, value: { text: 'CREATE TABLE ...;', database: 'sales', warnings: [] } }
+    })
+    fixture.objectDiff.openDiff(
+      { connectionId: 'bq-cmd', provider: 'bigquery', serverLabel: 'proj-prod', database: 'proj-prod.sales', ref: { kind: 'bqTable', project: 'proj-prod', dataset: 'sales', name: 'orders' }, displayName: 'proj-prod.sales.orders' },
+      { connectionId: 'bq-cmd', provider: 'bigquery', serverLabel: 'proj-prod', database: 'proj-prod.sales', ref: { kind: 'bqTable', project: 'proj-prod', dataset: 'sales', name: 'orders_2' }, displayName: 'proj-prod.sales.orders_2' }
+    )
+    await flush()
+    expect(fixture.bigQueryCost.beforeScript).toHaveBeenCalledTimes(2)
+
+    // ObjectDiffService.focus delegates to the injected focus callback.
+    const focusSpy = vi.fn()
+    const h = createHarness([sqlConnection('18181818-1818-4181-8181-181818181818', 'sql-a')], { focus: focusSpy })
+    h.service.focus('diff-doc-1')
+    expect(focusSpy).toHaveBeenCalledWith('diff-doc-1')
   })
 })

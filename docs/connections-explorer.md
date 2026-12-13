@@ -237,7 +237,8 @@ Monaco Diff Editor tab:
 - **Diff toolbar & headers:** Both sides display their server name, environment tag, database or project/dataset, and
   qualified object name. Toolbar actions offer **Swap Sides**, **Open Left in Query**, **Open Right in Query**,
   **Ignore Whitespace**, **Side-by-Side / Inline**, **Refresh**, and **Copy Diff** (unified diff to clipboard).
-- **BigQuery zero-surprise-billing guard:** BigQuery views, materialized views, and routines load definitions from free
+- **BigQuery cost protection:** BigQuery views, materialized views, and routines load definitions from free
   `bigquery.properties` metadata (`tables.get` / `routines.get`, 0 bytes billed) and display a **Free metadata** pill.
-  BigQuery tables run a free dry-run estimate first and require explicit cost confirmation before executing any billed
-  `INFORMATION_SCHEMA` DDL query (both on initial open and on Refresh).
+  BigQuery tables and external tables run a free dry-run estimate first and pass through Varia's shared BigQuery cost
+  prompts and maximum bytes billed cap before executing any billed `INFORMATION_SCHEMA` DDL query (both on initial open
+  and on Refresh).

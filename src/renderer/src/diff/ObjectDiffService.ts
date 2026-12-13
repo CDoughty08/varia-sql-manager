@@ -1,4 +1,3 @@
-import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import type { BigQueryDryRunResult } from '../../../shared/bigquery/dry-run'
 import { bigQueryPath } from '../../../shared/bigquery/names'
 import { isBigQueryPropertyKind, type BigQueryDetailKind, type BigQueryRoutineInfo } from '../../../shared/bigquery/objects'
@@ -51,30 +50,12 @@ export interface DiffSideState {
   readonly text: string
   readonly source?: DiffDdlSource
   readonly truncated?: boolean
+  readonly stale?: boolean
   readonly error?: string
   readonly warnings?: readonly string[]
 }
 
-export interface BilledDdlItem {
-  readonly side: 'left' | 'right'
-  readonly target: DiffObjectTarget
-  readonly estimate?: BigQueryDryRunResult
-  readonly estimateText: string
-  readonly costText?: string
-  readonly incomplete?: boolean
-  readonly maximumBytesBilled?: number
-}
-
-export interface DiffCostConfirmation {
-  readonly mode: 'initial' | 'refresh'
-  readonly items: readonly BilledDdlItem[]
-  readonly totalBytes: number
-  readonly totalBytesText: string
-  readonly totalCostText?: string
-  readonly hasUnknownEstimate?: boolean
-}
-
-export type ObjectDiffStatus = 'loading' | 'confirming' | 'ready' | 'cancelled' | 'error'
+export type ObjectDiffStatus = 'loading' | 'ready' | 'cancelled' | 'error'
 
 export interface ObjectDiffView {
   readonly id: string
@@ -85,7 +66,6 @@ export interface ObjectDiffView {
   readonly refreshing: boolean
   readonly sideBySide: boolean
   readonly ignoreWhitespace: boolean
-  readonly costConfirmation?: DiffCostConfirmation
   readonly error?: string
   readonly version: number
 }
@@ -106,8 +86,12 @@ export interface ObjectDiffServiceOptions {
   readonly quickInput: Pick<QuickInputService, 'show' | 'setAnswer' | 'hide' | 'setMessage'>
   readonly scriptingOptions?: ExternalStore<{ readonly options: ScriptingOptions }>
   readonly notifications?: Pick<NotificationService, 'notify'>
-  /** Optional connection/settings cap for billed BigQuery DDL scripts (bytes). */
-  readonly maximumBytesBilledFor?: (connectionId: string) => number | undefined
+  /** BigQuery's shared cost prompts before billed CREATE DDL runs (`BigQueryCostService.beforeScript`). */
+  readonly billedGate?: (
+    connectionId: string,
+    estimate: BigQueryDryRunResult,
+    signal: AbortSignal
+  ) => Promise<{ readonly run: boolean; readonly maximumBytesBilled?: number }>
   readonly focus?: (id: string) => void
   readonly focusQueryEditor?: () => void
   readonly timers?: Timers
@@ -269,40 +253,35 @@ function iconForTarget(target: DiffObjectTarget): IconId {
   return spec?.icon ?? 'git-compare'
 }
 
-function formatEstimateSummary(estimate: BigQueryDryRunResult | undefined): { readonly estimateText: string; readonly costText?: string; readonly incomplete?: boolean } {
-  if (!estimate) return { estimateText: 'Billed INFORMATION_SCHEMA query (at least 10 MiB)' }
-  const bytes = estimate.bytesProcessed
-  const estimateText = bytes > 0 ? `~${formatBytes(bytes)}` : 'Minimum 10 MiB billed query'
-  const costText = bytes > 0 ? formatDollars(bytes) : undefined
-  return { estimateText, ...costText ? { costText } : {}, ...estimate.incomplete ? { incomplete: true } : {} }
-}
-
 async function settled<T>(promise: Promise<ApiResult<T>>): Promise<ApiResult<T>> {
   try { return await promise }
   catch (error) { return { ok: false, error: error instanceof Error && error.message ? error.message : 'The request failed.' } }
+}
+
+interface BilledEstimate {
+  readonly initialSide: 'left' | 'right'
+  readonly target: DiffObjectTarget
+  readonly estimate: BigQueryDryRunResult
 }
 
 interface ActiveFlight {
   readonly token: number
   readonly mode: 'initial' | 'refresh'
   readonly abort: AbortController
+  leftConnectionId?: string
+  rightConnectionId?: string
   readonly scriptRequestIds: Set<string>
   readonly explorerRequestIds: Set<string>
   /** Toggled whenever `swapSides` runs while this flight is active so in-flight side results map to the swapped slot. */
   swapped: boolean
-  /** Sides already resolved before cost confirmation (free SQL Server / BigQuery metadata sides). */
-  leftResolved?: DiffSideState
-  rightResolved?: DiffSideState
-  /** Pending billed BigQuery table targets awaiting user confirmation. */
-  pendingBilled?: readonly BilledDdlItem[]
 }
 
 /**
  * Powers QOL-14 (1-Click Object / Schema Diff Across Servers):
  * - Fast Quick-Picker defaulting to same-name objects on other connected servers/databases via IndexLookup (`language.lookup`)
  *   and Search Objects (`explorer.search`), while supporting searching any scriptable object.
- * - BigQuery zero-surprise-billing guard: free `bigquery.properties` for views/mviews/routines, and mandatory
- *   dry-run + explicit user cost confirmation before executing billed BigQuery table DDL queries.
+ * - BigQuery cost protection: free `bigquery.properties` for views/mviews/routines, and free `estimateOnly` dry run
+ *   plus Varia's shared `BigQueryCostService` prompts (`billedGate`) before executing billed BigQuery table DDL queries.
  * - Owns `objectDiff` custom documents: Swap Sides, Open Left/Right in Query, Ignore Whitespace, Side-by-Side/Inline,
  *   Refresh, Copy Unified Diff, and clean request cancellation on tab close or dispose.
  */
@@ -313,6 +292,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
   private readonly timers: Timers
   private readonly newId: () => string
   private readonly registration: Disposable
+  private readonly connectionSubscription: () => void
   private readonly flights = new Map<string, ActiveFlight>()
   private nextFlightToken = 0
   private disposed = false
@@ -322,6 +302,9 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     this.timers = o.timers ?? browserTimers
     this.newId = o.newId ?? (() => crypto.randomUUID())
     this.registration = o.documents.registerProvider(this)
+    this.connectionSubscription = o.connections.subscribe(() => {
+      try { this.connectionsChanged() } catch (error) { onUnexpectedError(error) }
+    })
   }
 
   view(id: string): ObjectDiffView | undefined { return this.getSnapshot().views[id] }
@@ -673,72 +656,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     return document.id
   }
 
-  /** Confirms a pending BigQuery table billed DDL prompt and executes the billed script(s). */
-  async confirmBilledDdl(id: string): Promise<void> {
-    const view = this.view(id)
-    const flight = this.flights.get(id)
-    if (this.disposed || !view || !flight || !flight.pendingBilled?.length || !view.costConfirmation) return
-    const pending = flight.pendingBilled
-    flight.pendingBilled = undefined
-    const swappedAtConfirm = flight.swapped
-
-    const isRefresh = view.costConfirmation.mode === 'refresh'
-    this.setView(id, {
-      ...view,
-      costConfirmation: undefined,
-      status: isRefresh ? view.status : 'loading',
-      refreshing: isRefresh,
-      left: !isRefresh && pending.some(item => item.side === 'left') ? { ...view.left, status: 'loading', error: undefined } : view.left,
-      right: !isRefresh && pending.some(item => item.side === 'right') ? { ...view.right, status: 'loading', error: undefined } : view.right
-    })
-
-    const results = await Promise.all(pending.map(async item => ({
-      sideAtConfirm: item.side,
-      state: await this.executeScriptDdl(item.target, flight, item.maximumBytesBilled)
-    })))
-
-    if (!this.isFlightActive(id, flight)) return
-    const latest = this.view(id)
-    if (!latest) return
-    const swappedDuringConfirm = flight.swapped !== swappedAtConfirm
-    let leftState = flight.leftResolved ?? latest.left
-    let rightState = flight.rightResolved ?? latest.right
-    for (const entry of results) {
-      const currentSide = swappedDuringConfirm
-        ? (entry.sideAtConfirm === 'left' ? 'right' : 'left')
-        : entry.sideAtConfirm
-      if (currentSide === 'left') leftState = entry.state
-      else rightState = entry.state
-    }
-    this.finishFlight(id, flight, leftState, rightState)
-  }
-
-  /** Cancels a pending BigQuery table billed DDL prompt without executing any billed query. */
-  cancelBilledDdl(id: string): void {
-    const view = this.view(id)
-    const flight = this.flights.get(id)
-    if (!view || !view.costConfirmation) return
-    const mode = view.costConfirmation.mode
-    if (flight) {
-      flight.abort.abort()
-      this.flights.delete(id)
-    }
-    if (mode === 'refresh') {
-      this.setView(id, { ...view, costConfirmation: undefined, refreshing: false })
-      this.o.notifications?.notify({ severity: 'info', message: 'Refresh cancelled — no BigQuery bytes were billed.' })
-    } else {
-      this.setView(id, {
-        ...view,
-        costConfirmation: undefined,
-        status: 'cancelled',
-        refreshing: false,
-        left: view.left.status === 'loading' ? { ...view.left, status: 'idle' } : view.left,
-        right: view.right.status === 'loading' ? { ...view.right, status: 'idle' } : view.right
-      })
-    }
-  }
-
-  /** Re-scripts both sides (still enforcing BigQuery table cost confirmation). */
+  /** Re-scripts both sides (still routing billed BigQuery table DDL through `billedGate`). */
   async refresh(id: string): Promise<void> {
     const view = this.view(id)
     if (this.disposed || !view) return
@@ -752,33 +670,14 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     if (!view) return
     const nextLeft = view.right
     const nextRight = view.left
-    const nextConfirmation = view.costConfirmation
-      ? {
-          ...view.costConfirmation,
-          items: view.costConfirmation.items.map(item => ({
-            ...item,
-            side: item.side === 'left' ? 'right' as const : 'left' as const
-          }))
-        }
-      : undefined
     const flight = this.flights.get(id)
     if (flight) {
       flight.swapped = !flight.swapped
-      const prevLeft = flight.leftResolved
-      flight.leftResolved = flight.rightResolved
-      flight.rightResolved = prevLeft
-      if (flight.pendingBilled) {
-        flight.pendingBilled = flight.pendingBilled.map(item => ({
-          ...item,
-          side: item.side === 'left' ? 'right' as const : 'left' as const
-        }))
-      }
     }
     this.setView(id, {
       ...view,
       left: nextLeft,
       right: nextRight,
-      ...(nextConfirmation ? { costConfirmation: nextConfirmation } : {}),
       version: view.version + 1
     })
     if (this.o.documents.get(id)) {
@@ -830,10 +729,10 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     return true
   }
 
-  /** Computes the unified diff for `id` (respecting `ignoreWhitespace`). */
+  /** Computes the unified diff for `id` (respecting `ignoreWhitespace`). Returns `undefined` while either side is in `error`. */
   computeDiff(id: string): DiffResult | undefined {
     const view = this.view(id)
-    if (!view) return undefined
+    if (!view || view.left.status === 'error' || view.right.status === 'error') return undefined
     return buildUnifiedDiff(view.left.text, view.right.text, {
       leftLabel: sideHeaderLabel(view.left.target),
       rightLabel: sideHeaderLabel(view.right.target),
@@ -843,7 +742,21 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
 
   /** Copies the unified diff for `id` to the clipboard. */
   async copyDiff(id: string): Promise<boolean> {
-    const diff = this.computeDiff(id)
+    const view = this.view(id)
+    if (!view) return false
+    if (view.status !== 'ready' || view.left.status === 'error' || view.right.status === 'error') {
+      this.o.notifications?.notify({ severity: 'warning', message: 'Cannot copy diff while one side failed to load.' })
+      return false
+    }
+    let diff: DiffResult | undefined
+    try {
+      diff = this.computeDiff(id)
+    } catch (error) {
+      onUnexpectedError(error)
+      const detail = error instanceof Error && error.message ? error.message : 'Unexpected diff failure.'
+      this.o.notifications?.notify({ severity: 'error', message: `Could not compute diff: ${detail}` })
+      return false
+    }
     if (!diff) return false
     if (diff.identical) {
       this.o.notifications?.notify({ severity: 'info', message: 'Both objects are identical — no differences to copy.' })
@@ -875,8 +788,50 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     if (this.disposed) return
     this.disposed = true
     for (const id of [...this.flights.keys()]) this.stopFlight(id)
+    this.connectionSubscription()
     this.registration.dispose()
     this.clearListeners()
+  }
+
+  /** Aborts any active flight (including open `billedGate` prompts) whose live connection disconnects. */
+  private connectionsChanged(): void {
+    if (this.disposed || this.flights.size === 0) return
+    for (const [id, flight] of [...this.flights.entries()]) {
+      const lostSides = new Set<'left' | 'right'>()
+      if (flight.leftConnectionId && !this.o.connections.isLive(flight.leftConnectionId)) {
+        lostSides.add(this.mapFlightSide(flight, 'left'))
+      }
+      if (flight.rightConnectionId && !this.o.connections.isLive(flight.rightConnectionId)) {
+        lostSides.add(this.mapFlightSide(flight, 'right'))
+      }
+      if (lostSides.size === 0) continue
+      this.stopFlight(id)
+      const view = this.view(id)
+      if (!view) continue
+      const leftLost = lostSides.has('left')
+      const rightLost = lostSides.has('right')
+      const disconnectedSide = leftLost ? view.left : view.right
+      const message = `${disconnectedSide.target.serverLabel} was disconnected before scripting finished.`
+      if (flight.mode === 'refresh' && view.status === 'ready') {
+        this.setView(id, {
+          ...view,
+          left: leftLost && view.left.status === 'ready' ? { ...view.left, stale: true, error: message } : view.left,
+          right: rightLost && view.right.status === 'ready' ? { ...view.right, stale: true, error: message } : view.right,
+          refreshing: false
+        })
+        this.o.notifications?.notify({ severity: 'error', message: `Refresh failed: ${message}` })
+      } else {
+        this.setView(id, {
+          ...view,
+          status: 'error',
+          refreshing: false,
+          error: message,
+          left: leftLost ? { ...view.left, status: 'error', error: message } : (view.left.status === 'loading' ? { ...view.left, status: 'idle' } : view.left),
+          right: rightLost ? { ...view.right, status: 'error', error: message } : (view.right.status === 'loading' ? { ...view.right, status: 'idle' } : view.right),
+          version: view.version + 1
+        })
+      }
+    }
   }
 
   // --- Internal scripting & billing-guard pipeline ---------------------------------------------------------------------
@@ -903,6 +858,17 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     return flight.swapped ? (initialSide === 'left' ? 'right' : 'left') : initialSide
   }
 
+  /** Strips non-schema noise (`USE [db]` and timestamped SMO headers) so identical objects compare cleanly across databases and servers. */
+  private diffScriptingOptions(): ScriptingOptions {
+    const base = this.o.scriptingOptions?.getSnapshot().options ?? defaultScriptingOptions
+    return { ...base, scriptUseDatabase: false, includeHeaders: false }
+  }
+
+  private recordFlightConnection(flight: ActiveFlight, initialSide: 'left' | 'right', connectionId: string): void {
+    if (initialSide === 'left') flight.leftConnectionId = connectionId
+    else flight.rightConnectionId = connectionId
+  }
+
   private async loadBoth(id: string, mode: 'initial' | 'refresh'): Promise<void> {
     const current = this.view(id)
     if (!current || this.disposed) return
@@ -921,80 +887,120 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
       ...current,
       status: mode === 'initial' ? 'loading' : current.status,
       refreshing: mode === 'refresh',
-      costConfirmation: undefined,
       error: mode === 'initial' ? undefined : current.error,
-      left: mode === 'initial' ? { ...current.left, status: 'loading', error: undefined } : current.left,
-      right: mode === 'initial' ? { ...current.right, status: 'loading', error: undefined } : current.right
+      left: mode === 'initial' ? { ...current.left, status: 'loading', error: undefined, stale: undefined } : current.left,
+      right: mode === 'initial' ? { ...current.right, status: 'loading', error: undefined, stale: undefined } : current.right
     })
 
-    // Fail-closed BigQuery billing guard: any BigQuery target not explicitly covered by free metadata requires cost confirmation.
-    const leftNeedsConfirm = isBigQueryTarget(current.left.target) && !isBigQueryFreeMetadataKind(current.left.target.ref.kind)
-    const rightNeedsConfirm = isBigQueryTarget(current.right.target) && !isBigQueryFreeMetadataKind(current.right.target.ref.kind)
+    // Fail-closed BigQuery billing guard: any BigQuery target not explicitly covered by free metadata runs estimateOnly + billedGate.
+    const leftNeedsBilled = isBigQueryTarget(current.left.target) && !isBigQueryFreeMetadataKind(current.left.target.ref.kind)
+    const rightNeedsBilled = isBigQueryTarget(current.right.target) && !isBigQueryFreeMetadataKind(current.right.target.ref.kind)
 
     const [leftPlan, rightPlan] = await Promise.all([
-      leftNeedsConfirm ? this.prepareBilledBigQuery('left', current.left.target, flight) : this.fetchFreeSide(current.left.target, flight),
-      rightNeedsConfirm ? this.prepareBilledBigQuery('right', current.right.target, flight) : this.fetchFreeSide(current.right.target, flight)
+      leftNeedsBilled ? this.prepareBilledBigQuery('left', current.left.target, flight) : this.fetchFreeSide('left', current.left.target, flight),
+      rightNeedsBilled ? this.prepareBilledBigQuery('right', current.right.target, flight) : this.fetchFreeSide('right', current.right.target, flight)
     ])
 
     if (!this.isFlightActive(id, flight)) return
 
-    const billedItems: BilledDdlItem[] = []
-    const assignPlan = (initialSide: 'left' | 'right', plan: { readonly billed: BilledDdlItem } | { readonly state: DiffSideState }) => {
-      const mappedSide = this.mapFlightSide(flight, initialSide)
-      if ('billed' in plan) {
-        billedItems.push({ ...plan.billed, side: mappedSide })
-      } else if (mappedSide === 'left') {
-        flight.leftResolved = plan.state
+    let initialLeft: DiffSideState | undefined
+    let initialRight: DiffSideState | undefined
+    const billedItems: BilledEstimate[] = []
+    if ('billed' in leftPlan) billedItems.push(leftPlan.billed)
+    else initialLeft = leftPlan.state
+    if ('billed' in rightPlan) billedItems.push(rightPlan.billed)
+    else initialRight = rightPlan.state
+
+    // Skip BigQuery cost prompts and billed execution if the paired side already resolved to a hard error.
+    const pairedSideErrored = initialLeft?.status === 'error' || initialRight?.status === 'error'
+    if (billedItems.length > 0 && pairedSideErrored) {
+      for (const item of billedItems) {
+        const skipped: DiffSideState = { target: item.target, status: 'idle', text: '' }
+        if (item.initialSide === 'left') initialLeft = skipped
+        else initialRight = skipped
+      }
+    } else if (billedItems.length > 0) {
+      const gate = this.o.billedGate
+      if (!gate) {
+        for (const item of billedItems) {
+          const err: DiffSideState = { target: item.target, status: 'error', text: '', error: `BigQuery cost confirmation is unavailable for ${item.target.displayName}.` }
+          if (item.initialSide === 'left') initialLeft = err
+          else initialRight = err
+        }
       } else {
-        flight.rightResolved = plan.state
+        const ordered = [...billedItems].sort((a, b) => {
+          const sideA = this.mapFlightSide(flight, a.initialSide)
+          const sideB = this.mapFlightSide(flight, b.initialSide)
+          return (sideA === 'left' ? 0 : 1) - (sideB === 'left' ? 0 : 1)
+        })
+        const approved: Array<{ readonly item: BilledEstimate; readonly maximumBytesBilled?: number }> = []
+        for (const item of ordered) {
+          let answer: { readonly run: boolean; readonly maximumBytesBilled?: number }
+          try {
+            answer = await gate(item.target.connectionId, item.estimate, flight.abort.signal)
+          } catch {
+            answer = { run: false }
+          }
+          if (!this.isFlightActive(id, flight)) return
+          if (!answer.run) {
+            this.cancelFlightAfterDecline(id, flight, initialLeft, initialRight)
+            return
+          }
+          approved.push({
+            item,
+            ...(answer.maximumBytesBilled !== undefined ? { maximumBytesBilled: answer.maximumBytesBilled } : {})
+          })
+        }
+        const billedResults = await Promise.all(approved.map(async ({ item, maximumBytesBilled }) => ({
+          initialSide: item.initialSide,
+          state: await this.executeScriptDdl(item.initialSide, item.target, flight, maximumBytesBilled)
+        })))
+        if (!this.isFlightActive(id, flight)) return
+        for (const entry of billedResults) {
+          if (entry.initialSide === 'left') initialLeft = entry.state
+          else initialRight = entry.state
+        }
       }
     }
-    assignPlan('left', leftPlan)
-    assignPlan('right', rightPlan)
-    billedItems.sort((a, b) => (a.side === 'left' ? 0 : 1) - (b.side === 'left' ? 0 : 1))
 
-    if (billedItems.length > 0) {
-      flight.pendingBilled = billedItems
-      const totalBytes = billedItems.reduce((sum, item) => sum + (item.estimate?.bytesProcessed ?? 0), 0)
-      const hasUnknownEstimate = billedItems.some(item => !item.estimate)
-      const totalBytesText = hasUnknownEstimate && totalBytes > 0
-        ? `~${formatBytes(totalBytes)} + unknown`
-        : totalBytes > 0
-          ? `~${formatBytes(totalBytes)}`
-          : 'Minimum 10 MiB per query'
-      const totalCostText = totalBytes > 0
-        ? (hasUnknownEstimate ? `${formatDollars(totalBytes)}+` : formatDollars(totalBytes))
-        : undefined
-      const latest = this.view(id)
-      if (!latest) return
-      this.setView(id, {
-        ...latest,
-        status: mode === 'initial' ? 'confirming' : latest.status,
-        refreshing: false,
-        // For refresh over an already-loaded diff, keep pre-refresh sides untouched until confirmation succeeds so Cancel preserves them cleanly.
-        left: mode === 'refresh' ? latest.left : (flight.leftResolved ?? latest.left),
-        right: mode === 'refresh' ? latest.right : (flight.rightResolved ?? latest.right),
-        costConfirmation: {
-          mode,
-          items: billedItems,
-          totalBytes,
-          totalBytesText,
-          ...(totalCostText ? { totalCostText } : {}),
-          ...(hasUnknownEstimate ? { hasUnknownEstimate: true } : {})
-        }
-      })
-      return
-    }
-
-    this.finishFlight(id, flight, flight.leftResolved!, flight.rightResolved!)
+    const finalLeft = flight.swapped ? initialRight! : initialLeft!
+    const finalRight = flight.swapped ? initialLeft! : initialRight!
+    this.finishFlight(id, flight, finalLeft, finalRight)
   }
 
-  private async fetchFreeSide(target: DiffObjectTarget, flight: ActiveFlight): Promise<{ readonly state: DiffSideState }> {
+  private cancelFlightAfterDecline(
+    id: string,
+    flight: ActiveFlight,
+    initialLeft: DiffSideState | undefined,
+    initialRight: DiffSideState | undefined
+  ): void {
+    const view = this.view(id)
+    if (!view || !this.isFlightActive(id, flight)) return
+    this.flights.delete(id)
+    flight.abort.abort()
+    if (flight.mode === 'refresh' && view.status === 'ready') {
+      this.setView(id, { ...view, refreshing: false })
+      this.o.notifications?.notify({ severity: 'info', message: 'Refresh cancelled — no BigQuery bytes were billed.' })
+      return
+    }
+    const leftCandidate = flight.swapped ? initialRight : initialLeft
+    const rightCandidate = flight.swapped ? initialLeft : initialRight
+    this.setView(id, {
+      ...view,
+      status: 'cancelled',
+      refreshing: false,
+      left: leftCandidate ?? (view.left.status === 'loading' ? { ...view.left, status: 'idle' } : view.left),
+      right: rightCandidate ?? (view.right.status === 'loading' ? { ...view.right, status: 'idle' } : view.right)
+    })
+  }
+
+  private async fetchFreeSide(initialSide: 'left' | 'right', target: DiffObjectTarget, flight: ActiveFlight): Promise<{ readonly state: DiffSideState }> {
     const connection = this.resolveLiveConnection(target)
     if (!connection) {
       return { state: { target, status: 'error', text: '', error: `${target.serverLabel} is disconnected.` } }
     }
     const effective = this.rebindTarget(target, connection)
+    this.recordFlightConnection(flight, initialSide, effective.connectionId)
     // Fail-closed BigQuery billing guard: never call `executeScriptDdl` from `fetchFreeSide` for any BigQuery target.
     if (isBigQueryTarget(effective)) {
       if (isBigQueryFreeMetadataKind(effective.ref.kind)) {
@@ -1003,7 +1009,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
       return { state: { target: effective, status: 'error', text: '', error: `BigQuery DDL for ${effective.displayName} requires cost confirmation before scripting.` } }
     }
     // SQL Server scriptable objects: read DDL via `scripting.script` (SMO/catalog, no cloud billing).
-    return { state: await this.executeScriptDdl(effective, flight) }
+    return { state: await this.executeScriptDdl(initialSide, effective, flight) }
   }
 
   private async fetchBigQueryFreeMetadata(target: DiffObjectTarget, flight: ActiveFlight): Promise<DiffSideState> {
@@ -1054,16 +1060,20 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
   }
 
   private async prepareBilledBigQuery(
-    side: 'left' | 'right',
+    initialSide: 'left' | 'right',
     target: DiffObjectTarget,
     flight: ActiveFlight
-  ): Promise<{ readonly billed: BilledDdlItem } | { readonly state: DiffSideState }> {
+  ): Promise<{ readonly billed: BilledEstimate } | { readonly state: DiffSideState }> {
     const connection = this.resolveLiveConnection(target)
     if (!connection) {
       return { state: { target, status: 'error', text: '', error: `${target.serverLabel} is disconnected.` } }
     }
     const effective = this.rebindTarget(target, connection)
-    const options = this.o.scriptingOptions?.getSnapshot().options ?? defaultScriptingOptions
+    this.recordFlightConnection(flight, initialSide, effective.connectionId)
+    if (!this.o.billedGate) {
+      return { state: { target: effective, status: 'error', text: '', error: `BigQuery cost confirmation is unavailable for ${effective.displayName}.` } }
+    }
+    const options = this.diffScriptingOptions()
     const requestId = this.newId()
     flight.scriptRequestIds.add(requestId)
     try {
@@ -1084,15 +1094,12 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
         const notFound = resp.value.error.code === 'NOT_FOUND'
         return { state: { target: effective, status: notFound ? 'notFound' : 'error', text: '', error: resp.value.error.message } }
       }
-      const summary = formatEstimateSummary(resp.value.estimate)
-      const cap = this.o.maximumBytesBilledFor?.(effective.connectionId)
+      const estimate: BigQueryDryRunResult = resp.value.estimate ?? { bytesProcessed: 0, incomplete: 'unknown' }
       return {
         billed: {
-          side,
+          initialSide,
           target: effective,
-          ...resp.value.estimate ? { estimate: resp.value.estimate } : {},
-          ...summary,
-          ...cap !== undefined ? { maximumBytesBilled: cap } : {}
+          estimate
         }
       }
     } finally {
@@ -1100,13 +1107,14 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     }
   }
 
-  private async executeScriptDdl(target: DiffObjectTarget, flight: ActiveFlight, maximumBytesBilled?: number): Promise<DiffSideState> {
+  private async executeScriptDdl(initialSide: 'left' | 'right', target: DiffObjectTarget, flight: ActiveFlight, maximumBytesBilled?: number): Promise<DiffSideState> {
     const connection = this.resolveLiveConnection(target)
     if (!connection) {
       return { target, status: 'error', text: '', error: `${target.serverLabel} is disconnected.` }
     }
     const effective = this.rebindTarget(target, connection)
-    const options = this.o.scriptingOptions?.getSnapshot().options ?? defaultScriptingOptions
+    this.recordFlightConnection(flight, initialSide, effective.connectionId)
+    const options = this.diffScriptingOptions()
     const requestId = this.newId()
     flight.scriptRequestIds.add(requestId)
     try {
@@ -1147,6 +1155,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     if (!view || !this.isFlightActive(id, flight)) return
     this.flights.delete(id)
 
+    const isRefresh = flight.mode === 'refresh' && view.status === 'ready'
     const leftOk = left.status === 'ready' || left.status === 'notFound'
     const rightOk = right.status === 'ready' || right.status === 'notFound'
     const bothMissing = left.status === 'notFound' && right.status === 'notFound'
@@ -1155,28 +1164,61 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     if (!anyReady || bothMissing) {
       const messages = [left.error && `Left (${left.target.serverLabel}): ${left.error}`, right.error && `Right (${right.target.serverLabel}): ${right.error}`].filter(Boolean)
       const combined = messages.join('\n') || 'Could not script either object for comparison.'
-      if (flight.mode === 'refresh' && view.status === 'ready') {
-        this.setView(id, { ...view, refreshing: false, costConfirmation: undefined })
+      if (isRefresh) {
+        const staleOnRefresh = (prev: DiffSideState, fresh: DiffSideState): DiffSideState => {
+          if (prev.status !== 'ready') return prev
+          if (fresh.status === 'error') return { ...prev, stale: true, error: fresh.error }
+          if (fresh.status === 'notFound') return { ...prev, stale: true, error: fresh.error ?? 'Object no longer exists on this target.' }
+          return prev
+        }
+        this.setView(id, {
+          ...view,
+          left: staleOnRefresh(view.left, left),
+          right: staleOnRefresh(view.right, right),
+          refreshing: false
+        })
         this.o.notifications?.notify({ severity: 'error', message: `Refresh failed: ${combined}` })
       } else {
-        this.setView(id, { ...view, left, right, status: 'error', refreshing: false, costConfirmation: undefined, error: combined, version: view.version + 1 })
+        this.setView(id, { ...view, left, right, status: 'error', refreshing: false, error: combined, version: view.version + 1 })
       }
       return
     }
 
-    // One side succeeded and the other had a hard error: keep showing the diff with a toast warning about the failed side.
+    // On refresh, preserve the previous loaded DDL for any side that errored and mark it stale rather than wiping it.
+    const nextLeft = isRefresh && left.status === 'error' && view.left.status === 'ready'
+      ? { ...view.left, stale: true, error: left.error }
+      : left
+    const nextRight = isRefresh && right.status === 'error' && view.right.status === 'ready'
+      ? { ...view.right, stale: true, error: right.error }
+      : right
+
     if (!leftOk || !rightOk) {
       const failed = !leftOk ? left : right
-      this.o.notifications?.notify({ severity: 'warning', message: `Could not script ${failed.target.displayName} on ${failed.target.serverLabel}: ${failed.error ?? 'Unknown error'}` })
+      const retained = isRefresh && ((!leftOk && view.left.status === 'ready') || (!rightOk && view.right.status === 'ready'))
+      this.o.notifications?.notify({
+        severity: 'warning',
+        message: retained
+          ? `Could not refresh ${failed.target.displayName} on ${failed.target.serverLabel} (showing previous definition): ${failed.error ?? 'Unknown error'}`
+          : `Could not script ${failed.target.displayName} on ${failed.target.serverLabel}: ${failed.error ?? 'Unknown error'}`
+      })
+    }
+
+    // Surface scripting warnings (such as missing VIEW DEFINITION permissions) so gaps are never silent.
+    for (const side of [left, right]) {
+      if (side.status === 'ready' && side.warnings && side.warnings.length > 0) {
+        this.o.notifications?.notify({
+          severity: 'warning',
+          message: `Scripted ${side.target.displayName} (${side.target.serverLabel}) with a warning: ${side.warnings[0]}`
+        })
+      }
     }
 
     this.setView(id, {
       ...view,
-      left,
-      right,
+      left: nextLeft,
+      right: nextRight,
       status: 'ready',
       refreshing: false,
-      costConfirmation: undefined,
       error: undefined,
       version: view.version + 1
     })

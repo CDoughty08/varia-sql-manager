@@ -868,11 +868,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const objectDiff = new ObjectDiffService({
     api, documents, connections, quickInput, scriptingOptions, notifications,
-    maximumBytesBilledFor: connectionId => {
-      const connection = connections.get(connectionId)
-      if (!connection || connection.options.provider !== 'bigquery' || connection.options.maximumBytesBilled !== undefined) return undefined
-      return bigQueryCost.cap(connection)
-    },
+    billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
     focus: id => focusLater(() => {
       const root = findInWindows(`[data-object-diff="${CSS.escape(id)}"]`)
       root?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
