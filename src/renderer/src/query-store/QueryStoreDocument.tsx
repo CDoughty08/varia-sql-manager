@@ -96,10 +96,12 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const [errorPopoverOpen, setErrorPopoverOpen] = useState(false)
   const [confirmAction, setConfirmAction] = useState<{ readonly action: QueryStoreAction; readonly queryId: number; readonly planId: number } | undefined>()
 
-  // Reset pending confirmation popover whenever the active query, plan, view, or connection state changes (M5/L1).
+  const canWrite = Boolean(doc && !doc.disconnected && (doc.capabilities?.canWrite ?? false))
+
+  // Reset pending confirmation popover whenever the active query, plan, view, connection, or write capability changes (M5/L1/L2).
   useEffect(() => {
     setConfirmAction(undefined)
-  }, [doc?.selectedQueryId, doc?.selectedPlanId, doc?.view, doc?.disconnected])
+  }, [doc?.selectedQueryId, doc?.selectedPlanId, doc?.view, doc?.disconnected, canWrite])
 
   const primaryError = doc ? (doc.overviewError ?? doc.rankedError) : undefined
   // Open zero-shift refresh error popover whenever an error arrives while stale rows are displayed (M2).
@@ -140,7 +142,6 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
 
   const modeLabel = doc.disconnected ? 'Disconnected' : queryStoreStateLabel(doc.options?.actualState) ?? (doc.loadingOverview ? 'Loading…' : 'Unknown')
   const isProd = isProductionTarget(doc.environment)
-  const canWrite = !doc.disconnected && (doc.capabilities?.canWrite ?? false)
   const writeReason = doc.disconnected ? 'Connection lost.' : doc.capabilities?.writeBlockedReason
   const allPlans = doc.detail?.plans ?? []
   const hasMultiplePlans = allPlans.length >= 2
@@ -302,21 +303,21 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
               detail={`Query Store for ${doc.database} is disconnected. Reconnect to ${doc.serverLabel} to inspect Query Store data or manage forced plans.`}
             />
           </div>
-        ) : primaryError && !doc.rows.length && doc.view !== 'overview' ? (
-          <div className="qs-empty-surface">
-            <InlineError
-              message={primaryError.message}
-              code={primaryError.code}
-              actions={primaryError.retryable ? [{ label: 'Retry', run: () => { void queryStore.refresh(documentId) } }] : []}
-            />
-          </div>
-        ) : qsOff && doc.view !== 'overview' ? (
+        ) : qsOff && !doc.overviewError && doc.view !== 'overview' ? (
           <div className="qs-empty-surface">
             <EmptyState
               icon="graph"
               title="Query Store is Off"
               detail={`Query Store is currently disabled for ${doc.database}. Enable Query Store in Database Properties or via ALTER DATABASE [${doc.database.replaceAll(']', ']]')}] SET QUERY_STORE = ON to capture runtime statistics and execution plans.`}
               actions={[{ label: 'View Overview', primary: true, run: () => queryStore.setView(documentId, 'overview') }]}
+            />
+          </div>
+        ) : primaryError && !doc.rows.length && doc.view !== 'overview' ? (
+          <div className="qs-empty-surface">
+            <InlineError
+              message={primaryError.message}
+              code={primaryError.code}
+              actions={primaryError.retryable ? [{ label: 'Retry', run: () => { void queryStore.refresh(documentId) } }] : []}
             />
           </div>
         ) : doc.view === 'overview' ? (
@@ -610,7 +611,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                               Execute {confirmAction.action === 'queryStoreForcePlan' ? 'sp_query_store_force_plan' : confirmAction.action === 'queryStoreUnforcePlan' ? 'sp_query_store_unforce_plan' : 'sp_query_store_remove_plan'} for Query #{confirmAction.queryId}?
                             </p>
                             <div className="qs-confirm-actions">
-                              <button type="button" className="qs-btn qs-btn-primary" onClick={confirmAndRun}>Confirm &amp; Execute</button>
+                              <button type="button" className="qs-btn qs-btn-primary" disabled={!canWrite || doc.executingAction} onClick={confirmAndRun}>Confirm &amp; Execute</button>
                               <button
                                 type="button"
                                 className="qs-btn"

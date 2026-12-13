@@ -547,6 +547,15 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       const current = this.docs.get(documentId)
       const supportsWaits = data.capabilities?.supportsWaitStats ?? true
       const nextMetric = !supportsWaits && current?.metric === 'waitTime' ? 'duration' : current?.metric ?? 'duration'
+      const isOff = data.options?.actualState === 0
+      if (isOff) {
+        this.nextGen(documentId + ':ranked')
+        this.nextGen(documentId + ':detail')
+        this.nextGen(documentId + ':planXml')
+        this.cancelSlot(documentId, 'ranked')
+        this.cancelSlot(documentId, 'detail')
+        this.cancelSlot(documentId, 'planXml')
+      }
       this.updateDoc(documentId, {
         loadingOverview: false,
         overviewError: undefined,
@@ -554,7 +563,21 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
         capabilities: data.capabilities,
         summary: data.summary,
         metric: nextMetric,
-        lastRefreshedAt: Date.now()
+        lastRefreshedAt: Date.now(),
+        ...(isOff ? {
+          rankedError: undefined,
+          rows: [],
+          rowsTruncated: false,
+          selectedQueryId: undefined,
+          loadingRanked: false,
+          loadingDetail: false,
+          loadingPlanXml: false,
+          detail: undefined,
+          detailError: undefined,
+          selectedPlanId: undefined,
+          comparePlanId: undefined,
+          ...clearedPlanXml
+        } : {})
       })
     } finally {
       untrack()
@@ -926,17 +949,29 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     if (destination === 'newQuery') {
       this.deps.documents.newQuery(text, `QueryStore_Plan_${doc.script.planId ?? ''}.sql`, doc.connectionId, doc.database, false)
       this.deps.documents.focusActive()
-      this.updateDoc(documentId, { script: { ...doc.script, notice: 'Opened in a new query tab.' } })
+      const latest = this.docs.get(documentId)
+      if (latest && latest.script.content.state === 'ready' && latest.script.content.text === text) {
+        this.updateDoc(documentId, { script: { ...latest.script, notice: 'Opened in a new query tab.' } })
+      }
       return
     }
     if (destination === 'clipboard') {
-      await this.api.writeClipboardText?.(text)
-      this.updateDoc(documentId, { script: { ...doc.script, notice: 'Script copied to the clipboard.' } })
+      if (!this.api.writeClipboardText) return
+      const res = await this.api.writeClipboardText(text)
+      if (res && !res.ok) return
+      const latest = this.docs.get(documentId)
+      if (latest && latest.script.content.state === 'ready' && latest.script.content.text === text) {
+        this.updateDoc(documentId, { script: { ...latest.script, notice: 'Script copied to the clipboard.' } })
+      }
       return
     }
     if (destination === 'file' && this.deps.files) {
-      await this.deps.files.saveCopy(`QueryStore_Plan_${doc.script.planId ?? ''}.sql`, text, 'sql')
-      this.updateDoc(documentId, { script: { ...doc.script, notice: 'Saved script to file.' } })
+      const saved = await this.deps.files.saveCopy(`QueryStore_Plan_${doc.script.planId ?? ''}.sql`, text, 'sql')
+      if (!saved) return
+      const latest = this.docs.get(documentId)
+      if (latest && latest.script.content.state === 'ready' && latest.script.content.text === text) {
+        this.updateDoc(documentId, { script: { ...latest.script, notice: 'Saved script to file.' } })
+      }
     }
   }
 

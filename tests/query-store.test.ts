@@ -1041,3 +1041,190 @@ describe('Query Store Round 2 adversarial regressions (C1, M1, M2, M3, L1, L3)',
     service.dispose()
   })
 })
+
+describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
+  it('M1: loadOverview transitioning actualState -> 0 clears stale rows/detail/planXml/rankedError and renders Query Store is Off', async () => {
+    const cancelled: (readonly string[])[] = []
+    const api: QueryStoreBackendApi = {
+      queryStoreQuery: vi.fn((req): ReturnType<QueryStoreBackendApi['queryStoreQuery']> => {
+        if (req.operation === 'overview') {
+          return Promise.resolve({
+            ok: true as const,
+            value: {
+              operation: 'overview' as const,
+              database: req.database,
+              elapsedMs: 2,
+              options: {
+                actualState: 0, actualStateDesc: 'OFF', desiredState: 0, desiredStateDesc: 'OFF',
+                readonlyReason: 0, currentStorageSizeMb: 0, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+                intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+                queryCaptureModeDesc: 'NONE', sizeBasedCleanupModeDesc: 'AUTO'
+              },
+              capabilities: { supportsWaitStats: true, canRead: true, canWrite: false }
+            }
+          })
+        }
+        return new Promise(() => {})
+      }),
+      cancelQueryStore: vi.fn(async ids => { cancelled.push(ids); return { ok: true as const, value: { cancelled: ids.length } } }),
+      scriptObjectAction: vi.fn(),
+      executeObjectAction: vi.fn()
+    }
+
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-r3-m1' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => [] },
+      api
+    })
+
+    const docId = 'doc-r3-m1'
+    service.seedDocument({
+      documentId: docId, connectionId: connId, serverLabel: 'SQL01', database: 'SalesDb',
+      view: 'regressed', window: '1h', metric: 'duration', statistic: 'avg', searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      rankedError: { code: 'TIMEOUT', message: 'Stale timeout error', retryable: true },
+      options: {
+        actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE',
+        readonlyReason: 0, currentStorageSizeMb: 10, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+        intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+        queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO'
+      },
+      capabilities: { supportsWaitStats: true, canRead: true, canWrite: true },
+      rows: [{ queryId: 42, objectId: 0, sqlPreview: 'SELECT 1', executions: 10, metricValue: 15, planCount: 1, hasForcedPlan: false, hasForceFailure: false }],
+      rowsTruncated: false, selectedQueryId: 42, selectedPlanId: 10, planXml: '<ShowPlanXML/>', planXmlBytes: 14, planXmlQueryId: 42, planXmlPlanId: 10,
+      detail: {
+        queryId: 42, objectId: 0, sqlText: 'SELECT 1',
+        plans: [{ planId: 10, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 15, avgDurationMs: 15, avgCpuMs: 5, avgLogicalReads: 20 }],
+        intervals: []
+      },
+      script: { open: false, size: 0.28, content: { state: 'idle', message: '' } }
+    })
+
+    // Start an in-flight ranked query, then loadOverview reports actualState === 0 (Off).
+    void service.loadRanked(docId)
+    await service.loadOverview(docId)
+
+    const after = service.getSnapshot().documents[docId]
+    expect(cancelled.length).toBeGreaterThanOrEqual(1)
+    expect(after.options?.actualState).toBe(0)
+    expect(after.rows).toEqual([])
+    expect(after.rankedError).toBeUndefined()
+    expect(after.selectedQueryId).toBeUndefined()
+    expect(after.detail).toBeUndefined()
+    expect(after.planXml).toBeUndefined()
+
+    // Even if a stale rankedError is somehow set alongside actualState === 0, QueryStoreDocument renders "Query Store is Off".
+    service.seedDocument({ ...after, rankedError: { code: 'SQL_ERROR', message: 'Stale error', retryable: true } })
+    const activeTheme = resolveBuiltin('dark')
+    const fakeWorkbench = {
+      queryStore: service,
+      documents: { newQuery: vi.fn(), focusActive: vi.fn() },
+      theme: new SnapshotStore({ revision: 1, preference: { mode: 'dark', dark: 'varia-dark', light: 'varia-light' }, active: activeTheme, fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0 }),
+      commands: { execute: vi.fn() },
+      platform: 'win32',
+      settings: new SnapshotStore({ values: {} })
+    }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
+    })
+    expect(host.textContent).toContain('Query Store is Off')
+    expect(host.textContent).not.toContain('Stale error')
+
+    await act(async () => { root.unmount() })
+    host.remove()
+    service.dispose()
+  })
+
+  it('L1 & L2: deliverActionScript checks clipboard/save results + re-reads latest state; confirmAction clears when canWrite drops', async () => {
+    const saveCopy = vi.fn(async () => undefined)
+    const writeClipboardText = vi.fn(async () => ({ ok: false as const, error: 'Clipboard denied' }))
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: () => ({ id: 'doc-r3-l1' }) as never,
+        activate: vi.fn(),
+        close: vi.fn(),
+        newQuery: vi.fn() as never,
+        focusActive: vi.fn(),
+        registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => [] },
+      files: { saveCopy },
+      api: {
+        queryStoreQuery: vi.fn(),
+        scriptObjectAction: vi.fn(),
+        executeObjectAction: vi.fn(),
+        writeClipboardText
+      }
+    })
+
+    const docId = 'doc-r3-l1'
+    service.seedDocument({
+      documentId: docId, connectionId: connId, serverLabel: 'SQL01', database: 'SalesDb', environment: 'Production',
+      view: 'regressed', window: '1h', metric: 'duration', statistic: 'avg', searchText: '',
+      loadingOverview: false, loadingRanked: false, loadingDetail: false, loadingPlanXml: false, executingAction: false,
+      options: {
+        actualState: 2, actualStateDesc: 'READ_WRITE', desiredState: 2, desiredStateDesc: 'READ_WRITE',
+        readonlyReason: 0, currentStorageSizeMb: 10, maxStorageSizeMb: 100, flushIntervalSeconds: 900,
+        intervalLengthMinutes: 60, staleQueryThresholdDays: 30, maxPlansPerQuery: 200,
+        queryCaptureModeDesc: 'AUTO', sizeBasedCleanupModeDesc: 'AUTO'
+      },
+      capabilities: { supportsWaitStats: true, canRead: true, canWrite: true },
+      rows: [{ queryId: 42, objectId: 0, sqlPreview: 'SELECT 1', executions: 10, metricValue: 15, planCount: 1, hasForcedPlan: false, hasForceFailure: false }],
+      rowsTruncated: false, selectedQueryId: 42, selectedPlanId: 10,
+      detail: {
+        queryId: 42, objectId: 0, sqlText: 'SELECT 1',
+        plans: [{ planId: 10, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 10, metricValue: 15, avgDurationMs: 15, avgCpuMs: 5, avgLogicalReads: 20 }],
+        intervals: []
+      },
+      script: { open: true, size: 0.28, planId: 10, content: { state: 'ready', text: 'EXEC sys.sp_query_store_force_plan @query_id = 42, @plan_id = 10;' } }
+    })
+
+    // L1: failed clipboard write and cancelled file save must NOT set success notices.
+    await service.deliverActionScript(docId, 'clipboard')
+    expect(service.getSnapshot().documents[docId].script.notice).toBeUndefined()
+    await service.deliverActionScript(docId, 'file')
+    expect(service.getSnapshot().documents[docId].script.notice).toBeUndefined()
+
+    // L2: losing canWrite clears an open confirmAction popover immediately.
+    const activeTheme = resolveBuiltin('dark')
+    const fakeWorkbench = {
+      queryStore: service,
+      documents: { newQuery: vi.fn(), focusActive: vi.fn() },
+      theme: new SnapshotStore({ revision: 1, preference: { mode: 'dark', dark: 'varia-dark', light: 'varia-light' }, active: activeTheme, fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0 }),
+      commands: { execute: vi.fn() },
+      platform: 'win32',
+      settings: new SnapshotStore({ values: {} })
+    }
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
+    })
+    const forceBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Force Plan'))
+    await act(async () => { forceBtn!.click() })
+    expect(document.body.textContent).toContain('Confirm & Execute')
+
+    await act(async () => {
+      service.seedDocument({
+        ...service.getSnapshot().documents[docId],
+        capabilities: { supportsWaitStats: true, canRead: true, canWrite: false, writeBlockedReason: 'Read-only.' }
+      })
+    })
+    expect(document.body.textContent).not.toContain('Confirm & Execute')
+
+    await act(async () => { root.unmount() })
+    host.remove()
+    service.dispose()
+  })
+})
