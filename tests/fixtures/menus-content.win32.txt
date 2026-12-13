@@ -89,6 +89,7 @@ View
   &Go to Query…  Ctrl+P  ++++
   Se&arch…  Ctrl+Q  ++++
   Search Ob&jects…  -+++
+  &Query History  Shift+Alt+H  ++++
   ---
   SQL &Workbench [x]  ++++
   SSIS St&udio [ ]  ++++

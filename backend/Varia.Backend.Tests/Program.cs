@@ -196,10 +196,22 @@ if (args is [SafetyClassifierChecks.Argument])
     Console.WriteLine("Passed " + passed + " safety classifier checks.");
     return;
 }
+if (args is [GoogleSqlParserChecks.Argument])
+{
+    GoogleSqlParserChecks.Run(Check);
+    Console.WriteLine("Passed " + passed + " GoogleSQL parser checks.");
+    return;
+}
 if (args is [XlsxWriterChecks.Argument])
 {
     await XlsxWriterChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " xlsx writer checks.");
+    return;
+}
+if (args is [SqlFormatCoreChecks.Argument])
+{
+    await SqlFormatCoreChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SQL format core checks.");
     return;
 }
 if (args is ["--bigquery-checks"])
@@ -215,6 +227,7 @@ if (args is ["--bigquery-checks"])
     await BigQueryJobHistoryChecks.RunAsync(Collect);
     await MultiQueryBigQueryChecks.RunAsync(Collect);
     await BigQueryResultNameChecks.RunAsync(Collect);
+    GoogleSqlParserChecks.Run(Collect);
     foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
     Console.WriteLine("Passed " + passed + " BigQuery checks, failed " + failed.Count + ".");
     Environment.ExitCode = failed.IsEmpty ? 0 : 1;
@@ -960,6 +973,7 @@ if (liveGroup is null)
         ("BigQueryIndex", () => BigQueryIndexChecks.RunAsync(Check)),
         ("BigQueryJobHistory", () => BigQueryJobHistoryChecks.RunAsync(Check)),
         ("BigQueryResultName", () => BigQueryResultNameChecks.RunAsync(Check)),
+        ("GoogleSqlParser", Sync(() => GoogleSqlParserChecks.Run(Check))),
         ("Pivot", Sync(() => PivotChecks.Run(Check))),
         ("Distinct", Sync(() => DistinctChecks.Run(Check))),
         ("FloatExact", Sync(() => FloatExactChecks.Run(Check))),
@@ -1075,7 +1089,8 @@ if (liveGroup is null)
         ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check)),
         ("BackendSafety", () => BackendSafetyChecks.RunAsync(Check)),
         ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check)),
-        ("XlsxWriter", () => XlsxWriterChecks.RunAsync(Check))
+        ("XlsxWriter", () => XlsxWriterChecks.RunAsync(Check)),
+        ("SqlFormatCore", () => SqlFormatCoreChecks.RunAsync(Check))
     ];
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)

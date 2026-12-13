@@ -529,6 +529,63 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   }
   /** Focus went somewhere other than the editor area (Object Explorer, a toast): a focus still waiting for an editor lapses. */
   dropPendingFocus(): void { this.pendingFocus = ''; this.pendingReveal = undefined }
+  /** Inserts `text` at the caret or selection of `id`'s active SQL model as one undoable edit. */
+  insertAtCaret(id: string, text: string): boolean {
+    const entry = this.entries.get(id), document = this.get(id)
+    if (this.disposed || !entry || !document || !isQueryDocument(document)) return false
+    const model = this.activeModel(id)
+    if (!model) return false
+    const view = this.editorOf(id) ?? (this.follower?.getModel() === model ? this.follower : this.secondaryFollower?.getModel() === model ? this.secondaryFollower : undefined)
+    if (view) {
+      const sel = view.getSelection()
+      const pos = view.getPosition() ?? { lineNumber: model.getLineCount(), column: model.getLineMaxColumn(model.getLineCount()) }
+      const range = sel ?? { startLineNumber: pos.lineNumber, startColumn: pos.column, endLineNumber: pos.lineNumber, endColumn: pos.column }
+      view.pushUndoStop()
+      view.executeEdits('queryHistory', [{ range, text, forceMoveMarkers: true }])
+      view.pushUndoStop()
+      this.activate(id)
+      this.focusActive()
+      return true
+    }
+    const isSecondary = document.multiMode === 'cross' && document.crossView !== 'file' && document.activePane === 'secondary'
+    const currentViewState = isSecondary ? entry.secondaryViewState : entry.viewState
+    const savedCursor = currentViewState?.cursorState?.[0]
+    const lineCount = model.getLineCount()
+    const startLine = savedCursor ? Math.min(Math.max(1, savedCursor.selectionStart.lineNumber), lineCount) : lineCount
+    const startCol = savedCursor ? Math.min(Math.max(1, savedCursor.selectionStart.column), model.getLineMaxColumn(startLine)) : model.getLineMaxColumn(lineCount)
+    const endLine = savedCursor ? Math.min(Math.max(1, savedCursor.position.lineNumber), lineCount) : lineCount
+    const endCol = savedCursor ? Math.min(Math.max(1, savedCursor.position.column), model.getLineMaxColumn(endLine)) : model.getLineMaxColumn(endLine)
+    const forward = startLine < endLine || (startLine === endLine && startCol <= endCol)
+    const range = forward
+      ? { startLineNumber: startLine, startColumn: startCol, endLineNumber: endLine, endColumn: endCol }
+      : { startLineNumber: endLine, startColumn: endCol, endLineNumber: startLine, endColumn: startCol }
+    model.pushStackElement()
+    model.pushEditOperations([], [{ range, text }], () => null)
+    model.pushStackElement()
+    // M5: Update saved viewState with post-insert end position so activating the tab places the caret after the inserted SQL.
+    const insertedLines = text.split(/\r\n|\r|\n/)
+    const postLine = range.startLineNumber + insertedLines.length - 1
+    const postCol = insertedLines.length === 1
+      ? range.startColumn + insertedLines[0]!.length
+      : insertedLines[insertedLines.length - 1]!.length + 1
+    const nextCursor = {
+      inSelectionMode: false,
+      selectionStart: { lineNumber: postLine, column: postCol },
+      position: { lineNumber: postLine, column: postCol }
+    }
+    const nextViewState: editor.ICodeEditorViewState = currentViewState
+      ? { ...currentViewState, cursorState: [nextCursor] }
+      : {
+          cursorState: [nextCursor],
+          viewState: { scrollLeft: 0, firstPosition: { lineNumber: postLine, column: 1 }, firstPositionDeltaTop: 0 },
+          contributionsState: {}
+        }
+    if (isSecondary) entry.secondaryViewState = nextViewState
+    else entry.viewState = nextViewState
+    this.activate(id)
+    this.focusActive()
+    return true
+  }
   /** Reveals an execution's source only while its revision still matches; a hidden group's or sibling pane's editor can arrive later. */
   revealLine(id: string, line: number, revision: number, dialect?: ProviderId): boolean {
     const entry = this.entries.get(id), document = this.get(id)
@@ -642,15 +699,15 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** Where a new tab on `connectionId` starts when nothing names a database: SQL Server's in master, BigQuery's with no
    *  default dataset. */
   defaultDatabase(connectionId: string | undefined): string { return connectionId && this.options.provider?.(connectionId) === 'bigquery' ? '' : 'master' }
-  newQuery(sql = '', name?: string, connectionId: string | null = this.active?.connectionId ?? null, database?: string, unsaved = false): QueryDocument {
+  newQuery(sql = '', name?: string, connectionId: string | null = this.active?.connectionId ?? null, database?: string, unsaved = false, provider?: ProviderId): QueryDocument {
     const conn = connectionId ?? undefined
     const inheritActiveDb = connectionId === undefined || (conn !== undefined && conn === this.active?.connectionId)
-    const db = database ?? (inheritActiveDb ? (this.active?.database || this.defaultDatabase(conn)) : this.defaultDatabase(conn))
-    return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, db, conn, unsaved)
+    const db = database ?? (inheritActiveDb ? (this.active?.database || this.defaultDatabase(conn)) : (provider === 'bigquery' ? '' : this.defaultDatabase(conn)))
+    return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, db, conn, unsaved, undefined, undefined, provider)
   }
   /** `eol` is an opened file's line ending: the model takes it, normalizing a file whose line endings were mixed. */
-  create(name: string, sql: string, database: string, connectionId?: string, unsaved = false, file?: QueryDocument['file'], eol?: LineEnding): QueryDocument {
-    return this.add(name, sql, database, connectionId, unsaved, file, undefined, false, eol ?? this.options.newLineEnding)
+  create(name: string, sql: string, database: string, connectionId?: string, unsaved = false, file?: QueryDocument['file'], eol?: LineEnding, provider?: ProviderId): QueryDocument {
+    return this.add(name, sql, database, connectionId, unsaved, file, undefined, false, eol ?? this.options.newLineEnding, provider ? { provider } : {})
   }
   /** Opens a Same-Engine Multi-Server or Cross-Engine SELECT query tab. */
   openMultiQuery(o: OpenMultiQueryOptions, viewState?: editor.ICodeEditorViewState, secondaryViewState?: editor.ICodeEditorViewState): QueryDocument {

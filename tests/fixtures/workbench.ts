@@ -25,6 +25,8 @@ import { keptSession } from '../../src/renderer/src/services/session'
 import { RecentFilesService } from '../../src/renderer/src/services/recent-files'
 import { RecoveryService } from '../../src/renderer/src/services/recovery'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
+import { QueryHistoryService } from '../../src/renderer/src/services/query-history'
+import { queryHistoryContribution } from '../../src/renderer/src/contributions/query-history'
 import { TargetService } from '../../src/renderer/src/services/targets'
 import { PaneService, SsisPaneService } from '../../src/renderer/src/services/panes'
 import { WorkspaceService } from '../../src/renderer/src/services/workspace'
@@ -539,6 +541,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const updates = new UpdateService(api)
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
+  const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn() })
+  queries.onQueryRecorded = record => { void queryHistory.recordExecution(record) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
   const context = new ContextKeyService({
     platform,
@@ -633,6 +637,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     context,
     documents,
     queries,
+    queryHistory,
     files,
     recentFiles,
     recovery,
@@ -740,6 +745,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     themeContribution(workbench, api, options.timers),
     backendContribution(workbench),
     helpContribution(workbench, api),
+    queryHistoryContribution(workbench),
     updatesContribution(workbench, api),
     scriptingContribution(workbench),
     actionsContribution(workbench),
@@ -840,6 +846,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     updates.dispose()
     releaseNotes.dispose()
     help.dispose()
+    queryHistory.dispose()
     documents.dispose()
     backend.dispose()
     connections.dispose()
@@ -929,6 +936,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     help,
     gestures,
     queries,
+    queryHistory,
     files,
     recentFiles,
     recovery,
