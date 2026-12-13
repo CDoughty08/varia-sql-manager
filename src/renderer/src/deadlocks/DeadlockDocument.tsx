@@ -62,8 +62,8 @@ export default function DeadlockDocument({
   const activeDeadlockIndex = parsed?.ok ? (parsed.deadlockIndex ?? 0) : 0
 
   useEffect(() => {
-    if (deadlockIndex >= deadlockCount) setDeadlockIndex(0)
-  }, [deadlockIndex, deadlockCount])
+    if (parsed?.ok && deadlockIndex >= deadlockCount) setDeadlockIndex(0)
+  }, [parsed, deadlockIndex, deadlockCount])
 
   return <>
     <div className="plan-document-tools" role="group" aria-label="Deadlock graph document views">

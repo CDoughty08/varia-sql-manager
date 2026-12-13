@@ -605,15 +605,21 @@ internal static class DeadlockChecks
             && capHitList.SourceUsed == "both",
             "Hitting a ring_buffer parser cap sets ringBufferTruncated, always runs the .xel supplement even with >= limit entries, and shows a truncation note");
 
-        // 12. Honest UTF-16 8 MiB cache budget: uncacheable rb: entries are omitted (never listed as dead links that fail with notFound),
-        // truncated=true and a budget note are set, and every returned rb: entry succeeds on deadlocks.get.
-        var bigPad = new string('A', 1_800_000); // ~3.6 MiB UTF-16 per deadlock => 3 entries = ~10.8 MiB > 8 MiB budget
+        // 12. Honest UTF-16 8 MiB cache budget: uncacheable rb: entries are omitted monotonically in order (never skipping
+        // a newer large rb: entry to include an older tiny rb: entry), truncated=true and a budget note are set, and every
+        // returned rb: entry succeeds on deadlocks.get.
+        var bigPad = new string('A', 1_800_000); // ~3.6 MiB UTF-16 per deadlock => 2 fit (~7.2 MiB), 3rd (~10.8 MiB) exhausts budget
         var bigRbEvents = Enumerable.Range(1, 3).Select(i =>
-            $"""<event name="xml_deadlock_report" timestamp="2026-12-13T11:0{i}:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="bp{i}"/></victim-list><process-list><process id="bp{i}" spid="{300 + i}"><inputbuf>{bigPad}{i}</inputbuf></process></process-list><resource-list/></deadlock></value></data></event>""").ToList();
+            $"""<event name="xml_deadlock_report" timestamp="2026-12-13T11:0{i + 1}:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="bp{i}"/></victim-list><process-list><process id="bp{i}" spid="{300 + i}"><inputbuf>{bigPad}{i}</inputbuf></process></process-list><resource-list/></deadlock></value></data></event>""").ToList();
+        var olderTinyRbEvent = """<event name="xml_deadlock_report" timestamp="2026-12-13T11:01:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="bp0"/></victim-list><process-list><process id="bp0" spid="299"><inputbuf>SELECT 1;</inputbuf></process></process-list><resource-list/></deadlock></value></data></event>""";
         reader.TestReadAsync = (stmt, _, _) =>
         {
             if (stmt.Id == "ringBuffer")
-                return Task.FromResult(bigRbEvents.AsEnumerable().Reverse().Select(ev => new object?[] { ev, false, null }).ToList());
+            {
+                var rows = bigRbEvents.AsEnumerable().Reverse().Select(ev => new object?[] { ev, false, null }).ToList();
+                rows.Add([olderTinyRbEvent, false, null]);
+                return Task.FromResult(rows);
+            }
             return Task.FromResult(new List<object?[]>());
         };
         var budgetedList = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 10), CancellationToken.None).ConfigureAwait(false);
@@ -625,16 +631,17 @@ internal static class DeadlockChecks
         }
         check(budgetedList.State == "ok"
             && budgetedList.Entries.Count == 2
+            && budgetedList.Entries.All(e => e.VictimSpid != 299)
             && budgetedList.Truncated == true
             && budgetedList.Note is not null && budgetedList.Note.Contains("8 MiB", StringComparison.Ordinal)
             && allBudgetedPresent,
-            "ConnectionDeadlockCache counts UTF-16 memory against 8 MiB, omits uncacheable rb: entries with truncated+note, and serves every listed rb: entry");
+            "ConnectionDeadlockCache counts UTF-16 memory against 8 MiB, omits older rb: entries monotonically without skipping newer large ones, and serves every listed rb: entry");
     }
 
     /// <summary>Live SQL Server checks for QOL-17 (deadlocks.list / deadlocks.get): runs deadlocks.list on the live
     /// test server and records elapsed ms; when VARIA_TEST_SQL_SCRATCH=1, provokes a real 2-session deadlock in a
     /// marked scratch database and asserts it comes back from system_health via deadlocks.list and deadlocks.get.</summary>
-    public static async Task LiveAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, Func<string, ConnectOptions> live, JsonSerializerOptions json)
+    public static async Task LiveAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, JsonSerializerOptions json)
     {
         var liveHost = (ILiveHost)service;
         var profile = liveHost.Profile(info.Id);
@@ -705,7 +712,7 @@ internal static class DeadlockChecks
         {
             await using (var setup = new SqlConnection(masterConnStr))
             {
-                await setup.OpenAsync().ConfigureAwait(false);
+                await actionHost.OpenAsync(setup, CancellationToken.None).ConfigureAwait(false);
                 await using (var cmd = setup.CreateCommand())
                 {
                     cmd.CommandText = $"CREATE DATABASE [{dbName}]; ALTER DATABASE [{dbName}] SET RECOVERY SIMPLE;";
@@ -718,7 +725,7 @@ internal static class DeadlockChecks
             var dbConnStrB = BuildConnStr(dbName, appMarker + "_B");
             await using (var init = new SqlConnection(dbConnStrA))
             {
-                await init.OpenAsync().ConfigureAwait(false);
+                await actionHost.OpenAsync(init, CancellationToken.None).ConfigureAwait(false);
                 await using var cmd = init.CreateCommand();
                 cmd.CommandText = """
                     EXEC sys.sp_addextendedproperty @name = N'varia.scratch', @value = 1;
@@ -736,7 +743,7 @@ internal static class DeadlockChecks
             async Task<int> RunSideAsync(string connStr, string firstTable, string secondTable, TaskCompletionSource ownReady, Task peerReady)
             {
                 await using var conn = new SqlConnection(connStr);
-                await conn.OpenAsync().ConfigureAwait(false);
+                await actionHost.OpenAsync(conn, CancellationToken.None).ConfigureAwait(false);
                 await using var tx = (SqlTransaction)await conn.BeginTransactionAsync().ConfigureAwait(false);
                 try
                 {
@@ -773,10 +780,11 @@ internal static class DeadlockChecks
             check(outcomes.Contains(1205), $"Deadlocks live: provoked scratch deadlock returned SQL 1205 (outcomes: {string.Join(", ", outcomes)})");
 
             // Poll deadlocks.list with early exit until XE delivers our provoked deadlock (identified by appMarker or dbName).
+            // Allow up to 60 s to accommodate system_health's asynchronous buffer dispatch on quiet CI containers.
             DeadlockListEntryDto? matchedEntry = null;
             DeadlocksListResult? afterList = null;
             var pollWatch = Stopwatch.StartNew();
-            while (pollWatch.Elapsed < TimeSpan.FromSeconds(15))
+            while (pollWatch.Elapsed < TimeSpan.FromSeconds(60))
             {
                 afterList = await Call<DeadlocksListResult>("deadlocks.list", new DeadlocksListArgs(Guid.NewGuid().ToString(), info.Id, 25)).ConfigureAwait(false);
                 matchedEntry = afterList.Entries.FirstOrDefault(e =>
@@ -784,7 +792,7 @@ internal static class DeadlockChecks
                     || string.Equals(e.Database, dbName, StringComparison.OrdinalIgnoreCase)
                     || e.Summary.Contains(dbName, StringComparison.OrdinalIgnoreCase));
                 if (matchedEntry is not null) break;
-                await Task.Delay(250).ConfigureAwait(false);
+                await Task.Delay(500).ConfigureAwait(false);
             }
             Console.WriteLine($"Deadlocks live: after provocation deadlocks.list state={afterList?.State} entries={afterList?.Entries.Count ?? 0} source={afterList?.SourceUsed ?? "none"} elapsed={afterList?.ElapsedMs ?? -1} ms (found in {pollWatch.ElapsedMilliseconds} ms)");
             check(matchedEntry is not null, "Deadlocks live: provoked deadlock appeared in deadlocks.list from system_health");
@@ -807,7 +815,7 @@ internal static class DeadlockChecks
                 try
                 {
                     await using var cleanup = new SqlConnection(masterConnStr);
-                    await cleanup.OpenAsync().ConfigureAwait(false);
+                    await actionHost.OpenAsync(cleanup, CancellationToken.None).ConfigureAwait(false);
                     await using var cmd = cleanup.CreateCommand();
                     cmd.CommandText = $"IF DB_ID(N'{dbName}') IS NOT NULL BEGIN ALTER DATABASE [{dbName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{dbName}]; END";
                     await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);

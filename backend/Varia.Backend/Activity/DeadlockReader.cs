@@ -310,29 +310,37 @@ internal sealed class DeadlockReader
             ordered = ordered.Take(limit).ToList();
         }
 
-        // Enforce honest UTF-16 memory cache budget: omit uncacheable rb: entries (which have no re-fetch path)
-        // rather than listing entries that deadlocks.get would fail with notFound on every refresh.
+        // Enforce honest UTF-16 memory cache budget: omit uncacheable rb:-id entries (which have no re-fetch path)
+        // rather than listing entries that deadlocks.get would fail with notFound on every refresh. Once the budget is
+        // exhausted for rb: entries, omit all subsequent older rb: entries in order so newer ones are never skipped
+        // in favor of older smaller ones.
         var kept = new List<CachedDeadlock>(ordered.Count);
         var toCache = new List<CachedDeadlock>(ordered.Count);
         long cachedBytes = 0;
-        var droppedRbForBudget = false;
+        var rbBudgetExhausted = false;
         foreach (var item in ordered)
         {
+            var isRefetchableXel = item.Entry.Id.StartsWith("xel:", StringComparison.Ordinal);
             var fitsInCache = toCache.Count < MaxCacheEntriesPerConnection
                 && (cachedBytes + item.MemoryBytes <= MaxCacheBytesPerConnection || toCache.Count == 0);
+            if (!isRefetchableXel && rbBudgetExhausted)
+            {
+                truncatedList = true;
+                continue;
+            }
             if (fitsInCache)
             {
                 toCache.Add(item);
                 cachedBytes += item.MemoryBytes;
                 kept.Add(item);
             }
-            else if (item.Entry.Source == "xel")
+            else if (isRefetchableXel)
             {
                 kept.Add(item);
             }
             else
             {
-                droppedRbForBudget = true;
+                rbBudgetExhausted = true;
                 truncatedList = true;
             }
         }
@@ -353,7 +361,7 @@ internal sealed class DeadlockReader
                 ? "The system_health ring_buffer was truncated; complete events were salvaged and supplemented from the latest .xel rollover file."
                 : $"The system_health ring_buffer was truncated; complete events were salvaged. {note}";
         }
-        if (droppedRbForBudget)
+        if (rbBudgetExhausted)
         {
             var budgetNote = "Older ring_buffer deadlocks beyond the 8 MiB in-memory cache budget were omitted.";
             note = note is null ? budgetNote : $"{note} {budgetNote}";

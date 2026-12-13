@@ -1681,7 +1681,7 @@ try
     await Suite("ActivityQuery", () => ActivityQueryLiveChecks.RunAsync(Check, service, info));
     await Suite("ActivityAction", () => ActivityActionLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("ActivityMemory", () => ActivityMemoryChecks.LiveAsync(Check, service, info, json));
-    await Suite("Deadlocks", () => DeadlockChecks.LiveAsync(Check, service, info, Live, json));
+    await Suite("Deadlocks", () => DeadlockChecks.LiveAsync(Check, service, info, json));
     await Suite("SsisCreate", () => SsisCreateLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("Entra", () => EntraChecks.LiveAsync(Check, Live("master"), json));
     await Suite("Agent", () => AgentLiveChecks.RunAsync(Check, service, info, json));

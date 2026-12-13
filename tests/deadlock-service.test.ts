@@ -192,6 +192,39 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     fixture.dispose()
   })
 
+  it('clears in-flight detail.loading when Refresh cancels deadlocks.get and then fails with BUSY', async () => {
+    const fixture = workbenchFixture()
+    const connId = '44444444-4444-4444-8444-444444444444'
+    fixture.connect(connectionInfo(connId))
+
+    let listCall = 0
+    vi.spyOn(fixture.api, 'deadlocksList').mockImplementation(async () => {
+      listCall++
+      if (listCall === 1) {
+        return { ok: true, value: { state: 'ok', entries: [sampleEntry], sourceUsed: 'ring_buffer', elapsedMs: 5 } }
+      }
+      return { ok: false, error: 'The connection is busy (BUSY).' }
+    })
+    let resolveGet: ((value: { ok: true; value: DeadlocksGetResult }) => void) | undefined
+    vi.spyOn(fixture.api, 'deadlocksGet').mockImplementation(() => new Promise(resolve => { resolveGet = resolve }))
+
+    const tabId = fixture.deadlocks.open(connId)
+    await flushMicrotasks()
+    expect(fixture.deadlocks.get(tabId)?.detail?.loading).toBe(true)
+
+    // Refresh cancels the in-flight deadlocks.get and then fails with BUSY.
+    await fixture.deadlocks.refresh(tabId)
+    const after = fixture.deadlocks.get(tabId)
+    expect(after?.loading).toBe(false)
+    expect(after?.listResult?.entries).toHaveLength(1)
+    expect(after?.detail?.loading).toBe(false)
+    expect(after?.detail?.error).toContain('BUSY')
+    expect(fixture.notifications.getSnapshot().visible.some(t => t.severity === 'error' && t.message.includes('BUSY'))).toBe(true)
+
+    resolveGet?.({ ok: true, value: { state: 'notFound', deadlockId: sampleEntry.id, elapsedMs: 1 } })
+    fixture.dispose()
+  })
+
   it('uses accurate empty-state wording naming ring buffer + current rollover file and passes preferredKind=xdl from every Open .xdl button', async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     const fixture = workbenchFixture()
@@ -322,6 +355,23 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
       setter.call(select, '1')
       select!.dispatchEvent(new Event('change', { bubbles: true }))
     })
+    expect(container.textContent).toContain('SecondApp')
+
+    // Switching to XML source and back to Graph preserves the selected deadlock index (2 of 2).
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(DeadlockDocument, { documentId: doc.id, source: true, onSource: () => {} })
+      }))
+    })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(DeadlockDocument, { documentId: doc.id, source: false, onSource: () => {} })
+      }))
+    })
+    const selectAfter = container.querySelector<HTMLSelectElement>('select[aria-label="Select deadlock graph"]')
+    expect(selectAfter?.value).toBe('1')
     expect(container.textContent).toContain('SecondApp')
 
     await act(async () => { root.unmount() })

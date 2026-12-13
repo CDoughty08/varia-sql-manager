@@ -138,7 +138,11 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     if (!response.ok) {
       const latest = this.get(tabId)
       if (hasLoadedList(latest)) {
-        this.updateTab(tabId, { loading: false, error: undefined })
+        this.updateTab(tabId, {
+          loading: false,
+          error: undefined,
+          ...(latest?.detail?.loading ? { detail: { ...latest.detail, loading: false, error: response.error } } : {})
+        })
         this.notifications?.notify({ severity: 'error', key: `deadlocks-refresh:${tabId}`, message: response.error })
       } else {
         this.updateTab(tabId, { loading: false, error: response.error })
@@ -146,12 +150,18 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
       return
     }
     const listResult = response.value
-    if (listResult.state === 'error' && hasLoadedList(this.get(tabId))) {
-      this.updateTab(tabId, { loading: false, error: undefined })
+    const latest = this.get(tabId)
+    if (listResult.state === 'error' && hasLoadedList(latest)) {
+      const message = listResult.error?.message ?? 'Could not refresh recent deadlocks.'
+      this.updateTab(tabId, {
+        loading: false,
+        error: undefined,
+        ...(latest?.detail?.loading ? { detail: { ...latest.detail, loading: false, error: message } } : {})
+      })
       this.notifications?.notify({
         severity: 'error',
         key: `deadlocks-refresh:${tabId}`,
-        message: listResult.error?.message ?? 'Could not refresh recent deadlocks.'
+        message
       })
       return
     }
