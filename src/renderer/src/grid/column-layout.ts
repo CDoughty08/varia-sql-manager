@@ -561,23 +561,24 @@ export function mapSelectionToDescriptor(drawn: GridSelection, view: ColumnViewL
   const maxBlocks = g.selectionBlocks
   for (const block of drawn.blocks) {
     if (blocks.length >= maxBlocks) break
-    if ((block.kind === 'rows' || block.kind === 'all') && view.hiddenCount === 0) {
+    // Keep whole-row/whole-grid selections intact in descriptor space so wide grids with >64 non-adjacent visible runs
+    // (and cut diff rows) are never truncated or degraded; descriptor-space consumers filter user-hidden columns directly.
+    if (block.kind === 'rows' || block.kind === 'all') {
       blocks.push({ kind: block.kind, anchor: { row: block.anchor.row, column: active.column }, focus: { row: block.focus.row, column: active.column } })
       continue
     }
-    const left = block.kind === 'rows' || block.kind === 'all' ? 0 : Math.min(clampCol(block.anchor.column), clampCol(block.focus.column))
-    const right = block.kind === 'rows' || block.kind === 'all' ? view.visibleCount - 1 : Math.max(clampCol(block.anchor.column), clampCol(block.focus.column))
+    const left = Math.min(clampCol(block.anchor.column), clampCol(block.focus.column))
+    const right = Math.max(clampCol(block.anchor.column), clampCol(block.focus.column))
     const descCols: number[] = []
     for (let d = left; d <= right; d++) {
       const desc = view.descriptorOf(d)
       if (desc >= 0) descCols.push(desc)
     }
     const ranges = descriptorColumnsToRanges(descCols)
-    const mappedKind = block.kind === 'all' ? 'columns' : block.kind === 'rows' ? 'cells' : block.kind
     for (const [first, last] of ranges) {
       if (blocks.length >= maxBlocks) break
       blocks.push({
-        kind: mappedKind,
+        kind: block.kind,
         anchor: { row: block.anchor.row, column: first },
         focus: { row: block.focus.row, column: last }
       })
@@ -708,4 +709,16 @@ export function selectedDescriptorColumns(drawn: GridSelection, view: ColumnView
     }
   }
   return ordered
+}
+
+/** Excludes user-hidden descriptor columns from a descriptor-space selected column set. Fast-paths when nothing is hidden. */
+export function filterHiddenColumns(selected: ReadonlySet<number>, hidden: readonly number[]): ReadonlySet<number> {
+  if (selected.size === 0 || hidden.length === 0) return selected
+  const hiddenSet = new Set(hidden)
+  let removed = false
+  for (const col of hiddenSet) if (selected.has(col)) { removed = true; break }
+  if (!removed) return selected
+  const next = new Set<number>()
+  for (const col of selected) if (!hiddenSet.has(col)) next.add(col)
+  return next
 }

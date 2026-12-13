@@ -1,11 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { ResultColumn } from '../../../shared/contracts'
 import { Emitter } from '../core/events'
 import type { Disposable } from '../core/types'
 import { windows } from '../core/windows'
 import Icon from '../Icon'
-import { buildColumnViewLayout, canPinColumn, MAX_PINNED_COLUMNS, type ColumnLayoutState } from './column-layout'
+import { buildColumnViewLayout, MAX_PINNED_COLUMNS, normalizeColumnLayout, pinnedWidthCap, type ColumnLayoutState, type PinCheck } from './column-layout'
+import { gridLimits as g } from './constants'
 import { sqlTypeLabel } from './measure'
 import { columnTitle } from './selection'
 
@@ -64,6 +65,10 @@ export interface ColumnPickerPopoverProps {
 }
 
 const popoverMargin = 8
+/** Fixed row height (in px) matching `.column-picker-row` (`calc(var(--varia-row) + 2px)` = 24px). */
+export const PICKER_ROW_HEIGHT = 24
+const PICKER_VIEWPORT_HEIGHT = 280
+const PICKER_OVERSCAN = 6
 
 /** Formats the picker header summary badge (e.g. "12 / 48 visible · 2 pinned"). */
 export function columnPickerSummary(visibleCount: number, totalCount: number, pinnedCount: number): string {
@@ -94,7 +99,7 @@ export function filterPickerColumns(
  * visibility checkboxes (protecting the last visible column), pin/unpin toggles (enforcing the 8-col / 60%-width cap),
  * move up/down reordering, click-to-jump scrolling, and Show All / Unpin All / Reset Order quick actions.
  */
-export default function ColumnPickerPopover({
+const ColumnPickerPopover = memo(function ColumnPickerPopover({
   columns, layout, widths, viewportWidth, rowHeader = 0, anchor, id,
   onToggleVisible, onTogglePin, onMove, onJump, onShowAll, onUnpinAll, onResetOrder, onClose
 }: ColumnPickerPopoverProps) {
@@ -102,26 +107,70 @@ export default function ColumnPickerPopover({
   const popoverId = id ?? autoId
   const popoverRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const rowRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
+  const pendingFocusRef = useRef<number | undefined>(undefined)
+  const pendingFocusIndexRef = useRef<number | undefined>(undefined)
   const [host, setHost] = useState<HTMLElement | undefined>()
   const [place, setPlace] = useState<CSSProperties | undefined>()
   const [query, setQuery] = useState('')
   const [notice, setNotice] = useState<string | undefined>()
   const [activeIndex, setActiveIndex] = useState(0)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [rowHeight, setRowHeight] = useState(PICKER_ROW_HEIGHT)
 
   const totalColumns = columns.length
-  const view = useMemo(() => buildColumnViewLayout(totalColumns, layout), [totalColumns, layout])
+  const normalized = useMemo(() => normalizeColumnLayout(totalColumns, layout), [totalColumns, layout])
+  const view = useMemo(() => buildColumnViewLayout(totalColumns, normalized), [totalColumns, normalized])
   const types = useMemo(() => columns.map(sqlTypeLabel), [columns])
   const filtered = useMemo(() => filterPickerColumns(view.pickerOrder, columns, types, query), [view.pickerOrder, columns, types, query])
   const searching = query.trim().length > 0
 
+  // Precompute pinned budget and group position maps once per layout change so every visible row renders in O(1).
+  const pinBudget = useMemo(() => {
+    if (view.pinnedCount >= MAX_PINNED_COLUMNS) {
+      return { full: true as const, message: `At most ${MAX_PINNED_COLUMNS} columns can be pinned at once.`, used: 0, cap: 0 }
+    }
+    if (!widths || viewportWidth === undefined || viewportWidth <= 0) {
+      return { full: false as const, message: '', used: 0, cap: Number.POSITIVE_INFINITY }
+    }
+    const cap = pinnedWidthCap(viewportWidth, rowHeader)
+    let used = 0
+    for (const col of view.pinnedDescriptors) {
+      used += Number.isFinite(widths[col]) ? widths[col] : g.columnMinWidth
+    }
+    return { full: false as const, message: '', used, cap }
+  }, [view, widths, viewportWidth, rowHeader])
+
+  const { pinnedPos, unpinnedPos, unpinnedCount } = useMemo(() => {
+    const pMap = new Map<number, number>()
+    for (let i = 0; i < view.pinnedDescriptors.length; i++) pMap.set(view.pinnedDescriptors[i], i)
+    const uMap = new Map<number, number>()
+    let u = 0
+    for (let i = view.pinnedCount; i < view.pickerOrder.length; i++) uMap.set(view.pickerOrder[i], u++)
+    return { pinnedPos: pMap, unpinnedPos: uMap, unpinnedCount: u }
+  }, [view])
+
+  const totalHeight = filtered.length * rowHeight
+  const maxScroll = Math.max(0, totalHeight - PICKER_VIEWPORT_HEIGHT)
+  const clampedScroll = Math.min(scrollTop, maxScroll)
+  const visibleRows = Math.ceil(PICKER_VIEWPORT_HEIGHT / rowHeight)
+  const startIndex = Math.max(0, Math.floor(clampedScroll / rowHeight) - PICKER_OVERSCAN)
+  const endIndex = Math.min(filtered.length, startIndex + visibleRows + PICKER_OVERSCAN * 2)
+  const topPad = startIndex * rowHeight
+  const bottomPad = (filtered.length - endIndex) * rowHeight
+
   const closeRef = useRef(onClose)
   closeRef.current = onClose
 
-  // Mount portal in anchor's document body (supports popped-out Results windows).
+  // Mount portal in anchor's document body (supports popped-out Results windows) and sync row height to `--varia-row`.
   useLayoutEffect(() => {
     const doc = anchor?.ownerDocument ?? document
     setHost(doc.body)
+    const win = doc.defaultView ?? window
+    const raw = Number.parseFloat(win.getComputedStyle(doc.documentElement).getPropertyValue('--varia-row'))
+    const next = Number.isFinite(raw) && raw > 0 ? Math.round(raw) + 2 : PICKER_ROW_HEIGHT
+    setRowHeight(prev => (prev === next ? prev : next))
   }, [anchor])
 
   // Position below the anchor (or above if space below is tighter), clamped inside the window viewport.
@@ -167,6 +216,15 @@ export default function ColumnPickerPopover({
     if (activeIndex >= filtered.length) setActiveIndex(Math.max(0, filtered.length - 1))
   }, [activeIndex, filtered.length])
 
+  const updateQuery = (next: string) => {
+    pendingFocusRef.current = undefined
+    pendingFocusIndexRef.current = undefined
+    setQuery(next)
+    setActiveIndex(0)
+    setScrollTop(0)
+    if (listRef.current) listRef.current.scrollTop = 0
+  }
+
   // Close on outside pointerdown, window blur, or adoption into another window.
   useEffect(() => {
     if (!host) return
@@ -189,10 +247,61 @@ export default function ColumnPickerPopover({
     }
   }, [anchor, host])
 
+  // Restore focus after keyboard scrolling, reordering, or pinning unmounts or disables a virtualized row control.
+  useLayoutEffect(() => {
+    const pending = pendingFocusRef.current
+    if (pending !== undefined) {
+      const node = rowRefs.current.get(pending)
+      if (node) {
+        pendingFocusRef.current = undefined
+        node.focus({ preventScroll: true })
+        return
+      }
+    }
+    const pendingIdx = pendingFocusIndexRef.current
+    if (pendingIdx !== undefined) {
+      pendingFocusIndexRef.current = undefined
+      const doc = anchor?.ownerDocument ?? document
+      const activeEl = doc.activeElement
+      const lostFocus = !popoverRef.current?.contains(activeEl) || (activeEl instanceof HTMLButtonElement && activeEl.disabled)
+      if (lostFocus) {
+        const clamped = Math.max(0, Math.min(filtered.length - 1, pendingIdx))
+        const replacement = filtered.length > 0 ? rowRefs.current.get(filtered[clamped]) : undefined
+        if (replacement) {
+          setActiveIndex(clamped)
+          replacement.focus({ preventScroll: true })
+        } else {
+          searchRef.current?.focus({ preventScroll: true })
+        }
+      }
+    }
+  }, [anchor, startIndex, endIndex, filtered, view])
+
+  const ensureRowInView = (idx: number) => {
+    const list = listRef.current
+    if (!list) return
+    const rowTop = idx * rowHeight
+    const rowBottom = rowTop + rowHeight
+    const viewH = list.clientHeight || PICKER_VIEWPORT_HEIGHT
+    let nextScroll = list.scrollTop
+    if (rowTop < nextScroll) nextScroll = rowTop
+    else if (rowBottom > nextScroll + viewH) nextScroll = rowBottom - viewH
+    if (nextScroll !== list.scrollTop) list.scrollTop = nextScroll
+    if (nextScroll !== scrollTop) setScrollTop(nextScroll)
+  }
+
   const focusRow = (idx: number) => {
     if (idx < 0 || idx >= filtered.length) return
     setActiveIndex(idx)
-    rowRefs.current.get(filtered[idx])?.focus({ preventScroll: true })
+    const colIndex = filtered[idx]
+    ensureRowInView(idx)
+    const existing = rowRefs.current.get(colIndex)
+    if (existing) {
+      pendingFocusRef.current = undefined
+      existing.focus({ preventScroll: true })
+    } else {
+      pendingFocusRef.current = colIndex
+    }
   }
 
   const onPopoverKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -200,7 +309,7 @@ export default function ColumnPickerPopover({
       event.preventDefault()
       event.stopPropagation()
       if (query && event.target === searchRef.current) {
-        setQuery('')
+        updateQuery('')
         setNotice(undefined)
         return
       }
@@ -243,20 +352,142 @@ export default function ColumnPickerPopover({
       event.preventDefault()
       event.stopPropagation()
       focusRow(filtered.length - 1)
+    } else if (event.key === 'PageDown') {
+      event.preventDefault()
+      event.stopPropagation()
+      focusRow(Math.min(filtered.length - 1, activeIndex + Math.max(1, visibleRows)))
+    } else if (event.key === 'PageUp') {
+      event.preventDefault()
+      event.stopPropagation()
+      focusRow(Math.max(0, activeIndex - Math.max(1, visibleRows)))
     }
   }
 
   if (!host) return null
 
   const pinnedCount = view.pinnedCount
-  const unpinnedOrder = view.pickerOrder.slice(pinnedCount)
-  const hasCustomOrder = !!layout.order && layout.order.length > 0
+  const hasCustomOrder = !!normalized.order && normalized.order.length > 0
   const summary = columnPickerSummary(view.visibleCount, totalColumns, pinnedCount)
+
+  const renderedRows = []
+  for (let idx = startIndex; idx < endIndex; idx++) {
+    const colIndex = filtered[idx]
+    const col = columns[colIndex]
+    if (!col) continue
+    const name = columnTitle(col.name)
+    const type = types[colIndex]
+    const isHidden = view.isHidden(colIndex)
+    const isPinned = view.isPinned(colIndex)
+    const isLastVisible = !isHidden && view.visibleCount <= 1
+    let pinCheck: PinCheck
+    if (isPinned) {
+      pinCheck = { ok: true }
+    } else if (pinBudget.full) {
+      pinCheck = { ok: false, reason: 'max-count', message: pinBudget.message }
+    } else if (widths && Number.isFinite(pinBudget.cap)) {
+      const candidate = Number.isFinite(widths[colIndex]) ? widths[colIndex] : g.columnMinWidth
+      pinCheck = pinBudget.used + candidate > pinBudget.cap
+        ? { ok: false, reason: 'max-width', message: 'Pinned columns cannot exceed 60% of the grid width.' }
+        : { ok: true }
+    } else {
+      pinCheck = { ok: true }
+    }
+    const groupPos = isPinned ? (pinnedPos.get(colIndex) ?? -1) : (unpinnedPos.get(colIndex) ?? -1)
+    const groupLen = isPinned ? pinnedCount : unpinnedCount
+    const canMoveUp = !searching && groupPos > 0
+    const canMoveDown = !searching && groupPos >= 0 && groupPos < groupLen - 1
+
+    renderedRows.push(
+      <div
+        key={colIndex}
+        className={`column-picker-row${isPinned ? ' is-pinned' : ''}${isHidden ? ' is-hidden' : ''}`}
+        role="listitem"
+        aria-setsize={filtered.length}
+        aria-posinset={idx + 1}
+        data-column={colIndex}
+        style={{ height: rowHeight }}
+        onFocus={() => setActiveIndex(idx)}
+      >
+        <input
+          type="checkbox"
+          className="column-picker-check"
+          checked={!isHidden}
+          disabled={isLastVisible}
+          aria-label={`Show ${name}`}
+          title={isLastVisible ? 'At least one column must remain visible.' : isHidden ? `Show ${name}` : `Hide ${name}`}
+          onChange={() => { setNotice(undefined); onToggleVisible(colIndex) }}
+        />
+        <button
+          ref={node => { if (node) rowRefs.current.set(colIndex, node); else rowRefs.current.delete(colIndex) }}
+          type="button"
+          className="column-picker-jump"
+          title={isHidden ? `Show and jump to ${name}` : `Jump to ${name}`}
+          onClick={() => { onJump(colIndex); onClose(false) }}
+        >
+          <span className="column-picker-name">{name}</span>
+          <span className="column-picker-type">{type}</span>
+        </button>
+        <div className="column-picker-controls">
+          <button
+            type="button"
+            className="icon-button column-picker-move"
+            aria-label={`Move ${name} up`}
+            title={searching ? 'Clear filter to reorder' : 'Move up'}
+            disabled={!canMoveUp}
+            onClick={() => {
+              setNotice(undefined)
+              const targetIdx = Math.max(0, idx - 1)
+              ensureRowInView(targetIdx)
+              setActiveIndex(targetIdx)
+              pendingFocusIndexRef.current = targetIdx
+              onMove(colIndex, -1)
+            }}
+          >
+            <Icon name="arrow-up" />
+          </button>
+          <button
+            type="button"
+            className="icon-button column-picker-move"
+            aria-label={`Move ${name} down`}
+            title={searching ? 'Clear filter to reorder' : 'Move down'}
+            disabled={!canMoveDown}
+            onClick={() => {
+              setNotice(undefined)
+              const targetIdx = Math.min(filtered.length - 1, idx + 1)
+              ensureRowInView(targetIdx)
+              setActiveIndex(targetIdx)
+              pendingFocusIndexRef.current = targetIdx
+              onMove(colIndex, 1)
+            }}
+          >
+            <Icon name="arrow-down" />
+          </button>
+          <button
+            type="button"
+            className={`icon-button column-picker-pin${isPinned ? ' active' : ''}`}
+            aria-label={isPinned ? `Unpin ${name}` : `Pin ${name}`}
+            aria-pressed={isPinned}
+            disabled={!isPinned && !pinCheck.ok}
+            title={isPinned ? `Unpin ${name}` : pinCheck.ok ? `Pin ${name} to left` : pinCheck.message}
+            onClick={() => {
+              pendingFocusIndexRef.current = idx
+              const res = onTogglePin(colIndex)
+              if (res?.blockedReason) pendingFocusIndexRef.current = undefined
+              setNotice(res?.blockedReason)
+            }}
+          >
+            <Icon name={isPinned ? 'pinned' : 'pin'} />
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   return createPortal(
     <div
       ref={popoverRef}
       id={popoverId}
+      tabIndex={-1}
       className="state-chip-popover column-picker-popover"
       role="dialog"
       aria-label="Columns"
@@ -281,107 +512,45 @@ export default function ColumnPickerPopover({
           aria-label="Filter columns by name or type"
           placeholder="Filter columns by name or type…"
           value={query}
-          onChange={event => { setQuery(event.target.value); setActiveIndex(0) }}
+          onChange={event => updateQuery(event.target.value)}
           onKeyDown={onSearchKeyDown}
         />
         {query && (
           <button type="button" className="icon-button" aria-label="Clear column filter" title="Clear filter"
-            onClick={() => { setQuery(''); searchRef.current?.focus({ preventScroll: true }) }}>
+            onClick={() => { updateQuery(''); searchRef.current?.focus({ preventScroll: true }) }}>
             <Icon name="close" />
           </button>
         )}
       </div>
 
       <div className="column-picker-actions">
-        <button type="button" className="column-picker-action" disabled={view.hiddenCount === 0} onClick={() => { setNotice(undefined); onShowAll() }}>
+        <button type="button" className="column-picker-action" disabled={view.hiddenCount === 0} onClick={() => { setNotice(undefined); onShowAll(); searchRef.current?.focus({ preventScroll: true }) }}>
           Show All
         </button>
-        <button type="button" className="column-picker-action" disabled={pinnedCount === 0} onClick={() => { setNotice(undefined); onUnpinAll() }}>
+        <button type="button" className="column-picker-action" disabled={pinnedCount === 0} onClick={() => { setNotice(undefined); onUnpinAll(); searchRef.current?.focus({ preventScroll: true }) }}>
           Unpin All
         </button>
-        <button type="button" className="column-picker-action" disabled={!hasCustomOrder} onClick={() => { setNotice(undefined); onResetOrder() }}>
+        <button type="button" className="column-picker-action" disabled={!hasCustomOrder} onClick={() => { setNotice(undefined); onResetOrder(); searchRef.current?.focus({ preventScroll: true }) }}>
           Reset Order
         </button>
       </div>
 
-      <div className="column-picker-list" role="list" aria-label="Result columns" onKeyDown={onListKeyDown}>
+      <div
+        ref={listRef}
+        className="column-picker-list"
+        role="list"
+        aria-label="Result columns"
+        onScroll={event => setScrollTop(event.currentTarget.scrollTop)}
+        onKeyDown={onListKeyDown}
+      >
         {filtered.length === 0 ? (
           <div className="column-picker-empty">No matching columns.</div>
         ) : (
-          filtered.map((colIndex, idx) => {
-            const col = columns[colIndex]
-            const name = columnTitle(col.name)
-            const type = types[colIndex]
-            const isHidden = view.isHidden(colIndex)
-            const isPinned = view.isPinned(colIndex)
-            const isLastVisible = !isHidden && view.visibleCount <= 1
-            const pinCheck = isPinned ? { ok: true as const } : canPinColumn(layout, totalColumns, colIndex, widths, viewportWidth, rowHeader)
-            const groupPos = isPinned ? view.pinnedDescriptors.indexOf(colIndex) : unpinnedOrder.indexOf(colIndex)
-            const groupLen = isPinned ? pinnedCount : unpinnedOrder.length
-            const canMoveUp = !searching && groupPos > 0
-            const canMoveDown = !searching && groupPos >= 0 && groupPos < groupLen - 1
-
-            return (
-              <div key={colIndex} className={`column-picker-row${isPinned ? ' is-pinned' : ''}${isHidden ? ' is-hidden' : ''}`} role="listitem" data-column={colIndex}>
-                <input
-                  type="checkbox"
-                  className="column-picker-check"
-                  checked={!isHidden}
-                  disabled={isLastVisible}
-                  aria-label={`Show ${name}`}
-                  title={isLastVisible ? 'At least one column must remain visible.' : isHidden ? `Show ${name}` : `Hide ${name}`}
-                  onChange={() => { setNotice(undefined); onToggleVisible(colIndex) }}
-                />
-                <button
-                  ref={node => { if (node) rowRefs.current.set(colIndex, node); else rowRefs.current.delete(colIndex) }}
-                  type="button"
-                  className="column-picker-jump"
-                  title={isHidden ? `Show and jump to ${name}` : `Jump to ${name}`}
-                  onFocus={() => setActiveIndex(idx)}
-                  onClick={() => { onJump(colIndex); onClose(false) }}
-                >
-                  <span className="column-picker-name">{name}</span>
-                  <span className="column-picker-type">{type}</span>
-                </button>
-                <div className="column-picker-controls">
-                  <button
-                    type="button"
-                    className="icon-button column-picker-move"
-                    aria-label={`Move ${name} up`}
-                    title={searching ? 'Clear filter to reorder' : 'Move up'}
-                    disabled={!canMoveUp}
-                    onClick={() => { setNotice(undefined); onMove(colIndex, -1) }}
-                  >
-                    <Icon name="arrow-up" />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button column-picker-move"
-                    aria-label={`Move ${name} down`}
-                    title={searching ? 'Clear filter to reorder' : 'Move down'}
-                    disabled={!canMoveDown}
-                    onClick={() => { setNotice(undefined); onMove(colIndex, 1) }}
-                  >
-                    <Icon name="arrow-down" />
-                  </button>
-                  <button
-                    type="button"
-                    className={`icon-button column-picker-pin${isPinned ? ' active' : ''}`}
-                    aria-label={isPinned ? `Unpin ${name}` : `Pin ${name}`}
-                    aria-pressed={isPinned}
-                    disabled={!isPinned && !pinCheck.ok}
-                    title={isPinned ? `Unpin ${name}` : pinCheck.ok ? `Pin ${name} to left` : pinCheck.message}
-                    onClick={() => {
-                      const res = onTogglePin(colIndex)
-                      setNotice(res?.blockedReason)
-                    }}
-                  >
-                    <Icon name={isPinned ? 'pinned' : 'pin'} />
-                  </button>
-                </div>
-              </div>
-            )
-          })
+          <>
+            {topPad > 0 && <div aria-hidden="true" style={{ height: topPad, flex: 'none' }} />}
+            {renderedRows}
+            {bottomPad > 0 && <div aria-hidden="true" style={{ height: bottomPad, flex: 'none' }} />}
+          </>
         )}
       </div>
 
@@ -393,4 +562,6 @@ export default function ColumnPickerPopover({
     </div>,
     host
   )
-}
+})
+
+export default ColumnPickerPopover

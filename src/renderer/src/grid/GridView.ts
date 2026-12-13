@@ -256,6 +256,10 @@ export interface GridViewOptions {
   readonly headerColumn?: number
   /** Transposed: a search match to reveal is in a row past those drawn, so nothing moved. */
   onBeyondCap?(row: number): void
+  /** A search match to reveal is in a user-hidden column, so nothing moved. */
+  onHiddenMatch?(column: number): void
+  /** A search match was revealed on a visible cell or column, clearing any prior hidden-match notice. */
+  onVisibleMatch?(): void
 }
 
 /**
@@ -728,12 +732,16 @@ export class GridView {
       // Transposed, a match in a row past those drawn has no cell to show: the owner is told, and nothing moves.
       if (this.rotated && marks.current.row >= wire.transpose.maxRows) { this.o.onBeyondCap?.(marks.current.row); return true }
       const col = this.rotated ? marks.current.row : this.displayCol(marks.current.column)
-      if (!this.rotated && col < 0) return true
+      if (!this.rotated && col < 0) {
+        if (marks.current.column < this.columns) this.o.onHiddenMatch?.(marks.current.column)
+        return true
+      }
       const at = this.rotated ? { row: marks.current.column, column: marks.current.row } : { row: marks.current.row, column: col }
       // A hidden column (a diff's or live table's tone) is never the active cell.
       if (select && marks.current.column < this.columns) this.selectCell(at.row, at.column)
       this.reveal(at.row, at.column)
       this.outerReveal = { row: at.row, column: at.column, frames: 10 }
+      this.o.onVisibleMatch?.()
       return true
     }
     if (this.rotated && marks?.currentColumn !== undefined && marks.currentColumn < this.columns) {
@@ -741,15 +749,20 @@ export class GridView {
       const columns = this.drawnColumns()
       if (select && columns > 0) this.selectCell(marks.currentColumn, Math.min(columns - 1, this.firstColumnInView()))
       this.reveal(marks.currentColumn, -1)
+      this.o.onVisibleMatch?.()
       return true
     }
     if (marks?.currentColumn !== undefined && marks.currentColumn < this.columns) {
       const displayCol = this.displayCol(marks.currentColumn)
-      if (displayCol < 0) return true
+      if (displayCol < 0) {
+        this.o.onHiddenMatch?.(marks.currentColumn)
+        return true
+      }
       const rows = this.rows()
       const row = Math.min(Math.max(0, rows - 1), this.viewport?.firstRow ?? this.selection()?.active.row ?? 0)
       if (select && rows > 0) this.selectCell(row, displayCol)
       this.reveal(row, displayCol)
+      this.o.onVisibleMatch?.()
       return true
     }
     return false
@@ -808,7 +821,9 @@ export class GridView {
     const selection = this.diff ? this.sourceSelection() : undefined, rows = this.rows()
     if (!selection || rows === 0 || this.columns === 0) return undefined
     const row = Math.min(selection.active.row, rows - 1), column = Math.min(selection.active.column, this.columns - 1)
-    const block = selection.blocks.length === 1 ? selection.blocks[0] : undefined
+    const drawn = this.selection()
+    const drawnBlock = drawn && drawn.blocks.length === 1 ? drawn.blocks[0] : undefined
+    const block = drawnBlock ?? (selection.blocks.length === 1 ? selection.blocks[0] : undefined)
     const whole = block?.kind === 'rows' && block.anchor.row === row && block.focus.row === row
     return { row, column, whole, tone: this.diffTone(row) }
   }
@@ -829,11 +844,12 @@ export class GridView {
     const tone = settle ? this.diffTone(row) : undefined
     const unit = settle && tone !== undefined ? settle(tone) : first
     const selection = this.unitSelection(row, unit)
+    const landedWhole = selection.blocks.length === 1 && selection.blocks[0].kind === 'rows'
     this.select(selection)
     if (focus) this.root.focus({ preventScroll: true })
     this.revealUnit(row, unit)
     this.landing = settle && tone === undefined && this.o.state.selection
-      ? { row, selection: this.o.state.selection, whole: unit.whole, descriptorColumn: unit.whole ? -1 : unit.column, settle }
+      ? { row, selection: this.o.state.selection, whole: landedWhole, descriptorColumn: landedWhole ? -1 : unit.column, settle }
       : undefined
   }
   /**
@@ -866,12 +882,16 @@ export class GridView {
     })
   }
   private unitSelection(row: number, unit: DiffUnit): GridSelection {
-    const col = unit.whole ? 0 : Math.max(0, this.displayCol(Math.min(Math.max(0, this.columns - 1), unit.column)))
+    const clampedDesc = Math.min(Math.max(0, this.columns - 1), unit.column)
+    const display = unit.whole ? 0 : this.displayCol(clampedDesc)
+    const whole = unit.whole || display < 0
+    const col = whole ? 0 : display
     const cell = { row, column: Math.min(Math.max(0, this.drawnColumns() - 1), col) }
-    return { entry: this.o.entry, blocks: [{ kind: unit.whole ? 'rows' : 'cells', anchor: cell, focus: cell }], active: cell }
+    return { entry: this.o.entry, blocks: [{ kind: whole ? 'rows' : 'cells', anchor: cell, focus: cell }], active: cell }
   }
   private revealUnit(row: number, unit: DiffUnit): void {
-    const col = unit.whole ? 0 : Math.max(0, this.displayCol(unit.column))
+    const display = unit.whole ? 0 : this.displayCol(Math.min(Math.max(0, this.columns - 1), unit.column))
+    const col = unit.whole || display < 0 ? 0 : display
     const column = Math.min(Math.max(0, this.drawnColumns() - 1), col)
     this.reveal(row, column)
     this.outerReveal = { row, column, frames: 10 }
@@ -943,7 +963,9 @@ export class GridView {
     const selection = this.sourceSelection()
     if (selection) {
       state.selection = remapSelection(selection, mapRow, handle.getSnapshot().rowsAvailable, this.columns)
-      if (state.drawnSelection && !this.columnView.isDefault) {
+      if (this.rotated || this.columnView.isDefault) {
+        state.drawnSelection = undefined
+      } else if (state.drawnSelection) {
         state.drawnSelection = remapSelection(state.drawnSelection, mapRow, handle.getSnapshot().rowsAvailable, this.columnView.visibleCount)
       }
       // The owner hears of a moved or cleared selection as of any other (CellPreviewPanel, details pane, Kill, the active row's key).
@@ -2329,6 +2351,7 @@ export class GridView {
   private keepActiveDrawn(): void {
     const selection = this.sourceSelection(), last = wire.transpose.maxRows - 1
     if (!selection || selection.active.row <= last) return
+    this.o.state.drawnSelection = undefined
     this.o.state.selection = { ...selection, active: { row: last, column: selection.active.column } }
     this.o.onSelection(this.o.state.selection)
   }

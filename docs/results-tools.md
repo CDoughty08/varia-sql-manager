@@ -30,9 +30,10 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
   (first 4,096 rows plus visible rows, within width limits). From the keyboard menu, the active column.
-- **Columns** (grid menu › **Columns**, results toolbar **Columns** button, **More results tools**, or palette): opens the
-  **Columns** picker popover (**Choose Columns…**) or directly runs **Pin / Unpin Column**, **Pin Columns Up to Here**,
-  **Unpin All Columns**, **Hide Column**, or **Show All Columns** on the clicked or active column.
+- **Columns** (grid menu › **Columns**, results toolbar **Columns** button, **More results tools**, or Command Palette):
+  the grid context menu offers **Pin / Unpin Column**, **Pin Columns Up to Here**, **Hide Column**, **Unpin All Columns**,
+  **Show All Columns**, and **Choose Columns…** on the clicked or active column; the Command Palette offers
+  **Choose Columns…**, **Unpin All Columns**, and **Show All Hidden Columns**.
 - **Close Results** (grid menu, results toolbar, palette): releases all the query's result sets, keeps Messages. Once a
   BigQuery job starts you can use the palette even before rows arrive. Choose whether to cancel the job or leave it running, unless a choice was remembered
   ([BigQuery](bigquery.md#re-attaching-to-jobs)); otherwise it is unavailable while executing.
@@ -41,8 +42,9 @@ to column commands in Tools > Options > Environment > Shortcuts.
 ## Column pinning, visibility and jump picker
 
 - **Freeze columns on the left:** Pin up to **8 columns** (and at most **60% of the grid viewport width**, whichever limit
-  is reached first) from the grid context menu (**Columns › Pin / Unpin Column** or **Pin Columns Up to Here**), the
-  **Columns** picker popover, or the Command Palette. Pinned columns stay fixed at the left edge beside the row-number
+  is reached first) from the grid context menu (**Columns › Pin / Unpin Column** or **Pin Columns Up to Here**) or the
+  **Columns** picker popover (and clear all pins or hidden columns from the Command Palette via **Unpin All Columns** and
+  **Show All Hidden Columns**). Pinned columns stay fixed at the left edge beside the row-number
   gutter while scrolling horizontally, scroll vertically in lockstep with the rest of the grid, and support seamless
   keyboard navigation (`ArrowLeft`/`ArrowRight`, `Home`/`End`, `Shift+Arrow`, `Ctrl+A`), drag selection, sorting,
   filtering, and column resizing across the pinned divider.

@@ -23,7 +23,7 @@ import { copyPlan, describeSelection, transposedCopyPlan, type GridSelection } f
 import { diffKeyFlags, type DiffSides } from './diff-gutter'
 import { registerGridSource } from './anchor'
 import { visibleColumnCount } from './hidden-columns'
-import { buildColumnViewLayout, copyPlanForLayout, isDefaultColumnLayout } from './column-layout'
+import { buildColumnViewLayout, copyPlanForLayout, isDefaultColumnLayout, mapSelectionToDisplay, type ColumnLayoutState, type ColumnViewLayout } from './column-layout'
 
 /** The name a grid's accessible label starts with for a Pivot or a comparison: its own ("Differences: Result 1 → Result 3"),
  *  never "Result N of M" by the number Varia gave it (D8). Undefined for an original result, which keeps "Result N of M". */
@@ -197,6 +197,14 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   const [summaryState, setSummaryState] = useState<SelectionSummaryState>({ kind: 'idle' })
   const summaryStateRef = useRef(summaryState)
   summaryStateRef.current = summaryState
+  const colViewCacheRef = useRef<{ readonly total: number; readonly layout: ColumnLayoutState | undefined; readonly view: ColumnViewLayout } | undefined>(undefined)
+  const columnViewOf = useCallback((total: number, layout: ColumnLayoutState | undefined): ColumnViewLayout => {
+    const cached = colViewCacheRef.current
+    if (cached && cached.total === total && cached.layout === layout) return cached.view
+    const next = buildColumnViewLayout(total, layout)
+    colViewCacheRef.current = { total, layout, view: next }
+    return next
+  }, [])
   const clearSummaryPending = useCallback(() => {
     if (summaryTimerRef.current !== undefined) {
       clearTimeout(summaryTimerRef.current)
@@ -221,9 +229,10 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     let parts
     if (turnedView) {
       parts = transposedCopyPlan(selection, visibleCols)
-    } else if (!isDefaultColumnLayout(gridState.columnLayout, visibleCols) && gridState.drawnSelection?.entry === key) {
-      const colView = buildColumnViewLayout(visibleCols, gridState.columnLayout)
-      const planned = copyPlanForLayout(gridState.drawnSelection, colView)
+    } else if (!isDefaultColumnLayout(gridState.columnLayout, visibleCols)) {
+      const colView = columnViewOf(visibleCols, gridState.columnLayout)
+      const drawn = gridState.drawnSelection?.entry === key ? gridState.drawnSelection : mapSelectionToDisplay(selection, colView)
+      const planned = copyPlanForLayout(drawn, colView)
       if (planned.tooManyRanges) { setSummaryState({ kind: 'idle' }); return }
       parts = planned.parts
     } else {
@@ -281,7 +290,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
           const gridState = results.gridState(tabId, key)
           const colLayout = gridState.columnLayout
           if (!now.turnedView && colLayout && !isDefaultColumnLayout(colLayout, totalCols)) {
-            const colView = buildColumnViewLayout(totalCols, colLayout)
+            const colView = columnViewOf(totalCols, colLayout)
             const announced = gridState.drawnSelection?.entry === key ? gridState.drawnSelection : selection
             results.announceSelection(tabId, describeSelection(announced, current.rowsAvailable, colView.visibleCount))
           } else {
@@ -308,8 +317,10 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
           void commands.execute('output.previewCell', { ...gridArgs, cell: { entry: key, row, column, drawn: shownRef.current.handle } }, 'keybinding')
         }
       } : {},
-      // Find Next onto a match in a row the transposed grid does not draw: the toolbar says so.
+      // Find Next onto a match in a row the transposed grid does not draw, or a user-hidden column: the toolbar says so.
       onBeyondCap: row => results.beyondCap(tabId, row),
+      onHiddenMatch: column => results.hiddenMatch(tabId, key, column),
+      onVisibleMatch: () => results.clearHiddenMatchNotice(tabId),
       // A comparison's active row and its tone: whether Go to Possible Match is offered (comparisonRowHasPartner).
       ...compared ? { onDiffRow: (row: number, tone: string | null) => compare.activeRow(tabId, key, setKey(entry.descriptor), row, tone) } : {}
     })
@@ -353,8 +364,9 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     const view = viewRef.current
     if (!view) return
     view.setMarks(marks)
+    if (!marks && !resultsSearch.getSnapshot()[tabId]?.marks.size) results.clearHiddenMatchNotice(tabId)
     if (resultsSearch.pendingReveal(tabId, key) && view.revealMark(revealSelect)) resultsSearch.revealed(tabId)
-  }, [marks, reveal, revealSelect, swaps, resultsSearch, tabId, key, turnedView])
+  }, [marks, reveal, revealSelect, swaps, results, resultsSearch, tabId, key, turnedView])
   // A built view replaces what the grid shows: its first rows are read before the swap, so it paints whole rows at once,
   // unless what it shows is already gone (its result released or lost). While a first sort runs the grid keeps the rows in
   // their order; the views it showed close once it has swapped (ResultsService.viewShown).

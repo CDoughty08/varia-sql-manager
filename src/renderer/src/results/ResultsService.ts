@@ -551,7 +551,7 @@ export interface LoadStatus { readonly stopping: boolean; readonly kind?: Auxili
 interface RunningLoad extends LoadStatus { readonly queryId: string; readonly subscription?: Disposable; readonly abort?: AbortController }
 /** The queries over a windowed result besides Load into memory that its strip shows running, with Stop. */
 export type AuxiliaryKind = 'sample' | 'rerun'
-interface JobFeedback { readonly text: string; readonly current?: () => boolean }
+interface JobFeedback { readonly text: string; readonly current?: () => boolean; readonly kind?: 'hiddenMatch' }
 /** A copy loses its generation on cancellation. A save holds its result until it ends, even across a Pivot rebuild. */
 interface RunningJob { job: ResultJob; readonly tabId: string; timer?: unknown; copy?: CopyGeneration; handle?: ResultSetEntry['handle']; done?: Promise<void> }
 
@@ -1383,7 +1383,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     run.shape = undefined
     this.markCombinedStaleFor(run, [old, entry])
     const grids = this.views.get(tabId)?.grids, state = grids?.get(key)
-    if (grids && state) grids.set(key, carriedState(state, uniqueNames(old.descriptor.columns, descriptor.columns), descriptor.columns.length))
+    if (grids && state) {
+      const nextState = carriedState(state, uniqueNames(old.descriptor.columns, descriptor.columns), descriptor.columns.length, visibleColumnCount(descriptor))
+      grids.set(key, nextState)
+      if (state.columnLayout || nextState.columnLayout) this.columnLayoutStore.bump()
+    }
     this.settle(run, descriptor)
     run.emptied = false
     this.publishNow(tabId)
@@ -1627,7 +1631,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       nextCounts.set(combinedKey, rebuiltTargets.size || sources.length)
       run.combinedCounts = nextCounts
       const grids = this.views.get(tabId)?.grids, state = grids?.get(combinedKey)
-      if (grids && state) grids.set(combinedKey, carriedState(state, moved, nextDescriptor.columns.length))
+      if (grids && state) {
+        const carried = carriedState(state, moved, nextDescriptor.columns.length, visibleColumnCount(nextDescriptor))
+        grids.set(combinedKey, carried)
+        if (state.columnLayout || carried.columnLayout) this.columnLayoutStore.bump()
+      }
       this.settle(run, nextDescriptor)
       if (run.combining.get(combinedKey) === abort) run.combining.delete(combinedKey)
       this.publishNow(tabId)
@@ -1851,12 +1859,23 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     else if (o.headerColumn !== undefined) state.headerColumn = o.headerColumn
     const after = this.orientation(tabId, set.key)
     if (before.transposed === after.transposed && before.headerColumn === after.headerColumn) return false
+    if (before.transposed !== after.transposed) state.drawnSelection = undefined
     this.publishNow(tabId)
     return true
   }
   /** Transposed, a search match in a row past those drawn was asked for: the toolbar says so, and nothing moved. */
   beyondCap(tabId: string, row: number): void {
     this.notify(tabId, beyondCapText(row))
+  }
+  /** A search match landed in a user-hidden column: the toolbar says which column so F3 never stalls silently. */
+  hiddenMatch(tabId: string, key: EntryKey, column: number): void {
+    const set = this.entry(this.runs.get(tabId), key)
+    const name = set && column >= 0 && column < set.descriptor.columns.length ? columnName(set.descriptor.columns, column) : undefined
+    this.notify(tabId, hiddenMatchText(name), undefined, 'hiddenMatch')
+  }
+  /** Clears an active hidden-column search match notice once search moves to a visible match or clears. */
+  clearHiddenMatchNotice(tabId: string): void {
+    if (this.runs.get(tabId)?.jobNotice?.kind === 'hiddenMatch') this.clearJobNotice(tabId)
   }
 
   /** The user picked an output pane: automatic switching stops until the next run. */
@@ -2076,16 +2095,21 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     return copying?.tabId === tabId && copying.copy && latestCopy(copying.copy) && this.runs.get(tabId)?.jobs.includes(copying.job) ? copying.job.entry : undefined
   }
 
-  /** Whether the grid's current selection resolves to a single cell (respecting the transposed 4,095-row cap). */
+  /** Whether the grid's current selection resolves to a single cell (respecting the transposed 4,095-row cap and user-hidden columns). */
   isSingleCell(tabId: string, key: EntryKey): boolean {
     const run = this.runs.get(tabId), set = this.entry(run, key), selection = set && this.selection(tabId, set.key)
     if (!run || !set || !selection) return false
     const view = this.drawnView(run, set.key)
     const rows = (view ?? set.handle).getSnapshot().rowsAvailable
     const cols = visibleColumnCount(set.descriptor)
-    return transposedView(this.views.get(tabId)?.grids.get(set.key), set.descriptor)
-      ? isTransposedSingleCellSelection(selection, rows, cols)
-      : isSingleCellSelection(selection, rows, cols)
+    const gridState = this.views.get(tabId)?.grids.get(set.key)
+    if (transposedView(gridState, set.descriptor)) return isTransposedSingleCellSelection(selection, rows, cols)
+    if (!isDefaultColumnLayout(gridState?.columnLayout, cols)) {
+      const colView = buildColumnViewLayout(cols, gridState?.columnLayout)
+      const drawn = gridState?.drawnSelection?.entry === set.key ? gridState.drawnSelection : mapSelectionToDisplay(selection, colView)
+      return isSingleCellSelection(drawn, rows, colView.visibleCount)
+    }
+    return isSingleCellSelection(selection, rows, cols)
   }
 
   /** Whether the grid's current selection covers cells from a single column. */
@@ -2095,9 +2119,14 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const view = this.drawnView(run, set.key)
     const rows = (view ?? set.handle).getSnapshot().rowsAvailable
     const cols = visibleColumnCount(set.descriptor)
-    return transposedView(this.views.get(tabId)?.grids.get(set.key), set.descriptor)
-      ? isTransposedSingleColumnSelection(selection, rows, cols)
-      : isSingleColumnSelection(selection, rows, cols)
+    const gridState = this.views.get(tabId)?.grids.get(set.key)
+    if (transposedView(gridState, set.descriptor)) return isTransposedSingleColumnSelection(selection, rows, cols)
+    if (!isDefaultColumnLayout(gridState?.columnLayout, cols)) {
+      const colView = buildColumnViewLayout(cols, gridState?.columnLayout)
+      const drawn = gridState?.drawnSelection?.entry === set.key ? gridState.drawnSelection : mapSelectionToDisplay(selection, colView)
+      return isSingleColumnSelection(drawn, rows, colView.visibleCount)
+    }
+    return isSingleColumnSelection(selection, rows, cols)
   }
 
   /**
@@ -2918,7 +2947,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     run.slots.set(key, { ...kept, revision: record.revision + 1, sources, ...pivot ? { pivot } : {} })
     run.shape = undefined
     const grids = this.views.get(tabId)?.grids, state = grids?.get(key)
-    if (grids && state) grids.set(key, carriedState(state, moved, descriptor.columns.length))
+    if (grids && state) {
+      const carried = carriedState(state, moved, descriptor.columns.length, visibleColumnCount(descriptor))
+      grids.set(key, carried)
+      if (state.columnLayout || carried.columnLayout) this.columnLayoutStore.bump()
+    }
     this.settleDerived(run, setKey(descriptor), descriptor)
     run.emptied = false
     // A rebuild the user asked for shows the results; one that followed its Table's filters by itself leaves the pane alone.
@@ -2941,7 +2974,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   private switched(tabId: string, run: Run, descriptor: ResultDescriptor, announce = true): string {
     const entry = run.sets.find(set => set.descriptor.resultId === descriptor.resultId)
     const grid = entry ? this.views.get(tabId)?.grids.get(entry.key) : undefined
-    if (entry && grid?.selection) { grid.selection = undefined; this.controllers.get(entry.key)?.repaint(); this.selectionChanged() }
+    if (entry && grid?.selection) { grid.selection = undefined; grid.drawnSelection = undefined; this.controllers.get(entry.key)?.repaint(); this.selectionChanged() }
     // Its sort and filters went with the old pages (the backend dropped their views): the grid shows the result again.
     const sort = entry ? run.sorts.get(entry.key) : undefined
     if (entry) {
@@ -3037,12 +3070,12 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     void this.client.release([{ generation: descriptor.generation, resultId: descriptor.resultId }]).catch(() => {})
   }
 
-  notify(tabId: string, text: string, current?: () => boolean): void {
+  notify(tabId: string, text: string, current?: () => boolean, kind?: JobFeedback['kind']): void {
     const run = this.runs.get(tabId)
     if (!run) return
     this.announce(tabId, text, false, current)
     this.clearJobNotice(tabId)
-    run.jobNotice = { text, current }
+    run.jobNotice = { text, current, ...(kind ? { kind } : {}) }
     this.noticeTimers.set(tabId, this.timers.setTimeout(() => { this.noticeTimers.delete(tabId); this.clearJobNotice(tabId) }, g.jobNoticeMs))
     this.schedule(tabId)
   }
@@ -3187,11 +3220,15 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const shown = run.held.get(set.key)?.shown as ResultView | undefined
     const rows = (shown ?? set.handle).getSnapshot().rowsAvailable, names = set.descriptor.columns, count = names.length
     if (kind === 'notNull') return selection.active.column < count ? { columns: [{ column: selection.active.column, ranges: [] }] } : undefined
+    const gridState = this.views.get(tabId)?.grids.get(set.key)
+    const userHidden = !transposedView(gridState, set.descriptor) && gridState?.columnLayout?.hidden.length
+      ? new Set(gridState.columnLayout.hidden)
+      : undefined
     const byColumn = new Map<number, [number, number][]>()
     for (const block of resolveBlocks(selection, rows, count))
       for (let column = block.left; column <= block.right; column++) {
-        // A hidden column (a tone, a diff's suffix) is not one of the rows' values.
-        if (isHiddenColumn(names[column])) continue
+        // A protocol-hidden or user-hidden column is excluded from whole-row/whole-grid selection filters.
+        if (isHiddenColumn(names[column]) || userHidden?.has(column)) continue
         const runs = byColumn.get(column) ?? []
         runs.push([block.top, block.bottom - block.top + 1])
         byColumn.set(column, runs)
@@ -3224,8 +3261,12 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const selection = this.selection(tabId, set.key)
     if (!selection) return undefined
     const shown = run.held.get(set.key)?.shown ?? set.handle
+    const gridState = this.views.get(tabId)?.grids.get(set.key)
+    const userHidden = !transposedView(gridState, set.descriptor) && gridState?.columnLayout?.hidden.length
+      ? new Set(gridState.columnLayout.hidden)
+      : undefined
     const picked = new Set<number>()
-    for (const block of resolveBlocks(selection, shown.getSnapshot().rowsAvailable, columns)) for (let column = block.left; column <= block.right; column++) if (!isHiddenColumn(set.descriptor.columns[column])) picked.add(column)
+    for (const block of resolveBlocks(selection, shown.getSnapshot().rowsAvailable, columns)) for (let column = block.left; column <= block.right; column++) if (!isHiddenColumn(set.descriptor.columns[column]) && !userHidden?.has(column)) picked.add(column)
     return picked.size > 0 ? [...picked].sort((a, b) => a - b) : undefined
   }
 
@@ -3636,7 +3677,7 @@ export function comparisonColumns(from: readonly ResultColumn[], to: readonly Re
  * columns it keeps by name (`moved`), the transposed layout's shared width and name column; not its selection, scroll or
  * per-row widths, which named the old rows. A width left NaN is measured as a new column's (GridView).
  */
-export function carriedState(state: GridViewState, moved: ReadonlyMap<number, number>, columns: number): GridViewState {
+export function carriedState(state: GridViewState, moved: ReadonlyMap<number, number>, columns: number, visibleColumns = columns): GridViewState {
   const next: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
   if (state.widths && state.userSized?.size) {
     const widths = new Float64Array(columns).fill(Number.NaN), userSized = new Set<number>()
@@ -3651,6 +3692,30 @@ export function carriedState(state: GridViewState, moved: ReadonlyMap<number, nu
   if (state.orientation) next.orientation = state.orientation
   const header = state.headerColumn === undefined ? undefined : moved.get(state.headerColumn)
   if (header !== undefined) next.headerColumn = header
+  if (state.columnLayout) {
+    const visible = Math.max(0, Math.min(columns, visibleColumns))
+    const pinned: number[] = []
+    for (const col of state.columnLayout.pinned) {
+      const at = moved.get(col)
+      if (at !== undefined && at >= 0 && at < visible) pinned.push(at)
+    }
+    const hidden: number[] = []
+    for (const col of state.columnLayout.hidden) {
+      const at = moved.get(col)
+      if (at !== undefined && at >= 0 && at < visible) hidden.push(at)
+    }
+    let order: number[] | undefined
+    if (state.columnLayout.order) {
+      const mappedOrder: number[] = []
+      for (const col of state.columnLayout.order) {
+        const at = moved.get(col)
+        if (at !== undefined && at >= 0 && at < visible) mappedOrder.push(at)
+      }
+      if (mappedOrder.length > 0) order = mappedOrder
+    }
+    const normalized = normalizeColumnLayout(visible, order ? { pinned, hidden, order } : { pinned, hidden })
+    if (!isDefaultColumnLayout(normalized, visible)) next.columnLayout = normalized
+  }
   // The shared width stays as it was (sized, so the first rows do not measure it again); per-row widths named old rows.
   if (state.transposed) next.transposed = { topRow: 0, virtualTop: 0, scrollLeft: 0, width: state.transposed.width, overrides: new Map(), sized: state.transposed.sized, ...state.transposed.nameWidth === undefined ? {} : { nameWidth: state.transposed.nameWidth } }
   return next
@@ -3664,6 +3729,9 @@ const headerable = (set: ResultSetEntry, column: number): boolean => Number.isIn
 /** What the toolbar says when Find Next lands on a match in a row a transposed grid does not draw. */
 export const beyondCapText = (row: number): string =>
   `The match is in row ${formatCount(row + 1)}, and a transposed grid draws only the first ${formatCount(wire.transpose.maxRows)} rows. Filter the rows, or turn Transposed off, to see it.`
+/** What the toolbar says when Find Next lands on a match in a user-hidden column. */
+export const hiddenMatchText = (name: string | undefined): string =>
+  name ? `The match is in hidden column ${name}. Use Columns to show it.` : 'The match is in a hidden column. Use Columns to show it.'
 /** A transposed grid's strip when the view has more rows than it draws as columns. */
 export const capStripText = (rows: number, pivot: boolean, windowed = false): string =>
   `Showing the first ${formatCount(wire.transpose.maxRows)} of ${formatCount(rows)} rows as columns.${windowed

@@ -4,6 +4,7 @@ import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { sqlTypeLabel } from '../grid/measure'
 import { selectedColumns } from '../grid/selection'
+import { filterHiddenColumns } from '../grid/column-layout'
 import Icon from '../Icon'
 import { ResultError, type OperationProgressListener, type ResultHandle, type ResultSnapshot, type ResultView } from './ResultClient'
 import { entryOf, entryTitle, filtersIdentity, setKey, type EntryKey, type ResultSetEntry, type TabResults } from './ResultsService'
@@ -300,8 +301,13 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   // The grid's selection: its columns' cards are highlighted, its active cell's column's card is kept in view, and Selected
   // Columns Only lists just them. A peek (the gesture's modifier held over the panel) shows the other list while held.
   useSyncExternalStore(results.selections.subscribe, results.selections.getSnapshot)
+  useSyncExternalStore(results.columnLayouts.subscribe, results.columnLayouts.getSnapshot)
   const selection = entry ? results.selection(tabId, entry.key) : undefined
-  const selected = selectedColumns(selection, entry?.descriptor.columns.length ?? 0)
+  const colLayout = entry ? results.columnLayout(tabId, entry.key) : undefined
+  const rawSelected = selectedColumns(selection, entry?.descriptor.columns.length ?? 0)
+  const selected = entry && colLayout && colLayout.hidden.length > 0 && !results.orientation(tabId, entry.key).transposed
+    ? filterHiddenColumns(rawSelected, colLayout.hidden)
+    : rawSelected
   const active = selection?.active.column
   const selectedOnly = !!preferences['queryResults.grid.columnProfileSelectedOnly']
   const peeking = useSyncExternalStore(profilePeek.subscribe, profilePeek.getSnapshot) === tabId

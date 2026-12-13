@@ -5,18 +5,19 @@ import { createRoot } from 'react-dom/client'
 import type { ResultColumn, ResultDescriptor } from '../src/shared/contracts'
 import {
   buildColumnViewLayout, canPinColumn, copyPlanForLayout, effectivePinnedCount, emptyColumnLayoutState,
-  hideColumn, isDefaultColumnLayout, jumpToColumn, MappedColumnAxis, mapSelectionToDisplay, MAX_PINNED_COLUMNS, MAX_PINNED_WIDTH_RATIO,
+  filterHiddenColumns, hideColumn, isDefaultColumnLayout, jumpToColumn, MappedColumnAxis, mapSelectionToDescriptor, mapSelectionToDisplay, MAX_PINNED_COLUMNS, MAX_PINNED_WIDTH_RATIO,
   moveColumn, pinColumn, pinColumnsUpTo, resetColumnLayout, resetColumnOrder, selectedDescriptorColumns,
   showAllColumns, toggleColumnVisibility, unpinAllColumns, unpinColumn, type ColumnLayoutState
 } from '../src/renderer/src/grid/column-layout'
+import { landingFor, rowUnits, stepWithin } from '../src/renderer/src/grid/diff-navigation'
 import { isHiddenColumn, visibleColumnCount } from '../src/renderer/src/grid/hidden-columns'
 import ColumnPickerPopover, { columnPickerSummary, filterPickerColumns } from '../src/renderer/src/grid/ColumnPickerPopover'
 import { GridView } from '../src/renderer/src/grid/GridView'
 import { ColumnLayout } from '../src/renderer/src/grid/layout'
 import { ensureVisible } from '../src/renderer/src/grid/scroll'
-import type { GridSelection } from '../src/renderer/src/grid/selection'
+import { selectedColumns, type GridSelection } from '../src/renderer/src/grid/selection'
 import type { ResultHandle, RowWindow, WindowOptions, WindowShape } from '../src/renderer/src/results/ResultClient'
-import type { GridViewState } from '../src/renderer/src/results/ResultsService'
+import { carriedState, hiddenMatchText, type GridViewState } from '../src/renderer/src/results/ResultsService'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
@@ -67,7 +68,10 @@ function makeSource(rows: number, columns: readonly ResultColumn[]) {
   return handle as unknown as ResultHandle
 }
 
-function mountGrid(o: { rows: number; columns: readonly ResultColumn[]; widths?: readonly number[]; state?: GridViewState; clientWidth?: number; clientHeight?: number }) {
+function mountGrid(o: {
+  rows: number; columns: readonly ResultColumn[]; widths?: readonly number[]; state?: GridViewState;
+  clientWidth?: number; clientHeight?: number; transposed?: boolean; onHiddenMatch?: (column: number) => void
+}) {
   const handle = makeSource(o.rows, o.columns)
   const root = document.createElement('div'), scroller = document.createElement('div')
   for (const [k, v] of Object.entries({ 'data-output-view': 'grid', 'data-tab-id': 'q1', 'data-result-entry': 'e1', 'data-result-generation': '1', 'data-result-id': '1' })) root.setAttribute(k, v)
@@ -92,6 +96,8 @@ function mountGrid(o: { rows: number; columns: readonly ResultColumn[]; widths?:
   const view = new GridView({
     root, scroller, handle, client: { windowsInFlight: 0 }, descriptor: desc, state, entry: 'e1',
     resultNumber: 1, resultCount: 1, platform: 'win32',
+    ...(o.transposed ? { transposed: true } : {}),
+    ...(o.onHiddenMatch ? { onHiddenMatch: o.onHiddenMatch } : {}),
     onSelection, onFirstCell: () => {}, onCopy, onEscape: () => false,
     onStatus: () => {}, onError: error => { throw error }, onOpenValue: () => {}, onSort: () => {}, onFilter: () => {}
   })
@@ -105,7 +111,7 @@ function mountGrid(o: { rows: number; columns: readonly ResultColumn[]; widths?:
   const key = (name: string, init: KeyboardEventInit = {}) => view.key(new KeyboardEvent('keydown', { key: name, ...init }))
   const shown = <T extends Element = HTMLElement>(selector: string) =>
     [...root.querySelectorAll<T>(selector)].filter(el => (el as unknown as HTMLElement).style.display !== 'none')
-  return { root, scroller, state, view, frame, key, shown, onSelection, onCopy }
+  return { root, scroller, state, view, handle, desc, frame, key, shown, onSelection, onCopy }
 }
 
 describe('column-layout pure state and mapping', () => {
@@ -435,12 +441,17 @@ describe('GridView DOM-pooled column pinning and navigation', () => {
     expect(copySpy).toHaveBeenCalledTimes(1)
     expect(copySpy.mock.calls[0][0].parts).toEqual([{ rows: [[0, Number.MAX_SAFE_INTEGER]], columns: [[0, 0], [2, 2]] }])
 
-    // Starting a new query resets the per-entry column layout cleanly.
+    // Starting a new query resets the tab's saved grid states (both the previous entry key and the new slot-0 entry).
+    const beforeState = f.results.gridState(tab.id, e1)
+    expect(beforeState.columnLayout).toEqual({ pinned: [2], hidden: [1] })
     f.results.begin(tab.id, 'q2')
     const set3 = resultDescriptor(3, { index: 0, columns: cols, rowsRead: 2, rowsStored: 2, rowsAvailable: 2 })
     f.resultClient.emit('q2', { type: 'resultSet.opened', descriptor: set3 })
     await f.results.finish(tab.id, 'q2', { summary: summaryOf([set3]) })
     const e3 = f.results.getSnapshot()[tab.id].sets[0].key
+    // Slot 0 keeps the same entry key or gets a fresh state; either way, saved grid state for both keys is completely cleared.
+    expect(f.results.gridState(tab.id, e1).columnLayout).toBeUndefined()
+    expect(f.results.gridState(tab.id, e3).columnLayout).toBeUndefined()
     expect(f.results.columnLayout(tab.id, e3)).toEqual(emptyColumnLayoutState)
   })
 })
@@ -801,5 +812,371 @@ describe('ColumnPickerPopover and toolbar command routing', () => {
       await f.results.finish(tab.id, 'q2', { summary: summaryOf([set3]) })
     })
     expect(document.querySelector('.column-picker-popover')).toBeNull()
+  })
+})
+
+describe('PR #962 review regression coverage', () => {
+  it('advances Next Difference on every press when a changed column is hidden and on cut rows', async () => {
+    const cols: ResultColumn[] = [
+      makeColumn('C0', 'int'),
+      makeColumn('C1', 'nvarchar'),
+      makeColumn('C2', 'nvarchar'),
+      makeColumn('C3', 'decimal'),
+      makeColumn('C4', 'int'),
+      makeColumn('__mark', 'int', 'mark'),
+      makeColumn('__leftRow', 'int', 'leftRow'),
+      makeColumn('__rightRow', 'int', 'rightRow'),
+      makeColumn('__tone', 'nvarchar', 'tone')
+    ]
+    // Row 0: changed on hidden col 3 only; Row 1: cut row with hidden col 3; Row 2: changed on visible col 1 and hidden col 3; Row 3: added row.
+    const tones = ['changed 3', 'changed 3 …', 'changed 1 3', 'added']
+    const cache = new Map<string, RowWindow>()
+    const keyOf = (first: number, count: number, s: WindowShape) => `${first}:${count}:${s.colStart}:${s.colEnd}`
+    const snapshot = { rowsRead: 4, rowsStored: 4, rowsAvailable: 4, bytesStored: 0, truncatedCells: 0, state: 'complete' as const, incomplete: false }
+    const handle = {
+      key: { generation: 1, resultId: 1 },
+      columns: [...cols],
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      getWindow: async (first: number, count: number, s: WindowOptions = {}) => {
+        const colStart = s.colStart ?? 0, colEnd = Math.min(cols.length, s.colEnd ?? cols.length), w = colEnd - colStart
+        const held = Math.max(0, Math.min(count, 4 - first))
+        const text = Array.from({ length: held * w }, (_, idx) => {
+          const r = first + Math.floor(idx / w), c = colStart + idx % w
+          return c === 8 ? tones[r] : `${r}:${c}`
+        })
+        const win: RowWindow = { first, count: held, colStart, colEnd, text, flags: new Uint8Array(held * w) }
+        cache.set(keyOf(first, count, { colStart, colEnd }), win)
+        return win
+      },
+      peekWindow: (first: number, count: number, s: WindowShape = {}) =>
+        cache.get(keyOf(first, count, { colStart: s.colStart ?? 0, colEnd: Math.min(cols.length, s.colEnd ?? cols.length) })),
+      prefetch: vi.fn(),
+      measure: vi.fn(async (_f: number, _c: number, a: number, b: number) => ({ rows: 1, widths: Uint16Array.from({ length: b - a }, () => 8) })),
+      rowBytes: vi.fn(async (first: number) => ({ first, bytes: [], rowsAvailable: 4, estimated: [] }))
+    } as unknown as ResultHandle
+
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    root.append(scroller)
+    document.body.append(root)
+    Object.defineProperties(scroller, { clientWidth: { value: 600 }, offsetWidth: { value: 600 }, clientHeight: { value: 240 } })
+    const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, widths: Float64Array.from([100, 100, 100, 100, 100]), columnLayout: { pinned: [], hidden: [3] } }
+    const desc = { generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'diff', columns: [...cols], rowsRead: 4, rowsStored: 4, rowsAvailable: 4, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor
+    const view = new GridView({
+      root, scroller, handle, client: { windowsInFlight: 0 }, descriptor: desc, state, entry: 'd-hidden',
+      resultNumber: 1, resultCount: 1, platform: 'win32',
+      onSelection: () => {}, onFirstCell: () => {}, onCopy: () => {}, onEscape: () => false,
+      onStatus: () => {}, onError: e => { throw e }, onOpenValue: () => {}, onSort: () => {}, onFilter: () => {}
+    })
+    cleanup.add(() => view.dispose())
+    // Populate tiles so diffTone(row) is read synchronously.
+    await new Promise(done => setImmediate(done))
+    view.invalidate()
+    await new Promise(done => requestAnimationFrame(() => done(undefined)))
+    await new Promise(done => setImmediate(done))
+
+    const hiddenSet = new Set([3])
+    // Simulated backend diffSeek for the 4 diff rows:
+    const seekNext = (from: number) => {
+      const nextRow = from + 1
+      if (nextRow >= tones.length) return undefined
+      const firstUnit = rowUnits(tones[nextRow], 5).units[0]
+      return { row: nextRow, column: firstUnit.column }
+    }
+    const pressNext = () => {
+      const active = view.diffActive()
+      if (active && active.tone !== undefined) {
+        const units = rowUnits(active.tone, 5)
+        const step = stepWithin(units, active, 'next', hiddenSet)
+        if (step !== undefined) {
+          view.landDiff(active.row, units.units[step], undefined, false)
+          return view.diffActive()
+        }
+      }
+      const next = seekNext(active ? active.row : -1)
+      expect(next).toBeDefined()
+      view.landDiff(next!.row, { column: next!.column, whole: false }, tone => landingFor(tone, next!.column, 'next', 5, hiddenSet), false)
+      return view.diffActive()
+    }
+
+    // Clear initial selection to start before row 0, then press Next 4 times: must advance row 0 -> 1 -> 2 -> 3!
+    state.selection = undefined
+    state.drawnSelection = undefined
+    const p1 = pressNext()
+    expect(p1?.row).toBe(0)
+    expect(p1?.whole).toBe(true) // hidden col 3 only -> whole row selected
+
+    const p2 = pressNext()
+    expect(p2?.row).toBe(1)
+    expect(p2?.whole).toBe(true) // cut row -> whole stays true even with hidden column
+
+    const p3 = pressNext()
+    expect(p3?.row).toBe(2)
+    expect(p3?.column).toBe(1) // visible col 1
+    expect(p3?.whole).toBe(false)
+
+    const p4 = pressNext()
+    expect(p4?.row).toBe(3) // skips hidden col 3 on row 2 and advances to row 3!
+    expect(p4?.whole).toBe(true)
+  })
+
+  it('mounts and re-renders ColumnPickerPopover at 4,096 columns in O(n) with virtualized viewport DOM', async () => {
+    const total = 4096
+    const columns = Array.from({ length: total }, (_, i) => makeColumn(`Col_${String(i).padStart(4, '0')}`, i % 2 === 0 ? 'int' : 'nvarchar(64)'))
+    const widths = Float64Array.from({ length: total }, () => 100)
+    // Pin [0, 1] and apply a single move (sets layout.order across all 4,096 columns — previously triggered O(n²) normalize).
+    let layout = pinColumn(emptyColumnLayoutState, total, 0, widths, 1200, 40).state
+    layout = pinColumn(layout, total, 1, widths, 1200, 40).state
+    layout = moveColumn(layout, total, 3, -1).state
+    expect(layout.order).toHaveLength(total)
+
+    const anchor = document.body.appendChild(document.createElement('button'))
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanup.add(() => act(() => root.unmount()))
+
+    const noop = () => {}
+    const props = (currentLayout: ColumnLayoutState) => ({
+      columns, layout: currentLayout, widths, viewportWidth: 1200, rowHeader: 40, anchor,
+      onToggleVisible: noop, onTogglePin: noop, onMove: noop, onJump: noop,
+      onShowAll: noop, onUnpinAll: noop, onResetOrder: noop, onClose: noop
+    })
+
+    const mountStart = performance.now()
+    await act(async () => { root.render(createElement(ColumnPickerPopover, props(layout))) })
+    const mountMs = performance.now() - mountStart
+
+    const popover = document.querySelector<HTMLElement>('.column-picker-popover')!
+    expect(popover).not.toBeNull()
+    const rows = popover.querySelectorAll('.column-picker-row')
+    // Virtualized 280px list: renders ~24 rows (NOT 4,096 rows / 49k DOM nodes).
+    expect(rows.length).toBeGreaterThan(10)
+    expect(rows.length).toBeLessThanOrEqual(40)
+    expect(popover.querySelectorAll('*').length).toBeLessThan(600)
+    expect(rows[0].getAttribute('aria-setsize')).toBe('4096')
+    expect(rows[0].getAttribute('aria-posinset')).toBe('1')
+    expect(mountMs).toBeLessThan(500)
+
+    // Keyboard End jumps the virtual window to the last column (4096) with accurate aria-posinset.
+    const list = popover.querySelector<HTMLElement>('.column-picker-list')!
+    await act(async () => {
+      list.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    })
+    const endRows = popover.querySelectorAll('.column-picker-row')
+    expect(endRows.length).toBeLessThanOrEqual(40)
+    expect(endRows[endRows.length - 1].getAttribute('aria-posinset')).toBe('4096')
+
+    // Re-render after a layout mutation stays fast (O(n), no per-row normalize).
+    const nextLayout = moveColumn(layout, total, 4, -1).state
+    const rerenderStart = performance.now()
+    await act(async () => { root.render(createElement(ColumnPickerPopover, props(nextLayout))) })
+    const rerenderMs = performance.now() - rerenderStart
+    expect(rerenderMs).toBeLessThan(500)
+  })
+
+  it('keeps focus inside the virtualized 4,096-column picker and closes on Escape after pinning a scrolled row', async () => {
+    const total = 4096
+    const columns = Array.from({ length: total }, (_, i) => makeColumn(`Col_${String(i).padStart(4, '0')}`, 'int'))
+    const widths = Float64Array.from({ length: total }, () => 80)
+    let layout: ColumnLayoutState = emptyColumnLayoutState
+    const onClose = vi.fn()
+    const anchor = document.body.appendChild(document.createElement('button'))
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanup.add(() => act(() => root.unmount()))
+
+    const renderPicker = async () => {
+      await act(async () => {
+        root.render(createElement(ColumnPickerPopover, {
+          columns, layout, widths, viewportWidth: 1600, rowHeader: 40, anchor,
+          onToggleVisible: () => {},
+          onTogglePin: col => {
+            const res = pinColumn(layout, total, col, widths, 1600, 40)
+            layout = res.state
+            return res
+          },
+          onMove: (col, dir) => { layout = moveColumn(layout, total, col, dir).state },
+          onJump: () => {}, onShowAll: () => {}, onUnpinAll: () => {}, onResetOrder: () => {},
+          onClose
+        }))
+      })
+    }
+
+    await renderPicker()
+    const popover = () => document.querySelector<HTMLElement>('.column-picker-popover')!
+    const list = () => popover().querySelector<HTMLElement>('.column-picker-list')!
+
+    // Jump to the bottom (column 4095) so it sits far past the top pinned group.
+    await act(async () => { list().dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })) })
+    const lastPinBtn = popover().querySelector<HTMLButtonElement>('.column-picker-row[data-column="4095"] .column-picker-pin')!
+    expect(lastPinBtn).not.toBeNull()
+
+    // Focus and click Pin on column 4095 -> it jumps to pinned index 0, unmounting from the bottom window.
+    await act(async () => {
+      lastPinBtn.focus()
+      lastPinBtn.click()
+    })
+    await renderPicker()
+    expect(layout.pinned).toEqual([4095])
+    // Focus MUST remain inside the popover (restored to replacement row or search input, never lost to body).
+    expect(popover().contains(document.activeElement)).toBe(true)
+
+    // Escape on the focused element inside the popover closes it cleanly.
+    await act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onClose).toHaveBeenCalledWith(true)
+  })
+
+  it('clears stale drawnSelection when a transposed grid remaps selection on sort/filter', async () => {
+    const cols = Array.from({ length: 5 }, (_, i) => makeColumn(`c${i}`))
+    const sharedState: GridViewState = {
+      topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true,
+      widths: Float64Array.from([100, 100, 100, 100, 100]),
+      columnLayout: { pinned: [2], hidden: [] }
+    }
+
+    // 1. Mount normal grid with column 2 pinned, select row 10.
+    const g1 = mountGrid({ rows: 20, columns: cols, state: sharedState })
+    await g1.frame()
+    g1.view.selectColumn(2)
+    // Move active cell to row 10, display col 0 (descriptor col 2).
+    for (let i = 0; i < 10; i++) g1.key('ArrowDown')
+    expect(sharedState.selection?.active).toEqual({ row: 10, column: 2 })
+    expect(sharedState.drawnSelection?.active).toEqual({ row: 10, column: 0 })
+    g1.view.dispose()
+
+    // 2. Mount transposed grid over the same state, then swap() remapping row 10 -> row 3 (sort).
+    const g2 = mountGrid({ rows: 20, columns: cols, state: sharedState, transposed: true })
+    await g2.frame()
+    const sortedHandle = makeSource(20, cols)
+    g2.view.swap(sortedHandle, g2.desc, row => (row === 10 ? 3 : row === 3 ? 10 : row))
+    expect(sharedState.selection?.active).toEqual({ row: 3, column: 2 })
+    expect(sharedState.drawnSelection).toBeUndefined()
+    g2.view.dispose()
+
+    // 3. Un-transpose: mount normal grid with sharedState -> must paint and copy row 3 (NOT stale row 10)!
+    const g3 = mountGrid({ rows: 20, columns: cols, state: sharedState })
+    await g3.frame()
+    expect(sharedState.drawnSelection?.active).toEqual({ row: 3, column: 0 })
+    const viewLayout = buildColumnViewLayout(5, sharedState.columnLayout)
+    expect(copyPlanForLayout(sharedState.drawnSelection!, viewLayout).parts).toEqual([{ rows: [[3, 3]], columns: [[2, 2]] }])
+  })
+
+  it('notifies via onHiddenMatch and ResultsService.hiddenMatch when Find Next lands in a user-hidden column and clears on visible match', async () => {
+    const cols = [makeColumn('Id', 'int'), makeColumn('Secret', 'nvarchar'), makeColumn('Total', 'money')]
+    const onHiddenMatch = vi.fn()
+    const g = mountGrid({ rows: 5, columns: cols, widths: [100, 100, 100], state: { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, widths: Float64Array.from([100, 100, 100]), columnLayout: { pinned: [], hidden: [1] } }, onHiddenMatch })
+    await g.frame()
+
+    // Cell match in hidden column 1.
+    g.view.setMarks({ handle: g.handle, cells: new Set(), current: { row: 2, column: 1 }, columns: new Uint8Array(3) })
+    expect(g.view.revealMark(true)).toBe(true)
+    expect(onHiddenMatch).toHaveBeenLastCalledWith(1)
+
+    // Column-header match on hidden column 1.
+    g.view.setMarks({ handle: g.handle, cells: new Set(), columns: Uint8Array.from([0, 1, 0]), currentColumn: 1 })
+    expect(g.view.revealMark(true)).toBe(true)
+    expect(onHiddenMatch).toHaveBeenCalledTimes(2)
+    expect(onHiddenMatch).toHaveBeenLastCalledWith(1)
+
+    // ResultsService.hiddenMatch publishes the notice naming the hidden column, and clearHiddenMatchNotice clears only hidden-match notices.
+    const f = workbenchFixture()
+    cleanup.add(f.dispose)
+    const tab = f.documents.create('find.sql', 'SELECT 1', 'master')
+    const set = resultDescriptor(1, { index: 0, columns: cols, rowsRead: 5, rowsStored: 5, rowsAvailable: 5 })
+    f.results.begin(tab.id, 'q1')
+    f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: set })
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf([set]) })
+    const key = f.results.getSnapshot()[tab.id].sets[0].key
+    f.results.hiddenMatch(tab.id, key, 1)
+    await new Promise(done => setTimeout(done, 40))
+    expect(f.results.getSnapshot()[tab.id].jobNotice).toBe(hiddenMatchText('Secret'))
+    f.results.clearHiddenMatchNotice(tab.id)
+    await new Promise(done => setTimeout(done, 40))
+    expect(f.results.getSnapshot()[tab.id].jobNotice).toBe('')
+    // Unrelated job notice is NOT cleared by clearHiddenMatchNotice.
+    f.results.notify(tab.id, 'Saved 5 rows.')
+    await new Promise(done => setTimeout(done, 40))
+    f.results.clearHiddenMatchNotice(tab.id)
+    await new Promise(done => setTimeout(done, 40))
+    expect(f.results.getSnapshot()[tab.id].jobNotice).toBe('Saved 5 rows.')
+  })
+
+  it('carries columnLayout (pins, hidden columns, and order) across Pivot and combined rebuilds via carriedState', () => {
+    // Old columns: [0: Region, 1: Q1, 2: Q2, 3: Total], user pinned Total (3), hid Q1 (1), reordered [0, 2, 1, 3].
+    const prev: GridViewState = {
+      topRow: 10, virtualTop: 220, scrollLeft: 40, sized: true,
+      columnLayout: { pinned: [3], hidden: [1], order: [0, 2, 1, 3] }
+    }
+    // Rebuilt columns: [0: Region, 1: Q1, 2: Q2, 3: Q3 (new), 4: Total] => moved { 0->0, 1->1, 2->2, 3->4 }.
+    const moved = new Map<number, number>([[0, 0], [1, 1], [2, 2], [3, 4]])
+    const carried = carriedState(prev, moved, 5, 5)
+    expect(carried.columnLayout).toEqual({ pinned: [4], hidden: [1], order: [0, 2, 1, 4, 3] })
+
+    // Protocol hidden suffix columns (visibleColumns = 3, total columns = 5) are excluded from carried columnLayout.
+    const carriedWithSuffix = carriedState({ topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, columnLayout: { pinned: [1], hidden: [2] } }, new Map([[0, 0], [1, 1], [2, 2]]), 5, 3)
+    expect(carriedWithSuffix.columnLayout).toEqual({ pinned: [1], hidden: [2] })
+  })
+
+  it('preserves Select All across >64 alternating hidden runs without truncation and copies only visible columns cleanly', async () => {
+    const total = 300
+    const cols = Array.from({ length: total }, (_, i) => makeColumn(`c${i}`, 'int'))
+    // Hide every odd column => 150 visible columns in 150 disjoint runs (> 64 selectionBlocks cap!).
+    const oddHidden = Array.from({ length: 150 }, (_, i) => i * 2 + 1)
+    const view = buildColumnViewLayout(total, { pinned: [], hidden: oddHidden })
+    const allDrawn: GridSelection = { entry: 'e1', active: { row: 0, column: 0 }, blocks: [{ kind: 'all', anchor: { row: 0, column: 0 }, focus: { row: 0, column: 0 } }] }
+    const mapped = mapSelectionToDescriptor(allDrawn, view)
+    // Descriptor selection keeps whole-grid kind 'all' (never truncated to 64 columns blocks!).
+    expect(mapped.blocks).toHaveLength(1)
+    expect(mapped.blocks[0].kind).toBe('all')
+    const visibleSelected = filterHiddenColumns(selectedColumns(mapped, total), oddHidden)
+    expect(visibleSelected.size).toBe(150)
+    for (let i = 0; i < total; i++) expect(visibleSelected.has(i)).toBe(i % 2 === 0)
+
+    // With <= 64 disjoint runs (e.g. 300 columns with 10 hidden columns), Ctrl+A then Ctrl+C copies ALL 290 visible columns cleanly.
+    const f = workbenchFixture()
+    cleanup.add(f.dispose)
+    const tab = f.documents.create('selall.sql', 'SELECT 1', 'master')
+    const set = resultDescriptor(1, { index: 0, columns: cols, rowsRead: 2, rowsStored: 2, rowsAvailable: 2 })
+    f.results.begin(tab.id, 'q1')
+    f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: set })
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf([set]) })
+    const key = f.results.getSnapshot()[tab.id].sets[0].key
+    const hiddenTen = [5, 15, 25, 35, 45, 55, 65, 75, 85, 95]
+    f.results.setColumnLayout(tab.id, key, { pinned: [0], hidden: hiddenTen })
+    f.results.selectAll(tab.id, key)
+    const copySpy = vi.spyOn(f.api, 'copyResults')
+    const err = await f.results.copy(tab.id, key, false)
+    expect(err).toBeUndefined()
+    expect(copySpy).toHaveBeenCalledTimes(1)
+    const copiedCols = copySpy.mock.calls[0][0].parts[0].columns.reduce((sum, [a, b]) => sum + (b - a + 1), 0)
+    expect(copiedCols).toBe(290)
+    for (const h of hiddenTen) {
+      expect(copySpy.mock.calls[0][0].parts[0].columns.some(([a, b]) => h >= a && h <= b)).toBe(false)
+    }
+  })
+
+  it('restores a preset state.columnLayout directly from GridView constructor (tab-switch restore path)', async () => {
+    const cols = Array.from({ length: 6 }, (_, i) => makeColumn(`col_${i}`))
+    const presetState: GridViewState = {
+      topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true,
+      widths: Float64Array.from(cols.map(() => 100)),
+      columnLayout: { pinned: [2, 0], hidden: [1] }
+    }
+    const g = mountGrid({ rows: 10, columns: cols, state: presetState })
+    await g.frame()
+
+    expect(g.root.classList.contains('has-pin')).toBe(true)
+    const pinnedHeaders = g.shown('.rg-head-pin .rg-ch')
+    expect(pinnedHeaders.map(h => h.querySelector('.rg-cn')?.textContent)).toEqual(['col_2', 'col_0'])
+    const scrollHeaders = g.shown('.rg-head > .rg-ch')
+      .sort((a, b) => Number(a.getAttribute('aria-colindex')) - Number(b.getAttribute('aria-colindex')))
+    expect(scrollHeaders.map(h => h.querySelector('.rg-cn')?.textContent)).toEqual(['col_3', 'col_4', 'col_5'])
+    // aria-colcount reflects 5 visible data columns + 1 row-header column = 6.
+    expect(g.root.getAttribute('aria-colcount')).toBe('6')
+    const row0 = g.root.querySelector<HTMLElement>('[role="row"][aria-rowindex="2"]')!
+    const pinnedRow0Cells = [...row0.querySelectorAll<HTMLElement>('.rg-pin-row [role="gridcell"]')].filter(c => c.style.display !== 'none')
+    expect(pinnedRow0Cells.map(c => c.textContent)).toEqual(['0:2', '0:0'])
   })
 })

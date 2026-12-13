@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { CommandId } from '../../../shared/commands/catalog'
 import type { ViewSortMode } from '../../../shared/contracts'
@@ -7,7 +7,7 @@ import { useCommandEnabled } from '../core/useCommand'
 import { observeResize, windows } from '../core/windows'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { columnTitle } from '../grid/selection'
-import { buildColumnViewLayout, isDefaultColumnLayout } from '../grid/column-layout'
+import { isDefaultColumnLayout } from '../grid/column-layout'
 import { visibleColumnCount } from '../grid/hidden-columns'
 import ColumnPickerPopover, { columnPickerRequests } from '../grid/ColumnPickerPopover'
 import type { WhitespaceMode } from '../grid/whitespace'
@@ -559,14 +559,16 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const activeEntry = !gridDisabled ? selectedEntry(tab) : undefined
   const activeTotalCols = activeEntry ? visibleColumnCount(activeEntry.descriptor) : 0
   const activeColLayout = activeEntry ? results.columnLayout(tabId, activeEntry.key) : undefined
-  const activeColView = activeEntry && activeTotalCols > 0 ? buildColumnViewLayout(activeTotalCols, activeColLayout) : undefined
   const columnsDisabled = gridDisabled || !!turned || !activeEntry || activeTotalCols === 0
   const columnsModified = !columnsDisabled && !!activeColLayout && !isDefaultColumnLayout(activeColLayout, activeTotalCols)
-  const columnsBadge = columnsModified && activeColView
-    ? (activeColView.hiddenCount > 0 ? `${activeColView.visibleCount}/${activeTotalCols}` : activeColView.pinnedCount > 0 ? `${activeColView.pinnedCount} pinned` : 'Reordered')
+  const activeHiddenCount = columnsModified && activeColLayout ? activeColLayout.hidden.length : 0
+  const activePinnedCount = columnsModified && activeColLayout ? activeColLayout.pinned.length : 0
+  const activeVisibleCount = Math.max(0, activeTotalCols - activeHiddenCount)
+  const columnsBadge = columnsModified
+    ? (activeHiddenCount > 0 ? `${activeVisibleCount}/${activeTotalCols}` : activePinnedCount > 0 ? `${activePinnedCount} pinned` : 'Reordered')
     : ''
-  const columnsAriaLabel = columnsModified && activeColView
-    ? `Columns (${activeColView.visibleCount}/${activeTotalCols}${activeColView.pinnedCount > 0 ? `, ${activeColView.pinnedCount} pinned` : ''})`
+  const columnsAriaLabel = columnsModified
+    ? `Columns (${activeVisibleCount}/${activeTotalCols}${activePinnedCount > 0 ? `, ${activePinnedCount} pinned` : ''})`
     : 'Columns'
   const pickerEntry = columnsOpen ? entryOf(tab?.sets, columnsOpen.entryKey) : undefined
   const pickerTransposed = pickerEntry ? results.orientation(tabId, pickerEntry.key).transposed : false
@@ -589,10 +591,27 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     const sub = columnPickerRequests.subscribe(id => { if (id === tabId) consume() })
     return () => sub.dispose()
   }, [tabId, results])
-  const pickerCols = pickerValid && pickerEntry ? pickerEntry.descriptor.columns.slice(0, visibleColumnCount(pickerEntry.descriptor)) : undefined
-  const pickerLayout = pickerValid && pickerEntry ? results.columnLayout(tabId, pickerEntry.key) : undefined
-  const pickerGridState = pickerValid && pickerEntry ? results.gridState(tabId, pickerEntry.key) : undefined
-  const pickerMetrics = pickerValid && pickerEntry ? results.pinMetrics(tabId, pickerEntry.key) : undefined
+  const pickerEntryKey = pickerValid && pickerEntry ? pickerEntry.key : undefined
+  const pickerDescriptor = pickerValid && pickerEntry ? pickerEntry.descriptor : undefined
+  const pickerCols = useMemo(
+    () => pickerDescriptor ? pickerDescriptor.columns.slice(0, visibleColumnCount(pickerDescriptor)) : undefined,
+    [pickerDescriptor]
+  )
+  const pickerLayout = pickerEntryKey ? results.columnLayout(tabId, pickerEntryKey) : undefined
+  const pickerGridState = pickerEntryKey ? results.gridState(tabId, pickerEntryKey) : undefined
+  const pickerMetrics = pickerEntryKey ? results.pinMetrics(tabId, pickerEntryKey) : undefined
+  const pickerAnchor = columnsOpen?.anchor ?? columnsBtnRef.current
+  const onPickerToggleVisible = useCallback((col: number) => { if (pickerEntryKey) results.toggleColumnVisibility(tabId, pickerEntryKey, col) }, [results, tabId, pickerEntryKey])
+  const onPickerTogglePin = useCallback((col: number) => pickerEntryKey ? results.togglePinColumn(tabId, pickerEntryKey, col) : undefined, [results, tabId, pickerEntryKey])
+  const onPickerMove = useCallback((col: number, dir: -1 | 1) => { if (pickerEntryKey) results.moveColumn(tabId, pickerEntryKey, col, dir) }, [results, tabId, pickerEntryKey])
+  const onPickerJump = useCallback((col: number) => { if (pickerEntryKey) results.jumpToColumn(tabId, pickerEntryKey, col) }, [results, tabId, pickerEntryKey])
+  const onPickerShowAll = useCallback(() => { if (pickerEntryKey) results.showAllColumns(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey])
+  const onPickerUnpinAll = useCallback(() => { if (pickerEntryKey) results.unpinAllColumns(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey])
+  const onPickerResetOrder = useCallback(() => { if (pickerEntryKey) results.resetColumnOrder(tabId, pickerEntryKey) }, [results, tabId, pickerEntryKey])
+  const onPickerClose = useCallback((restoreFocus?: boolean) => {
+    setColumnsOpen(null)
+    if (restoreFocus) pickerAnchor?.focus({ preventScroll: true })
+  }, [pickerAnchor])
   // Off (or Value) runs the command of the choice that is on, which turns it off.
   const choose = <T,>(choices: readonly Choice<T>[], current: T, mode: T) => {
     if (mode === current) return
@@ -674,18 +693,15 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         widths={pickerGridState?.widths}
         viewportWidth={pickerMetrics?.viewportWidth}
         rowHeader={pickerMetrics?.rowHeader}
-        anchor={columnsOpen?.anchor ?? columnsBtnRef.current}
-        onToggleVisible={col => { results.toggleColumnVisibility(tabId, pickerEntry.key, col) }}
-        onTogglePin={col => results.togglePinColumn(tabId, pickerEntry.key, col)}
-        onMove={(col, dir) => { results.moveColumn(tabId, pickerEntry.key, col, dir) }}
-        onJump={col => { results.jumpToColumn(tabId, pickerEntry.key, col) }}
-        onShowAll={() => { results.showAllColumns(tabId, pickerEntry.key) }}
-        onUnpinAll={() => { results.unpinAllColumns(tabId, pickerEntry.key) }}
-        onResetOrder={() => { results.resetColumnOrder(tabId, pickerEntry.key) }}
-        onClose={restoreFocus => {
-          setColumnsOpen(null)
-          if (restoreFocus) (columnsOpen?.anchor ?? columnsBtnRef.current)?.focus({ preventScroll: true })
-        }}
+        anchor={pickerAnchor}
+        onToggleVisible={onPickerToggleVisible}
+        onTogglePin={onPickerTogglePin}
+        onMove={onPickerMove}
+        onJump={onPickerJump}
+        onShowAll={onPickerShowAll}
+        onUnpinAll={onPickerUnpinAll}
+        onResetOrder={onPickerResetOrder}
+        onClose={onPickerClose}
       />
     )}
   </div>

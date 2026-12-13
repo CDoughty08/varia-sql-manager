@@ -38,6 +38,9 @@ function panelServices(results: object, compared?: object) {
   Object.assign(results, {
     selections: { subscribe: (listener: () => void) => { listeners.selection.add(listener); return () => listeners.selection.delete(listener) }, getSnapshot: () => revision },
     selection: (_tab: string, key: string) => selection?.entry === key ? selection : undefined,
+    columnLayouts: { subscribe: () => () => {}, getSnapshot: () => 0 },
+    columnLayout: () => undefined,
+    orientation: () => ({ transposed: false }),
     selectColumn
   })
   const profilePeek = new ProfilePeekService({ gestures: gesturesFor('win32'), timers: timers.timers })

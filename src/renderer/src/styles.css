@@ -1828,7 +1828,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .column-picker-action:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; transition: none; }
 .column-picker-list { display: flex; flex-direction: column; max-height: 280px; overflow: auto; overscroll-behavior: contain; padding: 2px 0; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); }
 .column-picker-empty { padding: var(--varia-space-3) var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: center; }
-.column-picker-row { display: flex; align-items: center; gap: var(--varia-space-1); min-height: var(--varia-row); padding: 1px var(--varia-space-2); }
+.column-picker-row { display: flex; flex: none; align-items: center; gap: var(--varia-space-1); height: calc(var(--varia-row) + 2px); box-sizing: border-box; padding: 1px var(--varia-space-2); }
 .column-picker-row:hover { background: var(--varia-list-hoverBackground); }
 .column-picker-row.is-hidden .column-picker-name { color: var(--varia-descriptionForeground); text-decoration: line-through; }
 .column-picker-check { flex: none; margin: 0; }
