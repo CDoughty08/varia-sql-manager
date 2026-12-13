@@ -713,7 +713,7 @@ Messages).
 
   Every billed path asks through these same prompts with the same threshold: Execute, Job History's Re-run, a windowed
   result's sort, filter, value list and sample, Script As › CREATE and the on-demand definitions of Peek and Properties,
-  and the Search Objects index's billed build (`BigQueryCostService.prompts`).
+  Compare With… for tables and external tables, and the Search Objects index's billed build (`BigQueryCostService.prompts`).
 
   One prompt shows at a time: another tab's waits its turn, so an answer always goes to the query it was shown for, and
   one that the answer before it made moot (Don't ask again) is not shown; the incomplete-estimate warning it was
@@ -808,6 +808,11 @@ Script As serves BigQuery's tables, snapshots, views, materialized views, extern
   in the dataset's location under the connection's maximum bytes billed, else the one the prompts set. The object's name is a
   query parameter. No DDL ever runs.
 - A new query window opens on the object's dataset when it is in the billing project.
+- **Compare With…** (`explorer.compareWith`, from Object Explorer, Search Objects, or the Command Palette) reads BigQuery
+  views, materialized views, and routines through free `bigquery.properties` metadata (`tables.get` / `routines.get`,
+  0 bytes billed) and marks them with a **Free metadata** pill. For BigQuery tables and external tables, Compare With…
+  runs a free `estimateOnly` dry run first and applies the same shared cost prompts and cap as Execute and Script As
+  (Cost, above) before executing any billed `INFORMATION_SCHEMA` DDL query (both on initial open and on Refresh).
 
 ### Properties
 

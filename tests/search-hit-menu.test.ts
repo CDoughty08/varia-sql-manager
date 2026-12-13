@@ -50,12 +50,13 @@ describe('a Search Objects result\'s context menu', () => {
     // Script Table as greys the verbs a table does not support, as Object Explorer's own menu does.
     expect(menu(table)).toEqual(['Reveal in Object Explorer', '---', 'Select Top 1000 Rows', '---', 'Script Table as >', '  CREATE To >', '  ALTER To > (disabled)', '  CREATE OR ALTER To > (disabled)',
       '  DROP To >', '  DROP And CREATE To >', '  ---', '  SELECT To >', '  INSERT To >', '  UPDATE To >', '  DELETE To >', '  ---', '  EXECUTE To > (disabled)',
+      'Compare With…',
       '---', 'Copy >', '  Name', '  Schema-Qualified Name', '  Fully Qualified Name', '  ---', '  Bracketed Name'])
     // The index reports a module's subtype: a T-SQL procedure offers Modify; a CLR one cannot be altered.
     expect(menu(procedure, { subtype: 'sql' }).slice(0, 5)).toEqual(['Reveal in Object Explorer', '---', 'Modify', '---', 'Script Stored Procedure as >'])
     expect(menu(procedure, { subtype: 'clr' })).not.toContain('Modify')
     // A login has no schema, so Copy offers its name and bracketed name only; it never offers Rename or Delete here.
-    expect(menu(login)).toEqual(['Reveal in Object Explorer', '---', 'Script Login as >', '  CREATE To >', '  DROP To >', '  DROP And CREATE To >', '---', 'Copy >', '  Name', '  ---', '  Bracketed Name'])
+    expect(menu(login)).toEqual(['Reveal in Object Explorer', '---', 'Script Login as >', '  CREATE To >', '  DROP To >', '  DROP And CREATE To >', 'Compare With…', '---', 'Copy >', '  Name', '  ---', '  Bracketed Name'])
   })
 
   it('offers a BigQuery result Script As and its backtick-quoted full name, not a bracketed one', async () => {

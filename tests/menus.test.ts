@@ -447,7 +447,7 @@ describe('menu state', () => {
       'output.compareNextDifference', 'output.comparePreviousDifference', 'output.compareGoToPossibleMatch',
       // Stepping through the results' tabs: keys, the tabs' own arrow keys and the palette; Window › Go to Result… lists them.
       'output.nextResult', 'output.previousResult', 'output.nextResultView', 'output.previousResultView',
-      'explorer.newMultiServerQuery', 'explorer.newCrossEngineQuery', 'explorer.refreshSelected', 'explorer.clearMultiSelect', 'explorer.disconnectSelected', 'explorer.selectAllSqlServers', 'explorer.selectAllBigQueryProjects', 'explorer.toggleMultiSelect',
+      'explorer.newMultiServerQuery', 'explorer.newCrossEngineQuery', 'explorer.refreshSelected', 'explorer.clearMultiSelect', 'explorer.disconnectSelected', 'explorer.selectAllSqlServers', 'explorer.selectAllBigQueryProjects', 'explorer.toggleMultiSelect', 'explorer.compareWith',
       'explorer.pinObject', 'explorer.unpinObject', 'explorer.clearPinnedObjects', 'explorer.groupConnectionsByFolder', 'explorer.connectFolder', 'explorer.disconnectFolder',
       // Line and multi-cursor commands available from the F1 command palette (and Shortcuts) without crowding Edit › Advanced.
       'edit.deleteLines', 'edit.duplicateSelection', 'edit.insertLineAbove', 'edit.insertLineBelow', 'edit.joinLines', 'edit.sortLinesAscending', 'edit.sortLinesDescending', 'edit.removeDuplicateLines', 'edit.trimTrailingWhitespace', 'edit.moveSelectionToNextMatch', 'edit.addCursorAbove', 'edit.addCursorBelow', 'edit.addCursorsToLineEnds',

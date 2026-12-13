@@ -20,6 +20,7 @@ import type { Workbench } from '../core/workbench'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import CrossEngineEditor from '../CrossEngineEditor'
 import TableDesigner from '../designer/TableDesigner'
+import ObjectDiffDocument from '../diff/ObjectDiffDocument'
 import { documentInfo, documentKind, isCustomKind, isTextDocument, type QueryTab } from '../documents'
 import BigQueryPropertiesTab from '../explorer/BigQueryPropertiesTab'
 import PeekTab from '../explorer/PeekTab'
@@ -128,6 +129,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'ssisCatalogProperties' && <CatalogProperties documentId={id} />}
     {kind === 'activityMonitor' && <ActivityMonitor documentId={id} />}
     {kind === 'objectSearch' && <ObjectSearch documentId={id} />}
+    {kind === 'objectDiff' && <ObjectDiffDocument documentId={id} />}
     {kind === 'queryHistory' && <QueryHistoryPanel documentId={id} />}
     {kind === 'peek' && <PeekTab documentId={id} />}
     {kind === 'bigQueryProperties' && <BigQueryPropertiesTab documentId={id} />}

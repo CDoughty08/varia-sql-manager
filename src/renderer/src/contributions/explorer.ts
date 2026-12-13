@@ -32,9 +32,9 @@ const bigQueryPrincipalOf = (connection: LiveConnection | undefined): string | u
  * on a server that is still connected (not lost with a backend restart, even when the backend restarted while the menu
  * was open or the command was waiting).
  */
-export function explorerContribution({ commands, documents, connections, explorer, explorerPins, connectionFolders, explorerStatus, settings, peek, peekTabs, dependencies, queries, bigQueryProperties, objectSearch, quickInput, bigQueryStarred, disconnectCoordinator, startupReconnect, backend, notifications, targets }: Pick<Workbench, 'commands' | 'documents' | 'connections' | 'explorer'>
+export function explorerContribution({ commands, documents, connections, explorer, explorerPins, connectionFolders, explorerStatus, settings, peek, peekTabs, dependencies, queries, bigQueryProperties, objectDiff, objectSearch, quickInput, bigQueryStarred, disconnectCoordinator, startupReconnect, backend, notifications, targets }: Pick<Workbench, 'commands' | 'documents' | 'connections' | 'explorer'>
   & { explorerPins?: Pick<Workbench['explorerPins'], 'pin' | 'unpin' | 'clearServer' | 'isPinned' | 'pinsFor'>; connectionFolders?: Pick<Workbench['connectionFolders'], 'getSnapshot'> }
-  & { queries?: Pick<Workbench['queries'], 'execute'>; bigQueryProperties?: Pick<Workbench['bigQueryProperties'], 'canOpen' | 'open'> }
+  & { queries?: Pick<Workbench['queries'], 'execute'>; bigQueryProperties?: Pick<Workbench['bigQueryProperties'], 'canOpen' | 'open'>; objectDiff?: Pick<Workbench['objectDiff'], 'canCompare' | 'pickAndCompare'> }
   & { objectSearch?: Pick<Workbench['objectSearch'], 'refreshNode'> & Partial<Pick<Workbench['objectSearch'], 'refreshBigQuery'>> }
   & { quickInput?: Pick<Workbench['quickInput'], 'show' | 'setAnswer' | 'hide' | 'setMessage'>; bigQueryStarred?: Pick<Workbench['bigQueryStarred'], 'starredFor' | 'isStarred' | 'setStarred'> }
   & { disconnectCoordinator?: Pick<Workbench['disconnectCoordinator'], 'disconnectMany'>; startupReconnect?: Pick<Workbench['startupReconnect'], 'reconnectTargets' | 'cancel'>; backend?: Pick<Workbench['backend'], 'getSnapshot'>; notifications?: Pick<Workbench['notifications'], 'notify'>; targets?: Pick<Workbench['targets'], 'rememberConnection' | 'attachTarget' | 'coalesceTarget'> }
@@ -380,6 +380,17 @@ export function explorerContribution({ commands, documents, connections, explore
     commands.register('explorer.bigQueryProperties', {
       when: args => !!bigQueryProperties?.canOpen(nodeOf(args)) && live(nodeOf(args)),
       run: args => { bigQueryProperties?.open(nodeOf(args)) }
+    }),
+    // 1-Click Object / Schema Diff across connected servers/databases (QOL-14).
+    commands.register('explorer.compareWith', {
+      when: args => {
+        const target = args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
+        return !!objectDiff?.canCompare(target)
+      },
+      run: args => {
+        const target = args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
+        objectDiff?.pickAndCompare(target)
+      }
     }),
     // Star a Project…: lists accessible projects on the BigQuery handle AND accepts typing any valid project ID (e.g. bigquery-public-data).
     commands.register('bigquery.starProjectPrompt', {

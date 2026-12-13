@@ -81,6 +81,7 @@ import { ResultSelectionService } from '../services/result-selection'
 import { PeekService } from '../explorer/PeekService'
 import { PeekTabService } from '../explorer/PeekTabService'
 import { BigQueryPropertiesService } from '../explorer/BigQueryPropertiesService'
+import { ObjectDiffService } from '../diff/ObjectDiffService'
 import { InspectorService } from '../services/inspector'
 import { inspectorContribution } from '../contributions/inspector'
 import type { ThemeService } from '../services/theme'
@@ -321,6 +322,8 @@ export interface Workbench extends Disposable {
   /** Peek promoted to document tabs: each tab's view. */
   readonly peekTabs: PeekTabService
   readonly bigQueryProperties: BigQueryPropertiesService
+  /** In-workbench 1-Click Object / Schema Diff across connected servers (QOL-14). */
+  readonly objectDiff: ObjectDiffService
   /** Shared ObjectInspectorFrame state: per-surface Vitals persistence, modifier-hold badge state and focused Ctrl+1-9 routing. */
   readonly inspector: InspectorService
   /** The column profile's Ctrl+hover peek at the selected columns: the tab whose panel peeks. */
@@ -889,6 +892,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ;(root?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? root?.querySelector<HTMLElement>('button'))?.focus()
     })
   })
+  const objectDiff = new ObjectDiffService({
+    api, documents, connections, quickInput, scriptingOptions, notifications,
+    billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-object-diff="${CSS.escape(id)}"]`)
+      root?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+    }),
+    focusQueryEditor: () => focusLater(() => documents.focusActive())
+  })
   const peekTabs = new PeekTabService({
     peek, documents, connections, targetIdOf, tableProperties, bigQueryProperties,
     focus: id => focusLater(() => findInWindows(`[data-peek-tab="${CSS.escape(id)}"] [role="tab"][aria-selected="true"]`)?.focus())
@@ -1177,6 +1189,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     peek,
     peekTabs,
     bigQueryProperties,
+    objectDiff,
     inspector,
     profilePeek,
     editorPeek,
@@ -1275,6 +1288,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       peekTabs.dispose()
       tableProperties.dispose()
       bigQueryProperties.dispose()
+      objectDiff.dispose()
       inspector.dispose()
       results.dispose()
       resultMemory.dispose()

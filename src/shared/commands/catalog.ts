@@ -722,6 +722,15 @@ export const commandCatalog = {
     title: 'Script As…', category: 'Object Explorer', icon: 'file-code', keywords: ['script', 'create', 'alter', 'drop', 'select', 'insert', 'update', 'delete', 'execute'], methods: ['scripting.script'], providers: both,
     precondition: "backendReady && explorerScriptTitle != ''", unavailableHint: scriptUnavailableHint
   },
+  // 1-Click Object / Schema Diff across connected servers and databases (QOL-14).
+  'explorer.compareWith': {
+    title: 'Compare With…', category: 'Object Explorer', icon: 'git-compare', keywords: ['compare', 'diff', 'schema', 'object', 'ddl', 'server', 'database'], methods: ['scripting.script'], providers: both,
+    precondition: "backendReady && explorerScriptCreate == 'enabled'", unavailableHint: 'Select a scriptable object in Object Explorer to compare.',
+    menus: [
+      { menu: 'explorer.context', group: '2_script', order: 3, mnemonic: 'c', when: "explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost" },
+      { menu: 'search.hit.context', group: '2_script', order: 2, mnemonic: 'm', when: "explorerScriptCreate == 'enabled'" }
+    ]
+  },
   // SSMS's Modify: ALTER to a new query window, for modules and triggers.
   'explorer.modify': {
     title: 'Modify', category: 'Object Explorer', icon: 'edit', precondition: "backendReady && explorerSelectionModifiable && explorerScriptAlter == 'enabled' && !documentBusy",

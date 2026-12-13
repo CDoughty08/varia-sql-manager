@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (652)
+## Commands (653)
 
 ### File
 
@@ -416,6 +416,7 @@ keys it uses are listed below.
 | Script as EXECUTE to File… (not in the palette) | `explorer.scriptExecuteToFile` | — | — | — | `backendReady && explorerScriptExecute == 'enabled' && !documentBusy` | Object Explorer context menu › Script … as › EXECUTE To › File… |
 | Script as EXECUTE to Clipboard (not in the palette) | `explorer.scriptExecuteToClipboard` | — | — | — | `backendReady && explorerScriptExecute == 'enabled'` | Object Explorer context menu › Script … as › EXECUTE To › Clipboard |
 | Script As… | `explorer.scriptAs` | — | — | — | `backendReady && explorerScriptTitle != ''` | — |
+| Compare With… | `explorer.compareWith` | — | — | — | `backendReady && explorerScriptCreate == 'enabled'` | Object Explorer context menu › Compare With…; Search Objects result context menu › Compare With… |
 | Modify | `explorer.modify` | — | — | — | `backendReady && explorerSelectionModifiable && explorerScriptAlter == 'enabled' && !documentBusy` | Object Explorer context menu › Modify; Search Objects result context menu › Modify |
 | Cancel Scripting | `explorer.cancelScripting` | — | — | — | `scriptingRunning` | — |
 | Peek | `explorer.peek` | Alt+F12 (`activePanel == 'explorer' && !inputFocus && !searchHitsFocus`), Space (`explorerFocus && !textInputFocus && !explorerTypeAhead && !explorerServerFocus`) | Alt+F12 (`activePanel == 'explorer' && !inputFocus && !searchHitsFocus`), Space (`explorerFocus && !textInputFocus && !explorerTypeAhead && !explorerServerFocus`) | ⌥F12 (`activePanel == 'explorer' && !inputFocus && !searchHitsFocus`), Space (`explorerFocus && !textInputFocus && !explorerTypeAhead && !explorerServerFocus`) | `backendReady && explorerSelectionPeekable` | Object Explorer context menu › Peek |
@@ -1083,6 +1084,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
+| `2_script` | **C**ompare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost` |
 | `2_service` | **S**tart | `explorer.startAgent` | `explorerActionStartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | S**t**op | `explorer.stopAgent` | `explorerActionStopAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | R**e**start | `explorer.restartAgent` | `explorerActionRestartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
@@ -1554,6 +1556,7 @@ Right-click a Search Objects result (in the Search Objects tab or Object Explore
 | `1_query` | Select Top 1000 Ro**w**s | `explorer.selectTopRows` | `explorerActionSelectTop != ''` |
 | `1_query` | Modif**y** | `explorer.modify` | `explorerSelectionModifiable` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != ''` |
+| `2_script` | Co**m**pare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled'` |
 | `5_copy` | **C**opy › | Submenu: Search Objects result context menu › Copy | Always |
 
 #### Search Objects result context menu › Copy

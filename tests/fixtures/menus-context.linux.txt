@@ -214,6 +214,7 @@ explorer.context, for a database
       &New Query Editor Window  -++-
       &File…  -++-
       C&lipboard  -+++
+  &Compare With…  -+++
   ---
   &Tasks >
     &Detach…  -+++
@@ -298,6 +299,7 @@ explorer.context, for a table
       &File…  ----
       C&lipboard  ----
   View &Dependencies  ----
+  &Compare With…  -+++
   ---
   Copy N&ame  -+++
   ---
@@ -355,6 +357,7 @@ explorer.context, for a pinnable table
       &File…  ----
       C&lipboard  ----
   View &Dependencies  ----
+  &Compare With…  -+++
   ---
   Copy N&ame  -+++
   ---
@@ -414,6 +417,7 @@ explorer.context, for a pinned table
       &File…  ----
       C&lipboard  ----
   View &Dependencies  ----
+  &Compare With…  -+++
   ---
   Copy N&ame  -+++
   ---
@@ -460,6 +464,7 @@ explorer.context, for a login
       &New Query Editor Window  -++-
       &File…  -++-
       C&lipboard  -+++
+  &Compare With…  -+++
   ---
   Copy N&ame  -+++
   ---
@@ -503,6 +508,7 @@ explorer.context, for a SQL Server Agent job
       &New Query Editor Window  -++-
       &File…  -++-
       C&lipboard  -+++
+  &Compare With…  -+++
   ---
   Copy N&ame  -+++
   ---

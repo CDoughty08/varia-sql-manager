@@ -253,3 +253,21 @@ details confirmation still decides whether an existing target adopts it). Reset 
 - Database-management changes update the remembered initial database without moving other queries' databases or
   replacing SQL sessions.
 - An uncertain or cancelled administrative outcome requires fresh authentication instead of reusing unverified settings.
+
+## Comparing objects across servers
+
+Right-click any scriptable object in Object Explorer or a Search Objects result and choose **Compare With…** (or run
+`Object Explorer: Compare With…` from the Command Palette) to diff its DDL against another object in an in-workbench
+Monaco Diff Editor tab:
+
+- **Smart Quick-Picker:** Defaults to matching objects with the same name on other connected servers and databases using
+  the Search Objects index (`language.lookup`), prioritizing other connected servers first. Type any name to search and
+  compare against any other scriptable object across connected servers or databases.
+- **Diff toolbar & headers:** Both sides display their server name, environment tag, database or project/dataset, and
+  qualified object name. Toolbar actions offer **Swap Sides**, **Open Left in Query**, **Open Right in Query**,
+  **Ignore Whitespace**, **Side-by-Side / Inline**, **Refresh**, and **Copy Diff** (unified diff to clipboard).
+- **BigQuery cost protection:** BigQuery views, materialized views, and routines load definitions from free
+  `bigquery.properties` metadata (`tables.get` / `routines.get`, 0 bytes billed) and display a **Free metadata** pill.
+  BigQuery tables and external tables run a free dry-run estimate first and pass through Varia's shared BigQuery cost
+  prompts and maximum bytes billed cap before executing any billed `INFORMATION_SCHEMA` DDL query (both on initial open
+  and on Refresh).
