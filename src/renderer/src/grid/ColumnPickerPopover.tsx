@@ -67,7 +67,7 @@ const popoverMargin = 8
 
 /** Formats the picker header summary badge (e.g. "12 / 48 visible · 2 pinned"). */
 export function columnPickerSummary(visibleCount: number, totalCount: number, pinnedCount: number): string {
-  const parts: string[] = [`${visibleCount} / ${totalCount} visible`]
+  const parts: string[] = [[`${visibleCount} / ${totalCount}`, 'visible'].join(' ')]
   if (pinnedCount > 0) parts.push(`${pinnedCount} pinned`)
   return parts.join(' · ')
 }
