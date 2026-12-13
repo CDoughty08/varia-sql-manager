@@ -373,7 +373,11 @@ from start to exit:
 - **UI:** `scripts/*-smoke.mjs` drive the real app through Playwright's Electron API. Suites and the Electron benches find
   surfaces by ARIA role and accessible name through `scripts/fixtures/ui.mjs`, the only place that names Varia's classes
   (for parts with no role; `tests/smoke-selectors.test.ts`), so markup changes update ui.mjs and keep roles and names
-  stable. The connections suite's `scripts/fixtures/connection-lifecycle.mjs` drives main's real request and credential
+  stable. Capture `documentTabId(tab)` before switching queries. Use `editorGroupForDocument(window, { id })` to find the
+  group showing it, even with duplicate tab names. Pass `outputPane(window, { panel: 'results', documentId: id })` to
+  `resultGrid`, `outputStatus` and the sizing helpers in `scripts/fixtures/results-pane.mjs`. The shared output dock can
+  live in a different window from the query. Find read-only output editors inside `cellPreview` or `messages`.
+  The connections suite's `scripts/fixtures/connection-lifecycle.mjs` drives main's real request and credential
   owners against an isolated fake backend and test cipher, with sample secrets that are never real credentials.
 - **Performance:** `tests/bench/*.bench.ts`, `scripts/ipc-bench.mjs`, `scripts/grid-bench.mjs` and
   `scripts/startup-bench.mjs` only measure. A new metric needs a `tests/bench/floors.json` entry

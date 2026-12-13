@@ -5,8 +5,8 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { electron, expect } from './fixtures/smoke.mjs'
 import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 import {
-  backendReady, cellPreview, connectDialogWindow, editorLines, editorSurface, editorTextbox, gridCell,
-  outputStatus, outputView, resultGrid, submitConnect, toolbarButton
+  backendReady, cellPreview, connectDialogWindow, editorTextbox, gridCell, part,
+  outputPane, outputStatus, outputView, resultGrid, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
 const mac = process.platform === 'darwin'
@@ -18,15 +18,16 @@ const screenshot = process.argv.includes('--screenshot') ? join('artifacts', 'ce
 async function filledXml(page, large) {
   const drawer = cellPreview(page)
   await expect(drawer.getByRole('button', { name: 'Pretty', exact: true })).toHaveAttribute('aria-pressed', 'true', { timeout })
-  const textbox = editorTextbox(drawer)
-  await expect(editorSurface(drawer)).toBeVisible({ timeout })
+  const editor = page.locator(part.previewEditor)
+  const textbox = editor.getByRole('textbox')
+  await expect(editor).toBeVisible({ timeout })
   let lastLine
   await expect.poll(async () => {
     await textbox.focus()
     await page.keyboard.press(mac ? 'Meta+ArrowDown' : 'Control+End')
     lastLine = Math.max(...(await drawer.locator('.margin-view-overlays .line-numbers').allTextContents()).map(Number))
     if (!(lastLine > 0) || (lastLine > 100_000) !== large) return false
-    return editorLines(drawer).evaluateAll(lines => lines.some(line => line.textContent.trim() === '</root>'))
+    return editor.locator('.view-line').evaluateAll(lines => lines.some(line => line.textContent.trim() === '</root>'))
   }, { timeout, message: 'Cell Preview should render the final formatted XML line' }).toBe(true)
   return lastLine
 }
@@ -36,7 +37,7 @@ async function filledXml(page, large) {
 async function selectionEol(page) {
   await page.keyboard.press(mac ? 'Meta+ArrowLeft' : 'Home')
   await page.keyboard.press('Shift+ArrowLeft')
-  const eol = await editorTextbox(cellPreview(page)).evaluate(input => {
+  const eol = await page.locator(part.previewEditor).getByRole('textbox').evaluate(input => {
     const data = new DataTransfer()
     input.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data }))
     const text = data.getData('text/plain')
@@ -79,16 +80,21 @@ async function measure(application) {
   await enlargeOutput(page)
 
   const cdp = await page.context().newCDPSession(page)
-  // editorSurface includes CSS-hidden editors and excludes Messages. Both versions detach and dispose
-  // the preview model before removing its editor. Hiding the drawer alone is insufficient.
-  const editors = editorSurface(page)
-  const originalCount = await editors.count()
+  // Count CSS-hidden editors too. Merely hiding the drawer does not release the preview model.
+  const preview = page.locator(part.previewEditor)
+  const editors = page.locator(part.nonMessageEditors)
+  await expect(preview).toHaveCount(0)
+  const before = await editors.count()
+  expect(before).toBeGreaterThan(0)
+  const outputHeight = (await outputPane(page).boundingBox()).height
   const hide = async () => {
-    await expect(editors).toHaveCount(originalCount + 1)
+    await expect(preview).toHaveCount(1)
+    await expect(editors).toHaveCount(before + 1)
     const messages = outputView(page, /^Messages/)
     await messages.click()
     await expect(messages).toHaveAttribute('aria-selected', 'true')
-    await expect(editors).toHaveCount(originalCount, { timeout })
+    await expect(preview).toHaveCount(0, { timeout })
+    await expect(editors).toHaveCount(before, { timeout })
     return heapBytes(page, cdp)
   }
 
@@ -106,7 +112,7 @@ async function measure(application) {
   if (screenshot) await page.screenshot({ path: screenshot })
   const hiddenBytes = await hide()
   if (errors) throw new Error('Renderer errors during Cell Preview measurement: ' + errors)
-  console.log(JSON.stringify({ lines, copiedEol, baselineBytes, visibleBytes, hiddenBytes, retainedBytes: hiddenBytes - baselineBytes, screenshot }))
+  console.log(JSON.stringify({ lines, copiedEol, outputHeight, baselineBytes, visibleBytes, hiddenBytes, retainedBytes: hiddenBytes - baselineBytes, screenshot }))
 }
 
 await mkdir('artifacts', { recursive: true })
