@@ -221,7 +221,7 @@ internal static class QueryStoreLiveChecks
                     && Math.Abs(avgRow.MetricValue - expectedAvg) <= 0.5
                     && waitDetail.Error is null && waitDetail.Detail?.Plans.FirstOrDefault()?.AvgWaitTimeMs is { } planAvg
                     && Math.Abs(planAvg - expectedAvg) <= 0.5,
-                    $"waitTime avg equals total / executions across >= 2 wait categories (total={totRow?.MetricValue:F2}, execs={totRow?.Executions}, avg={avgRow?.MetricValue:F2}, expected={expectedAvg:F2})");
+                    $"waitTime avg equals total / executions across >= 2 wait categories (total={totRow?.MetricValue:F2}, execs={totRow?.Executions}, avg={avgRow?.MetricValue:F2}, expected={expectedAvg:F2}, totErr={waitTotal.Error?.Message}, avgErr={waitAvg.Error?.Message}, detailErr={waitDetail.Error?.Message})");
             }
         }
 

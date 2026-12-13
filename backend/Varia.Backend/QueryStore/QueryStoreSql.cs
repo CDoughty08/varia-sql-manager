@@ -298,7 +298,8 @@ internal static partial class QueryStoreSql
               + "FROM wait_buckets AS wb)"
             : "";
 
-        // Independent execution aggregate (joined via OPTION (HASH JOIN) so in-memory TVFs are never re-run in a nested loop).
+        // Independent execution aggregate (joined via join-level HASH JOIN so in-memory TVFs are never re-run in a nested loop,
+        // without using query-level OPTION (HASH JOIN) which fails with Msg 8622 on internal system-view APPLY TVFs).
         var execBucketsCte = statistic == "stdev"
             ? ", exec_buckets AS ("
               + "SELECT rs.plan_id, rs.runtime_stats_interval_id, SUM(rs.count_executions) AS count_executions "
@@ -312,7 +313,7 @@ internal static partial class QueryStoreSql
 
         var waitAggSource = statistic == "last" ? "wait_ranked AS wb" : "wait_buckets AS wb";
         var waitAggExecJoin = statistic == "stdev"
-            ? " LEFT JOIN exec_buckets AS eb ON eb.plan_id = wb.plan_id AND eb.runtime_stats_interval_id = wb.runtime_stats_interval_id"
+            ? " LEFT HASH JOIN exec_buckets AS eb ON eb.plan_id = wb.plan_id AND eb.runtime_stats_interval_id = wb.runtime_stats_interval_id"
             : "";
         var waitAggExpr = statistic == "avg"
             ? "SUM(wb.total_wait_ms) AS total_wait_ms, AVG(wb.avg_wait_ms) AS fallback_avg_wait_ms"
@@ -343,8 +344,8 @@ internal static partial class QueryStoreSql
               + finalMetricExpr + " AS metric_value, "
               + "e.last_execution_time "
               + "FROM target_queries AS tq "
-              + "LEFT JOIN wait_agg AS w ON w.query_id = tq.query_id "
-              + "LEFT JOIN exec_agg AS e ON e.query_id = tq.query_id "
+              + "LEFT HASH JOIN wait_agg AS w ON w.query_id = tq.query_id "
+              + "LEFT HASH JOIN exec_agg AS e ON e.query_id = tq.query_id "
               + "ORDER BY metric_value DESC, tq.query_id ASC)"
             : ", agg AS ("
               + "SELECT TOP (@top) w.query_id, "
@@ -352,7 +353,7 @@ internal static partial class QueryStoreSql
               + finalMetricExpr + " AS metric_value, "
               + "e.last_execution_time "
               + "FROM wait_agg AS w "
-              + "LEFT JOIN exec_agg AS e ON e.query_id = w.query_id "
+              + "LEFT HASH JOIN exec_agg AS e ON e.query_id = w.query_id "
               + "ORDER BY metric_value DESC, w.query_id ASC)";
 
         return Prologue
@@ -390,8 +391,7 @@ internal static partial class QueryStoreSql
             + "LEFT JOIN plans ON plans.query_id = q.query_id "
             + "LEFT JOIN sys.objects AS o ON o.object_id = q.object_id AND q.object_id <> 0 "
             + "LEFT JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
-            + "ORDER BY agg.metric_value DESC, q.query_id ASC "
-            + "OPTION (HASH JOIN, MERGE JOIN);";
+            + "ORDER BY agg.metric_value DESC, q.query_id ASC;";
     }
 
     private static string RegressedSql(MetricColumns m, string statistic)
@@ -461,8 +461,8 @@ internal static partial class QueryStoreSql
 
             var rSrc = statistic == "last" ? "recent_wr AS wb" : "recent_wb AS wb";
             var hSrc = statistic == "last" ? "hist_wr AS wb" : "hist_wb AS wb";
-            var rEbJoin = statistic == "stdev" ? " LEFT JOIN recent_eb AS eb ON eb.plan_id = wb.plan_id AND eb.runtime_stats_interval_id = wb.runtime_stats_interval_id" : "";
-            var hEbJoin = statistic == "stdev" ? " LEFT JOIN hist_eb AS eb ON eb.plan_id = wb.plan_id AND eb.runtime_stats_interval_id = wb.runtime_stats_interval_id" : "";
+            var rEbJoin = statistic == "stdev" ? " LEFT HASH JOIN recent_eb AS eb ON eb.plan_id = wb.plan_id AND eb.runtime_stats_interval_id = wb.runtime_stats_interval_id" : "";
+            var hEbJoin = statistic == "stdev" ? " LEFT HASH JOIN hist_eb AS eb ON eb.plan_id = wb.plan_id AND eb.runtime_stats_interval_id = wb.runtime_stats_interval_id" : "";
 
             string recentAggCte, histAggCte, recentValExpr, histValExpr;
             if (statistic == "avg")
@@ -495,9 +495,9 @@ internal static partial class QueryStoreSql
                 + "SELECT rw.query_id, ISNULL(re.executions, 0) AS executions, re.last_execution_time, "
                 + recentValExpr + " AS recent_val, " + histValExpr + " AS hist_val "
                 + "FROM recent_w AS rw "
-                + "JOIN hist_w AS hw ON hw.query_id = rw.query_id "
-                + "LEFT JOIN recent_execs AS re ON re.query_id = rw.query_id "
-                + "LEFT JOIN hist_execs AS he ON he.query_id = rw.query_id"
+                + "INNER HASH JOIN hist_w AS hw ON hw.query_id = rw.query_id "
+                + "LEFT HASH JOIN recent_execs AS re ON re.query_id = rw.query_id "
+                + "LEFT HASH JOIN hist_execs AS he ON he.query_id = rw.query_id"
                 + "), agg AS ("
                 + "SELECT TOP (@top) c.query_id, c.executions, c.last_execution_time, c.recent_val, c.hist_val, (c.recent_val - c.hist_val) AS regression_delta "
                 + "FROM compared AS c "
@@ -523,8 +523,7 @@ internal static partial class QueryStoreSql
                 + "LEFT JOIN plans ON plans.query_id = q.query_id "
                 + "LEFT JOIN sys.objects AS o ON o.object_id = q.object_id AND q.object_id <> 0 "
                 + "LEFT JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
-                + "ORDER BY agg.regression_delta DESC, q.query_id ASC "
-                + "OPTION (HASH JOIN, MERGE JOIN);";
+                + "ORDER BY agg.regression_delta DESC, q.query_id ASC;";
         }
 
         var metricCol = RuntimeMetricCol(m, statistic, "rs");
@@ -771,7 +770,7 @@ internal static partial class QueryStoreSql
 
     // --- Offline Lint -------------------------------------------------------------------------------------------------------
 
-    [GeneratedRegex(@"\b(?:USE|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|MERGE(?!\s+JOIN\b)|EXEC|EXECUTE|SP_EXECUTESQL)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:USE|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|MERGE|EXEC|EXECUTE|SP_EXECUTESQL)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ForbiddenKeywords();
 
     [GeneratedRegex(@"LEFT\s+JOIN\s+sys\.query_store_runtime_stats\b[\s\S]{0,160}?LEFT\s+JOIN\s+sys\.query_store_runtime_stats_interval\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
