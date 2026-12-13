@@ -430,6 +430,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     packageRunsSsis: vi.fn<VariaApi['packageRunsSsis']>(async () => ({ ok: true, value: { elapsedMs: 1, error: { code: 'CATALOG_MISSING', message: 'The SSIS Catalog does not exist on this server.', retryable: false } } })),
     describeSsis: vi.fn<VariaApi['describeSsis']>(async () => ({ ok: true, value: { elapsedMs: 1, error: { code: 'CATALOG_MISSING', message: 'The SSIS Catalog does not exist on this server.', retryable: false } } })),
     cancelSsis: vi.fn<VariaApi['cancelSsis']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
+    listSsisExecutePresets: vi.fn<VariaApi['listSsisExecutePresets']>(async () => ({ ok: true, value: [] })),
+    saveSsisExecutePreset: vi.fn<VariaApi['saveSsisExecutePreset']>(async input => ({ ok: true, value: { ...input, id: input.id ?? '00000000-0000-4000-8000-000000000001', updatedAt: new Date().toISOString() } })),
+    deleteSsisExecutePreset: vi.fn<VariaApi['deleteSsisExecutePreset']>(async () => ({ ok: true, value: { deleted: true } })),
     checkSqlFiles: vi.fn<VariaApi['checkSqlFiles']>(async () => ({ ok: true, value: [] })),
     reloadSqlFile: vi.fn<VariaApi['reloadSqlFile']>(async () => ({ ok: false, error: 'Not in this fixture.' })),
     confirmReload: vi.fn<VariaApi['confirmReload']>(async () => ({ ok: true, value: 'no' })),
@@ -561,6 +564,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
     api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
     onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }
   })

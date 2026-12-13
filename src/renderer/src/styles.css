@@ -3878,6 +3878,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-references-panel h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
 .ssis-references-field { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: var(--varia-space-2); align-items: start; }
 .ssis-references-field > label, .ssis-references-label { padding-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
+.ssis-references-field > label.checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-foreground); }
 .ssis-references-picker { display: flex; flex-direction: column; min-width: 0; max-width: 44em; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); }
 .ssis-references-picker > input { border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; }
 .ssis-references-options { max-height: calc(var(--varia-row) * 9); overflow: auto; padding-bottom: var(--varia-space-1); }
@@ -5483,6 +5484,31 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-exec-advanced { display: flex; flex-direction: column; gap: var(--varia-space-4); padding-bottom: var(--varia-space-4); }
 .ssis-exec-section { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .ssis-exec-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.ssis-exec-presets { position: relative; display: inline-flex; align-items: center; }
+.ssis-exec-presets-trigger { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.state-chip-popover.ssis-exec-presets-popover { width: 340px; max-width: min(380px, calc(100vw - 16px)); }
+.ssis-exec-presets-save { display: flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-exec-presets-save > input { flex: 1 1 0; min-width: 0; }
+.ssis-exec-presets-list { display: flex; flex-direction: column; gap: var(--varia-space-0); max-height: 220px; overflow: auto; }
+.ssis-exec-preset-row { display: flex; align-items: center; gap: var(--varia-space-1); border-radius: var(--varia-radius-sm); }
+.ssis-exec-preset-row.is-active { background: var(--varia-list-inactiveSelectionBackground); }
+.ssis-exec-preset-load { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-sm); text-align: left; cursor: pointer; }
+.ssis-exec-preset-load:hover { background: var(--varia-list-hoverBackground); }
+.ssis-exec-preset-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-exec-preset-meta { flex: none; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
+.ssis-env-status-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-env-status-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 420px; max-height: 280px; overflow: auto; }
+.ssis-exec-preset-alert-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-env-steps { list-style: none; margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); display: flex; flex-direction: column; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
+.ssis-env-step { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-1); }
+.ssis-env-step.is-done .codicon { color: var(--varia-successForeground); }
+.ssis-env-step.is-failed .codicon { color: var(--varia-errorForeground); }
+.ssis-env-step.is-cancelled .codicon { color: var(--varia-warningForeground); }
+.ssis-env-step-title { font-weight: 500; }
+.ssis-env-step-status { color: var(--varia-descriptionForeground); }
+.ssis-env-step-msg { color: var(--varia-errorForeground); }
+.ssis-env-radios { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.ssis-folder-actions { margin-top: var(--varia-space-3); }
 
 /* Status bar watched SSIS execution pill */
 .ssis-watched-status { display: flex; align-items: center; gap: var(--varia-space-1); margin-left: var(--varia-space-2); white-space: nowrap; min-width: 0; }

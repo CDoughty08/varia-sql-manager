@@ -133,7 +133,7 @@ only when a summary line stops being true.
   Vite's loopback port so renderer storage and pending upgrades keep one origin. Startup stops on a port
   conflict, unexpected origin or failed isolation. The renderer server serves source and dependency directories
   only. Smoke runs supply their own profiles.
-- **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts.json`, `inspector-vitals.json`, `agent-suspend-snapshots.json`, `sql-formatting-profiles.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
+- **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts.json`, `inspector-vitals.json`, `agent-suspend-snapshots.json`, `sql-formatting-profiles.json`, `ssis-execute-presets.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
   quarantined, never overwritten. `src/main/shortcut-store.ts` re-reads before every write, refuses a stale save with
   `STALE` by revision, salvages damaged entries and keeps unknown records verbatim. `src/main/sql-formatting-profiles.ts`
   serializes all reads/writes, enforces strict Zod bounds (`512 KiB`, `64` custom profiles, `256` scoped connection defaults),

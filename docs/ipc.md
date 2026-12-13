@@ -618,10 +618,17 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
   one package's runs, newest first (≤ 1,000, then `truncated`), each with its error and warning counts; the codes are describe's.
 - **SSIS cancellation** is `varia:ssis-cancel`: an attention, answered `CANCELLED`.
 
-**SSIS writes.** `ssis.execute { connectionId, requestId, action: { verb: 'stopOperation', operationId: 1 – 2^53 − 1 },
+**SSIS writes.** `ssis.execute { connectionId, requestId, action: { verb, ... },
 revision? }` (`revision` 64 lowercase hex, only for verbs that take one; verbs in `ssisActions`,
-`src/shared/ssis/catalog.ts`) answers `{ steps: { status: done | failed | skipped | cancelled, message? }[], elapsedMs,
-error? }`. Sensitive.
+`src/shared/ssis/catalog.ts`, covering Stop Operation, Configure Catalog, Create Catalog, Add/Remove Reference, Execute Package,
+Create Folder, Create/Delete/Clone Environment, Create/Set Value/Set Property/Set Protection/Delete Environment Variable, and Set/Clear Object
+Parameter Value) answers `{ steps: { status: done | failed | skipped | cancelled, message? }[], elapsedMs,
+executionId?, error? }`. Sensitive (request wire frames are zeroed on both sides).
+
+- **Execute Package presets (main-only Electron IPC, no backend RPC):** `varia:ssis-presets-list`, `varia:ssis-presets-save`,
+  and `varia:ssis-presets-delete` persist saved Execute Package presets atomically in `<userData>/ssis-execute-presets.json`
+  (`src/main/ssis-presets-store.ts`). Main strictly validates via Zod and refuses any plaintext sensitive values or raw secret
+  tokens across both `overrides` (including `CM.*`) and `propertyOverrides`.
 - Before connecting: before 2016 or Linux `NOT_SUPPORTED`; SQL authentication to a box server for catalog-changing verbs
   (27123) `WINDOWS_AUTH_REQUIRED`.
 - SSIS write gates (1 per connection, 2 in all; 64 registered); own unpooled, unretried connection, no command timeout,

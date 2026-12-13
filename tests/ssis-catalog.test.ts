@@ -61,7 +61,16 @@ describe('SSIS catalogue', () => {
   it('gives each verb one command, on Object Explorer\'s menu for its own kind only, and each document its own view', () => {
     expect(ssisVerbs).toEqual(['folderProperties', 'projectProperties', 'packageProperties', 'environmentProperties'])
     const entries = ssisCommandEntries()
-    expect(Object.keys(entries)).toEqual([...ssisVerbs.map(verb => ssisVerbSpecs[verb].command), 'ssis.refreshProperties', 'ssis.addReference', 'ssis.removeReference'])
+    expect(Object.keys(entries)).toEqual([
+      ...ssisVerbs.map(verb => ssisVerbSpecs[verb].command),
+      'ssis.refreshProperties',
+      'ssis.addReference',
+      'ssis.removeReference',
+      'ssis.newFolder',
+      'ssis.newEnvironment',
+      'ssis.cloneEnvironment',
+      'ssis.editParameterBinding'
+    ])
     for (const verb of ssisVerbs) {
       const spec = ssisVerbSpecs[verb], key = ssisVerbContextKey(verb), kind = spec.kinds[0]
       expect(spec, verb).toMatchObject({ class: 'document', writes: false, document: kind, menuTitle: 'Properties', group: '9_properties', mnemonic: 'p' })
@@ -92,7 +101,12 @@ describe('SSIS catalogue', () => {
     expect(ssisErrorRetryable).toMatchObject({ CATALOG_EXISTS: false, CLR_REQUIRED: false })
   })
   it('declares each ssis.execute verb with its steps, procedures and gates, Stop Operation first', () => {
-    expect(ssisActionVerbs).toEqual(['stopOperation', 'configureCatalog', 'createCatalog', 'addReference', 'removeReference', 'executePackage'])
+    expect(ssisActionVerbs).toEqual([
+      'stopOperation', 'configureCatalog', 'createCatalog', 'addReference', 'removeReference', 'executePackage',
+      'createFolder', 'createEnvironment', 'deleteEnvironment', 'createEnvironmentVariable',
+      'setEnvironmentVariableValue', 'setEnvironmentVariableProperty', 'setEnvironmentVariableProtection', 'deleteEnvironmentVariable',
+      'cloneEnvironment', 'setObjectParameterValue', 'clearObjectParameterValue'
+    ])
     // Configure Catalog calls configure_catalog once per changed property: a step per writable property, compared with the describe's revision.
     expect(ssisActions.configureCatalog).toMatchObject({ title: 'Configure Catalog', procedures: ['configure_catalog'], revision: true, windowsAuthOnBox: true, scope: 'catalog' })
     expect(ssisActions.configureCatalog.steps).toEqual(catalogPropertySpecs.filter(spec => spec.writable).map(spec => `Set ${spec.label}`))

@@ -13,6 +13,8 @@ import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClie
 import { ssisRunnerSpawnSpec } from './ssis-runner'
 import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
 import { SsisRecentStore } from './ssis-recent'
+import { SsisPresetsStore } from './ssis-presets-store'
+import { ssisDeletePresetSchema, ssisListPresetsFilterSchema } from '../shared/ssis/presets'
 import { SsisWorkspaceRegistry, type RegisteredSsisHandle } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
@@ -1366,6 +1368,7 @@ app.whenReady().then(async () => {
   const savedPasswords = new SavedPasswordStore(join(profileDirectory, profileFiles.savedPasswords.current), secretCipher)
   // SSIS Studio: opaque workspace handle registry, exact-root trust store, OS-encrypted project password vault, and recent list.
   const ssisRecent = new SsisRecentStore(join(app.getPath('userData'), 'ssis-recent.json'), { smokeProfile })
+  const ssisPresets = new SsisPresetsStore(join(app.getPath('userData'), 'ssis-execute-presets.json'), { smokeProfile })
   const ssisRegistry = new SsisWorkspaceRegistry({ smokeProfile })
   const ssisTrust = new SsisWorkspaceTrustStore(join(app.getPath('userData'), 'ssis-workspace-trust.json'), { smokeProfile })
   ssisScriptBuildRunner = new ScriptBuildRunner({ isWorkspaceTrusted: rootPath => ssisTrust.isTrusted(rootPath) })
@@ -1986,6 +1989,9 @@ app.whenReady().then(async () => {
   handle('varia:layouts-save', value => layouts.save(value))
   handle('varia:ssis-layouts-load', () => ssisLayouts.load())
   handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
+  handle('varia:ssis-presets-list', value => ssisPresets.list(ssisListPresetsFilterSchema.parse(value)))
+  handle('varia:ssis-presets-save', value => ssisPresets.save(value as Parameters<SsisPresetsStore['save']>[0]))
+  handle('varia:ssis-presets-delete', async value => ({ deleted: await ssisPresets.delete(ssisDeletePresetSchema.parse(value).id) }))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
   handle('varia:inspector-vitals-save', value => inspectorVitals.save(value))
   handle('varia:agent-suspend-load', () => suspendSnapshots.load())

@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { catalogDatabase, loggingLevels, ssisLimits } from '../../../shared/ssis/catalog.ts'
 import {
   isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter,
   type ConnectionManagerGroup, type ExecuteParameterEntry
 } from '../../../shared/ssis/execute-script.ts'
+import { ssisPresetLimits } from '../../../shared/ssis/presets.ts'
 import type { SsisPackageExecuteModel, SsisParameter } from '../../../shared/ssis/schema.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -15,6 +17,7 @@ import EmptyState from '../kit/EmptyState'
 import InlineError, { type ErrorAction } from '../kit/InlineError'
 import PropertyField from '../kit/PropertyField'
 import Skeleton from '../kit/Skeleton'
+import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import { referenceFolder, sensitiveMask } from './properties-view'
 import type { ExecutePackageDraft, ExecutePackageTab, SsisExecutePackageService, SsisExecutePackageState } from './SsisExecutePackageService'
@@ -65,11 +68,13 @@ function ParametersTab({ state, model, service, regular, reference }: {
       || (entry.parameter.description ?? '').toLowerCase().includes(needle)
   }), [regular, overriddenOnly, needle, state.draft.overrides])
   const overrideCount = regular.filter(entry => Object.hasOwn(state.draft.overrides, parameterOverrideKey(entry.objectType, entry.parameter.name))).length
+  const regularPendingSecretKeys = regular.map(entry => parameterOverrideKey(entry.objectType, entry.parameter.name)).filter(key => state.pendingPresetSecrets.includes(key))
   const resetRegular = () => {
     for (const entry of regular) {
       const key = parameterOverrideKey(entry.objectType, entry.parameter.name)
       if (Object.hasOwn(state.draft.overrides, key)) service.setOverride(state.id, key, undefined)
     }
+    if (regularPendingSecretKeys.length > 0) service.clearPendingPresetSecrets(state.id, regularPendingSecretKeys)
   }
   if (regular.length === 0) return <EmptyState icon="symbol-parameter" title="No parameters" detail="This package and its project declare no regular parameters." />
   return <div className="ssis-exec-panel">
@@ -77,7 +82,7 @@ function ParametersTab({ state, model, service, regular, reference }: {
       <input type="text" className="property-input ssis-exec-search" placeholder="Filter parameters…" aria-label="Filter parameters" spellCheck={false}
         value={search} onChange={event => setSearch(event.target.value)} />
       <Chip label="Overridden only" count={overrideCount} pressed={overriddenOnly} onToggle={() => setOverriddenOnly(!overriddenOnly)} />
-      {overrideCount > 0 && <button type="button" className="ssis-tool" disabled={state.executing} onClick={resetRegular}><Icon name="discard" />Reset overrides</button>}
+      {(overrideCount > 0 || regularPendingSecretKeys.length > 0) && <button type="button" className="ssis-tool" disabled={state.executing} onClick={resetRegular}><Icon name="discard" />Reset overrides</button>}
     </div>
     {rows.length === 0 ? <EmptyState icon="filter" title="No matching parameters" detail="Adjust the search text or clear Overridden only." />
       : <div className="properties-table ssis-exec-table-wrap" tabIndex={0}>
@@ -99,22 +104,29 @@ function ParametersTab({ state, model, service, regular, reference }: {
               const overrideValue = Object.hasOwn(state.draft.overrides, key) ? state.draft.overrides[key] : undefined
               const resolved = resolveExecuteParameter(parameter, overrideValue, reference, model.folder, model.environmentVariables, model.truncated)
               const overridden = overrideValue !== undefined
+              const needsSecret = state.pendingPresetSecrets.includes(key)
+              const missingValue = resolved.missingRequired || needsSecret
               const inputId = `${state.id}-param-${objectType}-${parameter.name}`
-              return <tr key={key} data-overridden={overridden ? '' : undefined} data-problem={resolved.missingRequired ? true : undefined}>
+              return <tr key={key} data-overridden={overridden ? '' : undefined} data-problem={missingValue ? true : undefined}>
                 <td data-wrap="never">{objectType === 20 ? 'Project' : 'Package'}</td>
                 <td title={parameter.description ?? parameter.name}>
                   <label htmlFor={inputId} className="ssis-exec-param-name"><bdi>{displayText(parameter.name)}</bdi></label>
                   {parameter.required && <span className="ssis-exec-badge" data-tone={resolved.missingRequired ? 'critical' : undefined}>Required</span>}
                   {parameter.sensitive && <span className="ssis-exec-badge" title="Sensitive parameter"><Icon name="lock" />Sensitive</span>}
+                  {needsSecret && <span className="ssis-exec-badge" data-tone="critical" title="Omitted from saved preset; enter secret value before executing">Secret required</span>}
                 </td>
                 <td data-wrap="never">{parameter.dataType}</td>
                 <td>
                   <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} overrideValue={overrideValue}
-                    missing={resolved.missingRequired} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
+                    missing={missingValue} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
                 </td>
                 <td data-wrap="never">{displayText(resolved.sourceLabel)}</td>
                 <td data-wrap="never">
-                  <button type="button" className="ssis-tool" disabled={!overridden || state.executing} onClick={() => service.setOverride(state.id, key, undefined)}>Reset</button>
+                  {needsSecret
+                    ? <button type="button" className="ssis-tool" disabled={state.executing}
+                        title="Skip secret override and keep the catalog/default value"
+                        onClick={() => service.dismissPendingPresetSecret(state.id, key)}>Skip / Use default</button>
+                    : <button type="button" className="ssis-tool" disabled={!overridden || state.executing} onClick={() => service.setOverride(state.id, key, undefined)}>Reset</button>}
                 </td>
               </tr>
             })}
@@ -168,20 +180,27 @@ function ConnectionManagersTab({ state, model, service, groups, reference }: {
               const overrideValue = Object.hasOwn(state.draft.overrides, key) ? state.draft.overrides[key] : undefined
               const resolved = resolveExecuteParameter(parameter, overrideValue, reference, model.folder, model.environmentVariables, model.truncated)
               const overridden = overrideValue !== undefined
+              const needsSecret = state.pendingPresetSecrets.includes(key)
+              const missingValue = resolved.missingRequired || needsSecret
               const inputId = `${state.id}-cm-${objectType}-${parameter.name}`
-              return <tr key={key} data-overridden={overridden ? '' : undefined} data-problem={resolved.missingRequired ? true : undefined}>
+              return <tr key={key} data-overridden={overridden ? '' : undefined} data-problem={missingValue ? true : undefined}>
                 <td>
                   <label htmlFor={inputId} className="ssis-exec-param-name"><bdi>{displayText(propertyName)}</bdi></label>
                   {parameter.sensitive && <span className="ssis-exec-badge"><Icon name="lock" />Sensitive</span>}
+                  {needsSecret && <span className="ssis-exec-badge" data-tone="critical" title="Omitted from saved preset; enter secret value before executing">Secret required</span>}
                 </td>
                 <td data-wrap="never">{objectType === 20 ? 'Project' : 'Package'}</td>
                 <td>
                   <ParameterValueInput id={inputId} parameter={parameter} displayValue={resolved.displayValue} overrideValue={overrideValue}
-                    missing={resolved.missingRequired} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
+                    missing={missingValue} disabled={state.executing} onChange={value => service.setOverride(state.id, key, value)} />
                 </td>
                 <td data-wrap="never">{displayText(resolved.sourceLabel)}</td>
                 <td data-wrap="never">
-                  <button type="button" className="ssis-tool" disabled={!overridden || state.executing} onClick={() => service.setOverride(state.id, key, undefined)}>Reset</button>
+                  {needsSecret
+                    ? <button type="button" className="ssis-tool" disabled={state.executing}
+                        title="Skip secret override and keep the catalog/default value"
+                        onClick={() => service.dismissPendingPresetSecret(state.id, key)}>Skip / Use default</button>
+                    : <button type="button" className="ssis-tool" disabled={!overridden || state.executing} onClick={() => service.setOverride(state.id, key, undefined)}>Reset</button>}
                 </td>
               </tr>
             })}
@@ -288,7 +307,9 @@ function AdvancedTab({ state, model, service }: {
               </tr>
             </thead>
             <tbody>
-              {draft.propertyOverrides.map(row => <tr key={row.id}>
+              {draft.propertyOverrides.map(row => {
+                const needsSecret = state.pendingPresetPropertySecretIds.includes(row.id)
+                return <tr key={row.id} data-problem={needsSecret ? true : undefined}>
                 <td>
                   <input type="text" className="property-input ssis-exec-input" spellCheck={false} maxLength={ssisLimits.propertyPath} disabled={state.executing}
                     placeholder="\Package\..." aria-label="Property path" value={row.path}
@@ -296,7 +317,9 @@ function AdvancedTab({ state, model, service }: {
                 </td>
                 <td>
                   <input type={row.sensitive ? 'password' : 'text'} className="property-input ssis-exec-input" spellCheck={false} autoComplete="off" maxLength={ssisLimits.value} disabled={state.executing}
-                    aria-label="Override value" value={row.value}
+                    aria-label="Override value" aria-invalid={needsSecret || undefined}
+                    placeholder={needsSecret ? 'Secret required from preset' : undefined}
+                    value={row.value}
                     onChange={event => service.updatePropertyOverride(state.id, row.id, { value: event.target.value })} />
                 </td>
                 <td data-wrap="never">
@@ -308,7 +331,8 @@ function AdvancedTab({ state, model, service }: {
                     <Icon name="trash" />Remove
                   </button>
                 </td>
-              </tr>)}
+              </tr>
+              })}
             </tbody>
           </table>
         </div>}
@@ -336,8 +360,60 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
   )
   const missing = useMemo(() => model ? missingRequiredParameters(model, referenceId, state.draft.overrides) : [], [model, referenceId, state?.draft.overrides])
   const scriptText = useMemo(() => state?.model ? service.scriptText(documentId) : '', [service, documentId, state])
+  const [presetsOpen, setPresetsOpen] = useState(false)
+  const [presetAlertOpen, setPresetAlertOpen] = useState(false)
+  const [presetNameInput, setPresetNameInput] = useState('')
+  const [popoverPos, setPopoverPos] = useState<{ readonly top: number; readonly left: number } | null>(null)
+  const presetsTriggerRef = useRef<HTMLButtonElement>(null)
+  const presetsPopoverRef = useRef<HTMLDivElement>(null)
+
+  const closePresets = (restoreFocus = false) => {
+    setPresetsOpen(false)
+    if (restoreFocus) presetsTriggerRef.current?.focus()
+  }
+
+  useLayoutEffect(() => {
+    if (!presetsOpen) { setPopoverPos(null); return }
+    const trigger = presetsTriggerRef.current
+    if (!trigger) return
+    const updatePosition = () => {
+      const rect = trigger.getBoundingClientRect()
+      const win = trigger.ownerDocument.defaultView ?? window
+      const width = 340
+      const left = Math.max(8, Math.min(rect.left, Math.max(8, win.innerWidth - width - 8)))
+      const top = Math.min(rect.bottom + 4, Math.max(8, win.innerHeight - 260))
+      setPopoverPos({ top, left })
+    }
+    updatePosition()
+    const win = trigger.ownerDocument.defaultView ?? window
+    win.addEventListener('resize', updatePosition)
+    return () => { win.removeEventListener('resize', updatePosition) }
+  }, [presetsOpen])
+
+  useEffect(() => {
+    if (!presetsOpen) return
+    const ownerDoc = presetsTriggerRef.current?.ownerDocument ?? document
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (presetsPopoverRef.current?.contains(target) || presetsTriggerRef.current?.contains(target)) return
+      setPresetsOpen(false)
+    }
+    ownerDoc.addEventListener('pointerdown', onPointerDown)
+    return () => { ownerDoc.removeEventListener('pointerdown', onPointerDown) }
+  }, [presetsOpen])
+
+  const missingPresetSecretCount = (state?.pendingPresetSecrets.length ?? 0) + (state?.pendingPresetPropertySecretIds.length ?? 0)
+
+  useEffect(() => {
+    if (missingPresetSecretCount === 0 && !state?.droppedPresetEnvironment) setPresetAlertOpen(false)
+  }, [missingPresetSecretCount, state?.droppedPresetEnvironment])
 
   if (!state) return null
+
+  const activePreset = state.presets.find(item => item.id === state.activePresetId)
+  const secretLabelForKey = (key: string) => key.replace(/^(?:20|30):/, '')
+  const hasCmSecret = state.pendingPresetSecrets.some(key => /^(?:20|30):cm\./i.test(key))
+  const hasRegularSecret = state.pendingPresetSecrets.some(key => !/^(?:20|30):cm\./i.test(key))
 
   const crumbs: Crumb[] = [state.serverLabel, 'Integration Services Catalogs', catalogDatabase, state.folder, state.project]
     .map(label => ({ label: displayText(label), title: label }))
@@ -354,6 +430,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     : state.gone ? <StatusPill tone="critical" label={state.error?.code === 'CATALOG_MISSING' ? 'Catalog missing' : 'Not found'} title={state.error?.message} />
     : state.disconnected ? <StatusPill tone="warning" label="Disconnected" />
     : state.error ? <StatusPill tone="critical" label="Failed" title={state.error.message} />
+    : missingPresetSecretCount > 0 ? <StatusPill tone="warning" label={`${missingPresetSecretCount} secret${missingPresetSecretCount === 1 ? '' : 's'} needed`} title="Enter sensitive or scrubbed secret values omitted from the loaded preset before executing." />
     : missing.length > 0 ? <StatusPill tone="warning" label={`${missing.length} required`} title="Provide values for required parameters before executing." />
     : <StatusPill tone="neutral" label="Ready" />
 
@@ -426,6 +503,109 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
             ? <option value="">No environment references</option>
             : model.references.map(ref => <option key={ref.id} value={ref.id}>{`${displayText(referenceFolder(ref.folder))}\\${displayText(ref.environment)}`}</option>)}
         </select>
+        <div className="ssis-exec-presets">
+          <button ref={presetsTriggerRef} type="button" className="ssis-tool ssis-exec-presets-trigger" disabled={state.executing}
+            aria-haspopup="true" aria-expanded={presetsOpen}
+            onClick={() => {
+              const next = !presetsOpen
+              setPresetsOpen(next)
+              if (next) {
+                setPresetNameInput(activePreset?.name ?? '')
+                void service.loadPresets(documentId)
+              }
+            }}>
+            <Icon name="bookmark" />
+            <span>{activePreset ? `Presets: ${displayText(activePreset.name)}` : 'Presets'}</span>
+            <Icon name="chevron-down" />
+          </button>
+          {presetsOpen && (() => {
+            const portalTarget = presetsTriggerRef.current?.ownerDocument?.body ?? (typeof document !== 'undefined' ? document.body : null)
+            const popover = <div ref={presetsPopoverRef} className="state-chip-popover ssis-exec-presets-popover" role="dialog" aria-label="Parameter presets"
+              style={popoverPos ? { top: `${popoverPos.top}px`, left: `${popoverPos.left}px` } : undefined}
+              onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePresets(true) } }}>
+              <div className="ssis-exec-presets-save">
+                <input type="text" className="property-input" maxLength={ssisPresetLimits.presetNameChars}
+                  placeholder="New preset name…" aria-label="Preset name" value={presetNameInput}
+                  onChange={event => setPresetNameInput(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && presetNameInput.trim().length > 0) {
+                      event.preventDefault()
+                      void service.savePreset(documentId, presetNameInput).then(ok => { if (ok) { setPresetNameInput(''); closePresets(true) } })
+                    }
+                  }} />
+                <button type="button" className="primary" disabled={presetNameInput.trim().length === 0}
+                  onClick={() => void service.savePreset(documentId, presetNameInput).then(ok => { if (ok) { setPresetNameInput(''); closePresets(true) } })}>
+                  Save Preset
+                </button>
+              </div>
+              <p className="field-note">Sensitive values and connection secrets are never written to disk.</p>
+              <div className="ssis-exec-presets-list" role="list" aria-label="Saved presets">
+                {state.presets.length === 0
+                  ? <p className="field-note">No saved presets for this package yet.</p>
+                  : state.presets.map(preset => {
+                      const secretCount = preset.sensitiveOverrides.length + preset.strippedSecretOverrides.length
+                        + preset.propertyOverrides.filter(row => row.sensitive || row.requiresSecret).length
+                      return <div key={preset.id} role="listitem" className={`ssis-exec-preset-row${preset.id === state.activePresetId ? ' is-active' : ''}`}>
+                        <button type="button" className="ssis-exec-preset-load" onClick={() => { service.applyPreset(documentId, preset.id); closePresets(true) }}>
+                          <span className="ssis-exec-preset-name"><bdi>{displayText(preset.name)}</bdi></span>
+                          <span className="ssis-exec-preset-meta">
+                            {Object.keys(preset.overrides).length} override{Object.keys(preset.overrides).length === 1 ? '' : 's'}
+                            {secretCount > 0 ? ` · ${secretCount} secret${secretCount === 1 ? '' : 's'}` : ''}
+                          </span>
+                        </button>
+                        <button type="button" className="ssis-tool" aria-label={`Delete preset ${preset.name}`}
+                          onClick={() => void service.deletePreset(documentId, preset.id)}>
+                          <Icon name="trash" />
+                        </button>
+                      </div>
+                    })}
+              </div>
+            </div>
+            return portalTarget ? createPortal(popover, portalTarget) : popover
+          })()}
+        </div>
+        {(missingPresetSecretCount > 0 || state.droppedPresetEnvironment) && <StateChipPopover
+          open={presetAlertOpen}
+          onOpenChange={setPresetAlertOpen}
+          tone="warning"
+          placement="below"
+          align="start"
+          autoFocusOnKeyboard
+          triggerClassName="ssis-tool ssis-exec-preset-alert-chip"
+          triggerAriaLabel={missingPresetSecretCount > 0
+            ? `${missingPresetSecretCount} preset ${missingPresetSecretCount === 1 ? 'secret' : 'secrets'} required`
+            : 'Preset environment warning'}
+          triggerContent={<>
+            <Icon name={missingPresetSecretCount > 0 ? 'lock' : 'warning'} />
+            <span>
+              {missingPresetSecretCount > 0
+                ? `${missingPresetSecretCount} preset ${missingPresetSecretCount === 1 ? 'secret' : 'secrets'} needed`
+                : 'Preset environment cleared'}
+            </span>
+          </>}
+          popoverAriaLabel="Loaded preset notices"
+        >
+          <div className="ssis-env-status-popover">
+            {missingPresetSecretCount > 0 && <>
+              <p className="ssis-properties-note">
+                Loaded preset omitted {missingPresetSecretCount} sensitive or secret-bearing {missingPresetSecretCount === 1 ? 'value' : 'values'}:{' '}
+                {[
+                  ...state.pendingPresetSecrets.map(secretLabelForKey),
+                  ...state.draft.propertyOverrides.filter(row => state.pendingPresetPropertySecretIds.includes(row.id)).map(row => row.path || 'Property override')
+                ].slice(0, 4).map(name => displayText(name)).join(', ')}
+                {missingPresetSecretCount > 4 ? ` (+${missingPresetSecretCount - 4} more)` : ''}. Enter values or skip to use defaults before executing.
+              </p>
+              <div className="ssis-references-actions">
+                {hasRegularSecret && <button type="button" className="ssis-tool" onClick={() => { service.setActiveTab(documentId, 'parameters'); setPresetAlertOpen(false) }}>Parameters</button>}
+                {hasCmSecret && <button type="button" className="ssis-tool" onClick={() => { service.setActiveTab(documentId, 'connections'); setPresetAlertOpen(false) }}>Connection Managers</button>}
+                {state.pendingPresetPropertySecretIds.length > 0 && <button type="button" className="ssis-tool" onClick={() => { service.setActiveTab(documentId, 'advanced'); setPresetAlertOpen(false) }}>Advanced</button>}
+              </div>
+            </>}
+            {state.droppedPresetEnvironment && <p className="ssis-properties-note">
+              Environment <code>{displayText(state.droppedPresetEnvironment)}</code> was not found on this project and was cleared. Choose an environment reference before executing if needed.
+            </p>}
+          </div>
+        </StateChipPopover>}
         <label className="checkbox-label">
           <input type="checkbox" disabled={state.executing} checked={state.draft.use32bit}
             onChange={event => service.updateDraft(documentId, { use32bit: event.target.checked })} />
