@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import type { SavedPlanView } from './preparation'
+import { usePlanReservation } from './usePlanReservation'
+import EmptyState from '../kit/EmptyState'
+import { windows } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { comparisonChoices } from './comparison-inputs'
+import { comparisonChoices, type ComparisonInput } from './comparison-inputs'
 import type { ComparisonIndex } from './comparison.worker'
 import ComparisonDetails from './ComparisonDetails'
 import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
@@ -19,12 +23,41 @@ const mark = (operator: ComparisonIndex['operators'][number]) => operator.status
 /** Plan History owns the immutable inputs. While mounted, each frozen input keeps one preparation scope for as long as it is held, so a swap
  * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs
  * or unmounting drops the scopes. Hiding detaches readers and releases cached models while in-flight parses settle. */
-export default function PlanComparison({ active = true, close }: { active?: boolean; close(): void }) {
+export default function PlanComparison({ active: selectedView = true, close }: { active?: boolean; close(): void }) {
+  const container = useRef<HTMLElement>(null)
+  const [hidden, setHidden] = useState(false)
+  // Also release the pair when its owner document hides before the workbench unmounts the tab.
+  useLayoutEffect(() => {
+    const element = container.current!
+    let page = element.ownerDocument
+    const update = () => setHidden(page.hidden)
+    const bind = () => {
+      page.removeEventListener('visibilitychange', update)
+      page = element.ownerDocument
+      page.addEventListener('visibilitychange', update)
+      update()
+    }
+    bind()
+    const adoption = windows.onDidAdopt(bind)
+    return () => { adoption.dispose(); page.removeEventListener('visibilitychange', update) }
+  }, [])
+  const active = selectedView && !hidden
   const { retainedPlans, planHistory, documents, planPreparation, files, connections } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), docs = useServiceSnapshot(documents)
   const choices = useMemo(() => comparisonChoices(history.entries, docs.documents), [history.entries, docs.documents])
   const { picks = ['', ''], run } = useServiceSnapshot(planHistory)
-  const [comparison, setComparison] = useState<Comparison>()
+  const { seat, paused } = usePlanReservation(run?.id ?? '')
+  const sideViews = useMemo(() => sideNames.map(() => ({ current: undefined as SavedPlanView | undefined })), [run])
+  const [matched, setComparison] = useState<Comparison>()
+  const comparison = active && !paused ? matched : undefined
+  // React keeps the previous render's state. Once a pair is discarded, retire that last
+  // reference as well, even if the user leaves the comparison hidden indefinitely.
+  const hadMatch = useRef(false)
+  const [, retire] = useReducer((value: number) => value + 1, 0)
+  useLayoutEffect(() => {
+    if (!matched && hadMatch.current) retire()
+    hadMatch.current = !!matched
+  }, [matched])
   const [error, setError] = useState('')
   const [linked, setLinked] = useState(true)
   const [selected, setSelected] = useState<[string, string]>(['', ''])
@@ -46,34 +79,51 @@ export default function PlanComparison({ active = true, close }: { active?: bool
     if (!owner) return
     return () => { for (const side of [0, 1]) planPreparation.close(`${owner}:input:${side}`) }
   }, [owner, planPreparation])
-  useEffect(() => {
-    setComparison(undefined); setSelected(['', '']); camerasRef.current = [undefined, undefined]; setPairIndex(0); setOperatorIndex(-1); setPage(0)
+  useLayoutEffect(() => {
+    setSelected(['', '']); camerasRef.current = [undefined, undefined]; setPairIndex(0); setOperatorIndex(-1); setPage(0)
+  }, [run])
+  useLayoutEffect(() => {
+    setComparison(undefined)
+    seat.active = active
     if (!run) return
-    if (!active) { for (const scope of run.scopes) planPreparation.evict(scope); return }
+    if (!active || paused) { for (const scope of run.scopes) planPreparation.evict(scope); return }
     setError('')
     const stop = new AbortController(), scopes = run.scopes
     let worker: Worker | undefined
     // Leaving a generation only detaches from the shared preparations; a failure also drops them so a retry starts clean.
-    const detach = () => { stop.abort(); worker?.terminate() }
+    const detach = () => {
+      stop.abort()
+      seat.requested = false
+      seat.release()
+      if (worker) {
+        worker.onmessage = worker.onerror = worker.onmessageerror = null
+        worker.terminate()
+      }
+    }
     const release = () => { detach(); for (const scope of scopes) planPreparation.close(scope) }
     const timer = setTimeout(() => { release(); setError('Comparison preparation exceeded 35 seconds. Choose inputs and compare again.') }, 35_000)
     const parse = (xml: string) => window.varia.parsePlan(xml)
-    void Promise.all(run.inputs.map((input, side) => planPreparation.load(scopes[side], [input.source], parse, stop.signal).then(prepared => ({ ...prepared,
-        statements: prepared.statements.map(statement => ({ ...statement, captureLabel: input.provenance })) })))).then(prepared => {
-      if (stop.signal.aborted) return
+    const load = (side: number) => planPreparation.load(scopes[side], [run.inputs[side].source], parse, stop.signal)
+    const left = load(0)
+    void Promise.all([left, scopes[0] === scopes[1] ? left : load(1)]).then(([a, b]) => {
+      if (stop.signal.aborted || !seat.reserve([a.statements], [b.statements])) return
+      const label = (source: Prepared, input: ComparisonInput) => ({ ...source,
+        statements: source.statements.map(statement => ({ ...statement, captureLabel: input.provenance })) })
+      const first = label(a, run.inputs[0])
+      const prepared: [Prepared, Prepared] = [first, a === b ? first : label(b, run.inputs[1])]
       worker = new Worker(new URL('./comparison.worker.ts', import.meta.url), { type: 'module' })
       const failed = () => { if (!stop.signal.aborted) { clearTimeout(timer); release(); setError('The comparison worker could not match these plans. Choose inputs and compare again.') } }
       worker.onerror = failed; worker.onmessageerror = failed
       worker.onmessage = (event: MessageEvent<{ ok: boolean; pairs: ComparisonIndex[]; error?: string }>) => {
         worker?.terminate(); clearTimeout(timer)
-        if (stop.signal.aborted) return
-        if (event.data.ok) setComparison({ prepared: prepared as [Prepared, Prepared], pairs: event.data.pairs })
+        if (stop.signal.aborted || seat.isPaused()) return
+        if (event.data.ok) setComparison({ prepared, pairs: event.data.pairs })
         else { release(); setError(event.data.error ?? 'The plans could not be compared.') }
       }
       worker.postMessage({ left: prepared[0].statements, right: prepared[1].statements })
     }).catch(error => { if (!stop.signal.aborted) { clearTimeout(timer); release(); setError(error instanceof Error ? error.message : 'Comparison preparation failed.') } })
     return () => { clearTimeout(timer); detach() }
-  }, [run, active, planPreparation])
+  }, [run, active, planPreparation, seat, paused])
   const indexes = useMemo(() => comparison?.prepared.map(prepared => ({ statements: new Map(prepared.statements.map(s => [s.id, s])),
     nodes: new Map(prepared.statements.flatMap(s => s.nodes.map(node => [node.id, node] as const))) })), [comparison])
   const lookup = useMemo(() => {
@@ -106,7 +156,7 @@ export default function PlanComparison({ active = true, close }: { active?: bool
     const operators = comparison?.pairs.flatMap(pair => pair.operators) ?? []
     return `${comparison?.pairs.filter(pair => pair.status === 'paired').length ?? 0} paired statements · ${operators.filter(op => op.status === 'paired').length} paired operators · ${operators.filter(op => op.status === 'ambiguous').length} ambiguous entries · ${operators.filter(op => op.status === 'left-only' || op.status === 'right-only').length} unmatched entries`
   }, [comparison])
-  return <section className="plan-comparison" aria-label="Plan comparison">
+  return <section ref={container} className="plan-comparison" aria-label="Plan comparison">
     <div className="comparison-controls">
       {sideNames.map((side, index) => <label key={side}>{side} plan <select aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
         aria-description={choices.find(choice => choice.id === picks[index])?.detail} onChange={event => {
@@ -153,7 +203,15 @@ export default function PlanComparison({ active = true, close }: { active?: bool
       }}>Open frozen XML</button>
       <p>Frozen comparison input. Capture outcome and XML completeness are independent. Diagnostic omissions and parser notices remain visible in each viewer.</p>
     </details>)}</div>}
-    {run && !comparison && !error && <p className="comparison-note" role="status">Preparing comparison…</p>}
+    {run && paused && <div className="plan-paused">
+      <EmptyState icon="execution-plan" title="Comparison paused to free memory"
+        detail={<span role="status"><span className="visually-hidden">Comparison paused to free memory. Choose Load comparison to resume. </span>Loading both sides may pause another view.</span>}
+        actions={[{ label: 'Load comparison', primary: true, run: () => {
+          container.current?.querySelector<HTMLSelectElement>('select')?.focus()
+          seat.load()
+        } }]} />
+    </div>}
+    {run && !paused && !comparison && !error && <p className="comparison-note" role="status">Preparing comparison…</p>}
     {comparison && run && <>
       <div className="comparison-controls"><span role="status">{counts}</span>
         <label>Statement pair <select aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
@@ -175,7 +233,7 @@ export default function PlanComparison({ active = true, close }: { active?: bool
         <div className="comparison-side-note">{side} · {(index === 0 ? pair?.left : pair?.right) ? 'Statement in selected pair' : 'No statement counterpart; the input remains available to inspect'}</div>
         <PlanViewer key={run.id + side} controllerRef={viewerRefs[index]} sources={[run.inputs[index].source]} identity={run.id + ':' + side} scope={run.scopes[index]} visible={active} compact transient
           connectionId={sideConnectionId} database={sideDatabase}
-          prepared={comparison.prepared[index]} marks={marks[index]} navigation={{ selected: selected[index], statement: linked ? (index === 0 ? pair?.left : pair?.right) ?? '' : undefined,
+          pairedView={sideViews[index]} prepared={comparison.prepared[index]} marks={marks[index]} navigation={{ selected: selected[index], camera: camerasRef.current[index], statement: linked ? (index === 0 ? pair?.left : pair?.right) ?? '' : undefined,
             select: id => select(index, id), selectStatement: id => {
               lastSide.current = index
               const next = comparison.pairs.findIndex(pair => (index === 0 ? pair.left : pair.right) === id)

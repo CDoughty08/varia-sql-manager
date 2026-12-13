@@ -139,11 +139,12 @@ it('cancels matching on workspace, editor and document hide, input change and cl
     await act(async () => { documents.newQuery(); f.editorGroups.update({ activeGroup: '', groups: [] }) })
     await act(async () => planHistory.open())
     expect(workers).toHaveLength(4)
+    const staleReply = workers[3].onmessage!
     await act(async () => { planHistory.pick(1, planHistory.getSnapshot().picks![0]) })
     expect(workers[3].terminate).toHaveBeenCalled()
     expect(cache.stats.parsed.entries).toBe(0)
     await act(async () => planHistory.compare())
-    await act(async () => workers[3].onmessage?.({ data: { ok: false, error: 'stale' } }))
+    await act(async () => staleReply({ data: { ok: false, error: 'stale' } }))
     expect(host.textContent).not.toContain('stale')
     await act(async () => { await documents.close(documentId) })
     expect(workers[4].terminate).toHaveBeenCalled()

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo } from 'react'
+import { useCallback, useLayoutEffect, useMemo } from 'react'
 import type { EstimatedPlanState } from '../services/queries'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
@@ -16,6 +16,7 @@ export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: 
     const view = panes.showPlan(tabId, 'estimate', estimate)
     return () => view.dispose()
   }, [panes, tabId, estimate])
+  const pause = useCallback(() => panes.pausePlan(tabId, 'estimate', state.requestId), [panes, tabId, state.requestId])
   useServiceSelector(queries, snapshot => !!snapshot[tabId]?.running)
   const docState = useServiceSelector(documents, snapshot => {
     const tab = snapshot.documents.find(item => item.id === tabId)
@@ -49,7 +50,7 @@ export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: 
       : state.released ? <EmptyState icon="execution-plan" title="Estimated plan released" detail={`Varia released this estimate to free memory. In a connected SQL Server query outside Multi-Server mode, choose Query › ${commandDescriptor(state.mode === 'session' ? 'query.estimateSessionPlan' : 'query.estimatePlan').title} to compile the current SQL again.`} />
       : state.error ? <div role="alert"><EmptyState icon="error" title="Estimated plan unavailable" detail={state.error} /></div>
       : !sources.length ? <EmptyState icon="execution-plan" detail="SQL Server returned no estimated plan for this selection. Some statements do not produce a plan; temporary objects created by the selection are not created during estimation." />
-      : <PlanViewer key={state.requestId} sources={sources} identity={'estimated:' + state.requestId} scope={tabId} visible={visible}
+      : <PlanViewer key={state.requestId} sources={sources} identity={'estimated:' + state.requestId} scope={tabId} visible={visible} onPause={estimate ? pause : undefined}
         connectionId={state.connectionId} database={state.result?.database}
         openQueryTab={openQueryTab ?? (documents.newQuery ? (sql, target) => {
           const conn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null

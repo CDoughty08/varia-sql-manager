@@ -5,8 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import PlanComparison from '../src/renderer/src/plans/PlanComparison'
-import type { PlanNavigation, PlanViewerHandle } from '../src/renderer/src/plans/PlanViewer'
+import type { PlanNavigation, PlanViewerHandle, PlanViewerProps } from '../src/renderer/src/plans/PlanViewer'
 import type { Camera } from '../src/renderer/src/plans/geometry'
+import { PlanReservation } from '../src/renderer/src/plans/mounted-plans'
 import { PlanPreparationCache } from '../src/renderer/src/plans/preparation'
 import { PlanHistoryService } from '../src/renderer/src/plans/PlanHistoryService'
 import { RetainedPlansService } from '../src/renderer/src/plans/RetainedPlansService'
@@ -15,14 +16,16 @@ import type { PlanDocument, PlanStatement } from '../src/shared/plans'
 const deferred = <T,>() => { let resolve!: (value: T) => void; return { promise: new Promise<T>(done => { resolve = done }), resolve: (value: T) => resolve(value) } }
 
 const viewers = vi.hoisted(() => ({
+  views: [] as PlanViewerProps['pairedView'][],
   navigation: [] as (PlanNavigation | undefined)[],
   scopes: [] as (string | undefined)[],
   cameras: [undefined, undefined] as [Camera | undefined, Camera | undefined],
   restored: [vi.fn<(camera: Camera) => void>(), vi.fn<(camera: Camera) => void>()] as [ReturnType<typeof vi.fn<(camera: Camera) => void>>, ReturnType<typeof vi.fn<(camera: Camera) => void>>],
   renders: [0, 0] as [number, number]
 }))
-vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { navigation?: PlanNavigation; identity: string; scope?: string; controllerRef?: Ref<PlanViewerHandle> }) => {
+vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: (props: { pairedView?: PlanViewerProps['pairedView']; navigation?: PlanNavigation; identity: string; scope?: string; controllerRef?: Ref<PlanViewerHandle> }) => {
   const index = props.identity.endsWith(':Left') ? 0 : 1
+  viewers.views[index] = props.pairedView
   viewers.navigation[index] = props.navigation
   viewers.scopes[index] = props.scope
   viewers.renders[index]++
@@ -192,6 +195,23 @@ it('rejoins submitted parses after a comparison is hidden and shown, then releas
   expect(cache.stats.parsed.entries).toBe(0)
 })
 
+it('releases both graphs in a minimized owner window and rematches the frozen pair on restore', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  try {
+    await render(); await click('Compare selected plans')
+    await act(async () => MatchingWorker.instances[0].complete())
+    expect(cache.mounted.stats.nodes).toBe(2)
+    hidden.mockReturnValue(true)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(cache.mounted.stats.nodes).toBe(0)
+    expect(host.querySelector('[aria-label="Left plan view"]')).toBeNull()
+    hidden.mockReturnValue(false)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await act(async () => MatchingWorker.instances[1].complete())
+    expect(cache.mounted.stats.nodes).toBe(2)
+  } finally { hidden.mockRestore() }
+})
+
 it('discards parses that settle while the comparison stays hidden', async () => {
   const waiting = deferred<{ ok: true; value: PlanDocument }>()
   parse.mockImplementation(() => waiting.promise)
@@ -200,6 +220,72 @@ it('discards parses that settle while the comparison stays hidden', async () => 
   await act(async () => waiting.resolve({ ok: true, value: model }))
   expect(cache.stats.pending).toBe(0)
   expect(cache.stats.parsed.entries).toBe(0)
+  expect(MatchingWorker.instances).toHaveLength(0)
+})
+
+it('reserves both sides before matching and preserves the frozen pair when a viewer takes its place', async () => {
+  const other = new PlanReservation(cache.mounted)
+  const full = () => [{ ...model.statements[0], nodes: Array(10_000).fill(model.statements[0].nodes[0]) }]
+  const left = full(), right = full()
+  other.active = true
+  expect(other.reserve([left], [right])).toBe(true)
+  await render()
+  await click('Compare selected plans')
+  expect(MatchingWorker.instances).toHaveLength(0)
+  expect(cache.mounted.stats.nodes).toBe(20_000)
+  expect(other.isPaused()).toBe(false)
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('Comparison paused to free memory. Choose Load comparison')
+  // In a short editor group the inputs are above the scrolled-down Load comparison button.
+  const input = host.querySelector<HTMLSelectElement>('[aria-label="Left comparison input"]')!
+  const focus = vi.spyOn(input, 'focus')
+  await click('Load comparison')
+  expect(document.activeElement).toBe(input)
+  expect(focus.mock.calls.at(-1)?.[0]?.preventScroll).not.toBe(true)
+  expect(other.isPaused()).toBe(true)
+  expect(cache.mounted.stats.nodes).toBe(2)
+  const stale = MatchingWorker.instances[0].onmessage!
+  await act(async () => { other.load(); other.reserve([left], [right]) })
+  expect(MatchingWorker.instances[0].terminated).toBe(true)
+  await act(async () => stale({ data: { ok: true, pairs: [] } }))
+  expect(host.querySelector('[aria-label="Left plan view"]')).toBeNull()
+  expect(host.querySelectorAll('[aria-label^="Open "][aria-label$="comparison XML"]')).toHaveLength(2)
+  await click('Load comparison')
+  await act(async () => MatchingWorker.instances[1].complete())
+  const views = [...viewers.views]
+  expect(views[0]).not.toBe(views[1])
+  views[0]!.current = { query: 'filter', selected: 'a:n', ranking: 'cpu', showSql: true, collapsed: ['a:n'] }
+  const camera = { x: 81, y: 52, scale: 1.5 }
+  await act(async () => { viewers.navigation[0]!.select!('a:n'); viewers.navigation[0]!.cameraChanged!(camera) })
+  await act(async () => { other.load(); other.reserve([left], [right]) })
+  await click('Load comparison')
+  await act(async () => MatchingWorker.instances[2].complete())
+  expect(viewers.navigation.map(n => n?.selected)).toEqual(['a:n', 'b:n'])
+  expect(viewers.navigation.map(n => n?.camera)).toEqual([camera, camera])
+  expect(viewers.views[0]).toBe(views[0])
+  expect(viewers.views[1]).toBe(views[1])
+  await click('Swap plans')
+  await act(async () => MatchingWorker.instances[3].complete())
+  expect(viewers.views[0]!.current).toBeUndefined()
+  expect(viewers.views[1]!.current).toBeUndefined()
+  await render(false)
+  expect(cache.mounted.stats.viewers).toBe(0)
+})
+
+it('does not displace a visible peer on automatic show after hiding a requested load', async () => {
+  const other = new PlanReservation(cache.mounted)
+  const full = () => [{ ...model.statements[0], nodes: Array(10_000).fill(model.statements[0].nodes[0]) }]
+  other.active = true
+  other.reserve([full()], [full()])
+  await render()
+  await click('Compare selected plans')
+  const waiting = deferred<{ ok: true; value: PlanDocument }>()
+  parse.mockImplementation(() => waiting.promise)
+  await click('Load comparison')
+  await render(true, false)
+  await act(async () => waiting.resolve({ ok: true, value: model }))
+  await render()
+  expect(other.isPaused()).toBe(false)
+  expect(host.textContent).toContain('Load comparison')
   expect(MatchingWorker.instances).toHaveLength(0)
 })
 
@@ -213,6 +299,7 @@ it('prepares a repeated comparison input once while rendering both sides', async
   expect(viewers.navigation.every(Boolean)).toBe(true)
   expect(viewers.scopes).toHaveLength(2)
   expect(viewers.scopes[0]).toBe(viewers.scopes[1])
+  expect(cache.mounted.stats).toMatchObject({ nodes: 1, layoutNodes: 2, viewers: 1 })
 })
 
 it('keeps shared viewer reads queued until a submitted comparison parse settles even after closing', async () => {
