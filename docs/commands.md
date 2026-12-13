@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (638)
+## Commands (640)
 
 ### File
 
@@ -183,6 +183,7 @@ keys it uses are listed below.
 | Show Properties | `ssisWindow.properties` | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, ⌥↩ (`!editorFocus && !textInputFocus`) | Always | Window › Properties |
 | Show Column Lineage | `ssisWindow.columnLineage` | — | — | — | Always | Window › Column Lineage |
 | Search… | `workbench.search` | Ctrl+Q | — | — | Always | View › Search… |
+| Query History | `view.queryHistory` | Shift+Alt+H | Shift+Alt+H | ⌃⇧H | Always | View › Query History |
 
 ### Query
 
@@ -300,6 +301,7 @@ keys it uses are listed below.
 | Previous Result View | `output.previousResultView` | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | ⌃⌥⇧⇞ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Go to Result… | `output.goToResult` | Ctrl+Shift+O | Ctrl+Shift+O | ⇧⌘O | `resultsTabs && hasResults` | Window › Go to Result…; Results toolbar › More results tools › Go to Result… |
 | Show Row Size in Results | `output.toggleRowSize` | — | — | — | Always; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
+| Export All Results to Excel… | `output.exportAllExcel` | — | — | — | Always | Query Output context menu › Export All Results to Excel…; Results toolbar › More results tools › Export All Results to Excel… |
 | Open Value in New Tab (not in the palette) | `output.openValue` | — | — | — | Always | — |
 | Copy Operator (not in the palette) | `plan.copyOperator` | Ctrl+C * (`planOutlineFocus`) | Ctrl+C * (`planOutlineFocus`) | ⌘C * (`planOutlineFocus`) | Always | Execution plan outline context menu › Copy |
 | Copy Plan Properties (not in the palette) | `plan.copyProperties` | — | — | — | Always | Execution plan Properties context menu › Copy |
@@ -869,6 +871,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_palette` | **G**o to Query… | `workbench.quickOpen` | Always |
 | `0_palette` | Se**a**rch… | `workbench.search` | Always |
 | `0_palette` | Search Ob**j**ects… | `explorer.searchObjects` | Always |
+| `0_palette` | **Q**uery History | `view.queryHistory` | Always |
 | `0_workspace` | SQL **W**orkbench | `workspace.switchSql` | Always |
 | `0_workspace` | SSIS St**u**dio | `workspace.switchSsis` | Always |
 | `1_layout` | **S**ave Layout… | `layout.save` | Always |
@@ -1305,6 +1308,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `3_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `outputGridComparison` |
 | `3_compare` | Go to Possible Match | `output.compareGoToPossibleMatch` | `outputGridComparison` |
 | `3_save` | Sa**v**e Results As… | `output.saveResultsAs` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `3_save` | Export All Results to Excel… | `output.exportAllExcel` | `outputView == 'grid' && !outputGridBare` |
 | `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
@@ -1596,6 +1600,7 @@ Click the ⋯ button at the end of the results toolbar (More results tools), or 
 | `5_compare` | Sa**v**e Results As… | `output.saveResultsAs` | `resultsGridComparison` |
 | `5_compare` | Go to Next Difference | `output.compareNextDifference` | `resultsGridComparison` |
 | `5_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `resultsGridComparison` |
+| `6_export` | Export All Results to Excel… | `output.exportAllExcel` | Always |
 | `z_close` | C**l**ose Results | `output.closeResults` | Always |
 
 #### Peek Properties context menu (`peek.properties.context`)

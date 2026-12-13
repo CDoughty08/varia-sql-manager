@@ -20,7 +20,7 @@ import { FLAG_TRUNCATED } from '../src/renderer/src/results/worker-protocol'
 const column = (name: string, role?: 'xml') => ({ name, dataType: 'nvarchar', wire: 'text' as const, nullable: true, ...role ? { role } : {} })
 /** A result of `rows` × `columns` whose cell (r, c) reads "r:c", answered from a cache keyed as ResultClient keys its windows. */
 function source(rows: number, columns: number) {
-  const cache = new Map<string, RowWindow>(), reads: { first: number; count: number; o: WindowShape }[] = []
+  const cache = new Map<string, RowWindow>(), reads: { first: number; count: number; o: WindowOptions }[] = []
   const keyOf = (first: number, count: number, s: WindowShape) => `${first}:${count}:${s.colStart}:${s.colEnd}`
   const snapshot = { rowsRead: rows, rowsStored: rows, rowsAvailable: rows, bytesStored: 0, truncatedCells: 0, state: 'complete' as const, incomplete: false }
   const handle = {
@@ -41,14 +41,15 @@ function source(rows: number, columns: number) {
     peekWindow: (first: number, count: number, s: WindowShape = {}) => cache.get(keyOf(first, count, { colStart: s.colStart ?? 0, colEnd: Math.min(columns, s.colEnd ?? columns) })),
     prefetch: vi.fn(),
     measure: vi.fn(async (_first: number, _count: number, colStart: number, colEnd: number) => ({ rows: 1, widths: Uint16Array.from({ length: colEnd - colStart }, () => 6) })),
-    rowBytes: vi.fn(async (first: number) => ({ first, bytes: [], rowsAvailable: rows, estimated: [] }))
+    rowBytes: vi.fn(async (first: number, count: number) => ({ first, bytes: Array.from({ length: Math.min(rows - first, count) }, () => 10), rowsAvailable: rows, estimated: [] })),
+    profile: vi.fn(async () => ({ rows, complete: true, columns: [] }))
   }
   return { handle: handle as unknown as ResultHandle, reads }
 }
 const descriptor = (handle: ResultHandle): ResultDescriptor => ({ generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [...handle.columns], rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor)
 const cells = (a: [number, number], b: [number, number] = a): GridSelection => ({ entry: 'e1', active: { row: b[0], column: b[1] }, blocks: [{ kind: 'cells', anchor: { row: a[0], column: a[1] }, focus: { row: b[0], column: b[1] } }] })
 
-function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; before?: (handle: ResultHandle) => void }) {
+function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; before?: (handle: ResultHandle) => void }) {
   const made = source(o.rows, o.columns)
   o.before?.(made.handle)
   // `on` builds this view on an earlier view's root and scroller, as a shell rebuilds its view (GridShell's mountKey).
@@ -60,7 +61,7 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn()
   const view = new GridView({
-    root, scroller, handle: made.handle, client: { windowsInFlight: 0 }, descriptor: descriptor(made.handle), state, entry: 'e1', ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
+    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
     onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter: () => {}
   })
   /** The reads answered and the frame after them painted. */
@@ -282,7 +283,217 @@ describe("the grid's accessible name", () => {
   })
 })
 
+describe('a mounted grid under another output view', () => {
+  it('does no automatic work while hidden, then draws the saved selection without a resize', async () => {
+    const stats = new GridStats()
+    const grid = mount({ rows: 10_000, columns: 3, visible: false, rowSize: true, stats, state: { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false, selection: cells([2, 1]) } })
+    const counts = () => ({
+      tiles: grid.reads.length, prefetch: vi.mocked(grid.handle.prefetch).mock.calls.length,
+      measure: vi.mocked(grid.handle.measure).mock.calls.length, blocks: vi.mocked(grid.handle.rowBytes).mock.calls.length,
+      profiles: vi.mocked(grid.handle.profile).mock.calls.length
+    })
+    try {
+      for (let i = 0; i < 4; i++) await grid.frame()
+      expect(counts()).toEqual({ tiles: 0, prefetch: 0, measure: 0, blocks: 0, profiles: 0 })
+      expect(stats.snapshot().frames).toHaveLength(0)
+      grid.view.setVisible(true)
+      grid.view.setVisible(true)
+      await vi.waitFor(() => expect(grid.cellAt(2, 1)?.textContent).toBe('2:1'))
+      expect(grid.cellAt(2, 1)?.classList.contains('is-act')).toBe(true)
+      expect(counts()).toMatchObject({ measure: 1, blocks: 1, profiles: 1 })
+      expect(grid.handle.profile).toHaveBeenCalledWith([], expect.any(AbortSignal))
+      grid.view.setVisible(false)
+      const before = counts()
+      stats.reset()
+      grid.view.panesChanged()
+      grid.view.repaint()
+      await grid.frame()
+      expect(counts()).toEqual(before)
+      expect(stats.snapshot().frames).toHaveLength(0)
+      grid.view.setVisible(true)
+      await vi.waitFor(() => expect(stats.snapshot().frames.length).toBeGreaterThan(0))
+      expect(counts()).toMatchObject({ measure: 1, blocks: 1, profiles: 1 })
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
+  it('shares one read allowance across a grid, its pending swap and the next handle', async () => {
+    const grid = mount({ rows: 200, columns: 3 })
+    const next = source(200, 3)
+    try {
+      await grid.frame()
+      const owner = grid.reads[0].o.grid
+      expect(owner).toBeDefined()
+      await grid.view.prepare(next.handle, 128)
+      expect(next.reads[0].o.grid).toBe(owner)
+      grid.view.swap(next.handle, descriptor(next.handle), row => row)
+      await grid.frame()
+      await vi.waitFor(() => expect(next.reads.length).toBeGreaterThan(1))
+      expect(next.reads.every(read => read.o.grid === owner)).toBe(true)
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
+  it('cancels automatic work but keeps an explicit fit, and swaps to the latest handle without pre-reading it', async () => {
+    const grid = mount({ rows: 200, columns: 3, rowSize: true, unsized: true })
+    const next = source(20, 3)
+    try {
+      grid.view.fitColumn(0)
+      const [initial, fit] = vi.mocked(grid.handle.measure).mock.calls
+      grid.view.setVisible(false)
+      expect(initial[4]?.aborted).toBe(true)
+      expect(fit[4]?.aborted).toBe(false)
+      expect(vi.mocked(grid.handle.rowBytes).mock.calls[0][2]?.aborted).toBe(true)
+      expect(vi.mocked(grid.handle.profile).mock.calls[0][1]?.aborted).toBe(true)
+      await grid.frame()
+      expect(grid.state.sized).toBe(false)
+      expect(grid.state.userSized?.has(0)).toBe(true)
+      await grid.view.prepare(next.handle, 0)
+      grid.view.swap(next.handle, descriptor(next.handle), row => row)
+      await grid.frame()
+      expect(next.reads).toHaveLength(0)
+      expect(next.handle.measure).not.toHaveBeenCalled()
+      grid.view.setVisible(true)
+      await vi.waitFor(() => expect(grid.root.getAttribute('aria-rowcount')).toBe('21'))
+      expect(next.handle.measure).toHaveBeenCalledTimes(1)
+      expect(next.handle.profile).toHaveBeenCalledTimes(1)
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
+  it('does not restart reads when notifying the owner about the first cell hides the grid', async () => {
+    const grid = mount({ rows: 300, columns: 3, visible: false, rowSize: true })
+    try {
+      grid.onFirstCell.mockImplementationOnce(() => grid.view.setVisible(false))
+      grid.view.setVisible(true)
+      await grid.frame()
+      expect(grid.onFirstCell).toHaveBeenCalledOnce()
+      expect(grid.reads).toHaveLength(0)
+      expect(grid.handle.rowBytes).not.toHaveBeenCalled()
+      expect(grid.handle.profile).not.toHaveBeenCalled()
+      grid.view.setVisible(true)
+      await vi.waitFor(() => expect(grid.cellAt(0, 0)?.textContent).toBe('0:0'))
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
+  it('keeps the saved offsets when moving the scroller resets them', async () => {
+    const grid = mount({ rows: 10_000, columns: 40, state: { topRow: 20, virtualTop: 20 * gridLimits.rowHeight, scrollLeft: 24, sized: false } })
+    try {
+      await grid.frame()
+      const { scrollTop, scrollLeft } = grid.scroller
+      expect(scrollTop).toBeGreaterThan(0)
+      expect(scrollLeft).toBeGreaterThan(0)
+      grid.view.setVisible(false)
+      grid.scroller.scrollTop = grid.scroller.scrollLeft = 0
+      grid.scroller.dispatchEvent(new Event('scroll'))
+      grid.view.setVisible(true)
+      await vi.waitFor(() => expect([grid.scroller.scrollTop, grid.scroller.scrollLeft]).toEqual([scrollTop, scrollLeft]))
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
+  it('uses the new height when a queued match is revealed before the first restored frame', async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    let height = 900
+    Object.defineProperties(scroller, { clientHeight: { get: () => height }, clientWidth: { value: 900 }, offsetWidth: { value: 900 } })
+    const grid = mount({ rows: 500, columns: 3, on: { root, scroller } })
+    try {
+      grid.view.setVisible(false)
+      height = 0
+      grid.view.setMarks({ handle: grid.handle, current: { row: 250, column: 1 } })
+      expect(grid.view.revealMark()).toBe(false)
+      grid.view.setVisible(true)
+      expect(grid.view.revealMark()).toBe(true)
+      await grid.frame()
+      height = 180
+      await grid.frame()
+      await grid.frame()
+      expect(grid.cellAt(250, 1)?.textContent).toBe('250:1')
+      expect((251 * gridLimits.rowHeight) - grid.state.virtualTop).toBeLessThanOrEqual(height - gridLimits.headerHeight)
+    } finally { grid.view.dispose(); root.remove() }
+  })
+
+  it.each([false, true])('keeps a hidden sort reset across unmount (transposed %s)', transposed => {
+    const grid = mount({ rows: 500, columns: 3, transposed })
+    try {
+      grid.view.setVisible(false)
+      grid.state.virtualTop = 2100
+      grid.state.topRow = 100
+      if (grid.state.transposed) grid.state.transposed.scrollLeft = 3200
+      const next = source(500, 3).handle
+      grid.view.swap(next, descriptor(next), row => row, { top: 0 })
+    } finally { grid.view.dispose(); grid.root.remove() }
+    expect(grid.state.virtualTop).toBe(0)
+    expect(grid.state.topRow).toBe(0)
+    expect(grid.state.transposed?.scrollLeft ?? 0).toBe(0)
+  })
+
+  it('drops unfinished reads when the viewport loses its size and resumes at the next nonzero size', async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    let height = 300
+    Object.defineProperties(scroller, { clientHeight: { get: () => height }, clientWidth: { value: 900 }, offsetWidth: { value: 900 } })
+    const grid = mount({ rows: 500, columns: 3, on: { root, scroller }, rowSize: true, unsized: true, before: handle => {
+      vi.mocked(handle.measure).mockImplementationOnce(() => new Promise<never>(() => {}))
+      vi.mocked(handle.profile).mockImplementationOnce(() => new Promise<never>(() => {}))
+      vi.mocked(handle.rowBytes).mockImplementationOnce(() => new Promise<never>(() => {}))
+    } })
+    try {
+      height = 0
+      await grid.frame()
+      expect(vi.mocked(grid.handle.measure).mock.calls[0][4]?.aborted).toBe(true)
+      expect(vi.mocked(grid.handle.rowBytes).mock.calls[0][2]?.aborted).toBe(true)
+      expect(vi.mocked(grid.handle.profile).mock.calls[0][1]?.aborted).toBe(true)
+      height = 300
+      await grid.frame()
+      expect(grid.handle.measure).toHaveBeenCalledTimes(2)
+      expect(grid.handle.rowBytes).toHaveBeenCalledTimes(2)
+      expect(grid.handle.profile).toHaveBeenCalledTimes(2)
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
+  it('cancels a delayed first measurement on hide and resumes on the first frame', async () => {
+    const busy = Object.assign(new Error('Busy.'), { code: 'TOO_MANY_REQUESTS' })
+    const grid = mount({ rows: 500, columns: 3, unsized: true, before: handle => { vi.mocked(handle.measure).mockRejectedValueOnce(busy) } })
+    try {
+      await Promise.resolve()
+      const retries = (grid.view as unknown as { retries: Set<unknown> }).retries
+      expect(retries.size).toBe(1)
+      grid.view.setVisible(false)
+      expect(retries.size).toBe(0)
+      grid.view.setVisible(true)
+      await vi.waitFor(() => expect(grid.state.sized).toBe(true))
+      expect(grid.handle.measure).toHaveBeenCalledTimes(2)
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+})
+
 describe('the first measure', () => {
+  it.each([false, true])('measures the new BigQuery revision after a queued measurement is withdrawn (transposed %s)', async transposed => {
+    let revision = 1
+    const grid = mount({ rows: 500, columns: 3, transposed, unsized: true, before: handle => {
+      const snapshot = handle.getSnapshot()
+      vi.spyOn(handle, 'getSnapshot').mockImplementation(() => ({ ...snapshot, revision }))
+      vi.mocked(handle.measure).mockRejectedValueOnce(new DOMException('Residence changed', 'AbortError'))
+    } })
+    try {
+      // The client drops queued work when BigQuery changes residence. The grid's own signal is still live.
+      revision++
+      expect(vi.mocked(grid.handle.measure).mock.calls[0][4]?.aborted).toBe(false)
+      await vi.waitFor(() => expect((grid.state.transposed ?? grid.state).sized).toBe(true))
+      expect(grid.handle.measure).toHaveBeenCalledTimes(2)
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
+  it('ignores a late successful measurement from a previous revision', async () => {
+    let revision = 1
+    const grid = mount({ rows: 500, columns: 3, unsized: true, before: handle => {
+      const snapshot = handle.getSnapshot()
+      vi.spyOn(handle, 'getSnapshot').mockImplementation(() => ({ ...snapshot, revision }))
+      vi.mocked(handle.measure).mockResolvedValueOnce({ rows: 1, widths: new Uint16Array([500, 500, 500]) })
+    } })
+    try {
+      revision++
+      await vi.waitFor(() => expect(grid.state.sized).toBe(true))
+      expect(grid.handle.measure).toHaveBeenCalledTimes(2)
+    } finally { grid.view.dispose(); grid.root.remove() }
+  })
+
   it('measures again when it answered no rows (a windowed result not read yet), rather than sizing from headers for good', async () => {
     let calls = 0
     const grid = mount({ rows: 500, columns: 3, unsized: true, before: handle => {
@@ -355,7 +566,7 @@ describe('natural-height outer-scroll virtualization', () => {
     const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true }
     let lastViewport: { firstRow: number; lastRow: number; rows: number } | undefined
     const view = new GridView({
-      root, scroller, handle: made.handle, client: { windowsInFlight: 0 }, descriptor: descriptor(made.handle), state, entry: 'e1',
+      root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1',
       resultNumber: 1, resultCount: 1, platform: 'win32', outerScroll: true,
       onViewport: vp => { lastViewport = vp },
       onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
@@ -470,7 +681,7 @@ describe('natural-height outer-scroll virtualization', () => {
     const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, widths: Float64Array.from([120, 120, 120]) }
     const cellCaps: CellCapLimits = { text: 100_000, document: 500_000, binary: 64_000 }
     const view = new GridView({
-      root, scroller, handle, client: { windowsInFlight: 0 }, descriptor: descriptor(handle), state, entry: 'e1',
+      root, scroller, handle, descriptor: descriptor(handle), state, entry: 'e1',
       resultNumber: 1, resultCount: 1, platform: 'win32', cellCaps,
       onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
     })

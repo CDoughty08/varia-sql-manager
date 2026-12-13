@@ -38,7 +38,7 @@ describe('menu model', () => {
         'edit.moveLinesUp', 'edit.moveLinesDown', 'edit.copyLinesUp', 'edit.copyLinesDown', '-', 'edit.addSelectionToNextMatch', 'edit.changeAllOccurrences'])
       expect(outline('edit.bookmarks', platform)).toEqual(['edit.toggleBookmark', '-', 'edit.previousBookmark', 'edit.nextBookmark', '-', 'edit.clearBookmarks', '-', 'edit.previousBookmarkInDocument', 'edit.nextBookmarkInDocument'])
       expect(outline('edit.intellisense', platform)).toEqual(['edit.insertSnippet', 'edit.surroundWith', '-', 'edit.refreshIntelliSense', '-', 'edit.nextSqlIssue', 'edit.previousSqlIssue'])
-      expect(outline('view', platform)).toEqual(['workbench.showCommands', 'workbench.quickOpen', 'workbench.search', 'explorer.searchObjects', '-', 'workspace.switchSql', 'workspace.switchSsis', '-', 'layout.save', 'layout.load', 'layout.reset', '-', 'activity.open', 'ssis.allOperations', 'agent.jobActivity', '-', 'submenu:view.theme', '-',
+      expect(outline('view', platform)).toEqual(['workbench.showCommands', 'workbench.quickOpen', 'workbench.search', 'explorer.searchObjects', 'view.queryHistory', '-', 'workspace.switchSql', 'workspace.switchSsis', '-', 'layout.save', 'layout.load', 'layout.reset', '-', 'activity.open', 'ssis.allOperations', 'agent.jobActivity', '-', 'submenu:view.theme', '-',
         'view.zoomIn', 'view.zoomOut', 'view.resetZoom', 'view.toggleFullScreen', '-', 'developer.reloadWindow', 'developer.toggleDevTools'])
       expect(outline('query', platform)).toEqual(['submenu:query.connection', 'query.changeDatabase', '-', 'query.execute', 'query.executeStatementAtCaret', 'query.cancel', 'query.parse', 'query.includeActualPlan', 'query.includeLivePlan', 'query.estimatePlan', 'query.estimateSessionPlan', 'query.includeClientStatistics', 'query.resetClientStatistics', '-', 'query.askBeforeCostlyQueries'])
       expect(raw('query', platform)).toEqual(outline('query', platform))
@@ -363,7 +363,7 @@ describe('menu state', () => {
       'explorer.scriptAs', 'explorer.modify', 'explorer.peek', 'explorer.openPeekTab', 'explorer.viewDependencies', 'peek.refresh', 'explorer.cancelScripting', 'explorer.copyName', 'search.revealHit', 'search.copyName', 'search.copySchemaName', 'search.copyQualifiedName', 'search.copyBracketedName', 'peek.copyProperties', 'plan.copyOperator', 'plan.copyProperties', 'plan.copyPropertyValues', 'output.copy', 'output.copyWithHeaders', 'output.selectAll', 'options.focusSearch', 'backend.restart',
       'connection.removeLost', 'connection.removeFromExplorer', 'connection.disconnectAndRemove', 'explorer.stop', 'explorer.collapseAll', 'explorer.filter', 'explorer.focusSearch', 'explorer.removeFilter', 'window.switchPane',
       'bigquery.starProjectPrompt', 'bigquery.starProject', 'bigquery.unstarProject', 'bigquery.removeSessionProject',
-      'output.saveResultsAs', 'output.closeResults', 'output.copyColumnName', 'output.fitColumn', 'output.revealError', 'output.openValue', 'editor.toggleOvertype', 'file.openRecent', 'file.clearRecent', 'file.recoverUnsaved', 'editor.toggleLineNumbers',
+      'output.saveResultsAs', 'output.exportAllExcel', 'output.closeResults', 'output.copyColumnName', 'output.fitColumn', 'output.revealError', 'output.openValue', 'editor.toggleOvertype', 'file.openRecent', 'file.clearRecent', 'file.recoverUnsaved', 'editor.toggleLineNumbers',
       // Main runs AutoRecover's save as Windows ends the session; no menu shows it.
       'file.autoRecoverNow',
       // Toasts are reached from the palette, as in VS Code.

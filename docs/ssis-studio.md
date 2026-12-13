@@ -16,7 +16,10 @@ The title bar hosts a segmented switcher between **SQL Workbench** and **SSIS St
 Switching workspaces never destroys your work in either view:
 
 - All live SQL Server and BigQuery connections, open query tabs, unsaved edits, in-memory result grids, popped-out windows, and `SSISDB` Operations monitors remain active while you work in SSIS Studio.
-- Docked SQL live views automatically throttle to their background refresh interval while SQL Workbench is hidden (popped-out live windows stay at full cadence), hidden result grids report invisibility to `ResultVisibilityService`, and inactive PixiJS canvas tickers pause so switching incurs zero idle GPU load.
+- Live data in selected SQL editor tabs and execution plans refreshes at the background interval when
+  docked. A visible plan popout keeps its usual interval even if the query editor is minimized. Hidden
+  tabs and minimized windows follow your [hidden-view settings](live.md#hidden-views). Hidden result
+  grids and inactive canvases pause drawing.
 
 ---
 

@@ -36,7 +36,7 @@ function makeGrid(columns: ResultColumn[], transposed = false) {
     measure: async () => ({ rows, widths: new Uint16Array(columns.length).fill(10) })
   }
   const view = new GridView({
-    root, scroller, handle, client: { windowsInFlight: 0 }, descriptor,
+    root, scroller, handle, descriptor,
     state: { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true },
     entry: 'e1', resultNumber: 1, resultCount: 1, platform: 'win32', transposed,
     onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }

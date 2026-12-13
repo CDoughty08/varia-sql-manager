@@ -14,6 +14,7 @@ export interface SavedResultSource {
   readonly generation: number
   readonly resultId: number
   readonly viewId?: number
+  readonly resultIds?: readonly number[]
 }
 
 export type { CommandId } from '../../../shared/commands/catalog'

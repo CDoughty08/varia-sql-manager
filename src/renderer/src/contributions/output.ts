@@ -14,7 +14,7 @@ import { commandView, currentGrid, outputRun } from './output-target'
 import { jumpResult, pickerRequests, stackReveals, stepResult, stepView } from '../grid/result-picker'
 import { focusHeld } from '../core/modal'
 import { isHiddenColumn } from '../grid/hidden-columns'
-import { cellPreviewRequests } from '../results/cell-preview'
+import { cellPreviewRequests, previewSource } from '../results/cell-preview'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 
@@ -259,13 +259,19 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     const key = run.grid?.key ?? results.focusedEntry(tabId)?.key ?? (!tabs() ? tab.sets[0]?.key : undefined)
     return key === undefined ? { reason: 'Select a result grid first.' } : { tabId, key }
   }
+  const exportAllExcelTarget = (args?: CommandArgs): { tabId: string } | { reason: string } => {
+    const run = outputRun(sources, args)
+    if (!run || run.view?.bare || run.tab.bare) return { reason: noResults }
+    const status = results.canExportAllExcel(run.tabId)
+    return status.ok ? { tabId: run.tabId } : { reason: status.reason }
+  }
   const previewCell = (args?: CommandArgs) => {
     if (!args?.cell && !selected(targetOf(args))) return undefined
     const cell = addressedCell(args)
     if (!cell || cell.capturedPlan || results.getSnapshot()[cell.tabId]?.bare) return undefined
     const { tabId, entry, row, column, set } = cell
     const info = set.descriptor.columns[column]
-    return info && !isHiddenColumn(info) ? { tabId, entry, row, column } : undefined
+    return info && !isHiddenColumn(info) ? { tabId, entry, row, column, source: previewSource(results.drawnViewOf(tabId, entry) ?? set.handle) } : undefined
   }
   const registrations = [
     commands.register('output.find', {
@@ -437,6 +443,17 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         if ('live' in target) { target.live.save(); return }
         const name = documents.get(target.tabId)?.name ?? ''
         const failure = await results.saveAs(target.tabId, target.key, baseName(name))
+        if (failure) commands.reportError(failure)
+      }
+    }),
+    commands.register('output.exportAllExcel', {
+      unavailable: args => { const target = exportAllExcelTarget(args); return 'reason' in target ? target.reason : undefined },
+      when: args => !('reason' in exportAllExcelTarget(args)),
+      run: async args => {
+        const target = exportAllExcelTarget(args)
+        if ('reason' in target) return
+        const name = documents.get(target.tabId)?.name ?? ''
+        const failure = await results.saveAllAsExcel(target.tabId, baseName(name))
         if (failure) commands.reportError(failure)
       }
     }),

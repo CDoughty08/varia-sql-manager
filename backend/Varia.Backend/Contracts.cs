@@ -456,15 +456,23 @@ internal sealed record CopyPartArgs(long[][] Rows, int[][] Columns);
 /// Transposed copies the parts as a transposed grid draws them: a line per column and a field per row, for the rows at the
 /// view's first 4,095 positions; HeaderColumn (with Transposed only) names the fields by that column's values.
 internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool Headers, string Eol, long MaxBytes, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null, string? Format = null, string? Dialect = null, string? TableName = null, bool Distinct = false);
-/// <summary>results.export (main only): Path comes from main's save dialog; Format is csv, tsv or json; NullText is
+/// <summary>results.export (main only): Path comes from main's save dialog; Format is csv, tsv, json or xlsx; NullText is
 /// "empty" or "NULL"; TemporaryId (32 hex digits) names the temporary file, .varia-{id}.tmp beside the target, which main
-/// removes if the backend dies while writing it.</summary>
-/// ViewId saves a view's rows, in its order.
-/// Transposed and HeaderColumn are as results.copy's.
-internal sealed record ResultsExportArgs(uint ResultId, string Path, string Format, bool Headers, string NullText, string TemporaryId, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null);
+/// removes if the backend dies while writing it. For xlsx, ResultIds (1 to 64 distinct ids, first equal to ResultId),
+/// optional SheetNames (at most 128 chars each), optional per-sheet ViewIds (matching length, null or > 0), and optional
+/// per-sheet SheetTransposed/SheetHeaderColumns export multiple in-memory results into one workbook.</summary>
+/// ViewId saves a view's rows, in its order (single result only).
+/// Transposed and HeaderColumn are as results.copy's (single result only).
+internal sealed record ResultsExportArgs(uint ResultId, string Path, string Format, bool Headers, string NullText, string TemporaryId, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null,
+    uint[]? ResultIds = null, string[]? SheetNames = null, uint?[]? ViewIds = null, bool[]? SheetTransposed = null, int?[]? SheetHeaderColumns = null);
 /// <summary>Rows are the source rows written; Capped those a transposed job left out for lying past the rows a transposed
-/// grid draws (0 otherwise).</summary>
-internal sealed record ResultsJobResult(long Rows, long Bytes, long TruncatedCells, bool Partial, long Capped = 0, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? NullsOmitted = null);
+/// grid draws (0 otherwise). Sheets, XlsxRowsTruncated and XlsxColumnsTruncated are present when an Excel workbook exports
+/// multiple sheets or reaches Excel's per-sheet row/column limits.</summary>
+internal sealed record ResultsJobResult(long Rows, long Bytes, long TruncatedCells, bool Partial, long Capped = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? NullsOmitted = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Sheets = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? XlsxRowsTruncated = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? XlsxColumnsTruncated = null);
 /// <summary>debug.results.synthesize (VARIA_BACKEND_TEST_HOOKS=1 only). Pack packs the stored result's pages before it
 /// answers (the benchmarks' packed result), as the policy would once it went idle.</summary>
 internal sealed record SynthesizeArgs(string Shape, int Rows, bool Pack = false);
@@ -940,6 +948,50 @@ internal sealed record ResolveStatementResult(
     IReadOnlyList<string> Notes,
     bool IsSingleQuery = false,
     bool FallbackToBatch = false);
+/// <summary>language.formatSql (QOL-07a1): unified Doc-IR SQL formatter for T-SQL and GoogleSQL scripts.</summary>
+internal sealed record FormatSqlRange(int StartLine, int StartColumn, int EndLine, int EndColumn);
+internal sealed record FormatSqlArgs(
+    string Sql,
+    string? Dialect = null,
+    string? ConnectionId = null,
+    FormatSqlRange? Range = null,
+    JsonElement? EnabledClasses = null,
+    JsonElement? Options = null,
+    JsonElement? Behavior = null,
+    int? BaseVersion = null,
+    string? ProfileName = null,
+    int? EditorIndentSize = null,
+    bool? EditorInsertSpaces = null,
+    int? EditorRulerColumn = null);
+internal sealed record FormatSqlInactiveRule(string Rule, string Reason);
+internal sealed record FormatSqlConflict(string Rule, string Message);
+internal sealed record FormatSqlSkippedSpan(string Kind, int StartLine, int EndLine, string Reason);
+internal sealed record FormatSqlClassCounts(int Layout, int Casing, int Normalize, int Rewrite);
+internal sealed record FormatSqlReport(
+    bool Verified,
+    bool Idempotent,
+    bool Changed,
+    bool WouldChange,
+    bool LintOnly,
+    bool Aborted,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AbortReason,
+    int LinesOverWidth,
+    FormatSqlClassCounts ChangedTokensByClass,
+    IReadOnlyList<FormatSqlInactiveRule> InactiveRules,
+    IReadOnlyList<FormatSqlConflict> Conflicts,
+    IReadOnlyList<FormatSqlSkippedSpan> SkippedSpans,
+    IReadOnlyList<string> AmbiguousColumns,
+    IReadOnlyList<string> DirectivesSeen,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProfileOverrideDirective,
+    int SentinelsMasked);
+internal sealed record FormatSqlResult(
+    string Dialect,
+    string FormattedSql,
+    bool Changed,
+    bool WouldChange,
+    bool Aborted,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AbortReason,
+    FormatSqlReport Report);
 /// <summary>One step's whole content (src/shared/agent/steps.ts AgentStepWrite): strings '' for none, ProxyId 0 for the service account.</summary>
 internal sealed record AgentStepWriteDto(int Id, string Name, string Subsystem, string Command, string DatabaseName, string DatabaseUserName, int OnSuccessAction, int OnSuccessStepId,
     int OnFailAction, int OnFailStepId, int RetryAttempts, int RetryInterval, string OutputFileName, int Flags, int CmdexecSuccessCode, int ProxyId, string Server, int OsRunPriority);

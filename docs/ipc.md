@@ -263,6 +263,7 @@ noted where it matters.
 | `language.hydrate` | invoke | unary | metadata | 15 s, BigQuery only. Free on-demand REST `tables.get` / `routines.get` schema hydration for referenced BigQuery objects: `{ connectionId, targets: { project ≤ 128, dataset ≤ 1,024, name ≤ 1,024, kind?: 'table' \| 'routine', allowExternal? }[1..8] }`. Answers `{ outcomes: { project, dataset, name, status: 'hydrated' \| 'cached' \| 'notFound' \| 'forbidden' \| 'external' \| 'budget' \| 'throttled' \| 'error', code? }[] }`. Rate-limited per principal and sliding window, cached into `DatabaseIndex` under the shared memory budget, with a short negative cache for 404/403; never runs billed queries |
 | `language.classifySafety` | invoke | unary | lookup | 5 s, BigQuery and SQL Server. Slotless `lookup` lane (`maxScriptCharacters = 1,000,000`). Takes `{ sql, dialect?: 'sqlserver' \| 'bigquery', startLine?, allowDeclareInReadOnly? }` and answers `{ dialect, statements, hasSyntaxErrors, readOnlySafe }` via `StatementSafetyClassifier` (`TSql180Parser` full recursive AST walk + `ReadOnlySqlValidator.InspectSubtree` for T-SQL; `GoogleSqlScanner.ClassifySafety` for BigQuery), failing closed with `unparsed` on syntax errors, `GO n`, oversize scripts, or BigQuery scripts that cannot be classified |
 | `language.resolveStatement` | invoke; cancel via `varia:language-cancel` | unary | lookup | 5 s, BigQuery and SQL Server. Slotless `lookup` lane (`maxScriptCharacters = 1,000,000`). Takes `{ sql, dialect?: 'sqlserver' \| 'bigquery', connectionId?, line, column, includeBatchSetPreamble?, requestId? }` (`connectionId` validates against open connections and answers `NOT_CONNECTED` if closed; `requestId` routes to `LanguageRequests` only when present) and resolves the enclosing statement at caret plus pure in-scope preambles (`StatementScopeResolver` using `SqlScript.Parse` + `TSql180Parser` for T-SQL; `GoogleSqlScanner.ResolveStatement` for BigQuery), failing closed (`found: false`) when a needed variable or table variable has an impure `DECLARE`, dynamic assignment, or DML population before the caret or exceeds parse/preamble limits, answering `{ dialect, found, primaryRange?, preambleRanges, batchRange?, effectiveSql, lineMap, summary, notes, isSingleQuery?, fallbackToBatch? }` where `lineMap` has at most 256 `{ effectiveStartLine, sourceStartLine, lineCount, sourceStartColumn? }` segments |
+| `language.formatSql` | invoke | unary | lookup | 10 s, BigQuery and SQL Server. Slotless `lookup` lane (`maxScriptCharacters = 1,000,000`). Takes `{ sql, dialect?: 'sqlserver' \| 'bigquery', connectionId?, range?, enabledClasses?, options?, behavior?, baseVersion?, profileName? ≤ 64, editorIndentSize?, editorInsertSpaces?, editorRulerColumn? }` (strict Zod & C# schemas; `[B]` engine behavior keys are forbidden inside `options`; formatting profiles are resolved in renderer/main before calling the backend) and answers `{ dialect, formattedSql, changed, wouldChange, aborted, abortReason?, report }` via `SqlFormatService` (`changed` reflects whether `formattedSql` differs from input — `false` under `lintOnlyMode`, while `wouldChange` reports whether formatting would change the script; reversible O(N) pre-parse SQLCMD/Jinja/Dataform, `#standardSQL`/`#legacySQL` & `-- fmt: off` sentinels, shared Wadler-style `SqlFormatCore` Doc-IR, whole-document token-boundary-safe range formatting, dialect-aware `SqlFormatVerifier` + 2nd-pass idempotence check reverting to source on abort); SQL text is never logged |
 | `plans.parse` | invoke | unary | metadata | 15 s; parses Showplan only, no SQL connection. Main compresses raw XML before the 4 MiB request bound ([Execution plan viewer](#execution-plan-viewer)) |
 | `plans.estimate` | invoke | unary | query | 35 s; 30 s acquisition budget (connection and compilation; a full gate of 2 answers `BUSY` at once); `mode: isolated \| session` (default isolated), two acquisitions, 64 documents / 2,097,152 XML characters in total; cancelled by `query.cancel(requestId)`; no query events or summary fields ([estimated plans](execution-plans.md#estimated-plans)) |
 | `query.execute` | invoke, events on the port | unary with EVENTs | query | none; backstop `timeoutSeconds + 30` s |
@@ -869,13 +870,17 @@ a `bigquery` connect opens a BigQuery handle ([BigQuery](bigquery.md)). `.databa
 both, each source only the engines its catalogue entry names (Job History's `bigquery.jobs` is BigQuery's). `bigquery.account`,
 `bigquery.projects`, `bigquery.connectionProjects`, `bigquery.dryRun`, `bigquery.properties`, `bigquery.indexEstimate`, `bigquery.endIdleSessions`,
 `bigquery.cancelJobs`, `bigquery.setDefaultDataset`, `bigquery.jobs.get`, `bigquery.jobs.cancel`, `bigquery.resetSessionDefaults`, `results.remoteQuery`, `query.attach` and
-`language.hydrate` serve BigQuery alone (`Providers.BigQueryMethods`). `language.lookup`, `language.classifySafety`, and `language.resolveStatement` serve both engines (`Providers.BothMethods`: Search Objects index lookup, static statement safety classification, and statement-at-caret scope resolution). Two main-only channels serve the Connect dialog:
+`language.hydrate` serve BigQuery alone (`Providers.BigQueryMethods`). `language.lookup`, `language.classifySafety`, `language.resolveStatement`, and `language.formatSql` serve both engines (`Providers.BothMethods`: Search Objects index lookup, static statement safety classification, statement-at-caret scope resolution, and unified SQL formatting). Two main-only channels serve the Connect dialog:
 `varia:connections-pick-key-file` (main's file picker; answers an opaque reference and the file's name) and
 `varia:connections-confirm-source` (records a federation token file the user confirmed), one serves the cost prompt:
 `varia:bigquery-cost-prompt` (`{ options, costPrompt }`, strict; sets only the saved entry's cost-prompt choice and answers
 whether the entry holds it), and two serve per-principal Starred Projects: `varia:bigquery-starred-projects` (`{ connectionId? }`,
 optional strict; returns only live verified principals) and `varia:bigquery-star-project` (`{ connectionId, project, starred }`,
-strict; main resolves the verified principal from the live BigQuery handle). Main records each connection's provider at connect and refuses a method whose `providers` lack the connection's
+strict; main resolves the verified principal from the live BigQuery handle), and four main-only channels serve the atomic
+`<userData>/sql-formatting-profiles.json` store (`SqlFormattingProfileStore`, bounded to `512 KiB`, at most `64` custom
+profiles, `256` scoped connection defaults, `profileId` / `name` ≤ 64 chars, `description` ≤ 256 chars, `connectionKey`
+≤ 128 chars, `kwCaseOverrides` ≤ 64 entries, honoring `profilePathsRefused` and quarantining invalid files):
+`formatting:listState`, `formatting:saveProfile`, `formatting:deleteProfile`, and `formatting:setScopedDefault`. Main records each connection's provider at connect and refuses a method whose `providers` lack the connection's
 with `UNSUPPORTED_PROVIDER` before sending (`requestProvider`, `methodAllows`). `query.execute` and `query.executeMulti` serve both, refusing each engine the other's options (`optionsAllow`; `query.executeMulti` also checks mixed targets and `crossEngineReadOnly` requirements in main and backend). `system.health`, `query.cancel`,
 `query.session.close`, `query.session.state`, `results.combine` and every other `results.*` method name no connection and are declared for
 both engines; `SqlService.DispatchAsync` resolves their provider from the query, session or result and checks every request
@@ -2051,10 +2056,10 @@ and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
   at most 1 MiB under credit, checked for cancellation per page, then `{ rows, bytes, truncatedCells, partial, capped, nullsOmitted? }`
   (`capped` 0 unless transposed; `nullsOmitted` present when `> 0`). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
   (`INVALID_PARAMS`).
-- **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json', headers, nullText: 'empty' | 'NULL', temporaryId,
-  viewId?, transposed?, headerColumn? }`** (unary; answer includes `capped`). The path must be fully qualified, without
+- **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json' | 'xlsx', headers, nullText: 'empty' | 'NULL', temporaryId,
+  viewId?, transposed?, headerColumn?, resultIds?, sheetNames?, viewIds?, sheetTransposed?, sheetHeaderColumns? }`** (unary; answer includes `capped`, plus optional `sheets`, `xlsxRowsTruncated`, `xlsxColumnsTruncated` for `.xlsx`). The path must be fully qualified, without
   NUL or a `\\.\` / `\\?\` prefix, and `temporaryId` 32 hex digits from main (`INVALID_PARAMS`); the set must be complete
-  (`RESULT_OPEN`). It writes `{folder}/.varia-{temporaryId}.tmp` (`CreateNew`, `FileShare.None`, 1 MiB chunks), checking
+  (`RESULT_OPEN`). For `format: 'xlsx'`, `XlsxWriter` streams OOXML via BCL `ZipArchive` + `XmlWriter` over a 64 KiB buffered synchronous `FileStream` on a background worker, supports 1–64 distinct `resultIds` (leased in canonical ascending `resultId` order, refusing windowed BigQuery sets with `REMOTE_RESULT` and releasing all leases on partial failure) with optional `sheetNames` (≤ 128 chars each), per-sheet `viewIds`, and per-sheet `sheetTransposed`/`sheetHeaderColumns`, defends against formula injection (`quotePrefix="1"`), escapes XML 1.0 controls and `_xHHHH_` literals, preserves CR characters, and enforces Excel's 1,048,576-row / 16,384-column bounds with explicit truncation counts. It writes `{folder}/.varia-{temporaryId}.tmp` (`CreateNew`, `FileShare.None`, 1 MiB chunks for text formats), checking
   cancellation per page, flushes,
   and renames it over the target (a symlink is replaced, not followed), never touching the target before. A replaced file
   keeps its permissions (Unix: created with the target's mode, never wider, and set to it exactly; a file replacing a
@@ -2071,7 +2076,7 @@ and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
   rowsTotal, bytes }` at most 4 a second, a save's with `fileName` (never the path), the first as the dialog closes.
 - **Main (`ResultsJobHost`).** `varia:results-copy { jobId, generation, resultId, headers, parts, viewId?, transposed?,
   headerColumn? }` and `varia:results-save { jobId, generation, resultId, format?, suggestedName ≤ 128, suggestedSuffix?, viewId?,
-  transposed?, headerColumn? }` are `trusted()`, strictly validated, and checked against
+  transposed?, headerColumn?, resultIds?, sheetNames?, viewIds?, sheetTransposed?, sheetHeaderColumns?, windowed? }` are `trusted()`, strictly validated, and checked against
   `ResultsPortHost.owns(generation, resultId)` and the ready generation (`RESULT_UNAVAILABLE`). A copy decodes with a
   streaming `TextDecoder`, regrants credit, cancels with `TOO_LARGE` past 64 MiB + 1 MiB, and writes the clipboard once on
   the RESPONSE unless cancelled (then `CANCELLED`); a new copy cancels the running one. One save at a time (`JOB_BUSY`):
@@ -2562,8 +2567,24 @@ cells and 4,000,000 characters; 1,024 characters per cell by default, at most 2,
 'json'` pretty-prints it with `doc-format.ts` unless only a prefix is stored, and reports `formatted`) and `close`, plus
 `onQueryEvent`, `onMemory`, `onGeneration` and `applySummary`. It forgets a result once released or its generation is
 gone (handles report `released` or `lost`). The grid reads tiles of 128 rows × 32 columns, at most 512 characters per
-displayed cell, through one shared window cache of 256 windows and 16,777,216 UTF-16 units (LRU, indexed by result). A
-tile is re-read only from where its rows end: newly arrived rows (at most 10 reads a second), or the rest at once when
+displayed cell, through one shared window cache of 256 windows and 16,777,216 UTF-16 units (LRU, indexed by result).
+
+All windows share a renderer-side queue for 16 reads. Waiting grids take turns, with at most four reads for
+one grid including preparation of its replacement view. Speculative tiles and page prefetch take at most
+four of the 16 slots combined and follow requests for visible rows. Scrolling a queued tile into view raises
+its priority without a duplicate request. Measurements, row sizes, profiles and selection summaries share
+four separate slots. Cancelling a submitted profile, selection summary or row-size request lets the caller
+leave straight away. Its slot stays in use until the reply, worker failure or backend generation change.
+Grid identity and priority stay in the renderer. The BigQuery `viewer` on the wire
+still identifies a reader for server-side read-ahead.
+
+When the shared cache cannot keep the tiles for a visible view, refill each evicted tile at most twice
+during the same loading attempt. Skip speculative refills. After repeated eviction the grid offers Retry.
+A completed view, leaving the viewport, hiding the grid or changing the source resets this allowance.
+
+Between the renderer and its worker, prefetch has a request ID and a completion reply. It can share a read
+without pinning pages. Hiding a grid withdraws its interest, including requests waiting for worker attachment.
+A shared read is cancelled only after its last consumer leaves. A tile is re-read only from where its rows end: newly arrived rows (at most 10 reads a second), or the rest at once when
 the worker answered short because the pages exceed its cache. `release(keys)` closes up to 1,024 results a request (a
 run's sets at once on re-execute, tab close or Close Results, so the port's 64-request cap is not hit); ids wait while
 the port is down, and `TOO_MANY_REQUESTS` refusals are re-sent after 250 ms. A failed worker is recreated and

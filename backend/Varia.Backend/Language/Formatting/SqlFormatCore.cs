@@ -1,0 +1,966 @@
+using System.Text;
+
+namespace Varia.Backend.Language.Formatting;
+
+/// <summary>
+/// Wadler-style immutable Document Intermediate Representation (Doc-IR) shared by both
+/// T-SQL and BigQuery formatters. Fully iterative (zero C# stack recursion on nested
+/// <see cref="RiverBlockDoc"/> / <see cref="GroupDoc"/>), O(1) bottom-up <see cref="HasForcedBreak"/>,
+/// O(N) zero-copy <see cref="FillDoc"/>, structural-tabs vs. alignment-spaces separation,
+/// verbatim multi-line literal preservation, and padding-capped alignment groups.
+/// </summary>
+internal abstract record Doc
+{
+    public static readonly Doc Empty = new EmptyDoc();
+    public static readonly Doc Line = new LineDoc(Soft: false, Hard: false);
+    public static readonly Doc SoftLine = new LineDoc(Soft: true, Hard: false);
+    public static readonly Doc HardLine = new LineDoc(Soft: false, Hard: true);
+
+    /// <summary>Precomputed O(1) bottom-up indicator of whether flattening this doc is impossible.</summary>
+    public abstract bool HasForcedBreak { get; }
+
+    public static Doc Text(string value, bool isLineComment = false) =>
+        string.IsNullOrEmpty(value) ? Empty : new TextDoc(value, isLineComment);
+
+    /// <summary>Emits text byte-for-byte verbatim (multi-line string literals, <c>-- fmt: off</c> blocks) without re-indenting, EOL-rewriting, or trimming interior lines.</summary>
+    public static Doc Verbatim(string value) =>
+        string.IsNullOrEmpty(value) ? Empty : new VerbatimDoc(value);
+
+    public static Doc BlankLines(int count) => new BlankLinesDoc(Math.Clamp(count, 0, 5));
+
+    public static Doc Group(Doc content, bool forceBreak = false) => new GroupDoc(content, forceBreak);
+
+    public static Doc Indent(Doc content, int steps = 1) => steps <= 0 ? content : new IndentDoc(content, steps, IsContinuation: false);
+
+    public static Doc ContinuationIndent(Doc content) => new IndentDoc(content, Steps: 1, IsContinuation: true);
+
+    public static Doc Align(int spaces, Doc content) => spaces <= 0 ? content : new AlignDoc(spaces, content);
+
+    public static Doc Concat(params Doc[] parts) => Concat((IReadOnlyList<Doc>)parts);
+
+    public static Doc Concat(IReadOnlyList<Doc> parts)
+    {
+        if (parts.Count == 0) return Empty;
+        var flat = new List<Doc>(parts.Count);
+        var hasBreak = false;
+        foreach (var part in parts)
+        {
+            if (part is EmptyDoc) continue;
+            if (part is ConcatDoc nested)
+            {
+                flat.AddRange(nested.Parts);
+                if (nested.HasForcedBreak) hasBreak = true;
+            }
+            else
+            {
+                flat.Add(part);
+                if (part.HasForcedBreak) hasBreak = true;
+            }
+        }
+        return flat.Count switch
+        {
+            0 => Empty,
+            1 => flat[0],
+            _ => new ConcatDoc(flat, hasBreak)
+        };
+    }
+
+    public static Doc Fill(IReadOnlyList<Doc> parts)
+    {
+        if (parts.Count == 0) return Empty;
+        var hasBreak = false;
+        for (var i = 0; i < parts.Count; i++)
+        {
+            if (parts[i].HasForcedBreak) { hasBreak = true; break; }
+        }
+        return new FillDoc(parts, hasBreak);
+    }
+
+    public static Doc LineSuffix(string text, int minGap = 2, bool isLineComment = true) =>
+        string.IsNullOrEmpty(text) ? Empty : new LineSuffixDoc(text, Math.Max(1, minGap), isLineComment);
+
+    public static Doc RiverBlock(
+        IReadOnlyList<RiverEntry> entries,
+        string anchor = "longestPhrase",
+        bool includeJoins = true,
+        bool indentBody = false) =>
+        entries.Count == 0 ? Empty : new RiverBlockDoc(entries, anchor, includeJoins, indentBody);
+
+    public static Doc AlignTable(
+        IReadOnlyList<AlignRow> rows,
+        int? maxPadding = null,
+        string? outlierPolicy = null) =>
+        rows.Count == 0 ? Empty : new AlignTableDoc(rows, maxPadding, outlierPolicy);
+
+    public static Doc AlignGroup(
+        IReadOnlyList<AlignRow> rows,
+        int? maxPadding = null,
+        string? outlierPolicy = null) => AlignTable(rows, maxPadding, outlierPolicy);
+}
+
+internal sealed record EmptyDoc : Doc
+{
+    public override bool HasForcedBreak => false;
+}
+
+internal sealed record TextDoc(string Value, bool IsLineComment = false) : Doc
+{
+    public override bool HasForcedBreak { get; } = IsLineComment || Value.Contains('\n');
+}
+
+internal sealed record VerbatimDoc(string Value) : Doc
+{
+    public override bool HasForcedBreak { get; } = Value.Contains('\n');
+}
+
+internal sealed record LineDoc(bool Soft, bool Hard) : Doc
+{
+    public override bool HasForcedBreak => Hard;
+}
+
+internal sealed record BlankLinesDoc(int Count) : Doc
+{
+    public override bool HasForcedBreak => true;
+}
+
+internal sealed record GroupDoc(Doc Content, bool ForceBreak = false) : Doc
+{
+    public override bool HasForcedBreak { get; } = ForceBreak || Content.HasForcedBreak;
+}
+
+internal sealed record IndentDoc(Doc Content, int Steps, bool IsContinuation) : Doc
+{
+    public override bool HasForcedBreak { get; } = Content.HasForcedBreak;
+}
+
+internal sealed record AlignDoc(int Spaces, Doc Content) : Doc
+{
+    public override bool HasForcedBreak { get; } = Content.HasForcedBreak;
+}
+
+internal sealed record ConcatDoc(IReadOnlyList<Doc> Parts, bool CachedForcedBreak) : Doc
+{
+    public override bool HasForcedBreak => CachedForcedBreak;
+}
+
+/// <summary>
+/// Greedy width-driven fill node: alternating [content0, sep0, content1, sep1, content2, ...]
+/// where separators break to a new line only when the next content item would overflow MaxLineWidth.
+/// </summary>
+internal sealed record FillDoc(IReadOnlyList<Doc> Parts, bool CachedForcedBreak) : Doc
+{
+    public override bool HasForcedBreak => CachedForcedBreak;
+}
+
+/// <summary>Zero-allocation tail slice used internally during iterative <see cref="FillDoc"/> rendering.</summary>
+internal sealed record FillSliceDoc(IReadOnlyList<Doc> Parts, int Offset) : Doc
+{
+    public override bool HasForcedBreak => false;
+}
+
+internal sealed record LineSuffixDoc(string Value, int MinGap, bool IsLineComment) : Doc
+{
+    public override bool HasForcedBreak { get; } = IsLineComment || Value.Contains('\n');
+}
+
+internal sealed record RiverEntry(
+    string Keyword,
+    Doc Body,
+    bool IsJoin = false,
+    bool IsStandaloneComment = false,
+    bool IsBlankLine = false);
+
+internal sealed record RiverBlockDoc(
+    IReadOnlyList<RiverEntry> Entries,
+    string Anchor,
+    bool IncludeJoins,
+    bool IndentBody) : Doc
+{
+    public override bool HasForcedBreak => true;
+}
+
+internal abstract record AlignRow;
+
+internal sealed record AlignDataRow(
+    string Left,
+    string Separator,
+    string Right,
+    string? TrailingComment = null,
+    int TrailingCommentGap = 2) : AlignRow;
+
+/// <summary>Explicit alignment-group break (blank line or standalone comment). Never aligns across a break.</summary>
+internal sealed record AlignBreakRow(
+    bool IsBlankLine,
+    string? CommentText = null) : AlignRow;
+
+internal sealed record AlignTableDoc(
+    IReadOnlyList<AlignRow> Rows,
+    int? MaxPaddingOverride,
+    string? OutlierPolicyOverride) : Doc
+{
+    public override bool HasForcedBreak => true;
+}
+
+/// <summary>Internal control doc that trims trailing spaces on the current blank line without emitting a newline.</summary>
+internal sealed record BlankLineMarkerDoc : Doc
+{
+    public override bool HasForcedBreak => true;
+}
+
+internal sealed record DocPrintConfig(
+    int MaxLineWidth = 100,
+    bool UseTabs = false,
+    int IndentSize = 4,
+    int TabWidth = 4,
+    int ContinuationIndentSize = 4,
+    int MaxAlignmentPadding = 28,
+    string AlignOutlierPolicy = "outlierOptsOut",
+    int MaxBlankLines = 1,
+    string LineEnding = "\n",
+    bool TrimTrailingWhitespace = true,
+    bool InsertFinalNewline = false,
+    string BaseIndent = "");
+
+internal sealed record DocPrintResult(string Text, int LinesOverWidth);
+
+internal static class SqlFormatCore
+{
+    private const int CancelCheckMask = 4095;
+
+    private enum Mode
+    {
+        Flat,
+        Break
+    }
+
+    private readonly record struct IndentFrame(int TabSteps, int StructuralSpaces, int AlignSpaces, int ContinuationSpaces)
+    {
+        public int VisualWidth(DocPrintConfig cfg) =>
+            (TabSteps * cfg.TabWidth) + StructuralSpaces + ContinuationSpaces + AlignSpaces;
+
+        public IndentFrame WithIndent(int steps, bool isContinuation, DocPrintConfig cfg)
+        {
+            if (isContinuation)
+            {
+                if (cfg.ContinuationIndentSize == 0) return this;
+                return cfg.UseTabs
+                    ? this with { TabSteps = TabSteps + 1 }
+                    : this with { ContinuationSpaces = ContinuationSpaces + cfg.ContinuationIndentSize };
+            }
+            return cfg.UseTabs
+                ? this with { TabSteps = TabSteps + steps }
+                : this with { StructuralSpaces = StructuralSpaces + (steps * cfg.IndentSize) };
+        }
+
+        public IndentFrame WithAlign(int spaces) => this with { AlignSpaces = AlignSpaces + spaces };
+
+        public void WritePrefix(StringBuilder sb, DocPrintConfig cfg)
+        {
+            if (cfg.BaseIndent.Length > 0) sb.Append(cfg.BaseIndent);
+            if (TabSteps > 0) sb.Append('\t', TabSteps);
+            var totalSpaces = StructuralSpaces + ContinuationSpaces + AlignSpaces;
+            if (totalSpaces > 0) sb.Append(' ', totalSpaces);
+        }
+    }
+
+    private readonly record struct Command(IndentFrame Indent, Mode Mode, Doc Doc);
+
+    /// <summary>Renders a Doc-IR tree iteratively according to <paramref name="config"/>.</summary>
+    public static DocPrintResult Print(Doc root, DocPrintConfig config, CancellationToken cancellationToken = default)
+    {
+        var sb = new StringBuilder(256);
+        var pendingSuffixes = new List<LineSuffixDoc>();
+        var stack = new List<Command>(64);
+        var baseVisualWidth = VisualWidthOf(config.BaseIndent, config.TabWidth);
+
+        var startIndent = new IndentFrame(0, 0, 0, 0);
+        if (config.BaseIndent.Length > 0) sb.Append(config.BaseIndent);
+        var currentCol = baseVisualWidth;
+        var atLineStart = true;
+        var lastWasVerbatim = false;
+        var steps = 0;
+
+        stack.Add(new Command(startIndent, Mode.Break, root));
+
+        while (stack.Count > 0)
+        {
+            if ((++steps & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
+
+            var topIndex = stack.Count - 1;
+            var cmd = stack[topIndex];
+            stack.RemoveAt(topIndex);
+
+            switch (cmd.Doc)
+            {
+                case EmptyDoc:
+                    break;
+
+                case TextDoc text:
+                    EmitText(sb, text.Value, cmd.Indent, config, ref currentCol, ref atLineStart);
+                    lastWasVerbatim = false;
+                    break;
+
+                case VerbatimDoc verbatim:
+                    EmitVerbatim(sb, verbatim.Value, config.TabWidth, ref currentCol, ref atLineStart);
+                    lastWasVerbatim = true;
+                    break;
+
+                case BlankLineMarkerDoc:
+                    TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
+                    lastWasVerbatim = false;
+                    break;
+
+                case LineDoc line:
+                    if (line.Hard || cmd.Mode == Mode.Break)
+                    {
+                        FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                        EmitNewLine(sb, cmd.Indent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
+                        lastWasVerbatim = false;
+                    }
+                    else if (!line.Soft)
+                    {
+                        sb.Append(' ');
+                        currentCol++;
+                        atLineStart = false;
+                        lastWasVerbatim = false;
+                    }
+                    break;
+
+                case BlankLinesDoc blanks:
+                {
+                    FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                    var clamped = Math.Min(blanks.Count, config.MaxBlankLines);
+                    if (!lastWasVerbatim) TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
+                    sb.Append(config.LineEnding);
+                    for (var i = 0; i < clamped; i++) sb.Append(config.LineEnding);
+                    cmd.Indent.WritePrefix(sb, config);
+                    currentCol = baseVisualWidth + cmd.Indent.VisualWidth(config);
+                    atLineStart = true;
+                    lastWasVerbatim = false;
+                    break;
+                }
+
+                case ConcatDoc concat:
+                    for (var i = concat.Parts.Count - 1; i >= 0; i--)
+                        stack.Add(cmd with { Doc = concat.Parts[i] });
+                    break;
+
+                case IndentDoc indent:
+                    stack.Add(cmd with { Indent = cmd.Indent.WithIndent(indent.Steps, indent.IsContinuation, config), Doc = indent.Content });
+                    break;
+
+                case AlignDoc align:
+                    stack.Add(cmd with { Indent = cmd.Indent.WithAlign(align.Spaces), Doc = align.Content });
+                    break;
+
+                case GroupDoc group:
+                {
+                    if (cmd.Mode == Mode.Flat && !group.ForceBreak)
+                    {
+                        // Outer group already verified flat fit; skip redundant O(N) Fits probe.
+                        stack.Add(cmd with { Mode = Mode.Flat, Doc = group.Content });
+                    }
+                    else
+                    {
+                        var canFit = !group.ForceBreak
+                            && !group.Content.HasForcedBreak
+                            && Fits(config.MaxLineWidth, currentCol, stack, cmd with { Mode = Mode.Flat, Doc = group.Content }, config);
+                        stack.Add(cmd with { Mode = canFit ? Mode.Flat : Mode.Break, Doc = group.Content });
+                    }
+                    break;
+                }
+
+                case FillDoc fill:
+                    RenderFillSlice(fill.Parts, 0, cmd, stack, config, currentCol);
+                    break;
+
+                case FillSliceDoc slice:
+                    RenderFillSlice(slice.Parts, slice.Offset, cmd, stack, config, currentCol);
+                    break;
+
+                case LineSuffixDoc suffix:
+                    pendingSuffixes.Add(suffix);
+                    break;
+
+                case RiverBlockDoc river:
+                    PushRiverBlockCommands(river, cmd.Indent, stack, config);
+                    break;
+
+                case AlignTableDoc table:
+                    RenderAlignTable(table, cmd.Indent, sb, pendingSuffixes, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                    break;
+            }
+        }
+
+        FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+
+        if (!lastWasVerbatim)
+            TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
+
+        var finalText = sb.ToString();
+        if (finalText.Length > 0 && config.InsertFinalNewline && !finalText.EndsWith(config.LineEnding, StringComparison.Ordinal))
+        {
+            finalText += config.LineEnding;
+        }
+
+        var overWidth = CountLinesOverWidth(finalText, config.MaxLineWidth, config.TabWidth);
+        return new DocPrintResult(finalText, overWidth);
+    }
+
+    private static void RenderFillSlice(IReadOnlyList<Doc> parts, int offset, Command cmd, List<Command> stack, DocPrintConfig config, int currentCol)
+    {
+        var remainingCount = parts.Count - offset;
+        if (remainingCount <= 0) return;
+        if (remainingCount == 1)
+        {
+            stack.Add(cmd with { Doc = parts[offset] });
+            return;
+        }
+
+        var content = parts[offset];
+        var separator = parts[offset + 1];
+        var rest = offset + 2 < parts.Count ? new FillSliceDoc(parts, offset + 2) : Doc.Empty;
+
+        if (content.HasForcedBreak)
+        {
+            stack.Add(cmd with { Mode = Mode.Break, Doc = rest });
+            stack.Add(cmd with { Mode = Mode.Break, Doc = separator });
+            stack.Add(cmd with { Mode = Mode.Break, Doc = content });
+            return;
+        }
+
+        var nextContent = offset + 2 < parts.Count ? parts[offset + 2] : Doc.Empty;
+        var sepFlat = !separator.HasForcedBreak && !nextContent.HasForcedBreak;
+        var pairFits = sepFlat && FitsSingleLine(config.MaxLineWidth, currentCol, content, separator, nextContent, config);
+
+        if (pairFits)
+        {
+            stack.Add(cmd with { Doc = rest });
+            stack.Add(cmd with { Mode = Mode.Flat, Doc = separator });
+            stack.Add(cmd with { Mode = Mode.Flat, Doc = content });
+        }
+        else
+        {
+            stack.Add(cmd with { Doc = rest });
+            stack.Add(cmd with { Mode = Mode.Break, Doc = separator });
+            stack.Add(cmd with { Mode = Mode.Flat, Doc = content });
+        }
+    }
+
+    /// <summary>
+    /// Expands a <see cref="RiverBlockDoc"/> purely onto the iterative command stack (zero C# recursion),
+    /// supporting arbitrarily deep nested river blocks without risking <see cref="StackOverflowException"/>.
+    /// </summary>
+    private static void PushRiverBlockCommands(
+        RiverBlockDoc river,
+        IndentFrame baseIndent,
+        List<Command> stack,
+        DocPrintConfig config)
+    {
+        var gutterWidth = 0;
+        var firstFound = false;
+        for (var i = 0; i < river.Entries.Count; i++)
+        {
+            var e = river.Entries[i];
+            if (e.IsBlankLine || e.IsStandaloneComment || (e.IsJoin && !river.IncludeJoins)) continue;
+            var kwWidth = VisualWidthOf(e.Keyword, config.TabWidth);
+            if (!firstFound)
+            {
+                gutterWidth = kwWidth;
+                firstFound = true;
+                if (river.Anchor == "firstKeyword") break;
+            }
+            else if (kwWidth > gutterWidth)
+            {
+                gutterWidth = kwWidth;
+            }
+        }
+
+        var extraBodyIndent = river.IndentBody ? config.IndentSize : 0;
+
+        // Push entries in reverse onto the LIFO stack so they execute in forward order 0..Count-1.
+        for (var i = river.Entries.Count - 1; i >= 0; i--)
+        {
+            var entry = river.Entries[i];
+
+            if (entry.IsBlankLine)
+            {
+                stack.Add(new Command(baseIndent, Mode.Break, new BlankLineMarkerDoc()));
+            }
+            else if (entry.IsStandaloneComment)
+            {
+                stack.Add(new Command(baseIndent, Mode.Break, entry.Body));
+            }
+            else
+            {
+                var kw = entry.Keyword;
+                var kwWidth = VisualWidthOf(kw, config.TabWidth);
+                var leftPad = (!entry.IsJoin || river.IncludeJoins)
+                    ? Math.Max(0, gutterWidth - kwWidth)
+                    : 0;
+
+                if (entry.Body is not EmptyDoc)
+                {
+                    var bodyAlignSpaces = Math.Max(gutterWidth, kwWidth) + 1 + extraBodyIndent;
+                    var bodyIndent = baseIndent.WithAlign(bodyAlignSpaces);
+                    stack.Add(new Command(bodyIndent, Mode.Break, entry.Body));
+                    // Minimum 1-space separator invariant between clause keyword and body.
+                    stack.Add(new Command(baseIndent, Mode.Break, Doc.Text(" ")));
+                }
+
+                stack.Add(new Command(baseIndent, Mode.Break, Doc.Text(kw)));
+                if (leftPad > 0)
+                {
+                    // River padding ALWAYS uses spaces (never tabs), even under UseTabs = true.
+                    stack.Add(new Command(baseIndent, Mode.Break, Doc.Text(new string(' ', leftPad))));
+                }
+            }
+
+            if (i > 0)
+            {
+                stack.Add(new Command(baseIndent, Mode.Break, Doc.HardLine));
+            }
+        }
+    }
+
+    private static void RenderAlignTable(
+        AlignTableDoc table,
+        IndentFrame baseIndent,
+        StringBuilder sb,
+        List<LineSuffixDoc> pendingSuffixes,
+        DocPrintConfig config,
+        int baseVisualWidth,
+        ref int currentCol,
+        ref bool atLineStart,
+        ref bool lastWasVerbatim)
+    {
+        var cap = Math.Clamp(table.MaxPaddingOverride ?? config.MaxAlignmentPadding, 8, 60);
+        var policy = table.OutlierPolicyOverride ?? config.AlignOutlierPolicy;
+
+        // Partition rows into contiguous alignment groups broken by blank lines or standalone comments.
+        var segments = new List<object>();
+        var currentGroup = new List<AlignDataRow>();
+        foreach (var row in table.Rows)
+        {
+            if (row is AlignDataRow data)
+            {
+                currentGroup.Add(data);
+            }
+            else if (row is AlignBreakRow br)
+            {
+                if (currentGroup.Count > 0)
+                {
+                    segments.Add(currentGroup);
+                    currentGroup = [];
+                }
+                segments.Add(br);
+            }
+        }
+        if (currentGroup.Count > 0) segments.Add(currentGroup);
+
+        var emittedAny = false;
+        foreach (var segment in segments)
+        {
+            if (segment is AlignBreakRow br)
+            {
+                if (emittedAny)
+                {
+                    FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                    EmitNewLine(sb, baseIndent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
+                }
+                if (br.IsBlankLine)
+                {
+                    TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
+                }
+                else if (!string.IsNullOrEmpty(br.CommentText))
+                {
+                    EmitText(sb, br.CommentText, baseIndent, config, ref currentCol, ref atLineStart);
+                }
+                lastWasVerbatim = false;
+                emittedAny = true;
+                continue;
+            }
+
+            var group = (List<AlignDataRow>)segment;
+            var (alignedMask, targetCol) = ComputeAlignmentPlan(group, cap, policy, config.TabWidth);
+
+            for (var i = 0; i < group.Count; i++)
+            {
+                if (emittedAny)
+                {
+                    FlushSuffixes(sb, pendingSuffixes, config, ref currentCol, ref atLineStart, ref lastWasVerbatim);
+                    EmitNewLine(sb, baseIndent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
+                }
+
+                var row = group[i];
+                var leftWidth = VisualWidthOf(row.Left, config.TabWidth);
+                sb.Append(row.Left);
+                currentCol += leftWidth;
+                atLineStart = false;
+
+                var extraPad = alignedMask[i] ? Math.Max(0, targetCol - leftWidth) : 0;
+                // Minimum 1-space separator invariant + added padding spaces (strictly spaces, never tabs).
+                var hasFollowing = !string.IsNullOrEmpty(row.Separator) || !string.IsNullOrEmpty(row.Right);
+                if (hasFollowing)
+                {
+                    var totalGap = 1 + extraPad;
+                    sb.Append(' ', totalGap);
+                    currentCol += totalGap;
+                }
+
+                if (!string.IsNullOrEmpty(row.Separator))
+                {
+                    sb.Append(row.Separator);
+                    currentCol += VisualWidthOf(row.Separator, config.TabWidth);
+                    if (!string.IsNullOrEmpty(row.Right))
+                    {
+                        sb.Append(' ');
+                        currentCol += 1;
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(row.Right))
+                {
+                    sb.Append(row.Right);
+                    currentCol += VisualWidthOf(row.Right, config.TabWidth);
+                }
+
+                if (!string.IsNullOrEmpty(row.TrailingComment))
+                {
+                    pendingSuffixes.Add(new LineSuffixDoc(row.TrailingComment, Math.Max(1, row.TrailingCommentGap), IsLineComment: true));
+                }
+
+                lastWasVerbatim = false;
+                emittedAny = true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Computes which rows participate in alignment and their shared visual <c>targetCol</c> such that
+    /// every participating row satisfies <c>targetCol - visualWidth(left) &lt;= cap</c>.
+    /// Under <c>outlierOptsOut</c>, outliers are excluded before computing the sibling target;
+    /// under <c>unalignGroup</c>, any spread exceeding <paramref name="cap"/> unaligns the entire group.
+    /// </summary>
+    internal static (bool[] Aligned, int TargetCol) ComputeAlignmentPlan(
+        IReadOnlyList<AlignDataRow> group,
+        int cap,
+        string policy,
+        int tabWidth = 4)
+    {
+        var n = group.Count;
+        var aligned = new bool[n];
+        if (n <= 1) return (aligned, 0);
+
+        var widths = new int[n];
+        var minLen = int.MaxValue;
+        var maxLen = int.MinValue;
+        for (var i = 0; i < n; i++)
+        {
+            var w = VisualWidthOf(group[i].Left, tabWidth);
+            widths[i] = w;
+            if (w < minLen) minLen = w;
+            if (w > maxLen) maxLen = w;
+        }
+
+        if (maxLen - minLen <= cap)
+        {
+            Array.Fill(aligned, true);
+            return (aligned, maxLen);
+        }
+
+        if (string.Equals(policy, "unalignGroup", StringComparison.Ordinal))
+        {
+            return (aligned, 0);
+        }
+
+        var indexed = new (int Idx, int Len)[n];
+        for (var i = 0; i < n; i++) indexed[i] = (i, widths[i]);
+        Array.Sort(indexed, static (a, b) => a.Len.CompareTo(b.Len));
+
+        var bestStart = 0;
+        var bestCount = 0;
+        var bestTarget = int.MaxValue;
+        var right = 0;
+
+        for (var left = 0; left < n; left++)
+        {
+            while (right < n && indexed[right].Len - indexed[left].Len <= cap) right++;
+            var count = right - left;
+            var target = indexed[right - 1].Len;
+            if (count > bestCount || (count == bestCount && target < bestTarget))
+            {
+                bestCount = count;
+                bestStart = left;
+                bestTarget = target;
+            }
+        }
+
+        if (bestCount <= 1) return (aligned, 0);
+
+        for (var i = bestStart; i < bestStart + bestCount; i++)
+            aligned[indexed[i].Idx] = true;
+
+        return (aligned, bestTarget);
+    }
+
+    /// <summary>Inline safety invariant: O(1) lookup via precomputed <see cref="Doc.HasForcedBreak"/>.</summary>
+    internal static bool ContainsForcedBreakOrLineComment(Doc doc) => doc.HasForcedBreak;
+
+    /// <summary>
+    /// Zero-copy lookahead: reads the local probe first, then lazily peeks <paramref name="outerStack"/>
+    /// by index without calling <c>ToArray()</c>. Measures outer trailing <see cref="LineSuffixDoc"/>
+    /// width rather than falsely breaking the group.
+    /// </summary>
+    private static bool Fits(int maxWidth, int currentCol, List<Command> outerStack, Command first, DocPrintConfig config)
+    {
+        if (maxWidth <= 0) return true;
+        var remaining = maxWidth - currentCol;
+        if (remaining < 0) return false;
+
+        var probe = new Stack<Command>();
+        probe.Push(first);
+        var outerIdx = outerStack.Count - 1;
+
+        while (remaining >= 0)
+        {
+            Command cmd;
+            if (probe.Count > 0)
+            {
+                cmd = probe.Pop();
+            }
+            else if (outerIdx >= 0)
+            {
+                cmd = outerStack[outerIdx--];
+            }
+            else
+            {
+                break;
+            }
+
+            switch (cmd.Doc)
+            {
+                case EmptyDoc:
+                case BlankLineMarkerDoc:
+                    break;
+                case TextDoc text:
+                    if (text.IsLineComment || text.Value.Contains('\n')) return false;
+                    remaining -= VisualWidthOf(text.Value, config.TabWidth);
+                    break;
+                case VerbatimDoc verbatim:
+                    if (verbatim.Value.Contains('\n')) return false;
+                    remaining -= VisualWidthOf(verbatim.Value, config.TabWidth);
+                    break;
+                case LineDoc line:
+                    if (line.Hard || cmd.Mode == Mode.Break) return true;
+                    if (!line.Soft) remaining -= 1;
+                    break;
+                case BlankLinesDoc:
+                case RiverBlockDoc:
+                case AlignTableDoc:
+                    return true;
+                case LineSuffixDoc suffix:
+                    // Outer trailing comments measure their width on the same line rather than blindly forcing a break;
+                    // inner line comments inside the group are already rejected by `group.Content.HasForcedBreak`.
+                    if (suffix.Value.Contains('\n')) return false;
+                    remaining -= suffix.MinGap + VisualWidthOf(suffix.Value, config.TabWidth);
+                    break;
+                case ConcatDoc concat:
+                    for (var i = concat.Parts.Count - 1; i >= 0; i--)
+                        probe.Push(cmd with { Doc = concat.Parts[i] });
+                    break;
+                case IndentDoc ind:
+                    probe.Push(cmd with { Doc = ind.Content });
+                    break;
+                case AlignDoc align:
+                    probe.Push(cmd with { Doc = align.Content });
+                    break;
+                case GroupDoc group:
+                    if (group.ForceBreak) return false;
+                    probe.Push(cmd with { Mode = Mode.Flat, Doc = group.Content });
+                    break;
+                case FillDoc fill:
+                    for (var i = fill.Parts.Count - 1; i >= 0; i--)
+                        probe.Push(cmd with { Mode = Mode.Flat, Doc = fill.Parts[i] });
+                    break;
+                case FillSliceDoc slice:
+                    for (var i = slice.Parts.Count - 1; i >= slice.Offset; i--)
+                        probe.Push(cmd with { Mode = Mode.Flat, Doc = slice.Parts[i] });
+                    break;
+            }
+        }
+        return remaining >= 0;
+    }
+
+    private static bool FitsSingleLine(int maxWidth, int currentCol, Doc d0, Doc d1, Doc d2, DocPrintConfig config)
+    {
+        if (maxWidth <= 0) return true;
+        var remaining = maxWidth - currentCol;
+        if (remaining < 0) return false;
+
+        var probe = new Stack<Doc>();
+        probe.Push(d2);
+        probe.Push(d1);
+        probe.Push(d0);
+
+        while (probe.Count > 0 && remaining >= 0)
+        {
+            switch (probe.Pop())
+            {
+                case EmptyDoc:
+                case BlankLineMarkerDoc:
+                    break;
+                case TextDoc text:
+                    if (text.IsLineComment || text.Value.Contains('\n')) return false;
+                    remaining -= VisualWidthOf(text.Value, config.TabWidth);
+                    break;
+                case VerbatimDoc verbatim:
+                    if (verbatim.Value.Contains('\n')) return false;
+                    remaining -= VisualWidthOf(verbatim.Value, config.TabWidth);
+                    break;
+                case LineDoc line:
+                    if (line.Hard) return false;
+                    if (!line.Soft) remaining -= 1;
+                    break;
+                case BlankLinesDoc:
+                case RiverBlockDoc:
+                case AlignTableDoc:
+                    return false;
+                case LineSuffixDoc suffix:
+                    if (suffix.IsLineComment || suffix.Value.Contains('\n')) return false;
+                    remaining -= suffix.MinGap + VisualWidthOf(suffix.Value, config.TabWidth);
+                    break;
+                case ConcatDoc concat:
+                    for (var i = concat.Parts.Count - 1; i >= 0; i--) probe.Push(concat.Parts[i]);
+                    break;
+                case IndentDoc ind:
+                    probe.Push(ind.Content);
+                    break;
+                case AlignDoc align:
+                    probe.Push(align.Content);
+                    break;
+                case GroupDoc group:
+                    if (group.ForceBreak) return false;
+                    probe.Push(group.Content);
+                    break;
+                case FillDoc fill:
+                    for (var i = fill.Parts.Count - 1; i >= 0; i--) probe.Push(fill.Parts[i]);
+                    break;
+                case FillSliceDoc slice:
+                    for (var i = slice.Parts.Count - 1; i >= slice.Offset; i--) probe.Push(slice.Parts[i]);
+                    break;
+            }
+        }
+        return remaining >= 0;
+    }
+
+    private static void EmitText(StringBuilder sb, string value, IndentFrame indent, DocPrintConfig config, ref int currentCol, ref bool atLineStart)
+    {
+        if (!value.Contains('\n'))
+        {
+            sb.Append(value);
+            currentCol = AdvanceVisualColumn(currentCol, value, config.TabWidth);
+            atLineStart = false;
+            return;
+        }
+
+        var lines = value.Replace("\r\n", "\n").Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0)
+            {
+                TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
+                sb.Append(config.LineEnding);
+                if (lines[i].Length > 0) indent.WritePrefix(sb, config);
+                currentCol = VisualWidthOf(config.BaseIndent, config.TabWidth) + indent.VisualWidth(config);
+            }
+            sb.Append(lines[i]);
+            currentCol = AdvanceVisualColumn(currentCol, lines[i], config.TabWidth);
+            atLineStart = false;
+        }
+    }
+
+    /// <summary>Appends verbatim text untouched (no re-indent, no EOL rewrite, no interior trailing-space trim).</summary>
+    private static void EmitVerbatim(StringBuilder sb, string value, int tabWidth, ref int currentCol, ref bool atLineStart)
+    {
+        sb.Append(value);
+        var lastLf = value.LastIndexOf('\n');
+        if (lastLf < 0)
+        {
+            currentCol = AdvanceVisualColumn(currentCol, value, tabWidth);
+            if (value.Length > 0) atLineStart = false;
+        }
+        else
+        {
+            var tail = value[(lastLf + 1)..];
+            currentCol = VisualWidthOf(tail, tabWidth);
+            atLineStart = tail.Length == 0;
+        }
+    }
+
+    private static void EmitNewLine(StringBuilder sb, IndentFrame indent, DocPrintConfig config, int baseVisualWidth, bool trimLine, ref int currentCol, ref bool atLineStart)
+    {
+        if (trimLine) TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
+        sb.Append(config.LineEnding);
+        indent.WritePrefix(sb, config);
+        currentCol = baseVisualWidth + indent.VisualWidth(config);
+        atLineStart = true;
+    }
+
+    private static void FlushSuffixes(StringBuilder sb, List<LineSuffixDoc> suffixes, DocPrintConfig config, ref int currentCol, ref bool atLineStart, ref bool lastWasVerbatim)
+    {
+        if (suffixes.Count == 0) return;
+        foreach (var suffix in suffixes)
+        {
+            if (!atLineStart)
+            {
+                sb.Append(' ', suffix.MinGap);
+                currentCol += suffix.MinGap;
+            }
+            sb.Append(suffix.Value);
+            currentCol = AdvanceVisualColumn(currentCol, suffix.Value, config.TabWidth);
+            atLineStart = false;
+        }
+        suffixes.Clear();
+        lastWasVerbatim = false;
+    }
+
+    private static void TrimCurrentLineTrailingSpaces(StringBuilder sb, bool trim)
+    {
+        if (!trim) return;
+        while (sb.Length > 0 && sb[^1] is ' ' or '\t')
+            sb.Length--;
+    }
+
+    private static int AdvanceVisualColumn(int startCol, string text, int tabWidth)
+    {
+        var col = startCol;
+        var tw = Math.Max(1, tabWidth);
+        foreach (var ch in text)
+        {
+            if (ch == '\t') col += tw - (col % tw);
+            else if (ch is not ('\r' or '\n')) col++;
+        }
+        return col;
+    }
+
+    public static int VisualWidthOf(string text, int tabWidth) => AdvanceVisualColumn(0, text, tabWidth);
+
+    public static int CountLinesOverWidth(string text, int maxLineWidth, int tabWidth)
+    {
+        if (maxLineWidth <= 0 || string.IsNullOrEmpty(text)) return 0;
+        var count = 0;
+        var start = 0;
+        for (var i = 0; i <= text.Length; i++)
+        {
+            if (i == text.Length || text[i] == '\n')
+            {
+                var end = i > start && text[i - 1] == '\r' ? i - 1 : i;
+                var line = text[start..end];
+                if (VisualWidthOf(line, tabWidth) > maxLineWidth) count++;
+                start = i + 1;
+            }
+        }
+        return count;
+    }
+}
