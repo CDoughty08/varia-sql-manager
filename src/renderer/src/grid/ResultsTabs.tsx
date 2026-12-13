@@ -195,7 +195,7 @@ function spokenTopItem(item: TopItem): string {
  * Summary → Combined (k/N) → per-server tabs → Differences), the selected group's view/statement sub-bar beneath, and
  * the active Summary or grid panel.
  */
-export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabResults }) {
+export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: string; tab: TabResults; visible?: boolean }) {
   const { results, resultsSearch, gestures } = useWorkbench()
   const rootRef = useRef<HTMLDivElement>(null)
   const id = useId()
@@ -309,9 +309,9 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
   const revealSeq = useServiceSelector(resultsSearch, snapshot => snapshot[tabId]?.reveal ?? 0)
   const revealEntry = useServiceSelector(resultsSearch, snapshot => snapshot[tabId]?.revealEntry)
   useLayoutEffect(() => {
-    if (revealEntry === undefined || revealEntry === selected?.key || !sets.some(entry => entry.key === revealEntry) || !resultsSearch.pendingReveal(tabId, revealEntry)) return
+    if (!visible || revealEntry === undefined || revealEntry === selected?.key || !sets.some(entry => entry.key === revealEntry) || !resultsSearch.pendingReveal(tabId, revealEntry)) return
     select(revealEntry)
-  }, [tabId, revealSeq, revealEntry])
+  }, [visible, tabId, revealSeq, revealEntry])
 
   const pivots = useRef<ReadonlyMap<number, string | undefined> | undefined>(undefined)
   useLayoutEffect(() => {
@@ -386,10 +386,10 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
   }, [])
   const measureStrip = useCallback((reveal: boolean) => {
     cancelScrollFrame()
-    setHidden(measureStripLayout(stripRef.current, count.current, reveal, overflowRef.current))
-  }, [cancelScrollFrame])
+    if (visible) setHidden(measureStripLayout(stripRef.current, count.current, reveal, overflowRef.current))
+  }, [visible, cancelScrollFrame])
   const onStripScroll = useCallback(() => {
-    if (scrollFrame.current) return
+    if (!visible || scrollFrame.current) return
     const view = stripRef.current?.ownerDocument.defaultView ?? window
     scrollFrame.current = {
       view,
@@ -398,27 +398,27 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
         setHidden(measureStripLayout(stripRef.current, count.current, false, overflowRef.current))
       })
     }
-  }, [])
-  useEffect(() => cancelScrollFrame, [cancelScrollFrame])
+  }, [visible])
+  useLayoutEffect(() => cancelScrollFrame, [cancelScrollFrame, visible])
   const hasActiveView = !!selected || summaryActive
   useLayoutEffect(() => { measureStrip(true) }, [measureStrip, group?.table.key ?? selected?.key ?? (summaryActive ? summaryEntryKey : undefined), first, !hasActiveView, showViewRow])
   useLayoutEffect(() => { measureStrip(false) }, [measureStrip, items.length, last, !hasActiveView])
   useEffect(() => {
     const strip = stripRef.current
-    if (!strip) return
+    if (!visible || !strip) return
     const targets = strip.parentElement ? [strip, strip.parentElement] : strip
     const observer = observeResize(targets, () => measureStrip(true))
     return () => observer.dispose()
-  }, [!hasActiveView, measureStrip])
+  }, [visible, !hasActiveView, measureStrip])
 
   useLayoutEffect(() => {
     const root = rootRef.current
-    if (!root) return
+    if (!visible || !root) return
     const measure = () => setFold(summaryActive ? undefined : tabsFold(root.clientHeight, undefined, showViewRow, noticeHeight))
     measure()
     const observer = observeResize(root, measure)
     return () => observer.dispose()
-  }, [!hasActiveView, summaryActive, showViewRow, noticeHeight])
+  }, [visible, !hasActiveView, summaryActive, showViewRow, noticeHeight])
   useLayoutEffect(() => {
     const root = rootRef.current, active = root?.ownerDocument.activeElement
     if (effectiveFold !== 'none' || !root) return
@@ -589,7 +589,7 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
             <EntryNoticeBars key={selected.key} tabId={tabId} tab={tab} entry={selected} running={running}
               onClose={!tab.bare ? (key, event) => close(key, 'result', event) : undefined}
               onRebuiltFocus={() => (panelGrid() ?? rootRef.current?.querySelector<HTMLElement>('[data-tab-row="result"] [role="tab"][aria-selected="true"]') ?? resultsTab())?.focus({ preventScroll: true })} />
-            <ResultGrid key={setKey(selected.descriptor)} tabId={tabId} entry={selected} count={tab.numbered} focused budget={budget} sort={sort}
+            <ResultGrid visible={visible} key={setKey(selected.descriptor)} tabId={tabId} entry={selected} count={tab.numbered} focused budget={budget} sort={sort}
               view={group?.planSet ? 'plan' : selectedSlot?.view} group={group?.ordinal} onFocus={select} />
           </>}
     </div>

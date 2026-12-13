@@ -31,7 +31,7 @@ function mountFailing(code: string, message: string) {
   const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true }
   let status: GridStatus = {}
   const view = new GridView({
-    root, scroller, handle, client: { windowsInFlight: 0 }, descriptor, state, entry: 'e1', resultNumber: 1, resultCount: 1, platform: 'win32',
+    root, scroller, handle, descriptor, state, entry: 'e1', resultNumber: 1, resultCount: 1, platform: 'win32',
     onSelection: () => {}, onFirstCell: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: next => { status = next }, onError: error => { throw error }, onOpenValue: () => {}, onSort: () => {}, onFilter: () => {}
   })
   const frame = async () => { await new Promise(done => setImmediate(done)); view.invalidate(); await new Promise(done => requestAnimationFrame(() => done(undefined))); await new Promise(done => setImmediate(done)) }

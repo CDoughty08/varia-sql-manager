@@ -96,12 +96,15 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
   // Compare and Match require Results on screen. Minimize and restore can leave both focus and dock state unchanged.
   useEffect(() => {
     const page = resultsDocument ? documentPage(resultsDocument) : workbench.live.page
-    const refresh = () => workbench.commands.notifyWorkspaceChanged()
+    const refresh = () => {
+      shown.resultsVisibilityChanged()
+      workbench.commands.notifyWorkspaceChanged()
+    }
     const stop = page.subscribe(refresh)
     // The new owner may already have changed visibility before the subscription moved.
     refresh()
     return stop
-  }, [resultsDocument, workbench.live, workbench.commands])
+  }, [resultsDocument, shown, workbench.live, workbench.commands])
 
   function revealOutput(view: OutputPaneId | undefined, options?: { focus?: boolean }) {
     const shell = shellRef.current
@@ -204,11 +207,12 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     tabIndexFor={(id, targetPanels) => isOutputPane(id) ? outputIndex(id, targetPanels) : undefined}
     onTabClick={onTabOrPopoutSelect}
     onPopoutSelect={onTabOrPopoutSelect}
-    onPublishVisibility={(api, { showing, location, recordOf }) => {
+    onPublishVisibility={(api, { showing, selected, location, recordOf }) => {
       const peers = (id: OutputPaneId) => recordOf(id) ? [id] : api.getPanel(id)?.group.panels.map(panel => panel.id).filter(isOutputPane) ?? []
       const each = <T,>(read: (id: PaneId) => T) => Object.fromEntries(paneIds.map(id => [id, read(id)])) as Record<PaneId, T>
       setResultsDocument(recordOf('results')?.window.document)
-      shown.set(each(showing), each(location), { results: peers('results'), messages: peers('messages'), plan: peers('plan'), statistics: peers('statistics') })
+      shown.set(each(showing), each(location), { results: peers('results'), messages: peers('messages'), plan: peers('plan'), statistics: peers('statistics') },
+        { editor: selected('editor'), plan: selected('plan'), planPage: recordOf('plan')?.window.document })
     }}
     beforeApply={api => outputYield.restore(api)}
     afterApply={() => syncYield()}

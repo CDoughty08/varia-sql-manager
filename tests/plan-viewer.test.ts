@@ -218,7 +218,7 @@ it('does no hidden preparation, reuses parsed plans and layout on remount, and p
   vi.stubGlobal('Worker', class { constructor() { throw new Error('Worker creation refused') } })
   await render([input])
   await act(async () => mocks.observe?.(true))
-  expect(host.textContent).toContain('operator outline and XML source are available')
+  expect(host.textContent).toContain('Use the operator outline or open the XML source if available.')
   expect(host.querySelector('[role="treeitem"]')?.textContent).toContain('Scan')
 })
 
@@ -663,18 +663,18 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     expect(document.activeElement).toBe(localHost.querySelector('.plan-canvas'))
     expect(mocks.setFilter.mock.lastCall?.[0]).toBeUndefined()
 
-    // H25: collapsing a branch reuses the SAME worker and ignores stale out-of-order replies;
-    // returning to a cached layout detaches worker.onmessage so no stale effect closure remains pinned.
+    // Collapse reuses the idle worker from the initial layout.
     await act(async () => localController.current?.selectOperator('s1:0'))
     const collapseBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Collapse inputs')!
     await act(async () => collapseBtn.click())
     expect(createdWorkers).toBe(1)
     expect(terminatedWorkers).toBe(0)
     expect(posted).toHaveLength(2)
-    // Expand before the collapse reply arrives: cached initial topology detaches onmessage and ignores stale reply #2.
+    // Expand while collapse is still running. The cache hit cancels the busy worker immediately.
     const expandAllBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Expand all')!
     await act(async () => expandAllBtn.click())
     expect(lastWorker?.onmessage).toBeNull()
+    expect(terminatedWorkers).toBe(1)
     const setLayoutsBeforeStale = mocks.setLayout.mock.calls.length
     await act(async () => posted[1].complete())
     expect(mocks.setLayout).toHaveBeenCalledTimes(setLayoutsBeforeStale)
@@ -684,4 +684,101 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     localCache.dispose()
     localHost.remove()
   }
+})
+
+it('retires only the hidden viewer’s warm worker before unmount and reuses its cached layout on return', async () => {
+  const preparation = new PlanPreparationCache(), localHost = document.body.appendChild(document.createElement('div'))
+  const localRoot = createRoot(localHost), wb = { ...workbench, planPreparation: preparation } as Workbench
+  const replies: (() => void)[] = [], stopped: number[] = []
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    index = replies.length
+    postMessage({ id, statements }: { id: number; statements: LayoutStatement[] }) {
+      replies.push(() => this.onmessage?.({ data: { id, ok: true, layout: layoutPlans(statements) } }))
+    }
+    terminate() { stopped.push(this.index) }
+  })
+  const prepared = { statements: [{ ...model.statements[0], sourceKey: 's' }], notices: [] }
+  const show = async (first: boolean, second: boolean) => {
+    const children = [createElement(PlanViewer, { key: 'a', identity: 'a', sources: [], prepared, visible: first })]
+    if (second) children.push(createElement(PlanViewer, { key: 'b', identity: 'b', sources: [], prepared }))
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children })))
+  }
+  try {
+    await show(true, false)
+    await act(async () => mocks.observe?.(true))
+    await show(true, true)
+    await act(async () => mocks.observe?.(true))
+    expect(replies).toHaveLength(2)
+    await act(async () => replies.forEach(reply => reply()))
+    expect(preparation.stats.layouts.entries).toBe(2)
+    expect(stopped).toEqual([])
+    await show(false, true)
+    expect(stopped).toEqual([0])
+    await show(true, true)
+    expect(replies).toHaveLength(2)
+    await act(async () => mocks.observe?.(true, false))
+    expect(stopped).toEqual([0, 1])
+  } finally {
+    await act(async () => localRoot.unmount())
+    preparation.dispose()
+    localHost.remove()
+  }
+})
+
+it.each([4, 16])('bounds layout workers across %i simultaneous viewers and ignores a cancelled reply', async viewers => {
+  const preparation = new PlanPreparationCache(), localHost = document.body.appendChild(document.createElement('div'))
+  const localRoot = createRoot(localHost), wb = { ...workbench, planPreparation: preparation } as Workbench
+  const replies: (() => void)[] = []
+  let alive = 0, peakWorkers = 0, peakPosted = 0
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    stopped = false
+    constructor() { peakWorkers = Math.max(peakWorkers, ++alive) }
+    postMessage(data: Parameters<typeof unpackWorker>[0]) {
+      const { id, statements } = unpackWorker(data), deliver = this.onmessage
+      // Even a callback already captured before cancellation must be harmless.
+      replies.push(() => deliver?.({ data: { id, ok: true, layout: layoutPlans(statements) } }))
+      peakPosted = Math.max(peakPosted, replies.length)
+    }
+    terminate() { if (!this.stopped) { this.stopped = true; alive-- } }
+  })
+  const show = async (first: number, count: number) => {
+    const plans = Array.from({ length: count }, (_, i) => {
+      const key = 'plan-' + (first + i), node = { ...model.statements[0].nodes[0], id: key + ':n' }
+      const prepared = { statements: [{ ...model.statements[0], id: key, sourceKey: key, nodes: [node] }], notices: [] }
+      return createElement(PlanViewer, { key, identity: key, sources: [], prepared })
+    })
+    // The intersection mock exposes the latest mount. Make each visible without answering any worker yet.
+    for (let n = 1; n <= count; n++) {
+      await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children: plans.slice(0, n) })))
+      await act(async () => mocks.observe?.(true))
+    }
+  }
+  mocks.canvas.mockClear()
+  try {
+    for (let first = 0; first < 16; first += viewers) {
+      await show(first, viewers)
+      for (let i = 0; i < viewers; i++) {
+        expect(replies.length).toBeGreaterThan(0)
+        await act(async () => replies.pop()!())
+      }
+      expect(replies).toHaveLength(0)
+    }
+    const drawn = mocks.canvas.mock.calls.map(([options]) => [options.statements[0].id, options.layout.nodes[0].id])
+    expect(drawn.sort()).toEqual(Array.from({ length: 16 }, (_, i) => ['plan-' + i, 'plan-' + i + ':n']).sort())
+
+    await show(16, 1)
+    expect(replies).toHaveLength(1)
+    await act(async () => localRoot.render(null))
+    const retained = preparation.stats.layouts.entries
+    await act(async () => replies.pop()!())
+    expect(preparation.stats.layouts.entries).toBe(retained)
+    expect(mocks.canvas).toHaveBeenCalledTimes(16)
+  } finally {
+    await act(async () => localRoot.unmount())
+    preparation.dispose()
+    localHost.remove()
+  }
+  expect({ peakWorkers, peakPosted, alive }).toEqual({ peakWorkers: 2, peakPosted: 2, alive: 0 })
 })

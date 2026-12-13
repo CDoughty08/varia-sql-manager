@@ -353,7 +353,7 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
  * and comparisons last). Each grid sits under its calm caption with zero left-border accent stripes.
  */
 /** `incompleteNoted`: the host already says why the result stopped early (Preview Rows' notice), so its grid does not. */
-export default function ResultsStack({ tabId, tab, revealFocused = false, incompleteNoted = false }: { tabId: string; tab: TabResults; revealFocused?: boolean; incompleteNoted?: boolean }) {
+export default function ResultsStack({ tabId, tab, visible = true, revealFocused = false, incompleteNoted = false }: { tabId: string; tab: TabResults; visible?: boolean; revealFocused?: boolean; incompleteNoted?: boolean }) {
   const { results, resultsSearch } = useWorkbench()
   const view = results.viewState(tabId)
   const search = useServiceSnapshot(resultsSearch)[tabId]
@@ -455,20 +455,22 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
 
   useLayoutEffect(() => {
     const element = stackRef.current
-    if (!element) return
+    if (!visible || !element) return
     const observer = observeResize(element, () => setPaneHeight(element.clientHeight))
     setPaneHeight(element.clientHeight)
     return () => observer.dispose()
-  }, [summaryOnly])
+  }, [summaryOnly, visible])
   // The saved scroll position, once the content is tall enough to take it.
   useLayoutEffect(() => {
     const element = stackRef.current
+    if (!visible) return
     if (element && paneHeight > 0 && Math.abs(element.scrollTop - view.stackScrollTop) >= 1) element.scrollTop = view.stackScrollTop
     syncScrollRange(view.stackScrollTop)
-  }, [paneHeight, view, syncScrollRange])
+  }, [visible, paneHeight, view, syncScrollRange])
   // At most 2 grids mount a frame, so scrolling a stack of 1,000 never builds 12 grids at once. The first ones mount
   // before the pane paints, so the first rows are not a frame later.
   useLayoutEffect(() => {
+    if (!visible) return
     // The entries in view, top to bottom.
     const wanted: EntryKey[] = []
     for (let index = first; index <= last; index++) { const entry = sets[index]; if (entry) wanted.push(entry.key) }
@@ -485,7 +487,7 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
     }
     if (mounted.size === 0) { setMounted(mount); return }
     return nextFrame(() => setMounted(mount))
-  }, [first, last, mounted, sets])
+  }, [visible, first, last, mounted, sets])
   useEffect(() => () => drag.current?.frame?.(), [])
   const drawn = useRef(count)
   useEffect(() => {
@@ -576,11 +578,11 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
   const revealSeq = search?.reveal ?? 0, revealEntry = search?.revealEntry
   const stackReveal = useRef<EntryKey | undefined>(undefined)
   useLayoutEffect(() => {
-    if (revealEntry === undefined || !tab.sets.some(entry => entry.key === revealEntry) || !resultsSearch.pendingReveal(tabId, revealEntry)) return
+    if (!visible || revealEntry === undefined || !tab.sets.some(entry => entry.key === revealEntry) || !resultsSearch.pendingReveal(tabId, revealEntry)) return
     if (!sets.some(entry => entry.key === revealEntry) && effectiveStmt !== 'all') setSelectedStmt('all')
     if (collapsedEntries.has(revealEntry)) toggle(revealEntry)
     stackReveal.current = revealEntry
-  }, [revealSeq, revealEntry])
+  }, [visible, revealSeq, revealEntry])
   const revealAtMount = useRef(revealFocused)
   useLayoutEffect(() => {
     const key = tab.focused
@@ -620,7 +622,7 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
   })
   useLayoutEffect(() => {
     const element = stackRef.current, key = stackReveal.current
-    if (key === undefined) return
+    if (!visible || key === undefined) return
     const index = sets.findIndex(entry => entry.key === key)
     if (index < 0) { if (!tab.sets.some(entry => entry.key === key)) stackReveal.current = undefined; return }
     if (!element || index >= layout.offsets.length || collapsed.has(index) || paneHeight <= 0) return
@@ -630,7 +632,7 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
     element.scrollTop = top
     view.stackScrollTop = element.scrollTop
     syncScrollRange(element.scrollTop)
-  }, [revealSeq, revealEntry, revealTick, layout, collapsed, paneHeight, sets, syncScrollRange])
+  }, [visible, revealSeq, revealEntry, revealTick, layout, collapsed, paneHeight, sets, syncScrollRange])
   const splitterDown = (index: number, event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     event.preventDefault()
@@ -682,7 +684,7 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
     items.push(<div key={`item-${entry.key}`} className="rs-item" data-collapsed={shut || undefined} style={{ top: layout.offsets[index], height: layout.heights[index] }}>
       {!plain && <ResultCaption tabId={tabId} tab={tab} entry={entry} collapsed={shut} totalBatches={entryTotalBatches(tab, entry)} sort={sort} running={tab.status === 'running'} others={slot?.others ?? ''} named={!!slot?.named} {...slot?.view === 'pivot' && !tab.bare ? { pivotOf: slot.group, pivotSource: slot.source, stale: !!slot.stale } : {}} onToggle={toggle} onClose={closable ? close : undefined} />}
       {!shut && <EntryNoticeBars tabId={tabId} tab={tab} entry={entry} running={tab.status === 'running'} onClose={closable ? close : undefined} onRebuiltFocus={() => focusRebuilt(entry.key)} />}
-      {!shut && mounted.has(entry.key) && <ResultGrid key={setKey(entry.descriptor)} tabId={tabId} entry={entry} count={tab.numbered} focused={entry.key === focused} budget={budget} sort={sort}
+      {!shut && mounted.has(entry.key) && <ResultGrid visible={visible} key={setKey(entry.descriptor)} tabId={tabId} entry={entry} count={tab.numbered} focused={entry.key === focused} budget={budget} sort={sort}
         view={slot?.view} group={slot?.group} bare={tab.bare} incompleteNoted={incompleteNoted} onFocus={focus} onWide={wide} />}
     </div>)
     if (index < count - 1) {

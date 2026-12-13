@@ -131,7 +131,7 @@ describe('tiles of a transposed grid', () => {
   })
   it('are read in that shape, with the header column\'s tile beside each row tile', () => {
     const { handle, reads } = source(5000, 4096)
-    const data = new GridData({ handle, columns: 4096, shape: transposedTiles, also: 300, clientInflight: () => 0, changed: () => {} })
+    const data = new GridData({ handle, columns: 4096, shape: transposedTiles, also: 300, changed: () => {} })
     // Drawn columns 40–50 are rows 40–50, in one row tile; drawn rows 600–640 are columns in two column tiles; column 300 is in a third.
     data.ensure({ firstRow: 40, lastRow: 50, firstColumn: 600, lastColumn: 640 }, 5000, 0, 30)
     expect(reads.map(read => [read.first, read.count, read.o.colStart, read.o.colEnd]).sort()).toEqual([[32, 32, 512, 640], [32, 32, 640, 768], [32, 32, 256, 384]].sort())
@@ -166,7 +166,7 @@ function mount(o: { rows: number; columns: number; role?: 'xml' | 'link'; transp
   const state = o.state ?? freshState()
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFilter = vi.fn(), onBeyondCap = vi.fn()
   const view = new GridView({
-    root, scroller, handle: made.handle, client: { windowsInFlight: 0 }, descriptor: descriptor(made.handle), state, entry: 'e1', resultNumber: 1, resultCount: 1, platform: 'win32',
+    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', resultNumber: 1, resultCount: 1, platform: 'win32',
     transposed: o.transposed ?? true, ...o.headerColumn === undefined ? {} : { headerColumn: o.headerColumn }, ...o.rowSize ? { rowSize: true } : {},
     onSelection, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter, onBeyondCap
   })

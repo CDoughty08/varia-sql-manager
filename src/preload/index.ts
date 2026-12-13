@@ -315,6 +315,15 @@ const api: VariaApi = {
     ipcRenderer.on('varia:window-hidden', listener)
     return () => { ipcRenderer.removeListener('varia:window-hidden', listener) }
   },
+  queryHistory: {
+    list: params => ipcRenderer.invoke('varia:query-history-list', params),
+    get: entryId => ipcRenderer.invoke('varia:query-history-get', { entryId }),
+    record: input => ipcRenderer.invoke('varia:query-history-record', input),
+    togglePin: (entryId, pinned) => ipcRenderer.invoke('varia:query-history-toggle-pin', { entryId, ...pinned !== undefined ? { pinned } : {} }),
+    delete: entryId => ipcRenderer.invoke('varia:query-history-delete', { entryId }),
+    clear: options => ipcRenderer.invoke('varia:query-history-clear', options),
+    status: () => ipcRenderer.invoke('varia:query-history-status')
+  },
   ssisStudio: {
     getWorkspace: () => ipcRenderer.invoke('varia:ssis-studio-get-workspace'),
     openSolutionDialog: options => ipcRenderer.invoke('varia:ssis-studio-open-solution-dialog', options ?? {}),

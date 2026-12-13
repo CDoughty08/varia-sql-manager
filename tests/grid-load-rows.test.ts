@@ -31,7 +31,7 @@ function mount() {
   for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value })
   const state: GridViewState = { topRow: 4000, virtualTop: 4000 * 20, scrollLeft: 0, sized: true }
   const view = new GridView({
-    root, scroller, handle, client: { windowsInFlight: 0 }, descriptor, state, entry: 'e1', resultNumber: 1, resultCount: 1, platform: 'win32',
+    root, scroller, handle, descriptor, state, entry: 'e1', resultNumber: 1, resultCount: 1, platform: 'win32',
     onSelection: () => {}, onFirstCell: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue: () => {}, onSort: () => {}, onFilter: () => {}
   })
   const frame = async () => { await new Promise(done => setImmediate(done)); view.invalidate(); await new Promise(done => requestAnimationFrame(() => done(undefined))); await new Promise(done => setImmediate(done)) }

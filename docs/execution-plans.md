@@ -182,6 +182,9 @@ Behaviour:
 - Sampling runs at most once a second, slowed by the scheduler's time budget, renderer acknowledgements and load
   backoff. Statements that finish between samples appear through Actual capture when available. SQL Server can return
   NULL when profiling is unavailable or the plan exceeds its XML nesting limit.
+- Hidden-view settings apply when you hide the plan, open Plan history or minimize the window showing it.
+  Switching to SSIS Studio keeps a selected docked plan sampling at most once every 30 seconds. A visible
+  plan in another window keeps its usual interval.
 - The first sample (or a changed plan or batch) carries the parsed plan; later samples carry counters only. Live and
   completed statements match by StatementId, QueryHash, a SQL text hash, NodeId, batch and GO iteration. The text and
   literal-expression hashes together separate different SQL that reuses IDs and query hashes; a statement with an
@@ -457,11 +460,15 @@ Deferral and caching:
 
 Layout and live updates:
 
-- The layout worker uses iterative threaded tidy-tree contours in O(operators + edges), keeping SQL Server's input order
+- Plan graphs across all windows, including both sides of Compare, share two layout workers. They take
+  turns in request order. Hiding a graph or changing its structure cancels obsolete work. Hiding a
+  graph also releases its idle worker. Otherwise workers stay available for reuse for 15 seconds, even
+  after rejecting an invalid graph. The 20-second deadline includes time spent waiting. If layout fails,
+  use **Retry plan viewer** to try again.
+- Each layout worker uses iterative threaded tidy-tree contours in O(operators + edges), keeping SQL Server's input order
   and orthogonal parent/input ports and compacting irregular subtrees. It supports forests and rejects duplicate IDs,
-  missing parents and cycles. A safety timeout, a layout worker that fails to start, or a GPU init or context failure falls back to the
-  outline and XML. `tests/bench/plans.bench.ts` measures
-  it against floors in `tests/bench/floors.json`.
+  missing parents and cycles. `tests/bench/plans.bench.ts` measures it against floors in `tests/bench/floors.json`.
+  After a timeout, worker failure or GPU error, use the operator outline or open the XML source if available.
 - Live counter updates are linear in retained operators and invalidate one frame without rebuilding spatial indexes,
   the scene or the layout. Selection and camera survive an output panel unmount.
 

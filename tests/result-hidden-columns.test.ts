@@ -132,14 +132,14 @@ describe('comparison gutter', () => {
     const handle = { getWindow: () => new Promise<never>(() => {}), peekWindow: () => undefined, prefetch: () => {} }
     // 62 data columns: the marker (62) and Old row (63) are in tile column 1, New row (64) and the tone (65) in 2. A view of
     // tile column 0 reads both: the tone's tile alone would leave the marker unread and the gutter blank.
-    const data = new GridData({ handle, columns: 62, tone: 65, suffix: 62, clientInflight: () => 0, changed: () => {} })
+    const data = new GridData({ handle, columns: 62, tone: 65, suffix: 62, changed: () => {} })
     const plan = data.plan({ firstRow: 0, lastRow: 10, firstColumn: 0, lastColumn: 5 }, 1000)
     expect(plan.filter(key => tileRowOf(key) === 0).map(tileColumnOf).sort()).toEqual([0, 1, 2])
   })
   it("reads the active row's suffix with its cell when the row is out of view, so its pinned header names it", () => {
     const reads: [number, number][] = []
     const handle = { getWindow: (first: number, _count: number, o: { colStart: number }) => { reads.push([first, o.colStart]); return new Promise<never>(() => {}) }, peekWindow: () => undefined, prefetch: () => {} }
-    const data = new GridData({ handle: handle as never, columns: 40, tone: 43, suffix: 40, clientInflight: () => 0, changed: () => {} })
+    const data = new GridData({ handle: handle as never, columns: 40, tone: 43, suffix: 40, changed: () => {} })
     data.ensure({ firstRow: 0, lastRow: 10, firstColumn: 0, lastColumn: 5 }, 100_000, 0, 10, { row: 50_000, column: 2 })
     const tileRows = 128
     expect(reads.filter(([first]) => first === Math.floor(50_000 / tileRows) * tileRows).map(([, column]) => column).sort((a, b) => a - b)).toEqual([0, 32])

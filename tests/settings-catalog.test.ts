@@ -25,6 +25,7 @@ const expectedTree = [
   '  Object Explorer (environment.objectExplorer)',
   '  Network (environment.network)',
   '  Connections (environment.connections)',
+  '  Query History (environment.queryHistory)',
   'Text Editor',
   '  General (textEditor.general)',
   '  Editor Tab and Status Bar (textEditor.editorTabAndStatusBar)',
@@ -98,6 +99,8 @@ describe('settings catalogue', () => {
       if (def.type === 'enum') expect(new Set(def.values.map(item => item.value)).size, def.key).toBe(def.values.length)
     }
     expect(Object.isFrozen(defaultSettings)).toBe(true)
+    expect(settingDef('environment.queryHistory.enabled').default).toBe(false)
+    expect(defaultSettings['environment.queryHistory.enabled']).toBe(false)
   })
   it('bounds integers as their consumers do', () => {
     const execute = (patch: Record<string, unknown>) => requestSchemas['query.execute'].safeParse({

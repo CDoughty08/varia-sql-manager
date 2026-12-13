@@ -379,6 +379,62 @@ describe('row sizes', () => {
     expect(profiles).toHaveLength(2)
   })
 
+  it('aborts pending reads on hide and reuses finished work only within its revision', async () => {
+    const { sizes, reads, profiles, answer, changed, settle, snapshot } = fixture()
+    sizes.ensure(0, 10)
+    sizes.suspend()
+    expect(reads[0].signal?.aborted).toBe(true)
+    expect(profiles[0].signal?.aborted).toBe(true)
+    sizes.ensure(0, 10)
+    answer(0, () => 999)
+    profiles[0].resolve({ rows: 1000, complete: true, rowBytes: { min: 0, max: 1000, average: 10, exact: true }, columns: [] })
+    await settle()
+    expect(changed).not.toHaveBeenCalled()
+    expect(sizes.get(0)).toBeUndefined()
+    answer(1, () => 10)
+    profiles[1].resolve({ rows: 1000, complete: true, rowBytes: { min: 0, max: 20, average: 5, exact: true }, columns: [] })
+    await settle()
+    sizes.suspend()
+    sizes.ensure(0, 10)
+    expect(reads).toHaveLength(2)
+    expect(profiles).toHaveLength(2)
+    expect(sizes.get(0)?.share).toBe(0.5)
+    sizes.suspend()
+    snapshot.revision = 1
+    sizes.ensure(0, 10)
+    expect(reads).toHaveLength(3)
+    expect(profiles).toHaveLength(3)
+    expect(sizes.max).toBe(0)
+    expect(sizes.get(0)).toBeUndefined()
+    sizes.dispose()
+  })
+
+  it('stops pending remote wakes on hide, then continues the short-block backoff on reveal', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const live = new Set<() => void>()
+    const timers = { setTimeout: (callback: () => void) => { live.add(callback); return callback }, clearTimeout: (handle: unknown) => { live.delete(handle as () => void) } }
+    const { sizes, reads, settle, snapshot, changed } = fixture(1000, 'complete', timers)
+    snapshot.residence = 'remote'
+    sizes.ensure(0, 10)
+    reads[0].resolve({ firstRow: 0, bytes: [], rowsAvailable: 1000, estimated: [] })
+    await settle()
+    const [previous] = live
+    sizes.suspend()
+    expect(live.size).toBe(0)
+    sizes.ensure(0, 10)
+    expect(reads).toHaveLength(1)
+    expect(live.size).toBe(1)
+    previous()
+    expect(changed).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(rowSizeLimits.retryMs + 1)
+    const [current] = live
+    current()
+    expect(changed).toHaveBeenCalledTimes(1)
+    sizes.ensure(0, 10)
+    expect(reads).toHaveLength(2)
+    sizes.dispose()
+  })
+
   it('stops its requests and keeps nothing once disposed', async () => {
     const { sizes, reads, profiles, answer, settle, changed } = fixture()
     sizes.ensure(0, 10)

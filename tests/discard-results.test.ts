@@ -250,6 +250,7 @@ describe('discard results after execution', () => {
     const store = <T>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
     const settings = settingsStore({})
     const panes = Object.assign(store({ results: true, messages: false, plan: false, statistics: false }), {
+      onScreen: () => true, subscribeResultsVisibility: () => () => {},
       peers: store({ results: ['results', 'messages'], messages: ['results', 'messages'], plan: ['plan'], statistics: ['statistics'] }),
       select: vi.fn(),
       dock: vi.fn()

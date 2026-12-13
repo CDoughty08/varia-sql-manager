@@ -19,6 +19,7 @@ those declarations.
   - Object Explorer (`environment.objectExplorer`)
   - Network (`environment.network`)
   - Connections (`environment.connections`)
+  - Query History (`environment.queryHistory`)
 - Text Editor
   - General (`textEditor.general`)
   - Editor Tab and Status Bar (`textEditor.editorTabAndStatusBar`)
@@ -120,7 +121,7 @@ Sections: **Hidden views** (Live views in tabs that are not shown, or in a minim
 
 | Section | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Hidden views | `liveData.pauseWhenHidden` | Pause live views that are hidden | Boolean | True | All | At once | Stops a live view's queries on the server while its tab is not the one showing, or the window is minimized or hidden, and starts them again as soon as it shows. Charts show the gap. While it is False, hidden views keep querying at their usual intervals. |
+| Hidden views | `liveData.pauseWhenHidden` | Pause live views that are hidden | Boolean | True | All | At once | Pauses queries for tabs hidden by another tab or a maximized group, and for minimized windows. Turn this off to keep those views running. Switching to SSIS Studio alone keeps selected docked views refreshing every 30 seconds or less often, even past the stop delay. |
 | Hidden views | `liveData.pauseAfterSeconds` | Pause after hidden for | Integer 1–60 seconds | 2 seconds | All | At once | How long a live view stays hidden before its queries stop, so switching tabs for a moment loses no samples. Greyed while `liveData.pauseWhenHidden` is False. |
 | Hidden views | `liveData.stopAfterHiddenMinutes` | Stop after hidden for | Integer 1–60 minutes | 5 minutes | All | At once | How long a paused, hidden live view keeps its subscription before it ends it and frees what the backend holds for it. Showing the view again starts a new subscription; its history is kept. Greyed while `liveData.pauseWhenHidden` is False. |
 | Object Explorer | `liveData.explorerStatus` | Show live status in Object Explorer | Boolean | True | All | At once | While Object Explorer shows, reads each connected server's database states, restore progress, running SQL Server Agent jobs and availability group health every few seconds, on one session of its own per server, and each BigQuery connection's running jobs (a free job listing, never a query), and shows them as chips on the nodes. It pauses while Object Explorer or the window is hidden, and never reloads the tree. While it is False, nodes show only what their list said when it loaded. |
@@ -159,6 +160,17 @@ How remembered connection targets reconnect when the workspace opens.
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `environment.connections.autoReconnect` | Automatically reconnect on startup | Boolean | True | All | At once | Makes one background attempt to reconnect remembered targets that were left connected. Each connection can use this default, turn automatic reconnect On, or turn it Off. Explicitly disconnected targets stay disconnected. Reconnect uses existing credentials or silent sign-in, never opens browser sign-in, and never runs query text. |
+
+### Environment › Query History
+
+Opt-in encrypted local history of executed SQL Server and BigQuery queries. When OS disk encryption is unavailable, history stays strictly in memory for the current session.
+
+| Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `environment.queryHistory.enabled` | Record executed queries | Boolean | False | All | At once | Records executed SQL Server and BigQuery queries in local encrypted history. Credential-bearing DDL literals are redacted before storage, and no connection passwords or result rows are stored. When OS disk encryption is unavailable, history stays strictly in memory for the current session. |
+| `environment.queryHistory.maxEntries` | Maximum history entries | Integer 100–5,000 | 1,000 | All | At once | Maximum number of executed queries kept in local query history. Oldest unpinned entries are evicted first when the limit is reached. Greyed while `environment.queryHistory.enabled` is False. |
+| `environment.queryHistory.maxPayloadMiB` | Maximum SQL payload size | Integer 16–256 MiB | 64 MiB | All | At once | Maximum total uncompressed SQL text kept across local query history entries. Oldest unpinned entries are evicted first when this budget is exceeded. Greyed while `environment.queryHistory.enabled` is False. |
+| `environment.queryHistory.recordFailedQueries` | Record failed and cancelled queries | Boolean | True | All | At once | Includes queries that ended with an error or were cancelled in local query history alongside succeeded executions. Greyed while `environment.queryHistory.enabled` is False. |
 
 ### Text Editor › General
 
@@ -530,4 +542,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (232 today).
+A patch holds at most one entry per setting (236 today).

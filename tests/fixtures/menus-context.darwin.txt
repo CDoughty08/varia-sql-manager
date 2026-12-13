@@ -457,6 +457,7 @@ output.context, for a results grid with selected cells
   F&it Column  ----
   ---
   Sa&ve Results As…  ⌘S  ++++
+  E&xport All Results to Excel…  ++++
   ---
   Show Spaces and Ta&bs [ ]  ++++
   Show All &White Space [ ]  ++++
@@ -529,6 +530,7 @@ output.context, for a results grid without
   F&it Column  ----
   ---
   Sa&ve Results As…  ⌘S  ++++
+  E&xport All Results to Excel…  ++++
   ---
   Show Spaces and Ta&bs [ ]  ++++
   Show All &White Space [ ]  ++++

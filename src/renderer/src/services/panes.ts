@@ -1,5 +1,6 @@
 import { outputPaneIds, paneIds, type OutputPaneId, type PaneId } from '../../../shared/layouts'
 import { ssisPaneIds, type SsisPaneId } from '../../../shared/ssis-studio/layouts'
+import { Emitter } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 
@@ -13,6 +14,8 @@ export type OutputPeers = Readonly<Record<OutputPaneId, readonly OutputPaneId[]>
 
 const buildRecord = <TPaneId extends string, T>(ids: readonly TPaneId[], value: (id: TPaneId) => T) =>
   Object.fromEntries(ids.map(id => [id, value(id)])) as Record<TPaneId, T>
+
+interface LiveSelection { readonly editor: boolean; readonly plan: boolean; readonly planPage?: Document }
 
 const noPeers: OutputPeers = { results: [], messages: [], plan: [], statistics: [] }
 
@@ -57,9 +60,38 @@ export class GenericPaneService<TPaneId extends string> extends SnapshotStore<Ge
 export class PaneService extends GenericPaneService<PaneId> {
   readonly peers = new OutputPeerStore()
   constructor() { super(paneIds) }
-  override set(visible: PaneVisibility, locations?: Readonly<Record<PaneId, PaneLocation>>, peers?: OutputPeers): void {
+  // Sampling follows logical dock selection even behind SSIS. LiveService applies the main page and workspace policies.
+  private live: LiveSelection = { editor: false, plan: false }
+  private readonly liveChanges = new Emitter<void>()
+  private readonly livePlanViews = new Map<string, { queryId: string }>()
+  private readonly planWindowChanged = () => this.liveChanges.emit()
+  override set(visible: PaneVisibility, locations?: Readonly<Record<PaneId, PaneLocation>>, peers?: OutputPeers, live: LiveSelection = visible): void {
+    const before = this.live, location = this.location('plan')
+    this.live = live
+    if (before.planPage !== live.planPage) {
+      before.planPage?.removeEventListener('visibilitychange', this.planWindowChanged)
+      live.planPage?.addEventListener('visibilitychange', this.planWindowChanged)
+    }
     if (peers) this.peers.set(peers)
     super.set(visible, locations)
+    if (before.editor !== live.editor || before.plan !== live.plan || before.planPage !== live.planPage || location !== this.location('plan')) this.liveChanges.emit()
+  }
+  subscribeLiveVisibility = (listener: () => void): (() => void) => this.liveChanges.subscribe(listener).dispose
+  editorSelected(): boolean { return this.live.editor }
+  selectLivePlan(tabId: string, queryId: string): () => void {
+    const view = { queryId }
+    this.livePlanViews.set(tabId, view)
+    this.liveChanges.emit()
+    return () => {
+      if (this.livePlanViews.get(tabId) !== view) return
+      this.livePlanViews.delete(tabId)
+      this.liveChanges.emit()
+    }
+  }
+  livePlanVisible(tabId: string, queryId: string): boolean {
+    if (!this.live.plan || this.livePlanViews.get(tabId)?.queryId !== queryId) return false
+    const page = this.live.planPage
+    return this.location('plan') !== 'window' || (!!page?.defaultView && !page.defaultView.closed && page.visibilityState === 'visible')
   }
   /** The mounted plan view. Its tab can stay selected beside another output panel, even after its window is minimized. */
   private readonly displayedPlans = new Map<string, { kind: 'estimate' | 'live'; id: string }>()
@@ -72,6 +104,13 @@ export class PaneService extends GenericPaneService<PaneId> {
     const current = this.displayedPlans.get(tabId)
     return current?.kind === kind && current.id === id && this.onScreen('plan')
   }
+  // Minimize and restore change which selected panels are on screen without changing the dock layout.
+  private readonly ownerChanges = new Emitter<void>()
+  subscribeResultsVisibility = (listener: () => void): (() => void) => {
+    const stop = this.subscribe(listener), owner = this.ownerChanges.subscribe(listener)
+    return () => { stop(); owner.dispose() }
+  }
+  resultsVisibilityChanged(): void { this.ownerChanges.emit() }
   private selector?: (id: OutputPaneId) => void
   private windowVisible?: (id: OutputPaneId) => boolean
   /** A selected panel may be in a minimized window. Resolve the owner on demand after any dock changes. */
@@ -89,7 +128,13 @@ export class PaneService extends GenericPaneService<PaneId> {
   select(id: OutputPaneId): void { this.selector?.(id) }
   /** Whether any output panel is showing. */
   outputShowing(): boolean { const visible = this.getSnapshot(); return outputPaneIds.some(id => visible[id]) }
-  override dispose(): void { super.dispose(); this.peers.dispose(); this.displayedPlans.clear() }
+  override dispose(): void {
+    this.live.planPage?.removeEventListener('visibilitychange', this.planWindowChanged)
+    this.live = { editor: false, plan: false }
+    this.liveChanges.dispose()
+    this.livePlanViews.clear()
+    super.dispose(); this.peers.dispose(); this.ownerChanges.dispose(); this.displayedPlans.clear()
+  }
 }
 
 export class SsisPaneService extends GenericPaneService<SsisPaneId> {
