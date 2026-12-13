@@ -368,7 +368,7 @@ internal static class SqlFormatCore
                     break;
 
                 case TextDoc text:
-                    if (pendingSuffixes.Count > 0 && text.IsLineComment)
+                    if (pendingSuffixes.Count > 0 && (text.IsLineComment || text.Value.StartsWith("/*", StringComparison.Ordinal)))
                     {
                         CommitPendingBlockAsBlock();
                         if (!atLineStart && !lastWasVerbatim)

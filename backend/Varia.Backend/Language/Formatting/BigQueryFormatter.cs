@@ -375,13 +375,13 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 continue;
             }
 
-            var stack = new Stack<(GoogleSqlNode Node, HashSet<string>? SelectAliases, HashSet<string>? CteNames)>();
-            stack.Push((stmt, null, null));
+            var stack = new Stack<(GoogleSqlNode Node, HashSet<string>? SelectAliases, HashSet<string>? CteNames, HashSet<string>? TableQualifiers)>();
+            stack.Push((stmt, null, null, null));
 
             while (stack.Count > 0)
             {
                 ctx.Tick();
-                var (node, selectAliases, cteNames) = stack.Pop();
+                var (node, selectAliases, cteNames, tableQualifiers) = stack.Pop();
 
                 if (node is GoogleSqlUnparsedStatement nestedUnparsed)
                 {
@@ -407,8 +407,9 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     nextCteNames = scopedCtes;
                 }
 
-                // Collect SELECT aliases for this SELECT so `ORDER BY`/`GROUP BY`/`HAVING`/`QUALIFY` aliases aren't mistaken for script variables (M4)
+                // Collect SELECT aliases and FROM table qualifiers for this SELECT (M4 + L2)
                 var nextSelectAliases = selectAliases;
+                var nextTableQualifiers = tableQualifiers;
                 if (node is GoogleSqlSelectExpression sel)
                 {
                     HashSet<string>? localAliases = null;
@@ -430,6 +431,11 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     }
                     if (localAliases is not null)
                         nextSelectAliases = localAliases;
+
+                    if (sel.FromClause is not null)
+                        nextTableQualifiers = CollectSelectTableQualifiers(sel.FromClause.Source);
+                    else
+                        nextTableQualifiers = null;
                 }
 
                 switch (node)
@@ -485,9 +491,21 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         break;
 
                     case GoogleSqlMemberAccessExpression mem:
-                        // Protect table alias / struct root on LHS of a.b and never treat .member as a script variable ref (M4)
+                        // Protect table alias / struct root on LHS of a.b, protect non-table-qualifier struct fields (L2),
+                        // and never treat .member as a script variable ref (M4).
                         if (mem.Target is GoogleSqlIdentifierExpression lhsId)
+                        {
                             protectedIdentTokens.Add(lhsId.Identifier.Start);
+                            var isTableQual = nextTableQualifiers is not null
+                                && nextTableQualifiers.Contains(BqTokenRules.UnquoteBacktickSingle(lhsId.Identifier.Text));
+                            if (!isTableQual)
+                                protectedIdentTokens.Add(mem.Member.Start);
+                        }
+                        else
+                        {
+                            // Nested struct field (`o.payload.UserId` or `arr[0].UserId`): protect from identCase!
+                            protectedIdentTokens.Add(mem.Member.Start);
+                        }
                         noVarRefTokens.Add(mem.Member.Start);
                         break;
 
@@ -537,7 +555,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                             var clause = create.Clauses[cIdx];
                             if (clause is GoogleSqlAsQueryClause or GoogleSqlBeginEndStatement or GoogleSqlAsExpressionClause)
                             {
-                                stack.Push((clause, null, nextCteNames));
+                                stack.Push((clause, null, nextCteNames, null));
                             }
                             else
                             {
@@ -553,8 +571,47 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 node.CollectChildren(buf);
                 for (var i = buf.Count - 1; i >= 0; i--)
                     if (buf[i] is GoogleSqlNode child)
-                        stack.Push((child, nextSelectAliases, nextCteNames));
+                        stack.Push((child, nextSelectAliases, nextCteNames, nextTableQualifiers));
             }
         }
+    }
+
+    private static HashSet<string> CollectSelectTableQualifiers(GoogleSqlTableExpression root)
+    {
+        var qualifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var stack = new Stack<GoogleSqlTableExpression>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var cur = stack.Pop();
+            switch (cur)
+            {
+                case GoogleSqlJoinTableExpression join:
+                    stack.Push(join.Right);
+                    stack.Push(join.Left);
+                    break;
+                case GoogleSqlParenthesizedTableExpression paren:
+                    if (paren.Alias is not null)
+                        qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(paren.Alias.Alias.Text));
+                    stack.Push(paren.Inner);
+                    break;
+                case GoogleSqlTableReference tr:
+                    if (tr.Alias is not null)
+                        qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(tr.Alias.Alias.Text));
+                    if (BqRewriteRules.ExtractTableLeafName(tr.Name) is { } leaf)
+                        qualifiers.Add(leaf);
+                    break;
+                case GoogleSqlSubqueryTableExpression sub when sub.Alias is not null:
+                    qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(sub.Alias.Alias.Text));
+                    break;
+                case GoogleSqlUnnestTableExpression un when un.Alias is not null:
+                    qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(un.Alias.Alias.Text));
+                    break;
+                case GoogleSqlTableFunctionExpression tvf when tvf.Alias is not null:
+                    qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(tvf.Alias.Alias.Text));
+                    break;
+            }
+        }
+        return qualifiers;
     }
 }

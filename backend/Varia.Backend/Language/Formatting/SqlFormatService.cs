@@ -107,7 +107,7 @@ internal sealed class SqlFormatService
         var suffix = rangeSlice.Suffix;
         var baseIndent = rangeSlice.BaseIndent;
         var existingLine1IndentLen = rangeSlice.ExistingLine1IndentLen;
-        var sliceEndsWithLineBreak = targetSlice.Length > 0 && targetSlice[^1] is '\r' or '\n';
+        var sliceEndsWithLineBreak = CountTrailingLineBreaks(targetSlice, out _) > 0;
         var allowTrimEndOfSlice = !isRange || sliceEndsWithLineBreak || suffix.Length == 0 || suffix[0] is '\r' or '\n';
 
         var run = RunSinglePass(
@@ -328,7 +328,8 @@ internal sealed class SqlFormatService
 
         if (astFormatter is not null && (classes.Layout || astFormatter.SupportsLayoutOff))
         {
-            var trailingSliceLineBreaks = isRange && classes.Layout ? CountTrailingLineBreaks(slice) : 0;
+            string trailingSliceIndent = "";
+            var trailingSliceLineBreaks = isRange && classes.Layout ? CountTrailingLineBreaks(slice, out trailingSliceIndent) : 0;
             var startsAtStatementBoundary = !isRange
                 || !boundary.StartsAfterCode
                 || boundary.LeadingPrevSig is { Kind: SqlTokenKind.Punctuation, Text: ";" };
@@ -444,14 +445,16 @@ internal sealed class SqlFormatService
                         formattedMasked = formattedMasked[existingLine1IndentLen..];
                     }
                 }
-                // Preserve whole-line range trailing newline(s) so selecting lines (2,1)-(3,1) keeps its line break
-                // and never merges line 3 onto the end of line 2 (or into a trailing `-- note` comment!).
+                // Preserve whole-line (or partial-indent trailing-line) range trailing newline(s) so selecting
+                // lines (2,1)-(3,1) or (2,1)-(3,3) keeps its line break (and any partial line-3 indent) and
+                // never merges line 3 onto the end of line 2 (or into a trailing `-- note` comment!).
                 if (trailingSliceLineBreaks > 0 && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
                 {
                     var keepBreaks = Math.Min(trailingSliceLineBreaks, options.MaxBlankLines + 1);
-                    var nlBuilder = new StringBuilder(formattedMasked.Length + keepBreaks * defaultLineEnding.Length);
+                    var nlBuilder = new StringBuilder(formattedMasked.Length + keepBreaks * defaultLineEnding.Length + trailingSliceIndent.Length);
                     nlBuilder.Append(formattedMasked);
                     for (var b = 0; b < keepBreaks; b++) nlBuilder.Append(defaultLineEnding);
+                    if (trailingSliceIndent.Length > 0) nlBuilder.Append(trailingSliceIndent);
                     formattedMasked = nlBuilder.ToString();
                 }
                 declaredEdits.AddRange(astResult.DeclaredEdits);
@@ -2019,10 +2022,12 @@ internal sealed class SqlFormatService
             Boundary: boundary);
     }
 
-    private static int CountTrailingLineBreaks(string text)
+    private static int CountTrailingLineBreaks(string text, out string trailingHorizontalWhitespace)
     {
-        var count = 0;
         var i = text.Length - 1;
+        while (i >= 0 && text[i] is ' ' or '\t') i--;
+        var wsStart = i + 1;
+        var count = 0;
         while (i >= 0)
         {
             if (text[i] == '\n')
@@ -2041,6 +2046,7 @@ internal sealed class SqlFormatService
                 break;
             }
         }
+        trailingHorizontalWhitespace = count > 0 && wsStart < text.Length ? text[wsStart..] : "";
         return count;
     }
 

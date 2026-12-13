@@ -296,10 +296,16 @@ internal static class SqlFormatLexer
                     }
                     else if (ch == ')')
                     {
-                        if (parenDepth > 0) parenDepth--;
-                        while (genericStack.Count > 0 && genericStack[^1].ParenDepth > parenDepth)
-                            genericStack.RemoveAt(genericStack.Count - 1);
-                        if (parenDepth == 0) genericStack.Clear();
+                        if (parenDepth > 0)
+                        {
+                            parenDepth--;
+                            while (genericStack.Count > 0 && genericStack[^1].ParenDepth > parenDepth)
+                                genericStack.RemoveAt(genericStack.Count - 1);
+                        }
+                        else
+                        {
+                            genericStack.Clear();
+                        }
                     }
                     else if (ch == ',')
                     {

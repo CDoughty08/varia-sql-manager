@@ -44,6 +44,9 @@ internal sealed class BqFormatContext
     /// <summary>Known in-scope CTE names and their projected column sets (null columns = unknown / contains *).</summary>
     public Dictionary<string, HashSet<string>?> ActiveCteColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Token Start offsets immediately followed (in the next token's leading trivia) by a <c>-- fmt: skip</c>/<c>off</c> sentinel.</summary>
+    private readonly HashSet<int>? _tokensFollowedByProtectedSpan;
+
     private readonly HashSet<string> _reportedConflicts = new(StringComparer.Ordinal);
     private int _workCounter;
 
@@ -66,7 +69,7 @@ internal sealed class BqFormatContext
         SentinelPrefix = sentinelPrefix;
         CancellationToken = cancellationToken;
         Metadata = metadata;
-        PrevailingKeywordCase = DetectPrevailingKeywordCase(script, sentinelPrefix, cancellationToken);
+        PrevailingKeywordCase = AnalyzeTokensAndPrevailingCase(script, sentinelPrefix, cancellationToken, out _tokensFollowedByProtectedSpan);
         CollectDeclaredVariablesAndTempFunctions(script, cancellationToken);
     }
 
@@ -97,10 +100,16 @@ internal sealed class BqFormatContext
         !string.IsNullOrEmpty(SentinelPrefix) && text.Contains(SentinelPrefix, StringComparison.Ordinal);
 
     /// <summary>True when <paramref name="text"/> is a <c>-- fmt: skip</c> or <c>-- fmt: off</c> protected span sentinel.</summary>
-    public bool IsProtectedSpanSentinel(string text) =>
-        !string.IsNullOrEmpty(SentinelPrefix)
-        && text.Contains(SentinelPrefix, StringComparison.Ordinal)
+    public bool IsProtectedSpanSentinel(string text) => IsProtectedSpanSentinelText(text, SentinelPrefix);
+
+    private static bool IsProtectedSpanSentinelText(string text, string sentinelPrefix) =>
+        !string.IsNullOrEmpty(sentinelPrefix)
+        && text.Contains(sentinelPrefix, StringComparison.Ordinal)
         && (text.Contains("_SKIP_", StringComparison.Ordinal) || text.Contains("_OFF_", StringComparison.Ordinal));
+
+    /// <summary>True when <paramref name="tok"/> is immediately followed by a <c>-- fmt: skip</c>/<c>off</c> span (either in its own trailing trivia or the next token's leading trivia).</summary>
+    public bool IsImmediatelyFollowedByProtectedSpan(GoogleSqlToken? tok) =>
+        tok is not null && _tokensFollowedByProtectedSpan is not null && _tokensFollowedByProtectedSpan.Contains(tok.Start);
 
     public bool IsSentinelToken(GoogleSqlToken tok) =>
         tok.Kind == GoogleSqlTokenKind.Word
@@ -197,14 +206,60 @@ internal sealed class BqFormatContext
     public int EffectiveMaxLineWidth => PrintConfig.MaxLineWidth;
     public bool IsRiver => Options.ClauseAlign is "river" or "riverIndent";
 
-    private static string DetectPrevailingKeywordCase(GoogleSqlScript script, string sentinelPrefix, CancellationToken ct)
+    private static string AnalyzeTokensAndPrevailingCase(
+        GoogleSqlScript script,
+        string sentinelPrefix,
+        CancellationToken ct,
+        out HashSet<int>? tokensFollowedByProtectedSpan)
     {
         int upper = 0, lower = 0, cap = 0, count = 0;
+        HashSet<int>? followedByProtected = null;
+        GoogleSqlToken? prevTok = null;
+        var checkSentinels = !string.IsNullOrEmpty(sentinelPrefix);
+
         foreach (var tok in script.DescendantTokens())
         {
             if ((++count & 255) == 0) ct.ThrowIfCancellationRequested();
+
+            if (checkSentinels)
+            {
+                if (prevTok is not null)
+                {
+                    for (var li = 0; li < tok.LeadingTrivia.Count; li++)
+                    {
+                        if (IsProtectedSpanSentinelText(tok.LeadingTrivia[li].Text, sentinelPrefix))
+                        {
+                            followedByProtected ??= new HashSet<int>();
+                            followedByProtected.Add(prevTok.Start);
+                            break;
+                        }
+                    }
+                }
+                if (tok.Kind != GoogleSqlTokenKind.EndOfFile)
+                {
+                    if (IsProtectedSpanSentinelText(tok.Text, sentinelPrefix))
+                    {
+                        followedByProtected ??= new HashSet<int>();
+                        followedByProtected.Add(tok.Start);
+                    }
+                    else
+                    {
+                        for (var ti = 0; ti < tok.TrailingTrivia.Count; ti++)
+                        {
+                            if (IsProtectedSpanSentinelText(tok.TrailingTrivia[ti].Text, sentinelPrefix))
+                            {
+                                followedByProtected ??= new HashSet<int>();
+                                followedByProtected.Add(tok.Start);
+                                break;
+                            }
+                        }
+                    }
+                    prevTok = tok;
+                }
+            }
+
             if (tok.Kind != GoogleSqlTokenKind.Word || tok.Role != GoogleSqlTokenRole.Keyword) continue;
-            if (!string.IsNullOrEmpty(sentinelPrefix) && tok.Text.StartsWith(sentinelPrefix, StringComparison.Ordinal)) continue;
+            if (checkSentinels && tok.Text.StartsWith(sentinelPrefix, StringComparison.Ordinal)) continue;
             var t = tok.Text;
             if (t.Length < 2) continue;
 
@@ -224,6 +279,7 @@ internal sealed class BqFormatContext
             else if (isCap) cap++;
         }
 
+        tokensFollowedByProtectedSpan = followedByProtected;
         if (lower > upper && lower >= cap) return "lower";
         if (cap > upper && cap > lower) return "capitalize";
         return "upper";
@@ -302,9 +358,9 @@ internal sealed class BqFormatContext
                     if (create.ObjectKindKeywords.Any(k => k.IsKeyword("FUNCTION"))
                         && create.Name.Segments.Count == 1
                         && create.Name.Segments[0].Tokens.Count == 1
-                        && create.Name.Segments[0].Tokens[0].Kind == GoogleSqlTokenKind.Word)
+                        && create.Name.Segments[0].Tokens[0].Kind is GoogleSqlTokenKind.Word or GoogleSqlTokenKind.BacktickIdentifier)
                     {
-                        DeclaredTempFunctions.Add(create.Name.Segments[0].Tokens[0].Text);
+                        DeclaredTempFunctions.Add(BqTokenRules.UnquoteBacktickSingle(create.Name.Segments[0].Tokens[0].Text));
                     }
                     if (create.ProcedureBody is not null)
                         stack.Push(create.ProcedureBody);

@@ -1622,8 +1622,19 @@ internal static class SqlFormatCoreChecks
             "SELECT CAST(x AS ARRAY<STRUCT<a NUMERIC(10, 2), b ARRAY<INT64> >>) FROM t;",
             SqlFormatDialect.BigQuery,
             bqAllClasses);
-        check(!badShiftMember.Verified && !badShiftParen.Verified && !badShiftComma.Verified && validNestedGeneric.Verified,
-            $"PR987 Nit #1: BigQuery verifier rejects `>>` -> `> >` after `r.range < 5`, `(range < 5)`, and `range < 5,` while accepting nested `ARRAY<STRUCT<...>>` (mem={badShiftMember.Verified}, paren={badShiftParen.Verified}, comma={badShiftComma.Verified}, gen={validNestedGeneric.Verified})");
+        var validDeclareGeneric = SqlFormatVerifier.Verify(
+            "DECLARE x ARRAY<STRUCT<a NUMERIC(10, 2), b INT64>>;",
+            "DECLARE x ARRAY<STRUCT<\n    a NUMERIC(10, 2),\n    b INT64\n>>;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var validDeclareGenericCollapse = SqlFormatVerifier.Verify(
+            "DECLARE x ARRAY<STRUCT<\n    a NUMERIC(10, 2),\n    b INT64\n>>;",
+            "DECLARE x ARRAY<STRUCT<a NUMERIC(10, 2), b INT64>>;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        check(!badShiftMember.Verified && !badShiftParen.Verified && !badShiftComma.Verified
+            && validNestedGeneric.Verified && validDeclareGeneric.Verified && validDeclareGenericCollapse.Verified,
+            $"PR987 Nit #1 / H4: BigQuery verifier rejects `>>` -> `> >` after `r.range < 5`, `(range < 5)`, and `range < 5,` while accepting nested `ARRAY<STRUCT<a NUMERIC(10, 2), ...>>` at parenDepth 0 and >0 (mem={badShiftMember.Verified}, paren={badShiftParen.Verified}, comma={badShiftComma.Verified}, gen={validNestedGeneric.Verified}, decl={validDeclareGeneric.Verified}, collapse={validDeclareGenericCollapse.Verified})");
     }
 
     private sealed class RogueDialectFormatter(SqlFormatDialect dialect, Func<string, string> transform) : ISqlDialectFormatter

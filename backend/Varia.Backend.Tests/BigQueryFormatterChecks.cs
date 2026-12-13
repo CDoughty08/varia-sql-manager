@@ -1719,6 +1719,98 @@ internal static class BigQueryFormatterChecks
                 $"PR987-SF10: Default SqlFormatService() resolves BigQuery AST formatter (colLayout active)");
         }
 
+        // 25. PR #987 Adversarial Round 2 Regressions (H1-H4, M1-M2, L1-L3)
+        {
+            // H1: TryRenderDocFlatWithSuffix preserves spacing around inline block comments (`a /* c */ + 1`, never `a  /* c */+ 1`)
+            var h1Set = Fmt("SET x = a /* c */ + 1;\nSET yy = 2;", options: new { alignEquals = true });
+            var h1Case = Fmt("SELECT CASE WHEN x = 1 THEN a /* c */ + 1 WHEN x = 2 THEN b ELSE 0 END FROM t;",
+                options: new { alignCaseThen = true, inlineShortCase = false });
+            var h1Select = Fmt("SELECT a /* c */ AND b -- one\n, cc -- two\nFROM t;",
+                options: new { alignTrailComments = true, alignAs = false, colLayout = "alwaysBreak" });
+            check(!h1Set.Aborted && h1Set.Report.Verified && h1Set.Report.Idempotent
+                && h1Set.FormattedSql.Contains("a /* c */ + 1;", StringComparison.Ordinal)
+                && !h1Set.FormattedSql.Contains("/* c */+", StringComparison.Ordinal)
+                && !h1Case.Aborted && h1Case.Report.Verified && h1Case.Report.Idempotent
+                && h1Case.FormattedSql.Contains("a /* c */ + 1", StringComparison.Ordinal)
+                && !h1Case.FormattedSql.Contains("/* c */+", StringComparison.Ordinal)
+                && !h1Select.Aborted && h1Select.Report.Verified && h1Select.Report.Idempotent
+                && h1Select.FormattedSql.Contains("a /* c */ AND b,", StringComparison.Ordinal),
+                $"PR987-R2-H1: Inline block comment spacing preserved in aligned SET/CASE/SELECT (set=\n{h1Set.FormattedSql}\n| case=\n{h1Case.FormattedSql}\n| sel=\n{h1Select.FormattedSql})");
+
+            // H2: `semicolons: 'finalOptional'` never drops `;` before same-line `-- fmt: skip` or `-- fmt: off`
+            var h2Skip = Fmt("SELECT 1; -- fmt: skip\nSELECT 2;", options: new { semicolons = "finalOptional" });
+            var h2Off = Fmt("SELECT 1; -- fmt: off\nSELECT 2;\n-- fmt: on", options: new { semicolons = "finalOptional" });
+            var h2SetSkip = Fmt("SET a = 1;\nSET bb = 2; -- fmt: skip\nSELECT 3;", options: new { alignEquals = true, semicolons = "finalOptional" });
+            check(!h2Skip.Aborted && h2Skip.Report.Verified && h2Skip.Report.Idempotent
+                && h2Skip.FormattedSql.Contains("SELECT 1;", StringComparison.Ordinal)
+                && !h2Off.Aborted && h2Off.Report.Verified && h2Off.Report.Idempotent
+                && h2Off.FormattedSql.Contains("SELECT 1;", StringComparison.Ordinal)
+                && !h2SetSkip.Aborted && h2SetSkip.Report.Verified && h2SetSkip.Report.Idempotent
+                && h2SetSkip.FormattedSql.Contains("SET bb = 2;", StringComparison.Ordinal),
+                $"PR987-R2-H2: finalOptional keeps ';' before same-line fmt:skip/fmt:off (skip={h2Skip.FormattedSql} | off={h2Off.FormattedSql} | set={h2SetSkip.FormattedSql})");
+
+            // H3: Scripting blocks pass closing keyword as nextTokenAfterSequence so `-- fmt: off\n;\n-- fmt: on` inside BEGIN...END never gets duplicate `;`
+            const string h3Sql = "BEGIN\n  SELECT a FROM t\n  -- fmt: off\n  ;\n  -- fmt: on\nEND;";
+            var h3Res = Fmt(h3Sql, options: new { semicolons = "always" });
+            check(!h3Res.Aborted && h3Res.Report.Verified && h3Res.Report.Idempotent
+                && !h3Res.FormattedSql.Contains("FROM t;", StringComparison.Ordinal)
+                && h3Res.FormattedSql.Contains("-- fmt: off\n  ;\n  -- fmt: on", StringComparison.Ordinal),
+                $"PR987-R2-H3: BEGIN...END passes END token so fmt:off semicolon inside block never gets duplicate ';' (abort={h3Res.AbortReason}, got:\n{h3Res.FormattedSql})");
+
+            // H4: `DECLARE x ARRAY<STRUCT<a NUMERIC(10, 2), b INT64>>;` expands and collapses cleanly without verifier wiping genericStack at `)`
+            var h4Expand = Fmt("DECLARE x ARRAY<STRUCT<a NUMERIC(10, 2), b INT64>>;", options: new { bqStructLayout = "alwaysBreak" });
+            var h4Collapse = Fmt("DECLARE x ARRAY<STRUCT<\n    a NUMERIC(10, 2),\n    b INT64\n>>;", options: new { bqStructLayout = "inline" });
+            check(!h4Expand.Aborted && h4Expand.Report.Verified && h4Expand.Report.Idempotent
+                && h4Expand.FormattedSql.Contains("NUMERIC(10, 2),", StringComparison.Ordinal)
+                && !h4Collapse.Aborted && h4Collapse.Report.Verified && h4Collapse.Report.Idempotent
+                && h4Collapse.FormattedSql.Contains("ARRAY<STRUCT<a NUMERIC(10, 2), b INT64>>;", StringComparison.Ordinal),
+                $"PR987-R2-H4: DECLARE ARRAY<STRUCT<a NUMERIC(10, 2), b INT64>> expands & collapses cleanly (exp={h4Expand.AbortReason}/{h4Expand.FormattedSql} | col={h4Collapse.AbortReason}/{h4Collapse.FormattedSql})");
+
+            // M1: Leading-comma block comment (`SELECT a -- one\n/* two */ , b FROM t`) and blank line after leading-comma comment (`SELECT a -- one\n -- two\n\n, b FROM t`)
+            var m1Blk = Fmt("SELECT a -- one\n/* two */ , b FROM t;", options: new { commentStyle = "preserve" });
+            var m1Blank = Fmt("SELECT a -- one\n -- two\n\n, b FROM t;");
+            check(!m1Blk.Aborted && m1Blk.Report.Verified && m1Blk.Report.Idempotent
+                && m1Blk.FormattedSql.Contains("-- one", StringComparison.Ordinal)
+                && m1Blk.FormattedSql.Contains("/* two */", StringComparison.Ordinal)
+                && !m1Blank.Aborted && m1Blank.Report.Verified && m1Blank.Report.Idempotent
+                && m1Blank.FormattedSql.Contains("-- one", StringComparison.Ordinal)
+                && m1Blank.FormattedSql.Contains("-- two", StringComparison.Ordinal),
+                $"PR987-R2-M1: Leading-comma block comment & trailing blank line after leading-comma comment verify & stay idempotent (blk={m1Blk.AbortReason}/\n{m1Blk.FormattedSql}\n| blank={m1Blank.AbortReason}/\n{m1Blank.FormattedSql})");
+
+            // M2: `bqTrailingComma: 'add'` suppressed before next-line `-- fmt: off` / `-- fmt: skip`
+            const string m2Sql = "SELECT a,\n  b\n-- fmt: off\nAS alias\nFROM t;\n-- fmt: on";
+            var m2Res = Fmt(m2Sql, options: new { bqTrailingComma = "add", semicolons = "finalOptional", colLayout = "alwaysBreak", indentSize = 2 });
+            check(!m2Res.Aborted && m2Res.Report.Verified && m2Res.Report.Idempotent
+                && !m2Res.FormattedSql.Contains("b,", StringComparison.Ordinal)
+                && m2Res.FormattedSql.Contains("  b\n-- fmt: off", StringComparison.Ordinal),
+                $"PR987-R2-M2: bqTrailingComma=add suppressed before next-line fmt:off (abort={m2Res.AbortReason}, got:\n{m2Res.FormattedSql})");
+
+            // L1: Backticked `CREATE TEMP FUNCTION \`MyFn\`(...)` registered in DeclaredTempFunctions
+            var l1Res = Fmt("CREATE TEMP FUNCTION `SUM`(x INT64) AS (x + 1);\nSELECT SUM(1) FROM t;",
+                options: new { fnCase = "lower", colLayout = "inline", nlAfterSelect = false });
+            check(!l1Res.Aborted && l1Res.Report.Verified && l1Res.Report.Idempotent
+                && l1Res.FormattedSql.Contains("SELECT SUM(1)", StringComparison.Ordinal),
+                $"PR987-R2-L1: Backticked CREATE TEMP FUNCTION registers unquoted name in DeclaredTempFunctions (got:\n{l1Res.FormattedSql})");
+
+            // L2: Layout-OFF protects non-table-qualifier `.Member` struct fields (`payload.UserId`, `o.payload.UserId`) from identCase (with metadata)
+            var l2Res = Fmt("SELECT payload.UserId, o.payload.InnerField, o.FilterCol AS f FROM MyTable AS o;",
+                options: new { identCase = "lower" },
+                enabledClasses: new { layout = false, casing = false, normalize = false, rewrite = true },
+                metadata: testCatalog);
+            check(!l2Res.Aborted && l2Res.Report.Verified && l2Res.Report.Idempotent
+                && l2Res.FormattedSql.Contains("payload.UserId", StringComparison.Ordinal)
+                && l2Res.FormattedSql.Contains("o.payload.InnerField", StringComparison.Ordinal)
+                && l2Res.FormattedSql.Contains("o.filtercol AS f", StringComparison.Ordinal),
+                $"PR987-R2-L2: Layout-OFF protects non-table-qualifier & nested struct fields from identCase while casing table columns (got: {l2Res.FormattedSql})");
+
+            // L3: Partial-indent range ending in `"\n  "` preserves its trailing newline + indent without aborting on `-- note`
+            const string l3Sql = "select 1;\nselect   c from u; -- note\n  select 2;";
+            var l3Res = Fmt(l3Sql, range: new FormatSqlRange(2, 1, 3, 3));
+            check(!l3Res.Aborted && l3Res.Report.Verified && l3Res.Report.Idempotent
+                && l3Res.FormattedSql.Contains("-- note\n  select 2;", StringComparison.Ordinal),
+                $"PR987-R2-L3: Partial-indent range ending in '\\n  ' preserves newline and indent without aborting on '-- note' (abort={l3Res.AbortReason}, got:\n{l3Res.FormattedSql})");
+        }
+
         await Task.CompletedTask;
     }
 }

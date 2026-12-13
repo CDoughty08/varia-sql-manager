@@ -430,6 +430,8 @@ internal static class BqDmlDdlScriptFormatter
             || BqLayoutHelpers.StartsWithProtectedSpan(ctx, nextToken);
         var isTrueDocumentEnd = isFinalTopLevel
             && (!ctx.PrintConfig.IsRange || ctx.PrintConfig.RangeReachesDocumentEnd)
+            && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, sourceSemi)
+            && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, stmtLastToken)
             && !BqLayoutHelpers.StartsWithProtectedSpan(ctx, nextToken);
 
         if (mode == "always")
@@ -1552,10 +1554,13 @@ internal static class BqDmlDdlScriptFormatter
                 BqLayoutHelpers.EmitToken(ctx, label.ColonToken, ":"),
                 Doc.HardLine);
 
-    private static Doc FormatBlockInner(BqFormatContext ctx, IReadOnlyList<GoogleSqlStatementNode> stmts)
+    private static Doc FormatBlockInner(
+        BqFormatContext ctx,
+        IReadOnlyList<GoogleSqlStatementNode> stmts,
+        GoogleSqlToken? nextTokenAfterBlock)
     {
         if (stmts.Count == 0) return Doc.Empty;
-        var body = FormatStatementSequence(ctx, stmts, isTopLevel: false);
+        var body = FormatStatementSequence(ctx, stmts, isTopLevel: false, nextTokenAfterSequence: nextTokenAfterBlock);
         return ctx.Options.IndentBlocks
             ? Doc.Indent(Doc.Concat(Doc.HardLine, body))
             : Doc.Concat(Doc.HardLine, body);
@@ -1567,7 +1572,7 @@ internal static class BqDmlDdlScriptFormatter
         {
             FormatLabelPrefix(ctx, begin.Label),
             BqLayoutHelpers.EmitToken(ctx, begin.BeginKeyword, BqTokenRules.FormatKeyword(ctx, begin.BeginKeyword)),
-            FormatBlockInner(ctx, begin.Statements)
+            FormatBlockInner(ctx, begin.Statements, begin.ExceptionClause?.ExceptionKeyword ?? begin.EndKeyword)
         };
         if (begin.ExceptionClause is { } exc)
         {
@@ -1579,7 +1584,7 @@ internal static class BqDmlDdlScriptFormatter
             parts.Add(BqLayoutHelpers.EmitToken(ctx, exc.ErrorKeyword, BqTokenRules.FormatKeyword(ctx, exc.ErrorKeyword)));
             parts.Add(Doc.Text(" "));
             parts.Add(BqLayoutHelpers.EmitToken(ctx, exc.ThenKeyword, BqTokenRules.FormatKeyword(ctx, exc.ThenKeyword)));
-            parts.Add(FormatBlockInner(ctx, exc.Statements));
+            parts.Add(FormatBlockInner(ctx, exc.Statements, begin.EndKeyword));
         }
         parts.Add(Doc.HardLine);
         parts.Add(BqLayoutHelpers.EmitToken(ctx, begin.EndKeyword, BqTokenRules.FormatKeyword(ctx, begin.EndKeyword)));
@@ -1594,6 +1599,9 @@ internal static class BqDmlDdlScriptFormatter
     private static Doc FormatIf(BqFormatContext ctx, GoogleSqlIfStatement ifStmt)
     {
         var ectx = new BqExpressionFormatter.ExprContext(AllowQualifyBareColumns: false);
+        var afterThenTok = ifStmt.ElseIfClauses.Count > 0
+            ? ifStmt.ElseIfClauses[0].ElseIfKeyword
+            : (ifStmt.ElseClause?.ElseKeyword ?? ifStmt.EndKeyword);
         var parts = new List<Doc>(16)
         {
             BqLayoutHelpers.EmitToken(ctx, ifStmt.IfKeyword, BqTokenRules.FormatKeyword(ctx, ifStmt.IfKeyword)),
@@ -1601,25 +1609,29 @@ internal static class BqDmlDdlScriptFormatter
             BqExpressionFormatter.FormatExpression(ctx, ifStmt.Condition, ectx),
             Doc.Text(" "),
             BqLayoutHelpers.EmitToken(ctx, ifStmt.ThenKeyword, BqTokenRules.FormatKeyword(ctx, ifStmt.ThenKeyword)),
-            FormatBlockInner(ctx, ifStmt.ThenStatements)
+            FormatBlockInner(ctx, ifStmt.ThenStatements, afterThenTok)
         };
 
-        foreach (var eif in ifStmt.ElseIfClauses)
+        for (var eIdx = 0; eIdx < ifStmt.ElseIfClauses.Count; eIdx++)
         {
+            var eif = ifStmt.ElseIfClauses[eIdx];
+            var afterEifTok = eIdx + 1 < ifStmt.ElseIfClauses.Count
+                ? ifStmt.ElseIfClauses[eIdx + 1].ElseIfKeyword
+                : (ifStmt.ElseClause?.ElseKeyword ?? ifStmt.EndKeyword);
             parts.Add(Doc.HardLine);
             parts.Add(BqLayoutHelpers.EmitToken(ctx, eif.ElseIfKeyword, BqTokenRules.FormatKeyword(ctx, eif.ElseIfKeyword)));
             parts.Add(Doc.Text(" "));
             parts.Add(BqExpressionFormatter.FormatExpression(ctx, eif.Condition, ectx));
             parts.Add(Doc.Text(" "));
             parts.Add(BqLayoutHelpers.EmitToken(ctx, eif.ThenKeyword, BqTokenRules.FormatKeyword(ctx, eif.ThenKeyword)));
-            parts.Add(FormatBlockInner(ctx, eif.Statements));
+            parts.Add(FormatBlockInner(ctx, eif.Statements, afterEifTok));
         }
 
         if (ifStmt.ElseClause is { } el)
         {
             parts.Add(Doc.HardLine);
             parts.Add(BqLayoutHelpers.EmitToken(ctx, el.ElseKeyword, BqTokenRules.FormatKeyword(ctx, el.ElseKeyword)));
-            parts.Add(FormatBlockInner(ctx, el.Statements));
+            parts.Add(FormatBlockInner(ctx, el.Statements, ifStmt.EndKeyword));
         }
 
         parts.Add(Doc.HardLine);
@@ -1635,7 +1647,7 @@ internal static class BqDmlDdlScriptFormatter
         {
             FormatLabelPrefix(ctx, loop.Label),
             BqLayoutHelpers.EmitToken(ctx, loop.LoopKeyword, BqTokenRules.FormatKeyword(ctx, loop.LoopKeyword)),
-            FormatBlockInner(ctx, loop.Statements),
+            FormatBlockInner(ctx, loop.Statements, loop.EndKeyword),
             Doc.HardLine,
             BqLayoutHelpers.EmitToken(ctx, loop.EndKeyword, BqTokenRules.FormatKeyword(ctx, loop.EndKeyword)),
             Doc.Text(" "),
@@ -1659,7 +1671,7 @@ internal static class BqDmlDdlScriptFormatter
             BqExpressionFormatter.FormatExpression(ctx, wh.Condition, new BqExpressionFormatter.ExprContext(AllowQualifyBareColumns: false)),
             Doc.Text(" "),
             BqLayoutHelpers.EmitToken(ctx, wh.DoKeyword, BqTokenRules.FormatKeyword(ctx, wh.DoKeyword)),
-            FormatBlockInner(ctx, wh.Statements),
+            FormatBlockInner(ctx, wh.Statements, wh.EndKeyword),
             Doc.HardLine,
             BqLayoutHelpers.EmitToken(ctx, wh.EndKeyword, BqTokenRules.FormatKeyword(ctx, wh.EndKeyword)),
             Doc.Text(" "),
@@ -1687,7 +1699,7 @@ internal static class BqDmlDdlScriptFormatter
             BqExpressionFormatter.FormatParenthesizedSubquery(ctx, f.OpenParen, f.Query, f.CloseParen, prevTok: f.InKeyword),
             Doc.Text(" "),
             BqLayoutHelpers.EmitToken(ctx, f.DoKeyword, BqTokenRules.FormatKeyword(ctx, f.DoKeyword)),
-            FormatBlockInner(ctx, f.Statements),
+            FormatBlockInner(ctx, f.Statements, f.EndKeyword),
             Doc.HardLine,
             BqLayoutHelpers.EmitToken(ctx, f.EndKeyword, BqTokenRules.FormatKeyword(ctx, f.EndKeyword)),
             Doc.Text(" "),
@@ -1707,7 +1719,7 @@ internal static class BqDmlDdlScriptFormatter
         {
             FormatLabelPrefix(ctx, rep.Label),
             BqLayoutHelpers.EmitToken(ctx, rep.RepeatKeyword, BqTokenRules.FormatKeyword(ctx, rep.RepeatKeyword)),
-            FormatBlockInner(ctx, rep.Statements),
+            FormatBlockInner(ctx, rep.Statements, rep.UntilKeyword),
             Doc.HardLine,
             BqLayoutHelpers.EmitToken(ctx, rep.UntilKeyword, BqTokenRules.FormatKeyword(ctx, rep.UntilKeyword)),
             Doc.Text(" "),
@@ -1737,21 +1749,25 @@ internal static class BqDmlDdlScriptFormatter
             parts.Add(Doc.Text(" "));
             parts.Add(BqExpressionFormatter.FormatExpression(ctx, cs.InputExpression, ectx));
         }
-        foreach (var w in cs.WhenClauses)
+        for (var wIdx = 0; wIdx < cs.WhenClauses.Count; wIdx++)
         {
+            var w = cs.WhenClauses[wIdx];
+            var afterWhenTok = wIdx + 1 < cs.WhenClauses.Count
+                ? cs.WhenClauses[wIdx + 1].WhenKeyword
+                : (cs.ElseClause?.ElseKeyword ?? cs.EndKeyword);
             parts.Add(Doc.HardLine);
             parts.Add(BqLayoutHelpers.EmitToken(ctx, w.WhenKeyword, BqTokenRules.FormatKeyword(ctx, w.WhenKeyword)));
             parts.Add(Doc.Text(" "));
             parts.Add(BqExpressionFormatter.FormatExpression(ctx, w.Condition, ectx));
             parts.Add(Doc.Text(" "));
             parts.Add(BqLayoutHelpers.EmitToken(ctx, w.ThenKeyword, BqTokenRules.FormatKeyword(ctx, w.ThenKeyword)));
-            parts.Add(FormatBlockInner(ctx, w.Statements));
+            parts.Add(FormatBlockInner(ctx, w.Statements, afterWhenTok));
         }
         if (cs.ElseClause is { } el)
         {
             parts.Add(Doc.HardLine);
             parts.Add(BqLayoutHelpers.EmitToken(ctx, el.ElseKeyword, BqTokenRules.FormatKeyword(ctx, el.ElseKeyword)));
-            parts.Add(FormatBlockInner(ctx, el.Statements));
+            parts.Add(FormatBlockInner(ctx, el.Statements, cs.EndKeyword));
         }
         parts.Add(Doc.HardLine);
         parts.Add(BqLayoutHelpers.EmitToken(ctx, cs.EndKeyword, BqTokenRules.FormatKeyword(ctx, cs.EndKeyword)));

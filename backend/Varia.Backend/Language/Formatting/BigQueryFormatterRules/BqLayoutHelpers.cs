@@ -154,10 +154,11 @@ internal static class BqLayoutHelpers
         return null;
     }
 
-    /// <summary>True when <paramref name="tok"/> is a <c>-- fmt: skip</c>/<c>-- fmt: off</c> sentinel or carries one in its trailing trivia.</summary>
+    /// <summary>True when <paramref name="tok"/> is a <c>-- fmt: skip</c>/<c>-- fmt: off</c> sentinel, carries one in its trailing trivia, or is immediately followed by one on the next token.</summary>
     public static bool EndsWithProtectedSpan(BqFormatContext ctx, GoogleSqlToken? tok)
     {
         if (tok is null) return false;
+        if (ctx.IsImmediatelyFollowedByProtectedSpan(tok)) return true;
         if (ctx.IsProtectedSpanSentinel(tok.Text)) return true;
         for (var i = 0; i < tok.TrailingTrivia.Count; i++)
         {
@@ -792,19 +793,30 @@ internal static class BqLayoutHelpers
         var sb = new StringBuilder(64);
         var stack = new List<Doc>(16) { doc };
         List<TrailingBlockCommentDoc>? pendingBlocks = null;
+        StringBuilder? pendingWs = null;
 
-        void FlushPendingBlocksToSb()
+        bool FlushPendingBlocksToSb()
         {
-            if (pendingBlocks is null || pendingBlocks.Count == 0) return;
-            for (var p = 0; p < pendingBlocks.Count; p++)
+            if (pendingBlocks is not null && pendingBlocks.Count > 0)
             {
-                var b = pendingBlocks[p];
-                if (sb.Length > 0) sb.Append(' ');
-                sb.Append(b.BlockText);
-                if (!string.Equals(b.OriginalText, b.BlockText, StringComparison.Ordinal))
-                    pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
+                for (var p = 0; p < pendingBlocks.Count; p++)
+                {
+                    var b = pendingBlocks[p];
+                    if (sb.Length > 0) sb.Append(' ');
+                    sb.Append(b.BlockText);
+                    if (sb.Length > maxLength) return false;
+                    if (!string.Equals(b.OriginalText, b.BlockText, StringComparison.Ordinal))
+                        pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
+                }
+                pendingBlocks.Clear();
             }
-            pendingBlocks.Clear();
+            if (pendingWs is { Length: > 0 })
+            {
+                sb.Append(pendingWs);
+                pendingWs.Clear();
+                if (sb.Length > maxLength) return false;
+            }
+            return true;
         }
 
         while (stack.Count > 0)
@@ -822,16 +834,16 @@ internal static class BqLayoutHelpers
                     if (!string.IsNullOrWhiteSpace(t.Value))
                     {
                         if (trailingComment is not null) { flatText = ""; return false; }
-                        FlushPendingBlocksToSb();
+                        if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
                     }
                     else if (pendingBlocks is { Count: > 0 })
                     {
-                        // Trailing horizontal whitespace after a pending block comment doesn't disqualify it from being at end
-                        // unless non-whitespace code follows; defer whitespace only if nothing follows.
+                        // H1: Buffer whitespace following pending block comments separately so flushing
+                        // emits `a /* c */ + 1` (never `a  /* c */+ 1`) and discarding end blocks drops trailing spaces.
                         if (trailingComment is null)
                         {
-                            sb.Append(t.Value);
-                            if (sb.Length > maxLength) { flatText = ""; return false; }
+                            pendingWs ??= new StringBuilder(4);
+                            pendingWs.Append(t.Value);
                         }
                         break;
                     }
@@ -840,12 +852,13 @@ internal static class BqLayoutHelpers
                     break;
                 case TrailingBlockCommentDoc blk:
                     if (trailingComment is not null) { flatText = ""; return false; }
+                    if (pendingWs is { Length: > 0 }) pendingWs.Clear();
                     pendingBlocks ??= new List<TrailingBlockCommentDoc>(2);
                     pendingBlocks.Add(blk);
                     break;
                 case VerbatimDoc v:
                     if (trailingComment is not null || v.Value.Contains('\n')) { flatText = ""; return false; }
-                    FlushPendingBlocksToSb();
+                    if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
                     sb.Append(v.Value);
                     if (sb.Length > maxLength) { flatText = ""; return false; }
                     break;
@@ -854,7 +867,7 @@ internal static class BqLayoutHelpers
                     if (!l.Soft)
                     {
                         if (trailingComment is not null) { flatText = ""; return false; }
-                        FlushPendingBlocksToSb();
+                        if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
                         sb.Append(' ');
                         if (sb.Length > maxLength) { flatText = ""; return false; }
                     }
@@ -876,11 +889,12 @@ internal static class BqLayoutHelpers
                                     pendingBlockEdits?.Add(("normCommentSpace", b.OriginalText, b.BlockText));
                             }
                             pendingBlocks.Clear();
+                            pendingWs?.Clear();
                         }
                         else
                         {
-                            FlushPendingBlocksToSb();
-                            if (sb.Length > maxLength) { flatText = ""; return false; }
+                            pendingWs?.Clear();
+                            if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
                         }
                     }
                     trailingComment = suf.Value;
@@ -1350,6 +1364,8 @@ internal static class BqLayoutHelpers
     private static Doc TrimTrailingHardLine(Doc doc)
     {
         if (doc is LineDoc { Hard: true }) return Doc.Empty;
+        if (doc is BlankLinesDoc bl)
+            return bl.Count <= 1 ? Doc.Empty : Doc.BlankLines(bl.Count - 1);
         if (doc is ConcatDoc c && c.Parts.Count > 0)
         {
             var lastIdx = c.Parts.Count - 1;
@@ -1360,6 +1376,13 @@ internal static class BqLayoutHelpers
                 var trimmed = new List<Doc>(lastIdx);
                 for (var i = 0; i < lastIdx; i++) trimmed.Add(c.Parts[i]);
                 return Doc.Concat(trimmed);
+            }
+            if (lastIdx >= 0 && c.Parts[lastIdx] is BlankLinesDoc lastBl)
+            {
+                var trimmed = new List<Doc>(lastIdx + 1);
+                for (var i = 0; i < lastIdx; i++) trimmed.Add(c.Parts[i]);
+                if (lastBl.Count > 1) trimmed.Add(Doc.BlankLines(lastBl.Count - 1));
+                return trimmed.Count == 0 ? Doc.Empty : Doc.Concat(trimmed);
             }
         }
         return doc;
