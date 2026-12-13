@@ -1258,7 +1258,8 @@ internal static class IndexDbChecks
                 var watch = Stopwatch.StartNew();
                 var released = db.Shutdown(TimeSpan.FromMilliseconds(400));
                 watch.Stop();
-                check(watch.Elapsed < TimeSpan.FromSeconds(10), $"shutdown returns within the deadlock guard ({watch.ElapsedMilliseconds} ms)");
+                // A starved process took 4,514 ms in offline stress. Still catch an extra five-second join after draining.
+                check(watch.Elapsed < TimeSpan.FromSeconds(5), $"shutdown returns in under five seconds with a blocked writer ({watch.ElapsedMilliseconds} ms)");
                 using var next = new IndexDbLock(folder.Path);
                 check(!released && !stuck.IsCompleted && storeLock.Held && !next.TryAcquire()
                     && File.Exists(folder.File(IndexDbFiles.Database(db.Number + 1) + "-journal")),

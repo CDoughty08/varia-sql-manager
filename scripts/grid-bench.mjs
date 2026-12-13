@@ -168,6 +168,7 @@ try {
   step = 'warm-up'
   await run('-- varia-fake: sets=W1*100,N1*10')
   await expect(cell(0, 1)).toHaveText(shapes.W1.row(0)[1])
+  console.log(`Grid warm-up in ${view.width} × ${view.height}, output height ${(await outputPane(page).boundingBox()).height}px`)
   await page.evaluate(() => {
     window.__benchLongTasks = []
     window.__benchSegments = []
