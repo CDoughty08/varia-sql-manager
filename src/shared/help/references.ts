@@ -11,10 +11,10 @@ export const lessonContexts: Record<LessonContext, { readonly title: string; rea
   workbench: { title: 'In the workbench', values: {} },
   explorerServer: { title: 'On a connected server in Object Explorer', values: { hasConnection: true, backendReady: true, activePanel: 'explorer', explorerFocus: true, explorerHasSelection: true, explorerServerFocus: true } },
   queryEditor: { title: 'In the SQL query editor', values: { ...connectedQuery, activePanel: 'editor', editorFocus: true, editorTextFocus: true, textInputFocus: true } },
-  // A grid in the Results pane of a query with several results, where the results take the browser tab keys.
-  resultsGrid: { title: 'In the results grid', values: { ...connectedQuery, activePanel: 'output', outputGridFocus: true, resultsFocus: true, outputView: 'grid', hasResults: true, hasResultSets: true, multipleResults: true } },
-  // A comparison's grid in that pane, where the keys that move between its differences work.
-  comparisonGrid: { title: "In a comparison's grid", values: { ...connectedQuery, activePanel: 'output', outputGridFocus: true, resultsFocus: true, outputView: 'grid', hasResults: true, hasResultSets: true, multipleResults: true, resultsGridComparison: true } },
+  // A grid in the Results view of a query with several results, where the results take the browser tab keys.
+  resultsGrid: { title: 'In the results grid', values: { ...connectedQuery, activePanel: 'output', outputPaneVisible: true, outputGridFocus: true, resultsFocus: true, outputView: 'grid', hasResults: true, hasResultSets: true, multipleResults: true } },
+  // A comparison's grid in that view, where the keys that move between its differences work.
+  comparisonGrid: { title: "In a comparison's grid", values: { ...connectedQuery, activePanel: 'output', outputPaneVisible: true, outputGridFocus: true, resultsFocus: true, outputView: 'grid', hasResults: true, hasResultSets: true, multipleResults: true, resultsGridComparison: true } },
   // An open SSIS Studio workspace with a package canvas active.
   ssisStudio: { title: 'In SSIS Studio', values: { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true, ssisCanvasFocus: true } },
   // A live Data Viewer grid inside SSIS Studio.
@@ -42,6 +42,7 @@ function menuPath(menu: MenuId, platform: Platform, visited: ReadonlySet<string>
   const root = applicationMenus.find(item => item.id === menu)
   if (root) return [root.label]
   if (menu === 'output.context') return ['Results context menu']
+  if (menu === 'documentTab.context') return ['Query tab context menu']
   if (menu === 'editor.context') return ['Editor context menu']
   if (menu === 'explorer.context') return ['Object Explorer context menu']
   if (menu === 'ssisExplorer.context') return ['SSIS Solution Explorer context menu']

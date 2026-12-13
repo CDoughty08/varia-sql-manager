@@ -8,12 +8,13 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocumentName, activeGroupEditorText, backendReady, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
-  documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, expectEditorShown, explorerTree, gridCell, messages, movePane,
+  activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
+  documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, expectEditorShown, explorerTree, gridCell, messages, moveQueryToWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
-  pinDocumentButton, popoutTabs, pressToClose, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
+  pinDocumentButton, pressToClose, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
   submitConnect, tabNameBox, toolbarButton
 } from './fixtures/ui.mjs'
+import { underXvfb } from './fixtures/xvfb.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -159,7 +160,10 @@ try {
           return ok({ cancelled: false, rolledBack: false, elapsedMs: 12, targets: [] })
         case 'query.execute': {
           globalThis.__qpState.executeCalls++
+          const hold = globalThis.__qpState.waitFor
+          if (hold) { globalThis.__qpState.waitFor = undefined; await hold }
           const synth = await globalThis.__variaTest.synthesize('W1', 3)
+          globalThis.__qpState.completed = globalThis.__qpState.executeCalls
           return ok({
             status: 'completed',
             elapsedMs: 12,
@@ -179,6 +183,7 @@ try {
         case 'query.session.state':
           return ok({ transactionCount: 0, checked: true })
         case 'results.visibility':
+          globalThis.__qpState.visible = params.visible
           return ok({ applied: true })
         case 'results.close':
           return ok({ closed: true, budget: { usedBytes: 0, globalBytes: 256 * 1024 * 1024, queryBytes: 0, generation: 1, seq: 2 } })
@@ -382,7 +387,9 @@ try {
   await crossPop.keyboard.press('F5')
   expect(await application.evaluate(() => globalThis.__qpState.multiCalls)).toBe(0)
   const crossId = await documentTabId(documentTab(crossPop, crossTabName))
-  const messagesLog = messages(outputPane(page, { panel: 'messages', documentId: crossId }))
+  const messagesLog = messages(outputPane(crossPop, { panel: 'messages', documentId: crossId }))
+  await expect(outputPane(page, { documentId: crossId })).toHaveCount(0)
+  await expect(outputPosition(crossPop)).toHaveCount(0)
   await expect(messagesLog).toContainText('READ_ONLY_VIOLATION')
   // Move caret to GoogleSQL pane Ln 1 first so clicking Go to line 2 proves cross-dialect focus & caret jump to T-SQL Ln 2.
   await bqPane.locator('.monaco-editor .view-lines').first().click()
@@ -394,49 +401,174 @@ try {
   await expect.poll(windowCount).toBe(1)
   console.log('Query popout checks: Cross-Engine Dual-Dialect Split, <= 680 px auto-stack, MultiTargetPopover, and guard + Messages Go to line work.')
 
-  // 5. Results coordination: F5 from popped-out query with Results docked in Main AND with Results popped out in a 2nd OS window (F8/F6).
+  // 5. Two queries with identical display names stay independent. Capture identities before renaming.
+  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show())
   await selectOpenDocument(page, 'SQLQuery2.sql')
-  const documentId = await documentTabId(documentTab(page, 'SQLQuery2.sql'))
-  const queryPop = await openQueryPopout(() => tabMenuItem(page, 'SQLQuery2.sql', 'Move into New Window'))
-  const query = editorGroupForDocument(queryPop, { id: documentId })
-  const docked = outputPane(page, { panel: 'results', documentId })
-  await queryPop.getByRole('combobox', { name: 'Query server', exact: true }).selectOption({ label: 'prod-sql-01' })
-  await editorTextbox(query).focus()
-  await queryPop.keyboard.press(`${mod}+a`)
-  await queryPop.keyboard.insertText('SELECT 4242 AS popout_val')
+  const aId = await documentTabId(activeDocument(page))
+  const a = editorGroupForDocument(page, { id: aId })
+  const aOutput = outputPane(page, { documentId: aId })
+  const visible = (...ids) => expect.poll(() => application.evaluate(() => globalThis.__qpState.visible))
+    .toEqual(ids.sort((a, b) => a - b))
+  const execute = async (group, sql) => {
+    await queryServer(group).selectOption({ label: 'prod-sql-01' })
+    await editorTextbox(group).focus()
+    await page.keyboard.press(`${mod}+a`)
+    await page.keyboard.insertText(sql)
+    await page.keyboard.press('F5')
+  }
+  await execute(a, 'SELECT 4242 AS first_query')
+  await expect(gridCell(resultGrid(aOutput), 0, 1)).toBeVisible()
+  const initialId = await resultIdOf(resultGrid(aOutput))
+  await visible(initialId)
+  await newQueryInGroupButton(a).click()
+  const bName = await activeDocumentName(page)
+  const bId = await documentTabId(activeDocument(page))
+  await tabMenuItem(page, bName, 'Split Right')
+  const b = editorGroupForDocument(page, { id: bId })
+  const bOutput = outputPane(page, { documentId: bId })
+  await documentTab(b, bName).focus()
+  await page.keyboard.press('F2')
+  await tabNameBox(b).fill('SQLQuery2.sql')
+  await page.keyboard.press('Enter')
+  await expect(documentTab(page, 'SQLQuery2.sql')).toHaveCount(2)
+  await execute(b, 'SELECT 888 AS second_query')
+  await expect(gridCell(resultGrid(bOutput), 0, 1)).toBeVisible()
+  const bResult = await resultIdOf(resultGrid(bOutput))
+  expect(bResult).not.toBe(initialId)
+  await visible(initialId, bResult)
+  for (const output of [aOutput, bOutput]) {
+    await expect(output).toHaveAccessibleName(/SQLQuery2/)
+    await expect(outputToolbar(output)).toHaveAccessibleName(/SQLQuery2/)
+    await expect(outputViews(output)).toHaveAccessibleName(/SQLQuery2/)
+    await expect(outputSash(output)).toHaveAccessibleName(/Resize output.*SQLQuery2/i)
+    await expect(outputViews(output).getByRole('tab', { selected: true })).toHaveCount(1)
+    await expect(outputViews(output).locator('[tabindex="0"]')).toHaveCount(1)
+  }
+  expect(await aOutput.getAttribute('aria-label')).not.toBe(await bOutput.getAttribute('aria-label'))
+  const tabA = outputView(aOutput, /^Results/), tabB = outputView(bOutput, /^Results/)
+  expect(await tabA.getAttribute('id')).not.toBe(await tabB.getAttribute('id'))
+  expect(await tabA.getAttribute('aria-controls')).not.toBe(await tabB.getAttribute('aria-controls'))
+  await gridCell(resultGrid(bOutput), 1, 1).click()
+  await outputView(aOutput, /^Messages/).click()
+  await expect(messages(aOutput)).toHaveAccessibleName(/SQLQuery2/)
+  await expect(tabB).toHaveAttribute('aria-selected', 'true')
+  await visible(bResult)
+  await page.keyboard.press(`${mod}+r`)
+  await expect(aOutput).toHaveCount(0)
+  await expect(editorTextbox(a)).toBeFocused()
+  await expect(showOutput(a)).toHaveAccessibleName(/SQLQuery2/)
+  await showOutput(a).click()
+  await expect(outputView(aOutput, /^Messages/)).toBeFocused()
+  await expect(gridCell(resultGrid(bOutput), 1, 1)).toHaveAttribute('aria-selected', 'true')
+  await tabA.click()
+  await visible(initialId, bResult)
+
+  // A hidden, inactive run still opens on completion, without stealing the other editor's caret.
+  await application.evaluate(() => {
+    globalThis.__qpState.waitFor = new Promise(resolve => { globalThis.__qpState.release = resolve })
+  })
+  await editorTextbox(a).focus()
+  await page.keyboard.press('F5')
+  await expect.poll(() => application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(3)
+  await page.keyboard.press(`${mod}+r`)
+  await expect(aOutput).toHaveCount(0)
+  await newQueryInGroupButton(a).click()
+  const coverName = await activeDocumentName(page)
+  await expect(a).toHaveCount(0)
+  await editorTextbox(b).focus()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ArrowRight')
+  await expect(caretStatus(page)).toHaveText('Ln 1Col 2Ch 2')
+  await application.evaluate(() => globalThis.__qpState.release())
+  await expect.poll(() => application.evaluate(() => globalThis.__qpState.completed)).toBe(3)
+  await expect(editorTextbox(b)).toBeFocused()
+  await expect(caretStatus(page)).toHaveText('Ln 1Col 2Ch 2')
+  await expect(a).toHaveCount(0)
+  await closeDocumentButton(page, coverName).click()
+  await expect(gridCell(resultGrid(aOutput), 0, 1)).toBeVisible()
+  await expect.poll(() => editorSlotMismatches(page)).toEqual([])
+  const aResult = await resultIdOf(resultGrid(aOutput))
+  expect(aResult).not.toBe(initialId)
+  await visible(aResult, bResult)
+
+  // Move A to an OS window. Visibility follows the two actual windows, including main behind SSIS Studio.
+  const queryPop = await moveQueryToWindow(application, documentTab(a, 'SQLQuery2.sql'))
+  queryPop.on('pageerror', error => failures.push(error.message))
+  expect(await queryPop.evaluate(() => typeof window.varia)).toBe('undefined')
+  const child = editorGroupForDocument(queryPop, { id: aId })
+  const detached = outputPane(queryPop, { documentId: aId })
+  await expect(aOutput).toHaveCount(0)
+  await expect.poll(() => resultIdOf(resultGrid(detached))).toBe(aResult)
+  await visible(aResult, bResult)
+  // Smoke launches keep windows hidden. Playwright's page session keeps visibilityState visible
+  // after native minimize, even with focus emulation disabled. Pair the verified OS transition
+  // with Chromium's matching page lifecycle state so the real visibilitychange handler runs.
+  const showChild = await application.browserWindow(queryPop)
+  try {
+    await showChild.evaluate(win => { if (!win.isVisible()) win.showInactive() })
+  } finally { await showChild.dispose() }
+  const setHidden = async (target, hidden) => {
+    const handle = await application.browserWindow(target)
+    const bare = underXvfb()
+    try {
+      await handle.evaluate((win, { hidden, bare }) => {
+        if (bare) hidden ? win.hide() : win.show()
+        else hidden ? win.minimize() : win.restore()
+      }, { hidden, bare })
+      await expect.poll(() => handle.evaluate((win, bare) => bare ? !win.isVisible() : win.isMinimized(), bare)).toBe(hidden)
+      if (target === queryPop) {
+        await visibilitySession.send('Page.setWebLifecycleState', { state: hidden ? 'frozen' : 'active' })
+        await expect.poll(() => target.evaluate(() => document.visibilityState)).toBe(hidden ? 'hidden' : 'visible')
+      }
+    } finally { await handle.dispose() }
+  }
+  const visibilitySession = await queryPop.context().newCDPSession(queryPop)
+  try {
+    await visibilitySession.send('Emulation.setFocusEmulationEnabled', { enabled: false })
+    await expect.poll(() => queryPop.evaluate(() => document.visibilityState)).toBe('visible')
+    for (const target of [queryPop, page]) {
+      await setHidden(target, true)
+      await visible(target === queryPop ? bResult : aResult)
+      await setHidden(target, false)
+      await visible(aResult, bResult)
+    }
+  } finally {
+    await visibilitySession.send('Page.setWebLifecycleState', { state: 'active' })
+    await visibilitySession.send('Emulation.setFocusEmulationEnabled', { enabled: true })
+    await visibilitySession.detach()
+  }
+  const switcher = page.getByRole('tablist', { name: 'Workspace Switcher' })
+  await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
+  await visible(aResult)
+  await editorTextbox(child).focus()
+  await queryPop.keyboard.press('F6')
+  await expect(resultGrid(detached)).toBeFocused()
+  await queryPop.keyboard.press(`${mod}+r`)
+  await expect(editorTextbox(child)).toBeFocused()
+  await expect(detached).toHaveCount(0)
+  await visible()
+  await queryPop.keyboard.press('F6')
+  await expect(resultGrid(detached)).toBeFocused()
+  await visible(aResult)
+  await queryPop.keyboard.press('Shift+F6')
+  await expect(editorTextbox(child)).toBeFocused()
+  await expect(switcher.getByRole('tab', { name: 'SSIS Studio' })).toHaveAttribute('aria-selected', 'true')
+  await switcher.getByRole('tab', { name: /SQL Workbench/ }).click()
+  await visible(aResult, bResult)
+  await editorTextbox(child).focus()
   await queryPop.keyboard.press('F5')
-  await expect(outputStatus(docked)).toContainText(/^Completed/)
-  await expect(gridCell(resultGrid(docked), 0, 1)).toBeVisible()
-  await expect(outputPane(page, { documentId: crossId })).toHaveCount(0)
-  const firstResultId = await resultIdOf(resultGrid(docked))
-  const resultsPop = await (async () => {
-    const opened = application.waitForEvent('window', { timeout: 30000 })
-    opened.catch(() => {})
-    await movePane(page, 'results', 'window')
-    const win = await opened
-    win.setDefaultTimeout(30000)
-    win.on('pageerror', error => failures.push(error.message))
-    await expect(popoutTabs(win)).toBeVisible()
-    return win
-  })()
-  expect(await windowCount()).toBe(3)
-  const detached = outputPane(resultsPop, { panel: 'results', documentId })
-  await expect(docked).toHaveCount(0)
-  await expect.poll(() => resultIdOf(resultGrid(detached))).toBe(firstResultId)
-  await editorTextbox(query).focus()
-  await queryPop.keyboard.press('F5')
-  await expect.poll(() => application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(2)
-  await expect.poll(() => resultIdOf(resultGrid(detached))).not.toBe(firstResultId)
+  await expect.poll(() => application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(4)
   await expect(outputStatus(detached)).toContainText(/^Completed/)
-  await expect(gridCell(resultGrid(detached), 0, 1)).toBeVisible()
-  // F8 focuses Object Explorer in Main Window; F6 moves focus into popped-out Results, and F6 again returns focus to popped-out query.
+  await expect.poll(() => resultIdOf(resultGrid(detached))).not.toBe(aResult)
+  const nextId = await resultIdOf(resultGrid(detached))
+  await visible(nextId, bResult)
   await queryPop.keyboard.press('F8')
   await expect(explorerTree(page)).toBeFocused()
-  await page.keyboard.press('F6')
-  await expect.poll(() => resultsPop.evaluate(() => !!document.activeElement?.closest('[data-pane="results"]'))).toBe(true)
-  await resultsPop.keyboard.press('F6')
-  await expect(editorTextbox(query)).toBeFocused()
-  console.log('Query popout checks: F5 with popped-out Results + popped-out query and F8/F6 coordination work.')
+  await dockQueryPopoutBack(queryPop)
+  await expect.poll(windowCount).toBe(1)
+  await expect.poll(() => resultIdOf(resultGrid(aOutput))).toBe(nextId)
+  expect(await application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(4)
+  console.log('Split and popped-out output keeps query identity, independent focus, visibility and execution across moves.')
 
   expect(await application.evaluate(() => globalThis.__qpState.unhandled)).toEqual([])
   expect(failures).toEqual([])

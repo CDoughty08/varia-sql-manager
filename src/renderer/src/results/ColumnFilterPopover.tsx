@@ -441,7 +441,8 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   }, [list, choosing, needle])
 
   useLayoutEffect(() => { searchBox.current?.focus({ preventScroll: true }) }, [])
-  useEffect(() => {
+  const owner = grid.closest('[data-output-owner]')
+  useLayoutEffect(() => {
     const doc = grid.ownerDocument
     // A press on one of this grid's funnels is the grid's to answer: its own column's closes, another's opens that one.
     const press = (event: PointerEvent) => {
@@ -449,9 +450,14 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
       if (card.current?.contains(at) || (grid.contains(at) && at?.closest('.rg-cf'))) return
       onClose(false)
     }
+    const dismiss = () => onClose(false)
+    owner?.addEventListener('varia-dismiss-output', dismiss)
     doc.addEventListener('pointerdown', press, true)
-    return () => doc.removeEventListener('pointerdown', press, true)
-  }, [grid, onClose])
+    return () => {
+      owner?.removeEventListener('varia-dismiss-output', dismiss)
+      doc.removeEventListener('pointerdown', press, true)
+    }
+  }, [grid, onClose, owner])
 
   /** OK is on its way (waiting for the ticks before it): Enter held down or OK pressed again applies nothing more. */
   const applying = useRef(false)
@@ -683,7 +689,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     if (box) box.setSelectionRange(box.value.length, box.value.length)
   }, [search])
 
-  return createPortal(<form ref={card} className={'column-filter' + (box.height ? ' sized' : '')} role="dialog" aria-labelledby={titleId} style={place} data-side={at.side}
+  return createPortal(<form ref={card} data-output-owner={owner?.getAttribute('data-output-owner') ?? undefined} className={'column-filter' + (box.height ? ' sized' : '')} role="dialog" aria-labelledby={titleId} style={place} data-side={at.side}
     onKeyDown={keyDown} onSubmit={event => { event.preventDefault(); void apply() }}>
     <div className="column-filter-head">
       <span className={codiconClass('filter')} aria-hidden="true" />

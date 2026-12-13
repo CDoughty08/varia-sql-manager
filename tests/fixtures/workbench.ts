@@ -51,7 +51,9 @@ import { compareContribution } from '../../src/renderer/src/contributions/compar
 import { ResultsSearchService } from '../../src/renderer/src/results/search'
 import { browserTimers } from '../../src/renderer/src/core/timers'
 import { explorerContribution } from '../../src/renderer/src/contributions/explorer'
-import { outputContribution } from '../../src/renderer/src/contributions/output'
+import { QueryPlansService } from '../../src/renderer/src/plans/QueryPlansService'
+import { QueryOutputService } from '../../src/renderer/src/services/query-output'
+import { outputContribution, revealFinishedOutput } from '../../src/renderer/src/contributions/output'
 import { messagesContribution } from '../../src/renderer/src/contributions/messages'
 import { editorContribution } from '../../src/renderer/src/contributions/editor'
 import { editingContribution } from '../../src/renderer/src/contributions/editing'
@@ -462,7 +464,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const connectionPruning = bindConnectionPruning({ registry: connectionTargets, documents, api, ready: connectionReady })
   const platform = options.platform ?? 'win32', focus = fakeFocus()
   const quickInput = new QuickInputService(focus.adapter, options.timers)
-  const focused = { panel: '' as '' | 'explorer' | 'editor' | 'results' | 'messages' | 'plan' }
+  const focused = { panel: '' as '' | 'explorer' | 'editor' }
   // The focused element is a stand-in whose pane is `focused.panel`, so tests can put focus in Object Explorer.
   const activeElement = options.activeElement ?? (() => focused.panel ? { matches: () => false, closest: (selector: string) => selector === '[data-pane]' ? { getAttribute: () => focused.panel } : null } as unknown as Element : null)
   settings.setReporter((message, kind) => kind === 'warning' ? commands.reportWarning(message) : commands.reportError(message))
@@ -501,7 +503,6 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const live = { ...fakeLive(), page, pageHidden: page.hidden, workspaceHidden: page.workspaceHidden }
   const ssisPlaces = new SsisPlacesService({ api })
   const operations = new SsisOperationsService({ api, documents, panes, live, places: ssisPlaces, connections, settings, targetIdOf })
-  const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const jobDocuments = new JobDocumentService({ api, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }, ...(options.timers ? { timers: options.timers } : {}) })
@@ -544,6 +545,15 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
+  const output = new QueryOutputService()
+  const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf, output, results, notifications })
+  const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
+  const unbindOutput = output.bind({
+    documents, queries, results, queryPlans, events, editorGroups, workspace,
+    navigate: id => { if (!editorGroups.isPoppedOut(id)) workspace.switchTo('sql'); documents.activate(id); output.raise(id) },
+    finish: (id, queryId, show, revision) => revealFinishedOutput({ queries, documents, results }, id, queryId, show, revision)
+  })
+  panes.bindOutput(output)
   const context = new ContextKeyService({
     platform,
     settings,
@@ -553,7 +563,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     backend,
     editorOptions,
     inputMode,
-    panes,
+    output,
     workspace,
     ssisStudio: ssisStudio.context,
     ssisDocuments,
@@ -608,8 +618,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     keyDown: event => inspector.keyDown(event.key, event.repeat), keyUp: event => inspector.keyUp(event.key), blur: () => inspector.blur() })
   const host: ShellHost & LayoutCloseHost = {
     disconnect: vi.fn(async () => {}), removeConnection: vi.fn(), reveal: vi.fn(), manageLayouts: vi.fn(), resetLayout: vi.fn(), flushLayout: vi.fn(async () => {}), layoutCloseCancelled: vi.fn(), showConnect: vi.fn(), reconnect: vi.fn(), editEnvironment: vi.fn(), closePane: vi.fn(),
-    paneLocation: vi.fn<ShellHost['paneLocation']>(() => 'grid'), dockPaneAt: vi.fn(), tabPaneWith: vi.fn(), movePaneToWindow: vi.fn(), movePaneToMainWindow: vi.fn(),
-    revealOutput: vi.fn(), toggleOutput: vi.fn<ShellHost['toggleOutput']>(() => 'hidden')
+    paneLocation: vi.fn<ShellHost['paneLocation']>(() => 'grid'), dockPaneAt: vi.fn(), tabPaneWith: vi.fn(), movePaneToWindow: vi.fn(), movePaneToMainWindow: vi.fn()
   }
   const history = new CommandHistory(options.storage ?? memoryStorage())
   // tests/theme-picker.test.ts drives a real ThemeService; here the theme commands only need somewhere to go.
@@ -662,6 +671,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     events,
     theme,
     panes,
+    output,
+    queryPlans,
     ssisPanes,
     ssisDocuments,
     ssisEditorGroups,
@@ -772,6 +783,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   /** Connects a server as the Connect dialog would. */
   const connect = (info: ConnectionInfo) => connections.add(info, connectionOptions)
   const dispose = () => {
+    unbindOutput()
+    queryPlans.dispose()
     stopConnectionBindings()
     if (startup) startup.dispose()
     else startupReconnect.dispose()
@@ -875,6 +888,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     editorDialogs,
     monaco,
     panes,
+    output,
+    queryPlans,
     ssisPanes,
     attachLayoutHost: () => ({ dispose: () => {} }),
     workspace,

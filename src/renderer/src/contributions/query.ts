@@ -151,7 +151,7 @@ export function queryContribution(
         const tab = targetTab(args?.tabId)
         if (!tab || !isQueryDocument(tab) || tab.multiMode || !tab.connectionId) return
         const error = await queries.resetBigQueryDefaults(tab.id)
-        if (error) queries.addSessionMessage(tab.id, `The session's default project and dataset were not reset: ${error}`, 'error')
+        if (error) queries.addSessionMessage(tab.id, `The session's default project and dataset were not reset: ${error}`, 'error', true)
       }
     }),
     commands.register('query.includeClientStatistics', {
@@ -160,7 +160,6 @@ export function queryContribution(
         const tab = targetTab(args?.tabId)
         if (tab && isQueryDocument(tab) && !tab.multiMode) {
           documents.update(tab.id, { includeClientStatistics: !tab.includeClientStatistics })
-          if (!tab.includeClientStatistics) void commands.execute('window.statistics', undefined, 'toolbar')
         }
       }
     }),
@@ -210,11 +209,11 @@ export function queryContribution(
         ariaLabel: 'Change Connection', placeholder: 'Select a server for this query', noun: 'servers', activeId: tab.connectionId ?? '',
         items: [{ id: '', label: 'Disconnected', icon: 'debug-disconnect' }, ...serverItems(connections.live())],
         // The query may have started running while the picker was open.
-        onDidAccept: item => queries.isRunning(tabId) ? undefined : targets.changeConnection(tabId, item.id || undefined)
+        onDidAccept: item => queries.isRunning(tabId) ? undefined : targets.changeConnection(tabId, item.id || undefined, true)
       })
     } }),
     // Ends the query's session first, as Change Connection… → Disconnected does.
-    commands.register('query.disconnect', { run: async () => { const tab = documents.active; if (tab && !queries.isRunning(tab.id)) await targets.changeConnection(tab.id, undefined) } }),
+    commands.register('query.disconnect', { run: async () => { const tab = documents.active; if (tab && !queries.isRunning(tab.id)) await targets.changeConnection(tab.id, undefined, true) } }),
     commands.register('query.disconnectAll', { run: () => targets.disconnectAll() }),
     commands.register('query.changeDatabase', { run: () => {
       const tab = documents.active, connectionId = tab?.connectionId

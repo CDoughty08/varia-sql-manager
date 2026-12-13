@@ -21,8 +21,6 @@ export interface PopoutCommands<TPopoutPaneId extends string = string> {
   close(pane: TPopoutPaneId): void
   /** A tab's drag ended (dropped anywhere, or cancelled): the main window's compass goes. */
   dragEnded(): void
-  /** Optional hook when a user selects a tab in a popout (e.g. SQL output view sync). */
-  onSelectPane?(pane: TPopoutPaneId): void
 }
 
 /** A panel's slot in its popout window: its content (the pane host) moves in while the slot is mounted. */
@@ -64,10 +62,7 @@ function PopoutTab<TPopoutPaneId extends string>({
   }))
   const ref = useCallback((node: HTMLDivElement | null) => { element.current = node; register(node) }, [register])
   const selected = view.active === pane
-  const choose = () => {
-    commands.select(view.id, pane)
-    commands.onSelectPane?.(pane)
-  }
+  const choose = () => commands.select(view.id, pane)
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const at = view.panes.indexOf(pane)

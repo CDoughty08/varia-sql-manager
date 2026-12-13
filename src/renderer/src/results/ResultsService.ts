@@ -487,6 +487,7 @@ interface Run {
   readonly rowsRead: Map<number, number>
   messages: MessageEntry[]
   notices: MessageEntry[]
+  log?: { notices: MessageEntry[]; messages: MessageEntry[]; notes: MessageEntry[]; entries: MessageEntry[] }
   messagesTruncated: boolean
   completedBatches: number
   totalBatches: number
@@ -1115,7 +1116,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     for (const message of messages) this.addMessage(tabId, message.text, message.kind === 'error' ? 'error' : 'info')
   }
 
-  addMessage(tabId: string, text: string, kind: 'info' | 'error' = 'info'): void {
+  addMessage(tabId: string, text: string, kind: 'info' | 'error' = 'info', direct = false): void {
     if (this.disposed) return
     const entry: MessageEntry = { text: text.slice(0, wire.messages.entryCharacters), kind }
     let run = this.runs.get(tabId)
@@ -1133,6 +1134,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (!run.manualView && !run.sets.length && !hasMultiSummary(run)) run.view = 'messages'
     this.openStripFor(run, [entry])
     this.publishNow(tabId)
+    if (this.runs.get(tabId) === run) this.events.emit({ type: 'query.note', tabId, direct })
   }
 
   /**
@@ -1174,7 +1176,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       if (this.runs.get(tabId) === run) this.schedule(tabId)
     }
     if (refusal && this.runs.get(tabId) === run && run.entries.get(key) === set) {
-      this.addMessage(tabId, refusal, 'error')
+      this.addMessage(tabId, refusal, 'error', true)
       this.announce(tabId, refusal)
     }
     return undefined
@@ -1450,6 +1452,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.openStripFor(run, lines.filter(entry => entry.kind === 'error'))
     const said = lines.at(-1)?.text
     if (said) this.announce(tabId, said)
+    if (lines.length) this.events.emit({ type: 'query.note', tabId, direct: true })
   }
 
   /** Close Results: the memory is freed now; Messages stay. Not for a bare run (Peek's rows go with their card or tab). */
@@ -1887,6 +1890,14 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   /** Transposed, a search match in a row past those drawn was asked for: the toolbar says so, and nothing moved. */
   beyondCap(tabId: string, row: number): void {
     this.notify(tabId, beyondCapText(row))
+  }
+
+  clearMissingView(tabId: string, expected: TabResults, fallback: OutputViewName): void {
+    const run = this.runs.get(tabId)
+    if (!run || this.getSnapshot()[tabId] !== expected || !run.manualView || run.view !== expected.view) return
+    run.manualView = false
+    run.view = fallback
+    this.publishNow(tabId)
   }
 
   /** The user picked an output pane: automatic switching stops until the next run. */
@@ -3639,11 +3650,15 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     run.settledPublished = true
     if (run.jobNotice?.current && !run.jobNotice.current()) run.jobNotice = undefined
     const focused = this.views.get(run.tabId)?.focused
+    // A view-only change must not turn the same log into new unread output.
+    const { notices, messages, notes, log } = run
+    if ((notes.length || notices.length) && (log?.notices !== notices || log.messages !== messages || log.notes !== notes))
+      run.log = { notices, messages, notes, entries: [...notices, ...messages, ...notes] }
     const validFocused = focused === summaryEntryKey ? hasMultiSummary(run) : focused !== undefined && run.entries.has(focused)
     return {
       ...this.shapeOf(run), ...validFocused ? { focused } : {}, ...run.bare ? { bare: true as const } : {},
       queryId: run.queryId, startedAt: run.startedAt, status: run.status, sets: run.sets, planSets: run.planSets,
-      messages: run.notices.length || run.notes.length ? [...run.notices, ...run.messages, ...run.notes] : run.messages, notices: run.notices.length,
+      messages: notes.length || notices.length ? run.log!.entries : messages, notices: run.notices.length,
       messagesTruncated: run.messagesTruncated, rowsRead: this.totalRows(run), completedBatches: run.completedBatches, totalBatches: run.totalBatches,
       ...run.summary ? { summary: run.summary } : {}, ...run.error ? { error: run.error } : {}, view: run.view, manualView: run.manualView, strip: run.strip, stripChosen: run.stripManual, settled: run.settled,
       ...run.endedAt !== undefined ? { endedAt: run.endedAt } : {}, ...run.closedFrom ? { closedFrom: run.closedFrom } : {}, jobs: run.jobs, announcement: run.announcement, announced: run.announced,

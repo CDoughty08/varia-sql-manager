@@ -1,0 +1,35 @@
+import GuidePage from '../GuidePage'
+import type { GuideProps } from '../HelpDocument'
+import { CommandRef, SettingRef } from '../References'
+
+export default function QueryOutputGuide({ documentId }: GuideProps) {
+  return <GuidePage id="query-output" documentId={documentId} content={{
+    find: <>
+      <p>Each query keeps its own results, messages and plans. Start in a query tab. New and restored tabs start with output hidden. Running a query opens its output, even if you switch tabs before it finishes.</p>
+      <p>Use <CommandRef id="view.toggleResultsPane" context="queryEditor" /> to show or hide output for this query. Hiding keeps the rows. If you hide a running query’s output, ordinary completion opens it again without switching you away from your work.</p>
+      <p>When hidden output has content, choose <strong>Output hidden</strong> on the Query Bar. A dot marks new output and an error icon flags a problem. In a narrow editor, look for the icon alone.</p>
+      <p>Use <CommandRef id="window.switchPane" context="queryEditor" /> to move from the query text to the selected output view. Use it again to return to the text. With an output tab focused, use the arrow keys, Home or End to change views.</p>
+    </>,
+    arrange: <>
+      <p>To read two queries side by side, open both tabs in the same group. Select the second and choose <CommandRef id="editor.splitRight" context="queryEditor" />. You can keep a grid visible in one group and inspect errors in the other. Click in a query’s output to make that query active.</p>
+      <p>For another monitor, use <CommandRef id="editor.moveToNewWindow" context="queryEditor" />. The query and output move together. On its tab, choose <CommandRef id="editor.moveToMainWindow" context="queryEditor" /> to bring both back.</p>
+      <p>Use <CommandRef id="view.toggleOutputPosition" context="queryEditor" /> to switch between below and to the right of the editor. If the editor gets too narrow, output moves below until you widen it. A Cross-Engine query always shares one output below both dialects.</p>
+      <p>Drag the divider to resize output, or focus it and press the arrow keys. Home minimizes the space for output and End maximizes it. Double-click the divider or press Enter to reset its size. Each query remembers its choice. The next query starts with the last position you chose. Varia also remembers separate sizes for output below and to the right.</p>
+      <p>The optional query status bar follows the active query. When placed at the bottom it sits below the output. Separate query windows have their own footer.</p>
+      <p><SettingRef id="textEditor.statusBar.queryWindow" /></p>
+      <p><SettingRef id="textEditor.statusBar.location" /></p>
+    </>,
+    views: <>
+      <p>Try <CommandRef id="window.results" context="queryEditor" /> for rows or <CommandRef id="window.messages" context="queryEditor" /> for errors and completion details. If the requested view has no content, the current view or an empty hint appears instead.</p>
+      <p>Only available views have tabs. An ordinary run starts on Messages and switches to Results as rows arrive. Your choice of view takes priority for the rest of that run.</p>
+      <p>For a single SQL Server target, use <CommandRef id="query.estimatePlan" context="queryEditor" /> to compile a plan without running the query. Or choose <CommandRef id="query.includeActualPlan" context="queryEditor" /> or <CommandRef id="query.includeLivePlan" context="queryEditor" /> before executing it.</p>
+      <p><CommandRef id="window.plan" context="queryEditor" /> becomes available for an estimate, a captured or live plan, or a plan returned by the query. BigQuery cost estimates appear beside Execute instead.</p>
+      <p>For client timings, turn on <CommandRef id="query.includeClientStatistics" context="queryEditor" /> before running a single SQL Server query. <CommandRef id="window.statistics" context="queryEditor" /> becomes available after the first sample finishes, even if some metrics are unavailable. Turning collection off keeps earlier samples. Reset clears them.</p>
+    </>,
+    release: <>
+      <p>To keep a copy before you run the query again, choose <CommandRef id="output.saveResultsAs" context="resultsGrid" />. If Results is out of view when the save finishes, use <strong>Show results</strong> in the notification to return to that query while the original result is still available.</p>
+      <p><CommandRef id="output.closeResult" context="resultsGrid" /> releases one result. Closing a table also closes its Pivot. <CommandRef id="output.closeResults" context="resultsGrid" /> releases the whole run’s results and keeps Messages. For a running BigQuery job, you may be asked whether to cancel the job or leave it running.</p>
+      <p>Closing a query releases its output. <CommandRef id="window.planHistory" context="workbench" /> keeps retained plan snapshots for this window even after their query closes. Save any XML you need before closing or reloading the window.</p>
+    </>
+  }} />
+}

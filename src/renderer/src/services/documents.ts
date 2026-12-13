@@ -937,6 +937,13 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (model && viewState) instance.restoreViewState(viewState)
     if (model) this.applyPendingReveal(instance, id)
   }
+  private restoreDepth = 0
+  get restoring(): boolean { return this.restoreDepth > 0 }
+  /** Only the synchronous installation of restored documents is passive, never a user's action during I/O. */
+  restorePassively(install: () => void): void {
+    ++this.restoreDepth
+    try { install() } finally { --this.restoreDepth }
+  }
   activate(id: string): void {
     if (id && !this.entries.has(id) && !this.customs.has(id)) return
     if (this.pendingReveal && this.pendingReveal.id !== id) this.dropPendingFocus()
@@ -1202,7 +1209,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
    * A BigQuery close refused with JOB_RUNNING also leaves a Messages line in the query, saying the answer was not carried
    * out; a BigQuery commit cut off by main's deadline says its outcome is unknown.
    */
-  async endSession(id: string, entry?: SessionPlanEntry, options: { readonly abortOnRefusedCommit?: boolean } = {}): Promise<SessionCloseNote | undefined> {
+  async endSession(id: string, entry?: SessionPlanEntry, options: { readonly abortOnRefusedCommit?: boolean; readonly direct?: boolean } = {}): Promise<SessionCloseNote | undefined> {
     // Multi-server and cross-engine queries use ephemeral per-run sessions only: never call query.session.close.
     if (this.get(id)?.multiMode) return undefined
     // A BigQuery job is left running (keepJob: the session is not aborted) or cancelled and waited for (cancelJob).
@@ -1216,7 +1223,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (result.ok) this.sessionHooks?.ended?.(id, entry)
     if (result.ok || result.code === 'SESSION_LOST') this.events.emit({ type: 'session.ended', tabId: id })
     if (!result.ok) {
-      if (result.code === 'JOB_RUNNING') this.sessionHooks?.message(id, result.error, 'error')
+      if (result.code === 'JOB_RUNNING') this.sessionHooks?.message(id, result.error, 'error', options.direct)
       if (result.code === 'TIMEOUT' && transaction === 'commit' && this.sessionHooks?.bigQuery(id)) throw new Error(bigQueryCommitTimeout)
       throw new Error(result.error)
     }
@@ -1225,13 +1232,13 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** What ending a BigQuery session needs from the rest of the workbench: a Messages line for a query that stays, and
    *  whether a query is on BigQuery. Set once the workbench is built. */
   sessionHooks?: {
-    readonly message: (id: string, text: string, kind?: 'info' | 'error') => void; readonly bigQuery: (id: string) => boolean; readonly note?: (id: string, note: SessionCloseNote) => void
+    readonly message: (id: string, text: string, kind?: 'info' | 'error', direct?: boolean) => void; readonly bigQuery: (id: string) => boolean; readonly note?: (id: string, note: SessionCloseNote, direct?: boolean) => void
     /** The session ended as planned: a BigQuery job left running is reported with its id (QueryService.sessionClosed). */
     readonly ended?: (id: string, entry: SessionPlanEntry | undefined) => void
   }
   // The caller holds runTask and has confirmed dirty state, open transactions (`transaction`) and running queries.
   /** Resolves to the BigQuery close's note, for the caller to show once the query has closed. */
-  async close(id: string, transaction?: SessionPlanEntry, options: { readonly abortOnRefusedCommit?: boolean } = {}): Promise<SessionCloseNote | undefined> {
+  async close(id: string, transaction?: SessionPlanEntry, options: { readonly abortOnRefusedCommit?: boolean; readonly direct?: boolean } = {}): Promise<SessionCloseNote | undefined> {
     if (this.customs.has(id)) { this.closeCustom(id); return }
     const entry = this.entries.get(id)
     if (!entry) return
@@ -1242,7 +1249,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (this.disposed || this.entries.get(id) !== entry) return note
     if (version !== entry.edits) {
       // The session has ended all the same, so what became of it shows in the query that stays.
-      if (note) this.sessionHooks?.note?.(id, note)
+      if (note) this.sessionHooks?.note?.(id, note, options.direct)
       throw new Error('The query changed while closing. Close it again to review the latest changes.')
     }
     this.closeText(id, entry)

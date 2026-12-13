@@ -567,7 +567,7 @@ try {
   await expect(anyResultGrid(page)).toContainText('AppData')
   const resultA = await resultIdOf(anyResultGrid(page))
   await expect.poll(async () => (await shownSets()).at(-1)).toEqual([resultA])
-  // Messages in the Results group: the dock hides the grid's panel with visibility: hidden, which leaves its size.
+  // The inactive grid keeps its size under Messages, but no longer counts as visible.
   await outputView(page, /^Messages/).click()
   await expect.poll(async () => (await shownSets()).at(-1)).toEqual([])
   await outputView(page, /^Results/).click()

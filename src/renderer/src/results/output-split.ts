@@ -64,6 +64,7 @@ export class OutputSplitDefaults {
         preferred = this.position = position
         this.save('position', position)
       },
+      current: (axis: OutputPosition) => sizes[axis] ?? this.sizes[axis],
       fraction: (axis: OutputPosition) => sizes[axis] ??= this.sizes[axis],
       commit,
       reset: (axis: OutputPosition) => commit(axis, initial[axis])

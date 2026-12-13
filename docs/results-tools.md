@@ -1,5 +1,26 @@
 # Result grid tools
 
+## Output travels with the query
+
+Open two queries in separate [editor groups](editor-groups.md) and execute both. Each shows its own rows,
+messages and plans. You can keep one grid visible while you read the other query's messages. Moving a query
+to another group or window takes its output with it.
+
+After upgrading, the workbench removes the old output panels from SQL layouts. If the upgrade notice appears,
+open **Details** to check affected layouts and **Results guide** for the new controls. To put output on a
+second monitor, move the query there.
+
+- **Ctrl+R** (**⌘R** on macOS) shows or hides output for the current query. **F6** moves focus between
+  that query's editor and output. **Hide** returns the space to the editor and keeps the data. A normal run
+  shows output at start and finish, even if you switch tabs. It leaves the active query and window alone.
+- **Output hidden** on the Query Bar brings back the selected view. A dot marks new content. Errors in
+  Messages or a failed plan estimate change the button's appearance. In a narrow group, look for its icon.
+- Choose **Right** or **Below** and drag **Resize output** to set the split. Narrow groups temporarily
+  use Below. Each position remembers its own size. Cross-Engine always shares one output below both editors.
+- Choose **Results** for the grid or **Messages** for the complete log. Additional tabs appear when the
+  query has an [execution plan or client statistics](execution-plans.md). A saved plan or a value document
+  uses its own editor space.
+
 ## Named results
 
 A marker comment just before a statement names its result set: `/* #Name="Sample Query" */` or
@@ -102,7 +123,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - When you switch from Results to Messages in the same group, hide Results or minimize its window,
   the grid pauses drawing, row sizing, selection summaries, column profiling and cell previews. Queries,
   searches, copies and saves continue. When you return, the grid shows the latest rows and your selection.
-  A separate Results window can stay visible while the main window is minimized.
+  A query window with Results open can stay visible while the main window is minimized.
 - **Profile** (results toolbar, or **Column Profile** on the grid menu) opens a panel with each column's NULLs, distinct
   values (exact up to 16,384, then estimated; equal under the column's collation), lowest and highest values, lengths in
   characters and bytes, and a histogram, computed in the backend over the rows the grid shows. A re-sort of a loaded
@@ -264,10 +285,9 @@ and the result's sort or filter, and is not offered once the backend has stopped
 **Automatic rebuild**, when the result stores at most 500,000 rows (stored, not filtered) and the last build took under
 250 ms: a filter change rebuilds at once ("Building again…" with Cancel).
 
-- Automatic rebuilds run only for the active query, with the Pivot selected in Tabs or expanded in Stacked.
-  The Results panel must be showing in a visible window. Messages can sit beside it. A Results popout can stay
-  visible while the main window is minimized or showing SSIS Studio.
-- Switching queries, hiding the Pivot or minimizing its window stops an automatic rebuild. The Pivot keeps its
+- Automatic rebuilds run for each visible Results view with the Pivot selected in Tabs or expanded in Stacked.
+  A query in a popout can stay visible while the main window is minimized or showing SSIS Studio.
+- Hiding the Pivot, covering its query or minimizing its window stops an automatic rebuild. The Pivot keeps its
   out-of-date mark and catches up with the latest filters when you show it again.
 - A newer filter change replaces a running rebuild. A failed or cancelled one leaves the mark, says why, and is not
   retried until the filters change.
@@ -389,11 +409,11 @@ Exact Text, Swap Sides, Go to Old Result, Go to New Result, Save Results As and 
 a comparison has the focus. Match, Rows, Layout, Exact text and Swap sides each change that comparison in place: the same result
 tab, number and place, renamed when its sides or Exact text change, keeping its column widths (by column name across a
 swap, as are the key columns it matched by) and its highlights, which follow their rows; its sort, filters and scroll
-reset. Swap onto a pair the run already has the other way round goes to that comparison instead. A change shows its
-progress and Cancel in the results toolbar, and the comparison toolbar's controls show what it asks for; a newer change replaces one still running
+reset. Swap onto a pair the run already has the other way round goes to that comparison instead. Open **Output progress**
+to follow a change or cancel it. The comparison toolbar shows the requested settings. A newer change replaces one still running
 and builds on it (Swap sides then Exact text keeps both). While a comparison is swapped away from its pair, that pair
 reads as being compared (its Cancel stops the swap) until the swap lands. If a change fails or is cancelled the
-comparison stays as it was and its strip says so ("The comparison was not changed: …", "The change was cancelled.").
+comparison stays as it was and **Output progress** explains why ("The comparison was not changed: …", "The change was cancelled.").
 While an input is closed, Swap sides, Match, Rows, Layout and Exact text (and their commands) are unavailable and say which input is closed; closing an
 input while a change runs cancels it ("Result 1 was closed, so the change was cancelled."). The Layout setting applies to
 new comparisons; the toolbar's Layout changes one comparison. Screen readers hear "Comparison ready: …" when a comparison
@@ -473,9 +493,8 @@ and keeps your row as results change. It draws only visible rows (the tab row dr
 | Next / Previous Result View | Ctrl+Alt+Shift+Page Down / Up | Table ↔ Pivot; not in text boxes (Monaco's column selection keeps them). Focus moves to the grid from a grid, follows from a tab, stays in the editor. |
 
 "In the Results pane" means focus there or in the picker, with two or more results or comparisons; otherwise (Messages
-and the plan included) the keys pick query tabs (Go to Query 1 to 8, Go to Last Query, Ctrl+Page Down/Up). A Results pane
-closed, hidden by Toggle Results Pane (Ctrl+R) or behind another output pane comes forward for these commands; in a popout
-its tab is selected (Go to Result… also raises the window). In Stacked, result commands scroll to and expand the result
+and the plan included) the keys pick query tabs (Go to Query 1 to 8, Go to Last Query, Ctrl+Page Down/Up). When a result command
+reveals a hidden grid it brings forward its query, opens output and selects Results in the owning window. In Stacked, result commands scroll to and expand the result
 (and focus its grid from a grid); view commands and the picker are Tabs-only.
 
 ## Where a result's name shows
@@ -516,7 +535,8 @@ Native `.xlsx` export streams OOXML directly from the backend with zero third-pa
 A save can finish after you switch tabs, run the query again or close its results. Check the notification
 for the outcome. **Show results** opens that query's Results pane while the saved result is still available.
 
-Suggested file names (a copy's strip names the view the same way, "Copying Pivot of Result 2… 40%"):
+**Output progress** names the view during a copy, for example "Copying Pivot of Result 2… 40%".
+The same name is used when suggesting a file name.
 
 | Saved | Suggested file name |
 | --- | --- |
@@ -539,7 +559,7 @@ text by** to compact 1-button popover menus when at their defaults (`Off` / `Val
 only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active so the run summary stays visible at desktop
 widths.
 
-The toolbar fits its own pane, so a docked or popped-out Results panel folds like a narrow window. Tools give way in
+Each toolbar folds to fit the output width in its own editor group. Tools give way in
 order: **Export All Results to Excel** and **Tabs**; the search box's magnifier, Previous and Next (Clear stays; Enter, Shift+Enter, F3, Shift+F3 still step) and tighter
 padding; **Transposed**, **Headers**, **Compare**; **Sort text by**; **White space**; the Profile, Row size and Pivot
 group. The search field keeps its placeholder ("Search cells", "Search column names", or "Search cells & columns") and narrows last. Below

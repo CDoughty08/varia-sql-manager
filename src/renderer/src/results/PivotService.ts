@@ -17,9 +17,8 @@ export const pivotFollow = { maxSourceRows: 500_000, maxLastBuildMs: 250 } as co
 
 export type ResultsLayout = 'stacked' | 'tabs'
 /**
- * Whether a group's Pivot is shown, so it may rebuild by itself: the Results panel is showing (`resultsShowing`, the dock's
- * own report, not the output view last picked: Messages docked beside Results or popped out leaves Results showing, and a
- * closed or hidden Results panel shows nothing), and in Tabs its view is the one selected, in Stacked its item is expanded
+ * Whether a group's Pivot may rebuild by itself. Its query must be showing Results in a visible group.
+ * In Tabs its view must be selected, in Stacked its item must be expanded
  * (a collapsed item is its caption alone, and its grid is not drawn). Scrolling the stack does not count: an expanded Pivot
  * is drawn in it wherever it stands.
  */

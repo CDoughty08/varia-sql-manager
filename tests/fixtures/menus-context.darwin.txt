@@ -71,7 +71,7 @@ documentTab.context, for an unsaved query's tab
   Reveal in Finder  ----
   ---
   Pin Tab  +++-
-  Mov&e Left  ⌃⇧⇞  ++++
+  Mov&e Left  ⌃⇧⇞  ----
   Move &Right  ⌃⇧⇟  ++++
   Re&name Tab…  F2  ++++
   ---
@@ -89,10 +89,7 @@ dockTab.context, for a docked panel's tab
   Dock &Top  ++++
   Dock &Bottom  ++++
   ---
-  Tab with Query &Editor  ++++
-  Tab with Res&ults  ++++
-  Tab with &Messages  ++++
-  Tab with E&xecution Plan  ----
+  Tab with Query &Editor  ----
   ---
   Move into New &Window  ++++
   ---
@@ -106,9 +103,6 @@ dockTab.context, for a popped-out panel's tab
   Dock &Bottom  ++++
   ---
   Tab with &Object Explorer  ++++
-  Tab with Query &Editor  ++++
-  Tab with Res&ults  ++++
-  Tab with &Messages  ++++
   ---
   Move B&ack into Main Window  ++++
   ---

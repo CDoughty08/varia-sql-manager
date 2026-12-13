@@ -4,6 +4,8 @@ import type { VariaApi } from '../src/shared/contracts'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 import { descriptor, summaryOf } from './fixtures/results'
+import { focusWindowOf } from '../src/renderer/src/core/focus'
+import { queryOwnsFocus } from '../src/renderer/src/contributions/output-focus'
 import { windows } from '../src/renderer/src/core/windows'
 import { registerGridSource, registerGridTarget } from '../src/renderer/src/grid/anchor'
 import { pickerRequests, stackReveals } from '../src/renderer/src/grid/result-picker'
@@ -64,10 +66,79 @@ async function pair() {
     f.resultSelection.set(id, { entry, active, blocks: [{ kind: 'cells', anchor: active, focus: active }] })
   }
   vi.spyOn(windows, 'activeElement').mockReturnValue(grid(b))
-  return { ...f, a, b, tab, run, capture, selectFirstRow }
+  return { ...f, a, b, tab, run, capture, grid, selectFirstRow }
 }
 
 describe('output commands addressed to another query', () => {
+  it('counts the active query bar and the query’s portals even before OS focus catches up', async () => {
+    const { a, b, documents } = await pair()
+    const bar = document.createElement('div'), portal = document.createElement('form'), field = document.createElement('input')
+    Object.assign(bar.dataset, { queryBar: '', tabId: b })
+    vi.mocked(windows.activeElement).mockReturnValue(bar)
+    expect(queryOwnsFocus(documents, b)).toBe(true)
+    portal.dataset.outputOwner = a
+    portal.append(field)
+    const popout = { closed: false, focus: vi.fn(), document: { activeElement: field } }
+    focusWindowOf({ ownerDocument: { defaultView: popout } } as unknown as Node)
+    try {
+      expect(queryOwnsFocus(documents, b)).toBe(false)
+      expect(queryOwnsFocus(documents, a)).toBe(false)
+      documents.activate(a)
+      expect(queryOwnsFocus(documents, a)).toBe(true)
+    } finally { popout.closed = true }
+    expect(queryOwnsFocus(documents, a)).toBe(false)
+  })
+
+  it('holds the implicit result through a menu restoring focus on dispatch', async () => {
+    const { a, b, commands, api, results, tab, grid, selectFirstRow } = await pair()
+    const first = tab(b).sets[0].key
+    selectFirstRow(a)
+    selectFirstRow(b)
+    const restore = commands.onWillExecute(() => {
+      results.focusEntry(b, tab(b).sets[1].key)
+      vi.mocked(windows.activeElement).mockReturnValue(grid(a))
+    })
+    try {
+      for (const command of ['output.copy', 'output.saveResultsAs', 'output.transpose'] as const) {
+        vi.mocked(windows.activeElement).mockReturnValue(grid(b))
+        results.focusEntry(b, first)
+        expect(await commands.execute(command, undefined, 'keybinding'), command).toBe(true)
+      }
+    } finally { restore.dispose() }
+    expect(api.copyResults.mock.lastCall?.[0]).toMatchObject({ resultId: 3 })
+    expect(api.saveResults.mock.lastCall?.[0]).toMatchObject({ resultId: 3 })
+    expect(results.orientation(b, first).transposed).toBe(true)
+    expect(results.orientation(b, tab(b).sets[1].key).transposed).toBe(false)
+    expect(results.orientation(a, tab(a).sets[0].key).transposed).toBe(false)
+  })
+
+  it('refuses conflicting or incomplete addresses even if every referenced grid still exists', async () => {
+    const { a, b, commands, capture, tab } = await pair()
+    const entry = tab(a).sets[1]
+    const mismatched = { ...capture(a), outputEntry: { key: entry.key, result: entry.handle.key } }
+    for (const command of ['window.results', 'view.toggleResultsPane', 'output.closeResult', 'output.transpose'] as const) {
+      expect(commands.isEnabled(command, mismatched), command).toBe(false)
+      expect(commands.isEnabled(command, { outputQueryId: tab(b).queryId }), command).toBe(false)
+    }
+  })
+
+  it('raises the owning editor only on an explicit reveal, even with no mounted split', async () => {
+    const { a, b, commands, output, documents, editorGroups, workspace } = await pair()
+    editorGroups.update({ activeGroup: 'main', groups: [
+      { id: 'main', documents: [b], active: b }, { id: 'owned', documents: [a], active: a, windowId: 'child', hidden: true }
+    ] })
+    const raise = vi.spyOn(editorGroups, 'revealDocument').mockReturnValue(true)
+    workspace.switchTo('ssis')
+    output.show(a)
+    expect(raise).not.toHaveBeenCalled()
+    expect(documents.getSnapshot().activeId).toBe(b)
+    expect(output.root(a)).toBeUndefined()
+    expect(await commands.execute('window.results', { tabId: a, state: { activeWorkspace: 'sql' } }, 'toolbar')).toBe(true)
+    expect(raise).toHaveBeenCalledExactlyOnceWith(a)
+    expect(documents.getSnapshot().activeId).toBe(a)
+    expect(workspace.active).toBe('ssis')
+  })
+
   it('opens Find for the named query even with another grid focused', async () => {
     const { a, b, commands, tab, resultsSearch, documents } = await pair()
     expect(await commands.execute('output.find', { tabId: a }, 'toolbar')).toBe(true)

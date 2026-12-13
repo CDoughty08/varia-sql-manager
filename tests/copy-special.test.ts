@@ -141,7 +141,7 @@ describe('Copy Special workbench integration', () => {
   it('propagates dialect, #Name tableName, single-column gating, and NULL omission notices', async () => {
     const made = workbenchFixture()
     cleanups.push(() => made.dispose())
-    const { commands, api, results, resultSelection, documents, connections, queries, panes } = made
+    const { commands, api, results, resultSelection, documents, connections, queries } = made
 
     connections.add(connectionInfo('server-sql'), connectionOptions)
     const sqlTab = documents.create('Query1.sql', 'SELECT id, note FROM dbo.Orders', 'master', 'server-sql')
@@ -172,7 +172,6 @@ describe('Copy Special workbench integration', () => {
       }
     })
     await queries.execute()
-    panes.set({ ...panes.getSnapshot(), results: true })
     const doc = fakeDocument()
     const gridEl = new FakeElement(doc, 'div').dom
     const entry = results.getSnapshot()[sqlTab.id]!.sets[0].key
@@ -290,7 +289,7 @@ describe('Copy Special workbench integration', () => {
   it('resolves BigQuery dialect for Cross-Engine secondary target results and bigQueryProperties LiveOutput tabs', async () => {
     const made = workbenchFixture()
     cleanups.push(() => made.dispose())
-    const { commands, api, results, resultSelection, documents, connections, panes } = made
+    const { commands, api, results, resultSelection, documents, connections } = made
 
     connections.add(connectionInfo('server-sql'), connectionOptions)
     connections.add({ ...connectionInfo('server-bq'), providerId: 'bigquery' }, { ...connectionOptions, server: 'my-project' })
@@ -352,7 +351,6 @@ describe('Copy Special workbench integration', () => {
         completedAt: '2026-12-12T00:00:00Z'
       }
     })
-    panes.set({ ...panes.getSnapshot(), results: true })
     const doc = fakeDocument()
     const el = new FakeElement(doc, 'div').dom
     const bqEntry = results.getSnapshot()[crossTab.id]!.sets[0].key

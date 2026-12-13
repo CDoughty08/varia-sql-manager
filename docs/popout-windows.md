@@ -6,7 +6,10 @@ menu, the window's header button, or dragging its tab onto the main window, wher
 where it was, or where it is dropped. Closing a popout docks its panels back; closing or reloading the main window closes
 every popout.
 
-Panels that can pop out: SQL Workbench's Object Explorer, Results, Messages, Execution plan and Client Statistics (`popoutPaneIds` in `src/shared/layouts.ts`), and SSIS Studio's Solution Explorer, Variables and Find in Solution (`ssisPopoutPaneIds` in `src/shared/ssis-studio/layouts.ts`), sharing the global 16-window panel popout cap.
+Object Explorer is the SQL Workbench panel that can pop out. In SSIS Studio you can move Solution Explorer,
+Variables, Find in Solution, Properties and Column Lineage to a separate window. The two workspaces share a
+limit of 16 panel popouts.
+
 Document tabs that can pop out into full-Dockview **OS editor popout windows** (sharing the global 16-window editor cap): SQL text tabs (queries, Multi-Server and Cross-Engine SELECT tabs, XML/JSON/plan values) and SSIS Studio document tabs (`.dtsx` packages, C# scripts, `Project.params`, `Env Matrix`, `Connections`, `Overview`, and `Semantic Diff`) — see [OS query popout windows](#os-query-popout-windows) and [Editor groups](editor-groups.md). Each child window is tagged with its owning workspace in `WindowRegistry` so shortcuts, context menus, drags, and `DialogWindow` parenting route to the focused window's workspace without flipping the main window's menubar; popped-out `.dtsx` canvases share `PixiCanvasHost`'s global WebGL context budget (`MAX_LIVE_WEBGL_CONTEXTS = 10`) alongside SQL execution plans and Agent flows and stay live when the main window switches to SQL Workbench.
 
 ## Trust model
@@ -56,7 +59,9 @@ Each window is a full citizen (`core/windows.ts`, `workbench.attachWindow`):
   minimized (macOS, some Linux window managers), main restores it and returns focus to the main window, again if the
   popout takes focus within 2 s (`restoreFocusMs`), since macOS activates it only after its animation. Search Objects'
   Reveal uses it so a popped-out Object Explorer comes forward while focus stays in the hits (`window.focus()` would take
-  focus).
+  focus). An explicit query output reveal can instead call `raisePopout(name, { activateEditor: true })` to restore and
+  activate a hidden or background editor. Main accepts only a tracked `varia-editor-<uuid>` for this request. Automatic output changes
+  leave window order and focus alone.
 - `closePopout(name)` (`varia:popout-close`, trusted IPC; `anyPopoutWindowName`, refusing dialogs) programmatically closes a tracked panel or editor popout even while main's `holdClose` is holding OS-initiated popout closes during a pending quit or Windows `query-session-end`, preventing blank zombie windows when a user closes a popout tab while a close prompt is open.
 - `windowRects()` (`varia:window-rects`, trusted IPC) returns read-only visible window geometry (`contentBounds`, `bounds`, `zoomFactor`) in top-to-bottom MRU z-order (plus cursor position and mixed-DPI/Wayland flags) for cross-window editor tab drag-and-drop.
 - A dialog over the main window opened from a popout brings the main window to the front (`watchModals` in `App.tsx`, active for both panel and query popouts); closing it
@@ -70,7 +75,11 @@ Each window is a full citizen (`core/windows.ts`, `workbench.attachWindow`):
 
 Text editor documents (SQL queries, Multi-Server and Cross-Engine SELECT tabs, and XML/JSON/plan value tabs) can move into independent top-level OS windows (`varia-editor-<uuid>`, no `setParentWindow` so they maximize, tile and Alt+Tab independently across monitors).
 
-- **Full Dockview editor host.** `EditorAreaController` (`src/renderer/src/editor-groups/EditorArea.tsx`) renders a `<QueryPopoutWindow>` portal hosting a full `<EditorAreaPane>` (Dockview splits, sashes, `TabShelves`, per-query `QueryBar`, Cross-Engine Dual-Dialect Split, and a local window status bar). Monaco 0.58's multi-window `registerMonacoWindow()` and build-time multi-window DOM patches for Monaco 0.58 and Dockview 8.9.0 (`patchedMonacoMultiWindow`, `patchedDockviewMultiWindow` in `electron.vite.config.ts`) keep focus, mouse coordinates, `find-widget`, hover/suggest popups, Go To Line (`Ctrl+G`), and keyboard chords working in every child window.
+- **Query output travels with its tab.** To put results on another monitor, move the query to that monitor.
+  The selected view, size, grid selection and scroll position follow the query back when it docks. Visible
+  query windows keep working when the main window shows SSIS Studio. Minimizing a query window hides its
+  outputs independently. Plan History and Compare plans open in the main window.
+- **Full Dockview editor host.** `EditorAreaController` (`src/renderer/src/editor-groups/EditorArea.tsx`) renders a `<QueryPopoutWindow>` portal hosting a full `<EditorAreaPane>` (Dockview splits, sashes, `TabShelves`, per-query `QueryBar`, Cross-Engine Dual-Dialect Split, and a local window status bar). Monaco 0.58's multi-window `registerMonacoWindow()` and build-time multi-window DOM patches for Monaco 0.58 and Dockview 8.9.0 (`patchedMonacoMultiWindow`, `patchedDockviewMultiWindow` in `electron.vite.config.ts`) keep focus, mouse coordinates, `find-widget`, hover/suggest popups, Go To Line (`Ctrl+G`), and keyboard chords working in every child window. When two documents both report focus, Monaco’s default command lookup can send typing to the first registered editor. The build patch scopes its focused-editor scan and the Smart Enter handler to the window that received input (`WindowRegistry.editorsForInput`). This preserves selections, IME composition and suggestion widgets while switching SQL or SSIS windows or using a native menu.
 - **Cross-window dragging and tear-off.** Dragging a text tab (or whole editor group) past a window edge tears it off into a new OS query window; dragging over another Varia window lights up its live 9-cell docking compass (`DockingGuides`) using `varia:window-rects` MRU hit-testing and drops directly into any split position or empty main editor area. On Linux Wayland (where window screen positions are unavailable), the popout header provides an HTML5 drag handle (`application/x-varia-document`) to dock back into the main window or another popout.
 - **Closing and persistence.** Closing an OS query popout window via `×` / `Alt+F4` docks all of its tabs back into the main window without prompting; closing an individual dirty tab (`×` / `Ctrl+W`) prompts as usual. Hot Exit and `View › Reload Window` persist each OS query window's full Dockview split tree, `tabRows`, active group, and zoom-independent screen DIP bounds in `session.json` (`EditorGroupsLayout.windows`), docking tabs back into the main window automatically if a saved display is disconnected (`onDisplay`).
 
@@ -107,10 +116,9 @@ by adding a kind to `dialogWindowKinds` and wrapping their dialog in `DialogWind
 
 ## Layout
 
-The workspace layout is version 3: Dockview's layout plus `windows`, each with an id, its panels (1 to 4), the selected
-one, and bounds within `popoutLimits` (`src/shared/layouts.ts`), in the page's CSS pixels: main scales them by the zoom
-to place the window in screen DIPs. A panel appears at most once across the dock and the windows. Versions 1 and 2 still
-load. On restore, a window whose bounds no longer land on a display (the monitor is gone) is denied by main and its
+The [SQL workspace layout](editor-groups.md#workspace-layouts) keeps Object Explorer's window ID, panel and
+bounds. Main scales the saved CSS pixels by the zoom to place the window on the display. Each panel appears
+at most once across the dock and windows. On restore, a window whose bounds no longer land on a display (the monitor is gone) is denied by main and its
 panels dock back. A moved or resized window is saved within a second. The close flow's last write keeps the windows:
 popouts the close itself takes (a quit closes every window, in any order) change nothing, unless the close is cancelled,
 when their panels dock back.
@@ -146,9 +154,9 @@ is quarantined and the default place used; a file that cannot be read is never o
 
 ## Limits
 
-- **Custom documents stay in the main window.** Table Designer, Database/Table/BigQuery/SSIS Properties, Activity Monitor, SQL Server Agent documents, Object Search, Help, and Release Notes remain docked in the main window's editor area; only text documents (SQL queries, Multi-Server and Cross-Engine tabs, and XML/JSON/plan values) pop out into OS query windows (up to 16 OS query windows and 64 total editor groups across all windows).
-- Toasts, and dialogs other than Connect, Options and About, render in the main window (such a dialog brings it to the front).
+- **Custom documents stay in the main window.** Table Designer, Database/Table/BigQuery/SSIS Properties, Activity Monitor, SQL Server Agent documents, Object Search, Help, Plan History and Release Notes remain docked in the main window's editor area; only text documents (SQL queries, Multi-Server and Cross-Engine tabs, and XML/JSON/plan values) pop out into OS query windows (up to 16 OS query windows and 64 total editor groups across all windows).
+- Notifications follow the active workspace or query window. Dialogs shown over the main window bring it to the front.
 - Live charts draw on the main window's animation frames.
 - Object Explorer's status views in a minimized popout keep sampling: only the main window's minimizing is reported.
 - F10 and Alt in a popout go to the system (no menu bar there); the menu bar's access keys work only in the main window.
-- **Reset Window Layout** leaves popped-out panels and OS query windows where they are.
+- In SQL Workbench, **Reset Window Layout** docks Explorer back in the main window and leaves OS query windows where they are.

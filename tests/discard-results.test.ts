@@ -249,15 +249,12 @@ describe('discard results after execution', () => {
   it('omits the .output-views tablist box before a query has any output views', () => {
     const store = <T>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
     const settings = settingsStore({})
-    const panes = Object.assign(store({ results: true, messages: false, plan: false, statistics: false }), {
-      onScreen: () => true, subscribeResultsVisibility: () => () => {},
-      peers: store({ results: ['results', 'messages'], messages: ['results', 'messages'], plan: ['plan'], statistics: ['statistics'] }),
-      select: vi.fn(),
-      dock: vi.fn()
-    })
+    const panes = {}
+    const output = Object.assign(store(0), { get: () => state, register: () => () => {} })
+    const state = { shown: true, available: [], visible: true, position: 'below' }
     const queries = Object.assign(store({}), { statistics: store({}) })
     const workbench = {
-      settings, panes, queries,
+      settings, panes, queries, output, connections: store([]), resultVisibility: { outputChanged: vi.fn() },
       results: Object.assign(store({}), { operations: store({}) }),
       queryPlans: store({}),
       retainedPlans: store({ entries: [] }),
@@ -266,12 +263,12 @@ describe('discard results after execution', () => {
       menus: { openContext: vi.fn(), menuFor: store(null) },
       menuTargets: { register: () => {} },
       commands: { execute: vi.fn(async () => true), canExecute: () => true, subscribe: () => () => {} },
-      documents: { focusActive: vi.fn() }
+      documents: Object.assign(store({ documents: [] }), { focusActive: vi.fn() })
     } as unknown as Workbench
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
-    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { pane: 'results', tabId: 't1', query: true, connected: true }) })) })
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: 't1', name: 'Query', axis: 'below', cross: false, activate: () => {} }) })) })
     expect(container.querySelector('.output-views')).toBeNull()
     act(() => { root.unmount(); container.remove() })
   })

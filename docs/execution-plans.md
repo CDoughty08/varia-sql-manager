@@ -7,7 +7,7 @@ works, what it needs from SQL Server, and its limits. The [Limits](#limits) sect
 ## Viewing plans
 
 The Execution Plan output and `.sqlplan` documents share one Pixi viewer. Open a captured Actual, Live or Estimated
-plan in the output pane, or open a saved `.sqlplan` file. The original XML is never changed and stays available from
+plan in the query’s output, or open a saved `.sqlplan` file. The original XML is never changed and stays available from
 the plan document.
 
 ### Canvas
@@ -211,7 +211,7 @@ Use **Query › Display Estimated Execution Plan**, the query bar's **Plan ▾**
 **Ctrl+L** (**⌘L** on macOS). A selection takes precedence over the whole editor. The query must be connected.
 **Cancel** stops acquisition, including compilation waiting on schema locks.
 
-Results appear in the Execution plan pane labelled **Estimated**, with the same canvas, outline, search, properties,
+Results appear in the query’s **Execution plan** tab labelled **Estimated**, with the same canvas, outline, search, properties,
 zoom and fit; runtime rows and timings are unavailable. **Open plan document** opens a `.sqlplan` document with the
 normal save and recovery behaviour. If the [XML limit](#limits) is reached, the viewer identifies any released
 estimate. To compile the current SQL again, choose **Display Estimated Execution Plan** for an isolated estimate
@@ -220,7 +220,8 @@ Plan History intact.
 
 Estimation keeps the last data grids and leaves **Include Actual Execution Plan** unchanged. The next ordinary
 execution replaces the estimate. Varia remembers the selected output view when you return to the tab or press
-**Ctrl+R**.
+**Ctrl+R**. Hiding output during compilation keeps it hidden when the estimate finishes. **F6** moves focus
+between the query editor and its selected output, including a plan without any result grids.
 
 ### Isolated and query-session modes
 
@@ -372,8 +373,9 @@ Comparison does not cover live samples, semantic equivalence, manual pairing or 
 ## Client Statistics
 
 Use **Query → Include Client Statistics** (Shift+Alt+S on Windows/Linux), the palette or the toolbar. The toggle
-belongs to the query tab. Execute normally, then open **Client Statistics** beside Results and Messages or through
-**Window → Client Statistics**.
+belongs to the query tab. Execute normally. The **Client Statistics** output tab appears when the first
+attempt finishes, even if its counters are partial or unavailable. You can also use **Window → Client Statistics**.
+Turning collection off keeps the tab and its history. Reset removes the tab until another sample is ready.
 
 - The comparison is a results grid in the report's order (it does not sort): select cells or press Ctrl+A, then Ctrl+C
   or Ctrl+Shift+C to copy with headers (⇧⌘C on macOS), ready to paste into a spreadsheet, or **Save Results As** to write CSV, TSV or
@@ -490,7 +492,7 @@ Layout and live updates:
   missing parents and cycles. `tests/bench/plans.bench.ts` measures it against floors in `tests/bench/floors.json`.
   After a timeout, worker failure or GPU error, use the operator outline or open the XML source if available.
 - Live counter updates are linear in retained operators and invalidate one frame without rebuilding spatial indexes,
-  the scene or the layout. Selection and camera survive an output panel unmount.
+  the scene or the layout. Selection and camera survive hiding output or moving a query.
 
 Parser model:
 

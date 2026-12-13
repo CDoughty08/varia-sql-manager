@@ -290,25 +290,27 @@ describe('document frame verbs in a workbench', () => {
   }
   it('draws each verb as its command stands: enabled or not, toggled as its context key says, with its key, run as the toolbar runs it', async () => {
     let modal = false
-    const { render, panes, host, commands } = setup({ modal: () => modal })
+    const { render, output, documents, commands } = setup({ modal: () => modal })
     const verbs: Verb[] = [{ command: 'file.save', emphasis: 'primary' }, { command: 'view.toggleResultsPane' }]
     const first = render(verbs)
     // No document is open: Save cannot run, and the results pane is hidden.
     expect(first.markup).toContain('<button type="button" class="document-verb primary" data-command="file.save" title="Save (Ctrl+S)" disabled="">')
-    expect(first.markup).toContain('<button type="button" class="document-verb" data-command="view.toggleResultsPane" title="Toggle Results Pane (Ctrl+R)" aria-pressed="false">')
-    panes.set({ explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false })
+    expect(first.markup).toContain('<button type="button" class="document-verb" data-command="view.toggleResultsPane" title="Toggle Results Pane (Ctrl+R)" aria-pressed="false" disabled="">')
+    const doc = documents.create('Test.sql', 'SELECT 1', 'master')
+    output.show(doc.id)
+    const hide = vi.spyOn(output, 'hide')
     const shown = render(verbs)
     expect(shown.markup).toContain('<button type="button" class="document-verb" data-command="view.toggleResultsPane" title="Toggle Results Pane (Ctrl+R)" aria-pressed="true">')
     const execute = vi.spyOn(commands, 'execute')
     shown.verbs[1].run()
     expect(execute).toHaveBeenLastCalledWith('view.toggleResultsPane', undefined, 'toolbar')
     await expect(execute.mock.results[0].value).resolves.toBe(true)
-    expect(host.toggleOutput).toHaveBeenCalledOnce()
+    expect(hide).toHaveBeenCalledOnce()
     // A verb is a user's action, so an open dialog holds it back, as it does the toolbar's.
     modal = true
     shown.verbs[1].run()
     await expect(execute.mock.results[1].value).resolves.toBe(false)
-    expect(host.toggleOutput).toHaveBeenCalledOnce()
+    expect(hide).toHaveBeenCalledOnce()
   })
   it('words its verbs for the workbench\'s platform and settings', () => {
     const verbs: Verb[] = [{ command: 'file.revealInFolder' }, { command: 'explorer.selectTopRows' }]

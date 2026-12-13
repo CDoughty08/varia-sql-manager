@@ -10,7 +10,8 @@ import type { ResultsJobProgress, VariaApi } from '../src/shared/contracts'
 import { EventBus } from '../src/renderer/src/core/events'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import ComparisonToolbar, { useLiveText } from '../src/renderer/src/results/ComparisonToolbar'
+import { OutputAnnouncer } from '../src/renderer/src/results/OutputPane'
+import ComparisonToolbar from '../src/renderer/src/results/ComparisonToolbar'
 import CompareNotice from '../src/renderer/src/results/CompareNotice'
 import { ResultError } from '../src/renderer/src/results/ResultClient'
 import { CompareService, compareSources, fallbackText, type CompareInfo } from '../src/renderer/src/results/CompareService'
@@ -44,7 +45,11 @@ async function fixture() {
   const settingsSnapshot = { values: {} }, settings = { subscribe: () => () => {}, getSnapshot: () => settingsSnapshot }
   const commands = { execute: vi.fn() }
   const keybindings = { subscribe: () => () => {}, getRevision: () => 0, lookup: (id: string) => id === 'output.compareNextDifference' ? { text: 'Alt+F5', aria: 'Alt+F5' } : undefined }
-  const workbench = { results, compare, settings, commands, keybindings } as unknown as Workbench
+  const workbench = {
+    results, compare, settings, commands, keybindings,
+    documents: { getSnapshot: () => ({ activeId: 't1' }), get: () => ({ kind: 'sql' }) },
+    queries: { executionVersion: () => 1 }, output: { onScreen: () => true, get: () => ({ shown: true, view: 'results' }), root: () => undefined }
+  } as unknown as Workbench
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -133,33 +138,16 @@ describe('a comparison\'s toolbar', () => {
     expect(view.replace).not.toHaveBeenCalled()
   })
 
-  it('mounts its live region empty, says each new sentence once, and says nothing again when mounted again', () => {
-    let seen: string[] = []
-    let last = 0
-    const speak = (at: number) => { if (at <= last) return false; last = at; return true }
-    const Probe = ({ said }: { said: { text: string; at: number } }) => { seen.push(useLiveText(said, speak)); return null }
-    const mountProbe = (said: { text: string; at: number }) => {
-      seen = []
-      const root = createRoot(document.createElement('div'))
-      act(() => { root.render(createElement(Probe, { said })) })
-      act(() => { root.unmount() })
-      return seen
-    }
-    // A toolbar remounted by a change: empty first, then the sentence (a change of the region's text).
-    const ready = { text: 'Comparison updated: matched by Id.', at: 2 }
-    expect(mountProbe(ready)).toEqual(['', ready.text])
-    // Mounted again (another tab shown and back) with nothing new: it stays empty.
-    expect(mountProbe(ready)).toEqual([''])
-    // A new announcement is said.
-    expect(mountProbe({ text: 'The change was cancelled.', at: 3 }).at(-1)).toBe('The change was cancelled.\u00a0')
-  })
-
   it('reads each announcement in its live region, the same sentence again too', async () => {
     const view = await fixture()
-    const region = () => view.toolbar().querySelector('[role="status"]')!
+    const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+    const mount = (key: number) => act(() => {
+      root.render(createElement(WorkbenchProvider, { workbench: view.workbench, children: createElement(OutputAnnouncer, { tabId: 't1', name: 'Data', key }) }))
+    })
+    mount(1)
+    const region = () => container.querySelector('[role="status"]')!
     expect(region().getAttribute('aria-live')).toBe('polite')
-    const first = region().textContent
-    expect(first?.trim()).toBe('Comparison ready: matched by Id, 1 changed, 1 added, 0 removed.')
+    expect(region().textContent).toBe('')
     // Cancel twice: the same sentence, said each time (the region's text changes).
     view.replace.mockRestore()
     vi.mocked(view.results.getSnapshot().t1.sets[0].handle.diff).mockImplementation((_right, o) => new Promise((_yes, no) => o?.signal?.addEventListener('abort', () => no(new DOMException('Given up.', 'AbortError')))))
@@ -172,6 +160,9 @@ describe('a comparison\'s toolbar', () => {
     }
     expect(said.map(text => text.trim())).toEqual(['The change was cancelled.', 'The change was cancelled.'])
     expect(said[0]).not.toBe(said[1])
+    mount(2)
+    expect(region().textContent).toBe('')
+    act(() => { root.unmount(); container.remove() })
   })
 
   it('sets Rows in place, and filters by kind with its chips', async () => {

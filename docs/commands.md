@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (639)
+## Commands (637)
 
 ### File
 
@@ -102,13 +102,14 @@ keys it uses are listed below.
 | --- | --- | --- | --- | --- | --- | --- |
 | Show Object Explorer | `window.explorer` | F8 | F8 | F8 | Always | Window › Object Explorer |
 | Show Query Editor | `window.editor` | — | — | — | Always | Window › Query Editor |
-| Show Results | `window.results` | — | — | — | Always | Window › Results |
-| Show Messages | `window.messages` | — | — | — | Always | Window › Messages |
-| Show Execution Plan | `window.plan` | — | — | — | Always | Window › Execution Plan |
+| Show Results | `window.results` | — | — | — | `activeDocumentIsQuery` | Window › Results |
+| Show Messages | `window.messages` | — | — | — | `activeDocumentIsQuery` | Window › Messages |
+| Show Execution Plan | `window.plan` | — | — | — | `activeDocumentIsQuery && hasExecutionPlan` | Window › Execution Plan |
 | Plan History | `window.planHistory` | — | — | — | Always | Window › Plan History |
-| Show Client Statistics | `window.statistics` | — | — | — | Always | Window › Client Statistics |
-| Toggle Results Pane | `view.toggleResultsPane` | Ctrl+R | Ctrl+R | ⌘R | Always; checked when `outputPaneVisible` | Window › Show Results Pane |
-| Switch Between Query and Results | `window.switchPane` | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), ⇧F6 (`!activityMonitorFocus`) | `activeDocumentIsText` | — |
+| Show Client Statistics | `window.statistics` | — | — | — | `activeDocumentIsQuery && hasClientStatistics` | Window › Client Statistics |
+| Toggle Results Pane | `view.toggleResultsPane` | Ctrl+R | Ctrl+R | ⌘R | `activeDocumentIsQuery`; checked when `outputPaneVisible` | Window › Show Results Pane |
+| Toggle Output Position | `view.toggleOutputPosition` | — | — | — | `activeDocumentIsQuery` | Window › Toggle Output Position |
+| Switch Between Query and Results | `window.switchPane` | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), Shift+F6 (`!activityMonitorFocus`) | F6 (`!activityMonitorFocus`), ⇧F6 (`!activityMonitorFocus`) | `activeDocumentIsQuery` | — |
 | Save Layout… | `layout.save` | — | — | — | Always | View › Save Layout…; Window › Save Window Layout… |
 | Load Layout… | `layout.load` | — | — | — | Always | View › Load Layout…; Window › Load Window Layout… |
 | Reset Layout | `layout.reset` | — | — | — | Always | View › Reset Layout; Window › Reset Window Layout |
@@ -165,9 +166,6 @@ keys it uses are listed below.
 | Dock Bottom (not in the palette) | `pane.dockBottom` | — | — | — | Always | Panel tab context menu › Dock Bottom; Object Explorer header › More actions › Dock Bottom |
 | Tab with Object Explorer (not in the palette) | `pane.tabWithExplorer` | — | — | — | Always | Panel tab context menu › Tab with Object Explorer |
 | Tab with Query Editor (not in the palette) | `pane.tabWithEditor` | — | — | — | Always | Panel tab context menu › Tab with Query Editor; Object Explorer header › More actions › Tab with Query Editor |
-| Tab with Results (not in the palette) | `pane.tabWithResults` | — | — | — | Always | Panel tab context menu › Tab with Results; Object Explorer header › More actions › Tab with Results |
-| Tab with Messages (not in the palette) | `pane.tabWithMessages` | — | — | — | Always | Panel tab context menu › Tab with Messages; Object Explorer header › More actions › Tab with Messages |
-| Tab with Execution Plan (not in the palette) | `pane.tabWithPlan` | — | — | — | Always | Panel tab context menu › Tab with Execution Plan; Object Explorer header › More actions › Tab with Execution Plan |
 | Tab with Solution Explorer (not in the palette) | `pane.tabWithSolutionExplorer` | — | — | — | Always | Panel tab context menu › Tab with Solution Explorer |
 | Tab with SSIS Editor (not in the palette) | `pane.tabWithSsisEditor` | — | — | — | Always | Panel tab context menu › Tab with SSIS Editor |
 | Tab with Variables (not in the palette) | `pane.tabWithVariables` | — | — | — | Always | Panel tab context menu › Tab with Variables |
@@ -949,6 +947,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `1_panes` | E**x**ecution Plan | `window.plan` | Always |
 | `1_panes` | Plan Histor**y** | `window.planHistory` | Always |
 | `1_panes` | S**h**ow Results Pane | `view.toggleResultsPane` | Always |
+| `1_panes` | Toggle Output Position | `view.toggleOutputPosition` | Always |
 | `1_panes` | Panel **T**abs | `window.togglePanelTabs` | Always |
 | `1_panes` | **C**lient Statistics | `window.statistics` | Always |
 | `1_panes` | Results as Ta**b**s | `output.toggleResultsTabs` | Always |
@@ -1363,7 +1362,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 
 #### Panel tab context menu (`dockTab.context`)
 
-Right-click a panel's tab (Object Explorer, Query editor, or Query output), or press Shift+F10 or the context-menu key on a focused tab.
+Right-click a panel tab or press Shift+F10 or the context-menu key on a focused tab. In SQL Workbench, these commands arrange Object Explorer and Query Editor. Output moves with its query.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1375,11 +1374,8 @@ Right-click a panel's tab (Object Explorer, Query editor, or Query output), or p
 | `0_tab` | Tab with S**o**lution Explorer | `pane.tabWithSolutionExplorer` | `pane != 'solutionExplorer'` |
 | `0_tab` | Tab with Query **E**ditor | `pane.tabWithEditor` | `pane != 'editor'` |
 | `0_tab` | Tab with SSIS **E**ditor | `pane.tabWithSsisEditor` | `pane != 'editor'` |
-| `0_tab` | Tab with Res**u**lts | `pane.tabWithResults` | `pane != 'results'` |
 | `0_tab` | Tab with **V**ariables | `pane.tabWithVariables` | `pane != 'variables'` |
 | `0_tab` | Tab with **F**ind in Solution | `pane.tabWithSearch` | `pane != 'search'` |
-| `0_tab` | Tab with **M**essages | `pane.tabWithMessages` | `pane != 'messages'` |
-| `0_tab` | Tab with E**x**ecution Plan | `pane.tabWithPlan` | `pane != 'plan'` |
 | `0_tab` | Tab with **P**roperties | `pane.tabWithProperties` | `pane != 'properties'` |
 | `0_tab` | Tab with Column Linea**g**e | `pane.tabWithColumnLineage` | `pane != 'columnLineage'` |
 | `1_dock` | Move into New **W**indow | `pane.moveToNewWindow` | `pane != 'editor' && !panePopout` |
@@ -1555,9 +1551,6 @@ Click the ⋯ button at the end of the Object Explorer header, or press Enter or
 | `2_move` | Dock **T**op | `pane.dockTop` | Always |
 | `2_move` | Dock **B**ottom | `pane.dockBottom` | Always |
 | `3_tab` | Tab with Query **E**ditor | `pane.tabWithEditor` | Always |
-| `3_tab` | Tab with Res**u**lts | `pane.tabWithResults` | Always |
-| `3_tab` | Tab with **M**essages | `pane.tabWithMessages` | Always |
-| `3_tab` | Tab with E**x**ecution Plan | `pane.tabWithPlan` | Always |
 | `4_dock` | Move into New **W**indow | `pane.moveToNewWindow` | `!explorerToolsPopout` |
 | `4_dock` | Move Back into Main **W**indow | `pane.moveToMainWindow` | `explorerToolsPopout` |
 | `5_close` | **C**lose | `pane.close` | Always |
@@ -1565,7 +1558,7 @@ Click the ⋯ button at the end of the Object Explorer header, or press Enter or
 
 #### Results toolbar › More results tools (`output.tools`)
 
-Click the ⋯ button at the end of the results toolbar (More results tools), or press Enter or Space on it. It holds every tool of the toolbar, so those a narrow pane folds away stay in reach, and Show Results as Tabs. Items act on the query the toolbar belongs to, as its buttons do.
+Click ⋯ (More results tools) on the results toolbar or press Enter or Space on it to reach tools hidden in a narrow view. The menu acts on the query and result you opened it from. After a rerun, reopen it on the new result.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1704,7 +1697,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (251)
+## Context keys (253)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1720,11 +1713,11 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `editorTextFocus` | boolean | focus | The query editor's text has focus. |
 | `inputFocus` | boolean | focus | Focus is on an input, text area, select, or editable element other than the editor text. The find widget's inputs count. |
 | `textInputFocus` | boolean | focus | `editorTextFocus \|\| inputFocus \|\| peekEditorFocus`: focus is where keys type or move a caret. |
-| `activePanel` | `'explorer'`, `'editor'`, `'output'`, `''` | focus | The pane that holds focus: Object Explorer, the query editor, an output panel (Results, Messages or Execution plan), or '' for none. |
+| `activePanel` | `'explorer'`, `'editor'`, `'output'`, `''` | focus | The focused area is Object Explorer, the editor, query output including its popovers, or '' for none. |
 | `outputGridFocus` | boolean | focus | Focus is in a results grid (a query's, or a live view's with Query Output's menu), which copies its selected cells rather than text. |
 | `liveGridFocus` | boolean | focus | Focus is in a live view's grid (an Activity Monitor pane's, Integration Services Operations', BigQuery Job History's), with Query Output's menu or its owner's own. |
 | `messagesFocus` | boolean | focus | Focus is in a Messages view; activePanel is then 'output'. |
-| `resultsFocus` | boolean | focus | Focus is in the Results pane (either layout) or its overflow picker; activePanel is then 'output', except in the picker. |
+| `resultsFocus` | boolean | focus | Focus is in Results or its overflow picker, outside the Messages strip. |
 | `searchHitsFocus` | boolean | focus | Focus is on a Search Objects result (the Search Objects tab's or Object Explorer's search), whose Copy copies the object's name. |
 | `planOutlineFocus` | boolean | focus | Focus is in an execution plan's operator outline, whose Copy copies the selected operator. |
 | `explorerFocus` | boolean | focus | Focus is in Object Explorer's tree (a row's inline rename box included), not its search box, toolbar or Peek card; activePanel is then 'explorer'. |
@@ -1828,9 +1821,11 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `includeClientStatistics` | boolean | state | The active query will collect client statistics. |
 | `hasResults` | boolean | state | The active query has results (result sets or captured execution plans), and they were not closed (Close Results) or lost with a run the SQL backend stopped. |
 | `hasResultSets` | boolean | state | The active query has a result set a grid shows (rows, a Pivot, a plan set or a comparison), not closed or lost with a run the SQL backend stopped. Captured execution plans alone do not count. |
-| `multipleResults` | boolean | state | The active query has two or more results or comparisons to step through (the results pane takes the browser tab keys only then). |
+| `multipleResults` | boolean | state | The active query has two or more results or comparisons to step through (Results takes the browser tab keys only then). |
 | `anyDocumentConnected` | boolean | state | Some open query's server is connected. |
-| `outputPaneVisible` | boolean | state | An output panel (Results, Messages or Execution plan) is open and showing: its tab is selected, and no other panel is maximized. |
+| `hasExecutionPlan` | boolean | state | The active query has an Execution plan view, including a pending estimate. |
+| `hasClientStatistics` | boolean | state | The active query has at least one completed, partial or unavailable Client Statistics sample. |
+| `outputPaneVisible` | boolean | state | Output is shown in the active query, even when its document is off screen. |
 | `panelTabsVisible` | boolean | state | Window › Panel Tabs is on: a panel alone in its dock group shows its tab. |
 | `editorWordWrap` | boolean | state | Word wrap is on in the query editor. |
 | `editorWhitespace` | boolean | state | View White Space is on in the query editor. |
@@ -1931,7 +1926,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `outputLiveFilterable` | boolean | target | The live view's grid the menu is for filters some columns by value at its source (its headers have funnels). |
 | `outputLiveRows` | `'session'`, `'ssisReference'`, `''` | target | What the rows of the live view's grid the menu is for are: 'session' for an Activity Monitor pane of sessions (Details and Kill Process act on its active row), 'ssisReference' for Project Properties' References (Add Reference and Remove Reference), else ''. |
 | `outputLiveSortable` | boolean | target | The live view's grid the menu is for sorts (its table is a snapshot, not a log that keeps arrival order). |
-| `pane` | `'explorer'`, `'editor'`, `'results'`, `'messages'`, `'plan'`, `'statistics'`, `'solutionExplorer'`, `'variables'`, `'search'`, `'properties'`, `'columnLineage'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, Results, Messages, Execution plan, Client Statistics, or an SSIS Studio outer pane (Solution Explorer, Variables, Find in Solution, Properties, Column Lineage). |
+| `pane` | `'explorer'`, `'editor'`, `'solutionExplorer'`, `'variables'`, `'search'`, `'properties'`, `'columnLineage'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, or an SSIS Studio outer pane (Solution Explorer, Variables, Find in Solution, Properties, Column Lineage). |
 | `panePopout` | boolean | target | The panel the menu is for is in a window of its own (Move into New Window). |
 | `explorerToolsLost` | boolean | target | The selected Object Explorer server in the ⋯ menu is disconnected or lost. |
 | `explorerToolsPopout` | boolean | target | Object Explorer is in a window of its own when its ⋯ menu opens. |

@@ -5,9 +5,10 @@ import { randomBytes } from 'node:crypto'
 import { expandExplorerPath, explorerLines, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { explorerStubData, installExplorerStub } from './fixtures/explorer-stub.mjs'
 import {
-  anyResultGrid, closeDocumentButton, connectDialogWindow, dialogWindow, documentFrame, documentTab, gridCell, activeDocumentName, activeServerRows, backendReady, connectionDot, copyOutcome, documentTabs, editorText as editorTextOf, editorTextIn, emptyState, emptyStateDetail, emptyStateIcon, errorMessages, explorerEmpty, explorerFault,
+  anyResultGrid, closeDocumentButton, connectDialogWindow, dialogWindow, documentFrame, documentTab, gridCell, activeDocumentName, activeServerRows, backendReady, connectionDot, copyOutcome, documentTabs, editorText as editorTextOf, editorTextIn, emptyState, emptyStateDetail, emptyStateIcon, explorerEmpty, explorerFault,
   explorerFooter, explorerFreshness, explorerFreshnessScope, explorerLabel, explorerSearchCheck, explorerSearchField, explorerSearchCurrent, explorerSearchHits, explorerSearchOptions, explorerSearchPopover, explorerSearchSplitter, explorerSearchToggle, explorerSearchTypeSummary, explorerSearchTypes, explorerServerCount, explorerDropLine, pressToClose, searchHitApproximate, explorerSublabel, explorerToolbar, explorerFilterToolbar, itemCount,
-  dependenciesDialog, dependenciesTree, dependencyNode, inspectorTab, localGrid, menuItemNames, messages, movePane, objectSearchBox, objectSearchGroup, objectSearchHits, objectSearchIndexLines, explorerSearchIndexLine, documentVerb, objectSearchSelected, objectSearchServer, objectSearchServerOptions, objectSearchSummary, outputView, paneMenuButton, part, peekDefinitionText, peekEditorWidgetHosts, dockPopoutBack, queryEditorText, primaryAction, quickInput, selectOpenDocument, serverRows, staleBadge, statusChips, submitConnect, toolbarButton as mainToolbarButton, expectEditorShown, dialogClosed, editorTextbox } from './fixtures/ui.mjs'
+  dependenciesDialog, dependenciesTree, dependencyNode, inspectorTab, localGrid, menuItemNames, movePane, objectSearchBox, objectSearchGroup, objectSearchHits, objectSearchIndexLines, explorerSearchIndexLine, documentVerb, objectSearchSelected, objectSearchServer, objectSearchServerOptions, objectSearchSummary, paneMenuButton, part, peekDefinitionText, peekEditorWidgetHosts, dockPopoutBack, queryEditorText, primaryAction, quickInput, selectOpenDocument, serverRows, staleBadge, statusChips, submitConnect, toolbarButton as mainToolbarButton, expectEditorShown, dialogClosed, editorTextbox } from './fixtures/ui.mjs'
+import { runScratchBatch } from './fixtures/live-rows.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
 import { activeDocument, emptyQueryStripPoint, explorerMultiBar, memoryIndicator, memorySaved, multiTargetTrigger, queryDatabase, queryServer, serverDropCard, toasts } from './fixtures/ui.mjs'
 import { databaseBytes, databaseFamily, databaseLook, databaseNumber, storeFile, storeFiles } from './fixtures/saved-index.mjs'
@@ -2626,15 +2627,7 @@ try {
     await launch()
     const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14), name = `VariaScratch_${stamp}_${randomBytes(4).toString('hex')}`
     const wait = { timeout: 30000 }
-    async function run(sql, marker) {
-      await textbox().focus()
-      await page.keyboard.press('Control+A')
-      await page.keyboard.insertText(`${sql}\nPRINT '${marker}';`)
-      await page.keyboard.press('F5')
-      await outputView(page, /^Messages/).click()
-      await expect(messages(page)).toContainText(marker, wait)
-      await expect(errorMessages(page)).toHaveCount(0)
-    }
+    const run = (sql, marker) => runScratchBatch(page, expect, sql, marker, text => page.keyboard.insertText(text))
     await connect(process.env.VARIA_TEST_SQL_SERVER)
     const live = serverRows(page).first()
     await expect(live).toBeVisible(wait)

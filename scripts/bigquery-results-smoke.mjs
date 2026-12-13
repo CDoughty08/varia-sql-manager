@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
-import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputEmpty, outputPane, outputStatus, queryBarButton, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, messages, outputView, moreResultsTools, outputEmpty, outputPane, outputStatus, queryBarButton, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-results-profile-'))
@@ -176,6 +176,10 @@ try {
   await strip('Result 1').getByRole('button', { name: 'Load into memory', exact: true }).click()
   // The load reads the job's rows again from the first, with jobs.getQueryResults, past the block cache.
   await expect.poll(() => fake.results.slice(pagesBefore).some(read => read.table === table && read.start === 0), { timeout: 60000 }).toBe(true)
+  // A note from an explicit Load belongs to this query. Return from Messages to the same in-memory result.
+  await expect(outputPane(page, { panel: 'messages' })).toBeVisible({ timeout: 60000 })
+  await expect(messages(page)).toContainText('The result was loaded into memory.')
+  await outputView(page, /^Results/).click()
   await expect.poll(() => stripText('Result 1'), { timeout: 60000 }).not.toMatch(/windowed in BigQuery|Loading into memory/)
   await gridCell(resultGrid(page, 'Result 1'), 0, 0).click()
   await page.keyboard.press('Control+End')

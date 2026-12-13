@@ -6,6 +6,7 @@
 
 #### Workbench
 
+- **Output per query.** Keep results, messages, execution plans and client statistics with their query in split groups and separate windows. Choose Below or Right, switch focus with F6 and show or hide output with Ctrl+R (⌘R on macOS). The Query Bar marks new output while hidden. Upgrading SQL layouts removes the old output panels and their docking commands `pane.tabWithResults`, `pane.tabWithMessages` and `pane.tabWithPlan`. Move the query to place its output on a different monitor.
 - Varia copies your connections, remembered SQL passwords, settings, open queries and recovery files into a separate workbench profile on first launch. If you return to 0.11.2, it opens its own copies. Later changes in either version stay with that version.
 
 - **Distinct query tab dialect icons:** Added `query-tsql`, `query-bigquery`, and `query-cross-engine` `16×16` SVG glyphs with optional dialect tinting so SQL Server, BigQuery, and cross-engine compare tabs read cleanly at a glance.
@@ -28,6 +29,10 @@
 - **Actionable missing-index scripts in Execution Plans:** Statements with Showplan missing-index suggestions now expose **Script Missing Index…** and **Copy Script** (plus **Copy All** and **Open All** for multiple suggestions) in both the **Missing indexes** Properties section and a zero-shift **Missing Index** toolbar chip popover. Generated `CREATE NONCLUSTERED INDEX` scripts unquote and re-escape identifiers safely, order `EQUALITY` before `INEQUALITY` and `INCLUDE` columns, avoid `USE [db];`, and open directly in a query tab bound to the plan's connection and database.
 
 ### Fixes
+
+#### SSIS Studio
+
+- **Saved layouts.** Loading a window with Variables selected keeps that tab in front when Search shares the window.
 
 #### Results and object search
 

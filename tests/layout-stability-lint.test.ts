@@ -49,8 +49,12 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     const editorAreaSrc = read('src', 'renderer', 'src', 'editor-groups', 'EditorArea.tsx')
     expect(editorAreaSrc).not.toMatch(/visible && (?:<QueryBar|bar\b)/)
     expect(editorAreaSrc).toMatch(/const bar = visible \? <QueryBar[^\n]*: <div className="query-bar" aria-hidden="true" \/>/)
-    // Both the single-engine and the cross-engine branch render it, and the space is the bar's own fixed height.
-    expect(editorAreaSrc.match(/\{bar\}/g)).toHaveLength(2)
+    // Both engines share the same wrapper and the same fixed-height query bar.
+    expect(editorAreaSrc).toMatch(/className="document-view query-document">\s*\{bar\}\s*<QuerySplit[^]*?<CrossEngineEditor[^]*?: editor\}\s*<\/QuerySplit>/)
+    const split = read('src', 'renderer', 'src', 'results', 'QuerySplit.tsx')
+    expect(split).toMatch(/\{state\.shown && <div ref=\{sash\} className="output-sash"/)
+    expect(split).toMatch(/\{state\.shown && <div className="query-output-slot">\s*\{visible && <OutputPane/)
+    expect(split).not.toMatch(/\{visible && <div className="query-(?:split|output-slot)/)
     const css = read('src', 'renderer', 'src', 'styles.css')
     expect(css).toMatch(/^\.query-bar \{[^}]*\bheight: var\(--varia-bar\);[^}]*\bflex-shrink: 0;/m)
   })
@@ -58,7 +62,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
   it('clips the dock shells and the editor\'s slot, which never scroll, in styles.css', () => {
     // overflow: hidden would still let the browser scroll the box to reveal the caret or a focused element.
     const css = read('src', 'renderer', 'src', 'styles.css')
-    for (const selector of ['.workbench', '.ssis-studio-shell', '.editor-container']) {
+    for (const selector of ['.workbench', '.ssis-studio-shell', '.editor-container', '.document-view.query-document', '.query-output-slot']) {
       const rule = css.match(new RegExp(`^\\${selector} \\{([^}]*)\\}`, 'm'))
       expect(rule?.[1], `${selector} rule`).toMatch(/\boverflow: clip;/)
     }

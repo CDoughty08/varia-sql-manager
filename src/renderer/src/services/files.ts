@@ -339,8 +339,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       if (!plan || this.disposed || !this.documents.get(id)) return
       if (this.documents.editRevision(id) !== approved) throw new Error('The query changed while confirming close. Review the latest changes before closing it.')
       const { file, name } = this.documents.get(id)!
-      const note = await this.documents.close(id, plan.get(id))
-      if (note) this.queries.sessionNote?.(id, note, name)
+      const note = await this.documents.close(id, plan.get(id), { direct: true })
+      if (note) this.queries.sessionNote?.(id, note, name, true)
       if (!this.documents.get(id) && file) await this.releaseUnclaimed([file])
     })
   }

@@ -4,6 +4,7 @@ import Icon from '../Icon'
 import MultiRunSummary, { targetPhaseInfo } from '../results/MultiRunSummary'
 import { distinctName, entryName, entrySecondary, hasMultiSummary, isSummaryActive, pivotOutOfDate, setKey, spokenName, summaryEntryKey, targetOfEntry, transposedView, type EntryKey, type GridSort, type GridViewState, type ResultGroup, type ResultSetEntry, type TabResults } from '../results/ResultsService'
 import { formatCount, plural, rowsFact } from '../results/status'
+import { isElement, pendingFocusedWindow } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
 import { gridLimits as g } from './constants'
 import ResultGrid from './ResultGrid'
@@ -227,7 +228,10 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
   const resultsTab = () => rootRef.current?.closest('.output-panel')?.querySelector<HTMLElement>('[role="tab"][data-output-tab="results"]')
   const close = (key: EntryKey, row: 'result' | 'view', event: MouseEvent<HTMLButtonElement>, item?: TopItem) => {
     const root = rootRef.current, active = root?.ownerDocument.activeElement
+    if (results.getSnapshot()[tabId]?.queryId !== tab.queryId) return
+    const matches = (entry: ResultSetEntry) => results.currentEntry(tabId, entry.key)?.handle === entry.handle
     if (item?.targetKey) {
+      if (!tab.sets.filter(entry => entry.descriptor.targetKey === item.targetKey).every(matches)) return
       const gone = new Set(results.closingTarget(tabId, item.targetKey).map(entry => entry.key))
       const inSelected = !!selected && gone.has(selected.key) && !!active?.closest('.rt-views, .rt-panel')
       const own = !active || active === root?.ownerDocument.body || active === event.currentTarget
@@ -243,10 +247,15 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
       const own = !active || active === root?.ownerDocument.body || active === event.currentTarget
         || (!!root && root.contains(active) && (gone.has(active.closest('[data-tab-entry]')?.getAttribute('data-tab-entry') ?? '') || inSelected))
       let removed = false
-      for (const entryKey of combinedKeys) if (results.removeEntry(tabId, entryKey)) removed = true
+      for (const entryKey of combinedKeys) {
+        const entry = tab.sets.find(set => set.key === entryKey)
+        if (entry && matches(entry) && results.removeEntry(tabId, entryKey)) removed = true
+      }
       if (removed && own) pendingFocus.current = { closed: key, row }
       return
     }
+    const entry = tab.sets.find(set => set.key === key)
+    if (!entry || !matches(entry)) return
     const gone = new Set(results.closing(tabId, key).map(entry => entry.key))
     const inSelected = !!selected && gone.has(selected.key) && !!active?.closest('.rt-views, .rt-panel')
     const own = !active || active === root?.ownerDocument.body || active === event.currentTarget
@@ -432,15 +441,22 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
   const [picking, setPicking] = useState(false)
   const pickerFrom = useRef<HTMLElement | undefined>(undefined)
   useEffect(() => {
+    if (!visible) { setPicking(false); return }
+    const root = rootRef.current?.closest('[data-output-owner]')
+    const dismiss = () => { pickerFrom.current = undefined; setPicking(false) }
+    root?.addEventListener('varia-dismiss-output', dismiss)
     const open = () => {
-      const active = windows.activeElement()
-      if (!(active instanceof HTMLElement && active.closest('[data-results-picker]'))) pickerFrom.current = active instanceof HTMLElement ? active : undefined
+      const active = pendingFocusedWindow()?.document.activeElement ?? windows.activeElement()
+      if (!isElement(active) || !active.closest('[data-results-picker]')) {
+        const owner = active?.closest('[data-output-owner]')?.getAttribute('data-output-owner') ?? active?.closest('[data-document-id]')?.getAttribute('data-document-id')
+        pickerFrom.current = isElement(active) && owner === tabId && active.ownerDocument === rootRef.current?.ownerDocument ? active : undefined
+      }
       setPicking(true)
     }
     if (pickerRequests.take(tabId)) open()
     const requests = pickerRequests.subscribe(requested => { if (requested === tabId && pickerRequests.take(tabId)) open() })
-    return () => requests.dispose()
-  }, [tabId])
+    return () => { requests.dispose(); root?.removeEventListener('varia-dismiss-output', dismiss) }
+  }, [tabId, visible])
   const pickerAnchor = () => foldRef.current === 'none' ? rootRef.current : overflowRef.current ?? rootRef.current?.querySelector<HTMLElement>('.rt-results')
   const closePicker = (restore: boolean) => {
     setPicking(false)
@@ -545,7 +561,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
         <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
         <SaveView tabId={tabId} entry={selected} name={spokenName(selected)} />
       </div>}
-      {picking && <ResultsPicker tab={tab} anchor={pickerAnchor} selected={summaryActive ? summaryEntryKey : selected?.key} onPick={pick} onClose={closePicker} />}
+      {picking && visible && <ResultsPicker tabId={tabId} tab={tab} anchor={pickerAnchor} selected={summaryActive ? summaryEntryKey : selected?.key} onPick={pick} onClose={closePicker} />}
     </div>
     {showViewRow && selected && <div className="rt-views">
       {statementGroups.length > 1 && (collapseStatements

@@ -361,6 +361,11 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
 
 ### Re-attaching to jobs
 
+**Open Results** and **Re-attach** in Job History take you to the query for the requested project and job.
+When a query holds a detached job alongside a different result, Varia explains where the job is held and
+keeps the current result in place. Automatic recovery and reconnect update the owning query quietly.
+Use **Output hidden** to check new messages and results. Cancelling a cost prompt leaves output as it was.
+
 Stopping or restarting the backend never cancels a BigQuery job; only Stop and a close that asks to cancel the job do. A
 Stop pressed while a restart waits for idle sessions to end reaches the backend being ended, if that backend holds the run. The backend and main:
 

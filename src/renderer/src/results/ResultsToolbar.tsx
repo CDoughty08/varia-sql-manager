@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSy
 import { createPortal } from 'react-dom'
 import type { CommandId } from '../../../shared/commands/catalog'
 import type { ViewSortMode } from '../../../shared/contracts'
+import { focusOutput } from '../contributions/output-focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled } from '../core/useCommand'
 import { observeResize, windows } from '../core/windows'
@@ -41,7 +42,8 @@ const searchModes: readonly { readonly mode: SearchMode; readonly label: string;
  * its text.
  */
 function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled?: boolean }) {
-  const { resultsSearch } = useWorkbench()
+  const workbench = useWorkbench()
+  const { resultsSearch } = workbench
   const search = useServiceSnapshot(resultsSearch)[tabId] ?? resultsSearch.of(tabId)
   const inputRef = useRef<HTMLInputElement>(null)
   const focus = search.focus
@@ -60,10 +62,8 @@ function ResultsSearchBox({ tabId, disabled = false }: { tabId: string; disabled
     if (action === 'next' || action === 'previous') { resultsSearch.step(tabId, action === 'next' ? 1 : -1); return }
     event.stopPropagation()
     if (action === 'clear') { resultsSearch.clear(tabId); return }
-    // Escape in an empty box goes back to the grid that last had the focus (the one F6 focuses), in the box's own window
-    // (a popped-out Results panel has its own document).
-    const grids = [...event.currentTarget.ownerDocument.querySelectorAll<HTMLElement>(`[data-result-grid][data-tab-id="${CSS.escape(tabId)}"]`)]
-    ;(grids.find(grid => grid.dataset.paneFocus === 'selected') ?? grids[0])?.focus()
+    // Escape returns to the same result as F6, even if its grid is outside the mounted stack.
+    focusOutput(workbench, tabId)
   }
   const count = searchCount(search, formatCount)
   const modeSpec = searchModes.find(choice => choice.mode === search.mode) ?? searchModes[0]
@@ -315,7 +315,8 @@ const popoverMargin = 8
  * navigable `role="menu"` popover anchored below the button (in the button's own window for popouts), returning focus to
  * the trigger on Escape or selection.
  */
-function ToolbarChoiceMenu<T extends string>({ label, icon, choices, current, defaultMode, first, foldClass, held = false, disabled = false, open, onOpenChange, onChoose }: {
+function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, current, defaultMode, first, foldClass, held = false, disabled = false, open, onOpenChange, onChoose }: {
+  readonly tabId: string
   readonly label: string
   readonly icon: 'whitespace' | 'symbol-ruler'
   readonly choices: readonly Choice<T>[]
@@ -397,10 +398,17 @@ function ToolbarChoiceMenu<T extends string>({ label, icon, choices, current, de
       openChangeRef.current(false)
     }
     const onBlur = () => openChangeRef.current(false)
+    const owner = trigger.closest('[data-output-owner]')
+    owner?.addEventListener('varia-dismiss-output', onBlur)
     const adoption = windows.onDidAdopt(() => { if (trigger.ownerDocument.body !== host) openChangeRef.current(false) })
     doc.addEventListener('pointerdown', onPointerDown, true)
     view?.addEventListener('blur', onBlur)
-    return () => { doc.removeEventListener('pointerdown', onPointerDown, true); view?.removeEventListener('blur', onBlur); adoption.dispose() }
+    return () => {
+      owner?.removeEventListener('varia-dismiss-output', onBlur)
+      doc.removeEventListener('pointerdown', onPointerDown, true)
+      view?.removeEventListener('blur', onBlur)
+      adoption.dispose()
+    }
   }, [open, host])
 
   const closeAndFocusTrigger = () => {
@@ -463,7 +471,7 @@ function ToolbarChoiceMenu<T extends string>({ label, icon, choices, current, de
       <Icon name={icon} />{nonDefault && <span>{activeChoice.label}</span>}
     </button>
     {effectiveOpen && host && createPortal(
-      <div ref={menuRef} id={menuId} className="results-choice-menu" role="menu" aria-label={label} style={place ?? { visibility: 'hidden' }} onKeyDown={onMenuKeyDown}>
+      <div ref={menuRef} data-output-owner={tabId} id={menuId} className="results-choice-menu" role="menu" aria-label={label} style={place ?? { visibility: 'hidden' }} onKeyDown={onMenuKeyDown}>
         <div className="results-choice-head" aria-hidden="true">{label}</div>
         {choices.map((choice, index) => {
           const checked = choice.mode === current
@@ -578,9 +586,9 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}`)
   return <div ref={fold} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown}>
     <ResultsSearchBox tabId={tabId} disabled={gridDisabled} />
-    <ToolbarChoiceMenu label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled}
+    <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled}
       open={openMenu === 'space'} onOpenChange={next => setOpenMenu(next ? 'space' : null)} onChoose={mode => choose(whitespaceChoices, whitespace, mode)} />
-    <ToolbarChoiceMenu label="Sort text by" icon="symbol-ruler" choices={sortTextChoices} current={sortText} defaultMode="value" first={false} foldClass="results-sort" held={sortHeld} disabled={gridDisabled}
+    <ToolbarChoiceMenu tabId={tabId} label="Sort text by" icon="symbol-ruler" choices={sortTextChoices} current={sortText} defaultMode="value" first={false} foldClass="results-sort" held={sortHeld} disabled={gridDisabled}
       open={openMenu === 'sort'} onOpenChange={next => setOpenMenu(next ? 'sort' : null)} onChoose={mode => choose(sortTextChoices, sortText, mode)} />
     <span className="results-divider results-show" aria-hidden="true" />
     {/* Icons only, so the toolbar folds as little as it can in a narrow pane (the Show group folds last). */}

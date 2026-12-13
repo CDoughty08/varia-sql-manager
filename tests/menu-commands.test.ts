@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { connectionInfo, connectionOptions, queryOutput, readyBackend, workbenchFixture } from './fixtures/workbench'
 import { deferred, TestEditor } from './fixtures/documents'
 import type { QueryResult, ResultColumn, VariaApi } from '../src/shared/contracts'
-import { revealFinishedOutput } from '../src/renderer/src/contributions/output'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { descriptor } from './fixtures/results'
 import { contextRecord } from '../src/shared/commands/context-keys'
@@ -77,69 +76,75 @@ describe('role-backed commands', () => {
   })
 })
 
-describe('results pane toggle', () => {
-  it('hides showing results and puts focus in the editor, or shows them, and is checked while they show', async () => {
-    const { commands, panes, host, documents, context } = setup()
+describe('query output commands', () => {
+  it('shows and hides just the targeted query, preserving unrelated focus and per-query check marks', async () => {
+    const { commands, documents, context, output } = setup()
     const editor = new FocusableEditor()
-    documents.create('SQLQuery1.sql', 'SELECT 1', 'master')
+    const first = documents.create('SQLQuery1.sql', 'SELECT 1', 'master')
+    const second = documents.create('SQLQuery2.sql', 'SELECT 2', 'master')
     const binding = documents.bindEditor(editor.asEditor())
     cleanups.push(() => binding.dispose())
     expect(context.getState().outputPaneVisible).toBe(false)
-    expect(commands.isToggled('view.toggleResultsPane')).toBe(false)
-    // The dock shows the output panels (see DockWorkspace's toggleOutput); showing them leaves focus where it is.
-    vi.mocked(host.toggleOutput).mockReturnValueOnce('shown')
     await commands.execute('view.toggleResultsPane', undefined, 'keybinding')
-    expect(host.toggleOutput).toHaveBeenCalledOnce()
-    expect(editor.focus).not.toHaveBeenCalled()
-    // Any output panel showing counts: here Messages, docked apart from Results.
-    panes.set({ explorer: true, editor: true, results: false, messages: true, plan: false, statistics: false })
     expect(context.getState().outputPaneVisible).toBe(true)
     expect(commands.isToggled('view.toggleResultsPane')).toBe(true)
-    await commands.execute('view.toggleResultsPane', undefined, 'keybinding')
-    expect(host.toggleOutput).toHaveBeenCalledTimes(2)
-    expect(editor.focus).toHaveBeenCalledOnce()
+    expect(commands.isToggled('view.toggleResultsPane', { tabId: first.id })).toBe(false)
+    expect(output.get(second.id)).toMatchObject({ shown: true, available: [] })
+    documents.activate(first.id)
+    expect(context.getState().outputPaneVisible).toBe(false)
+    await commands.execute('view.toggleResultsPane', { tabId: second.id }, 'toolbar')
+    expect(output.get(second.id).shown).toBe(false)
+    expect(documents.active?.id).toBe(first.id)
+    expect(editor.focus).not.toHaveBeenCalled()
   })
-  it('publishes pane visibility only when it changes', () => {
+  it('pins an implicit command before an observer changes the active query', async () => {
+    const { commands, documents, output } = setup()
+    const first = documents.create('left.sql', '', 'master')
+    const second = documents.create('right.sql', '', 'master')
+    const hook = commands.onWillExecute(() => documents.activate(first.id))
+    cleanups.push(() => hook.dispose())
+    expect(await commands.execute('window.results', undefined, 'menu')).toBe(true)
+    expect(output.get(first.id).shown).toBe(false)
+    expect(output.get(second.id).shown).toBe(true)
+  })
+  it('requires an open query, rejects stale targets and keeps positions while hidden', async () => {
+    const { commands, documents, output } = setup()
+    for (const id of ['window.results', 'window.messages', 'window.statistics', 'window.plan', 'window.switchPane', 'view.toggleResultsPane', 'view.toggleOutputPosition'] as const) {
+      expect(commands.isEnabled(id)).toBe(false)
+      expect(commands.unavailableReason(id)).toBe('Open a query first.')
+    }
+    const tab = documents.create('query.sql', '', 'master')
+    expect(commands.isEnabled('window.results', { tabId: 'closed' })).toBe(false)
+    expect(commands.isEnabled('window.plan')).toBe(false)
+    expect(commands.isEnabled('window.statistics')).toBe(false)
+    expect(commands.unavailableReason('window.plan')).toContain('Display Estimated Execution Plan')
+    expect(commands.unavailableReason('window.statistics')).toContain('Include Client Statistics')
+    expect(await commands.execute('query.includeClientStatistics', undefined, 'menu')).toBe(true)
+    expect(documents.active?.includeClientStatistics).toBe(true)
+    expect(output.get(tab.id).shown).toBe(false)
+    expect(await commands.execute('view.toggleOutputPosition', undefined, 'menu')).toBe(true)
+    expect(output.get(tab.id)).toMatchObject({ position: 'right', shown: false })
+    await commands.execute('window.messages', undefined, 'palette')
+    expect(output.get(tab.id)).toMatchObject({ position: 'right', shown: true, available: [] })
+    documents.openMultiQuery({ mode: 'cross', targets: [] })
+    expect(commands.isEnabled('view.toggleOutputPosition')).toBe(false)
+    expect(commands.unavailableReason('window.plan')).toContain('Cross-Engine')
+  })
+  it('publishes pane visibility only when it changes, including Explorer moving into a window', () => {
     const { panes } = setup()
     const listener = vi.fn()
     panes.subscribe(listener)
-    panes.set({ explorer: true, editor: true, results: false, messages: false, plan: false, statistics: false })
-    panes.set({ explorer: true, editor: true, results: false, messages: false, plan: false, statistics: false })
+    expect(panes.location('explorer')).toBe('closed')
+    const visible = { explorer: true, editor: true }
+    panes.set(visible, { explorer: 'grid', editor: 'grid' })
+    panes.set({ ...visible }, { explorer: 'grid', editor: 'grid' })
     expect(listener).toHaveBeenCalledOnce()
-    expect(panes.getSnapshot()).toEqual({ explorer: true, editor: true, results: false, messages: false, plan: false, statistics: false })
-  })
-  it('publishes which output panels share a group only when that changes, and sends a toolbar tab\'s choice to the dock', () => {
-    const { panes } = setup()
-    const listener = vi.fn(), visible = { explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false }
-    panes.peers.subscribe(listener)
-    const grouped = { results: ['results', 'messages', 'plan'], messages: ['results', 'messages', 'plan'], plan: ['results', 'messages', 'plan'], statistics: [] } as const
-    panes.set(visible, undefined, grouped)
-    panes.set(visible, undefined, { ...grouped })
-    expect(listener).toHaveBeenCalledOnce()
-    // Messages docked on its own: Results tabs between Results and Execution plan only.
-    panes.set(visible, undefined, { results: ['results', 'plan'], messages: ['messages'], plan: ['results', 'plan'], statistics: [] })
+    expect(panes.getSnapshot()).toEqual(visible)
+    panes.set(visible, { explorer: 'window', editor: 'grid' })
     expect(listener).toHaveBeenCalledTimes(2)
-    expect(panes.peers.getSnapshot().messages).toEqual(['messages'])
-    // Nothing is selected until the dock binds, and nothing after it lets go.
-    panes.select('plan')
-    const selector = vi.fn(), binding = panes.bindSelector(selector)
-    panes.select('plan')
-    binding.dispose()
-    panes.select('messages')
-    expect(selector.mock.calls).toEqual([['plan']])
-  })
-  it('keeps where each panel is, without notifying unless a panel moves into or out of a window', () => {
-    const { panes } = setup()
-    const listener = vi.fn()
-    panes.subscribe(listener)
-    expect(panes.location('results')).toBe('closed')
-    panes.set({ explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false }, { explorer: 'grid', editor: 'grid', results: 'grid', messages: 'grid', plan: 'grid', statistics: 'closed' })
-    panes.set({ explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false }, { explorer: 'grid', editor: 'grid', results: 'window', messages: 'grid', plan: 'grid', statistics: 'closed' })
-    expect([panes.location('explorer'), panes.location('results')]).toEqual(['grid', 'window'])
-    expect(listener).toHaveBeenCalledTimes(2)
-    // Visibility alone leaves the locations as they were.
-    panes.set({ explorer: true, editor: false, results: true, messages: false, plan: false, statistics: false })
-    expect(panes.location('results')).toBe('window')
+    expect(panes.location('explorer')).toBe('window')
+    panes.set({ explorer: true, editor: false })
+    expect(panes.location('explorer')).toBe('window')
   })
 })
 
@@ -263,39 +268,39 @@ describe('context menu commands', () => {
     expect(await commands.execute('file.revealInFolder', { tabId: saved.id }, 'menu')).toBe(false)
     expect(commands.getSnapshot().error).toBe('Could not run “File: Open Containing Folder”: This SQL file is no longer open. Use Save As to select a file.')
   })
-  it('moves to a new window, returns to the main window, and closes the panel whose tab the menu is for', async () => {
+  it('moves Explorer to a window, docks it back and closes either SQL panel by its tab', async () => {
     const { commands, host } = setup()
-    const tab = (pane: 'explorer' | 'messages'): CommandArgs => ({ target: { kind: 'dockTab', pane, popout: false } })
-    vi.mocked(host.paneLocation).mockImplementation(pane => pane === 'messages' ? 'window' : 'grid')
+    const tab = (pane: 'explorer' | 'editor'): CommandArgs => ({ target: { kind: 'dockTab', pane, popout: false } })
     const enabled = (args?: CommandArgs) => (['pane.moveToNewWindow', 'pane.moveToMainWindow', 'pane.close'] as const).filter(id => commands.isEnabled(id, args))
     expect(enabled(tab('explorer'))).toEqual(['pane.moveToNewWindow', 'pane.close'])
-    expect(enabled(tab('messages'))).toEqual(['pane.moveToMainWindow', 'pane.close'])
+    expect(enabled(tab('editor'))).toEqual(['pane.close'])
     expect(enabled()).toEqual([])
     await commands.execute('pane.moveToNewWindow', tab('explorer'), 'menu')
-    await commands.execute('pane.moveToMainWindow', tab('messages'), 'menu')
-    await commands.execute('pane.close', tab('messages'), 'menu')
-    expect([vi.mocked(host.movePaneToWindow).mock.calls, vi.mocked(host.movePaneToMainWindow).mock.calls, vi.mocked(host.closePane).mock.calls]).toEqual([[['explorer']], [['messages']], [['messages']]])
+    vi.mocked(host.paneLocation).mockImplementation(pane => pane === 'explorer' ? 'window' : 'grid')
+    expect(enabled(tab('explorer'))).toEqual(['pane.moveToMainWindow', 'pane.close'])
+    await commands.execute('pane.moveToMainWindow', tab('explorer'), 'menu')
+    await commands.execute('pane.close', tab('editor'), 'menu')
+    expect([vi.mocked(host.movePaneToWindow).mock.calls, vi.mocked(host.movePaneToMainWindow).mock.calls, vi.mocked(host.closePane).mock.calls]).toEqual([[['explorer']], [['explorer']], [['editor']]])
     vi.mocked(host.paneLocation).mockReturnValue('closed')
-    expect(enabled(tab('messages'))).toEqual([])
+    expect(enabled(tab('explorer'))).toEqual([])
   })
-  it('dock a panel at a side or as a tab beside another open panel, from its tab or its ⋯ button', async () => {
+  it('docks SQL panels together only when both are present', async () => {
     const { commands, host, menus } = setup()
-    const tab = (pane: 'explorer' | 'editor' | 'results' | 'messages'): CommandArgs => ({ target: { kind: 'dockTab', pane, popout: false } })
-    vi.mocked(host.paneLocation).mockImplementation(pane => pane === 'editor' || pane === 'plan' ? 'closed' : 'grid')
-    const ids = ['pane.dockLeft', 'pane.dockRight', 'pane.dockTop', 'pane.dockBottom', 'pane.tabWithExplorer', 'pane.tabWithEditor', 'pane.tabWithResults', 'pane.tabWithMessages', 'pane.tabWithPlan'] as const
+    const tab = (pane: 'explorer' | 'editor'): CommandArgs => ({ target: { kind: 'dockTab', pane, popout: false } })
+    vi.mocked(host.paneLocation).mockImplementation(pane => pane === 'editor' ? 'closed' : 'grid')
+    const ids = ['pane.dockLeft', 'pane.dockRight', 'pane.dockTop', 'pane.dockBottom', 'pane.tabWithExplorer', 'pane.tabWithEditor'] as const
     const enabled = (args?: CommandArgs) => ids.filter(id => commands.isEnabled(id, args))
-    // Never beside itself, and never beside a closed panel; a closed panel has nothing to move.
-    expect(enabled(tab('messages'))).toEqual(['pane.dockLeft', 'pane.dockRight', 'pane.dockTop', 'pane.dockBottom', 'pane.tabWithExplorer', 'pane.tabWithResults'])
+    expect(enabled(tab('explorer'))).toEqual(['pane.dockLeft', 'pane.dockRight', 'pane.dockTop', 'pane.dockBottom'])
     expect(enabled(tab('editor'))).toEqual([])
     expect(enabled()).toEqual([])
-    // The menu hides the Tab with item that would name the panel itself.
-    const titles = (pane: 'explorer' | 'results') => menus.resolve('dockTab.context', { kind: 'dockTab', pane, popout: false }).flatMap(item => item.kind === 'command' && item.id.startsWith('pane.tabWith') ? [item.title] : [])
-    expect(titles('explorer')).toEqual(['Tab with Query Editor', 'Tab with Results', 'Tab with Messages', 'Tab with Execution Plan'])
-    expect(titles('results')).toEqual(['Tab with Object Explorer', 'Tab with Query Editor', 'Tab with Messages', 'Tab with Execution Plan'])
+    vi.mocked(host.paneLocation).mockReturnValue('grid')
+    const titles = (pane: 'explorer' | 'editor') => menus.resolve('dockTab.context', { kind: 'dockTab', pane, popout: false }).flatMap(item => item.kind === 'command' && item.id.startsWith('pane.tabWith') ? [item.title] : [])
+    expect(titles('explorer')).toEqual(['Tab with Query Editor'])
+    expect(titles('editor')).toEqual(['Tab with Object Explorer'])
     await commands.execute('pane.dockRight', tab('explorer'), 'menu')
-    await commands.execute('pane.dockTop', tab('messages'), 'menu')
-    await commands.execute('pane.tabWithResults', tab('messages'), 'menu')
-    expect([vi.mocked(host.dockPaneAt).mock.calls, vi.mocked(host.tabPaneWith).mock.calls]).toEqual([[['explorer', 'right'], ['messages', 'top']], [['messages', 'results']]])
+    await commands.execute('pane.dockTop', tab('editor'), 'menu')
+    await commands.execute('pane.tabWithExplorer', tab('editor'), 'menu')
+    expect([vi.mocked(host.dockPaneAt).mock.calls, vi.mocked(host.tabPaneWith).mock.calls]).toEqual([[['explorer', 'right'], ['editor', 'top']], [['editor', 'explorer']]])
   })
   it('show and hide the tabs of panels alone in their group from Window › Panel Tabs, and remember it', async () => {
     const { commands, context, shellOptions, api } = setup()
@@ -623,8 +628,9 @@ describe('Query Output commands', () => {
     const tab = fixture.documents.create('SQLQuery1.sql', 'SELECT 1', 'master', 'server-a')
     fixture.api.execute.mockResolvedValueOnce({ ok: true, value })
     await fixture.queries.execute()
-    // The run's results are on screen, as the layout reports once the Results panel shows.
-    fixture.panes.set({ ...fixture.panes.getSnapshot(), results: true })
+    const unmountOutput = fixture.output.mount(tab.id, new EventTarget() as Document)
+    cleanups.push(unmountOutput)
+    fixture.output.show(tab.id, 'results')
     const doc = fakeDocument()
     /** The key of the run's result at `place`, which its grid carries and its targets name it by. */
     const key = (place = 0) => keyAt(fixture.results, tab.id, place)
@@ -633,8 +639,71 @@ describe('Query Output commands', () => {
     const on = (view: OutputView, options: { place?: number; selectedText?: string; text?: string } = {}): CommandArgs => ({ tabId: tab.id, target: {
       kind: 'output', tabId: tab.id, view, ...(view === 'grid' ? { entry: key(options.place) } : {}), selectedText: options.selectedText ?? '', element: element(view, options.place, options.text).dom
     } })
-    return { ...fixture, tab, doc, element, on, key, block }
+    return { ...fixture, tab, doc, element, on, key, block, unmountOutput }
   }
+  it.each([true, false])('preserves focus when switching views unless the focused control vanished (removed=%s)', async removed => {
+    const { commands, doc, tab, output } = await ran()
+    const previous = new FakeElement(doc, 'button')
+    const target = Object.assign(new FakeElement(doc, 'button', { attributes: { 'data-output-tab': 'messages', 'aria-selected': 'true' } }), { checkVisibility: () => true, offsetWidth: 64, offsetHeight: 20 })
+    const panel = new FakeElement(doc, 'section', { attributes: { 'data-output-owner': tab.id, 'data-output-panel': 'results' } }).append(target, previous)
+    cleanups.push(output.register(tab.id, panel.dom))
+    const active = vi.spyOn(windowTools.windows, 'activeElement').mockReturnValue(previous.dom)
+    const frames: (() => void)[] = []
+    const frame = vi.spyOn(windowTools, 'requestFrame').mockImplementation(callback => { frames.push(callback); return () => {} })
+    cleanups.push(() => { active.mockRestore(); frame.mockRestore() })
+    previous.focus()
+    expect(await commands.execute('window.messages', undefined, 'menu')).toBe(true)
+    panel.setAttribute('data-output-panel', 'messages')
+    if (removed) previous.blur()
+    while (frames.length) frames.shift()!()
+    expect(doc.activeElement).toBe(removed ? target : previous)
+  })
+  it.each(['ready', 'pending', 'gone', 'clipped'] as const)('F6 targets the last focused grid in a virtual stack (%s)', async state => {
+    const { commands, results, output, tab, doc, key } = await ran()
+    const frames: (() => void)[] = []
+    const frame = vi.spyOn(windowTools, 'requestFrame').mockImplementation(callback => { frames.push(callback); return () => {} })
+    const active = vi.spyOn(windowTools.windows, 'activeElement').mockReturnValue(null)
+    vi.stubGlobal('CSS', { escape: (key: string) => key })
+    cleanups.push(() => { frame.mockRestore(); active.mockRestore(); vi.unstubAllGlobals() })
+    const usable = (node: FakeElement) => Object.assign(node, { checkVisibility: () => true, offsetWidth: 100, offsetHeight: 20 })
+    const grid = (place: number) => {
+      const entry = results.currentEntry(tab.id, key(place))!
+      return usable(new FakeElement(doc, 'div', { attributes: {
+        'data-result-grid': '', 'data-result-entry': entry.key, 'data-result-generation': String(entry.handle.key.generation),
+        'data-result-id': String(entry.handle.key.resultId)
+      } }))
+    }
+    const selected = usable(new FakeElement(doc, 'button', { attributes: { 'data-output-tab': 'results', 'aria-selected': 'true' } }))
+    const hide = usable(new FakeElement(doc, 'button', { attributes: { 'data-output-hide': '' } }))
+    const first = grid(0), second = grid(1)
+    const stack = new FakeElement(doc, 'div', { className: 'rs-stack' }).append(first)
+    const panel = new FakeElement(doc, 'section', { attributes: { 'data-output-owner': tab.id, 'data-output-panel': 'results' } }).append(selected, hide, stack)
+    cleanups.push(output.register(tab.id, panel.dom))
+    if (state === 'ready') stack.append(second)
+    if (state === 'clipped') selected.offsetHeight = second.offsetHeight = 0
+    results.focusEntry(tab.id, key(1))
+    expect(await commands.execute('window.switchPane', undefined, 'keybinding')).toBe(true)
+    expect(stackReveals.take(tab.id)).toBe(key(1))
+    if (state === 'gone') results.removeEntry(tab.id, key(1))
+    if (state === 'pending' || state === 'clipped') stack.append(second)
+    while (frames.length) frames.shift()!()
+    expect(first.focusCalls).toBe(0)
+    expect(doc.activeElement).toBe(state === 'clipped' ? hide : state === 'gone' ? selected : second)
+  })
+  it.each(['window.switchPane', 'view.toggleResultsPane'] as const)('%s returns focus from a query-owned portal to its editor', async id => {
+    const { documents, commands, tab, output, doc } = await ran()
+    const portal = new FakeElement(doc, 'input', { attributes: { 'data-output-owner': tab.id } })
+    const active = vi.spyOn(windowTools.windows, 'activeElement').mockReturnValue(portal.dom)
+    const container = Object.assign(new FakeElement(doc, 'div'), { checkVisibility: () => true, offsetWidth: 120, offsetHeight: 24 })
+    const editor = Object.assign(new TestEditor(), { getContainerDomNode: () => container.dom })
+    const view = vi.spyOn(documents, 'editorOf').mockReturnValue(editor.asEditor())
+    const focus = vi.spyOn(documents, 'focusActive').mockImplementation(() => {})
+    cleanups.push(() => { active.mockRestore(); view.mockRestore(); focus.mockRestore() })
+    expect(await commands.execute(id, undefined, 'keybinding')).toBe(true)
+    expect(focus).toHaveBeenCalledOnce()
+    expect(view).toHaveBeenCalledWith(tab.id)
+    expect(output.get(tab.id).shown).toBe(id === 'window.switchPane')
+  })
   /** The toolbar's overflow menu and a grid menu opened on the same result. */
   function capture(results: ReturnType<typeof setup>['results'], tabId: string) {
     const queryId = results.getSnapshot()[tabId].queryId
@@ -649,7 +718,7 @@ describe('Query Output commands', () => {
     return { tools, grid: argsFor(outputTarget(grid.dom)!) }
   }
   it.each(['tools', 'grid'] as const)('keeps the %s menu on the original result when another grid or query gets focus', async origin => {
-    const { commands, documents, results, tab, key, pivot, compare } = await ran()
+    const { commands, documents, results, tab, key, pivot, compare, unmountOutput } = await ran()
     const first = key(0), second = key(1)
     results.focusEntry(tab.id, first)
     const args = capture(results, tab.id)[origin]
@@ -661,6 +730,9 @@ describe('Query Output commands', () => {
     const other = documents.create('Other.sql', 'SELECT 2', 'master', 'server-b')
     results.begin(other.id, 'other')
     results.finish(other.id, 'other', { summary: { ...queryOutput, resultSets: [descriptor(10)] } })
+    // Another query can be active beside this one. Compare needs its own Results view on screen.
+    expect(commands.isEnabled('output.compare', args)).toBe(true)
+    unmountOutput()
     expect(commands.isEnabled('output.compare', args)).toBe(false)
     expect(await commands.execute('output.transpose', args, 'menu')).toBe(true)
     expect(results.orientation(tab.id, first).transposed).toBe(true)
@@ -691,7 +763,8 @@ describe('Query Output commands', () => {
       targets: targets.map((target, index) => ({ ...target, status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: 0, elapsedMs: 1, resultSetIds: [index + 1] })),
       resultSets: targets.map((target, index) => ({ ...(windowedBigQuery && index === 1 ? windowed(2) : descriptor(index + 1)), targetKey: target.targetKey, statementSlot: 0 }))
     } })
-    f.panes.set({ ...f.panes.getSnapshot(), results: true })
+    cleanups.push(f.output.mount(tab.id, new EventTarget() as Document))
+    f.output.show(tab.id, 'results')
     return { ...f, tab, queryId, key: (place: number) => keyAt(f.results, tab.id, place) }
   }
   it('keeps Compare on the default Summary pair and never redirects a Summary menu to a newly focused grid', async () => {
@@ -1020,7 +1093,7 @@ describe('Query Output commands', () => {
     expect(commands.isEnabled('output.copy', stale)).toBe(false)
   })
   it('Pivot acts on a group from the menu, the palette and a key and never makes a pivot of a Pivot, and is off for comparisons, plan sets and Peek grids', async () => {
-    const { commands, results, resultClient, pivot, compare, panes, tab, on, key, element } = await ran('win32', { ...queryOutput, resultSets: [descriptor(1), descriptor(2, { index: 1 }), descriptor(3, { index: 2, kind: 'executionPlan' })] })
+    const { commands, results, resultClient, pivot, compare, output, tab, on, key, element } = await ran('win32', { ...queryOutput, resultSets: [descriptor(1), descriptor(2, { index: 1 }), descriptor(3, { index: 2, kind: 'executionPlan' })] })
     const builder = () => pivot.getSnapshot().tabs[tab.id]
     const build = async () => { pivot.setDraft(tab.id, { rows: [0], values: [{ aggregate: 'count' }] }); await pivot.run(tab.id) }
     const pivots = () => results.getSnapshot()[tab.id].sets.filter(set => set.descriptor.kind === 'pivot')
@@ -1083,9 +1156,9 @@ describe('Query Output commands', () => {
     // It is a popover, not the builder's slot: the builder stays open.
     expect(builder().open).toBe(true)
     // Drawn in the Results panel, it is not offered while that panel is hidden.
-    panes.set({ ...panes.getSnapshot(), results: false })
+    output.hide(tab.id)
     expect(commands.isEnabled('output.compare', on('grid', { place: 0 }))).toBe(false)
-    panes.set({ ...panes.getSnapshot(), results: true })
+    output.show(tab.id, 'results')
     // The toolbar passes its button as the anchor, so the popover is drawn under it.
     active.mockReturnValue(element('grid', 0).dom)
     expect(await commands.execute('output.compare', { tabId: tab.id, anchor: {} as Element }, 'toolbar')).toBe(true)
@@ -1276,18 +1349,15 @@ describe('Query Output commands', () => {
     f.api.execute.mockReturnValueOnce(pending.promise)
     const run = f.queries.execute(tab.id)
     const queryId = f.queries.getSnapshot()[tab.id].running!.queryId
-    const reveal = vi.fn()
-    const listener = f.events.subscribe(event => {
-      if (event.type === 'query.finished') revealFinishedOutput(f, event.tabId, event.queryId, reveal)
-    })
-    cleanups.push(() => listener.dispose())
+    f.output.hide(tab.id)
+    const reveal = vi.spyOn(f.output, 'show')
     const reportJob = () => f.resultClient.emit(queryId, { type: 'query.job', project: 'example-project', jobId: 'job_1', state: 'running', transaction: 'none', auxiliary: false })
     const finish = async (value: QueryResult = queryOutput) => { pending.resolve({ ok: true, value }); await run }
     return { ...f, tab, queryId, reportJob, finish, prompt, confirmRunningJob, reveal }
   }
   it.each(['proceed', 'leave'] as const)('closes a running BigQuery job from hidden output before the first set (%s)', async choice => {
     const f = runningJob()
-    expect(f.panes.outputShowing()).toBe(false)
+    expect(f.output.get(f.tab.id).shown).toBe(false)
     expect(f.commands.isEnabled('output.closeResults')).toBe(false)
     f.reportJob()
     expect(f.commands.isEnabled('output.closeResults')).toBe(true)
@@ -1301,9 +1371,9 @@ describe('Query Output commands', () => {
     expect(f.api.cancel.mock.calls).toEqual([choice === 'leave' ? [f.queryId, { detach: true }] : [f.queryId]])
     expect(f.results.getSnapshot()[f.tab.id]).toMatchObject({ queryId: f.queryId, status: 'closed', view: 'results' })
     expect(f.reveal).not.toHaveBeenCalled()
-    expect(f.panes.outputShowing()).toBe(false)
+    expect(f.output.get(f.tab.id).shown).toBe(false)
   })
-  it.each(['leave', 'cancel', 'failed', 'selection', 'input', 'replacement'] as const)('defers a finish during Close Results and replays only a current, unclosed result (%s)', async action => {
+  it.each(['leave', 'cancel', 'failed', 'selection', 'hide', 'input', 'replacement'] as const)('defers a finish during Close Results and replays only a current, unclosed result (%s)', async action => {
     const f = runningJob()
     f.reportJob()
     const cancellation = deferred<Awaited<ReturnType<VariaApi['cancel']>>>()
@@ -1314,6 +1384,7 @@ describe('Query Output commands', () => {
     expect(f.results.getSnapshot()[f.tab.id].status).toBe('completed')
     expect(f.reveal).not.toHaveBeenCalled()
     expect(f.commands.isEnabled('output.closeResults')).toBe(false)
+    if (action === 'hide') f.output.hide(f.tab.id)
     if (action === 'selection') f.results.setView(f.tab.id, 'messages')
     if (action === 'input') {
       const revision = vi.spyOn(windowTools.windows, 'inputRevision', 'get').mockReturnValue(windowTools.windows.inputRevision + 1)
@@ -1331,7 +1402,7 @@ describe('Query Output commands', () => {
     await closing
     expect(f.api.cancel).toHaveBeenCalledTimes(action === 'failed' ? 1 : 0)
     expect(f.results.getSnapshot()[f.tab.id].status).toBe(action === 'leave' ? 'closed' : 'completed')
-    expect(f.reveal).toHaveBeenCalledTimes(action === 'cancel' || action === 'failed' ? 1 : 0)
+    expect(f.reveal).toHaveBeenCalledTimes(action === 'cancel' || action === 'failed' || action === 'input' ? 1 : 0)
   })
   it('refuses a Messages menu opened on a previous run, even when its log element was reused', async () => {
     const f = await ran()
@@ -1353,9 +1424,11 @@ describe('Query Output commands', () => {
     for (const move of [false, true]) {
       const f = runningJob(), doc = fakeDocument()
       f.reportJob()
-      const tab = new FakeElement(doc, 'button', { attributes: { role: 'tab', 'data-output-tab': 'results' } })
+      const tab = Object.assign(new FakeElement(doc, 'button', { attributes: { role: 'tab', 'data-output-tab': 'results', 'aria-selected': 'true' } }), { checkVisibility: () => true, offsetWidth: 64, offsetHeight: 20 })
       const button = new FakeElement(doc, 'button')
-      new FakeElement(doc, 'section', { className: 'output-panel', attributes: { 'data-tab-id': f.tab.id, 'data-output-panel': 'results' } }).append(tab, button)
+      const panel = new FakeElement(doc, 'section', { attributes: { 'data-output-owner': f.tab.id, 'data-tab-id': f.tab.id, 'data-output-panel': 'results' } }).append(tab, button)
+      cleanups.push(f.output.mount(f.tab.id, new EventTarget() as Document), f.output.register(f.tab.id, panel.dom))
+      f.output.show(f.tab.id)
       active.mockReturnValue(button.dom)
       const closing = f.commands.execute('output.closeResults', { tabId: f.tab.id }, 'toolbar')
       if (move) active.mockReturnValue(new FakeElement(doc, 'input').dom)
@@ -1393,51 +1466,51 @@ describe('Query Output commands', () => {
     expect(f.results.getSnapshot()[f.tab.id].status).toBe('running')
     expect(f.results.getSnapshot().peek.status).toBe('completed')
     expect(focus).not.toHaveBeenCalled()
-    expect(f.panes.outputShowing()).toBe(false)
+    expect(f.output.get(f.tab.id).shown).toBe(false)
     await f.finish()
-    expect(f.reveal).not.toHaveBeenCalled()
+    expect(f.reveal).toHaveBeenCalledOnce()
+    expect(f.output.get(f.tab.id).shown).toBe(true)
+    expect(f.output.get(other.id).shown).toBe(false)
+    expect(f.documents.active?.id).toBe(other.id)
   })
-  it('returns focus to the surviving output tab in the output\'s own window when its toolbar closes results', async () => {
-    const { commands, doc, element, tab } = await ran()
-    const resultsTab = new FakeElement(doc, 'button', { attributes: { role: 'tab', 'data-output-tab': 'results' } })
+  it('returns focus to the surviving Results tab of the owning output after close', async () => {
+    const { commands, doc, element, tab, output } = await ran()
+    const resultsTab = Object.assign(new FakeElement(doc, 'button', { attributes: { role: 'tab', 'data-output-tab': 'results', 'aria-selected': 'true' } }), { checkVisibility: () => true, offsetWidth: 64, offsetHeight: 20 })
     const button = new FakeElement(doc, 'button')
-    const panel = new FakeElement(doc, 'section', { className: 'output-panel', attributes: { 'data-tab-id': tab.id, 'data-output-panel': 'results' } })
-      .append(resultsTab, new FakeElement(doc, 'div', { className: 'output-toolbar' }).append(button), element('grid'))
+    const panel = new FakeElement(doc, 'section', { attributes: { 'data-output-owner': tab.id, 'data-output-panel': 'results' } })
+      .append(resultsTab, new FakeElement(doc, 'div').append(button), element('grid'))
+    cleanups.push(output.register(tab.id, panel.dom))
     const active = vi.spyOn(windowTools.windows, 'activeElement').mockReturnValue(button.dom)
     cleanups.push(() => active.mockRestore())
     expect(await commands.execute('output.closeResults', { tabId: tab.id }, 'toolbar')).toBe(true)
     expect(resultsTab.focusCalls).toBe(1)
     expect(doc.activeElement).toBe(resultsTab)
-    expect(panel.contains(resultsTab)).toBe(true)
   })
-  it('focuses the surviving Results tab after Messages switches panels, unless later input or another run takes over', async () => {
+  it.each(['none', 'input', 'activation', 'run', 'move'] as const)('waits for Results to mount and yields deferred focus after %s', async cancel => {
     const frames: (() => void)[] = []
     const frame = vi.spyOn(windowTools, 'requestFrame').mockImplementation(callback => { frames.push(callback); return () => {} })
-    const active = vi.spyOn(windowTools.windows, 'activeElement'), activeDocument = vi.spyOn(windowTools.windows, 'activeDocument')
-    cleanups.push(() => { frame.mockRestore(); active.mockRestore(); activeDocument.mockRestore() })
-    for (const cancel of ['none', 'input', 'focus', 'run'] as const) {
-      const { commands, doc, tab, on, panes, results } = await ran()
-      const body = new FakeElement(doc, 'body'), oldTab = new FakeElement(doc, 'button', { attributes: { role: 'tab', 'data-output-tab': 'results' } })
-      new FakeElement(doc, 'section', { className: 'output-panel', attributes: { 'data-tab-id': tab.id, 'data-output-panel': 'messages' } }).append(oldTab)
-      const target = Object.assign(new FakeElement(doc, 'button', { attributes: { role: 'tab', 'data-output-tab': 'results' } }), { checkVisibility: () => true })
-      new FakeElement(doc, 'section', { className: 'output-panel', attributes: { 'data-tab-id': tab.id, 'data-output-panel': 'results' } }).append(target)
-      const listeners = new Map<string, () => void>()
-      Object.assign(doc, { body, querySelector: () => target.dom,
-        addEventListener: (type: string, listener: () => void) => listeners.set(type, listener), removeEventListener: (type: string) => listeners.delete(type) })
-      active.mockImplementation(() => doc.activeElement?.dom ?? null)
-      activeDocument.mockReturnValue(doc as unknown as Document)
-      oldTab.focus()
-      const selector = panes.bindSelector(() => { oldTab.isConnected = false; doc.activeElement = body })
-      cleanups.push(() => selector.dispose())
-      expect(await commands.execute('output.closeResults', on('messages'), 'menu')).toBe(true)
-      expect(results.getSnapshot()[tab.id].status).toBe('closed')
-      if (cancel === 'input') listeners.get('pointerdown')?.()
-      if (cancel === 'focus') { new FakeElement(doc, 'input').focus(); listeners.get('focusin')?.(); doc.activeElement = body }
-      if (cancel === 'run') results.begin(tab.id, 'later-run')
-      frames.shift()!()
-      expect(target.focusCalls, cancel).toBe(cancel === 'none' ? 1 : 0)
-      expect(listeners.size, cancel).toBe(0)
+    const active = vi.spyOn(windowTools.windows, 'activeElement')
+    cleanups.push(() => { frame.mockRestore(); active.mockRestore() })
+    const { commands, doc, tab, on, output, results, documents, editorGroups } = await ran()
+    output.show(tab.id, 'messages')
+    const target = Object.assign(new FakeElement(doc, 'button', { attributes: { 'data-output-tab': 'results', 'aria-selected': 'true' } }), { checkVisibility: () => true, offsetWidth: 64, offsetHeight: 20 })
+    const oldTab = new FakeElement(doc, 'button')
+    const panel = new FakeElement(doc, 'section', { attributes: { 'data-output-owner': tab.id, 'data-output-panel': 'messages' } }).append(oldTab, target)
+    cleanups.push(output.register(tab.id, panel.dom))
+    active.mockReturnValue(oldTab.dom)
+    expect(await commands.execute('output.closeResults', on('messages'), 'menu')).toBe(true)
+    expect(results.getSnapshot()[tab.id].status).toBe('closed')
+    panel.setAttribute('data-output-panel', 'results')
+    if (cancel === 'input') {
+      const revision = vi.spyOn(windowTools.windows, 'inputRevision', 'get').mockReturnValue(windowTools.windows.inputRevision + 1)
+      cleanups.push(() => revision.mockRestore())
     }
+    if (cancel === 'activation') documents.newQuery()
+    if (cancel === 'run') results.begin(tab.id, 'later-run')
+    if (cancel === 'move') editorGroups.update({ groups: [{ id: 'g2', active: tab.id, documents: [tab.id] }], activeGroup: 'g2' })
+    frames.shift()!()
+    expect(target.focusCalls).toBe(cancel === 'none' ? 1 : 0)
+    expect(frames).toEqual([])
   })
   it('open an XML, JSON or plan value from a click or Enter in a new tab, and focus the editor there', async () => {
     const columns: ResultColumn[] = [{ name: 'Id', dataType: 'int', wire: 'text', nullable: false }, { name: 'XML_F52E2B61-18A1-11d1-B105-00805F49916B', dataType: 'ntext', wire: 'text', role: 'xml', nullable: true }]

@@ -521,17 +521,18 @@ try {
   // in a shown window, where the hidden menu's accelerators work.
   await page.evaluate(() => { window.variaSentinel = 42 })
   await typeSql('SELECT 2;')
-  // In a group of output panels only, Results shows no dock tab (its toolbar tabs between them); its ⋯ button shows while it does.
-  const outputTab = paneTab(page, 'results'), outputButton = paneMenuButton(page, 'results')
-  await expect(outputButton).toBeVisible()
-  await expect(outputTab).toBeHidden()
+  const queryOutput = outputPane(page)
+  await expect(queryOutput).toHaveCount(0)
+  await expect.poll(() => nativeItem('view.toggleResultsPane')).toMatchObject({ checked: false })
+  await page.keyboard.press('Control+R')
+  await expect(queryOutput).toBeVisible()
   await expect.poll(() => nativeItem('view.toggleResultsPane')).toMatchObject({ checked: true })
   await page.keyboard.press('Control+R')
-  await expect(outputButton).toBeHidden()
+  await expect(queryOutput).toBeHidden()
   await expect(textbox()).toBeFocused()
   await expect.poll(() => nativeItem('view.toggleResultsPane')).toMatchObject({ checked: false })
   await page.keyboard.press('Control+R')
-  await expect(outputButton).toBeVisible()
+  await expect(queryOutput).toBeVisible()
   await page.keyboard.press('Control+Shift+R')
   await expect(warningBanner(page)).toHaveText('Connect this query before refreshing its IntelliSense cache.')
   await warningBanner(page).getByRole('button', { name: 'Dismiss notification', exact: true }).click()
@@ -543,9 +544,9 @@ try {
   await expect(showResults).toHaveAttribute('aria-checked', 'true')
   await expect(showResults).toContainText('Ctrl+R')
   await showResults.click()
-  await expect(outputButton).toBeHidden()
+  await expect(queryOutput).toBeHidden()
   await page.keyboard.press('Control+R')
-  await expect(outputButton).toBeVisible()
+  await expect(queryOutput).toBeVisible()
   expect((await page.evaluate(() => window.varia.health())).ok).toBe(true)
   expect(await page.evaluate(() => window.variaSentinel)).toBe(42)
   expect(await application.evaluate(() => globalThis.variaReloadPrompts)).toBe(0)
@@ -657,34 +658,34 @@ try {
   // 9. A panel's ⋯ button opens its menu: the moves that replaced the "Move…" list, Move into New Window, Close, and Panel Tabs. A click
   // opens it as a pointer menu (no item active, access keys not underlined); Enter opens it with its first item focused
   // and access keys shown, and Escape returns to the button. The button says whether its menu is open.
-  const panelMenu = menu('Panel tab')
-  await expect(outputButton).toHaveAttribute('aria-expanded', 'false')
-  await outputButton.click()
-  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Tab with Query Editor', 'Tab with Messages', 'Tab with Execution Plan', 'Move into New Window', 'Close', 'Show Panel Tabs'])
-  await expect(outputButton).toHaveAttribute('aria-expanded', 'true')
+  const panelMenu = menu('Panel tab'), editorButton = paneMenuButton(page, 'editor'), explorerTab = paneTab(page, 'explorer')
+  await expect(editorButton).toHaveAttribute('aria-expanded', 'false')
+  await editorButton.click()
+  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Close', 'Show Panel Tabs'])
+  await expect(editorButton).toHaveAttribute('aria-expanded', 'true')
   await expect(activeMenuItem(page)).toHaveCount(0)
   await expect(page.locator(part.menuLayer)).toHaveAttribute('data-mnemonics', 'hidden')
   await page.keyboard.press('Escape')
   await expect(panelMenu).toHaveCount(0)
-  await expect(outputButton).toHaveAttribute('aria-expanded', 'false')
-  await outputButton.focus()
+  await expect(editorButton).toHaveAttribute('aria-expanded', 'false')
+  await editorButton.focus()
   await page.keyboard.press('Enter')
   await expect(panelMenu.getByRole('menuitem', { name: 'Dock Left', exact: true })).toBeFocused()
   await expect(page.locator(part.menuLayer)).toHaveAttribute('data-mnemonics', 'visible')
-  await expect(outputButton).toHaveAttribute('aria-expanded', 'true')
+  await expect(editorButton).toHaveAttribute('aria-expanded', 'true')
   await page.keyboard.press('Escape')
-  await expect(outputButton).toBeFocused()
+  await expect(editorButton).toBeFocused()
   // Show Panel Tabs brings the dock tabs back, and stays on for the rest of the suite. Panel tab menus replace
   // Dockview's: dock moves, tabbing, popout, then Close, by mouse and keyboard. Dockview moves the tab as it lays out each change, so
   // right-clicks on it keep Playwright's checks: one without them can land on the editor.
-  await outputButton.click()
+  await editorButton.click()
   await panelMenu.getByRole('menuitemcheckbox', { name: 'Show Panel Tabs', exact: true }).click()
-  await expect(outputTab).toBeVisible()
+  await expect(explorerTab).toBeVisible()
   await expect.poll(() => nativeItem('window.togglePanelTabs')).toMatchObject({ checked: true })
-  const rightClickOutputTab = () => outputTab.click({ button: 'right' })
-  await rightClickOutputTab()
-  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Object Explorer', 'Tab with Query Editor', 'Tab with Messages', 'Tab with Execution Plan', 'Move into New Window', 'Close', 'Show Panel Tabs'])
-  // The tab's outline shows on every side, although the output tab has splitters above it and to its left.
+  const rightClickExplorerTab = () => explorerTab.click({ button: 'right' })
+  await rightClickExplorerTab()
+  await expect.poll(() => menuItemNames(panelMenu)).toEqual(['Dock Left', 'Dock Right', 'Dock Top', 'Dock Bottom', 'Tab with Query Editor', 'Move into New Window', 'Close', 'Show Panel Tabs'])
+  // Check the tab outline all the way around, including edges near sashes.
   const outlineShows = async () => page.locator('.dv-tab[data-menu-target]').evaluate((tab, menuBox) => {
     const box = tab.getBoundingClientRect(), style = getComputedStyle(tab), inset = -parseFloat(style.outlineOffset) - parseFloat(style.outlineWidth) + 0.5
     // A quarter of the way along each edge. The menu opens at the tab's center, below the pointer or, with no room below,
@@ -694,8 +695,7 @@ try {
     return style.outlineStyle !== 'none' && edges.every(([x, y]) => tab.contains(document.elementFromPoint(x, y)))
   }, await panelMenu.boundingBox())
   expect(await outlineShows()).toBe(true)
-  // Again in the smallest window (1024x700, as on a 1024x768 display), where the nine items have no room below the
-  // tab's center and the menu opens above it, over the tab's upper right.
+  // Dock Explorer at the bottom to exercise the menu opening above the tab on small screens.
   const contentSize = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())
   const resizeTo = async ([width, height]) => {
     const apply = () => application.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
@@ -709,8 +709,10 @@ try {
   }
   await page.keyboard.press('Escape')
   await expect(panelMenu).toHaveCount(0)
+  await rightClickExplorerTab()
+  await panelMenu.getByRole('menuitem', { name: 'Dock Bottom', exact: true }).click()
   await resizeTo([1024, 700])
-  await rightClickOutputTab()
+  await rightClickExplorerTab()
   await expect(panelMenu).toBeVisible()
   const smallTab = await page.locator('.dv-tab[data-menu-target]').boundingBox(), aboveTab = await panelMenu.boundingBox()
   expect(aboveTab.y + aboveTab.height).toBeLessThanOrEqual(smallTab.y + smallTab.height / 2 + 1)
@@ -718,25 +720,27 @@ try {
   await page.keyboard.press('Escape')
   await expect(panelMenu).toHaveCount(0)
   await resizeTo(contentSize)
-  await rightClickOutputTab()
+  await rightClickExplorerTab()
   await panelMenu.getByRole('menuitem', { name: 'Dock Right', exact: true }).click()
-  await expect(page.locator('.dv-groupview').filter({ has: outputTab }).locator('[data-pane-tab]')).toHaveCount(1)
-  await rightClickOutputTab()
-  await panelMenu.getByRole('menuitem', { name: 'Tab with Messages', exact: true }).click()
-  await expect(page.locator('.dv-groupview').filter({ has: outputTab }).locator('[data-pane-tab]')).toHaveCount(3)
+  await expect(page.locator('.dv-groupview').filter({ has: explorerTab }).locator('[data-pane-tab]')).toHaveCount(1)
+  await rightClickExplorerTab()
+  await panelMenu.getByRole('menuitem', { name: 'Tab with Query Editor', exact: true }).click()
+  await expect(page.locator('.dv-groupview').filter({ has: explorerTab }).locator('[data-pane-tab]')).toHaveCount(2)
   await settle()
-  const outputDockTab = page.locator('.dv-tab').filter({ has: outputTab })
-  await outputDockTab.focus()
+  const explorerDockTab = page.locator('.dv-tab').filter({ has: explorerTab })
+  await explorerDockTab.focus()
   await page.keyboard.press('Shift+F10')
   await expect(panelMenu.getByRole('menuitem', { name: 'Dock Left', exact: true })).toBeFocused()
-  await expect(outputDockTab).toHaveAttribute('data-menu-target', '')
+  await expect(explorerDockTab).toHaveAttribute('data-menu-target', '')
   await page.keyboard.press('Escape')
-  await expect(outputDockTab).toBeFocused()
-  await rightClickOutputTab()
+  await expect(explorerDockTab).toBeFocused()
+  await rightClickExplorerTab()
   await panelMenu.getByRole('menuitem', { name: 'Close', exact: true }).click()
-  await expect(outputTab).toHaveCount(0)
-  await choose('Window', 'Results')
-  await expect(outputTab).toBeVisible()
+  await expect(explorerTab).toHaveCount(0)
+  await choose('Window', 'Object Explorer')
+  await expect(explorerTab).toBeVisible()
+  await rightClickExplorerTab()
+  await panelMenu.getByRole('menuitem', { name: 'Dock Left', exact: true }).click()
   await settle()
   expect(await page.locator('.dv-context-menu').count()).toBe(0)
   console.log('Menus checks: panel ⋯ buttons and panel tab menus move, tab, and close panels, and show the tabs; a panel tab is outlined on every side under its menu, also when the menu opens above it in a 1024x700 window.')
@@ -792,6 +796,8 @@ try {
   await dialogClosed(connectWin, 'Connect')
   console.log('Menus checks: text field menus in a dialog, by mouse and Shift+F10, with password fields kept from the clipboard.')
 
+  // Dock Left can inherit a large fraction of the workspace. Restore both query tabs' click targets.
+  await choose('Window', 'Reset Window Layout')
   // 11. At the smallest window size, a menu opened near the bottom right corner flips to stay inside the window, as do
   // its submenus; scrolling outside it, resizing, losing focus, and clicking elsewhere close it.
   const setContentSize = (width, height) => application.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height), { width, height })
@@ -802,9 +808,9 @@ try {
     return dims
   }, { timeout: 15000 }).toEqual([1024, 700])
   await textbox().focus()
-  // Without the results the editor reaches the bottom of the window.
-  await page.keyboard.press('Control+R')
-  await expect(outputTab).toHaveCount(0)
+  // Expand the current query editor to the bottom of the window.
+  if (await queryOutput.isVisible()) await page.keyboard.press('Control+R')
+  await expect(queryOutput).toHaveCount(0)
   const editorArea = () => page.locator('.monaco-editor .overflow-guard').boundingBox()
   // Dockview and Monaco follow the new size on later frames, which come once a second in the hidden window; on a
   // 1024-pixel screen the window was already that wide, so the editor's height shows when the layout has caught up.
@@ -830,7 +836,10 @@ try {
   expect(submenu.x + submenu.width).toBeLessThanOrEqual(1024)
   expect(submenu.y + submenu.height).toBeLessThanOrEqual(700)
   const reopen = async () => { await page.mouse.click(text.x + 120, text.y + 40, { button: 'right' }); await expect(editorMenu).toBeVisible() }
-  await page.mouse.move(text.x + 60, text.y + 60)
+  // A narrow editor can lie completely behind its menu. Scroll in exposed space above both menus.
+  const outside = { x: 30, y: 65 }
+  expect(await page.evaluate(({ x, y }) => !document.elementFromPoint(x, y)?.closest('[role="menu"]'), outside)).toBe(true)
+  await page.mouse.move(outside.x, outside.y)
   await page.mouse.wheel(0, 120)
   await expect(openMenus()).toHaveCount(0)
   await reopen()
@@ -842,6 +851,7 @@ try {
   await expect(openMenus()).toHaveCount(0)
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await choose('File', 'New Query')
+  await expect.poll(() => documentTabFullyShown(tabs().first())).toBe(true)
   await reopen()
   await tabs().first().click()
   await expect(openMenus()).toHaveCount(0)
@@ -1045,7 +1055,7 @@ try {
   const outputLabels = () => menuItemNames(outputMenu)
   await expect(grid).toContainText('n3')
   // The grid is a named ARIA grid, so screen readers announce its place and size.
-  await expect(page.getByRole('grid', { name: 'Result 1 of 1, 3 rows, 3 columns', exact: true })).toBeVisible()
+  await expect(queryOutput.getByRole('grid', { name: 'Result 1 of 1, 3 rows, 3 columns', exact: true })).toBeVisible()
   // Earlier steps shrank the window, so the output panel may be short. Every row must show: Playwright scrolls a cell
   // into view before pressing it, and that scroll would close a menu the press had just opened.
   await enlargeOutput(output)
@@ -1113,7 +1123,7 @@ try {
   // Messages: no Copy with Headers; Select All selects only the messages, which Copy then copies.
   await outputView(page, /^Messages/).click()
   const messages = messagesOf(page)
-  await expect(page.getByRole('log', { name: 'Messages', exact: true })).toBeVisible()
+  await expect(messages).toBeVisible()
   await messages.locator('.view-line').first().click({ button: 'right', force: true })
   expect(await outputLabels()).toEqual(['Copy', 'Select All', 'Close Results'])
   await expect(outputMenu.getByRole('menuitem', { name: 'Copy', exact: true })).toHaveAttribute('aria-disabled', 'true')
@@ -1182,7 +1192,7 @@ try {
     ['a query tab by mouse', async () => { await revealQueryTab(firstTab); await rightClick(firstTab, { force: false }) }, firstTab],
     ['a query tab by Shift+F10', async () => { await revealQueryTab(firstTab); await page.keyboard.press('Shift+F10') }, firstTab],
     ['a panel tab by mouse', () => rightClick(paneTab(page, 'explorer')), dockTab('explorer')],
-    ['a panel tab by Shift+F10', async () => { await dockTab('results').focus(); await page.keyboard.press('Shift+F10') }, dockTab('results')],
+    ['a panel tab by Shift+F10', async () => { await dockTab('editor').focus(); await page.keyboard.press('Shift+F10') }, dockTab('editor')],
     // Object Explorer's rows are not focusable: focus stays on the tree, which names the selected row.
     ['a server', () => openExplorerRowMenu('server-a'), tree],
     ['the Databases folder', () => openExplorerRowMenu('server-a', 'Databases'), tree],
@@ -1270,11 +1280,11 @@ try {
   // Ctrl+R from the operating system toggles the results pane here too, and neither it nor Ctrl+Shift+R reaches a reload
   // key of that menu: the page and its unsaved queries stay (a reload would ask about them first).
   await page.evaluate(() => { window.variaSentinel = 43 })
-  await expect(outputTab).toBeVisible()
+  await expect(queryOutput).toBeVisible()
   await nativeKey('R', ['control'])
-  await expect(outputTab).toHaveCount(0)
+  await expect(queryOutput).toHaveCount(0)
   await nativeKey('R', ['control'])
-  await expect(outputTab).toBeVisible()
+  await expect(queryOutput).toBeVisible()
   await nativeKey('R', ['control', 'shift'])
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)))
   expect((await page.evaluate(() => window.varia.health())).ok).toBe(true)

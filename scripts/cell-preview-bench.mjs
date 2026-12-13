@@ -6,7 +6,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 import {
   backendReady, cellPreview, connectDialogWindow, editorTextbox, gridCell, part,
-  outputStatus, outputView, resultGrid, submitConnect, toolbarButton
+  outputPane, outputStatus, outputView, resultGrid, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
 const mac = process.platform === 'darwin'
@@ -82,12 +82,19 @@ async function measure(application) {
   const cdp = await page.context().newCDPSession(page)
   // Count CSS-hidden editors too. Merely hiding the drawer does not release the preview model.
   const preview = page.locator(part.previewEditor)
+  const editors = page.locator(part.nonMessageEditors)
+  await expect(preview).toHaveCount(0)
+  const before = await editors.count()
+  expect(before).toBeGreaterThan(0)
+  const outputHeight = (await outputPane(page).boundingBox()).height
   const hide = async () => {
     await expect(preview).toHaveCount(1)
+    await expect(editors).toHaveCount(before + 1)
     const messages = outputView(page, /^Messages/)
     await messages.click()
     await expect(messages).toHaveAttribute('aria-selected', 'true')
     await expect(preview).toHaveCount(0, { timeout })
+    await expect(editors).toHaveCount(before, { timeout })
     return heapBytes(page, cdp)
   }
 
@@ -105,7 +112,7 @@ async function measure(application) {
   if (screenshot) await page.screenshot({ path: screenshot })
   const hiddenBytes = await hide()
   if (errors) throw new Error('Renderer errors during Cell Preview measurement: ' + errors)
-  console.log(JSON.stringify({ lines, copiedEol, baselineBytes, visibleBytes, hiddenBytes, retainedBytes: hiddenBytes - baselineBytes, screenshot }))
+  console.log(JSON.stringify({ lines, copiedEol, outputHeight, baselineBytes, visibleBytes, hiddenBytes, retainedBytes: hiddenBytes - baselineBytes, screenshot }))
 }
 
 await mkdir('artifacts', { recursive: true })

@@ -6,7 +6,7 @@ database management tools in one app, with SSMS's features and keys and a modern
 [![CI](https://github.com/CDoughty08/varia-sql-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/CDoughty08/varia-sql-manager/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/CDoughty08/varia-sql-manager?include_prereleases)](https://github.com/CDoughty08/varia-sql-manager/releases)
 
-![The Varia workbench: Object Explorer, two query tabs and a results grid](docs/images/query-tabs-workbench.png)
+![Varia with Object Explorer and two side-by-side SQL editors, each showing its own results grid](docs/images/query-tabs-workbench.png)
 
 > Varia is under active development. See the [changelog](CHANGELOG.md) for what is new.
 

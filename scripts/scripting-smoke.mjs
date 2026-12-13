@@ -1,11 +1,12 @@
 import { electron, expect } from './fixtures/smoke.mjs'
+import { runScratchBatch } from './fixtures/live-rows.mjs'
 import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { encryptedMessage, installScriptingStub, scriptingStubData, viewDefinitionWarning } from './fixtures/scripting-stub.mjs'
-import { activeDocument, backendReady, connectDialogWindow, documentTabs, editorText as editorTextOf, errorBanner, errorMessages, explorerLabel, menuItemNames, messages, openMenus as openMenusOf, optionsDescription, optionsHeading, outputView, part, queryDatabase, quickInput as quickInputOf, quickInputActive, serverRows, statusSegment, submitConnect, toolbarButton, unsavedMark, warningBanner as warningBannerOf, expectEditorShown, dialogClosed, dialogWindow, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocument, backendReady, connectDialogWindow, documentTabs, editorText as editorTextOf, errorBanner, explorerLabel, menuItemNames, openMenus as openMenusOf, optionsDescription, optionsHeading, part, queryDatabase, quickInput as quickInputOf, quickInputActive, serverRows, statusSegment, submitConnect, toolbarButton, unsavedMark, warningBanner as warningBannerOf, expectEditorShown, dialogClosed, dialogWindow, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 
 // Same rules as the backend live checks: SQL authentication when a test login is supplied, otherwise Windows authentication.
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -474,28 +475,10 @@ try {
     await launch()
     const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14), name = `VariaScratch_${stamp}_${randomBytes(4).toString('hex')}`, copy = `${name}_rt`
     const wait = { timeout: 30000 }
-    async function run(sql, marker) {
-      const mod = mac ? 'Meta' : 'Control'
-      await textbox().focus()
-      await expect(textbox()).toBeFocused()
-      await page.keyboard.press(`${mod}+A`)
-      await page.keyboard.press('Delete')
-      await expect.poll(async () => (await editorText()).trim(), wait).toBe('')
-      const text = `${sql.replaceAll('\r\n', '\n')}\nPRINT '${marker}';`
+    const run = (sql, marker) => runScratchBatch(page, expect, sql, marker, async text => {
       await application.evaluate(({ clipboard }, value) => clipboard.writeText(value), text)
-      await page.keyboard.press(`${mod}+V`)
-      await expect.poll(editorText, wait).toContain(`PRINT '${marker}';`)
-      await page.keyboard.press('F5')
-      await outputView(page, /^Messages/).click()
-      await expect(messages(page)).toContainText(marker, wait)
-      const errors = await errorMessages(page).count()
-      if (errors > 0) {
-        const msgText = await messages(page).innerText().catch(() => '')
-        const sqlText = await editorText().catch(() => '')
-        throw new Error(`Expected 0 SQL errors for marker '${marker}', received ${errors}.\nMessages:\n${msgText}\nEditor:\n${sqlText}`)
-      }
-      await expect(errorMessages(page)).toHaveCount(0)
-    }
+      await page.keyboard.press('ControlOrMeta+V')
+    })
     await connect(process.env.VARIA_TEST_SQL_SERVER)
     const live = serverRows(page).first()
     await expect(live).toBeVisible(wait)
@@ -505,7 +488,7 @@ try {
     try {
       for (const database of [name, copy]) {
         created.push(database)
-        await run(`CREATE DATABASE [${database}];\nEXEC [${database}].sys.sp_addextendedproperty @name = N'varia.scratch', @value = 1;`, 'created')
+        await run(`CREATE DATABASE [${database}];\nEXEC [${database}].sys.sp_addextendedproperty @name = N'varia.scratch', @value = 1;`, database === name ? 'created-source' : 'created-copy')
       }
       await run(`USE [${name}];\nCREATE TABLE dbo.Widgets (Id int NOT NULL CONSTRAINT PK_Widgets PRIMARY KEY, Name nvarchar(40) NULL);\nUSE master;`, 'tabled')
       const widgets = [server, 'Databases', name, 'Tables', 'dbo.Widgets']
@@ -523,7 +506,7 @@ try {
       await run(`IF OBJECT_ID(N'[${copy}].dbo.Widgets', N'U') IS NULL THROW 50000, N'The scripted table is missing.', 1;`, 'verified')
       console.log('Scripting checks: a real server\'s table, scripted to a new query and to the clipboard, creates the same table in another database.')
     } finally {
-      for (const database of created) await run(`USE master;\nIF DB_ID(N'${database}') IS NOT NULL\nBEGIN\n  ALTER DATABASE [${database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n  DROP DATABASE [${database}];\nEND`, 'dropped')
+      for (const database of created) await run(`USE master;\nIF DB_ID(N'${database}') IS NOT NULL\nBEGIN\n  ALTER DATABASE [${database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\n  DROP DATABASE [${database}];\nEND`, database === name ? 'dropped-source' : 'dropped-copy')
     }
   } else console.log('Scripting checks: the live slice was skipped (it needs VARIA_TEST_SQL_SERVER and VARIA_TEST_SQL_SCRATCH=1).')
 

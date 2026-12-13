@@ -110,6 +110,7 @@ export interface PopoutWindow<W = unknown> {
     on(event: 'zoom-changed' | 'destroyed', listener: () => void): void
     setZoomLevel(level: number): void
     getZoomLevel(): number
+    focus?(): void
     isDevToolsFocused?(): boolean
   }
 }
@@ -466,6 +467,18 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   }
   /** Whether `window` currently has an open native dialog attached. */
   hasAttachedDialog(window: W): boolean { return !window.isDestroyed() && (this.dialogOwners.get(window.id) ?? 0) > 0 }
+  /** An explicit reveal in an editor window may activate it, including when restoring from minimized. */
+  activateEditor(name: string): boolean {
+    const item = [...this.windows.values()].find(entry => entry.kind === 'editor' && entry.name === name && !entry.window.isDestroyed())
+    if (!item) return false
+    const { window } = item
+    if (window.isMinimized()) window.restore()
+    if (window.isVisible?.() === false) window.showInactive()
+    window.focus?.()
+    window.webContents.focus?.()
+    return true
+  }
+
   /**
    * Brings the popout the page opened as `name` to the top, restoring it if minimized, without activating it: keyboard focus
    * stays where the user is (Search Objects' Reveal, from its hits, into a popped-out Object Explorer). False when there is none.

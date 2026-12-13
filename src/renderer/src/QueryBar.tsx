@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { OutputIndicator } from './results/QuerySplit'
 import { documentKind, documentProvider, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import type { CommandArgs, CommandId } from './core/types'
@@ -126,7 +127,7 @@ export function QueryPickers({ tabId, onActivate }: { tabId?: string; onActivate
   const override = useDatasetOverride(tab?.id)
   return <>
     <select id={serverId} className="ui-field" aria-label="Query server" aria-description={environment?.description} title={model.serverName ? `Server: ${model.serverName}` : 'This query is not connected'} disabled={!tab || model.serverDisabled}
-      value={model.serverValue} onChange={event => { if (tab) { onActivate?.(); void targets.changeConnection(tab.id, event.target.value || undefined) } }}>
+      value={model.serverValue} onChange={event => { if (tab) { onActivate?.(); void targets.changeConnection(tab.id, event.target.value || undefined, true) } }}>
       {model.servers.map(server => {
         const text = server.id === model.serverValue ? server.shortLabel : server.label
         return <option key={server.id} value={server.id} disabled={server.disabled} title={text !== server.label ? server.label : undefined}>{text}</option>
@@ -516,6 +517,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
         }}
       />}
       {!isMulti && tab && <ConnectedOpenTransactionChip tabId={tab.id} placement="below" variant="toolbar" />}
+      {tab && <OutputIndicator tabId={tab.id} />}
     </div>
     <div className="query-connection" role="group" aria-label={isMulti ? 'Targets' : 'Connection'} data-multi-server={isMulti ? '' : undefined} data-lost={!isMulti && model.connection?.lost || undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle}>
       {isMulti && tab ? <MultiTargetPopover tabId={tab.id} onActivate={() => activate(false)} /> : <>

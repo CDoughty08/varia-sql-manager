@@ -47,6 +47,7 @@ import { deliverLaunchFiles as deliverWaiting, droppedPathsSchema, fileArguments
 import { recentFilesMenuModel } from '../shared/files/recent'
 import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
+import { SqlLayoutStore } from './sql-layout-store'
 import { InspectorVitalsStore } from './inspector-vitals-store'
 import { ConnectionStore } from './connection-store'
 import { SavedPasswordStore } from './saved-passwords'
@@ -78,7 +79,7 @@ import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSes
 import { remapEditorGroups, type EditorGroupsLayout } from '../shared/editor-groups'
 import { lossDetails } from '../shared/files/recovery'
 import { commandTitle } from '../shared/settings/catalog'
-import { anyPopoutWindowName, dialogWindowKind, dialogWindowName } from '../shared/popouts'
+import { anyPopoutWindowName, dialogWindowKind, dialogWindowName, editorPopoutWindowName } from '../shared/popouts'
 import { windowControls } from '../shared/theme/metrics'
 import { AppearanceService, windowChromeFor } from './appearance'
 import { applicationMenuTemplate, dispatchApplicationCommand, type ApplicationMenuActions } from './application-menu'
@@ -293,7 +294,7 @@ function activeWindow(): { window: BrowserWindow; activation: UserActivation } |
   if (recent && (!main || (recent.activation.sequence > userActivation.sequence && recent.activation.sequence > mainFocusSeq))) return recent
   return main ? { window: main, activation: userActivation } : undefined
 }
-let layouts: LayoutStore
+let layouts: SqlLayoutStore
 let ssisLayouts: LayoutStore<SsisWorkspaceLayout, SsisLayoutState>
 let appearance: AppearanceService
 // Help › Check for Updates; created once the app is ready (its network session needs that).
@@ -1327,7 +1328,7 @@ app.whenReady().then(async () => {
   })
   if (testSeams) testHooks = installTestHooks(backend, results)
   backend.start()
-  layouts = new LayoutStore(join(app.getPath('userData'), 'workspace-layouts.json'))
+  layouts = new SqlLayoutStore(userData, migrated, { pathsRefused })
   ssisLayouts = new LayoutStore<SsisWorkspaceLayout, SsisLayoutState>(join(app.getPath('userData'), 'ssis-layouts.json'), {
     emptyState: emptySsisLayoutState,
     parseState: parseSsisLayoutState,
@@ -1945,6 +1946,7 @@ app.whenReady().then(async () => {
   handle('varia:shortcuts-export', shortcutIpc.exportFile)
   handle('varia:layouts-load', () => layouts.load())
   handle('varia:layouts-save', value => layouts.save(value))
+  handle('varia:layout-upgrade-acknowledge', value => layouts.acknowledge(value))
   handle('varia:ssis-layouts-load', () => ssisLayouts.load())
   handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
@@ -2593,8 +2595,13 @@ app.whenReady().then(async () => {
   // Write only (the page's one path to clipboard contents is the Paste role, gated above); the length is bounded like
   // a full results grid copy.
   handle('varia:clipboard-write', value => { const text = z.string().max(maxClipboardText).parse(value); jobs.supersedeCopy(); return clipboard.writeText(text) })
-  // Raises one of the page's own popouts (panel or query editor), named as it opened it, without activating it.
+  // Raises one of the page's own popouts. Only an explicitly requested editor window can take activation.
   handle('varia:popout-raise', value => {
+    if (typeof value !== 'string') {
+      const { activateEditor } = z.object({ activateEditor: z.string().regex(editorPopoutWindowName) }).strict().parse(value)
+      popouts.activateEditor(activateEditor)
+      return
+    }
     const name = z.string().refine(anyPopoutWindowName, 'Invalid popout window name.').parse(value)
     const previous = activeWindow()?.window ?? mainWindow
     popouts.raise(name, () => { if (previous && !previous.isDestroyed() && !previous.isFocused()) previous.focus() })

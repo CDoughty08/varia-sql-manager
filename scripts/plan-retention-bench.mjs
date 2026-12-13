@@ -122,8 +122,8 @@ try {
     await expect(toolbarButton(page, 'Open')).toBeEnabled()
   }
   phase = 'parsed'
-  await expect(planViewer(page)).toHaveCount(4)
-  const properties = planViewer(page).getByRole('button', { name: 'Properties', exact: true }).first()
+  await expect(planViewer(editorGroups(page))).toHaveCount(4)
+  const properties = planViewer(editorGroups(page)).getByRole('button', { name: 'Properties', exact: true }).first()
   if (await properties.getAttribute('aria-pressed') === 'true') await properties.click()
   await page.mouse.move(3, 3)
   const before = label.startsWith('before')
@@ -152,7 +152,7 @@ try {
     high = ticks = 0
     const replacing = monitor().catch(() => errors++)
     // Walk every split twice. Verify the specific viewer that requested space becomes active.
-    const views = planViewer(page)
+    const views = planViewer(editorGroups(page))
     const visited = new Set()
     const verify = async () => {
       const s = await read()

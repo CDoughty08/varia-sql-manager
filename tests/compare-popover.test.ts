@@ -46,9 +46,14 @@ function fixture(o: { count?: number; columns?: Record<number, ResultColumn[]>; 
   const keys = results.getSnapshot().t1.sets.map(set => set.key)
   const handle = (key: string) => results.getSnapshot().t1.sets.find(set => set.key === key)!.handle as FakeHandle
   compare.open('t1', keys[o.open ?? 1])
-  const workbench = { results, compare } as unknown as Workbench
+  const workbench = {
+    results, compare,
+    documents: { getSnapshot: () => ({ activeId: 't1' }), get: () => ({ kind: 'sql' }) },
+    queries: { executionVersion: () => 1 },
+    output: { get: () => ({ shown: true, view: 'results' }), onScreen: () => false, root: () => undefined }
+  } as unknown as Workbench
   const container = document.createElement('div')
-  container.setAttribute('data-pane', 'results')
+  container.setAttribute('data-output-owner', 't1')
   document.body.append(container)
   const root = createRoot(container)
   const draw = () => act(() => { root.render(createElement(StrictMode, null, createElement(WorkbenchProvider, { workbench, children: createElement(ComparePopover, { tabId: 't1', tab: results.getSnapshot().t1 }) }))) })
@@ -327,7 +332,7 @@ describe('Compare popover', () => {
       return () => { if (original) Object.defineProperty(HTMLElement.prototype, name, original); else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name] }
     })
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      return this.matches('[data-pane]') ? { left: 0, top: 600, right: 1000, bottom: 700, width: 1000, height: 100, x: 0, y: 600, toJSON: () => ({}) } as DOMRect : new DOMRect()
+      return this.matches('[data-output-owner]') ? { left: 0, top: 600, right: 1000, bottom: 700, width: 1000, height: 100, x: 0, y: 600, toJSON: () => ({}) } as DOMRect : new DOMRect()
     })
     let cleanup = () => {}
     try {
@@ -375,9 +380,6 @@ describe('Compare popover', () => {
   })
 
   it('stays open, with the focus on Swap, when a comparison finishes after the pair was swapped', async () => {
-    // An earlier test's comparison may still be looking for its grid (focusResultGrid tries for 10 frames), under the same
-    // entry key as this one's: let those tries run out first, so only this test's comparison could focus the grid below.
-    for (let frame = 0; frame < 11; frame++) await new Promise(resolve => requestAnimationFrame(resolve))
     const view = fixture()
     let finish!: (answer: DiffAnswer) => void
     vi.mocked(view.handle(view.keys[0]).diff).mockImplementationOnce(() => new Promise<DiffAnswer>(yes => { finish = yes }))
@@ -457,7 +459,7 @@ describe('Compare popover', () => {
     f.compare.open(tab.id, keys[1])
 
     const container = document.createElement('div')
-    container.setAttribute('data-pane', 'results')
+    container.setAttribute('data-output-owner', tab.id)
     document.body.append(container)
     const root = createRoot(container)
     const unmount = () => {
