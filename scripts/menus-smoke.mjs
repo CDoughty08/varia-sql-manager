@@ -712,6 +712,16 @@ try {
   await rightClickExplorerTab()
   await panelMenu.getByRole('menuitem', { name: 'Dock Bottom', exact: true }).click()
   await resizeTo([1024, 700])
+  // With just Explorer and Query Editor, an even split leaves room for the menu below the tab.
+  // Drag the sash low enough to force the menu above, regardless of the original window size.
+  const sash = await page.locator('.dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash.dv-enabled').first().boundingBox()
+  const sx = sash.x + sash.width / 2, sy = sash.y + sash.height / 2
+  await page.mouse.move(sx, sy)
+  await page.mouse.down()
+  await page.mouse.move(sx, sy + 1)
+  await page.mouse.move(sx, 520, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(async () => (await explorerTab.boundingBox())?.y).toBeGreaterThan(490)
   await rightClickExplorerTab()
   await expect(panelMenu).toBeVisible()
   const smallTab = await page.locator('.dv-tab[data-menu-target]').boundingBox(), aboveTab = await panelMenu.boundingBox()

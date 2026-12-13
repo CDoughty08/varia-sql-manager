@@ -20,39 +20,52 @@ const usable = async (output, first = '0') => {
   if (!bounds || bounds.width < 1 || bounds.height < 1) throw Error('Benchmark grid has no usable viewport.')
 }
 
-// Start on the actual keyboard event. Wait for the DOM write and two frames, so
-// Playwright's polling interval and the keyboard round trip do not enter the sample.
-async function keyToPaint(page, chord, key, id) {
-  await page.evaluate(({ key, id, output, cell, loading }) => {
+// The app's capture handler can commit before our listener. Observe before dispatch,
+// use the event timestamp and check for an already committed update too.
+async function keyToPaint(page, chord, key, { id, previous }) {
+  await page.evaluate(({ key, id, previous, output, cell, loading }) => {
     window.__outputPaint = new Promise(resolve => {
+      let at
+      const check = () => {
+        if (at === undefined) return
+        const panel = id ? document.querySelector(output + '[data-tab-id="' + CSS.escape(id) + '"]') : document.querySelector(output)
+        // All F5 runs paint the same first value. Only accept data from the new query.
+        if (!id && (!panel?.dataset.queryId || panel.dataset.queryId === previous)) return
+        const node = panel?.querySelector(id ? '[role="log"]' : cell)
+        if (!node?.checkVisibility({ visibilityProperty: true }) || !node.getClientRects().length) return
+        if (id ? !/Message\s+1(?!\d)/.test(node.textContent) : node.matches(loading) || node.textContent !== '0') return
+        observer.disconnect()
+        requestAnimationFrame(() => resolve(performance.now() - at))
+      }
+      const observer = new MutationObserver(check)
+      observer.observe(document.body, { childList: true, characterData: true, subtree: true, attributes: true })
       const start = event => {
         if (event.key.toLowerCase() !== key) return
         window.removeEventListener('keydown', start, true)
-        const at = performance.now()
-        const observe = new MutationObserver(() => {
-          const panel = id ? document.querySelector(output + '[data-tab-id="' + CSS.escape(id) + '"]') : document.querySelector(output)
-          const node = panel?.querySelector(id ? '[role="log"]' : cell)
-          if (!node?.checkVisibility({ visibilityProperty: true }) || !node.getClientRects().length) return
-          if (id ? !/Message\s+1(?!\d)/.test(node.textContent) : node.matches(loading) || node.textContent !== '0') return
-          observe.disconnect()
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - at)))
-        })
-        observe.observe(document.body, { childList: true, characterData: true, subtree: true, attributes: true })
+        at = event.timeStamp
+        check()
       }
       window.addEventListener('keydown', start, true)
     })
-  }, { key, id, cell: gridCellSelector(0, 0), loading: gridPart.loadingCell, output: part.outputPanel })
+  }, { key, id, previous, cell: gridCellSelector(0, 0), loading: gridPart.loadingCell, output: part.outputPanel })
   await page.keyboard.press(chord)
   return within(page.evaluate(() => window.__outputPaint), 30000, () => { throw Error(chord + ' did not paint the expected output.') })
 }
 
-export async function firstReveal(page, sql) {
+export async function revealOutput(page, sql, { remount }) {
   const query = editorTextbox(page)
-  await expect(outputPane(page)).toHaveCount(0)
+  let previous
+  if (remount) {
+    previous = await outputPane(page).getAttribute('data-query-id')
+    expect(previous).toBeTruthy()
+    await hideOutput(outputPane(page)).click()
+  }
+  // Check unmounting itself. The regular output locator filters out hidden sections.
+  await expect(page.locator(part.outputPanel)).toHaveCount(0)
   await query.focus()
   await page.keyboard.press(mod + '+A')
   await page.keyboard.insertText(sql)
-  const elapsed = await keyToPaint(page, 'F5', 'f5')
+  const elapsed = await keyToPaint(page, 'F5', 'f5', { previous })
   await expect(outputStatus(page)).toContainText(/^Completed · /, { timeout: 60000 })
   await usable(outputPane(page))
   return elapsed
@@ -86,18 +99,35 @@ async function split(page, beside, down) {
 
 async function installMeter(page) {
   await page.evaluate(() => {
-    // Only this benchmark process decorates the existing test-mode result client.
-    // Count actual worker reads once the shared queue admits them. Include prefetch and profiles.
-    const client = window.__variaResults, request = client.request.bind(client)
-    let outstanding = 0, peak = 0, reads = 0
-    client.request = function (build, signal, late, progress, read) {
-      const operation = request(build, signal, late, progress, read)
-      if (!read) return operation
-      reads++
-      peak = Math.max(peak, ++outstanding)
-      return operation.finally(() => { outstanding-- })
+    // Measure at the shared worker boundary, including reads that bypass ResultClient.read.
+    const client = window.__variaResults, worker = client.worker, post = worker.postMessage.bind(worker)
+    const types = new Set(['window', 'prefetch', 'measure', 'rowBytes', 'profile', 'selectionStats'])
+    const pending = new Map()
+    let peak = 0, reads = 0
+    worker.postMessage = function (message, ...args) {
+      const result = post(message, ...args)
+      const { type, id } = message
+      if (types.has(type)) {
+        pending.set(id, type)
+        reads++
+        peak = Math.max(peak, pending.size)
+      } else if (type === 'cancel' && ['window', 'prefetch', 'measure'].includes(pending.get(id))) {
+        // Only these reads release their slot without waiting for a terminal response.
+        pending.delete(id)
+      }
+      return result
     }
-    window.__outputMeter = () => ({ outstanding, peak, reads })
+    // Retire a reply as it enters the client. Another Worker listener can run after
+    // the promise continuation has already posted the next read in that slot.
+    const receive = client.received.bind(client)
+    client.received = message => {
+      if (message.type !== 'progress') pending.delete(message.id)
+      return receive(message)
+    }
+    window.__outputMeter = () => {
+      if (worker !== client.worker) throw Error('Result worker replaced during measurement.')
+      return { outstanding: pending.size, peak, reads }
+    }
   })
 }
 
@@ -139,6 +169,9 @@ async function simultaneous(page, ids, popoutId) {
     // With one active sample per jump, p95 needs at least 20 jumps to exclude a single outlier.
     const fractions = [0.7, 0.2, 0.85, 0.4, 0.05, 0.62, 0.33, 0.94]
     if (ids.length === 4) fractions.push(0.25, 0.75, 0.11, 0.51, 0.3, 0.9, 0.16, 0.66, 0.46, 0.8, 0.56, 0.02)
+    // Two blocks give 40 active samples. Rotate dispatch without changing the result indices.
+    if (ids.length === 4) fractions.push(...fractions)
+    if (ids.length === 5) fractions.push(0.25, 0.75)
     for (const fraction of fractions) {
       let started
       const painted = targets.map(({ view, rows, height, body, max, win }) => new Promise((resolve, reject) => {
@@ -166,7 +199,10 @@ async function simultaneous(page, ids, popoutId) {
         observer.observe(rows, { childList: true, characterData: true, attributes: true, attributeFilter: ['aria-rowindex', 'class'], subtree: true })
       }))
       started = performance.now()
-      for (const { view, max } of targets) view.scrollTop = Math.round(fraction * max)
+      for (let i = 0; i < targets.length; i++) {
+        const { view, max } = targets[(attempts.length + i) % targets.length]
+        view.scrollTop = Math.round(fraction * max)
+      }
       attempts.push(await Promise.all(painted))
     }
     return attempts
@@ -184,7 +220,7 @@ async function lastStackPaint(page, ids) {
         const box = node.getBoundingClientRect(), viewport = list.getBoundingClientRect()
         if (!box.height || box.bottom <= viewport.top || box.top >= viewport.bottom) return
         observer.disconnect()
-        requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(performance.now() - started) }))
+        requestAnimationFrame(() => { clearTimeout(timer); resolve(performance.now() - started) })
       })
       const timer = setTimeout(() => { observer.disconnect(); reject(Error('Last row of a stack did not paint.')) }, 30000)
       observer.observe(list, { subtree: true, childList: true, characterData: true, attributes: true })
@@ -218,9 +254,10 @@ async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment,
   await segment('four visible query outputs')
   const one = await documentTabId(activeDocument(page))
   const sql = '-- varia-fake: sets=W1*100000 messages=1'
-  await execute(page, one, sql)
-  const heap = await heapBytes()
   await installMeter(page)
+  await execute(page, one, sql)
+  await settle(page)
+  const heap = await heapBytes()
   const ids = [one]
   for (const [source, down] of [[one, false], [one, true]]) ids.push(await split(page, source, down))
   ids.push(await split(page, ids[1], true))
@@ -245,19 +282,25 @@ async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment,
   const key = ids.at(-1), last = outputs.at(-1)
   await outputView(last, /^Messages/).click()
   await expect(messages(last)).toContainText('Message 1')
-  const source = host(page, key)
-  await newQueryInGroupButton(source).click()
-  await expect(last).toHaveCount(0)
-  const extra = await documentTabId(activeDocument(page))
-  const close = editorTextbox(host(page, extra))
-  await close.focus()
-  const restoreMs = await keyToPaint(page, mod + '+W', 'w', key)
-  await expect(messages(last)).toContainText('Message 1')
+  const restores = []
+  for (let pass = 0; pass < 5; pass++) {
+    await newQueryInGroupButton(host(page, key)).click()
+    await expect(last).toHaveCount(0)
+    const extra = await documentTabId(activeDocument(page))
+    await editorTextbox(host(page, extra)).focus()
+    restores.push(await keyToPaint(page, mod + '+W', 'w', { id: key }))
+    await expect(messages(last)).toContainText('Message 1')
+  }
   await outputView(last, /^Results/).click()
   await segment('many sets in four groups')
   for (const id of ids) await execute(page, id, '-- varia-fake: sets=M1*1000')
-  const stackMs = await lastStackPaint(page, ids)
-  await Promise.all(outputs.map(out => expect(gridCell(resultGrid(out, 'Result 1000'), 0, 0)).toBeInViewport()))
+  const stacks = []
+  for (let pass = 0; pass < 5; pass++) {
+    if (pass) await Promise.all(outputs.map(out => out.locator(part.resultStack).evaluate(list => { list.scrollTop = 0 })))
+    await Promise.all(outputs.map(out => expect(gridCell(grid(out), 0, 0)).toBeInViewport()))
+    stacks.push(await lastStackPaint(page, ids))
+    await Promise.all(outputs.map(out => expect(gridCell(resultGrid(out, 'Result 1000'), 0, 0)).toBeInViewport()))
+  }
   await segment('profiles in two windows')
   for (const id of ids) await execute(page, id, sql)
   await moreResultsTools(last).click()
@@ -268,12 +311,14 @@ async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment,
   }
   const profileSamples = []
   for (let pass = 0; pass < 2; pass++) {
+    await segment('prepare fifth query')
     // Give the popout its own fifth query. Closing it after dock-back preserves all
     // four original groups, regardless of Dockview's choice of dock-back target.
     await newQueryInGroupButton(host(page, one)).click()
     await expect(host(page, one)).toHaveCount(0)
     const fifth = await documentTabId(activeDocument(page))
     await execute(page, fifth, sql)
+    await segment('open query window')
     const child = await moveQueryToWindow(app, activeDocument(page))
     // Smoke windows can start hidden. A throttled child takes seconds for the same frames.
     await app.evaluate(({ BrowserWindow }) => {
@@ -292,7 +337,10 @@ async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment,
       await expect(columnProfile(output)).toContainText('100,000 rows', { timeout: 30000 })
     }
     await settle(page)
+    await expect.poll(async () => (await stats()).grids).toBe(5)
+    await segment('jump in two windows')
     profileSamples.push(...await simultaneous(child, [...ids, fifth], fifth))
+    await segment('dock query window')
     await dockQueryPopoutBack(child)
     await page.bringToFront()
     await expect(host(page, fifth)).toBeVisible()
@@ -301,11 +349,17 @@ async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment,
     await expect(host(page, fifth)).toHaveCount(0)
     await expect(editorGroups(page)).toHaveCount(4)
     await Promise.all(outputs.map(out => expect(grid(out)).toBeInViewport()))
-    for (const out of outputs) await hideOutput(out).click()
+    await expect.poll(async () => (await stats()).grids).toBe(ids.length)
     await settle(page)
+    await segment('hide, resize and rerun')
     const reads = await page.evaluate(() => window.__outputMeter().reads)
-    await tick(page)
-    await tick(page)
+    for (const out of outputs) await hideOutput(out).click()
+    await expect(page.locator(part.outputPanel)).toHaveCount(0)
+    await expect.poll(async () => (await stats()).grids).toBe(0)
+    await size(1360, 840)
+    await size(1600, 1000)
+    await settle(page)
+    expect((await stats()).grids).toBe(0)
     expect(await page.evaluate(() => window.__outputMeter().reads)).toBe(reads)
     for (const id of ids) await showOutput(host(page, id)).click()
     for (const id of ids) await execute(page, id, sql)
@@ -319,15 +373,15 @@ async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment,
     await size(3200, 2100)
     for (const id of ids.slice()) ids.push(await split(page, id, false))
     for (const id of ids.slice()) ids.push(await split(page, id, true))
+    await segment('execute in sixteen editors')
     for (const id of ids.slice(4)) await execute(page, id, sql)
     const all = ids.map(id => pane(page, id))
     for (const output of all) await usable(output)
+    await segment('jump in sixteen editors')
     await simultaneous(page, ids)
     await settle(page)
     console.log('Sixteen outputs painted every jump.')
   }
-  const meter = await page.evaluate(() => window.__outputMeter())
-  if (!meter.reads || !meter.peak) throw Error('No result reads recorded in the multi-output workload.')
   await segment('release all other outputs')
   for (const id of ids.slice(1).reverse()) {
     await editorTextbox(host(page, id)).focus()
@@ -337,7 +391,9 @@ async function splitWorkload({ app, page, stats, resetStats, heapBytes, segment,
   if (stress) await size(1600, 1000)
   await settle(page)
   await expect.poll(async () => (await stats()).grids).toBe(1)
+  const meter = await page.evaluate(() => window.__outputMeter())
+  if (!meter.reads || !meter.peak) throw Error('No result reads recorded in the multi-output workload.')
   const cache = (await stats()).client
   const recovered = await heapBytes()
-  return { jumps, frames, restoreMs, stackMs, profileSamples, meter, cache, growth: (recovered - heap) / 1e6, duration: performance.now() - begin }
+  return { jumps, frames, restores, stacks, profileSamples, meter, cache, growth: (recovered - heap) / 1e6, duration: performance.now() - begin }
 }

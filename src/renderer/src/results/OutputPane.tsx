@@ -88,25 +88,31 @@ export function OutputAnnouncer({ tabId, name }: { tabId: string; name: string }
       const prefix = documents.getSnapshot().activeId === tabId ? '' : label.current + '. '
       if (text) setSpoken(before => before === prefix + text ? prefix + text + '\u00a0' : prefix + text)
     }
-    const comparisons = (initial = false) => {
+    const takeComparisons = (current: TabResults | undefined) => {
+      if (!current?.comparisons.length) return ''
       const announcements = compare.getSnapshot().announcements
-      if (!announcements.size) return
-      const fresh = results.getSnapshot()[tabId]?.sets.flatMap(entry => {
+      if (!announcements.size) return ''
+      const fresh = current.sets.flatMap(entry => {
         const item = announcements.get(entry.key)
         return item && item.at > comparisonAt ? [item] : []
       }).sort((a, b) => a.at - b.at)
-      if (fresh?.length) {
-        comparisonAt = fresh[fresh.length - 1].at
-        if (!initial) say(fresh.map(item => item.text).join(' '))
-      }
+      if (!fresh.length) return ''
+      comparisonAt = fresh[fresh.length - 1].at
+      return fresh.map(item => item.text).join(' ')
     }
-    comparisons(true)
-    const stopResults = results.subscribe(() => {
+    takeComparisons(results.getSnapshot()[tabId])
+    // A debounced completion can publish a new comparison before its scheduled frame.
+    // Read both sentences in one update so React cannot replace one with the other.
+    const changed = () => {
       const current = results.getSnapshot()[tabId]
       if (run !== current?.queryId) { run = current?.queryId; resultAt = 0; setSpoken('') }
-      if (current?.comparisons.length) comparisons()
-      if (current && current.announced > resultAt) { resultAt = current.announced; say(current.announcement) }
-    })
+      const comparison = takeComparisons(current)
+      if (current && current.announced > resultAt) {
+        resultAt = current.announced
+        say(comparison ? current.announcement + ' ' + comparison : current.announcement)
+      } else if (comparison) say(comparison)
+    }
+    const stopResults = results.subscribe(changed)
     const stopOperations = results.operations.subscribe(() => {
       const current = results.operations.getSnapshot()[tabId]
       if (current && current.announced > operationAt) {
@@ -114,7 +120,7 @@ export function OutputAnnouncer({ tabId, name }: { tabId: string; name: string }
         say(current.announcement)
       }
     })
-    const stopCompare = compare.subscribe(() => comparisons())
+    const stopCompare = compare.subscribe(changed)
     return () => { stopResults(); stopOperations(); stopCompare() }
   }, [tabId, results, compare, documents])
   return <div role="status" aria-live="polite" className="visually-hidden" data-output-announcer="" data-tab-id={tabId}>{spoken}</div>
@@ -280,9 +286,20 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   const positionTitle = 'Toggle output position. ' + position + ' for ' + name
   const jobs = tab?.jobs.filter(job => job.visible) ?? []
   const busy = jobs.length || operation?.items.some(item => item.shown)
-  const notice = !!(busy || tab?.jobNotice || comparison || operation?.notice)
   const trigger = useRef<HTMLButtonElement>(null)
   const tools = useRef<HTMLDivElement>(null)
+  // Only move feedback into the popover when the toolbar's container query hides its inline slot.
+  const hasFeedback = !!tab?.jobNotice
+  const [folded, setFolded] = useState(false)
+  useLayoutEffect(() => {
+    const inline = hasFeedback && tools.current?.parentElement?.querySelector<HTMLElement>('.job-notice')
+    if (!inline) return
+    const update = () => setFolded(!inline.getClientRects().length)
+    update()
+    const watch = observeResize([inline], update)
+    return () => watch.dispose()
+  }, [hasFeedback])
+  const notice = !!(busy || (folded && hasFeedback) || comparison || operation?.notice)
   const [opened, setOpened] = useState(false)
   const open = opened && notice
   const popup = useRef<HTMLDivElement>(null)
@@ -333,7 +350,7 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
         return <div key={job.jobId} className="job-strip"><span>{text.what}</span>{' '}<span className="job-done">{text.done}</span>
           <button aria-label={'Cancel ' + text.what} onClick={() => results.cancelJob(job.jobId)}>Cancel</button></div>
       })}
-      {tab?.jobNotice && <div className="job-strip">{tab.jobNotice}</div>}
+      {folded && tab?.jobNotice && <div className="job-strip">{tab.jobNotice}</div>}
       <CompareNotice tabId={tabId} />
       <OperationStrip tabId={tabId} />
     </div>}
@@ -471,7 +488,7 @@ function OutputPane(props: Props) {
       {pane === 'plan' && <PlanHistoryButton />}
       {pane === 'plan' && estimated ? <span className="output-status">Estimated{estimated.loading ? ' · Compiling…' : estimated.released ? ' · Released' : estimated.error ? ' · Unavailable' : ''}</span>
         : tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}
-      {tab?.jobNotice && <div className="job-strip job-notice">{tab.jobNotice}</div>}
+      {tab?.jobNotice && <div className="job-strip job-notice" title={tab.jobNotice}>{tab.jobNotice}</div>}
       <OutputTools {...props} tab={tab} pane={pane} />
     </div>
     <div ref={viewRef} className="output-view output-content" role={views.length ? 'tabpanel' : undefined} id={panelId} aria-labelledby={views.length ? tabIds[pane] : undefined}>

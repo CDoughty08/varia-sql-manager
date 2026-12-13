@@ -32,7 +32,8 @@ async function fixture() {
     copyResults: vi.fn<VariaApi['copyResults']>(), saveResults: vi.fn<VariaApi['saveResults']>(), cancelResultsJob: vi.fn<VariaApi['cancelResultsJob']>(),
     onResultsJob: vi.fn<VariaApi['onResultsJob']>(listener => { progress.add(listener); return () => { progress.delete(listener) } })
   }
-  const results = new ResultsService({ client, api, events, frame: callback => callback(), timers: timers.timers, newId: () => crypto.randomUUID() })
+  const frame = vi.fn((callback: () => void) => callback())
+  const results = new ResultsService({ client, api, events, frame, timers: timers.timers, newId: () => crypto.randomUUID() })
   const compare = new CompareService(results, { jobs: new DerivedJobs({ timers: timers.timers }) })
   results.begin('t1', 'q1')
   const values = [0, 1, 2].map(index => descriptor(index + 1, { index }))
@@ -63,7 +64,7 @@ async function fixture() {
   const button = (name: string) => [...toolbar().querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)
   const unmount = () => { if (!drawn.delete(unmount)) return; act(() => { root.unmount(); container.remove() }) }
   drawn.add(unmount)
-  return { results, compare, keys, replace, goTo, draw, toolbar, button, slot, container, workbench, unmount }
+  return { results, compare, frame, timers, keys, replace, goTo, draw, toolbar, button, slot, container, workbench, unmount }
 }
 
 describe('a comparison\'s toolbar', () => {
@@ -162,6 +163,34 @@ describe('a comparison\'s toolbar', () => {
     expect(said[0]).not.toBe(said[1])
     mount(2)
     expect(region().textContent).toBe('')
+    act(() => { root.unmount(); container.remove() })
+  })
+
+  it('includes both the query completion and a comparison first shown in the same results snapshot', async () => {
+    const view = await fixture()
+    const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: view.workbench, children: createElement(OutputAnnouncer, { tabId: 't1', name: 'Data' }) })) })
+    const region = () => container.querySelector('[role="status"]')!.textContent
+    const original = view.workbench.documents.getSnapshot()
+    const active = vi.spyOn(view.workbench.documents, 'getSnapshot').mockReturnValue({ ...original, activeId: 't2' })
+    // Publish the newly added comparison with the debounced completion, before its scheduled frame.
+    const frames: (() => void)[] = []
+    view.frame.mockImplementation(callback => { frames.push(callback) })
+    await act(async () => { await view.compare.comparePair('t1', view.keys[1], view.keys[2], { exact: false }) })
+    expect(region()).toBe('')
+    act(() => { view.timers.advance(300) })
+    const completion = view.results.getSnapshot().t1.announcement
+    expect(completion).toContain('Query executed successfully.')
+    const combined = 'Data. ' + completion + ' Comparison ready: matched by Id, 1 changed, 1 added, 0 removed.'
+    expect(region()).toBe(combined)
+    active.mockRestore()
+    act(() => { for (const frame of frames) frame() })
+    expect(region()).toBe(combined)
+    // Repeating the completion alone speaks it again without replaying the comparison.
+    act(() => { view.results.announce('t1', completion); view.timers.advance(300) })
+    expect(region()).toBe(view.results.getSnapshot().t1.announcement)
+    act(() => { view.results.announceSelection('t1', '1 row, 1 column selected'); view.timers.advance(300) })
+    expect(region()).toBe('1 row, 1 column selected')
     act(() => { root.unmount(); container.remove() })
   })
 

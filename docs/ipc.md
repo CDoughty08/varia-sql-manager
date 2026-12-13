@@ -3185,15 +3185,21 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   frame intervals while 300 columns and 300 bit columns scroll 400 px a frame for 3 s (natively and past a lowered cap),
   DOM elements, the same over a transposed grid, random-row jumps, caches after a sweep, heap growth, and long tasks.
   `--live` copies 100,000 rows and saves a million as CSV from SQL Server, comparing the text with the query's rows.
-  The first warm-up doubles as `grid.output.firstRevealMs`. It starts at F5 with output hidden, before resizing,
-  and waits for the first value and two animation frames. `grid.firstPaintMs` still starts at `resultSet.opened`
-  on the five warm runs. After the original long-task samples, `grid.output.*` times 20 simultaneous jumps
-  in four split queries at a fixed 1600 × 1000 viewport, separates the active grid and its three peers,
-  then measures restoring the text in Messages and reaching the final cell in four stacks of 1,000 result sets.
-  With column profiles open it samples eight jumps across four queries and a fifth in a separate native window, twice.
-  The run verifies each viewport, checks that hidden grids stop reading and records peak reads (16 window reads plus four detail reads),
-  collected heap growth and both caches after returning to one grid. Use `npm run bench:grid -- --stress` to exercise 16 visible
-  queries before cleanup on a larger emulated desktop. Compare recovery figures only between runs with the same option.
+  `grid.output.firstRevealMs` reports the first F5 in a fresh query, including warm-up.
+  `grid.output.remountMs` measures five subsequent warm executions. Each run starts with
+  the output unmounted. The clock starts at the F5 event timestamp and stops on the next animation frame
+  after the first value from a new query appears. `grid.firstPaintMs` still starts at `resultSet.opened`.
+  The split workloads use a fixed 1600 × 1000 viewport. They rotate scroll order over 40 jumps across
+  four queries, recording separate p95 values for the active grid and its peers. They also take five
+  samples each of restoring Messages with Ctrl+W and reaching the final row in four stacks of 1,000 sets.
+  These timings use the same next-frame rule. With profiles open, two rounds of ten jumps exercise
+  four queries and a fifth in another window. The worker meter counts outstanding window, prefetch and
+  detail requests at posting. Both rounds verify that hiding all outputs releases every grid and resizing
+  the window twice adds no reads. Recovery figures measure collected heap growth and both caches with
+  one remaining grid. `grid.output.longTasks` covers remounts and split workloads separately.
+  Use `npm run bench:grid -- --stress` to exercise 16 visible queries before cleanup on a larger
+  emulated desktop. The JSON and summary identify stress runs. Compare recovery figures only within
+  the same mode.
 - **The startup run** (`scripts/startup-bench.mjs`) launches the built app six times on one profile and times the last
   five from main process creation to the query editor and to the status bar naming the backend, then samples the process
   tree's memory by role (idle, after 20 empty tabs, holding 500,000 W1 rows read once). Runs under `xvfb-run` in Linux CI
@@ -3249,6 +3255,17 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | Live: 200,000 rows with a small xml cell ingested and stored | ≥ 200,000 cells/s | ≥ 25,000 cells/s | 156,000 cells/s (Windows, 24 CPUs, local SQL Server 2025) | not measured |
 | Live: first 100-row window after `resultSet.opened` | ≤ 50 ms | ≤ 250 ms | 45 – 103 ms | 102 ms |
 | Live: `SELECT 1` in a warm tab, end to end, p50 | ≤ 5 ms | ≤ 50 ms | 0.6 ms, p99 1.3 ms (Windows, 24 CPUs, local SQL Server) | not measured |
+| Grid: first F5 in a fresh query, including warm-up | ≤ 250 ms | reported only | not measured | not measured |
+| Grid: UI long tasks during remounts and split workloads | 0 | ≤ 50 | not measured | not measured |
+| Grid: F5 with output hidden → first visible row, median of 5 warm runs | ≤ 250 ms | ≤ 500 ms | not measured | not measured |
+| Grid: four simultaneous jumps, active / peer paint p95 | ≤ 100 / 100 ms | ≤ 300 / 300 ms | not measured | not measured |
+| Grid: four jumping grids, frame p95 | ≤ 4 ms | ≤ 8 ms | not measured | not measured |
+| Grid: close the covering tab → restored message text, median of 5 | ≤ 100 ms | ≤ 400 ms | not measured | not measured |
+| Grid: four stacks of 1,000 sets, slowest final row, median of 5 | ≤ 250 ms | ≤ 500 ms | not measured | not measured |
+| Grid: five grids with profiles in two windows, jump paint p95 | ≤ 150 ms | ≤ 375 ms | not measured | not measured |
+| Grid: peak concurrent reads across queries | ≤ 20 | same | not measured | not measured |
+| Grid: collected heap growth after returning to one query | ≤ 16 MB | ≤ 32 MB | not measured | not measured |
+| Grid: UI windows / worker cache after returning to one query | ≤ 32 / 8 MiB | same | not measured | not measured |
 | Grid: `resultSet.opened` → first data cell painted, median of 5 | ≤ 50 ms | ≤ 250 ms | 56 ms | 57 ms |
 | Grid: UI thread busy while 1,000,000 W1 rows stream (250,000 a second) | ≤ 10 % | ≤ 25 % | 8 % | 9 % |
 | Grid: `frame()` during a 3 s wheel scroll over 1,000,000 rows, p95 | ≤ 3 ms | ≤ 8 ms | 0.7 – 0.9 ms | 0.8 ms |

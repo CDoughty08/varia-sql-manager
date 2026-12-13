@@ -570,6 +570,11 @@ try {
   await resultToggle(page).click()
   await expect(anyResultGrid(page)).toHaveCount(2)
   await expect.poll(fitted).toEqual({ smaller: true, shown: true, stack: true })
+  // With Messages expanded on a 768 px desktop the second grid can have less than one row to spare.
+  // Close the strip now and verify it stays closed while resizing the grids and changing their headers.
+  await messagesStrip(page).click()
+  await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'false')
+  await expect.poll(() => splitter.evaluate(element => Number(element.getAttribute('aria-valuemax')) - Number(element.getAttribute('aria-valuenow')))).toBeGreaterThanOrEqual(20)
   // The 3-row set is shorter than four rows: ArrowUp on the splitter below it keeps it at its rows (it never grows), and
   // the splitter's value lies within its range.
   const sized = await heights()
@@ -594,8 +599,7 @@ try {
   await expect(header('id', grid('Result 2')).locator(gridPart.columnType)).toHaveText('')
   expect((await page.evaluate(() => window.varia.updateSettings({ 'queryResults.grid.showColumnTypes': null }))).ok).toBe(true)
   await expect(header('id', grid('Result 2')).locator(gridPart.columnType)).toHaveText('int')
-  // Closed, the strip stays closed for the run; the next run's PRINT output opens it again.
-  await messagesStrip(page).click()
+  // The next run's PRINT output opens the strip again.
   await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'false')
   await expect(outputPane(page).getByRole('tabpanel').getByRole('log')).toHaveCount(0)
   await run('-- varia-fake: sets=N1*3 messages=1')
@@ -668,11 +672,15 @@ try {
   await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
   expect(await planParseCalls()).toBe(parsesBeforePlan + 1)
   await planViewer(page).getByRole('button', { name: 'Fit statement', exact: true }).click()
-  const canvasBounds = await planCanvas(page).boundingBox()
-  // The fixture's first statement has two horizontally aligned operators, with Index Scan on the right.
-  await planCanvas(page).focus()
-  await planCanvas(page).hover({ position: { x: canvasBounds.width / 2 + Math.min(108, canvasBounds.width / 4), y: canvasBounds.height / 2 } })
   const operatorStats = page.getByRole('tooltip').filter({ hasText: 'Index Scan' })
+  await planCanvas(page).focus()
+  // A late canvas resize dismisses a pending tooltip. Re-enter the right-hand operator if that happens.
+  await expect(async () => {
+    const { width, height } = await planCanvas(page).boundingBox()
+    await planCanvas(page).hover({ position: { x: 8, y: 8 } })
+    await planCanvas(page).hover({ position: { x: width / 2 + Math.min(108, width / 4), y: height / 2 } })
+    await expect(operatorStats).toBeVisible({ timeout: 1200 })
+  }).toPass({ timeout: 5000 })
   await expect(operatorStats).toContainText('Est. rows per execution')
   await expect(operatorStats).toContainText('Actual rows · total')
   await expect(operatorStats).toContainText('40 ms')
@@ -939,6 +947,20 @@ try {
   await page.keyboard.press('Control+C')
   await expect(jobNotice(page)).toHaveText('Copied 20 rows. 10 values were truncated.')
   await expect(outputAnnouncer(page)).toHaveText('Copied 20 rows. 10 values were truncated.')
+  // A notice alone opens a popover only where the inline feedback is folded away.
+  const feedbackTrigger = outputPane(page).getByRole('button', { name: 'Output progress', exact: true })
+  await resize(1024, 700)
+  await expect(jobNotice(page)).toBeHidden()
+  await openOutputProgress(page)
+  await expect(outputProgress(page)).toContainText('Copied 20 rows. 10 values were truncated.')
+  await page.screenshot({ path: resolve('artifacts', 'output-feedback-narrow.png') })
+  await resize(1430, 700)
+  await expect(jobNotice(page)).toBeVisible()
+  await expect(jobNotice(page)).toHaveAttribute('title', 'Copied 20 rows. 10 values were truncated.')
+  await expect(outputProgress(page)).toHaveCount(0)
+  await expect(feedbackTrigger).toHaveCount(0)
+  await page.screenshot({ path: resolve('artifacts', 'output-feedback-wide.png') })
+  await resize(...fullSize)
   // A copy that takes a while shows its strip, then sets the clipboard.
   await run('-- varia-fake: sets=W1*200000')
   await measured('copying 200,000 rows', async () => {
@@ -3149,9 +3171,12 @@ try {
   // (no Change, R1 or R2 header), which names the row's kind and both rows for screen readers.
   await run('SELECT * FROM Items -- DIFF_FIXTURE')
   await expect(cell(3, 0, grid('Result 2'))).toHaveText('5')
+  // The query, comparison and selection share a live region. Check each before the next action replaces it.
+  await expect(outputAnnouncer(page)).toContainText('Query executed successfully. 2 result sets, 8 rows.')
   await cell(0, 0, grid('Result 2')).click({ button: 'right' })
   await outputMenu.getByRole('menuitem', { name: 'Compare with Previous Result', exact: true }).click()
   const diff = grid('Result 3'), diffTools = comparisonTools(page, 'Result 3')
+  await expect(outputAnnouncer(page)).toContainText('Comparison ready: matched by ItemId, 1 changed, 1 added, 1 removed.')
   await expect(cell(4, 0, diff)).toHaveText('5')
   await expect(diff.getByRole('columnheader')).toHaveCount(4)
   expect(await Promise.all([0, 1, 2, 3, 4].map(row => Promise.all([0, 1, 2].map(column => cell(row, column, diff).textContent()))))).toEqual([
@@ -3166,6 +3191,7 @@ try {
   await expect(diff.getByRole('rowheader').first()).toHaveAccessibleName(/^Changed; row 1 in Result 1, row 1 in Result 2$/)
   await cell(0, 2, diff).click()
   await expect(cell(0, 2, diff)).toHaveAttribute('aria-label', 'Price, changed from 1.50 to 1.75')
+  await expect(outputAnnouncer(page)).toContainText('1 row, 1 column selected')
   // Exact text and Layout are the first controls ComparisonToolbar folds into ⋯ on a narrow pane (Linux 1024x768 has wider fonts).
   const oneRowButton = diffTools.getByRole('button', { name: 'One row', exact: true })
   const exactButton = diffTools.getByRole('button', { name: 'Exact text', exact: true })
@@ -3180,7 +3206,6 @@ try {
     await page.keyboard.press('Escape')
     await expect(resultsToolsMenu(page)).toHaveCount(0)
   }
-  await expect(outputAnnouncer(page)).toContainText('Comparison ready: matched by ItemId, 1 changed, 1 added, 1 removed.')
   if (!layoutFolded) {
     await diffTools.getByRole('button', { name: 'Two rows', exact: true }).click()
   } else {
@@ -3459,6 +3484,7 @@ try {
   await expect(textbox()).toBeFocused()
   await run('SELECT high, name FROM Values -- DIFF_WHOLE_ROWS_FIXTURE')
   await expect(cell(3, 1, grid('Result 2'))).toHaveText('online')
+  await expect(outputAnnouncer(page)).toContainText('Query executed successfully. 2 result sets, 8 rows.')
   await cell(0, 0, grid('Result 1')).click({ button: 'right' })
   await outputMenu.getByRole('menuitem', { name: 'Compare…', exact: true }).click()
   await expect(picker.getByRole('group', { name: 'Old side' })).toHaveText(/Result 2\s*4 rows$/)
@@ -3467,6 +3493,7 @@ try {
   await expect(picker).toHaveCount(0)
   await expect(grid('Result 3')).toBeFocused()
   await expect(strip('Result 3')).toContainText('Result 2 → Result 1, whole rows matched: 0 changed rows, 1 added row, 1 removed row, 3 unchanged.')
+  await expect(outputAnnouncer(page)).toContainText('Comparison ready: matched by whole rows, 0 changed, 1 added, 1 removed.')
   console.log('Results checks: results with no shared unique column compare by whole rows from Compare, which counts each side by its stored rows.')
 
   // 14i. The comparison's Rows, chips, match menu and live region: Changes only leaves the unchanged rows out, naming the

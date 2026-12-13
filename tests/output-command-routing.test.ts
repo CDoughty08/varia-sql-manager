@@ -365,6 +365,26 @@ describe('output commands addressed to another query', () => {
     }
   })
 
+  it.each(['memory', 'remote'] as const)('keeps Results selected after a successful load with a %s result', async residence => {
+    const { create, api, results, output } = fixture()
+    const id = create('server-a')
+    cleanups.push(output.mount(id, document))
+    const set = descriptor(1, { index: 0, rowsStored: 0, residence: 'remote', rowsTotal: 2, revision: 0 })
+    results.begin(id, 'job')
+    await results.finish(id, 'job', { summary: summaryOf([set]) })
+    output.show(id)
+    const text = residence === 'memory' ? 'The result was loaded into memory.' : 'The result stays windowed in BigQuery.'
+    const revised = { ...set, residence, revision: 1, rowsStored: residence === 'memory' ? 2 : 0 }
+    Object.assign(api, { remoteQuery: vi.fn<VariaApi['remoteQuery']>().mockResolvedValue({
+      ok: true, value: { ...summaryOf([revised]), messages: [{ text, kind: 'info' }] }
+    }) })
+    expect(output.get(id)).toMatchObject({ shown: true, view: 'results' })
+    expect(await results.loadIntoMemory(id, results.getSnapshot()[id].sets[0].key)).toBeUndefined()
+    expect(output.get(id)).toMatchObject({ shown: true, view: 'results' })
+    expect(results.getSnapshot()[id]).toMatchObject({ view: 'results', manualView: false })
+    expect(results.getSnapshot()[id].messages.at(-1)?.text).toBe(text)
+  })
+
   it('Stop on one windowed load leaves the active tab’s load running', async () => {
     const { create, results, api } = fixture()
     const response = deferred<Awaited<ReturnType<VariaApi['remoteQuery']>>>()

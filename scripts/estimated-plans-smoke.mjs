@@ -67,7 +67,13 @@ try {
     await text('SELECT name FROM sys.objects;')
     await page.keyboard.press(`${mod}+l`)
     await expect(outputPane(page).locator('[data-estimated-plan]')).toContainText('Estimated')
-    await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
+    // A wrapped context and toolbar once consumed the entire output at this size, preventing the first draw.
+    await expect(planCanvas(page).locator('canvas')).toBeInViewport({ ratio: 0.95, timeout: 15_000 })
+    await expect.poll(async () => (await planCanvas(page).boundingBox())?.height).toBeGreaterThanOrEqual(48)
+    await page.screenshot({ path: resolve('artifacts', 'estimated-plan-compact.png') })
+    const compactOperator = planViewer(page).getByRole('treeitem').first()
+    await compactOperator.scrollIntoViewIfNeeded()
+    await expect(compactOperator).toBeInViewport()
     const estimateTab = outputView(page, 'Execution plan, Estimated')
     await expect(estimateTab).toHaveAttribute('aria-selected', 'true')
     // Narrow output keeps its accessible name and folds the count. A wider editor draws the badge again.

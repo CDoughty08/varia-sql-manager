@@ -1470,7 +1470,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.openStripFor(run, lines.filter(entry => entry.kind === 'error'))
     const said = lines.at(-1)?.text
     if (said) this.announce(tabId, said)
-    if (lines.length) this.events.emit({ type: 'query.note', tabId, direct: true })
+    if (lines.length) this.events.emit({ type: 'query.note', tabId, direct: lines.some(entry => entry.kind === 'error') })
   }
 
   /** Close Results: the memory is freed now; Messages stay. Not for a bare run (Peek's rows go with their card or tab). */

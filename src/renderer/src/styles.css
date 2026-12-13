@@ -1799,6 +1799,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .rg::after { content: ''; position: absolute; inset: 0; z-index: 5; pointer-events: none; }
 .rg:focus-visible::after { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .rg-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; contain: strict; outline: none; }
+/* Limit the compositor hint to the focused grid. Wide jumps otherwise rebuild layers across the editor split. */
+.output-panel .rg:focus-within > .rg-scroll { will-change: scroll-position; }
 .rg-spacer { position: relative; }
 .rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
 .rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
@@ -2412,7 +2414,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .retained-plan-metadata dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 8px; }
 .retained-plan-metadata dd { margin: 0; }
 .retained-plan-metadata pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.estimated-plan-context { flex: 0 0 auto; padding: 6px 8px; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
 .plan-document-tools, .plan-tools { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); }
 .plan-tools button, .plan-document-tools button { padding: 4px 8px; font-size: var(--varia-size-xs); }
 .plan-tools label { display: flex; align-items: center; gap: 4px; }
@@ -2423,6 +2424,21 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .plan-tools .plan-filter-pill-clear { display: inline-flex; align-items: center; justify-content: center; padding: 2px 6px 2px 4px; border: 0; border-left: 1px solid var(--varia-panel-border); border-radius: 0; background: transparent; color: inherit; }
 .plan-tools .plan-filter-pill-open:hover, .plan-tools .plan-filter-pill-clear:hover { background: var(--varia-list-hoverBackground); }
 .plan-document-tools button[aria-pressed="true"], .plan-tools button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+/* Wrapped controls must leave a visible graph in short query splits. Keep the estimate action next to its context. */
+.estimated-plan-context { display: flex; align-items: flex-start; gap: 8px; flex: 0 0 auto; padding: 6px 8px; max-height: 36%; overflow: auto; font-size: var(--varia-size-xs); border-bottom: 1px solid var(--varia-panel-border); }
+.estimated-plan-context > span { min-width: 0; overflow-wrap: anywhere; }
+.estimated-plan-context > button { flex-shrink: 0; max-width: 40%; white-space: normal; }
+.plan-notices { display: contents; }
+.output-panel .plan-viewer { container: output-plan / size; }
+.output-panel .plan-tools { max-height: 40%; overflow: auto; }
+@container output-plan (height < 160px) {
+  .output-panel .plan-tools { max-height: min(35px, 45%); }
+}
+.output-panel .plan-body { overflow-x: auto; }
+.output-panel .plan-canvas-shell { min-width: min(36%, 160px); }
+.output-panel .plan-outline { overflow: auto; }
+.output-panel .plan-operator-tree { min-height: 48px; }
+.output-panel .plan-notices { display: block; max-height: 20%; overflow: auto; }
 .plan-body { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .plan-body > [hidden] { display: none; }
 .plan-canvas[hidden] { display: none; }
