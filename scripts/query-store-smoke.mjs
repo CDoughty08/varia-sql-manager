@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { expandExplorerPath, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { backendReady, closeDocumentButton, connectDialogWindow, documentTabs, quickInput, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, closeDocumentButton, connectDialogWindow, documentTabs, quickInputBox, quickInputRows, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'query-store-profile-'))
@@ -39,7 +39,7 @@ try {
   page = await app.firstWindow()
   page.setDefaultTimeout(15000)
   page.on('pageerror', error => failures.push(error.message))
-  await expect(backendReady(page)).toBeVisible({ timeout: 30000 })
+  await expect(backendReady(page, 'fake')).toBeVisible({ timeout: 30000 })
 
   await connect('qs-smoke-sql')
   await expandExplorerPath(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store')
@@ -70,11 +70,14 @@ try {
   await expect(controls).toBeVisible()
   await expect(controls.getByLabel('Query Store view', { exact: true })).toHaveValue('regressed')
   await expect(page.getByRole('region', { name: 'Ranked queries', exact: true })).toBeVisible()
-  await expect(page.getByRole('grid', { name: 'Query Store ranked queries', exact: true })).toBeVisible()
+  await expect(page.getByRole('grid', { name: /^Query Store ranked queries/ })).toBeVisible()
 
   const planActions = page.getByRole('toolbar', { name: 'Plan actions', exact: true })
   await expect(planActions.getByRole('button', { name: 'Compare Plans…', exact: true })).toBeEnabled()
   await expect(planActions.getByRole('button', { name: 'Open SQL', exact: true })).toBeEnabled()
+
+  // Wait for the initial overview -> ranked -> detail -> planXml load to settle before measuring window change calls (M1).
+  await expect.poll(async () => (await calls('queryStore.query')).map(c => c.params.operation)).toEqual(['overview', 'ranked', 'detail', 'planXml'])
 
   // 3. Changing Time window sends exactly 1 ranked + 1 detail call (no duplicate detail request).
   const beforeCalls = (await calls('queryStore.query')).length
@@ -86,14 +89,13 @@ try {
   await expect.poll(async () => (await calls('actions.script')).length).toBeGreaterThanOrEqual(1)
 
   // 5. Close tab and reopen Query Store Dashboard from the Command Palette (F1).
-  await closeDocumentButton(qsTab).click()
+  await closeDocumentButton(page, 'Query Store · AppData').click()
   await expect(qsTab).toHaveCount(0)
 
   await page.keyboard.press('F1')
-  const palette = quickInput(page)
-  await expect(palette).toBeVisible()
-  await palette.fill('Query Store')
-  await page.getByRole('option', { name: /Query Store/ }).first().click()
+  await expect(quickInputBox(page)).toHaveValue('>')
+  await page.keyboard.type('Query Store')
+  await quickInputRows(page).filter({ hasText: /Query Store/ }).first().click()
   await expect(documentTabs(page).getByRole('tab', { name: /^Query Store · /, exact: false })).toBeVisible()
 
   expect(failures).toEqual([])

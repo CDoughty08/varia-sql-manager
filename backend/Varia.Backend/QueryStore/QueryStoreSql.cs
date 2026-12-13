@@ -186,7 +186,7 @@ internal static partial class QueryStoreSql
         var metricExpr = RuntimeStatExpr(m, statistic, "rs");
         var metricCol = RuntimeMetricCol(m, statistic, "rs");
         var rnCol = statistic == "last"
-            ? ", ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rs.last_execution_time DESC, rsi.end_time DESC, rs.runtime_stats_interval_id DESC) AS rn "
+            ? ", ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rs.last_execution_time DESC, rsi.end_time DESC, rs.runtime_stats_interval_id DESC, rs.plan_id DESC) AS rn "
             : " ";
 
         var useTargets = view == "forcedPlans" || (view == "tracked" && trackedFilter != TrackedFilterKind.None);
@@ -391,16 +391,17 @@ internal static partial class QueryStoreSql
             + "LEFT JOIN sys.objects AS o ON o.object_id = q.object_id AND q.object_id <> 0 "
             + "LEFT JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
             + "ORDER BY agg.metric_value DESC, q.query_id ASC "
-            + "OPTION (HASH JOIN);";
+            + "OPTION (HASH JOIN, MERGE JOIN);";
     }
 
     private static string RegressedSql(MetricColumns m, string statistic)
     {
-        // Overlap predicates: recent = intervals overlapping [@recent_start_utc, @end_utc];
-        // history = completed intervals overlapping [@hist_start_utc, @end_utc] (end_time <= @end_utc).
-        // Works at every minute of the hour for both 60-minute and 1-minute intervals.
+        // Strictly disjoint overlap predicates: recent = intervals overlapping [@recent_start_utc, @end_utc] (end_time > @recent_start_utc);
+        // history = completed intervals ending in (@hist_start_utc, @recent_start_utc] (end_time <= @recent_start_utc).
+        // Because HistoryWindowMinutes >= 60 for every window, disjoint history contains >= 1 completed 60-minute interval
+        // at all 60/60 minutes of every hour while keeping avg/max/last regression comparisons strictly non-overlapping.
         const string recentWaitWhere = "rsi.start_time <= @end_utc AND rsi.end_time > @recent_start_utc";
-        const string histWaitWhere = "rsi.start_time < @end_utc AND rsi.end_time > @hist_start_utc AND rsi.end_time <= @end_utc";
+        const string histWaitWhere = "rsi.start_time < @recent_start_utc AND rsi.end_time > @hist_start_utc AND rsi.end_time <= @recent_start_utc";
         const string recentRuntimeWhere = recentWaitWhere + " AND rs.last_execution_time >= @recent_start_utc AND rs.first_execution_time <= @end_utc";
         const string histRuntimeWhere = histWaitWhere;
 
@@ -523,12 +524,12 @@ internal static partial class QueryStoreSql
                 + "LEFT JOIN sys.objects AS o ON o.object_id = q.object_id AND q.object_id <> 0 "
                 + "LEFT JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
                 + "ORDER BY agg.regression_delta DESC, q.query_id ASC "
-                + "OPTION (HASH JOIN);";
+                + "OPTION (HASH JOIN, MERGE JOIN);";
         }
 
         var metricCol = RuntimeMetricCol(m, statistic, "rs");
         var rnCol = statistic == "last"
-            ? ", ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rs.last_execution_time DESC, rsi.end_time DESC, rs.runtime_stats_interval_id DESC) AS rn "
+            ? ", ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rs.last_execution_time DESC, rsi.end_time DESC, rs.runtime_stats_interval_id DESC, rs.plan_id DESC) AS rn "
             : " ";
         var recentExpr = RuntimeStatExpr(m, statistic, "rs");
         // For `total`, compare recent total against history average * recent executions (SSMS additional-workload formula)
@@ -770,7 +771,7 @@ internal static partial class QueryStoreSql
 
     // --- Offline Lint -------------------------------------------------------------------------------------------------------
 
-    [GeneratedRegex(@"\b(?:USE|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|MERGE|EXEC|EXECUTE|SP_EXECUTESQL)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:USE|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|MERGE(?!\s+JOIN\b)|EXEC|EXECUTE|SP_EXECUTESQL)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ForbiddenKeywords();
 
     [GeneratedRegex(@"LEFT\s+JOIN\s+sys\.query_store_runtime_stats\b[\s\S]{0,160}?LEFT\s+JOIN\s+sys\.query_store_runtime_stats_interval\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

@@ -165,6 +165,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private readonly LiveService live;
     private readonly SessionActions sessionActions;
     private readonly QueryStoreService queryStore;
+    internal QueryStoreService QueryStore => queryStore;
     private readonly EntraService entra;
     private readonly LanguageServiceBroker language;
     private readonly BigQueryService bigQuery;

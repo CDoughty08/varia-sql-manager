@@ -176,17 +176,19 @@ static class QueryStoreChecks
         check(!topResourceAvgSql.Contains("GROUP BY q.query_id", StringComparison.Ordinal)
             && !waitAvgSql.Contains("GROUP BY q.query_id", StringComparison.Ordinal)
             && !topResourceAvgSql.Contains("ROW_NUMBER()", StringComparison.Ordinal)
-            && topResourceLastSql.Contains("ROW_NUMBER() OVER (", StringComparison.Ordinal),
-            "ranked queries aggregate by query_id before TOP/text join and compute ROW_NUMBER() only for statistic=last");
+            && topResourceLastSql.Contains("ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rs.last_execution_time DESC, rsi.end_time DESC, rs.runtime_stats_interval_id DESC, rs.plan_id DESC)", StringComparison.Ordinal),
+            "ranked queries aggregate by query_id before TOP/text join and compute ROW_NUMBER() with plan_id tiebreaker only for statistic=last");
 
-        // - Wait Time sums categories per (plan, interval) first, joins independent exec_agg with OPTION (HASH JOIN),
-        //   never averages raw avg_query_wait_time_ms across category rows, and ranks `last` to a single plan (Items #3, #4, Nit #1).
+        // - Wait Time sums categories per (plan, interval) first, joins independent exec_agg with OPTION (HASH JOIN, MERGE JOIN),
+        //   never averages raw avg_query_wait_time_ms across category rows, and ranks `last` to a single plan (Items #3, #4, L1, Nit #1).
         check(waitAvgSql.Contains("GROUP BY p.query_id, ws.plan_id, ws.runtime_stats_interval_id", StringComparison.Ordinal)
             && !waitAvgSql.Contains("AVG(CONVERT(float, ws.avg_query_wait_time_ms))", StringComparison.Ordinal)
-            && waitAvgSql.Contains("OPTION (HASH JOIN)", StringComparison.Ordinal)
-            && regressedWaitSql.Contains("OPTION (HASH JOIN)", StringComparison.Ordinal)
-            && !detailWaitSql.Contains("AVG(CONVERT(float, ws.avg_query_wait_time_ms))", StringComparison.Ordinal),
-            "waitTime rolls up categories per (plan, interval) first and uses OPTION (HASH JOIN) on independent wait/exec aggregates");
+            && waitAvgSql.Contains("OPTION (HASH JOIN, MERGE JOIN)", StringComparison.Ordinal)
+            && regressedWaitSql.Contains("OPTION (HASH JOIN, MERGE JOIN)", StringComparison.Ordinal)
+            && !detailWaitSql.Contains("AVG(CONVERT(float, ws.avg_query_wait_time_ms))", StringComparison.Ordinal)
+            && QueryStoreSql.Lint(QueryStoreSql.Prologue + "MERGE dbo.T AS t USING dbo.S AS s ON t.Id = s.Id WHEN MATCHED THEN UPDATE SET t.X = s.X;", true)
+                .Any(p => p.Contains("MERGE", StringComparison.OrdinalIgnoreCase)),
+            "waitTime rolls up categories per (plan, interval) first and uses OPTION (HASH JOIN, MERGE JOIN) while Lint still blocks MERGE DML");
         check(!waitLastSql.Contains("DENSE_RANK()", StringComparison.Ordinal)
             && waitLastSql.Contains("ROW_NUMBER() OVER (PARTITION BY wb.query_id ORDER BY wb.interval_end_time DESC, wb.runtime_stats_interval_id DESC, wb.plan_id DESC)", StringComparison.Ordinal),
             "waitTime statistic=last ranks down to a single plan via ROW_NUMBER (never DENSE_RANK summing multiple plans)");
@@ -207,31 +209,46 @@ static class QueryStoreChecks
             && detailDurationSql.Contains("WITH top_intervals AS (SELECT TOP (101) rsi.runtime_stats_interval_id, rsi.start_time, rsi.end_time", StringComparison.Ordinal),
             "DetailSql caps plans at TOP (101) and distinct intervals via top_intervals TOP (101)");
 
-        // - Regressed 60-minute interval overlap simulation across ALL 60 minutes of the hour (Item #2).
+        // - Regressed 60-minute interval disjoint overlap simulation across ALL 60 minutes of the hour + max/last spike check (Item #2, H2).
         check(regressedDurationSql.Contains("rsi.start_time <= @end_utc AND rsi.end_time > @recent_start_utc", StringComparison.Ordinal)
-            && regressedDurationSql.Contains("rsi.start_time < @end_utc AND rsi.end_time > @hist_start_utc AND rsi.end_time <= @end_utc", StringComparison.Ordinal),
-            "RegressedSql uses overlap predicates with completed baseline history");
-        var intervals60m = new[]
-        {
-            (Start: new DateTimeOffset(2026, 12, 13, 11, 0, 0, TimeSpan.Zero), End: new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.Zero)),
-            (Start: new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.Zero), End: new DateTimeOffset(2026, 12, 13, 13, 0, 0, TimeSpan.Zero)),
-            (Start: new DateTimeOffset(2026, 12, 13, 13, 0, 0, TimeSpan.Zero), End: new DateTimeOffset(2026, 12, 13, 14, 0, 0, TimeSpan.Zero))
-        };
+            && regressedDurationSql.Contains("rsi.start_time < @recent_start_utc AND rsi.end_time > @hist_start_utc AND rsi.end_time <= @recent_start_utc", StringComparison.Ordinal),
+            "RegressedSql uses strictly disjoint overlap predicates for recent vs completed baseline history");
+        var anchorHour = new DateTimeOffset(2026, 12, 13, 13, 0, 0, TimeSpan.Zero);
+        // Simulate a continuous 60-minute interval store spanning 61 days so 5m, 15m, 1h, 24h, 7d, and 30d all have full history.
+        var intervals60m = Enumerable.Range(-61 * 24, 61 * 24 + 1)
+            .Select(offset => (
+                Id: offset + 61 * 24 + 1,
+                Start: anchorHour.AddHours(offset),
+                End: anchorHour.AddHours(offset + 1),
+                MaxMs: offset >= -1 ? 50.0 : 5.0,
+                LastMs: offset >= -1 ? 50.0 : 5.0))
+            .ToArray();
         var emptyMinutes = new List<string>();
+        var overlapMinutes = new List<string>();
         foreach (var w in QueryStoreSql.Windows)
         {
             for (var minute = 0; minute < 60; minute++)
             {
                 var now = new DateTimeOffset(2026, 12, 13, 13, minute, 0, TimeSpan.Zero);
                 var (endUtc, recentStartUtc, histStartUtc) = QueryStoreSql.RegressedBounds(w, now);
-                var recentCount = intervals60m.Count(i => i.Start <= endUtc && i.End > recentStartUtc);
-                var histCount = intervals60m.Count(i => i.Start < endUtc && i.End > histStartUtc && i.End <= endUtc);
-                if (recentCount == 0 || histCount == 0) emptyMinutes.Add($"{w}@13:{minute:D2}(r={recentCount},h={histCount})");
+                var recentIds = intervals60m.Where(i => i.Start <= endUtc && i.End > recentStartUtc).Select(i => i.Id).ToHashSet();
+                var histIds = intervals60m.Where(i => i.Start < recentStartUtc && i.End > histStartUtc && i.End <= recentStartUtc).Select(i => i.Id).ToHashSet();
+                if (recentIds.Count == 0 || histIds.Count == 0) emptyMinutes.Add($"{w}@13:{minute:D2}(r={recentIds.Count},h={histIds.Count})");
+                if (recentIds.Overlaps(histIds)) overlapMinutes.Add($"{w}@13:{minute:D2}");
             }
         }
-        check(emptyMinutes.Count == 0,
-            "Regressed 60-minute interval overlap produces non-empty recent and history buckets for all 60/60 minutes across every window"
-            + (emptyMinutes.Count > 0 ? " [" + string.Join(", ", emptyMinutes.Take(5)) + "]" : ""));
+        check(emptyMinutes.Count == 0 && overlapMinutes.Count == 0,
+            "Regressed 60-minute interval overlap produces non-empty, strictly disjoint recent and history buckets for all 60/60 minutes across every window"
+            + (emptyMinutes.Count > 0 ? " [empty: " + string.Join(", ", emptyMinutes.Take(5)) + "]" : "")
+            + (overlapMinutes.Count > 0 ? " [overlap: " + string.Join(", ", overlapMinutes.Take(5)) + "]" : ""));
+
+        // Disjoint history ensures max and last regressions detect a spike in a completed recent interval (13:10Z, 1h: hist={11..12}, recent={12..13, 13..14}).
+        var (e10, r10, h10) = QueryStoreSql.RegressedBounds("1h", new DateTimeOffset(2026, 12, 13, 13, 10, 0, TimeSpan.Zero));
+        var recent10 = intervals60m.Where(i => i.Start <= e10 && i.End > r10).ToList();
+        var hist10 = intervals60m.Where(i => i.Start < r10 && i.End > h10 && i.End <= r10).ToList();
+        check(recent10.Max(i => i.MaxMs) > hist10.Max(i => i.MaxMs)
+            && recent10.OrderByDescending(i => i.End).First().LastMs > hist10.OrderByDescending(i => i.End).First().LastMs,
+            "disjoint hist vs recent detects max and last regressions in the first half of the hour (13:10Z)");
 
         // 5. Runtime SQL 2014 and SQL 2016 waitTime refusal BEFORE touching any connection.
         var connId = Guid.NewGuid().ToString();
