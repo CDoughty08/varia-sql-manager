@@ -29,6 +29,7 @@
 
 #### Results and object search
 
+- Fixed a crash when docking a Results window with Messages open after switching queries.
 - **Live data.** Switching to SSIS Studio keeps selected docked plans, Activity Monitor, SQL Server Agent views, BigQuery Job History and SSIS monitors refreshing past the hidden-view timeout. Each active probe can still query the server every 30 seconds or less often. Hidden-view settings apply when you open Plan history, maximize a group that covers a live view or minimize the window showing it.
 - **Client Statistics.** Each query remembers the selected execution and each report’s scroll position and selected cells. Converting the query to Multi-Server clears its statistics.
 - **Grid scrolling.** Returning to a wide grid at the bottom or right edge keeps the last row and column fully in view.

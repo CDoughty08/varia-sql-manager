@@ -1,5 +1,6 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { activeDocumentName, backendReady, connectDialogWindow, documentTab, editorGroupForDocument, editorGroups, editorText, editorTextbox, movePane, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, submitConnect, suggestionOption, toolbarButton } from './fixtures/ui.mjs'
+import { checkResultsPopout } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp } from 'node:fs/promises'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -204,6 +205,18 @@ try {
   await suggest(page, editorGroupForDocument(page, first.tab), master)
   await context(page, first.connectionId, 'master')
   console.log('Live language UI: docking Object Explorer back and switching editors preserves both live database contexts.')
+  await editorTextbox(firstGroup).focus()
+  await page.keyboard.press(`${mod}+A`)
+  await page.keyboard.insertText("PRINT N'Language context'; SELECT 1 AS Value;")
+  await checkResultsPopout(application, page, failures, async () => {
+    await suggest(page, secondGroup, msdb)
+    await context(page, second.connectionId, 'msdb')
+    await hover(page, secondGroup, 'SELECT j.job'.length, 'job_id', 'uniqueidentifier')
+    await suggest(page, firstGroup, master)
+    await context(page, first.connectionId, 'master')
+    await hover(page, firstGroup, 'SELECT v.num'.length, 'number', 'int')
+  })
+  console.log('Live database completion and hover survived focusing Results and docking it back.')
   expect(failures).toEqual([])
   await close()
   if (!process.exitCode) console.log('Live SQL language UI check passed.')

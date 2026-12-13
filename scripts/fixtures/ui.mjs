@@ -72,6 +72,8 @@ export const part = {
   // Query output
   outputPanel: 'section[data-output-panel]',
   outputSash: `${sqlScope} .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash:not(.dv-disabled, .editor-groups-root *)`,
+  /** Include CSS-hidden and detached-from-drawer Monaco instances, excluding only the Messages viewer. */
+  nonMessageEditors: '.monaco-editor[role="code"]:not([data-messages-editor] *)',
   previewEditor: '.cell-preview-panel .monaco-editor[role="code"]',
   outputAnnouncer: '[data-output-announcer]',
   resultsSearchIcon: '.results-search-icon',

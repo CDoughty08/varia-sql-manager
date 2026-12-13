@@ -1,9 +1,45 @@
 // Shared by the results smoke suites and grid-bench.mjs.
 import { expect } from './smoke.mjs'
-import { outputPane, part } from './ui.mjs'
+import { activeDocument, documentTabId, dockPopoutBack, editorTextbox, gridCell, messages, messagesStrip, movePane, outputPane, part, popoutTab, resultGrid } from './ui.mjs'
+
+/** Exercise a real editor-to-output focus transfer after a run with both rows and a readable message. */
+export async function checkResultsPopout(application, page, failures, checkContexts) {
+  const documentId = await documentTabId(activeDocument(page))
+  const results = target => outputPane(target, { panel: 'results', documentId })
+  await page.keyboard.press('F5')
+  await expect(gridCell(resultGrid(results(page)), 0, 0)).toBeVisible({ timeout: 30000 })
+  const [popout] = await Promise.all([application.waitForEvent('window', { timeout: 30000 }), movePane(page, 'results', 'window')])
+  popout.on('pageerror', error => failures.push(error.message))
+  await popout.bringToFront()
+  await expect(popoutTab(popout, 'results')).toHaveAttribute('aria-selected', 'true')
+  expect(await popout.evaluate(() => typeof window.varia)).toBe('undefined')
+  const output = results(popout), grid = resultGrid(output)
+  await gridCell(grid, 0, 0).click()
+  await expect(grid).toBeFocused()
+  const strip = messagesStrip(output)
+  if (await strip.getAttribute('aria-expanded') === 'false') await strip.click()
+  const viewer = messages(output).getByRole('textbox')
+  await viewer.focus()
+  await expect(viewer).toBeFocused()
+  await expect(editorTextbox(popout)).toHaveCount(0)
+  await checkContexts()
+  await popout.bringToFront()
+  // With the Messages editor still open, docking must give Monaco a container from the main window.
+  await expect(viewer).toBeVisible()
+  await dockPopoutBack(popout)
+  await expect.poll(() => popout.isClosed()).toBe(true)
+  await page.bringToFront()
+  await expect(gridCell(resultGrid(results(page)), 0, 0)).toBeVisible()
+  await expect(messages(results(page)).getByRole('textbox')).toBeVisible()
+  await checkContexts()
+}
 
 /** Grow a docked output by a signed distance. Accept a window or a specific outputPane locator. */
 export async function resizeOutputBy(scope, pixels) {
+  await dragOutput(scope, ({ y }) => y - pixels)
+}
+
+async function dragOutput(scope, destination) {
   const output = outputPane(scope), page = output.page()
   // The content lives in an overlay. Its dock tab still belongs to the group, even when hidden.
   // Hit-test that group's top edge so a neighboring split can never supply the sash.
@@ -15,24 +51,25 @@ export async function resizeOutputBy(scope, pixels) {
       if (!group) return
       const box = group.getBoundingClientRect(), x = box.x + box.width / 2
       const hit = doc.elementFromPoint(x, box.top)?.closest(selector)
-      if (hit) return { x, y: box.top }
+      if (hit) return { x, y: box.top, top: hit.getBoundingClientRect().top }
     }, part.outputSash)
     return sash
   }, { message: 'The dock sash above the output should be available' }).toBeDefined()
-  const { x, y } = sash
+  const { x, y } = sash, to = destination(sash)
+  if (to === y) return
   await page.mouse.move(x, y)
   await page.mouse.down()
   // Dockview measures the drag from the first movement.
   try {
     await page.mouse.move(x + 1, y)
-    await page.mouse.move(x, y - pixels, { steps: 5 })
+    await page.mouse.move(x, to, { steps: 5 })
   } finally { await page.mouse.up() }
 }
 
 /** Gives the output pane most of the window by dragging the sash above it up: the editor keeps a few lines. */
 export async function enlargeOutput(scope) {
-  const top = (await outputPane(scope).boundingBox()).y
-  if (top > 150) await resizeOutputBy(scope, Math.min(300, top - 150))
+  // Keep the benchmark viewport identical to the original drag, measured from the sash's top edge.
+  await dragOutput(scope, ({ y, top }) => Math.min(y, Math.max(150, top - 300)))
 }
 
 /**
