@@ -249,7 +249,7 @@ internal sealed class DeadlockReader
                     }
                     note = $"The system_health event_file target could not be read ({permission} required); showing ring_buffer results only.";
                 }
-                catch (SqlException) when (usedRingBuffer)
+                catch (SqlException) when (usedRingBuffer && !token.IsCancellationRequested)
                 {
                     // Ring buffer already succeeded; tolerate inaccessible .xel path (e.g., restricted filesystem / MI).
                     note ??= "The system_health event_file target could not be read; showing ring_buffer results.";
@@ -494,7 +494,7 @@ internal sealed class DeadlockReader
             var dedupeKey = $"{timestamp}|{CanonicalGraphHash(graph)}";
             var victim = graph.Processes.FirstOrDefault(p => p.IsVictim);
             var db = victim?.CurrentDbName ?? graph.Processes.FirstOrDefault(p => !string.IsNullOrEmpty(p.CurrentDbName))?.CurrentDbName;
-            var safeFileName = string.IsNullOrEmpty(fileName) ? null : DeadlockXmlParser.Bound(Path.GetFileName(fileName), 260);
+            var safeFileName = ExtractSafeFileName(fileName);
             var entry = new DeadlockListEntryDto(
                 Id: id,
                 TimestampUtc: timestamp,
@@ -510,6 +510,16 @@ internal sealed class DeadlockReader
                 FileOffset: boundedOffset);
             into.Add(new CachedDeadlock(dedupeKey, entry, xml, Encoding.UTF8.GetByteCount(xml), graph));
         }
+    }
+
+    /// <summary>Strips both Windows ('\\') and POSIX ('/') directory prefixes regardless of host OS so Windows SQL Server
+    /// paths never leak directory names when Varia runs on Linux/macOS.</summary>
+    internal static string? ExtractSafeFileName(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return null;
+        var sep = fileName.LastIndexOfAny(['\\', '/']);
+        var leaf = sep >= 0 ? fileName[(sep + 1)..] : fileName;
+        return DeadlockXmlParser.Bound(leaf, 260);
     }
 
     internal static string ShortHash(string xml)

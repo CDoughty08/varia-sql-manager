@@ -120,24 +120,39 @@ internal static partial class DeadlockXmlParser
                 using var reader = XmlReader.Create(sr, CreateSafeSettings(MaxXmlChars));
                 var elements = 0;
                 var eventLimit = MaxElements * 4;
-                while (reader.Read() && results.Count < maxEvents)
+                var window = new Queue<(string TimestampUtc, string DeadlockXml)>(Math.Min(maxEvents, 64));
+                var hasNode = reader.Read();
+                while (hasNode)
                 {
                     if (reader.Depth > MaxDepth) break;
-                    if (reader.NodeType != XmlNodeType.Element) continue;
-                    if (++elements > eventLimit) break;
-                    if (string.Equals(reader.LocalName, "event", StringComparison.OrdinalIgnoreCase)
-                        && string.Equals(reader.GetAttribute("name"), "xml_deadlock_report", StringComparison.OrdinalIgnoreCase))
+                    if (reader.NodeType == XmlNodeType.Element)
                     {
-                        var eventXml = reader.ReadOuterXml();
-                        if (ExtractDeadlockFromEventXml(eventXml) is { } extracted)
-                            results.Add(extracted);
+                        if (++elements > eventLimit) break;
+                        if (string.Equals(reader.LocalName, "event", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(reader.GetAttribute("name"), "xml_deadlock_report", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // ReadOuterXml() advances the reader directly onto the next sibling node (e.g., the next
+                            // <event> in compact zero-whitespace SQL Server XML), so do NOT call reader.Read() again.
+                            var eventXml = reader.ReadOuterXml();
+                            if (ExtractDeadlockFromEventXml(eventXml) is { } extracted)
+                            {
+                                if (window.Count >= maxEvents) window.Dequeue();
+                                window.Enqueue(extracted);
+                            }
+                            hasNode = !reader.EOF;
+                            continue;
+                        }
                     }
+                    hasNode = reader.Read();
                 }
+                results.AddRange(window);
+                results.Reverse();
                 return results;
             }
             catch (XmlException)
             {
-                // Fall through to linear bounded complete-event salvage when ring_buffer truncated mid-XML.
+                // Discard partial state and fall through to linear bounded complete-event salvage.
+                results.Clear();
             }
         }
 
@@ -153,8 +168,28 @@ internal static partial class DeadlockXmlParser
         return results;
     }
 
-    /// <summary>Linear O(N) scanner for complete <c>&lt;event name="xml_deadlock_report"&gt;...&lt;/event&gt;</c>
-    /// blocks without backtracking regexes.</summary>
+    /// <summary>Finds the next opening <c>&lt;event</c> tag (followed strictly by whitespace or <c>&gt;</c>,
+    /// ignoring element names like <c>&lt;event_data&gt;</c> or <c>&lt;event_log&gt;</c>).</summary>
+    private static int FindNextEventOpen(string xml, int from)
+    {
+        const string openTag = "<event";
+        var pos = from;
+        while (pos < xml.Length)
+        {
+            var idx = xml.IndexOf(openTag, pos, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return -1;
+            var after = idx + openTag.Length;
+            if (after >= xml.Length) return -1;
+            var nextChar = xml[after];
+            if (char.IsWhiteSpace(nextChar) || nextChar == '>') return idx;
+            pos = after;
+        }
+        return -1;
+    }
+
+    /// <summary>Strictly O(N) scanner for complete <c>&lt;event name="xml_deadlock_report"&gt;...&lt;/event&gt;</c>
+    /// blocks without backtracking regexes. Searches for <c>&lt;/event&gt;</c> only inside the disjoint slice
+    /// between the current opening tag and the next <c>&lt;event</c> opening tag.</summary>
     private static List<string> ScanCompleteDeadlockEvents(string xml)
     {
         var chunks = new List<string>();
@@ -164,20 +199,11 @@ internal static partial class DeadlockXmlParser
 
         while (pos < xml.Length)
         {
-            var start = xml.IndexOf(openTag, pos, StringComparison.OrdinalIgnoreCase);
+            var start = FindNextEventOpen(xml, pos);
             if (start < 0) break;
 
-            var afterTag = start + openTag.Length;
-            if (afterTag >= xml.Length) break;
-            var nextChar = xml[afterTag];
-            if (!char.IsWhiteSpace(nextChar) && nextChar != '>')
-            {
-                pos = afterTag;
-                continue;
-            }
-
             // Scan to the end of the opening <event ...> tag, respecting quoted attribute values.
-            var gt = FindOpeningTagEnd(xml, afterTag);
+            var gt = FindOpeningTagEnd(xml, start + openTag.Length);
             if (gt < 0) break;
 
             var header = xml.AsSpan(start, gt - start + 1);
@@ -187,18 +213,19 @@ internal static partial class DeadlockXmlParser
                 continue;
             }
 
-            // Locate matching </event>; if another <event opens before </event>, this one was truncated.
-            var end = xml.IndexOf(closeTag, gt + 1, StringComparison.OrdinalIgnoreCase);
-            if (end < 0) break;
-
-            var nextOpen = xml.IndexOf(openTag, gt + 1, StringComparison.OrdinalIgnoreCase);
-            if (nextOpen >= 0 && nextOpen < end)
+            // Locate next <event first so </event> search is restricted to the disjoint slice [gt+1 .. nextOpen).
+            var nextOpen = FindNextEventOpen(xml, gt + 1);
+            var sliceStart = gt + 1;
+            var sliceEnd = nextOpen >= 0 ? nextOpen : xml.Length;
+            var relEnd = xml.AsSpan(sliceStart, sliceEnd - sliceStart).IndexOf(closeTag, StringComparison.OrdinalIgnoreCase);
+            if (relEnd < 0)
             {
+                if (nextOpen < 0) break;
                 pos = nextOpen;
                 continue;
             }
 
-            var blockEnd = end + closeTag.Length;
+            var blockEnd = sliceStart + relEnd + closeTag.Length;
             chunks.Add(xml[start..blockEnd]);
             pos = blockEnd;
         }

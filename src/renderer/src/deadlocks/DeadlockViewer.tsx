@@ -53,6 +53,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   const [zoom, setZoom] = useState<number>(1)
   const [webglFailed, setWebglFailed] = useState(false)
   const [noticesOpen, setNoticesOpen] = useState(false)
+  const isEmpty = graph.processes.length === 0 && graph.resources.length === 0
 
   useEffect(() => {
     setSelectedId(current => {
@@ -78,7 +79,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
 
   useEffect(() => {
     const root = canvasHostRef.current
-    if (!root || webglFailed) return
+    if (!root || webglFailed || isEmpty) return
     const initialGraph = canvasGraphRef.current
     const initialLayout = canvasLayoutRef.current
     const canvas = new DeadlockCanvas({
@@ -98,12 +99,16 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
       if (canvasRef.current === canvas) canvasRef.current = null
       mountedGraphRef.current = null
     }
-  }, [webglFailed])
+  }, [webglFailed, isEmpty])
 
   useEffect(() => {
     if (!canvasRef.current || mountedGraphRef.current === graph) return
     mountedGraphRef.current = graph
-    canvasRef.current.setData(graph, layout, defaultSelected)
+    const current = canvasSelectedRef.current
+    const preserved = current && (graph.processes.some(p => p.id === current) || graph.resources.some(r => r.id === current))
+      ? current
+      : defaultSelected
+    canvasRef.current.setData(graph, layout, preserved)
   }, [graph, layout, defaultSelected])
 
   useEffect(() => {
@@ -119,7 +124,10 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
     canvasRef.current?.select(id, true)
   }, [])
 
-  const selectableIds = useMemo(() => layout.nodes.map(n => n.id), [layout.nodes])
+  const selectableIds = useMemo(
+    () => [...graph.processes.map(p => p.id), ...graph.resources.map(r => r.id)],
+    [graph.processes, graph.resources]
+  )
   const handleNodeListKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
     if (!selectableIds.length) return
     const index = selectableIds.indexOf(selectedId)
@@ -155,7 +163,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   const selectedResource = resById.get(selectedId)
   const victimCount = useMemo(() => graph.processes.filter(p => p.isVictim).length, [graph.processes])
 
-  if (graph.processes.length === 0 && graph.resources.length === 0) {
+  if (isEmpty) {
     return <div className="deadlock-viewer">
       <EmptyState icon="graph" title="Empty deadlock graph" detail="This deadlock XML contains no processes or lock resources."
         actions={onOpenXml ? [{ label: 'Open XML', run: onOpenXml }] : []} />

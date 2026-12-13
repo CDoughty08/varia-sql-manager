@@ -473,4 +473,89 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
 
     service.dispose()
   })
+
+  it('Round 2 M2: disconnecting during initial deadlocks.list sets error instead of showing empty state', async () => {
+    let connList: Array<{ id: string; server: string; lost?: boolean }> = [{ id: 'c1', server: 'SQL1' }]
+    const connListeners = new Set<() => void>()
+    const fakeConnections = {
+      getSnapshot: () => connList,
+      subscribe: (fn: () => void) => { connListeners.add(fn); return () => connListeners.delete(fn) }
+    } as unknown as ConnectionService
+    const fakeDocs = {
+      registerProvider: () => ({ dispose: () => {} }),
+      openCustom: () => ({ id: 'tab-1' }),
+      activate: () => {}
+    } as unknown as DocumentService
+
+    let resolveList: ((v: { ok: true; value: DeadlocksListResult }) => void) | undefined
+    const fakeApi = {
+      cancelActivity: vi.fn(async () => ({ ok: true as const, value: undefined })),
+      deadlocksList: vi.fn(async () => await new Promise<{ ok: true; value: DeadlocksListResult }>(resolve => { resolveList = resolve })),
+      deadlocksGet: vi.fn()
+    }
+
+    const service = new DeadlockService(fakeDocs, fakeConnections, fakeApi as never)
+    const tabId = service.open('c1')
+    expect(service.get(tabId)?.loading).toBe(true)
+
+    connList = [{ id: 'c1', server: 'SQL1', lost: true }]
+    for (const fn of connListeners) fn()
+
+    expect(service.get(tabId)?.loading).toBe(false)
+    expect(service.get(tabId)?.error).toBe('Connection closed.')
+    resolveList?.({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } })
+    service.dispose()
+  })
+
+  it('Round 2 H3 & M1 & L1: DeadlockViewer mounts canvas after empty->non-empty transition, preserves shared selection across graph swaps, and navigates chips in visual order', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const parsedA = parseDeadlockXml(sampleDeadlockXml)
+    expect(parsedA.ok).toBe(true)
+    if (!parsedA.ok) return
+    const parsedB = parseDeadlockXml(sampleDeadlockXml.replace('SPID', 'SPID2').replace('SalesDb.dbo.Inventory', 'SalesDb.dbo.Ledger'))
+    expect(parsedB.ok).toBe(true)
+    if (!parsedB.ok) return
+
+    const emptyGraph = { victimIds: [], processes: [], resources: [], edges: [], notices: [] }
+    const fixture = workbenchFixture()
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+
+    // Start empty: renders EmptyState (neither canvas host nor WebGL fallback)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(DeadlockViewer, { graph: emptyGraph }) }))
+    })
+    expect(container.querySelector('.deadlock-canvas-host')).toBeNull()
+    expect(container.querySelector('.deadlock-fallback')).toBeNull()
+
+    // Transition empty -> non-empty: canvas lifecycle effect runs (in headless happy-dom, Pixi init triggers fallback cleanly)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(DeadlockViewer, { graph: parsedA.graph }) }))
+    })
+    expect(container.querySelector('.deadlock-canvas-host, .deadlock-fallback')).not.toBeNull()
+
+    // Select res-0 chip, then swap graph to parsedB (which also has res-0): selection remains on res-0
+    const resChip = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(b => b.textContent?.includes('Inventory'))!
+    await act(async () => { resChip.click() })
+    expect(resChip.getAttribute('aria-selected')).toBe('true')
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(DeadlockViewer, { graph: parsedB.graph }) }))
+    })
+    const ledgerChip = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(b => b.textContent?.includes('Ledger'))!
+    expect(ledgerChip.getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('.deadlock-inspector')?.textContent).toContain('SalesDb.dbo.Ledger')
+
+    // ArrowRight from first option steps to second rendered option (visual chip order)
+    const options = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    await act(async () => { options[0].click() })
+    await act(async () => {
+      options[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    })
+    expect(options[1].getAttribute('aria-selected')).toBe('true')
+
+    await act(async () => { root.unmount() })
+    fixture.dispose()
+  })
 })

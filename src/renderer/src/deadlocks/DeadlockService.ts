@@ -151,6 +151,8 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     if (nextSelected) {
       const entry = listResult.entries.find(e => e.id === nextSelected)
       void this.select(tabId, nextSelected, entry)
+    } else {
+      this.cancelGet(tabId)
     }
   }
 
@@ -162,8 +164,12 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
     // request can never race in and overwrite a newly selected (possibly cached) deadlock.
     this.cancelGet(tabId)
 
-    const cached = this.loadedGraphs.get(tabId)?.get(deadlockId)
-    if (cached) {
+    const cacheMap = this.loadedGraphs.get(tabId)
+    const cached = cacheMap?.get(deadlockId)
+    if (cached && cacheMap) {
+      // Refresh LRU recency on cache hit.
+      cacheMap.delete(deadlockId)
+      cacheMap.set(deadlockId, cached)
       this.updateTab(tabId, {
         selectedId: deadlockId,
         detail: {
@@ -267,6 +273,7 @@ export class DeadlockService extends SnapshotStore<DeadlocksSnapshot> implements
       this.cancelAllForTab(tab.id)
       this.updateTab(tab.id, {
         loading: false,
+        ...(hadList && !tab.listResult ? { error: 'Connection closed.' } : {}),
         ...(tab.detail?.loading ? { detail: { ...tab.detail, loading: false, error: 'Connection closed.' } } : {})
       })
     }

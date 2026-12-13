@@ -199,13 +199,35 @@ internal static class DeadlockChecks
         check(rejectedDeep && rejectedNestedDeep && rejectedHuge && rejectedHugeRing,
             "DeadlockXmlParser rejects excessive nesting depth (outer & nested) and > 4 MiB payloads (M1)");
 
-        // M1: Linear O(N) ring_buffer salvage resists catastrophic backtracking on repeated unclosed <event> tags
-        var redosPayload = string.Concat(Enumerable.Repeat("""<event name="xml_deadlock_report" timestamp="2026-12-13T10:00:00Z"><data name="xml_report"><value>""", 1_000));
+        // Round 2 H2 / M1: Strictly O(N) ring_buffer salvage resists O(N^2) on 20,000 unclosed <event> tags before a trailing </event>,
+        // and preserves valid events containing <event_data>/<event_log> substrings.
+        var redosPayload = string.Concat(Enumerable.Repeat("""<event name="xml_deadlock_report" timestamp="2026-12-13T10:00:00Z"><data name="xml_report"><value>""", 20_000)) + "</event>";
         var sw = Stopwatch.StartNew();
         var redosResult = DeadlockXmlParser.ExtractRingBufferEvents(redosPayload, allowTruncatedSalvage: true, maxEvents: 10);
         sw.Stop();
-        check(redosResult.Count == 0 && sw.ElapsedMilliseconds < 250,
-            "ExtractRingBufferEvents linear scanner completes adversarial unclosed <event> input in <250ms with zero backtracking (M1)");
+        var eventWithEventDataTag = """<RingBufferTarget><event name="xml_deadlock_report" timestamp="2026-12-13T12:00:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="p1"/></victim-list><process-list><process id="p1" spid="77"><inputbuf>SELECT * FROM &lt;event_data&gt; -- <event_log/></inputbuf></process></process-list><resource-list/></deadlock></value></data></event><truncated""";
+        var salvagedWithEventData = DeadlockXmlParser.ExtractRingBufferEvents(eventWithEventDataTag, allowTruncatedSalvage: true, maxEvents: 10);
+        check(redosResult.Count == 0 && sw.ElapsedMilliseconds < 250 && salvagedWithEventData.Count == 1,
+            "Round 2 H2: ScanCompleteDeadlockEvents is strictly O(N) with trailing </event> (20k repeats in <250ms) and preserves events containing <event_data>/<event_log>");
+
+        // Round 2 H1: Compact zero-whitespace adjacent </event><event> blocks must NOT skip every even event after ReadOuterXml(),
+        // and non-truncated ring_buffer must retain the newest maxEvents deadlocks newest-first.
+        var compactAdjacent = "<RingBufferTarget>"
+            + string.Concat(Enumerable.Range(1, 5).Select(i =>
+                $"""<event name="xml_deadlock_report" timestamp="2026-12-13T10:0{i}:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="p{i}"/></victim-list><process-list><process id="p{i}" spid="{50 + i}"/></process-list><resource-list/></deadlock></value></data></event>"""))
+            + "</RingBufferTarget>";
+        var allFive = DeadlockXmlParser.ExtractRingBufferEvents(compactAdjacent, allowTruncatedSalvage: false, maxEvents: 10);
+        var newestTwoRing = DeadlockXmlParser.ExtractRingBufferEvents(compactAdjacent, allowTruncatedSalvage: false, maxEvents: 2);
+        check(allFive.Count == 5
+            && newestTwoRing.Count == 2
+            && newestTwoRing[0].TimestampUtc == "2026-12-13T10:05:00Z"
+            && newestTwoRing[1].TimestampUtc == "2026-12-13T10:04:00Z",
+            "Round 2 H1: ExtractRingBufferEvents parses all adjacent zero-whitespace </event><event> blocks without skipping and keeps the newest maxEvents");
+
+        // Round 2 L2: Cross-platform Windows & POSIX .xel path leaf extraction
+        check(DeadlockReader.ExtractSafeFileName(@"C:\SQL\Log\system_health_0_1337.xel") == "system_health_0_1337.xel"
+            && DeadlockReader.ExtractSafeFileName("/var/opt/mssql/log/system_health_0_1337.xel") == "system_health_0_1337.xel",
+            "Round 2 L2: ExtractSafeFileName strips both Windows and POSIX directory prefixes");
 
         // M2: Ignore preceding <action>/<data> XML and accumulate split Text/CDATA chunks strictly from <data name="xml_report">
         var eventWithActionAndSplitCdata = """
