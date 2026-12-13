@@ -36,7 +36,7 @@ export class PreviewPool {
       const next = queue.find(read => read.slot.explicit) ?? queue.find(read => read.slot.focused()) ?? queue[0]
       this.waiting.delete(next)
       this.running++
-      // A cancelled request still occupies its slot until the worker client settles.
+      // Count outstanding getCell promises. ResultClient rejects on abort even if the worker is still formatting.
       void next.run().finally(() => {
         this.running--
         this.pump()

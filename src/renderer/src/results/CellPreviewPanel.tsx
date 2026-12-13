@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { editor as MonacoEditor } from 'monaco-editor'
 import type { PreviewOptions, TargetCell } from './CellPreviews'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -16,7 +16,7 @@ import { SplitSash } from '../kit/ResizableSplit'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import {
   cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText,
-  countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent,
+  detectPreviewLanguage, formatPreviewBytes, formatPreviewContent,
   inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold, type CellPreviewRequest, type PreviewLanguage, type ResolvedPreviewLanguage
 } from './cell-preview'
 import { PreviewSlot } from './PreviewPool'
@@ -49,42 +49,24 @@ export default function CellPreviewPanel(props: PanelProps) {
 function PreviewSession({ options }: { options: PanelProps }) {
   const preview = usePreviewTarget(options)
   const paused = useSyncExternalStore(preview.slot.subscribe, preview.slot.isPaused)
-  // React keeps the preceding render's hooks and event handlers. Unmount them with the model so they
-  // cannot keep the old raw and formatted strings alive while the drawer is hidden or paused.
-  const mode = paused ? 'paused' : !preview.cellKey ? 'empty' : 'active'
-  return <PreviewDrawer key={mode} preview={preview} profileOpen={options.profileOpen} pivotOpen={options.pivotOpen} />
+  // A temporary gap in the selection must not replace the editor, sash or focused controls. If no
+  // further cell arrives, also retire the previous render's hooks and handlers holding the old text.
+  const hasTarget = !!preview.cellKey
+  const hadTarget = useRef(false)
+  const [, forgetPrevious] = useReducer((epoch: number) => epoch + 1, 0)
+  useLayoutEffect(() => {
+    if (hadTarget.current && !hasTarget) forgetPrevious()
+    hadTarget.current = hasTarget
+  }, [hasTarget])
+  return <PreviewDrawer key={paused ? 'paused' : 'active'} preview={preview} profileOpen={options.profileOpen} pivotOpen={options.pivotOpen} />
 }
 
-function usePreviewTarget({ tabId, tab, shown: shownEntry, paneVisible = true }: PanelProps) {
-  const workbench = useWorkbench()
-  const { results, documents } = workbench
-  useServiceSnapshot(results)
-
-  // Follow the grid's active cell, or stay on a frozen pinned snapshot; explicit preview requests (link click / double-click / menu) unpin.
-  useSyncExternalStore(results.selections.subscribe, results.selections.getSnapshot)
+// Subscriptions live across many selections. Keep them outside the scope that reads the current pin.
+function usePreviewRequests(tabId: string, tab: TabResults) {
+  const { results } = useWorkbench()
   const { previews } = results
   const { queryId } = tab
   const listen = useCallback((notify: () => void) => previews.subscribe(tabId, notify), [previews, tabId])
-  const state = useSyncExternalStore(listen, () => paneVisible ? previews.get(tabId, queryId) : undefined)
-  const pinned = state?.pinned
-  useLayoutEffect(() => paneVisible ? previews.show(tabId, queryId) : undefined, [previews, paneVisible, tabId, queryId])
-  useEffect(() => {
-    if (!state?.notice) return
-    const notice = previews.takeNotice(tabId, queryId)
-    if (!notice) return
-    const name = documents.get(tabId)?.name || 'this query'
-    workbench.notifications.notify({
-      key: 'cell-preview:' + tabId,
-      severity: notice === 'released' ? 'info' : 'warning',
-      message: notice === 'released'
-        ? `Varia released the Cell Preview pin in ${name} to free space. Preview now follows your selection.`
-        : `There is not enough space to pin this value in ${name}. Unpin another cell and try again.`
-    })
-  }, [state?.notice, previews, queryId, tabId, documents, workbench.notifications])
-  // Active grid selection target for this tab.
-  const activeEntry = entryOf(tab.sets, shownEntry) ?? entryOf(tab.sets, results.focusedEntry(tabId)?.key) ?? tab.sets[0]
-  const activeSelection = activeEntry ? results.selection(tabId, activeEntry.key) : undefined
-  const tabSelectionSig = selectionSignature(activeEntry?.key, activeSelection)
   const resolveRequest = useCallback((request?: CellPreviewRequest) => {
     if (!request) return
     const entry = entryOf(tab.sets, request.entry)
@@ -112,7 +94,39 @@ function usePreviewTarget({ tabId, tab, shown: shownEntry, paneVisible = true }:
     if (initial) preview(initial)
     return cellPreviewRequests.subscribe(preview, tabId)
   }, [previews, tabId, queryId, results, resolveRequest])
+  return { listen, resolveRequest, pendingRequest }
+}
 
+function usePreviewTarget({ tabId, tab, shown: shownEntry, paneVisible = true }: PanelProps) {
+  const workbench = useWorkbench()
+  const { results, documents } = workbench
+  useServiceSnapshot(results)
+
+  // Follow the grid's active cell, or stay on a frozen pinned snapshot; explicit preview requests (link click / double-click / menu) unpin.
+  useSyncExternalStore(results.selections.subscribe, results.selections.getSnapshot)
+  const { previews } = results
+  const { queryId } = tab
+  const { listen, resolveRequest, pendingRequest } = usePreviewRequests(tabId, tab)
+  const state = useSyncExternalStore(listen, () => paneVisible ? previews.get(tabId, queryId) : undefined)
+  const pinned = state?.pinned
+  useLayoutEffect(() => paneVisible ? previews.show(tabId, queryId) : undefined, [previews, paneVisible, tabId, queryId])
+  useEffect(() => {
+    if (!state?.notice) return
+    const notice = previews.takeNotice(tabId, queryId)
+    if (!notice) return
+    const name = documents.get(tabId)?.name || 'this query'
+    workbench.notifications.notify({
+      key: 'cell-preview:' + tabId,
+      severity: notice === 'released' ? 'info' : 'warning',
+      message: notice === 'released'
+        ? `Varia released the Cell Preview pin in ${name} to free space. Preview now follows your selection.`
+        : `There is not enough space to pin this value in ${name}. Unpin another cell and try again.`
+    })
+  }, [state?.notice, previews, queryId, tabId, documents, workbench.notifications])
+  // Active grid selection target for this tab.
+  const activeEntry = entryOf(tab.sets, shownEntry) ?? entryOf(tab.sets, results.focusedEntry(tabId)?.key) ?? tab.sets[0]
+  const activeSelection = activeEntry ? results.selection(tabId, activeEntry.key) : undefined
+  const tabSelectionSig = selectionSignature(activeEntry?.key, activeSelection)
   const entry = pinned ? entryOf(tab.sets, pinned.cell.entry) : activeEntry
   const base = entry?.handle
   const revision = base?.getSnapshot().revision ?? 0
@@ -146,9 +160,9 @@ function usePreviewTarget({ tabId, tab, shown: shownEntry, paneVisible = true }:
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noSnapshot)
   const held = !!snapshot && snapshot.state !== 'released' && snapshot.state !== 'lost'
   const pinnedMissing = !!pinned && (!held || pinned.base !== entry?.handle || pinned.revision !== (snapshot?.revision ?? 0))
-  useEffect(() => {
-    if (pinned && pinnedMissing) previews.unpin(tabId, pinned)
-  }, [pinnedMissing, pinned, previews, tabId])
+  useLayoutEffect(() => {
+    if (!paneVisible || pinnedMissing) previews.validatePin(tabId, queryId, key => entryOf(tab.sets, key)?.handle)
+  }, [paneVisible, pinnedMissing, previews, tabId, queryId, tab.sets, snapshot])
   const columnInfo = pinned ? (pinnedMissing ? undefined : pinned.column) : entry && target ? entry.descriptor.columns[target.column] : undefined
   const rowValid = pinned ? !pinnedMissing : (!!target && !!snapshot && target.row >= 0 && target.row < snapshot.rowsAvailable)
 
@@ -168,49 +182,9 @@ function usePreviewMenuTarget(tabId: string) {
   return useMenuTarget<HTMLElement>(() => ({ kind: 'cellPreview', tabId }))
 }
 
-function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
-  preview: ReturnType<typeof usePreviewTarget>
-  profileOpen?: boolean
-  pivotOpen?: boolean
-}) {
-  const { tabId, tab, queryId, paneVisible, previews, pinned, pinnedMissing, pendingRequest, change,
-    entry, revision, target, languageChoice, formatMode, wordWrap, showWhitespace, view, handle, drawnSource, snapshot,
-    held, columnInfo, rowValid, liveCellKey, cellKey, slot } = preview
-  const workbench = useWorkbench()
-  const { results, commands, settings, documents } = workbench
-  const visible = useSyncExternalStore(slot.subscribe, slot.getSnapshot)
-  const paused = visible === 'paused'
-  const currentLoaded = paused ? undefined : visible
-  const preferences = useServiceSnapshot(settings).values
-  const docksLeft = preferences['queryResults.grid.cellPreviewPosition'] === 'left'
-  const savedWidth = preferences['queryResults.grid.cellPreviewWidth']
-
-  // Width resize with debounced persistence (exact mirror of ColumnProfilePanel).
-  const [dragWidth, setDragWidth] = useState<number | undefined>(undefined)
-  const pendingSave = useRef<{ width: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined)
-  const flushWidth = useCallback(() => {
-    const pending = pendingSave.current
-    if (!pending) return
-    clearTimeout(pending.timer)
-    pendingSave.current = undefined
-    void settings.choose('queryResults.grid.cellPreviewWidth', pending.width)
-      .finally(() => setDragWidth(held => held === pending.width && !pendingSave.current ? undefined : held))
-  }, [settings])
-  const saveWidth = (next: number) => {
-    setDragWidth(next)
-    if (pendingSave.current) clearTimeout(pendingSave.current.timer)
-    pendingSave.current = { width: next, timer: setTimeout(flushWidth, widthSaveDelay) }
-  }
-  useEffect(() => flushWidth, [flushWidth])
-  const dragging = useRef(false)
-  useEffect(() => { if (!pendingSave.current && !dragging.current) setDragWidth(undefined) }, [savedWidth])
-
-  const panel = useRef<HTMLElement | null>(null)
-  useLayoutEffect(() => {
-    const element = panel.current
-    const owner = element?.ownerDocument
-    if (element && owner && slot.explicit && owner.activeElement === owner.body) element.focus({ preventScroll: true })
-  }, [slot])
+// Observers and subscriptions can outlive the render that installs them. Keep their closures
+// separate from the drawer's raw and formatted values, even when another panel opens mid-preview.
+function usePreviewRoom(panel: { current: HTMLElement | null }, paneVisible: boolean, docksLeft: boolean, profileOpen?: boolean, pivotOpen?: boolean) {
   const [room, setRoom] = useState<{ results: number; beside: number } | undefined>(undefined)
   useLayoutEffect(() => {
     const host = panel.current?.parentElement
@@ -226,10 +200,12 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
     const targets: Element[] = [host, ...host.querySelectorAll(':scope > .column-profile, :scope > .pivot-panel')]
     const watch = observeResize(targets, measure)
     return () => watch.dispose()
-  }, [profileOpen, pivotOpen, docksLeft, paneVisible])
-  const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
-  const width = cellPreviewWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside)
+  }, [panel, profileOpen, pivotOpen, docksLeft, paneVisible])
+  return room
+}
 
+function usePreviewEditor(enabled: boolean) {
+  const workbench = useWorkbench()
   const editorHostRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<QueryEditorInstance | undefined>(undefined)
   const modelRef = useRef<MonacoEditor.ITextModel | undefined>(undefined)
@@ -237,102 +213,6 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const lastTextRef = useRef<string | undefined>(undefined)
   const fillCancelRef = useRef<(() => void) | undefined>(undefined)
   const fillDoneRef = useRef(true)
-
-  // Preserve scroll/focus (including Monaco's own scroll position) when docking side flips.
-  const side = useRef(docksLeft)
-  const restore = useRef<{ focus: HTMLElement | null; scrolls: [Element, number, number][]; editorScroll?: { top: number; left: number } } | undefined>(undefined)
-  if (side.current !== docksLeft) {
-    side.current = docksLeft
-    const host = panel.current?.parentElement
-    if (host && paneVisible) {
-      const active = host.ownerDocument.activeElement
-      const scrolls: [Element, number, number][] = []
-      for (const element of host.querySelectorAll('.rg-scroll, .rs-stack, .rt-strip, .profile-cards')) if (element.scrollTop || element.scrollLeft) scrolls.push([element, element.scrollTop, element.scrollLeft])
-      const inst = editorRef.current?.instance
-      const editorScroll = inst ? { top: inst.getScrollTop(), left: inst.getScrollLeft() } : undefined
-      restore.current = { focus: isElement(active) && host.contains(active) ? active : null, scrolls, editorScroll }
-    }
-  }
-  useLayoutEffect(() => {
-    const saved = restore.current
-    restore.current = undefined
-    if (!saved) return
-    for (const [element, top, left] of saved.scrolls) if (element.isConnected && (element.scrollTop !== top || element.scrollLeft !== left)) { element.scrollTop = top; element.scrollLeft = left }
-    const inst = editorRef.current?.instance
-    if (inst) {
-      inst.layout()
-      if (saved.editorScroll) { inst.setScrollTop(saved.editorScroll.top); inst.setScrollLeft(saved.editorScroll.left) }
-    }
-    const element = saved.focus?.isConnected ? saved.focus : saved.focus?.classList.contains('profile-sash') ? panel.current?.querySelector<HTMLElement>(':scope > .profile-sash') : null
-    if (element && element.ownerDocument.activeElement !== element) element.focus({ preventScroll: true })
-  }, [docksLeft])
-
-  const menuTarget = usePreviewMenuTarget(tabId)
-  const panelRef = useCallback((element: HTMLElement | null) => { panel.current = element; menuTarget(element) }, [menuTarget])
-
-  const [copiedNote, setCopiedNote] = useState(false)
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      if (copyTimer.current) clearTimeout(copyTimer.current)
-    }
-  }, [])
-
-  // Reset "Copied" visual indicator whenever the previewed cell changes.
-  useEffect(() => {
-    if (copyTimer.current) { clearTimeout(copyTimer.current); copyTimer.current = undefined }
-    setCopiedNote(false)
-  }, [cellKey])
-
-  const row = target?.row, column = target?.column, entryKey = entry?.key
-  const hold = useCallback(() => view && entryKey ? results.holdView(tabId, entryKey, view) : undefined,
-    [results, tabId, view, entryKey])
-  useLayoutEffect(() => {
-    if (paused || !paneVisible || !cellKey || pendingRequest) return
-    if (pinned) {
-      slot.accept({ raw: pinned.raw, pretty: pinned.pretty })
-      return
-    }
-    if (handle && row !== undefined && column !== undefined) {
-      return slot.read(signal => handle.getCell(row, column, { signal }), hold)
-    }
-  }, [slot, paused, paneVisible, cellKey, pendingRequest, pinned, handle, row, column, hold])
-
-  const rawText = currentLoaded && !currentLoaded.raw.isNull && !currentLoaded.raw.error ? currentLoaded.raw.text : ''
-  const autoLang = useMemo(() => detectPreviewLanguage(columnInfo, rawText), [columnInfo, rawText])
-  const resolvedLang: ResolvedPreviewLanguage = languageChoice === 'auto' ? autoLang : languageChoice
-  const stats = useMemo(() => inspectPreviewText(rawText), [rawText])
-
-  // Format small values locally, but charge their expanded text just like a worker response.
-  const format = (resolvedLang === 'json' || resolvedLang === 'xml') && rawText && !currentLoaded?.raw.truncated
-    && rawText.length <= g.formattedChars && currentLoaded?.pretty?.lang !== resolvedLang
-    && (!pinned || rawText.length <= previewWorkerThreshold) ? resolvedLang : undefined
-  useLayoutEffect(() => {
-    if (!format || !currentLoaded || !handle || row === undefined || column === undefined) return
-    if (rawText.length <= previewWorkerThreshold) {
-      const pretty = formatPreviewContent(rawText, format, false)
-      slot.accept({ ...currentLoaded, pretty: { lang: format, text: pretty.formatted ? pretty.text : '', formatted: pretty.formatted } })
-      return
-    }
-    return slot.read(signal => handle.getCell(row, column, { format, signal }), hold, format)
-  }, [slot, format, currentLoaded, handle, row, column, rawText, hold])
-
-  useLayoutEffect(() => {
-    if (currentLoaded && !format) slot.finishLoad()
-  }, [currentLoaded, format, slot])
-  const formatPending = !!format
-  const isFormattingCell = formatPending && formatMode === 'pretty'
-  const pretty = currentLoaded?.pretty
-  const canFormat = !!pretty?.formatted && pretty.lang === resolvedLang
-  const showingPretty = canFormat && formatMode === 'pretty'
-  const displayText = isFormattingCell ? '' : (showingPretty ? pretty.text : rawText)
-  const displayLines = useMemo(() => showingPretty ? countPreviewLines(displayText) : stats.lines, [showingPretty, displayText, stats.lines])
-  const isLoadingCell = !!liveCellKey && !currentLoaded && !paused
-  const showEditor = !!currentLoaded && !isFormattingCell && !currentLoaded.error && rawText.length > 0
-  const editorVisible = showEditor && paneVisible
 
   // Track the document owning this panel so popping Results out / docking back recreates Monaco in the new window.
   const [ownerDoc, setOwnerDoc] = useState<Document | null>(null)
@@ -346,9 +226,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
     return () => adopted.dispose()
   }, [])
 
-  // Keep latest local options accessible so recreating Monaco or global EditorOptionsService updates never clobber them.
-  const localOptionsRef = useRef({ wordWrap, showWhitespace, displayText, resolvedLang, editorVisible })
-  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible }
+  const localOptionsRef = useRef({ wordWrap: true, showWhitespace: false, displayText: '', resolvedLang: 'plaintext' as ResolvedPreviewLanguage, editorVisible: false })
 
   const cancelFill = useCallback(() => {
     fillCancelRef.current?.()
@@ -356,7 +234,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   }, [])
 
   /** Loads `text` into Monaco without blocking the UI thread: disables bracket work above 64 KiB and fills >16 KiB a chunk a frame. */
-  const loadModelText = useCallback((instance: MonacoEditor.IStandaloneCodeEditor, text: string, doc: Document) => {
+  const loadModelText = useCallback((instance: MonacoEditor.IStandaloneCodeEditor, text: string, doc: Document, preserveCRLF: boolean) => {
     if (!workbench.monaco) return
     cancelFill()
     lastTextRef.current = text
@@ -382,10 +260,14 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
     }
     const model = modelRef.current
     const first = previewChunkEnd(text, 0, g.documentFirstChunk)
-    // Monaco otherwise infers CRLF and expands lone CR or LF in later chunks. Copy Raw uses the original.
-    model.setValue(modelChunk(text, 0, first))
-    // A first chunk with no newline defaults to CRLF on Windows.
-    if (first < text.length && model.getEOL() !== '\n') model.setEOL(0)
+    // Selection copy uses the model EOL on macOS and Linux. Preserve pure CRLF, but never let
+    // Monaco expand lone CR or LF into two units. The first chunk may have no line break at all.
+    const chunk = (start: number, end: number) => {
+      const part = text.slice(start, end)
+      return preserveCRLF ? part : part.replace(/\r\n?/g, '\n')
+    }
+    model.setValue(chunk(0, first))
+    if (first < text.length && model.getEOL() !== (preserveCRLF ? '\r\n' : '\n')) model.setEOL(preserveCRLF ? 1 : 0)
     instance.setScrollTop(0)
     instance.setScrollLeft(0)
     if (first >= text.length) {
@@ -414,7 +296,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
       if (cancelled || model.isDisposed()) return
       const end = previewChunkEnd(text, at)
       const line = model.getLineCount(), column = model.getLineMaxColumn(line)
-      model.applyEdits([{ range: { startLineNumber: line, startColumn: column, endLineNumber: line, endColumn: column }, text: modelChunk(text, at, end) }])
+      model.applyEdits([{ range: { startLineNumber: line, startColumn: column, endLineNumber: line, endColumn: column }, text: chunk(at, end) }])
       at = end
       if (at < text.length) { schedule(step); return }
       fillDoneRef.current = true
@@ -426,7 +308,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   // Detach the Monaco model and cancel pending fills on hide or transfer. Only a pin may keep a value off screen.
   useEffect(() => {
     const container = editorHostRef.current
-    if (!paneVisible || paused || !container || !ownerDoc || container.ownerDocument !== ownerDoc || !workbench.monaco) return
+    if (!enabled || !container || !ownerDoc || container.ownerDocument !== ownerDoc || !workbench.monaco) return
     const created = createQueryEditor(workbench, container, {
       readOnly: { message: 'Cell preview is read-only.' },
       compact: true,
@@ -467,7 +349,198 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
       lastTextRef.current = undefined
       fillDoneRef.current = true
     }
-  }, [workbench, ownerDoc, cancelFill, paneVisible, paused])
+  }, [workbench, ownerDoc, cancelFill, enabled])
+
+  return { editorHostRef, editorRef, modelRef, lastTextRef, fillDoneRef, ownerDoc, localOptionsRef, cancelFill, loadModelText }
+}
+
+function usePreviewPanel(tabId: string, paneVisible: boolean, profileOpen?: boolean, pivotOpen?: boolean) {
+  const { settings } = useWorkbench()
+  const preferences = useServiceSnapshot(settings).values
+  const docksLeft = preferences['queryResults.grid.cellPreviewPosition'] === 'left'
+  const savedWidth = preferences['queryResults.grid.cellPreviewWidth']
+
+  // Width resize with debounced persistence (exact mirror of ColumnProfilePanel).
+  const [dragWidth, setDragWidth] = useState<number | undefined>(undefined)
+  const pendingSave = useRef<{ width: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined)
+  const flushWidth = useCallback(() => {
+    const pending = pendingSave.current
+    if (!pending) return
+    clearTimeout(pending.timer)
+    pendingSave.current = undefined
+    void settings.choose('queryResults.grid.cellPreviewWidth', pending.width)
+      .finally(() => setDragWidth(held => held === pending.width && !pendingSave.current ? undefined : held))
+  }, [settings])
+  const saveWidth = (next: number) => {
+    setDragWidth(next)
+    if (pendingSave.current) clearTimeout(pendingSave.current.timer)
+    pendingSave.current = { width: next, timer: setTimeout(flushWidth, widthSaveDelay) }
+  }
+  useEffect(() => flushWidth, [flushWidth])
+  const dragging = useRef(false)
+  useEffect(() => { if (!pendingSave.current && !dragging.current) setDragWidth(undefined) }, [savedWidth])
+
+  const panel = useRef<HTMLElement | null>(null)
+  const menuTarget = usePreviewMenuTarget(tabId)
+  const panelRef = useCallback((element: HTMLElement | null) => { panel.current = element; menuTarget(element) }, [menuTarget])
+
+  const room = usePreviewRoom(panel, paneVisible, docksLeft, profileOpen, pivotOpen)
+  const containerWidth = room ? Math.max(0, room.results - room.beside) : undefined
+  const width = cellPreviewWidthIn(dragWidth ?? savedWidth, room?.results, room?.beside)
+
+  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize cell preview" value={width} bounds={cellPreviewWidthBounds}
+    containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
+    onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }}
+    onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }}
+    onCommit={saveWidth}
+    onReset={() => { if (pendingSave.current) { clearTimeout(pendingSave.current.timer); pendingSave.current = undefined } setDragWidth(undefined); void settings.choose('queryResults.grid.cellPreviewWidth', cellPreviewWidthBounds.defaultWidth) }} />
+
+  return { panel, panelRef, docksLeft, width, sash }
+}
+
+function usePreviewHold(tabId: string, entryKey: EntryKey | undefined, view: ReturnType<typeof usePreviewTarget>['view']) {
+  const { results } = useWorkbench()
+  return useCallback(() => view && entryKey ? results.holdView(tabId, entryKey, view) : undefined,
+    [results, tabId, view, entryKey])
+}
+
+// A delayed clipboard reply belongs to the selection that started it. Never retain that selection
+// in the timer or let a late success change the button on a different cell.
+function usePreviewCopy(slot: PreviewSlot) {
+  const { commands } = useWorkbench()
+  const [copiedNote, setCopiedNote] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const current = useRef(0)
+  useLayoutEffect(() => {
+    setCopiedNote(false)
+    return () => {
+      current.current++
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+      copyTimer.current = undefined
+    }
+  }, [slot])
+
+  const copy = (payload: string) => {
+    // Popout child windows have no preload bridge. Always use the main renderer's bridge.
+    const writer = typeof window !== 'undefined' ? window.varia?.writeClipboardText : undefined
+    if (!writer) return
+    const request = ++current.current
+    beginCopy()
+    void writer(payload).then(res => {
+      if (current.current !== request) return
+      if (!res.ok) { commands.reportError(res.error ?? 'Could not copy cell value.'); return }
+      setCopiedNote(true)
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => setCopiedNote(false), 1600)
+    }, error => {
+      if (current.current === request) commands.reportError(error instanceof Error ? error.message : String(error))
+    })
+  }
+  return { copy, copiedNote }
+}
+
+function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
+  preview: ReturnType<typeof usePreviewTarget>
+  profileOpen?: boolean
+  pivotOpen?: boolean
+}) {
+  const { tabId, tab, queryId, paneVisible, previews, pinned, pinnedMissing, pendingRequest, change,
+    entry, revision, target, languageChoice, formatMode, wordWrap, showWhitespace, view, handle, drawnSource, snapshot,
+    held, columnInfo, rowValid, liveCellKey, cellKey, slot } = preview
+  const workbench = useWorkbench()
+  const { results, commands, documents } = workbench
+  const visible = useSyncExternalStore(slot.subscribe, slot.getSnapshot)
+  const paused = visible === 'paused'
+  const currentLoaded = paused ? undefined : visible
+  const { panel, panelRef, docksLeft, width, sash } = usePreviewPanel(tabId, paneVisible, profileOpen, pivotOpen)
+  useLayoutEffect(() => {
+    const element = panel.current
+    const owner = element?.ownerDocument
+    if (element && owner && slot.explicit && owner.activeElement === owner.body) element.focus({ preventScroll: true })
+  }, [slot])
+  const { editorHostRef, editorRef, modelRef, lastTextRef, fillDoneRef, ownerDoc, localOptionsRef, cancelFill, loadModelText } =
+    usePreviewEditor(paneVisible && !paused)
+
+  // Preserve scroll/focus (including Monaco's own scroll position) when docking side flips.
+  const side = useRef(docksLeft)
+  const restore = useRef<{ focus: HTMLElement | null; scrolls: [Element, number, number][]; editorScroll?: { top: number; left: number } } | undefined>(undefined)
+  if (side.current !== docksLeft) {
+    side.current = docksLeft
+    const host = panel.current?.parentElement
+    if (host && paneVisible) {
+      const active = host.ownerDocument.activeElement
+      const scrolls: [Element, number, number][] = []
+      for (const element of host.querySelectorAll('.rg-scroll, .rs-stack, .rt-strip, .profile-cards')) if (element.scrollTop || element.scrollLeft) scrolls.push([element, element.scrollTop, element.scrollLeft])
+      const inst = editorRef.current?.instance
+      const editorScroll = inst ? { top: inst.getScrollTop(), left: inst.getScrollLeft() } : undefined
+      restore.current = { focus: isElement(active) && host.contains(active) ? active : null, scrolls, editorScroll }
+    }
+  }
+  useLayoutEffect(() => {
+    const saved = restore.current
+    restore.current = undefined
+    if (!saved) return
+    for (const [element, top, left] of saved.scrolls) if (element.isConnected && (element.scrollTop !== top || element.scrollLeft !== left)) { element.scrollTop = top; element.scrollLeft = left }
+    const inst = editorRef.current?.instance
+    if (inst) {
+      inst.layout()
+      if (saved.editorScroll) { inst.setScrollTop(saved.editorScroll.top); inst.setScrollLeft(saved.editorScroll.left) }
+    }
+    const element = saved.focus?.isConnected ? saved.focus : saved.focus?.classList.contains('profile-sash') ? panel.current?.querySelector<HTMLElement>(':scope > .profile-sash') : null
+    if (element && element.ownerDocument.activeElement !== element) element.focus({ preventScroll: true })
+  }, [docksLeft])
+
+  const { copy, copiedNote } = usePreviewCopy(slot)
+
+  const row = target?.row, column = target?.column, entryKey = entry?.key
+  const hold = usePreviewHold(tabId, entryKey, view)
+  useLayoutEffect(() => {
+    if (paused || !paneVisible || !cellKey || pendingRequest) return
+    if (pinned) {
+      slot.accept({ raw: pinned.raw, pretty: pinned.pretty })
+      return
+    }
+    if (handle && row !== undefined && column !== undefined) {
+      return slot.read(signal => handle.getCell(row, column, { signal }), hold)
+    }
+  }, [slot, paused, paneVisible, cellKey, pendingRequest, pinned, handle, row, column, hold])
+
+  const rawText = currentLoaded && !currentLoaded.raw.isNull && !currentLoaded.raw.error ? currentLoaded.raw.text : ''
+  const autoLang = useMemo(() => detectPreviewLanguage(columnInfo, rawText), [columnInfo, rawText])
+  const resolvedLang: ResolvedPreviewLanguage = languageChoice === 'auto' ? autoLang : languageChoice
+  const stats = useMemo(() => inspectPreviewText(rawText), [rawText])
+
+  // Format small values locally, but charge their expanded text just like a worker response.
+  const format = (resolvedLang === 'json' || resolvedLang === 'xml') && rawText && !currentLoaded?.raw.truncated
+    && rawText.length <= g.formattedChars && currentLoaded?.pretty?.lang !== resolvedLang
+    && (!pinned || rawText.length <= previewWorkerThreshold) ? resolvedLang : undefined
+  useLayoutEffect(() => {
+    if (!format || !currentLoaded || !handle || row === undefined || column === undefined) return
+    if (rawText.length <= previewWorkerThreshold) {
+      const pretty = formatPreviewContent(rawText, format, false)
+      slot.accept({ ...currentLoaded, pretty: { lang: format, text: pretty.formatted ? pretty.text : '', formatted: pretty.formatted } })
+      return
+    }
+    return slot.read(signal => handle.getCell(row, column, { format, signal }), hold, format)
+  }, [slot, format, currentLoaded, handle, row, column, rawText, hold])
+
+  useLayoutEffect(() => {
+    if (currentLoaded && !format) slot.finishLoad()
+  }, [currentLoaded, format, slot])
+  const formatPending = !!format
+  const isFormattingCell = formatPending && formatMode === 'pretty'
+  const pretty = currentLoaded?.pretty
+  const canFormat = !!pretty?.formatted && pretty.lang === resolvedLang
+  const showingPretty = canFormat && formatMode === 'pretty'
+  const displayText = isFormattingCell ? '' : (showingPretty ? pretty.text : rawText)
+  const displayed = useMemo(() => showingPretty ? inspectPreviewText(displayText) : stats, [showingPretty, displayText, stats])
+  const displayLines = displayed.lines, crlf = displayed.eol === 'CRLF'
+  const isLoadingCell = !!liveCellKey && !currentLoaded && !paused
+  const showEditor = !!currentLoaded && !isFormattingCell && !currentLoaded.error && rawText.length > 0
+  const editorVisible = showEditor && paneVisible
+
+  // Keep latest local options accessible so recreating Monaco or global EditorOptionsService updates never clobber them.
+  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible }
 
   // Sync text chunk-by-chunk while visible; pause background fills if the panel or Results pane hides so active tabs stay responsive.
   useEffect(() => {
@@ -484,8 +557,8 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
       return
     }
     if (lastTextRef.current === displayText) return
-    loadModelText(instance, displayText, ownerDoc)
-  }, [displayText, editorVisible, ownerDoc, loadModelText, cancelFill])
+    loadModelText(instance, displayText, ownerDoc, crlf)
+  }, [displayText, crlf, editorVisible, ownerDoc, loadModelText, cancelFill])
 
   // Sync syntax language independently without touching text or scroll.
   useEffect(() => {
@@ -528,20 +601,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
 
   const copyRaw = () => {
     if (!currentLoaded || currentLoaded.raw.error) return
-    // Always use the main renderer realm's preload bridge: popout child windows have no window.varia preload.
-    const writer = typeof window !== 'undefined' ? window.varia?.writeClipboardText : undefined
-    if (!writer) return
-    beginCopy()
-    const payload = currentLoaded.raw.isNull ? 'NULL' : clipboardRawText(currentLoaded.raw.text)
-    void writer(payload).then(res => {
-      if (!mountedRef.current) return
-      if (!res.ok) { commands.reportError(res.error ?? 'Could not copy cell value.'); return }
-      setCopiedNote(true)
-      if (copyTimer.current) clearTimeout(copyTimer.current)
-      copyTimer.current = setTimeout(() => { if (mountedRef.current) setCopiedNote(false) }, 1600)
-    }, error => {
-      if (mountedRef.current) commands.reportError(error instanceof Error ? error.message : String(error))
-    })
+    copy(currentLoaded.raw.isNull ? 'NULL' : clipboardRawText(currentLoaded.raw.text))
   }
 
   const truncCap = truncationLimitFor(columnInfo, pinned ? pinned.cellCaps : tab.cellCaps)
@@ -595,13 +655,6 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const findKey = workbench.platform === 'darwin' ? '⌘F' : 'Ctrl+F'
   const columnName = columnInfo ? (columnInfo.name || '(No column name)') : ''
   const canPin = !!pinned || (!!target && !!columnInfo && !!currentLoaded && !currentLoaded.raw.error && !formatPending)
-  const sash = <SplitSash className="profile-sash" side={docksLeft ? 'left' : 'right'} label="Resize cell preview" value={width} bounds={cellPreviewWidthBounds}
-    containerWidth={containerWidth} step={16} shiftStep={48} revertOnCancel
-    onDragPreview={next => { dragging.current = next !== undefined; setDragWidth(next ?? pendingSave.current?.width) }}
-    onDragCancel={() => { dragging.current = false; setDragWidth(pendingSave.current?.width) }}
-    onCommit={saveWidth}
-    onReset={() => { if (pendingSave.current) { clearTimeout(pendingSave.current.timer); pendingSave.current = undefined } setDragWidth(undefined); void settings.choose('queryResults.grid.cellPreviewWidth', cellPreviewWidthBounds.defaultWidth) }} />
-
   return <aside ref={panelRef} tabIndex={-1} className={'profile-panel cell-preview-panel' + (docksLeft ? ' left' : '')} style={{ flexBasis: width }} aria-label="Cell preview" aria-busy={(isLoadingCell || isFormattingCell) || undefined}>
     {!docksLeft && sash}
     <div className="profile-head">
@@ -691,8 +744,6 @@ function configurePreviewModel(model: MonacoEditor.ITextModel, large: boolean): 
     if (model.getOptions().bracketPairColorizationOptions.enabled) model.updateOptions({ bracketColorizationOptions })
   })
 }
-
-const modelChunk = (text: string, start: number, end: number): string => text.slice(start, end).replace(/\r\n?/g, '\n')
 
 const noSubscribe = () => () => {}
 const noSnapshot = () => undefined

@@ -414,11 +414,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     summaries and sort preparation. A hidden sort can swap immediately and release the old view. On reveal,
     read the latest state even when the size is unchanged. Keep explicit jobs and streaming independent.
     Keep the profiled entry per query and the value statistics choice per comparison in grid view state.
-  - Cell Preview shares two raw or formatted reads across windows. Hold a sorted view only during a read.
-    `PreviewPool` reserves raw text, formatted text and the larger possible Monaco model before display. Its
-    UTF-16 allowance fits one maximum binary value in hex with its prefix and model. Explicit Load and the
-    focused query take priority. Unmount the content when hidden or paused to release previous React renders
-    and cancel fills. Only pins in `CellPreviews` may keep hidden text, under a separate `uiCacheUnits` limit.
+  - The shared Results dock has one Cell Preview drawer. Its workbench-wide `PreviewPool` can serve several
+    hosts and allows two outstanding `getCell` promises. Aborting a request can settle the promise while
+    worker formatting finishes. Hold a sorted view only during a read. Reserve raw and formatted text plus
+    the larger possible Monaco model before display. The allowance fits one maximum binary value in hex
+    with its prefix and model. Hiding the drawer cancels fills and releases visible text. Only pins in
+    `CellPreviews` may keep hidden text under a separate `uiCacheUnits` limit.
   - `GridView` works in drawn rows and columns for geometry, pools and scrolling, and meets the result's rows and columns
     at named seams (`selection`/`select`, `sourceRange`, a cell's lookup in `paintCell`, `targetOf`, `buttonColumn`, Open
     Value and Fit), each the identity in a table; saved state, marks and callbacks are always in result coordinates.

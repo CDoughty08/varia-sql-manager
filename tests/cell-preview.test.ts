@@ -3,10 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { limits as wire } from '../src/shared/ipc/wire/protocol'
+import { gridLimits as grid } from '../src/renderer/src/grid/constants'
 import { PreviewPool, PreviewSlot } from '../src/renderer/src/results/PreviewPool'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import { menuForTarget } from '../src/renderer/src/menus/targets'
-import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, countPreviewLines, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
+import { cellPreviewRequests, cellPreviewWidthBounds, cellPreviewWidthIn, clipboardRawText, detectPreviewLanguage, formatPreviewBytes, formatPreviewContent, inspectPreviewText, previewChunkEnd, previewSource, previewWorkerThreshold } from '../src/renderer/src/results/cell-preview'
 import * as editor from '../src/renderer/src/editor/create-editor'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { CellPreviews } from '../src/renderer/src/results/CellPreviews'
@@ -16,6 +17,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { CellValue, ResultHandle, RowWindow, WindowOptions, WindowShape } from '../src/renderer/src/results/ResultClient'
 import type { GridViewState, TabResults } from '../src/renderer/src/results/ResultsService'
 import { GridView } from '../src/renderer/src/grid/GridView'
+import { deferred } from './fixtures/documents'
 import { workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -71,8 +73,7 @@ describe('cell preview helpers', () => {
     expect(inspectPreviewText('a\r\nb\nc')).toEqual({ lines: 3, bytes: 6, eol: 'Mixed' })
     expect(inspectPreviewText('héllo\n')).toEqual({ lines: 2, bytes: 7, eol: 'LF' })
     expect(inspectPreviewText('😀\r\n日本語')).toEqual({ lines: 2, bytes: 15, eol: 'CRLF' })
-    expect(countPreviewLines('')).toBe(0)
-    expect(countPreviewLines('a\r\nb\nc\rd')).toBe(4)
+    expect(inspectPreviewText('a\r\nb\nc\rd')).toEqual({ lines: 4, bytes: 8, eol: 'Mixed' })
     expect(formatPreviewBytes(0)).toBe('0 B')
     expect(formatPreviewBytes(80)).toBe('80 B')
     expect(formatPreviewBytes(1536)).toBe('1.5 KB')
@@ -141,14 +142,22 @@ describe('cell preview commands and menus', () => {
 })
 
 /** A stable entry whose sort, result and residence can change independently while the panel stays mounted. */
-function previewFixture(monaco?: object, previews = new CellPreviews(), active = () => 't', editorOptions?: object) {
+function previewFixture(monaco?: object, previews = new CellPreviews(), active = () => 't', editorOptions?: object, abort: 'reject' | 'ignore' = 'ignore') {
   const asked: { row: number; view?: number; format?: string; signal?: AbortSignal; resolve(value: CellValue): void }[] = []
   let snapshot = { state: 'complete', rowsAvailable: 3, revision: 0 }
   const handle = (resultId: number, view?: number) => ({
     key: { generation: 1, resultId, view },
     getSnapshot: () => snapshot, subscribe: () => () => {},
-    getCell: (row: number, _col: number, o: { format?: string; signal?: AbortSignal }) => new Promise<CellValue>(resolve => {
-      asked.push({ row, view, ...o, resolve })
+    getCell: (row: number, _col: number, o: { format?: string; signal?: AbortSignal }) => new Promise<CellValue>((resolve, reject) => {
+      const cancelled = () => reject(new DOMException('Cancelled', 'AbortError'))
+      if (abort === 'reject' && o.signal) {
+        if (o.signal.aborted) return cancelled()
+        o.signal.addEventListener('abort', cancelled, { once: true })
+      }
+      asked.push({ row, view, ...o, resolve(value) {
+        o.signal?.removeEventListener('abort', cancelled)
+        resolve(value)
+      } })
     })
   })
   const descriptor = { columns: [{ name: 'payload', dataType: 'json', wire: 'text', role: 'json' }] }
@@ -191,6 +200,9 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
   const pressed = (element: HTMLButtonElement) => element.getAttribute('aria-pressed') === 'true'
   return {
     asked, render, holds: () => holds.size, heldViews: () => [...holds].map(lease => lease.view),
+    asXml: () => { descriptor.columns[0] = { name: 'payload', dataType: 'xml', wire: 'text', role: 'xml' } },
+    base: () => entry.handle as unknown as ResultHandle,
+    closeButton: () => button('Close Cell Preview'),
     unmount: () => act(() => { root.render(null) }),
     request: (row: number, key = 'e1') => act(() => {
       const source = key === entry.key ? view ?? entry.handle : key === second.key ? second.handle : undefined
@@ -224,6 +236,7 @@ function previewFixture(monaco?: object, previews = new CellPreviews(), active =
     pin: () => act(() => { button('Pin Cell Preview').click() }),
     unpin: () => act(() => { button('Unpin Cell Preview').click() }),
     pinned: () => !!container.querySelector('[aria-label="Unpin Cell Preview"]'),
+    copyButton: () => container.querySelector<HTMLButtonElement>('.cell-preview-copy')!,
     canCopy: () => container.querySelector<HTMLButtonElement>('.cell-preview-copy')?.disabled === false,
     metadata: () => { entry = { ...entry, descriptor: { ...descriptor } } },
     baseOrder: () => { view = undefined },
@@ -561,6 +574,72 @@ describe('CellPreviewPanel component', () => {
     expect(sibling.getSnapshot()).toBe(value)
   })
 
+  it.each([0, grid.documentFirstChunk, 'xml'] as const)('preserves CRLF for selection copy (%s)', async scenario => {
+    const prefix = scenario === 'xml' ? 0 : scenario
+    const instance = { updateOptions: vi.fn(), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
+    const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(73)
+    cleanups.push(() => { create.mockRestore(); frame.mockRestore() })
+    let eol = '\n'
+    const model = {
+      updateOptions: vi.fn(), dispose: vi.fn(), isDisposed: () => false, getLanguageId: () => 'json',
+      setValue: vi.fn((value: string) => { eol = value.includes('\r\n') ? '\r\n' : '\n' }),
+      getEOL: () => eol, setEOL: vi.fn((kind: number) => { eol = kind ? '\r\n' : '\n' }),
+      getLineCount: () => 1, getLineMaxColumn: () => prefix + 1, applyEdits: vi.fn()
+    }
+    const panel = previewFixture({ editor: { createModel: () => model, setModelLanguage: vi.fn() } })
+    if (scenario === 'xml') panel.asXml()
+    panel.render(true)
+    const text = scenario === 'xml' ? '<a>one\r\ntwo</a>' : 'x'.repeat(prefix) + '\r\nsecond'
+    await panel.answer(0, text)
+    expect(panel.eol()).toBe('CRLF')
+    expect(model.getEOL()).toBe('\r\n')
+    if (prefix) {
+      expect(model.setEOL).toHaveBeenCalledWith(1)
+      act(() => { frame.mock.calls.at(-1)![0](0) })
+      expect(model.applyEdits).toHaveBeenCalledWith([expect.objectContaining({ text: '\r\nsecond' })])
+    } else expect(model.setValue).toHaveBeenLastCalledWith(text)
+    if (scenario === 'xml') {
+      expect(formatPreviewContent(text, 'xml', false)).toEqual({ formatted: true, text })
+      expect(panel.options().raw).toBe(false)
+      panel.raw()
+      expect(model.getEOL()).toBe('\r\n')
+    }
+  })
+
+  it('keeps the editor and focus across an empty target, clearing text and cancelling its fill', async () => {
+    const instance = { updateOptions: vi.fn(), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
+    const dispose = vi.fn()
+    const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose } as never)
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(74)
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+    const accept = vi.spyOn(PreviewSlot.prototype, 'accept')
+    cleanups.push(() => { create.mockRestore(); frame.mockRestore(); cancel.mockRestore(); accept.mockRestore() })
+    const model = { updateOptions: vi.fn(), setValue: vi.fn(), dispose: vi.fn(), getLanguageId: () => 'json', getEOL: () => '\n' }
+    const createModel = vi.fn(() => model)
+    const panel = previewFixture({ editor: { createModel, setModelLanguage: vi.fn() } })
+    panel.render(true, null)
+    const button = panel.closeButton()
+    button.focus()
+    panel.render(true, 0)
+    await panel.answer(0, 'x'.repeat(grid.documentFirstChunk + 1))
+    const slot = accept.mock.contexts[0] as PreviewSlot
+    expect(slot.getSnapshot()).toBeDefined()
+    panel.render(true, null)
+    expect(slot.getSnapshot()).toBeUndefined()
+    expect(model.setValue).toHaveBeenLastCalledWith('')
+    expect(cancel).toHaveBeenCalledWith(74)
+    expect(panel.canCopy()).toBe(false)
+    expect(panel.asked).toHaveLength(1)
+    panel.render(true, 1)
+    await panel.answer(1, 'next')
+    expect(model.setValue).toHaveBeenLastCalledWith('next')
+    expect(document.activeElement).toBe(button)
+    expect(create).toHaveBeenCalledOnce()
+    expect(createModel).toHaveBeenCalledOnce()
+    expect(dispose).not.toHaveBeenCalled()
+  })
+
   it('normalizes only the model line endings so CR does not expand to CRLF', async () => {
     const instance = { updateOptions: vi.fn(), setModel: vi.fn(), layout: vi.fn(), setScrollTop: vi.fn(), setScrollLeft: vi.fn() }
     const create = vi.spyOn(editor, 'createQueryEditor').mockReturnValue({ instance, setVisible: vi.fn(), dispose: vi.fn() } as never)
@@ -573,11 +652,11 @@ describe('CellPreviewPanel component', () => {
     expect(panel.eol()).toBe('Mixed')
   })
 
-  it('shares raw and formatted read slots, gives the focused query the next turn and drops hidden work', async () => {
+  it.each(['reject', 'ignore'] as const)('gives queued reads to the focused query and releases a slot on settlement (abort: %s)', async abort => {
     const previews = new CellPreviews()
     let active = 'tab-0'
     const panels = Array.from({ length: 6 }, (_, i) => {
-      const panel = previewFixture(undefined, previews, () => active)
+      const panel = previewFixture(undefined, previews, () => active, undefined, abort)
       panel.render(true, i % 3, { tabId: 'tab-' + i })
       return panel
     })
@@ -592,7 +671,9 @@ describe('CellPreviewPanel component', () => {
     expect(panels[0].asked[1].format).toBe('json')
     panels[0].render(false, 0, { tabId: 'tab-0' })
     expect(panels[0].asked[1].signal?.aborted).toBe(true)
-    expect(counts()).toEqual([2, 1, 0, 0, 1, 0])
+    // ResultClient rejects immediately. A producer that ignores abort keeps its slot until it settles.
+    await act(async () => {})
+    expect(counts()).toEqual([2, 1, 0, abort === 'reject' ? 1 : 0, 1, 0])
     await panels[0].answer(1, 'obsolete')
     expect(counts()).toEqual([2, 1, 0, 1, 1, 0])
     expect(panels[0].canCopy()).toBe(false)
@@ -803,8 +884,33 @@ describe('CellPreviewPanel component', () => {
     expect(panel.pinned()).toBe(false)
   })
 
-  it.each(['replace', 'revise', 'lose'] as const)('restores a frozen pin without reading after sorting, and drops it on %s', async change => {
-    const panel = previewFixture()
+  it('keeps a new pin when the outgoing hidden drawer still has the old result', async () => {
+    let current: ResultHandle | undefined
+    const store = new CellPreviews(() => current)
+    const outgoing = previewFixture(undefined, store)
+    const incoming = previewFixture(undefined, store)
+    current = outgoing.base()
+    outgoing.render(true)
+    await outgoing.answer(0, '{"old":1}')
+    outgoing.pin()
+    outgoing.render(false)
+    incoming.replace()
+    current = incoming.base()
+    incoming.render(true)
+    await incoming.answer(0, '{"new":2}')
+    incoming.pin()
+    const pin = store.get('t', 'query').pinned
+    expect(pin?.base).toBe(current)
+    outgoing.render(false)
+    expect(store.get('t', 'query').pinned).toBe(pin)
+    expect(incoming.pinned()).toBe(true)
+    expect(outgoing.notify).not.toHaveBeenCalled()
+    expect(outgoing.asked).toHaveLength(1)
+  })
+
+  it.each(['replace', 'revise', 'lose'] as const)('restores a frozen pin after sorting and drops it on %s while hidden', async change => {
+    const store = new CellPreviews()
+    const panel = previewFixture(undefined, store)
     panel.render(true)
     await panel.answer(0, '{}')
     panel.pin()
@@ -814,13 +920,37 @@ describe('CellPreviewPanel component', () => {
     expect(panel.pinned()).toBe(true)
     expect(panel.canCopy()).toBe(true)
     expect(panel.asked).toHaveLength(1)
+    panel.render(false)
+    expect(store.get('t', 'query').pinned).toBeDefined()
     panel[change]()
     panel.render(false)
-    expect(panel.pinned()).toBe(false)
+    expect(store.get('t', 'query').pinned).toBeUndefined()
+    expect(panel.notify).not.toHaveBeenCalled()
     expect(panel.asked).toHaveLength(1)
     panel.render(true)
     expect(panel.canCopy()).toBe(false)
     expect(panel.asked.map(item => item.row)).toEqual(change === 'lose' ? [0] : [0, 1])
+  })
+
+  it('ignores a late Copy Raw success after the preview switches cells', async () => {
+    const first = deferred<{ ok: true }>()
+    const writeClipboardText = vi.fn(async () => ({ ok: true as const })).mockReturnValueOnce(first.promise)
+    const bridge = window as unknown as { varia?: unknown }, previous = bridge.varia
+    bridge.varia = { writeClipboardText }
+    cleanups.push(() => { bridge.varia = previous })
+    const panel = previewFixture()
+    panel.render(true, 0)
+    await panel.answer(0, 'first')
+    act(() => { panel.copyButton().click() })
+    expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith('first')
+
+    panel.render(true, 1)
+    await panel.answer(1, 'second')
+    await act(async () => { first.resolve({ ok: true }) })
+    expect(panel.copyButton().textContent).toContain('Copy Raw')
+    await act(async () => { panel.copyButton().click() })
+    expect(writeClipboardText).toHaveBeenLastCalledWith('second')
+    expect(panel.copyButton().textContent).toContain('Copied')
   })
 
   it('loads the selected cell, renders metadata and copy raw, and honors pin state', async () => {

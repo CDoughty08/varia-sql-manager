@@ -151,6 +151,15 @@ export class CellPreviews {
     this.notify(tabId)
   }
 
+  // Check the pin in the store so a hidden React tree never subscribes to the snapshot's strings.
+  // During a window transfer the outgoing drawer can still have the previous result's entry.
+  validatePin(tabId: string, queryId: string, lookup: (entry: EntryKey) => ResultHandle | undefined): void {
+    const pin = this.get(tabId, queryId).pinned
+    if (!pin) return
+    const base = this.current ? this.current(tabId, queryId, pin.cell.entry) : lookup(pin.cell.entry)
+    if (base !== pin.base || !held(pin.base, pin.revision)) this.unpin(tabId, pin)
+  }
+
   unpin(tabId: string, pin: PinnedSnapshot): void {
     const session = this.sessions.get(tabId)
     if (session?.state.pinned !== pin) return
