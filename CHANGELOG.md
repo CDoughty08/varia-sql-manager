@@ -23,6 +23,7 @@
 
 #### Execution plans
 
+- **Plan History.** Open **Window › Plan History** to revisit snapshots after closing your queries. The same tab opens from the Command Palette or a plan in a popout. Switch tabs or open frozen XML and return to your comparison. Closing the tab ends the comparison and keeps the snapshots until the window closes or reloads.
 - **Actionable missing-index scripts in Execution Plans:** Statements with Showplan missing-index suggestions now expose **Script Missing Index…** and **Copy Script** (plus **Copy All** and **Open All** for multiple suggestions) in both the **Missing indexes** Properties section and a zero-shift **Missing Index** toolbar chip popover. Generated `CREATE NONCLUSTERED INDEX` scripts unquote and re-escape identifiers safely, order `EQUALITY` before `INEQUALITY` and `INCLUDE` columns, avoid `USE [db];`, and open directly in a query tab bound to the plan's connection and database.
 
 ### Fixes

@@ -12,6 +12,7 @@ export async function checkLargeComparison({ application, page, folder, expect }
   await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, path)
   await comparison.getByRole('button', { name: 'Open saved plan…', exact: true }).click()
   await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('comparison-wide-2000.sqlplan')
+  await documentTabs(page).getByRole('tab', { name: 'Plan History', exact: true }).click()
   for (const side of ['Left', 'Right']) await comparison.getByRole('combobox', { name: side + ' comparison input', exact: true }).selectOption({ label: 'Document · comparison-wide-2000.sqlplan' })
   await comparison.getByRole('button', { name: 'Compare selected plans', exact: true }).click()
   await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText('1 paired operators · 3998 ambiguous entries')

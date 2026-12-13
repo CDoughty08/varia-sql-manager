@@ -8,6 +8,7 @@ import PlanComparison from '../src/renderer/src/plans/PlanComparison'
 import type { PlanNavigation, PlanViewerHandle } from '../src/renderer/src/plans/PlanViewer'
 import type { Camera } from '../src/renderer/src/plans/geometry'
 import { PlanPreparationCache } from '../src/renderer/src/plans/preparation'
+import { PlanHistoryService } from '../src/renderer/src/plans/PlanHistoryService'
 import { RetainedPlansService } from '../src/renderer/src/plans/RetainedPlansService'
 import { comparePlans } from '../src/renderer/src/plans/comparison'
 import type { PlanDocument, PlanStatement } from '../src/shared/plans'
@@ -52,19 +53,21 @@ class MatchingWorker {
 const model: PlanDocument = { version: '', build: '', notices: [], statements: [{ id: 's', text: 'SELECT 1', type: 'SELECT', estimatedCost: 1, warnings: [], nodes: [
   { id: 'n', nodeId: '0', parentId: null, physicalOp: 'Scan', logicalOp: 'Get', object: 'T', estimatedRows: 1, estimatedCost: 1, actualRows: 0, cpuMs: 0, elapsedMs: 0, executions: 1, warnings: [], properties: [] }
 ] }] }
-let root: Root, host: HTMLDivElement, cache: PlanPreparationCache, history: RetainedPlansService, parse: ReturnType<typeof vi.fn>, close: ReturnType<typeof vi.fn<() => void>>
+let root: Root, host: HTMLDivElement, cache: PlanPreparationCache, planHistory: PlanHistoryService, history: RetainedPlansService, parse: ReturnType<typeof vi.fn>, close: ReturnType<typeof vi.fn<() => void>>
 const docState = { documents: [{ id: 'a', name: 'a.sqlplan', kind: 'sqlplan', dirty: false }, { id: 'b', name: 'b.sqlplan', kind: 'sqlplan', dirty: true }], busy: false, activeId: 'a' }
 const click = (name: string) => act(async () => Array.from(host.querySelectorAll('button')).find(button => button.textContent === name)!.click())
+const documents = { registerProvider: () => ({ dispose() {} }), getSnapshot: () => docState, subscribe: () => () => {},
+  get: (id: string) => docState.documents.find(d => d.id === id), isFilling: () => false,
+  getModel: (id: string) => ({ getValue: () => '<' + id + '/>', getValueLength: () => 4, getVersionId: () => 1 }) } as unknown as Workbench['documents']
 async function render(show = true, active = true) {
-  const workbench = { retainedPlans: history, planPreparation: cache,
-    documents: { getSnapshot: () => docState, subscribe: () => () => {}, get: (id: string) => docState.documents.find(d => d.id === id), isFilling: () => false,
-      getModel: (id: string) => ({ getValue: () => '<' + id + '/>', getValueLength: () => 4, getVersionId: () => 1 }) }, files: { open: vi.fn() } } as unknown as Workbench
+  const workbench = { retainedPlans: history, planPreparation: cache, planHistory, documents, files: { open: vi.fn() } } as unknown as Workbench
   await act(async () => root.render(createElement(WorkbenchProvider, { workbench, children: show ? createElement(PlanComparison, { close, active }) : null })))
 }
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
   cache = new PlanPreparationCache(); history = new RetainedPlansService(); close = vi.fn()
+  planHistory = new PlanHistoryService(documents, history, vi.fn()); planHistory.beginComparison()
   MatchingWorker.instances = []; viewers.navigation = []; viewers.scopes = []
   viewers.cameras = [undefined, undefined]; viewers.renders = [0, 0]
   viewers.restored[0].mockClear(); viewers.restored[1].mockClear()
@@ -72,7 +75,7 @@ beforeEach(() => {
   Object.assign(window, { varia: { parsePlan: parse } })
   vi.stubGlobal('Worker', MatchingWorker)
 })
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); cache.dispose(); history.dispose(); vi.unstubAllGlobals(); vi.useRealTimers() })
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); cache.dispose(); planHistory.dispose(); history.dispose(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 it('links only conservative counterparts and camera events, supports independent views, and releases matching/scopes on close', async () => {
   await render(); await click('Compare selected plans')
@@ -102,6 +105,30 @@ it('links only conservative counterparts and camera events, supports independent
   await render(false)
   expect(worker.terminated).toBe(true)
   expect(cache.stats.parsed.entries).toBe(0); expect(cache.stats.layouts.entries).toBe(0)
+})
+
+it('releases pending work when another tab takes over and rebuilds frozen inputs after both sources close', async () => {
+  await render(); await click('Compare selected plans')
+  const old = MatchingWorker.instances[0]
+  await render(false)
+  expect(old.terminated).toBe(true)
+  expect(cache.stats.parsed.entries).toBe(0)
+  const original = docState.documents
+  docState.documents = []
+  try {
+    await render()
+    expect(host.querySelectorAll('option')).toHaveLength(2)
+    expect(host.querySelector('select')!.selectedOptions[0].textContent).toBe('Input unavailable')
+    expect(Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Compare selected plans')!.disabled).toBe(true)
+    await act(async () => old.complete())
+    expect(host.textContent).not.toContain('1 paired operators')
+    await act(async () => MatchingWorker.instances[1].complete())
+    expect(host.textContent).toContain('1 paired operators')
+    expect(parse.mock.calls.map(([xml]) => xml)).toEqual(['<a/>', '<b/>', '<a/>', '<b/>'])
+    // A late change event for a source that is no longer available cannot clear a finished comparison.
+    await act(async () => { host.querySelector('select')!.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(host.textContent).toContain('1 paired operators')
+  } finally { docState.documents = original }
 })
 
 it('ignores a stale matching reply after swapping, and clears selection', async () => {

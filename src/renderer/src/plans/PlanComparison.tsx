@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { comparisonChoices, snapshotInput, documentInput, type ComparisonInput } from './comparison-inputs'
+import { comparisonChoices } from './comparison-inputs'
 import type { ComparisonIndex } from './comparison.worker'
 import ComparisonDetails from './ComparisonDetails'
 import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
@@ -16,16 +16,14 @@ const sideNames = ['Left', 'Right'] as const
 const inputLabels = ['Left comparison input', 'Right comparison input'] as const
 const mark = (operator: ComparisonIndex['operators'][number]) => operator.status !== 'paired' ? operator.status : [operator.structural ? 'Structure changed' : operator.structureUnknown ? 'Parent relationship unavailable' : '', operator.propertiesChanged ? 'Properties changed' : operator.propertiesUnverified ? 'Property equality unverified (shortened fields)' : ''].filter(Boolean).join(' · ') || 'Paired'
 
-/** Owns exactly two immutable inputs. Each frozen input keeps one preparation scope for as long as it is held, so a swap
+/** Plan History owns the immutable inputs. While mounted, each frozen input keeps one preparation scope for as long as it is held, so a swap
  * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs
  * or unmounting drops the scopes. Hiding detaches readers and releases cached models while in-flight parses settle. */
-export default function PlanComparison({ initialSnapshot, initialDocument, active = true, close }: { initialSnapshot?: string; initialDocument?: string; active?: boolean; close(): void }) {
-  const { retainedPlans, documents, planPreparation, files, connections } = useWorkbench()
+export default function PlanComparison({ active = true, close }: { active?: boolean; close(): void }) {
+  const { retainedPlans, planHistory, documents, planPreparation, files, connections } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), docs = useServiceSnapshot(documents)
   const choices = useMemo(() => comparisonChoices(history.entries, docs.documents), [history.entries, docs.documents])
-  const initial = initialSnapshot ? 'snapshot:' + initialSnapshot : initialDocument ? 'document:' + initialDocument : choices[0]?.id ?? ''
-  const [picks, setPicks] = useState<[string, string]>([initial, choices.find(choice => choice.id !== initial)?.id ?? initial])
-  const [run, setRun] = useState<{ id: string; owner: string; inputs: [ComparisonInput, ComparisonInput]; scopes: [string, string] }>()
+  const { picks = ['', ''], run } = useServiceSnapshot(planHistory)
   const [comparison, setComparison] = useState<Comparison>()
   const [error, setError] = useState('')
   const [linked, setLinked] = useState(true)
@@ -39,24 +37,9 @@ export default function PlanComparison({ initialSnapshot, initialDocument, activ
   const rightViewer = useRef<PlanViewerHandle>(null)
   const viewerRefs = [leftViewer, rightViewer] as const
   linkedRef.current = linked
-  const capture = (id: string): ComparisonInput => {
-    if (id.startsWith('snapshot:')) {
-      const entry = history.entries.find(entry => 'snapshot:' + entry.id === id)
-      if (entry) return snapshotInput(entry)
-    } else {
-      const document = docs.documents.find(document => 'document:' + document.id === id), model = document && documents.getModel(document.id)
-      if (document && model && !documents.isFilling(document.id)) return documentInput(document, model)
-    }
-    throw new Error('The selected input is unavailable or still loading. Select a retained snapshot or an open plan document.')
-  }
   const start = () => {
-    setComparison(undefined); setError('')
-    try {
-      const id = 'comparison:' + crypto.randomUUID()
-      const left = capture(picks[0]), same = picks[0] === picks[1]
-      setRun({ id, owner: id, inputs: [left, same ? left : capture(picks[1])], scopes: [id + ':input:0', id + (same ? ':input:0' : ':input:1')] })
-    }
-    catch (error) { setRun(undefined); setError(error instanceof Error ? error.message : 'The inputs could not be acquired.') }
+    try { planHistory.compare(); setComparison(undefined); setError('') }
+    catch (error) { setError(error instanceof Error ? error.message : 'The inputs could not be acquired.') }
   }
   const owner = run?.owner
   useEffect(() => {
@@ -127,15 +110,14 @@ export default function PlanComparison({ initialSnapshot, initialDocument, activ
     <div className="comparison-controls">
       {sideNames.map((side, index) => <label key={side}>{side} plan <select aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
         aria-description={choices.find(choice => choice.id === picks[index])?.detail} onChange={event => {
-        setRun(undefined); setComparison(undefined); setError(''); setPicks(previous => index === 0 ? [event.target.value, previous[1]] : [previous[0], event.target.value])
+        if (planHistory.pick(index, event.target.value)) { setComparison(undefined); setError('') }
       }}>
-        {!choices.some(choice => choice.id === picks[index]) && <option value={picks[index]}>Input unavailable</option>}
+        {!choices.some(choice => choice.id === picks[index]) && <option value={picks[index]} disabled>{picks[index] ? 'Input unavailable' : 'Choose a plan'}</option>}
         {choices.map(choice => <option key={choice.id} value={choice.id} title={choice.detail}>{choice.label}</option>)}
       </select></label>)}
       <button type="button" onClick={start} disabled={!picks.every(pick => choices.some(choice => choice.id === pick))}>Compare selected plans</button>
       <button type="button" onClick={() => {
-        setPicks([picks[1], picks[0]]); setError(''); setComparison(undefined)
-        if (run) setRun({ id: 'comparison:' + crypto.randomUUID(), owner: run.owner, inputs: [run.inputs[1], run.inputs[0]], scopes: [run.scopes[1], run.scopes[0]] })
+        planHistory.swap(); setError(''); setComparison(undefined)
       }}>Swap plans</button>
       <button type="button" onClick={() => { void files.open() }} disabled={docs.busy}>Open saved plan…</button>
       <button type="button" onClick={close}>Close comparison</button>

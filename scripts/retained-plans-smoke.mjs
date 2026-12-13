@@ -6,10 +6,10 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkLargeComparison } from './fixtures/plan-comparison.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, documentTabs, gridCell, localGrid, outputView, planCanvas, planViewer, queryBarButton, quickInputActive, submitConnect, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, clickQueryPlanOption, closeDocumentButton, closePaneButton, connectDialogWindow, dockPopoutBack, dockQueryPopoutBack, documentTab, documentTabs, gridCell, localGrid, movePane, openMenus, pane, planCanvas, planViewer, queryBarButton, quickInputActive, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
-let application, page
+let application, page, queryName
 const errors = []
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
 const editor = () => editorTextbox(page)
@@ -18,11 +18,57 @@ const snapshots = () => history().getByRole('combobox', { name: 'Retained plan',
 async function text(sql) { await editor().focus(); await page.keyboard.press(`${mod}+a`); await page.keyboard.insertText(sql) }
 async function execute(sql) { await text(sql); await page.keyboard.press('F5'); await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled() }
 async function palette(text, expected) { await page.keyboard.press('F1'); await page.keyboard.type(text); await expect(quickInputActive(page)).toContainText(expected); await page.keyboard.press('Enter') }
+const historyTab = () => documentTab(page, 'Plan History')
+const query = () => documentTab(page, queryName).click()
 async function showHistory() {
-  await palette('show execution plan', 'View: Show Execution Plan')
-  const button = page.getByRole('button', { name: /^Plan history \(/ })
-  if (await button.getAttribute('aria-pressed') !== 'true') await button.click()
+  await palette('plan history', 'View: Plan History')
   await expect(history()).toBeVisible()
+  await expect(historyTab()).toHaveCount(1)
+}
+async function checkOpeners() {
+  const ssis = page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: 'SSIS Studio' })
+  const menu = id => application.evaluate(({ Menu }, command) => Menu.getApplicationMenu().getMenuItemById(command).click(), id)
+  await palette('show execution plan', 'View: Show Execution Plan')
+  await expect(page.getByRole('button', { name: 'Plan history (2)', exact: true })).toBeVisible()
+  await menu('window.togglePanelTabs')
+  await closePaneButton(page, 'editor').click()
+  await expect(pane(page, 'editor')).toBeHidden()
+  await ssis.click()
+  await expect(ssis).toHaveAttribute('aria-selected', 'true')
+  await menu('window.planHistory')
+  await expect(historyTab()).toHaveAttribute('aria-selected', 'true')
+  await expect(snapshots()).toBeFocused()
+  await menu('window.togglePanelTabs')
+  await query()
+  await palette('show execution plan', 'View: Show Execution Plan')
+  const [child] = await Promise.all([application.waitForEvent('window'), movePane(page, 'plan', 'window')])
+  child.on('pageerror', error => errors.push(error.message))
+  const opener = child.getByRole('button', { name: /^Plan history \(/ })
+  await expect(opener).toBeVisible()
+  await ssis.click()
+  await expect(ssis).toHaveAttribute('aria-selected', 'true')
+  await opener.click()
+  await expect(historyTab()).toHaveAttribute('aria-selected', 'true')
+  await expect(snapshots()).toBeFocused()
+  await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
+  await expect(documentTab(page, queryName)).toBeVisible()
+  await dockPopoutBack(child)
+}
+async function checkEditorPopout() {
+  await documentTab(page, 'Actual Plan.sqlplan').click({ button: 'right' })
+  const [child] = await Promise.all([application.waitForEvent('window'),
+    openMenus(page).getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()])
+  child.on('pageerror', error => errors.push(error.message))
+  await expect(documentTab(child, 'Actual Plan.sqlplan')).toBeVisible()
+  const ssis = page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: 'SSIS Studio' })
+  await ssis.click()
+  await expect(ssis).toHaveAttribute('aria-selected', 'true')
+  await child.getByRole('button', { name: /^Plan history \(/ }).click()
+  await expect(historyTab()).toHaveAttribute('aria-selected', 'true')
+  await expect(snapshots()).toBeFocused()
+  await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
+  await expect(documentTab(child, 'Actual Plan.sqlplan')).toBeVisible()
+  await dockQueryPopoutBack(child)
 }
 async function compareHistory(savedFile, actualVersusEstimate = false) {
   const pinnedId = await snapshots().inputValue()
@@ -34,6 +80,8 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   if (savedFile) {
     await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, savedFile)
     await comparison.getByRole('button', { name: 'Open saved plan…', exact: true }).click()
+    await expect(documentTab(page, 'original.sqlplan')).toHaveAttribute('aria-selected', 'true')
+    await page.getByRole('button', { name: /^Plan history \(/ }).click()
     await expect(right.getByRole('option').filter({ hasText: /^Document · original.sqlplan/ })).toHaveCount(1)
     await right.selectOption({ label: 'Document · original.sqlplan' })
   } else if (actualVersusEstimate) await right.selectOption({ index: 1 })
@@ -41,7 +89,7 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   await comparison.getByRole('button', { name: 'Compare selected plans', exact: true }).click()
   await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
   const l = comparison.getByRole('region', { name: 'Left plan view', exact: true }), r = comparison.getByRole('region', { name: 'Right plan view', exact: true })
-  // Give the two canvases most of a short output pane; differences remain available on demand.
+  // Keep both graphs in view until checking the differences table.
   const differences = comparison.getByRole('button', { name: 'Differences', exact: true })
   if (await differences.getAttribute('aria-pressed') === 'true') await differences.click()
   await expect(planCanvas(l).locator('canvas')).toHaveCount(1)
@@ -57,14 +105,27 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   await expect(zoom(r)).toHaveText(prior)
   if (savedFile) {
     // Editing and saving the source after Compare must not mutate either frozen comparison input.
+    await documentTab(page, 'original.sqlplan').click()
     await page.getByRole('button', { name: 'XML source', exact: true }).click()
     await editor().focus(); await page.keyboard.press(`${mod}+End`); await page.keyboard.insertText('\ncomparison source edited after freeze')
     await page.keyboard.press(`${mod}+s`)
     await expect.poll(() => readFile(savedFile, 'utf8')).toContain('comparison source edited after freeze')
+    await closeDocumentButton(page, 'original.sqlplan').click()
+    await historyTab().click()
+    await expect(comparison.getByRole('button', { name: 'Compare selected plans', exact: true })).toBeDisabled()
+    await comparison.locator('summary').nth(1).click()
+    await comparison.getByRole('button', { name: 'Open right comparison XML', exact: true }).click()
+    await expect(documentTab(page, 'Right comparison.sqlplan')).toHaveAttribute('aria-selected', 'true')
+    await expect(planViewer(page).getByRole('treeitem').first()).toBeVisible()
+    await historyTab().click()
     await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
   }
   await comparison.getByRole('button', { name: 'Swap plans', exact: true }).click()
   await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
+  if (savedFile) {
+    for (const side of [l, r]) await expect(planCanvas(side).locator('canvas')).toBeVisible()
+    await page.screenshot({ path: resolve('artifacts/plan-history-comparison.png') })
+  }
   await comparison.getByRole('button', { name: 'Differences', exact: true }).click()
   await expect.poll(async () => (await l.getByRole('tree', { name: 'Plan operators', exact: true }).boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(32)
   // Each Differences table is the results grid (LocalGrid, page): Copy with Headers takes its rows as shown.
@@ -125,10 +186,12 @@ try {
     await queryBarButton(page, 'Include Client Statistics').click()
     const originalSql = live ? 'SELECT TOP (1) name AS retained_original FROM sys.objects;\nGO 2' : 'ACTUAL_PLAN_FIXTURE'
     await execute(originalSql)
+    queryName = await activeDocumentName(page)
+    if (!live) await checkOpeners()
     await showHistory()
-    await enlargeOutput(page)
     await expect(snapshots().getByRole('option')).toHaveCount(2)
     await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
+    if (!live) await page.screenshot({ path: resolve('artifacts/plan-history.png') })
     const pinned = await snapshots().inputValue()
     await history().getByRole('button', { name: 'Pin snapshot', exact: true }).click()
     await history().locator('summary').first().click()
@@ -140,6 +203,7 @@ try {
     const originalXml = await readFile(originalFile, 'utf8')
     await compareHistory()
     // Backend BeginQuery releases the old session's results; history must continue to open/save original XML.
+    await query()
     await execute(live ? 'SELECT TOP (2) name AS replaced FROM sys.columns;' : 'ACTUAL_PLAN_FIXTURE')
     await showHistory(); await snapshots().selectOption(pinned)
     const afterFile = join(control, 'after-reexecution.xml')
@@ -147,9 +211,11 @@ try {
     await history().getByRole('button', { name: 'Save plan as…', exact: true }).click()
     await expect.poll(() => readFile(afterFile, 'utf8').catch(() => '')).toBe(originalXml)
     // Close Results is a normal command, with no history side effects.
+    await query()
     await palette('close results', 'Query: Close Results')
     await showHistory(); await snapshots().selectOption(pinned)
     await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
+    await query()
     await execute(live ? 'SELECT name FROM sys.objects;' : 'ACTUAL_PLAN_FIXTURE')
     // A toolbar estimate must keep just the selected SQL context even if the rest of the editor is invalid.
     await text('SELECT * FROM dbo.VariaRetainedMissing;\nSELECT name FROM sys.objects;')
@@ -168,7 +234,7 @@ try {
     await expect(snapshots().getByRole('option').filter({ hasText: 'Estimated' })).toHaveCount(0)
     expect(await snapshots().inputValue()).not.toBe(removed)
     // Mode and returned session identity are retained with a session-aware estimate after history removal.
-    await page.getByRole('button', { name: /^Plan history \(/ }).click()
+    await query()
     await page.getByRole('button', { name: 'Estimate in query session', exact: true }).click()
     await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
     await showHistory(); await snapshots().selectOption({ index: 0 })
@@ -179,6 +245,7 @@ try {
     await history().getByRole('button', { name: 'Remove snapshot', exact: true }).click()
     await expect(snapshots().getByRole('option').filter({ hasText: 'Estimated' })).toHaveCount(0)
     if (live) {
+      await query()
       await text("SELECT TOP (1) name AS before_cancel FROM sys.objects;\nGO\nWAITFOR DELAY '00:00:30';")
       await page.keyboard.press('F5')
       await expect(page.getByRole('gridcell').first()).toBeVisible()
@@ -205,6 +272,7 @@ try {
     await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText('Actual Plan.sqlplan')
     await expect(planViewer(page).getByRole('treeitem').first()).toBeVisible()
     await page.screenshot({ path: resolve('artifacts', `retained-plan-${live ? 'live' : 'fake'}.png`) })
+    if (!live) await checkEditorPopout()
     await showHistory()
     await expect(snapshots()).toHaveValue(pinned)
     await compareHistory(originalFile)
@@ -214,6 +282,7 @@ try {
     application = await electron.launch({ args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 })
     page = await application.firstWindow(); page.setDefaultTimeout(20_000)
     await expect(backendReady(page, live ? /\.NET \d+\./ : 'fake')).toBeVisible({ timeout: 30_000 })
+    await expect(historyTab()).toHaveCount(0)
     await showHistory(); await expect(history()).toContainText('0 / 32 snapshots')
     await close()
     console.log(`Retained plans passed (${live ? 'SQL Server' : 'fake backend'}): pin, original XML save, re-execution, Close Results, selection context, close tabs, backend loss, reopen, remove, window reset.`)
