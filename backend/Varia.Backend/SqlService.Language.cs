@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Varia.Backend.Explorer;
 using Varia.Backend.Language;
@@ -12,22 +12,13 @@ internal sealed partial class SqlService
     private readonly SqlFormatService sqlFormatter = new();
 
     private sealed record CachedFormatCatalog(
-        object TableRef,
         bool HasChildren,
         bool IsCaseSensitiveOrBinary,
         string DefaultSchema,
         SqlFormatCatalogMetadata Catalog);
 
-    private readonly ConcurrentDictionary<(string ConnectionId, string Database), CachedFormatCatalog> formatCatalogCache = new();
-
-    private void ForgetFormatCatalog(string connectionId)
-    {
-        foreach (var key in formatCatalogCache.Keys)
-        {
-            if (string.Equals(key.ConnectionId, connectionId, StringComparison.Ordinal))
-                formatCatalogCache.TryRemove(key, out _);
-        }
-    }
+    // Keyed weakly by immutable ObjectTable snapshot so evicted/reloaded indexes remain immediately GC-eligible.
+    private readonly ConditionalWeakTable<ObjectTable, CachedFormatCatalog> formatCatalogCache = new();
 
     internal FormatSqlResult FormatSql(FormatSqlArgs args, CancellationToken token)
     {
@@ -116,9 +107,7 @@ internal sealed partial class SqlService
             defaultSchema = profile.DefaultSchema;
         }
 
-        var cacheKey = (connectionId, database);
-        if (formatCatalogCache.TryGetValue(cacheKey, out var cached)
-            && ReferenceEquals(cached.TableRef, table)
+        if (formatCatalogCache.TryGetValue(table, out var cached)
             && cached.HasChildren == hasChildren
             && cached.IsCaseSensitiveOrBinary == isCs
             && string.Equals(cached.DefaultSchema, defaultSchema, StringComparison.Ordinal))
@@ -127,7 +116,7 @@ internal sealed partial class SqlService
         }
 
         var built = BuildTsqlFormatCatalog(table, hasChildren, defaultSchema, isCs, token);
-        formatCatalogCache[cacheKey] = new CachedFormatCatalog(table, hasChildren, isCs, defaultSchema, built);
+        formatCatalogCache.AddOrUpdate(table, new CachedFormatCatalog(hasChildren, isCs, defaultSchema, built));
         return built;
     }
 

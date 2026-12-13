@@ -49,7 +49,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         DocPrintConfig printConfig,
         CancellationToken cancellationToken,
         SqlFormatCatalogMetadata? metadata,
-        QuotedIdentifierState initialQuotedIdentifiers)
+        QuotedIdentifierState initialQuotedIdentifiers,
+        IReadOnlySet<string>? sqlCmdIncludeSentinels = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -71,7 +72,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 printConfig,
                 cancellationToken,
                 metadata,
-                initialQuotedIdentifiers),
+                initialQuotedIdentifiers,
+                sqlCmdIncludeSentinels),
             cancellationToken);
     }
 
@@ -85,7 +87,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         DocPrintConfig printConfig,
         CancellationToken cancellationToken,
         SqlFormatCatalogMetadata? metadata,
-        QuotedIdentifierState initialQuotedIdentifiers)
+        QuotedIdentifierState initialQuotedIdentifiers,
+        IReadOnlySet<string>? sqlCmdIncludeSentinels)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -145,6 +148,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 printConfig,
                 metadata,
                 currentQiState,
+                sqlCmdIncludeSentinels,
                 parsers,
                 declaredEdits,
                 conflicts,
@@ -225,6 +229,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         DocPrintConfig printConfig,
         SqlFormatCatalogMetadata? metadata,
         QuotedIdentifierState initialQiState,
+        IReadOnlySet<string>? sqlCmdIncludeSentinels,
         ParserPair parsers,
         List<DeclaredTokenEdit> declaredEdits,
         List<FormatSqlConflict> conflicts,
@@ -237,7 +242,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var depthError = CheckNestingDepth(batchText, batchStartLine, cancellationToken);
         if (depthError is not null)
         {
-            var nextQiFromTokens = ScanQuotedIdentifierStateFromText(batchText, initialQiState, cancellationToken);
+            var nextQiFromTokens = ScanQuotedIdentifierStateFromText(batchText, initialQiState, sqlCmdIncludeSentinels, cancellationToken);
             if (behavior.ParseFailurePolicy is "abort" or "casingOnly")
                 return new BatchFormatOutcome(Doc.Empty, depthError, nextQiFromTokens);
 
@@ -252,6 +257,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 printConfig,
                 metadata,
                 initialQiState,
+                sqlCmdIncludeSentinels,
                 parsers,
                 declaredEdits,
                 conflicts,
@@ -282,7 +288,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             var err = errors[0];
             var absLine = batchStartLine + Math.Max(0, err.Line - 1);
             var errMsg = $"Line {absLine}, column {err.Column}: {err.Message}";
-            var fallbackNextQi = ScanQuotedIdentifierStateFromText(batchText, initialQiState, cancellationToken);
+            var fallbackNextQi = ScanQuotedIdentifierStateFromText(batchText, initialQiState, sqlCmdIncludeSentinels, cancellationToken);
 
             if (behavior.ParseFailurePolicy is "abort" or "casingOnly")
             {
@@ -302,6 +308,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 printConfig,
                 metadata,
                 initialQiState,
+                sqlCmdIncludeSentinels,
                 parsers,
                 declaredEdits,
                 conflicts,
@@ -321,7 +328,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             return new BatchFormatOutcome(Doc.Verbatim(TrimOuterBlankLines(batchText)), null, fallbackNextQi);
         }
 
-        var qiTimeline = BuildQuotedIdentifierTimeline(fragment, initialQiState, out var nextQiState);
+        var qiTimeline = BuildQuotedIdentifierTimeline(fragment, initialQiState, sqlCmdIncludeSentinels, out var nextQiState);
         var tokenStreamList = fragment.ScriptTokenStream ?? [];
         var stream = new TsqlTokenStream(tokenStreamList, options, enabledClasses, disabledRules, sentinelPrefix, declaredEdits);
         var casing = new TsqlCasingRules(options, enabledClasses, disabledRules, tokenStreamList, fragment);
@@ -391,6 +398,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         DocPrintConfig printConfig,
         SqlFormatCatalogMetadata? metadata,
         QuotedIdentifierState initialQiState,
+        IReadOnlySet<string>? sqlCmdIncludeSentinels,
         ParserPair parsers,
         List<DeclaredTokenEdit> declaredEdits,
         List<FormatSqlConflict> conflicts,
@@ -488,7 +496,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 var endLine = startLine + CountNewlines(sliceText);
                 skippedSpans.Add(new FormatSqlSkippedSpan("parseError", startLine, endLine, sliceDepthErr));
                 parts.Add(Doc.Verbatim(TrimOuterBlankLines(sliceText)));
-                sliceQi = ScanQuotedIdentifierStateFromText(sliceText, sliceQi, cancellationToken);
+                sliceQi = ScanQuotedIdentifierStateFromText(sliceText, sliceQi, sqlCmdIncludeSentinels, cancellationToken);
                 continue;
             }
 
@@ -501,7 +509,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             if (errs.Count == 0 && frag is TSqlScript script)
             {
                 anyParsed = true;
-                var qiTimeline = BuildQuotedIdentifierTimeline(frag, sliceQi, out var nextSliceQi);
+                var qiTimeline = BuildQuotedIdentifierTimeline(frag, sliceQi, sqlCmdIncludeSentinels, out var nextSliceQi);
                 var streamList = frag.ScriptTokenStream ?? [];
                 var stream = new TsqlTokenStream(streamList, options, enabledClasses, disabledRules, sentinelPrefix, declaredEdits);
                 var casing = new TsqlCasingRules(options, enabledClasses, disabledRules, streamList, frag);
@@ -538,7 +546,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     : "SQL statement could not be parsed.";
                 skippedSpans.Add(new FormatSqlSkippedSpan("parseError", startLine, endLine, msg));
                 parts.Add(Doc.Verbatim(TrimOuterBlankLines(sliceText)));
-                sliceQi = ScanQuotedIdentifierStateFromText(sliceText, sliceQi, cancellationToken);
+                sliceQi = ScanQuotedIdentifierStateFromText(sliceText, sliceQi, sqlCmdIncludeSentinels, cancellationToken);
             }
         }
 
@@ -554,6 +562,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var parenDepth = 0;
         var blockDepth = 0;
         var consecutiveIfWhile = 0;
+        var elseIfChainByBlock = new int[MaxParseBlockDepth + 2];
 
         for (var i = 0; i < tokens.Count; i++)
         {
@@ -598,6 +607,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                         var line = baseLine + Math.Max(0, t.Line - 1);
                         return $"Line {line}, column {t.Column}: SQL nests blocks deeper than {MaxParseBlockDepth}.";
                     }
+                    elseIfChainByBlock[blockDepth] = 0;
                 }
                 consecutiveIfWhile = 0;
             }
@@ -608,6 +618,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                     var line = baseLine + Math.Max(0, t.Line - 1);
                     return $"Line {line}, column {t.Column}: SQL nests CASE/block expressions deeper than {MaxParseBlockDepth}.";
                 }
+                elseIfChainByBlock[blockDepth] = 0;
             }
             else if (t.Text.Equals("END", StringComparison.OrdinalIgnoreCase))
             {
@@ -621,10 +632,21 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             else if (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
                 || t.Text.Equals("WHILE", StringComparison.OrdinalIgnoreCase))
             {
-                // `ELSE IF` stays flat; chained unblocked `IF ... IF ...` / `WHILE ... WHILE ...` recurses in ScriptDom.
                 var prevWord = FindPrevWord(tokens, i - 1);
-                if (prevWord is null || !prevWord.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
+                if (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase)
+                    && prevWord is not null && prevWord.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
                 {
+                    // ScriptDom recurses on right-recursive `ELSE IF` ladders; bound chain depth per enclosing block.
+                    if (++elseIfChainByBlock[blockDepth] > MaxParseBlockDepth)
+                    {
+                        var line = baseLine + Math.Max(0, t.Line - 1);
+                        return $"Line {line}, column {t.Column}: SQL chains ELSE IF branches deeper than {MaxParseBlockDepth}.";
+                    }
+                }
+                else
+                {
+                    if (t.Text.Equals("IF", StringComparison.OrdinalIgnoreCase))
+                        elseIfChainByBlock[blockDepth] = 0;
                     if (++consecutiveIfWhile > MaxParseBlockDepth)
                     {
                         var line = baseLine + Math.Max(0, t.Line - 1);
@@ -664,20 +686,44 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     private static List<(int AfterTokIdx, QuotedIdentifierState State)> BuildQuotedIdentifierTimeline(
         TSqlFragment root,
         QuotedIdentifierState initial,
+        IReadOnlySet<string>? sqlCmdIncludeSentinels,
         out QuotedIdentifierState finalState)
     {
         var transitions = new List<(int AfterTokIdx, QuotedIdentifierState State)>();
-        var cur = initial;
         foreach (var stmt in TsqlCasingRules.EnumerateStatementsIterative(root))
         {
             if (stmt is PredicateSetStatement pred && (pred.Options & SetOptions.QuotedIdentifier) != 0)
             {
-                cur = pred.IsOn ? QuotedIdentifierState.On : QuotedIdentifierState.Off;
-                transitions.Add((pred.LastTokenIndex, cur));
+                transitions.Add((pred.LastTokenIndex, pred.IsOn ? QuotedIdentifierState.On : QuotedIdentifierState.Off));
             }
         }
-        finalState = cur;
+        if (sqlCmdIncludeSentinels is { Count: > 0 } && root.ScriptTokenStream is { Count: > 0 } stream)
+        {
+            for (var i = 0; i < stream.Count; i++)
+            {
+                var tok = stream[i];
+                if ((tok.TokenType == TSqlTokenType.MultilineComment || tok.TokenType == TSqlTokenType.SingleLineComment)
+                    && tok.Text is { Length: > 0 } text
+                    && ContainsSqlCmdIncludeSentinel(text, sqlCmdIncludeSentinels))
+                {
+                    transitions.Add((i, QuotedIdentifierState.Unknown));
+                }
+            }
+        }
+        if (transitions.Count > 1)
+            transitions.Sort(static (a, b) => a.AfterTokIdx.CompareTo(b.AfterTokIdx));
+        finalState = transitions.Count > 0 ? transitions[^1].State : initial;
         return transitions;
+    }
+
+    private static bool ContainsSqlCmdIncludeSentinel(string commentText, IReadOnlySet<string> sentinels)
+    {
+        foreach (var s in sentinels)
+        {
+            if (commentText.Contains(s, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
     }
 
     private static QuotedIdentifierState ResolveQuotedIdentifierStateAt(
@@ -699,27 +745,53 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
     internal static QuotedIdentifierState ScanQuotedIdentifierStateFromText(
         string sql,
         QuotedIdentifierState initial,
+        IReadOnlySet<string>? sqlCmdIncludeSentinels,
         CancellationToken cancellationToken)
     {
         var tokens = SqlFormatLexer.Tokenize(sql, SqlFormatDialect.Tsql, cancellationToken);
-        return ScanQuotedIdentifierStateFromTokens(tokens, 0, sql.Length, initial);
+        return ScanQuotedIdentifierStateFromTokens(tokens, 0, sql.Length, initial, sqlCmdIncludeSentinels: sqlCmdIncludeSentinels);
     }
 
     internal static QuotedIdentifierState ScanQuotedIdentifierStateFromTokens(
         IReadOnlyList<SqlFormatToken> tokens,
         int startOffset,
         int endOffset,
-        QuotedIdentifierState initial)
+        QuotedIdentifierState initial,
+        IReadOnlyList<int>? sqlCmdIncludeOffsets = null,
+        IReadOnlySet<string>? sqlCmdIncludeSentinels = null)
     {
         var state = initial;
         var parenDepth = 0;
         var n = tokens.Count;
+        var incIdx = 0;
+        if (sqlCmdIncludeOffsets is not null)
+        {
+            while (incIdx < sqlCmdIncludeOffsets.Count && sqlCmdIncludeOffsets[incIdx] < startOffset)
+                incIdx++;
+        }
+
         for (var i = 0; i < n; i++)
         {
             var t = tokens[i];
             if (t.Start + t.Length <= startOffset) continue;
             if (t.Start >= endOffset) break;
-            if (t.IsTrivia || t.IsComment) continue;
+
+            if (sqlCmdIncludeOffsets is not null)
+            {
+                while (incIdx < sqlCmdIncludeOffsets.Count && sqlCmdIncludeOffsets[incIdx] < t.Start)
+                {
+                    state = QuotedIdentifierState.Unknown;
+                    incIdx++;
+                }
+            }
+
+            if (t.IsTrivia) continue;
+            if (t.IsComment)
+            {
+                if (sqlCmdIncludeSentinels is { Count: > 0 } && ContainsSqlCmdIncludeSentinel(t.Text, sqlCmdIncludeSentinels))
+                    state = QuotedIdentifierState.Unknown;
+                continue;
+            }
             if (t.Kind == SqlTokenKind.Punctuation)
             {
                 if (t.Text == "(") parenDepth++;
@@ -768,6 +840,16 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 break;
             }
         }
+
+        if (sqlCmdIncludeOffsets is not null)
+        {
+            while (incIdx < sqlCmdIncludeOffsets.Count && sqlCmdIncludeOffsets[incIdx] < endOffset)
+            {
+                state = QuotedIdentifierState.Unknown;
+                incIdx++;
+            }
+        }
+
         return state;
     }
 
@@ -841,7 +923,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             if (seg.IsGoLine) continue;
             if (segEnd <= codeStart)
             {
-                qi = ScanQuotedIdentifierStateFromText(seg.Text, qi, cancellationToken);
+                qi = ScanQuotedIdentifierStateFromText(seg.Text, qi, null, cancellationToken);
                 continue;
             }
             if (segStart >= codeEnd) break;
@@ -874,8 +956,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 frag = parser.Parse(reader, out errs);
 
             qi = errs.Count == 0
-                ? (BuildQuotedIdentifierTimeline(frag, qi, out var nextQi) is not null ? nextQi : qi)
-                : ScanQuotedIdentifierStateFromText(seg.Text, qi, cancellationToken);
+                ? (BuildQuotedIdentifierTimeline(frag, qi, null, out var nextQi) is not null ? nextQi : qi)
+                : ScanQuotedIdentifierStateFromText(seg.Text, qi, null, cancellationToken);
 
             if (errs.Count > 0 || frag is not TSqlScript script)
                 return false;
@@ -909,6 +991,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
 
             var firstMatch = -1;
             var lastMatch = -1;
+            var endMatched = false;
             var misaligned = false;
 
             for (var i = 0; i < list.Count; i++)
@@ -969,12 +1052,13 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 {
                     if (!endOk) { misaligned = true; break; }
                     lastMatch = i;
+                    endMatched = true;
                     break;
                 }
                 lastMatch = i;
             }
 
-            if (!misaligned && firstMatch >= 0 && lastMatch >= firstMatch)
+            if (!misaligned && firstMatch >= 0 && lastMatch >= firstMatch && endMatched)
                 return true;
         }
 

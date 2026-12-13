@@ -127,12 +127,14 @@ internal sealed class TsqlStatementPrinter
                 && stmt is not (IfStatement or WhileStatement or BeginEndBlockStatement or TryCatchStatement);
 
             var stmtSnap = ctx.Snapshot();
+            var fallbackEndBound = hasCommentsBeforeSemi ? lastCodeBeforeSemi : (int?)null;
             var stmtDoc = FormatSingleStatement(
                 stmt,
                 leadingSemicolonWith: emitLeadingSemiWith[i],
                 appendSemicolon: emitTrailingSemi[i] && !deferSemiForPreSemiComments,
                 requireTrailingSemicolon: passRequireTrailingSemi[i],
-                transferredOuterSemicolon: passTransferredSemi[i]);
+                transferredOuterSemicolon: passTransferredSemi[i],
+                fallbackEndTokIdx: fallbackEndBound);
 
             // Never move comments that appeared inside a statement past the end of the statement!
             // If any interior comment inside [stmt.FirstTokenIndex..lastCodeBeforeSemi] wasn't explicitly
@@ -140,8 +142,8 @@ internal sealed class TsqlStatementPrinter
             if (ctx.Stream.HasCommentsInRange(stmt.FirstTokenIndex, lastCodeBeforeSemi))
             {
                 ctx.Restore(stmtSnap);
-                var fallbackBody = FormatFallbackStatement(stmt);
-                if (emitLeadingSemiWith[i] && !origLeadingSemiBeforeWith[i])
+                var fallbackBody = FormatFallbackStatement(stmt, fallbackEndBound);
+                if (emitLeadingSemiWith[i] && ctx.Stream[stmt.FirstTokenIndex].TokenType != TSqlTokenType.Semicolon)
                     fallbackBody = Doc.Concat(Doc.Text(";"), fallbackBody);
                 stmtDoc = emitTrailingSemi[i] && !deferSemiForPreSemiComments
                     ? Doc.Concat(fallbackBody, Doc.Text(";"))
@@ -544,16 +546,21 @@ internal sealed class TsqlStatementPrinter
         bool leadingSemicolonWith,
         bool appendSemicolon,
         bool requireTrailingSemicolon,
-        bool transferredOuterSemicolon)
+        bool transferredOuterSemicolon,
+        int? fallbackEndTokIdx = null)
     {
         ctx.CancellationToken.ThrowIfCancellationRequested();
         if (ctx.Depth >= TsqlDocContext.MaxRecursionDepth)
         {
-            var fb = FormatFallbackStatement(stmt);
+            var fb = FormatFallbackStatement(stmt, fallbackEndTokIdx);
             return appendSemicolon ? Doc.Concat(fb, Doc.Text(";")) : fb;
         }
 
         ctx.Depth++;
+        var prevExplicitAliases = stmt is SelectStatement or InsertStatement or UpdateStatement or DeleteStatement or MergeStatement
+            ? ctx.Scope.PushStatementExplicitAliases(stmt)
+            : null;
+        var pushedExplicitAliases = stmt is SelectStatement or InsertStatement or UpdateStatement or DeleteStatement or MergeStatement;
         try
         {
             var body = stmt switch
@@ -581,7 +588,7 @@ internal sealed class TsqlStatementPrinter
                 ReturnStatement retStmt => dmlDdl.FormatReturnStatement(retStmt),
                 PrintStatement printStmt => dmlDdl.FormatPrintStatement(printStmt),
                 UseStatement useStmt => dmlDdl.FormatUseStatement(useStmt),
-                _ => FormatFallbackStatement(stmt)
+                _ => FormatFallbackStatement(stmt, fallbackEndTokIdx)
             };
 
             var handledSemiInternally = stmt is IfStatement or WhileStatement or BeginEndBlockStatement or TryCatchStatement;
@@ -592,13 +599,15 @@ internal sealed class TsqlStatementPrinter
         }
         finally
         {
+            if (pushedExplicitAliases)
+                ctx.Scope.PopStatementExplicitAliases(prevExplicitAliases);
             ctx.Depth--;
         }
     }
 
-    private Doc FormatFallbackStatement(TSqlStatement stmt)
+    private Doc FormatFallbackStatement(TSqlStatement stmt, int? maxEndTokIdx = null)
     {
-        var endIdx = stmt.LastTokenIndex;
+        var endIdx = maxEndTokIdx.HasValue ? Math.Min(stmt.LastTokenIndex, maxEndTokIdx.Value) : stmt.LastTokenIndex;
         if (endIdx >= stmt.FirstTokenIndex && ctx.Stream[endIdx].TokenType == TSqlTokenType.Semicolon)
             endIdx--;
         return ctx.EmitTokenRangePreserving(stmt.FirstTokenIndex, endIdx, preserveOriginalLineBreaks: true);
@@ -1350,22 +1359,28 @@ internal sealed class TsqlStatementPrinter
             var rGapEnd = Math.Max(scalar.Expression.FirstTokenIndex, scalar.ColumnName.FirstTokenIndex);
             var rMidComments = rGapEnd > rGapStart ? ctx.Stream.TakeCommentsInRange(rGapStart, rGapEnd) : [];
             Doc midInline = Doc.Empty;
-            if (rMidComments.Count > 0 && rMidComments.All(c => !c.IsLineComment && c.FormattedText.IndexOf('\n') < 0))
+            var midBreaksLine = false;
+            if (rMidComments.Count > 0)
             {
-                var mParts = new List<Doc>(rMidComments.Count * 2);
-                foreach (var mc in rMidComments)
+                midBreaksLine = rMidComments.Any(c => c.IsLineComment || c.FormattedText.IndexOf('\n') >= 0);
+                var mParts = new List<Doc>(rMidComments.Count * 2 + 1);
+                for (var ci = 0; ci < rMidComments.Count; ci++)
                 {
-                    mParts.Add(Doc.Text(" "));
+                    var mc = rMidComments[ci];
+                    mParts.Add(ci == 0 ? Doc.Text(" ") : Doc.HardLine);
                     mParts.Add(TsqlDocContext.CommentDoc(mc));
                 }
+                if (midBreaksLine)
+                    mParts.Add(Doc.HardLine);
                 midInline = Doc.Concat(mParts);
             }
             Doc rightResult;
+            var sepBeforeAlias = midBreaksLine ? "" : " ";
             if (emitAs)
             {
                 rightResult = midInline is EmptyDoc
                     ? Doc.Concat(exprDoc, Doc.Text($" {asKw} {aliasText}"))
-                    : Doc.Concat(exprDoc, midInline, Doc.Text($" {asKw} {aliasText}"));
+                    : Doc.Concat(exprDoc, midInline, Doc.Text($"{sepBeforeAlias}{asKw} {aliasText}"));
                 var exprFlat = ctx.PrintInline(exprDoc);
                 if (!exprFlat.Contains('\n') && rMidComments.Count == 0)
                 {
@@ -1378,7 +1393,7 @@ internal sealed class TsqlStatementPrinter
             {
                 rightResult = midInline is EmptyDoc
                     ? Doc.Concat(exprDoc, Doc.Text($" {aliasText}"))
-                    : Doc.Concat(exprDoc, midInline, Doc.Text($" {aliasText}"));
+                    : Doc.Concat(exprDoc, midInline, Doc.Text($"{sepBeforeAlias}{aliasText}"));
             }
 
             if (willSwapStyle)
@@ -2438,10 +2453,12 @@ internal sealed class TsqlStatementPrinter
 
     private HashSet<string>? CollectSelectListAliases(QueryExpression? query)
     {
-        while (query is QueryParenthesisExpression paren)
-            query = paren.QueryExpression;
-        while (query is BinaryQueryExpression bin)
-            query = bin.FirstQueryExpression;
+        while (query is QueryParenthesisExpression or BinaryQueryExpression)
+        {
+            query = query is QueryParenthesisExpression paren
+                ? paren.QueryExpression
+                : ((BinaryQueryExpression)query).FirstQueryExpression;
+        }
         if (query is not QuerySpecification spec || spec.SelectElements.Count == 0)
             return null;
 

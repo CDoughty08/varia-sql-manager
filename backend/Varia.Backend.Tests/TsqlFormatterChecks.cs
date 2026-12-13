@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Varia.Backend.Explorer;
 using Varia.Backend.Language.Formatting;
+using Varia.Backend.Language.Formatting.TsqlFormatterRules;
 using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
@@ -45,6 +46,7 @@ internal static class TsqlFormatterChecks
         Round2AdversarialRegressionChecks(service, check);
         Round3AdversarialRegressionChecks(service, check);
         Pr986ReviewRegressionChecks(service, check);
+        PostReviewAdversarialRegressionChecks(service, check);
         AdversarialCorpusPropertyChecks(service, check);
         await RpcAndParseFailureChecksAsync(check);
     }
@@ -2043,6 +2045,214 @@ internal static class TsqlFormatterChecks
         check(!nit4Part.Aborted && nit4Part.Report.Verified && nit4Part.Report.Idempotent
             && nit4Part.FormattedSql.Contains("FROM [srv].[db].[dbo].[t];", StringComparison.Ordinal),
             $"Nit-3: Strict sqlBrackets:always brackets all four parts of srv.db.dbo.t: {nit4Part.AbortReason ?? nit4Part.FormattedSql}");
+    }
+
+    private static void PostReviewAdversarialRegressionChecks(SqlFormatService service, Action<bool, string> check)
+    {
+        // ── H1: Pre-semicolon line comments on fallback statements do NOT swallow `;` ──
+        var h1Drop = Fmt(service, "DROP TABLE t -- c\n;");
+        check(!h1Drop.Aborted && h1Drop.Report.Verified && h1Drop.Report.Idempotent
+            && h1Drop.FormattedSql.Contains("-- c\n;", StringComparison.Ordinal)
+            && !h1Drop.FormattedSql.Contains("-- c;", StringComparison.Ordinal),
+            $"H1a: Fallback statement DROP TABLE preserves `;` on line after `-- c`: {h1Drop.AbortReason ?? h1Drop.FormattedSql}");
+
+        var h1SelectFallback = Fmt(service, "SELECT /* x */ 1 -- c\n;");
+        check(!h1SelectFallback.Aborted && h1SelectFallback.Report.Verified && h1SelectFallback.Report.Idempotent
+            && h1SelectFallback.FormattedSql.Contains("/* x */", StringComparison.Ordinal)
+            && h1SelectFallback.FormattedSql.Contains("-- c\n;", StringComparison.Ordinal)
+            && !h1SelectFallback.FormattedSql.Contains("-- c;", StringComparison.Ordinal),
+            $"H1b: Rollback SELECT /* x */ 1 -- c preserves `;` after `-- c`: {h1SelectFallback.AbortReason ?? h1SelectFallback.FormattedSql}");
+
+        // ── H2: asRight select-list alias formatter preserves line and multi-line comments ──
+        var h2Line = Fmt(service, "SELECT a -- comment\n AS x FROM dbo.t;");
+        check(!h2Line.Aborted && h2Line.Report.Verified && h2Line.Report.Idempotent
+            && h2Line.FormattedSql.Contains("-- comment\n", StringComparison.Ordinal)
+            && h2Line.FormattedSql.Contains("AS x", StringComparison.Ordinal)
+            && !h2Line.FormattedSql.Contains("-- comment AS x", StringComparison.Ordinal),
+            $"H2a: SELECT a -- comment\\n AS x keeps comment without commenting out AS x: {h2Line.AbortReason ?? h2Line.FormattedSql}");
+
+        var h2Multi = Fmt(service, "SELECT a /* line1\nline2 */ AS x FROM dbo.t;");
+        check(!h2Multi.Aborted && h2Multi.Report.Verified && h2Multi.Report.Idempotent
+            && h2Multi.FormattedSql.Contains("/* line1\nline2 */", StringComparison.Ordinal)
+            && h2Multi.FormattedSql.Contains("AS x", StringComparison.Ordinal),
+            $"H2b: SELECT a /* multi-line */ AS x preserves multi-line block comment: {h2Multi.AbortReason ?? h2Multi.FormattedSql}");
+
+        // ── H3: Interior-comment rollback keeps leading `;` on `;WITH` CTEs ──
+        var h3SemiWith = Fmt(service, ";WITH c AS (SELECT /* interior */ 1 AS a) SELECT a FROM c;",
+            options: new { semicolonWith = "always" });
+        check(!h3SemiWith.Aborted && h3SemiWith.Report.Verified && h3SemiWith.Report.Idempotent
+            && h3SemiWith.FormattedSql.TrimStart().StartsWith(";WITH", StringComparison.OrdinalIgnoreCase)
+            && h3SemiWith.FormattedSql.Contains("/* interior */", StringComparison.Ordinal),
+            $"H3: Interior-comment rollback preserves leading `;` on `;WITH` CTE: {h3SemiWith.AbortReason ?? h3SemiWith.FormattedSql}");
+
+        // ── M1: IsCompleteStatementRange masks SQLCMD & requires endMatched ──
+        const string m1SqlCmdRange = ":r init.sql\nselect \"admin\", a from dbo.t";
+        var m1RangeRes = service.Format(new FormatSqlArgs(
+            Sql: m1SqlCmdRange,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(2, 1, 2, 31),
+            Options: JsonSerializer.SerializeToElement(new { sqlBrackets = "always" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)));
+        check(!m1RangeRes.Aborted && m1RangeRes.Report.Verified && m1RangeRes.Report.Idempotent
+            && m1RangeRes.FormattedSql.Contains("SELECT\n", StringComparison.Ordinal)
+            && m1RangeRes.FormattedSql.Contains("\"admin\"", StringComparison.Ordinal)
+            && !m1RangeRes.FormattedSql.Contains("[admin]", StringComparison.Ordinal)
+            && m1RangeRes.FormattedSql.Contains("[dbo].[t]", StringComparison.Ordinal),
+            $"M1a: Range inside SQLCMD script uses full TsqlFormatter AST layout while honoring Unknown QI: {m1RangeRes.AbortReason ?? m1RangeRes.FormattedSql}");
+
+        const string m1BeginEnd = "BEGIN\n    SELECT 1;\nEND";
+        check(!TsqlFormatter.IsCompleteStatementRange(m1BeginEnd, m1BeginEnd.IndexOf("SELECT", StringComparison.Ordinal), m1BeginEnd.Length, QuotedIdentifierState.On, CancellationToken.None),
+            "M1b: Selecting `SELECT 1;\\nEND` without `BEGIN` is rejected as incomplete statement range (endMatched)");
+
+        const string m1IfElse = "IF @a = 1\n    SELECT 1\nELSE\n    SELECT 2;";
+        check(!TsqlFormatter.IsCompleteStatementRange(m1IfElse, m1IfElse.IndexOf("SELECT 1", StringComparison.Ordinal), m1IfElse.IndexOf("ELSE", StringComparison.Ordinal) + 4, QuotedIdentifierState.On, CancellationToken.None),
+            "M1c: Selecting `SELECT 1\\nELSE` is rejected as incomplete statement range (endMatched)");
+
+        // ── M2: Full-document `:r` SQLCMD includes transition QI to Unknown until explicit SET QI ──
+        const string m2IncludeDoc = ":r init.sql\nGO\nSELECT \"admin\" FROM dbo.t;";
+        foreach (var bracketMode in new[] { "always", "strip" })
+        {
+            var m2Res = Fmt(service, m2IncludeDoc, options: new { sqlBrackets = bracketMode });
+            check(!m2Res.Aborted && m2Res.Report.Verified && m2Res.Report.Idempotent
+                && m2Res.FormattedSql.Contains("\"admin\"", StringComparison.Ordinal)
+                && !m2Res.FormattedSql.Contains("[admin]", StringComparison.Ordinal),
+                $"M2a ({bracketMode}): Full-document `:r` sets QI=Unknown and protects \"admin\": {m2Res.AbortReason ?? m2Res.FormattedSql}");
+        }
+
+        const string m2ResetDoc = ":r init.sql\nGO\nSET QUOTED_IDENTIFIER ON\nGO\nSELECT \"admin\" FROM dbo.t;";
+        var m2ResetRes = Fmt(service, m2ResetDoc, options: new { sqlBrackets = "always" });
+        check(!m2ResetRes.Aborted && m2ResetRes.Report.Verified && m2ResetRes.Report.Idempotent
+            && m2ResetRes.FormattedSql.Contains("[admin]", StringComparison.Ordinal),
+            $"M2b: Explicit SET QUOTED_IDENTIFIER ON after `:r` restores QI=On: {m2ResetRes.AbortReason ?? m2ResetRes.FormattedSql}");
+
+        // ── M3: Multi-line block comment with trailing spaces inside AlignBreakRow ──
+        const string m3AlignedBlockComment = "CREATE TABLE dbo.t (\n    a int,\n    /* header   \n       detail   \n    */\n    b varchar(10)\n);";
+        var m3Res = Fmt(service, m3AlignedBlockComment,
+            options: new { alignDdl = true },
+            behavior: new { insertFinalNewline = false, verifyFormattingOutput = true, trimTrailingWhitespace = true });
+        check(!m3Res.Aborted && m3Res.Report.Verified && m3Res.Report.Idempotent
+            && m3Res.FormattedSql.Contains("/* header   \n       detail   \n    */", StringComparison.Ordinal),
+            $"M3a: Multi-line block comment with trailing spaces inside aligned CREATE TABLE stays verbatim: {m3Res.AbortReason ?? m3Res.FormattedSql}");
+
+        const string m3AlignedSelect = "SELECT\n    a AS ShortCol,\n    /* header   \n       detail   \n    */\n    bb AS LongerCol\nFROM dbo.t;";
+        var m3SelRes = Fmt(service, m3AlignedSelect,
+            options: new { alignAs = true },
+            behavior: new { insertFinalNewline = false, verifyFormattingOutput = true, trimTrailingWhitespace = true });
+        check(!m3SelRes.Aborted && m3SelRes.Report.Verified && m3SelRes.Report.Idempotent
+            && m3SelRes.FormattedSql.Contains("/* header   \n       detail   \n    */", StringComparison.Ordinal),
+            $"M3b: Multi-line block comment with trailing spaces inside aligned SELECT stays verbatim: {m3SelRes.AbortReason ?? m3SelRes.FormattedSql}");
+
+        // ── M4: Weak catalog cache allows evicted ObjectTable GC without DisconnectAsync ──
+        using (var weakSvc = new SqlService())
+        {
+            var weakConn = weakSvc.Register("Server=unused;Database=GcDb", ServerProfile.Fallback("16.0") with { DefaultSchema = "sales" }, "GcDb");
+            WeakReference CreateAndSwap()
+            {
+                var t1 = ObjectTable.Of([new IndexedObject("table", "tables", "sales", "OldTbl")]);
+                weakSvc.Search.Held(weakConn).Put(new DatabaseIndex("GcDb", t1, 0, 0, 0) { CaseSensitive = false });
+                var c1 = weakSvc.TryBuildTsqlFormatCatalog(weakConn, CancellationToken.None);
+                var c2 = weakSvc.TryBuildTsqlFormatCatalog(weakConn, CancellationToken.None);
+                check(c1 is not null && ReferenceEquals(c1, c2), "M4a: ConditionalWeakTable hits O(1) cache for live ObjectTable");
+
+                // Swap with a new ObjectTable so t1 is no longer referenced by ObjectSearchService
+                var t2 = ObjectTable.Of([new IndexedObject("table", "tables", "sales", "NewTbl")]);
+                weakSvc.Search.Held(weakConn).Put(new DatabaseIndex("GcDb", t2, 0, 0, 0) { CaseSensitive = false });
+                var c3 = weakSvc.TryBuildTsqlFormatCatalog(weakConn, CancellationToken.None);
+                check(c3 is not null && !ReferenceEquals(c1, c3) && c3.FindUniqueTableInDefaultSchema("NewTbl") is not null,
+                    "M4b: Swapping ObjectTable returns fresh catalog");
+                return new WeakReference(t1);
+            }
+
+            var weakOld = CreateAndSwap();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            check(!weakOld.IsAlive, "M4c: Evicted ObjectTable is GC-eligible (not pinned by formatCatalogCache)");
+        }
+
+        // ── M5: ORDER BY <select-alias> COLLATE preserved + nested paren/UNION CollectSelectListAliases ──
+        var m5Collate = Fmt(service, "SELECT o.Id AS Name FROM dbo.Orders o ORDER BY Name COLLATE Latin1_General_CS_AS;",
+            options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false },
+            catalog: CiCatalog);
+        check(!m5Collate.Aborted && m5Collate.Report.Verified && m5Collate.Report.Idempotent
+            && m5Collate.FormattedSql.Contains("ORDER BY Name COLLATE Latin1_General_CS_AS;", StringComparison.Ordinal),
+            $"M5a: ORDER BY select alias preserves COLLATE without qualifying: {m5Collate.AbortReason ?? m5Collate.FormattedSql}");
+
+        var m5NestedUnion = Fmt(service, "((SELECT o.Id AS Total FROM dbo.Orders o) UNION ALL (SELECT o.Id FROM dbo.Orders o)) ORDER BY Total;",
+            options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false },
+            catalog: CiCatalog);
+        check(!m5NestedUnion.Aborted && m5NestedUnion.Report.Verified && m5NestedUnion.Report.Idempotent
+            && m5NestedUnion.FormattedSql.Contains("ORDER BY Total;", StringComparison.Ordinal)
+            && !m5NestedUnion.FormattedSql.Contains("ORDER BY o.Total", StringComparison.Ordinal),
+            $"M5b: Nested parenthesized UNION preserves ORDER BY select-list alias: {m5NestedUnion.AbortReason ?? m5NestedUnion.FormattedSql}");
+
+        // ── M6: Outer autoGenAliases never collides with explicit alias in correlated subquery ──
+        var m6Shadow = Fmt(service,
+            "SELECT Orders.Id FROM dbo.Orders WHERE EXISTS (SELECT 1 FROM dbo.Customers AS o WHERE o.ParentId = Orders.Id);",
+            options: new { autoGenAliases = "initials" },
+            catalog: CiCatalog);
+        check(!m6Shadow.Aborted && m6Shadow.Report.Verified && m6Shadow.Report.Idempotent
+            && m6Shadow.FormattedSql.Contains("FROM dbo.Orders o1", StringComparison.Ordinal)
+            && m6Shadow.FormattedSql.Contains("WHERE o.ParentId = o1.Id", StringComparison.Ordinal)
+            && !m6Shadow.FormattedSql.Contains("WHERE o.ParentId = o.Id", StringComparison.Ordinal),
+            $"M6: Outer autoGenAliases avoids shadowing inner explicit alias `o`: {m6Shadow.AbortReason ?? m6Shadow.FormattedSql}");
+
+        // ── L1: 2,000-branch ELSE IF chain survives 1 MB stack + 50-branch ELSE IF formats iteratively ──
+        var sbElseIf2k = new StringBuilder("IF @x = 0 SELECT 0");
+        for (var k = 1; k <= 2_000; k++)
+            sbElseIf2k.Append(" ELSE IF @x = ").Append(k).Append(" SELECT ").Append(k);
+        var elseIf2kSql = sbElseIf2k.Append(';').ToString();
+        Exception? elseIfErr = null;
+        FormatSqlResult? elseIf2kRes = null;
+        var elseIfThread = new Thread(() =>
+        {
+            try { elseIf2kRes = Fmt(service, elseIf2kSql); }
+            catch (Exception ex) { elseIfErr = ex; }
+        }, maxStackSize: 1024 * 1024);
+        elseIfThread.Start();
+        elseIfThread.Join();
+        check(elseIfErr is null && elseIf2kRes is not null && elseIf2kRes.Report.SkippedSpans.Count > 0,
+            $"L1a: 2,000-branch ELSE IF chain fails closed cleanly on 1 MB stack: {elseIfErr?.Message ?? "ok"}");
+
+        var sbElseIf50 = new StringBuilder("IF @x = 0 SELECT 0");
+        for (var k = 1; k <= 50; k++)
+            sbElseIf50.Append(" ELSE IF @x = ").Append(k).Append(" SELECT ").Append(k);
+        var elseIf50Res = Fmt(service, sbElseIf50.Append(';').ToString());
+        check(!elseIf50Res.Aborted && elseIf50Res.Report.Verified && elseIf50Res.Report.Idempotent
+            && elseIf50Res.FormattedSql.Contains("ELSE IF @x = 50", StringComparison.Ordinal),
+            $"L1b: 50-branch ELSE IF ladder formats iteratively and idempotently: {elseIf50Res.AbortReason ?? "ok"}");
+
+        // ── L2a: Multi-statement TVF TableValuedFunctionReturnType recognized in CollectBatchLocalTables ──
+        const string l2Tvf = "CREATE FUNCTION dbo.f()\nRETURNS @res TABLE (Id int, Name varchar(50))\nAS\nBEGIN\n    SELECT Id FROM @res r;\n    RETURN;\nEND;";
+        var l2Parser = new TSql180Parser(initialQuotedIdentifiers: true);
+        TSqlFragment l2Frag;
+        using (var sr = new StringReader(l2Tvf))
+            l2Frag = l2Parser.Parse(sr, out var l2Errs);
+        var l2Rules = new TsqlScopeAndRewriteRules(
+            SqlFormatOptionsParser.ParseOptions(SqlFormatDialect.Tsql, null, null),
+            new FormatEnabledClasses(Layout: true, Casing: true, Normalize: true, Rewrite: true),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            CiCatalog,
+            l2Frag);
+        var innerSel = TsqlCasingRules.EnumerateStatementsIterative(l2Frag).OfType<SelectStatement>().First();
+        var innerSpec = (QuerySpecification)innerSel.QueryExpression;
+        var l2Scope = l2Rules.BuildScope(innerSpec.FromClause.TableReferences, cteColumns: null);
+        check(l2Scope.Sources.Count == 1 && l2Scope.Sources[0].ColumnsComplete
+            && l2Scope.Sources[0].Columns.Contains("Id", StringComparer.OrdinalIgnoreCase)
+            && l2Scope.Sources[0].Columns.Contains("Name", StringComparer.OrdinalIgnoreCase),
+            "L2a: TVF RETURNS @res TABLE columns collected in CollectBatchLocalTables");
+
+        // ── L2b: Explicit SET QUOTED_IDENTIFIER ON after `:r` wins in SliceRange ──
+        const string l2RangeAfterInclude = ":r init.sql\nSET QUOTED_IDENTIFIER ON\nSELECT \"admin\" FROM dbo.t;";
+        var l2RangeRes = service.Format(new FormatSqlArgs(
+            Sql: l2RangeAfterInclude,
+            Dialect: Providers.SqlServer,
+            Range: new FormatSqlRange(3, 1, 3, 27),
+            Options: JsonSerializer.SerializeToElement(new { sqlBrackets = "always" }, WireJson),
+            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)));
+        check(!l2RangeRes.Aborted && l2RangeRes.Report.Verified && l2RangeRes.Report.Idempotent
+            && l2RangeRes.FormattedSql.Contains("[admin]", StringComparison.Ordinal),
+            $"L2b: Explicit SET QUOTED_IDENTIFIER ON after `:r` overrides Unknown QI in SliceRange: {l2RangeRes.AbortReason ?? l2RangeRes.FormattedSql}");
     }
 
     private static void AdversarialCorpusPropertyChecks(SqlFormatService service, Action<bool, string> check)

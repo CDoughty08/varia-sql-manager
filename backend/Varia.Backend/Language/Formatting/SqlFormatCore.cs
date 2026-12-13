@@ -576,12 +576,25 @@ internal static class SqlFormatCore
                 if (br.IsBlankLine)
                 {
                     TrimCurrentLineTrailingSpaces(sb, config.TrimTrailingWhitespace);
+                    lastWasVerbatim = false;
                 }
                 else if (!string.IsNullOrEmpty(br.CommentText))
                 {
-                    EmitText(sb, br.CommentText, baseIndent, config, ref currentCol, ref atLineStart);
+                    if (br.CommentText.Contains('\n'))
+                    {
+                        EmitVerbatim(sb, br.CommentText, config.TabWidth, ref currentCol, ref atLineStart);
+                        lastWasVerbatim = true;
+                    }
+                    else
+                    {
+                        EmitText(sb, br.CommentText, baseIndent, config, ref currentCol, ref atLineStart);
+                        lastWasVerbatim = false;
+                    }
                 }
-                lastWasVerbatim = false;
+                else
+                {
+                    lastWasVerbatim = false;
+                }
                 emittedAny = true;
                 continue;
             }

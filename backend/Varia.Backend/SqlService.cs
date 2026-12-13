@@ -1295,7 +1295,6 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             bindingRevisions.Remove(args.ConnectionId);
         }
         profiles.TryRemove(args.ConnectionId, out _);
-        ForgetFormatCatalog(args.ConnectionId);
         serverScopeInMaster.TryRemove(args.ConnectionId, out _);
         homes.TryRemove(args.ConnectionId, out _);
         ownSessions.Forget(args.ConnectionId);

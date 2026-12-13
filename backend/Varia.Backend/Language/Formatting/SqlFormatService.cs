@@ -123,7 +123,12 @@ internal sealed class SqlFormatService
         // insert mid-statement `;`). Route them through the in-place protected-token pass instead.
         var effectiveAstFormatter = astFormatter;
         if (isRange && classes.Layout && astFormatter is TsqlFormatter
-            && !TsqlFormatter.IsCompleteStatementRange(args.Sql, rangeSlice.StartOffset, rangeSlice.EndOffset, QuotedIdentifierState.On, cancellationToken))
+            && !TsqlFormatter.IsCompleteStatementRange(
+                rangeSlice.FullMaskedSql ?? args.Sql,
+                rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedStartOffset : rangeSlice.StartOffset,
+                rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedEndOffset : rangeSlice.EndOffset,
+                QuotedIdentifierState.On,
+                cancellationToken))
         {
             effectiveAstFormatter = null;
         }
@@ -377,6 +382,19 @@ internal sealed class SqlFormatService
                 InsertFinalNewline: !isRange && behavior.InsertFinalNewline,
                 BaseIndent: isRange ? baseIndent : "");
 
+            HashSet<string>? sqlCmdIncludeSentinels = null;
+            if (astFormatter is TsqlFormatter && mask.Entries.Count > 0)
+            {
+                foreach (var entry in mask.Entries)
+                {
+                    if (entry.Kind == "CMD" && IsSqlCmdIncludeDirective(entry.OriginalText))
+                    {
+                        sqlCmdIncludeSentinels ??= new HashSet<string>(StringComparer.Ordinal);
+                        sqlCmdIncludeSentinels.Add(entry.Token);
+                    }
+                }
+            }
+
             var astResult = astFormatter is TsqlFormatter tsqlFmt
                 ? tsqlFmt.Format(
                     mask.MaskedSql,
@@ -388,7 +406,8 @@ internal sealed class SqlFormatService
                     printConfig,
                     cancellationToken,
                     catalog,
-                    boundary.InitialQuotedIdentifiers)
+                    boundary.InitialQuotedIdentifiers,
+                    sqlCmdIncludeSentinels)
                 : astFormatter.Format(
                     mask.MaskedSql,
                     mask.Prefix,
@@ -1729,7 +1748,18 @@ internal sealed class SqlFormatService
         IReadOnlyList<FormatSqlSkippedSpan> EnclosingSkippedSpans,
         RangeBoundaryContext Boundary,
         int StartOffset = 0,
-        int EndOffset = 0);
+        int EndOffset = 0,
+        string? FullMaskedSql = null,
+        int MaskedStartOffset = 0,
+        int MaskedEndOffset = 0);
+
+    internal static bool IsSqlCmdIncludeDirective(string text)
+    {
+        var trimmed = text.AsSpan().TrimStart();
+        if (trimmed.Length < 2 || trimmed[0] != ':' || (trimmed[1] != 'r' && trimmed[1] != 'R'))
+            return false;
+        return trimmed.Length == 2 || char.IsWhiteSpace(trimmed[2]);
+    }
 
     internal static RangeSlice SliceRange(string sql, FormatSqlRange? range, SqlFormatDialect dialect = SqlFormatDialect.Tsql, CancellationToken cancellationToken = default)
     {
@@ -2057,17 +2087,27 @@ internal sealed class SqlFormatService
         var initialQi = QuotedIdentifierState.On;
         if (dialect == SqlFormatDialect.Tsql && startOffset > 0)
         {
-            initialQi = TsqlFormatter.ScanQuotedIdentifierStateFromTokens(fullTokens, 0, startOffset, QuotedIdentifierState.On);
+            List<int>? includeOffsets = null;
             foreach (var entry in fullMask.Entries)
             {
-                if (entry.OriginalStart < startOffset && entry.Kind == "CMD"
-                    && entry.OriginalText.TrimStart().StartsWith(":r", StringComparison.OrdinalIgnoreCase))
+                if (entry.OriginalStart < startOffset && entry.Kind == "CMD" && IsSqlCmdIncludeDirective(entry.OriginalText))
                 {
-                    initialQi = QuotedIdentifierState.Unknown;
-                    break;
+                    includeOffsets ??= [];
+                    includeOffsets.Add(entry.OriginalStart);
                 }
             }
+            initialQi = TsqlFormatter.ScanQuotedIdentifierStateFromTokens(
+                fullTokens,
+                0,
+                startOffset,
+                QuotedIdentifierState.On,
+                sqlCmdIncludeOffsets: includeOffsets);
         }
+
+        // Map original [startOffset, endOffset) into fullMask.MaskedSql offsets so IsCompleteStatementRange
+        // can parse documents containing SQLCMD / template sentinels cleanly.
+        var maskedStartOffset = MapOriginalToMaskedOffset(startOffset, fullMask.Entries);
+        var maskedEndOffset = MapOriginalToMaskedOffset(endOffset, fullMask.Entries);
 
         var boundary = new RangeBoundaryContext(
             LineOffset: sliceStartLine - 1,
@@ -2099,7 +2139,24 @@ internal sealed class SqlFormatService
             EnclosingSkippedSpans: [],
             Boundary: boundary,
             StartOffset: startOffset,
-            EndOffset: endOffset);
+            EndOffset: endOffset,
+            FullMaskedSql: fullMask.MaskedSql,
+            MaskedStartOffset: maskedStartOffset,
+            MaskedEndOffset: maskedEndOffset);
+    }
+
+    private static int MapOriginalToMaskedOffset(int origOffset, IReadOnlyList<SentinelEntry> entries)
+    {
+        var delta = 0;
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            if (e.OriginalEnd <= origOffset)
+                delta += e.Token.Length - (e.OriginalEnd - e.OriginalStart);
+            else
+                break;
+        }
+        return origOffset + delta;
     }
 
     private static int OffsetToLine(string sql, int offset)

@@ -803,68 +803,74 @@ internal sealed class TsqlDmlAndDdlPrinter
         bool requireTrailingSemicolon,
         bool transferredOuterSemicolon)
     {
-        var parts = new List<Doc>
+        // Iterative loop over `ELSE IF` chains so long `IF ... ELSE IF ...` ladders never recurse on the C# stack.
+        var parts = new List<Doc>();
+        var current = ifStmt;
+
+        while (true)
         {
-            Doc.Text(ctx.KwAt(ifStmt.FirstTokenIndex, "IF") + " "),
-            expr.FormatBoolean(ifStmt.Predicate, scope: null, allowMultiline: true)
-        };
+            ctx.CancellationToken.ThrowIfCancellationRequested();
+            parts.Add(Doc.Text(ctx.KwAt(current.FirstTokenIndex, "IF") + " "));
+            parts.Add(expr.FormatBoolean(current.Predicate, scope: null, allowMultiline: true));
 
-        var predTrail = ctx.Stream.TryTakeTrailingLineComment(ifStmt.Predicate.LastTokenIndex, ifStmt.ThenStatement.FirstTokenIndex);
-        if (predTrail is not null)
-            parts.Add(ctx.TrailingCommentDoc(predTrail));
+            var predTrail = ctx.Stream.TryTakeTrailingLineComment(current.Predicate.LastTokenIndex, current.ThenStatement.FirstTokenIndex);
+            if (predTrail is not null)
+                parts.Add(ctx.TrailingCommentDoc(predTrail));
 
-        var preThenComments = ctx.Stream.TakeLeadingComments(ifStmt.Predicate.LastTokenIndex + 1, ifStmt.ThenStatement.FirstTokenIndex);
+            var preThenComments = ctx.Stream.TakeLeadingComments(current.Predicate.LastTokenIndex + 1, current.ThenStatement.FirstTokenIndex);
 
-        var hasElse = ifStmt.ElseStatement is not null;
-        var elseIdx = hasElse
-            ? ctx.Stream.FindTokenIndex(TSqlTokenType.Else, ifStmt.ThenStatement.LastTokenIndex + 1, ifStmt.ElseStatement!.FirstTokenIndex - 1)
-            : -1;
-        var thenEndExclusive = elseIdx >= 0 ? elseIdx : (ifStmt.ThenStatement.LastTokenIndex + 1);
+            var hasElse = current.ElseStatement is not null;
+            var elseIdx = hasElse
+                ? ctx.Stream.FindTokenIndex(TSqlTokenType.Else, current.ThenStatement.LastTokenIndex + 1, current.ElseStatement!.FirstTokenIndex - 1)
+                : -1;
+            var thenEndExclusive = elseIdx >= 0 ? elseIdx : (current.ThenStatement.LastTokenIndex + 1);
 
-        parts.Add(FormatControlFlowBody(
-            ifStmt.ThenStatement,
-            bodyEndExclusive: thenEndExclusive,
-            leadingComments: preThenComments,
-            hasFollowingElse: hasElse,
-            appendSemicolon: !hasElse && appendSemicolon,
-            requireTrailingSemicolon: !hasElse && requireTrailingSemicolon,
-            transferredOuterSemicolon: !hasElse && transferredOuterSemicolon));
+            parts.Add(FormatControlFlowBody(
+                current.ThenStatement,
+                bodyEndExclusive: thenEndExclusive,
+                leadingComments: preThenComments,
+                hasFollowingElse: hasElse,
+                appendSemicolon: !hasElse && appendSemicolon,
+                requireTrailingSemicolon: !hasElse && requireTrailingSemicolon,
+                transferredOuterSemicolon: !hasElse && transferredOuterSemicolon));
 
-        if (ifStmt.ElseStatement is not null)
-        {
+            if (current.ElseStatement is null)
+                break;
+
             var elseKw = elseIdx >= 0
                 ? ctx.KwAt(elseIdx, "ELSE")
-                : ctx.Kw(TSqlTokenType.Else, ifStmt.ThenStatement.LastTokenIndex + 1, ifStmt.ElseStatement.FirstTokenIndex - 1, "ELSE");
+                : ctx.Kw(TSqlTokenType.Else, current.ThenStatement.LastTokenIndex + 1, current.ElseStatement.FirstTokenIndex - 1, "ELSE");
             parts.Add(Doc.HardLine);
-            if (ifStmt.ElseStatement is IfStatement elseIf
+
+            if (current.ElseStatement is IfStatement elseIf
                 && (elseIdx < 0 || !ctx.Stream.HasCommentsInRange(elseIdx + 1, elseIf.FirstTokenIndex - 1)))
             {
                 // Preserve `ELSE IF` chain cleanly without wrapping the `IF` inside `ELSE BEGIN IF ... END`!
                 parts.Add(Doc.Text(elseKw + " "));
-                parts.Add(FormatIfStatement(elseIf, appendSemicolon, requireTrailingSemicolon, transferredOuterSemicolon));
+                current = elseIf;
+                continue;
             }
-            else
-            {
-                parts.Add(Doc.Text(elseKw));
-                var elseTrail = elseIdx >= 0
-                    ? ctx.Stream.TryTakeTrailingLineComment(elseIdx, ifStmt.ElseStatement.FirstTokenIndex)
-                    : null;
-                if (elseTrail is not null)
-                    parts.Add(ctx.TrailingCommentDoc(elseTrail));
 
-                var preElseComments = elseIdx >= 0
-                    ? ctx.Stream.TakeLeadingComments(elseIdx + 1, ifStmt.ElseStatement.FirstTokenIndex)
-                    : [];
+            parts.Add(Doc.Text(elseKw));
+            var elseTrail = elseIdx >= 0
+                ? ctx.Stream.TryTakeTrailingLineComment(elseIdx, current.ElseStatement.FirstTokenIndex)
+                : null;
+            if (elseTrail is not null)
+                parts.Add(ctx.TrailingCommentDoc(elseTrail));
 
-                parts.Add(FormatControlFlowBody(
-                    ifStmt.ElseStatement,
-                    bodyEndExclusive: ifStmt.ElseStatement.LastTokenIndex + 1,
-                    leadingComments: preElseComments,
-                    hasFollowingElse: false,
-                    appendSemicolon: appendSemicolon,
-                    requireTrailingSemicolon: requireTrailingSemicolon,
-                    transferredOuterSemicolon: transferredOuterSemicolon));
-            }
+            var preElseComments = elseIdx >= 0
+                ? ctx.Stream.TakeLeadingComments(elseIdx + 1, current.ElseStatement.FirstTokenIndex)
+                : [];
+
+            parts.Add(FormatControlFlowBody(
+                current.ElseStatement,
+                bodyEndExclusive: current.ElseStatement.LastTokenIndex + 1,
+                leadingComments: preElseComments,
+                hasFollowingElse: false,
+                appendSemicolon: appendSemicolon,
+                requireTrailingSemicolon: requireTrailingSemicolon,
+                transferredOuterSemicolon: transferredOuterSemicolon));
+            break;
         }
 
         return Doc.Concat(parts);

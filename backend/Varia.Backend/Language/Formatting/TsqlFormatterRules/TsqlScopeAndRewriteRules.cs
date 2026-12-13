@@ -95,6 +95,50 @@ internal sealed class TsqlScopeAndRewriteRules
 
     public bool QualifyDefaultSchemaUnresolved { get; private set; }
 
+    // Explicit aliases declared anywhere inside the current statement (including descendant subqueries),
+    // populated only when CanAutoGenAliases is active so outer auto-generated aliases never collide with
+    // explicit aliases in correlated subqueries.
+    private HashSet<string>? activeStatementExplicitAliases;
+
+    public HashSet<string>? PushStatementExplicitAliases(TSqlFragment stmt)
+    {
+        var previous = activeStatementExplicitAliases;
+        if (!CanAutoGenAliases)
+            return previous;
+
+        var collector = new ExplicitAliasCollector();
+        stmt.Accept(collector);
+        if (collector.Aliases.Count > 0)
+        {
+            if (previous is { Count: > 0 })
+            {
+                var merged = new HashSet<string>(previous, StringComparer.OrdinalIgnoreCase);
+                merged.UnionWith(collector.Aliases);
+                activeStatementExplicitAliases = merged;
+            }
+            else
+            {
+                activeStatementExplicitAliases = collector.Aliases;
+            }
+        }
+        return previous;
+    }
+
+    public void PopStatementExplicitAliases(HashSet<string>? previous) =>
+        activeStatementExplicitAliases = previous;
+
+    private sealed class ExplicitAliasCollector : TSqlFragmentVisitor
+    {
+        public HashSet<string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public override void Visit(TableReferenceWithAlias node)
+        {
+            if (node.Alias is { Value.Length: > 0 } alias)
+                Aliases.Add(alias.Value);
+            base.Visit(node);
+        }
+    }
+
     public void RollbackAmbiguousTo(int count)
     {
         if (count < 0 || count >= ambiguousOrdered.Count) return;
@@ -188,9 +232,14 @@ internal sealed class TsqlScopeAndRewriteRules
             foreach (var cte in cteColumns.Keys) scope.ActiveCtes.Add(cte);
         }
 
-        // First collect all existing aliases in this query AND every enclosing outer scope so
-        // autoGenAliases never shadows an outer alias or qualifier in a correlated subquery.
+        // First collect all existing aliases in this query, every enclosing outer scope, and explicit aliases
+        // in descendant subqueries of the same statement so autoGenAliases never shadows outer or inner aliases.
         var usedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (activeStatementExplicitAliases is { Count: > 0 })
+        {
+            foreach (var a in activeStatementExplicitAliases)
+                usedAliases.Add(a);
+        }
         if (!string.IsNullOrEmpty(dmlTargetAlias))
             usedAliases.Add(dmlTargetAlias);
         for (var outer = parent; outer is not null; outer = outer.Parent)
@@ -549,7 +598,8 @@ internal sealed class TsqlScopeAndRewriteRules
                     {
                         if (outer.TableNameToGeneratedAlias.TryGetValue(qualIdent.Value, out var outerAlias))
                         {
-                            replaceQual = outerAlias;
+                            if (!IsAliasShadowedBetween(scope, outer, outerAlias))
+                                replaceQual = outerAlias;
                             break;
                         }
                         if (outer.ByQualifier.ContainsKey(qualIdent.Value))
@@ -570,8 +620,11 @@ internal sealed class TsqlScopeAndRewriteRules
                     {
                         if (outer.SchemaTableToGeneratedAlias.TryGetValue((idents[0].Value, idents[1].Value), out var outerSchemaAlias))
                         {
-                            replaceQual = outerSchemaAlias;
-                            stripSchema = true;
+                            if (!IsAliasShadowedBetween(scope, outer, outerSchemaAlias))
+                            {
+                                replaceQual = outerSchemaAlias;
+                                stripSchema = true;
+                            }
                             break;
                         }
                         if (outer.ByQualifier.ContainsKey(idents[1].Value))
@@ -960,16 +1013,35 @@ internal sealed class TsqlScopeAndRewriteRules
             }
             else if (stmt is DeclareTableVariableStatement declTbl && declTbl.Body is { } body)
             {
-                var name = body.VariableName?.Value;
-                if (!string.IsNullOrEmpty(name))
-                {
-                    var cols = body.Definition?.ColumnDefinitions?
-                        .Select(c => c.ColumnIdentifier?.Value ?? "")
-                        .Where(s => s.Length > 0)
-                        .ToList() ?? [];
-                    batchLocalTables[name] = new TsqlLocalTableDef(name, cols);
-                }
+                AddDeclareTableVariableBody(body);
+            }
+            else if (stmt is FunctionStatementBody { ReturnType: TableValuedFunctionReturnType { DeclareTableVariableBody: { } tvfBody } })
+            {
+                AddDeclareTableVariableBody(tvfBody);
             }
         }
+    }
+
+    private void AddDeclareTableVariableBody(DeclareTableVariableBody body)
+    {
+        var name = body.VariableName?.Value;
+        if (!string.IsNullOrEmpty(name))
+        {
+            var cols = body.Definition?.ColumnDefinitions?
+                .Select(c => c.ColumnIdentifier?.Value ?? "")
+                .Where(s => s.Length > 0)
+                .ToList() ?? [];
+            batchLocalTables[name] = new TsqlLocalTableDef(name, cols);
+        }
+    }
+
+    private static bool IsAliasShadowedBetween(TsqlQueryScope inner, TsqlQueryScope outer, string alias)
+    {
+        for (var cur = inner; cur is not null && !ReferenceEquals(cur, outer); cur = cur.Parent)
+        {
+            if (cur.ByQualifier.ContainsKey(alias))
+                return true;
+        }
+        return false;
     }
 }

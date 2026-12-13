@@ -836,8 +836,14 @@ internal sealed class TsqlExpressionPrinter
             && orderBySelectAliases.Contains(colRef.MultiPartIdentifier.Identifiers[0].Value))
         {
             // SQL Server resolves a bare ORDER BY identifier against select-list aliases first;
-            // never qualify it with a FROM table prefix.
+            // never qualify it with a FROM table prefix, while still preserving any trailing COLLATE clause.
             exprDoc = Doc.Text(ctx.Identifiers.FormatIdentifier(colRef.MultiPartIdentifier.Identifiers[0], TsqlIdentifierRole.Alias));
+            if (colRef.Collation is not null)
+            {
+                var collateKw = ctx.Kw(TSqlTokenType.Collate, colRef.FirstTokenIndex, colRef.Collation.FirstTokenIndex - 1, "COLLATE");
+                var collationText = TsqlIdentifierRules.RawIdentifierText(colRef.Collation);
+                exprDoc = Doc.Concat(exprDoc, Doc.Text($" {collateKw} {collationText}"));
+            }
         }
         else
         {
