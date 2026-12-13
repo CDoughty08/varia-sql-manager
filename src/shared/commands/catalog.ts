@@ -275,15 +275,16 @@ export const commandCatalog = {
     menus: [{ menu: 'window', group: '1_panes', order: 2, title: 'Query Editor', mnemonic: 'e' }]
   },
   'window.results': {
-    title: 'Show Results', category: 'View', icon: 'table', keywords: ['output', 'grid'], providers: both,
+    title: 'Show Results', category: 'View', icon: 'table', keywords: ['output', 'grid'], precondition: 'activeDocumentIsQuery', unavailableHint: openFirst, providers: both,
     menus: [{ menu: 'window', group: '1_panes', order: 3, title: 'Results', mnemonic: 'u' }]
   },
   'window.messages': {
-    title: 'Show Messages', category: 'View', icon: 'output', keywords: ['output', 'errors', 'print'], providers: both,
+    title: 'Show Messages', category: 'View', icon: 'output', keywords: ['output', 'errors', 'print'], precondition: 'activeDocumentIsQuery', unavailableHint: openFirst, providers: both,
     menus: [{ menu: 'window', group: '1_panes', order: 4, title: 'Messages', mnemonic: 'm' }]
   },
   'window.plan': {
-    title: 'Show Execution Plan', category: 'View', icon: 'execution-plan', keywords: ['output', 'showplan', 'plan'],
+    title: 'Show Execution Plan', category: 'View', icon: 'execution-plan', keywords: ['output', 'showplan', 'plan'], providers: both,
+    precondition: 'activeDocumentIsQuery && hasExecutionPlan', unavailableHint: openFirst,
     menus: [{ menu: 'window', group: '1_panes', order: 5, title: 'Execution Plan', mnemonic: 'x' }]
   },
   'window.planHistory': {
@@ -291,17 +292,21 @@ export const commandCatalog = {
     menus: [{ menu: 'window', group: '1_panes', order: 6, mnemonic: 'y' }]
   },
   'window.statistics': {
-    title: 'Show Client Statistics', category: 'View', icon: 'graph', keywords: ['output', 'bytes', 'timing'],
-    menus: [{ menu: 'window', group: '1_panes', order: 9, title: 'Client Statistics', mnemonic: 'c' }]
+    title: 'Show Client Statistics', category: 'View', icon: 'graph', keywords: ['output', 'bytes', 'timing'], providers: both,
+    precondition: 'activeDocumentIsQuery && hasClientStatistics', unavailableHint: openFirst,
+    menus: [{ menu: 'window', group: '1_panes', order: 10, title: 'Client Statistics', mnemonic: 'c' }]
   },
-  // SSMS's Ctrl+R: hides the output panels (closing them keeps the results) or shows them again. It never reloads the window.
   'view.toggleResultsPane': {
-    title: 'Toggle Results Pane', category: 'View', icon: 'output', keywords: ['results', 'messages', 'output', 'hide', 'show'], toggled: 'outputPaneVisible', providers: both,
+    title: 'Toggle Results Pane', category: 'View', icon: 'output', keywords: ['results', 'messages', 'output', 'hide', 'show'], precondition: 'activeDocumentIsQuery', unavailableHint: openFirst, toggled: 'outputPaneVisible', providers: both,
     keybindings: [{ key: 'mod+r' }], menus: [{ menu: 'window', group: '1_panes', order: 7, title: 'Show Results Pane', mnemonic: 'h' }]
   },
-  // SSMS's F6: between the query editor and its results (the grid that last had focus, else the first, else Messages).
+  'view.toggleOutputPosition': {
+    title: 'Toggle Output Position', category: 'View', icon: 'layout', keywords: ['results', 'below', 'right', 'side'], providers: both,
+    precondition: 'activeDocumentIsQuery', unavailableHint: openFirst,
+    menus: [{ menu: 'window', group: '1_panes', order: 8 }]
+  },
   'window.switchPane': {
-    title: 'Switch Between Query and Results', category: 'View', icon: 'output', keywords: ['results', 'editor', 'focus'], precondition: 'activeDocumentIsText', unavailableHint: openFirst, providers: both,
+    title: 'Switch Between Query and Results', category: 'View', icon: 'output', keywords: ['results', 'editor', 'focus'], precondition: 'activeDocumentIsQuery', unavailableHint: openFirst, providers: both,
     keybindings: [{ key: 'f6', when: '!activityMonitorFocus' }, { key: 'shift+f6', when: '!activityMonitorFocus' }]
   },
   'layout.save': {
@@ -1845,7 +1850,7 @@ export const commandCatalog = {
   // The results toolbar's layout toggle (queryResults.grid.layout): every result stacked, or one at a time under tabs.
   'output.toggleResultsTabs': {
     title: 'Show Results as Tabs', category: 'Query', icon: 'window', keywords: ['tabs', 'stacked', 'stack', 'groups', 'results', 'one', 'grid'], providers: both,
-    toggled: 'resultsTabs', menus: [{ menu: 'window', group: '1_panes', order: 10, title: 'Results as Tabs', mnemonic: 'b' }, { menu: 'output.tools', group: '1_layout', order: 1, title: 'Results as Tabs', mnemonic: 'b' }]
+    toggled: 'resultsTabs', menus: [{ menu: 'window', group: '1_panes', order: 11, title: 'Results as Tabs', mnemonic: 'b' }, { menu: 'output.tools', group: '1_layout', order: 1, title: 'Results as Tabs', mnemonic: 'b' }]
   },
   // Moving through the Tabs layout without the mouse, from the grid or the editor: the next or previous result or
   // comparison tab (a result's tab shows the view it last showed), the selected result's other view (Table and Pivot), and
@@ -1911,7 +1916,7 @@ export const commandCatalog = {
   },
   'output.goToResult': {
     title: 'Go to Result…', category: 'Query', icon: 'search', keywords: ['tab', 'result', 'overflow', 'picker', 'list', 'find', 'pivot', 'comparison', 'jump'], precondition: 'resultsTabs && hasResults', providers: both,
-    unavailableHint: 'Show results as tabs, with results to go to.', keybindings: [{ key: 'mod+shift+o' }], menus: [{ menu: 'window', group: '1_panes', order: 11, mnemonic: 'g' }, { menu: 'output.tools', group: '1_layout', order: 2, mnemonic: 'g' }]
+    unavailableHint: 'Show results as tabs, with results to go to.', keybindings: [{ key: 'mod+shift+o' }], menus: [{ menu: 'window', group: '1_panes', order: 12, mnemonic: 'g' }, { menu: 'output.tools', group: '1_layout', order: 2, mnemonic: 'g' }]
   },
   'output.toggleRowSize': {
     title: 'Show Row Size in Results', category: 'Query', icon: 'list-flat', keywords: ['row', 'size', 'bytes', 'datalength', 'bar', 'grid'], providers: both,
@@ -1932,9 +1937,6 @@ export const commandCatalog = {
   'pane.dockBottom': { title: 'Dock Bottom', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_move', order: 4, mnemonic: 'b' }, { menu: 'explorer.tools', group: '2_move', order: 4, mnemonic: 'b' }], providers: both, workspaces: bothWorkspaces },
   'pane.tabWithExplorer': { title: 'Tab with Object Explorer', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 1, mnemonic: 'o', when: "pane != 'explorer'" }], providers: both },
   'pane.tabWithEditor': { title: 'Tab with Query Editor', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 2, mnemonic: 'e', when: "pane != 'editor'" }, { menu: 'explorer.tools', group: '3_tab', order: 1, mnemonic: 'e' }], providers: both },
-  'pane.tabWithResults': { title: 'Tab with Results', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 3, mnemonic: 'u', when: "pane != 'results'" }, { menu: 'explorer.tools', group: '3_tab', order: 2, mnemonic: 'u' }], providers: both },
-  'pane.tabWithMessages': { title: 'Tab with Messages', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 4, mnemonic: 'm', when: "pane != 'messages'" }, { menu: 'explorer.tools', group: '3_tab', order: 3, mnemonic: 'm' }], providers: both },
-  'pane.tabWithPlan': { title: 'Tab with Execution Plan', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 5, mnemonic: 'x', when: "pane != 'plan'" }, { menu: 'explorer.tools', group: '3_tab', order: 4, mnemonic: 'x' }] },
   'pane.tabWithSolutionExplorer': { title: 'Tab with Solution Explorer', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 1, mnemonic: 'o', when: "pane != 'solutionExplorer'" }] },
   'pane.tabWithSsisEditor': { title: 'Tab with SSIS Editor', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 2, mnemonic: 'e', when: "pane != 'editor'" }] },
   'pane.tabWithVariables': { title: 'Tab with Variables', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 3, mnemonic: 'v', when: "pane != 'variables'" }] },
@@ -1950,7 +1952,7 @@ export const commandCatalog = {
   // A panel alone in its dock group hides its tab, as VS Code's single views do; this shows those tabs again for dragging.
   'window.togglePanelTabs': {
     title: 'Toggle Panel Tabs', category: 'View', icon: 'layout', keywords: ['panel', 'tab', 'header', 'dock', 'drag'], toggled: 'panelTabsVisible', providers: both, workspaces: bothWorkspaces,
-    menus: [{ menu: 'window', group: '1_panes', order: 8, title: 'Panel Tabs', mnemonic: 't' }, { menu: 'dockTab.context', group: '3_tabs', order: 1, title: 'Show Panel Tabs', mnemonic: 's' }, { menu: 'explorer.tools', group: '6_tabs', order: 1, title: 'Show Panel Tabs', mnemonic: 's' }]
+    menus: [{ menu: 'window', group: '1_panes', order: 9, title: 'Panel Tabs', mnemonic: 't' }, { menu: 'dockTab.context', group: '3_tabs', order: 1, title: 'Show Panel Tabs', mnemonic: 's' }, { menu: 'explorer.tools', group: '6_tabs', order: 1, title: 'Show Panel Tabs', mnemonic: 's' }]
   },
   // SSIS Studio outer dock panes (Window menu & Command Palette).
   'ssisWindow.solutionExplorer': {

@@ -126,7 +126,11 @@ export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus
     for (const [attr, value] of Object.entries(tabPresentation.attributes)) groups.setAttribute(attr, value)
     for (const [prop, value] of Object.entries(tabPresentation.cssVariables)) groups.style.setProperty(prop, value)
   }, [tabPresentation, themeType, restored])
-  return <div className="editor-groups-root" data-editor-workspace={adapter.workspace} {...(tabPresentation?.attributes ?? {})} style={tabPresentation?.cssVariables as CSSProperties | undefined} ref={root} onPointerDown={activateOnPrimaryPress} onFocus={activatePane}>
+  // Before a popout's sheets load, Dockview's percentage height would follow its own children.
+  // An inline zero breaks that feedback loop until the workspace flex layout fills the available height.
+  const style = tabPresentation?.cssVariables as CSSProperties | undefined
+  return <div className="editor-groups-root" data-editor-workspace={adapter.workspace} {...(tabPresentation?.attributes ?? {})}
+    style={windowId ? { ...style, height: 0 } : style} ref={root} onPointerDown={activateOnPrimaryPress} onFocus={activatePane}>
     <AdapterContext.Provider value={adapter}>
       <PaneWindowContext.Provider value={paneContext}>
         <RestoredContext.Provider value={restored}>

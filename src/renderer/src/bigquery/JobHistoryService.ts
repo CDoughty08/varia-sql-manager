@@ -25,6 +25,9 @@ import type { CustomDocumentProvider, DocumentService } from '../services/docume
 import type { EditorGroupService } from '../services/editor-groups'
 import type { PaneService } from '../services/panes'
 import type { QueryService } from '../services/queries'
+import type { QueryOutputService } from '../services/query-output'
+import type { NotificationService } from '../core/notifications'
+import type { ResultsService } from '../results/ResultsService'
 
 /** The stored columns the service reads back from a selected row (catalogue order, src/shared/live/catalog.ts). */
 const columns = liveProbes[jobHistoryProbe].tables![0].columns.map(column => column.id)
@@ -70,13 +73,16 @@ export type { JobHistoryContextState, JobHistoryKeys }
 export interface JobHistoryServiceOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'bigQueryJob' | 'bigQueryCancelJob' | 'writeClipboardText'>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'newQuery'>
+  readonly notifications: Pick<NotificationService, 'notify'>
+  readonly results: Pick<ResultsService, 'getSnapshot'>
+  readonly output: Pick<QueryOutputService, 'get' | 'raise' | 'reveal'>
   readonly panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>
   readonly groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>
   readonly live: Pick<LiveService, 'open'>
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly settings: ExternalStore<{ readonly values: SettingsValues }>
   /** Open Results and Re-attach (query.attach), Re-run (Execute, with the cost rules), and which tab already holds a job. */
-  readonly queries: Pick<QueryService, 'restoreJobs' | 'tabHoldingJob' | 'execute'> & Partial<Pick<QueryService, 'addSessionMessage'>>
+  readonly queries: Pick<QueryService, 'restoreJobs' | 'tabHoldingJob' | 'execute' | 'addSessionMessage'>
   /** Focuses a document's grid (the app's DOM); tests leave it out. */
   readonly focus?: (id: string) => void
   readonly now?: () => number
@@ -550,6 +556,33 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
 
   // --- Actions ---------------------------------------------------------------------------------------------------------------
 
+  /** A tab can keep a job reference while another run owns its output. Opening Job History must never
+   *  replace that output or start a second attach, even if the execution changes during activation. */
+  private showHolder(jobId: string, project: string): boolean {
+    const { queries, documents, results, output, notifications } = this.options
+    const holder = queries.tabHoldingJob(jobId, project)
+    if (!holder) return false
+    const { tabId, queryId } = holder
+    const name = documents.get(tabId)?.name ?? 'A query tab'
+    if (queryId) {
+      const current = () => {
+        const now = queries.tabHoldingJob(jobId, project)
+        return now?.tabId === tabId && now.queryId === queryId && results.getSnapshot()[tabId]?.queryId === queryId
+      }
+      const tab = results.getSnapshot()[tabId]
+      // Leave progress on automatic Messages so that the first set can still select Results.
+      const view = output.get(tabId).available.includes('results') ? 'results' : tab?.view === 'messages' && !tab.manualView ? undefined : 'messages'
+      if (output.reveal(tabId, view, current)) return true
+      if (!current()) {
+        notifications.notify({ severity: 'info', message: `${name} no longer shows that execution of BigQuery job ${jobId}. Open it again from Job History.` })
+        return true
+      }
+    }
+    documents.activate(tabId)
+    output.raise(tabId)
+    notifications.notify({ severity: 'info', message: `${name} holds a reference to BigQuery job ${jobId} in ${project}. That job has no output available in this tab.` })
+    return true
+  }
   /** Open Results (a finished query job of the principal's) or Re-attach (a running one): a tab already holding the job is
    *  focused; otherwise a new query tab on the connection attaches to it through query.attach. Open Results does not take
    *  over the job's session, which another tab may still use; Re-attach does, so the session ends with the new tab. */
@@ -559,8 +592,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (!job || !state?.connectionId) return
     const allowed = jobHistoryActionState(action, job, this.refused(id))
     if (!allowed.enabled) { this.patch(id, { notice: { tone: 'info', text: allowed.reason! } }); return }
-    const holder = this.options.queries.tabHoldingJob(job.jobId, state.project)
-    if (holder) { this.options.documents.activate(holder); return }
+    if (this.showHolder(job.jobId, state.project)) return
     // Open Results holds the job's SQL (jobs.get, free), with the default dataset it ran with: when BigQuery no longer keeps
     // the result, Execute in that tab runs it again (docs/bigquery.md, Job History). Without it, an empty tab and no default
     // dataset (else the new tab takes the active document's: Job History's own is the project).
@@ -571,8 +603,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       const details = known ? { ok: true as const, value: known } : await this.request(() => this.options.api.bigQueryJob({ connectionId, jobId: job.jobId, ...job.location ? { location: job.location } : {} }))
       if (!this.current(id, 'action', generation, connectionId)) return
       // A tab may have opened the job while jobs.get answered.
-      const opened = this.options.queries.tabHoldingJob(job.jobId, state.project)
-      if (opened) { this.options.documents.activate(opened); return }
+      if (this.showHolder(job.jobId, state.project)) return
       if (details?.ok && details.value.job.sql && !details.value.job.sqlTruncated) {
         sql = details.value.job.sql
         dataset = details.value.job.dataset?.startsWith(state.project + '.') ? details.value.job.dataset.slice(state.project.length + 1) : ''
@@ -582,7 +613,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.options.queries.restoreJobs(tab.id, [{
       jobId: job.jobId, project: state.project, ...job.location ? { location: job.location } : {}, state: action === 'reattach' ? 'running' : 'done',
       transaction: 'unknown', createdAt: job.createdAt ?? this.now(), ...action === 'openResults' ? { adopt: false as const } : {}
-    }])
+    }], 'jobHistory')
   }
   /** Open SQL in New Tab, or Re-run (Execute in that tab, so the cost rules apply as to any query): the job's whole SQL.
    *  Re-run of a statement that may change table data, or of another user's job, asks first, naming the job. */
@@ -618,11 +649,11 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const tab = this.options.documents.newQuery(sql, undefined, connectionId, dataset)
     if (details.value.job.sqlTruncated) {
       this.patch(id, { notice: { tone: 'info', text: jobHistoryText.sqlTruncated } })
-      this.options.queries.addSessionMessage?.(tab.id, jobHistoryText.sqlTruncated, 'info')
+      this.options.queries.addSessionMessage(tab.id, jobHistoryText.sqlTruncated, 'info', true)
     } else if (run && externalDataset) {
       const text = jobHistoryText.externalDataset(externalDataset)
       this.patch(id, { notice: { tone: 'info', text } })
-      this.options.queries.addSessionMessage?.(tab.id, text, 'info')
+      this.options.queries.addSessionMessage(tab.id, text, 'info', true)
     }
     // The cost prompts name the job they would run again.
     else if (run) void this.options.queries.execute(tab.id, undefined, job.jobId).catch(onUnexpectedError)

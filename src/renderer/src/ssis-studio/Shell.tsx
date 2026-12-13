@@ -75,7 +75,7 @@ export default function SsisStudioShell({
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
   const prevVariablesLocationRef = useRef(variablesLocation)
-  const prevSearchLocationRef = useRef(searchLocation)
+  const prevSearchLocationRef = useRef<typeof searchLocation>('closed')
 
   const [tabAdapter] = useState(() => createSsisTabAdapter(workbench))
 
@@ -240,8 +240,8 @@ export default function SsisStudioShell({
     prevSearchLocationRef.current = searchLocation
     if (prev !== 'closed' && searchLocation === 'closed' && ssisStudio.getSnapshot().searchDockOpen) {
       ssisStudio.closeSearchDock()
-    } else if (prev === 'closed' && searchLocation !== 'closed' && !ssisStudio.getSnapshot().searchDockOpen) {
-      ssisStudio.openSearchDock({ mode: 'search' })
+    } else if (prev === 'closed' && searchLocation !== 'closed') {
+      ssisStudio.restoreSearchDock()
     }
   }, [searchLocation, ssisStudio])
 

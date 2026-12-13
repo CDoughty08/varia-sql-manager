@@ -10,9 +10,11 @@ import type { CommandArgs, Disposable } from './types'
 
 export type CommandSource = 'keybinding' | 'menu' | 'palette' | 'toolbar' | 'api'
 export interface CommandHandler {
+  /** Pin the implicit target before observers can move focus or a command can yield. */
+  capture?(args?: CommandArgs): CommandArgs | undefined
   run(args?: CommandArgs): void | Promise<void>
-  /** Live keys for a command acting on another document. Scope only its provider and result preconditions. */
-  targetState?(args?: CommandArgs): Partial<Pick<ContextKeys, 'activeDocumentProvider' | 'hasResults' | 'hasResultSets'>>
+  /** Live keys for a command acting on another document. Keep checks and toggle state tied to that target. */
+  targetState?(args?: CommandArgs): Partial<Pick<ContextKeys, 'activeDocumentProvider' | 'activeDocumentIsQuery' | 'hasResults' | 'hasResultSets' | 'hasExecutionPlan' | 'hasClientStatistics' | 'outputPaneVisible'>>
   when?(args?: CommandArgs): boolean
   /** Why the command is unavailable now, when it can say (a greyed action's reason): a key that reaches it, or the palette's greyed row, shows this. */
   unavailable?(args?: CommandArgs): string | undefined
@@ -99,7 +101,10 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
   isToggled(id: CommandId, args?: CommandArgs): boolean {
     const { toggled } = commandDescriptor(id)
     if (toggled === undefined) return false
-    try { return evaluateWhen(compileWhen(toggled), this.stateFor(args)) } catch (error) { onUnexpectedError(error); return false }
+    try {
+      const state = this.stateFor(args), target = this.handlers.get(id)?.targetState?.(args)
+      return evaluateWhen(compileWhen(toggled), target ? { ...state, ...target } : state)
+    } catch (error) { onUnexpectedError(error); return false }
   }
   /** The keys a command's precondition reads: the workbench's, with those its menu target stands in (`CommandArgs.state`). */
   private stateFor(args: CommandArgs | undefined): ContextKeys {
@@ -113,6 +118,7 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
   async run(id: CommandId, args?: CommandArgs): Promise<void> {
     const handler = this.handlers.get(id)
     if (!handler) throw new Error(`Unknown command: ${id}`)
+    args = handler.capture?.(args) ?? args
     if (handler.when && !handler.when(args)) return
     await handler.run(args)
   }
@@ -122,6 +128,7 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
       // A menu click can arrive before the renderer has registered every handler.
       if (!isCommandId(id) || !this.handlers.has(id)) { this.warnOnce(id); return false }
       if (source !== 'api' && !commandDescriptor(id).allowInModal && this.modalOpen()) return false
+      args = this.handlers.get(id)?.capture?.(args) ?? args
       // Native menu state can be 50 ms stale, so enablement is checked again here.
       if (!this.isEnabled(id, args)) {
         // A key does nothing visible for a greyed command; one that knows why says so, as a notice, since nothing failed (a menu

@@ -2,7 +2,7 @@ import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { pivotGroup } from '../results/PivotService'
 import { pivotOutOfDate } from '../results/ResultsService'
-import { outputRun } from './output-target'
+import { captureTool, outputRun } from './output-target'
 
 /**
  * Pivot… (PivotService): opens the pivot builder on the group of the menu's grid, else the focused one, else (from the
@@ -13,6 +13,7 @@ import { outputRun } from './output-target'
  * while it is out of date (its Table's filters changed since it was built); the Pivot's caption offers it.
  */
 export function pivotContribution({ commands, pivot, compare, results, documents, menuTargets }: Pick<Workbench, 'commands' | 'pivot' | 'compare' | 'results' | 'documents' | 'menuTargets'>): Disposable {
+  const capture = (args?: CommandArgs) => captureTool({ results, documents, menuTargets }, args)
   /** The tab, and the grid when the command names one (`key`). Undefined when it names something Pivot does not act on. */
   const targetOf = (args?: CommandArgs): { tabId: string; key?: string } | undefined => {
     const run = outputRun({ results, documents, menuTargets }, args)
@@ -25,6 +26,7 @@ export function pivotContribution({ commands, pivot, compare, results, documents
     return target.key !== undefined ? !!pivotGroup(tab, target.key) : tab.groups.some(group => !!pivotGroup(tab, group.table.key))
   }
   const registration = commands.register('output.pivot', {
+    capture,
     when: (args?: CommandArgs) => offered(targetOf(args)),
     run: (args?: CommandArgs) => {
       const target = targetOf(args)
@@ -50,6 +52,7 @@ export function pivotContribution({ commands, pivot, compare, results, documents
     return !!tab && !!group && !!target && pivotOutOfDate(tab, group) && !pivot.building(target.tabId, group.ordinal) && pivot.canPivot(target.tabId, group.table.key)
   }
   const update = commands.register('output.updatePivot', {
+    capture,
     when: (args?: CommandArgs) => updatable(updateTarget(args)),
     run: (args?: CommandArgs) => {
       const target = updateTarget(args)

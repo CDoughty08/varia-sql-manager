@@ -17,9 +17,11 @@ Switching workspaces never destroys your work in either view:
 
 - All live SQL Server and BigQuery connections, open query tabs, unsaved edits, in-memory result grids, popped-out windows, and `SSISDB` Operations monitors remain active while you work in SSIS Studio.
 - Live data in selected SQL editor tabs and execution plans refreshes at the background interval when
-  docked. A visible plan popout keeps its usual interval even if the query editor is minimized. Hidden
+  docked. A visible plan in a query window keeps its usual interval even if you minimize the main window. Hidden
   tabs and minimized windows follow your [hidden-view settings](live.md#hidden-views). Hidden result
   grids and inactive canvases pause drawing.
+- Loading a saved SSIS Studio layout keeps the selected tab in each window. If **Search** shares a
+  window with **Variables**, opening Search explicitly brings it to the front.
 
 ---
 

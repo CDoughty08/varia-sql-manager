@@ -133,7 +133,7 @@ only when a summary line stops being true.
   Vite's loopback port so renderer storage and pending upgrades keep one origin. Startup stops on a port
   conflict, unexpected origin or failed isolation. The renderer server serves source and dependency directories
   only. Smoke runs supply their own profiles.
-- **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts.json`, `inspector-vitals.json`, `agent-suspend-snapshots.json`, `sql-formatting-profiles.json`, `ssis-execute-presets.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
+- **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts-v4.json`, `inspector-vitals.json`, `agent-suspend-snapshots.json`, `sql-formatting-profiles.json`, `ssis-execute-presets.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
   quarantined, never overwritten. `src/main/shortcut-store.ts` re-reads before every write, refuses a stale save with
   `STALE` by revision, salvages damaged entries and keeps unknown records verbatim. `src/main/sql-formatting-profiles.ts`
   serializes all reads/writes, enforces strict Zod bounds (`512 KiB`, `64` custom profiles, `256` scoped connection defaults),
@@ -155,7 +155,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   pinning and no credentials or downgrade-unsafe safety settings), search index keys and SSIS stores remain in their
   original `<userData>` locations.
 - **SQL layout compatibility.** `src/shared/legacy-sql-layouts.ts` owns the SQL v1–3 pane catalogue, validation and
-  conversion used by the v4 reader. The live SQL dock still uses v3. The future split owner in `results/output-split.ts`
+  conversion used by the v4 reader. SQL docks only Object Explorer and the editor. `SqlLayoutStore` writes
+  `workspace-layouts-v4.json` and leaves `workspace-layouts.json` for earlier versions. Import converts older layouts.
+  Keep seed and report acknowledgements independent through autosave and crash recovery. A preserved v4
+  file or completed marker prevents a later import of stale state. `results/output-split.ts`
   keeps each query's position and fractions in memory. Only the last position and last completed Below and Right
   fractions use `varia.split.queryOutput.*` in page storage. A pending Below seed needs a valid saved fraction
   before acknowledgement. Failed reads or writes leave the seed pending for retry.
@@ -446,13 +449,13 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - The Tabs layout (`ResultsTabs`, `queryResults.grid.layout`) mounts only the focused entry's `ResultGrid`; switching
     unmounts the other (its `GridShell` returns pool and registration, state stays in `GridViewState`) and releases
     nothing in the backend.
-  - A query's selected Results panel can belong to a minimized window. `DockWorkspace` listens to the owner
-    and `PaneService.onScreen` combines window and dock visibility. `OutputPane` passes it to both grid
-    layouts and their drawers. Hidden grids stay mounted but suspend frames, automatic reads, selection
-    summaries and sort preparation. A hidden sort can swap immediately and release the old view. On reveal,
+  - Each query reports its own visibility. A minimized owner hides its Results even when the main window
+    is visible. `OutputPane` keeps Results mounted under another selected view, inert and at the same size.
+    Hiding output or covering its tab can detach the grids. Hidden grids suspend frames, automatic reads,
+    selection summaries and sort preparation. A hidden sort can swap immediately and release the old view. On reveal,
     read the latest state even when the size is unchanged. Keep explicit jobs and streaming independent.
     Keep the profiled entry per query and the value statistics choice per comparison in grid view state.
-  - The shared Results dock has one Cell Preview drawer. Its workbench-wide `PreviewPool` can serve several
+  - Each Results view has a Cell Preview drawer. The workbench-wide `PreviewPool` can serve several
     hosts and allows two outstanding `getCell` promises. Aborting a request can settle the promise while
     worker formatting finishes. Hold a sorted view only during a read. Reserve raw and formatted text plus
     the larger possible Monaco model before display. The allowance fits one maximum binary value in hex
@@ -625,8 +628,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   after a results publish, a layout change (`PivotFollowHost`) or a build's end, never on a timer, over the published run
   only (it waits while the grid shows an unpublished view). It rebuilds through Update's path and never again over the
   filters it last built over (`tried`, the last set only; filters whose build it gave up itself may be tried again), so
-  failures, refusals and cancels never loop. The shared dock hosts the active query. `pivotFollowHost` checks that
-  query and `PaneService.onScreen` and listens to SQL panel windows even when the stack has no grids mounted.
+  failures, refusals and cancels never loop. For each query, `pivotFollowHost` checks
+  `output.onScreen(tabId, 'results')` even when its stack has no mounted grids.
   Automatic jobs recheck visibility before reading the source and before replacing the Pivot. Hidden Pivots drop
   queued and running work and may retry on reveal. Explicit builds continue. A `followed` rebuild never switches
   the output pane. `pivotShown` also checks the run, layout and collapsed entries, so every collapse change goes
@@ -638,7 +641,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   renderer and the fake backend, never ICU casing (its Unicode version differs by platform); `DiffChecks.OrdinalCasing`
   checks it against the runtime. All three pair by looking columns up under the name's key (`nameKey`,
   `OrdinalNames.KeyOf`) and wire, never by scanning the other side per column, so results of thousands of columns pair in
-  linear time. Pivots and comparisons share the window's `DerivedJobs` (four at once, busy refusals
+  linear time. Pivots and comparisons share the workbench's `DerivedJobs` (four at once, busy refusals
   retried), count each other's in-flight results against a run's 1,000 (`adding`; a change of a comparison is not
   counted). A run has one comparison per ordered pair (`pairId`, without Exact text); asked again with other options while
   its first run is in flight, the first run is given up. Its options (layout, Exact text, match, rows) are its state: a
@@ -711,12 +714,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   both sides of Compare together. A paused viewer retains navigation state and releases the graph.
   See [Execution plan limits](execution-plans.md#limits).
 - **Live visibility.** Report the selected view, including group maximization and a child window's visibility.
-  Let `LiveService` apply main-window hiding and the SSIS workspace throttle separately. A docked plan
+  Let `LiveService` apply main-window hiding and the SSIS workspace throttle separately. A main-window plan
   selected behind SSIS still samples at the background interval, but its snapshot counts as off screen
-  for eviction. Estimates replace the live view in the plan pane. Plan History is a separate main-window
-  document. Its service owns the frozen XML, parse scopes, navigation, pause state and failures. Hidden
-  comparisons release their models and worker. Returning can rejoin submitted parses until the comparison
-  ends or the inputs change. Closing the document leaves retained snapshots intact.
+  for eviction. Estimates replace the live view in the query's output. Plan History is a separate
+  main-window document. Its service owns the frozen XML, parse scopes, navigation, pause state and
+  failures. Hidden comparisons release their models and worker. Returning can rejoin submitted parses until
+  the comparison ends or the inputs change. Closing the document leaves retained snapshots intact.
 - **Views.** Views open live data only through `LiveService` (`src/renderer/src/live/`), which pauses hidden views, ends
   dormant ones and follows Reconnect; badges and summaries read `LiveService.peek` and never subscribe. Charts draw only
   through `ChartView` (`live/ChartView.ts`): a canvas from the probe's ring, at most one draw a frame and none off screen
@@ -1205,15 +1208,23 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   keys only through `KeybindingService.capture`. Peek's Ctrl state, and the column profile's (`ProfilePeekService`), comes from
   `KeybindingService`'s `keyDown`, `keyUp` and `blur` hooks (`PeekService.keyDown`), never a listener of its own; its cursor is CSS (`data-peek-armed`). Monaco's defaults (the modules `start.tsx` imports, all platforms) are
   generated into `src/shared/commands/monaco-keys.generated.ts` by `tests/fixtures/monaco-runtime.ts`.
-- **Output yield.** While the active document is not a query, `OutputYield` (`src/renderer/src/output-yield.ts`) hides
-  the grid group of output panels directly below the query editor, across its width and at the bottom of the dock (so Dockview gives its
-  space to the editor) with Dockview's group visibility, which keeps its size for when a query is active again; moved
-  and popped-out output panels are never touched, and a query shown in another editor group keeps them. The
-  saved layout always shows that group (`withGroupShown`), so yielding writes nothing and a restart or saved layout never
-  loses the output; any change to the docked arrangement while it hides (a panel moved into it, a docked group added or
-  removed) shows it again (`check`). It re-decides only when the active document changes between a query and another
-  kind or a query appears or goes in another editor group, so a panel revealed over such a document stays until then
-  (`tests/output-yield.test.ts`).
+- **Output ownership.** Each SQL query's `DocumentPanel` puts its Query Bar and `QuerySplit` around the
+  editor, including the two dialect editors in Cross-Engine. The query modifier and output slot clip overflow.
+  The split excludes the sash from the percentage base. At least 485 px are needed for Right. Reserve one
+  toolbar row, two below 400 px. An inactive tab reserves exactly the same bar, sash and shown output space
+  for the first editor measure. Only the visible tab mounts viewers. Reveal and Hide intentionally resize
+  the editor. Progress, failure and Cancel controls must never change the reserved space.
+  - `QueryOutputService` tracks selection, placement, visibility and unread content by document ID. The
+    layout, selected tab, outer editor, current workspace and owning window determine visibility. Explicit
+    navigation can activate a document and raise its owner. Execution and passive restore cannot. A restored
+    job stays passive through completion. Job History identifies a requested attachment by project, job
+    and tab, then follows the matching execution ID. Closing a query disposes its slot.
+  - An ordinary run reveals on start and finish, subject to Close Results. An estimate reveals only at
+    start. Direct single-query notes reveal Messages. Passive updates change the hidden indicator only.
+    **Output hidden** is a command in the existing Query Bar allocation. The indicator's error state comes
+    from the current log and estimate. The dot clears when the output is visible. Announce changes from
+    each visible document's own host. Prefix background announcements with its name. Keep commands and
+    portals with that document through focus changes, including a separate OS window.
 - **Gestures** are declared only in `src/shared/commands/gestures.ts`; handlers read pointer modifiers only through
   `GestureService` (`src/renderer/src/core/gestures.ts`, `tests/gesture-lint.test.ts`). Every pointer command has a
   keyboard path, and tooltips naming a gesture take its words from the service.

@@ -33,7 +33,7 @@ async function resolveAll(platform: Platform): Promise<(readonly ResolvedMenuIte
   const theme = fixture.theme as { state: ThemeState }
   theme.state = { ...theme.state, themes }
   fixture.api.push(readyBackend())
-  fixture.panes.set({ explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false })
+  fixture.panes.set({ explorer: true, editor: true })
   const tab = fixture.documents.create('SQLQuery1.sql', 'SELECT 1', 'master')
   const snapshots: (readonly ResolvedMenuItem[])[][] = []
   const capture = () => { snapshots.push(applicationMenus.map(menu => fixture.menus.resolve(menu.id))) }
@@ -67,14 +67,15 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
   fixture.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, resultSets: [descriptor(1, { rowsRead: 1, rowsStored: 1, rowsAvailable: 1 }), descriptor(2, { index: 1, rowsRead: 1, rowsStored: 1, rowsAvailable: 1 })] } })
   await fixture.queries.execute()
   // A grid's context menu is open, so its panel shows (Compare Results… is offered only then).
-  fixture.panes.set({ explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false })
+  fixture.panes.set({ explorer: true, editor: true })
+  cleanups.push(fixture.output.mount(ran.id, new EventTarget() as Document))
+  fixture.output.show(ran.id, 'results')
   fixture.connections.remove('server-r')
   const entries = fixture.results.getSnapshot()[ran.id].sets.map(set => set.key)
   fixture.resultSelection.set(ran.id, { entry: entries[1], blocks: [{ kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 0, column: 0 } }], active: { row: 0, column: 0 } })
   const output = (view: OutputView, place: number, selectedText = ''): MenuTarget => ({ kind: 'output', tabId: ran.id, view, ...(view === 'grid' ? { entry: entries[place] } : {}), selectedText, ...(view === 'grid' ? { resultKind: 'rows' } : {}), element: { textContent: 'Completed.' } as HTMLElement })
   const unsaved = fixture.documents.create('SQLQuery1.sql', 'SELECT 1', 'master')
   const saved = fixture.documents.create('saved.sql', 'SELECT 2', 'master', undefined, false, { id: '6f0c9a77-0d3b-4c39-9a2e-36c4a1f5e6a1', name: 'saved.sql', path: '/queries/saved.sql', encoding: 'utf8', readOnly: false })
-  vi.mocked(fixture.host.paneLocation).mockImplementation(pane => pane === 'plan' ? 'window' : 'grid')
   // Server-l's connection was lost with an earlier backend generation.
   fixture.connections.add(connectionInfo('server-l', 0), connectionOptions)
   let ids = 0
@@ -100,7 +101,7 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
   const targets: [string, MenuTarget][] = [
     ['the query editor', { kind: 'editor', tabId: saved.id }], ['a saved query\'s tab', { kind: 'documentTab', tabId: saved.id }], ['an unsaved query\'s tab', { kind: 'documentTab', tabId: unsaved.id }],
     ['a docked panel\'s tab', { kind: 'dockTab', pane: 'explorer', popout: false }],
-    ['a popped-out panel\'s tab', { kind: 'dockTab', pane: 'plan', popout: true }],
+    ['a popped-out panel\'s tab', { kind: 'dockTab', pane: 'explorer', popout: true }],
     ['a text field with selected text', field({})], ['a read-only text field', field({ readOnly: true })], ['a password field', field({ secret: true })],
     ['an empty text field', field({ empty: true, hasSelection: false, canUndo: false })],
     ['Object Explorer\'s empty area', { kind: 'explorer' }], ['a server', object(server, 'server-a.example')],
@@ -120,20 +121,18 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
   const snapshots: (readonly ResolvedMenuItem[])[][] = []
   // A right-click selects its node first, so the node's menu reads that node's Script As and action keys.
   const resolve = (target: MenuTarget) => {
+    // The SQL editor stays docked. Only the Explorer moves for its popped-out menu.
+    vi.mocked(fixture.host.paneLocation).mockImplementation(pane => target.kind === 'dockTab' && target.popout && pane === target.pane ? 'window' : 'grid')
     const node = target.kind === 'explorer' ? target.node : undefined, state = fixture.context.getState()
     const selected = node ? vi.spyOn(fixture.context, 'getState').mockReturnValue({ ...state, ...scriptContextValues(scriptMenuState(scriptTarget(node))), ...actionContextValues(actionMenuState(node)) }) : undefined
     try { return fixture.menus.resolve(menuForTarget[target.kind], target) } finally { selected?.mockRestore() }
   }
-  const capture = () => {
-    const active = fixture.documents.getSnapshot().activeId
-    try {
-      snapshots.push(targets.map(([, target]) => {
-        // The grid menu belongs to the query actually shown in the dock. Its picker needs that query on screen.
-        if (target.kind === 'output' && fixture.documents.getSnapshot().activeId !== target.tabId) fixture.documents.activate(target.tabId)
-        return resolve(target)
-      }))
-    } finally { fixture.documents.activate(active) }
-  }
+  // A mounted source in a second group stays on screen even while a different query is active.
+  fixture.editorGroups.update({ activeGroup: 'main', groups: [
+    { id: 'main', active: saved.id, documents: [unsaved.id, saved.id] },
+    { id: 'other', active: ran.id, documents: [ran.id] }
+  ] })
+  const capture = () => { snapshots.push(targets.map(([, target]) => resolve(target))) }
   capture()
   fixture.connections.add(connectionInfo('server-a'), connectionOptions)
   fixture.targets.update(saved.id, { connectionId: 'server-a' })

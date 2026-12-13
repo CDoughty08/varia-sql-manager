@@ -72,7 +72,7 @@ documentTab.context, for an unsaved query's tab
   &Open Containing Folder  ----
   ---
   Pin Tab  +++-
-  Mov&e Left  Ctrl+Shift+PageUp  ++++
+  Mov&e Left  Ctrl+Shift+PageUp  ----
   Move &Right  Ctrl+Shift+PageDown  ++++
   Re&name Tab…  F2  ++++
   ---
@@ -91,9 +91,6 @@ dockTab.context, for a docked panel's tab
   Dock &Bottom  ++++
   ---
   Tab with Query &Editor  ++++
-  Tab with Res&ults  ++++
-  Tab with &Messages  ++++
-  Tab with E&xecution Plan  ----
   ---
   Move into New &Window  ++++
   ---
@@ -106,10 +103,7 @@ dockTab.context, for a popped-out panel's tab
   Dock &Top  ++++
   Dock &Bottom  ++++
   ---
-  Tab with &Object Explorer  ++++
   Tab with Query &Editor  ++++
-  Tab with Res&ults  ++++
-  Tab with &Messages  ++++
   ---
   Move B&ack into Main Window  ++++
   ---

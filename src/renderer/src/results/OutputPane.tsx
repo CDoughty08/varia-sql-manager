@@ -1,7 +1,9 @@
-import { Fragment, memo, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { outputPaneIds, type OutputPaneId } from '../../../shared/layouts'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { dismissOutput, focusQuery } from '../contributions/output-focus'
+import { lostHint } from '../query-context'
+import { hasResultsView, plansOf } from './output-view'
+export { hasResultsView, outputViewOf } from './output-view'
 import { useQueryCommands } from '../QueryBar'
-import PaneMenuButton from '../PaneMenuButton'
 import Icon from '../Icon'
 import { useTicker } from '../core/useTicker'
 import { observeResize, windowOf } from '../core/windows'
@@ -12,7 +14,6 @@ import ResultsTabs, { selectedEntry, tabsNeed } from '../grid/ResultsTabs'
 import ResultPlans from '../plans/ResultPlans'
 import EstimatedPlans from '../plans/EstimatedPlans'
 import PlanHistoryButton from '../plans/PlanHistoryButton'
-import type { EstimatedPlanState } from '../services/queries'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
 import CellPreviewPanel from './CellPreviewPanel'
@@ -23,14 +24,13 @@ import CompareNotice from './CompareNotice'
 import MessagesView from './MessagesView'
 import ResultsToolbar from './ResultsToolbar'
 import OperationStrip from './OperationStrip'
-import type { OutputViewName, ResultJob, ResultSetEntry, TabResults } from './ResultsService'
+import type { OutputViewName, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
 import { formatCount, formatDuration, formatElapsed, messagesSummary, plural, runSummary, timeOfDay } from './status'
 import { processedFact } from '../../../shared/bigquery/cost'
 
-/** `query` is false for a value's document (XML, JSON, plan), which has no results of its own. */
-interface Props { pane: OutputPaneId; tabId: string; query: boolean; connected: boolean; hint?: string }
+interface Props { tabId: string; name: string; axis: 'below' | 'right'; cross: boolean; activate(): void }
 
 /** A job strip's two parts: what it does, which a long name cuts short, and how far it has got, which always shows. */
 export function jobText(job: ResultJob): { readonly what: string; readonly done: string } {
@@ -72,34 +72,59 @@ function RunSummaryView({ tab }: { tab: TabResults }) {
   </span>
 }
 
-/**
- * The output's live region for one query tab (keyed by it): it reads out what that tab announces while it is shown. A
- * sentence from before it was shown stays unread, so switching query tabs repeats nothing.
- */
-function Announcer({ text, announced }: { text: string; announced: number }) {
-  const [shownAt] = useState(announced)
-  return <div role="status" className="visually-hidden" data-output-announcer>{announced > shownAt ? text : ''}</div>
+/** Subscribe at the document, so a virtualized comparison and a collapsed output can still speak.
+ * Remounting starts at the current sequence. Prefix only on emission, never on rename or activation. */
+export function OutputAnnouncer({ tabId, name }: { tabId: string; name: string }) {
+  const { results, compare, documents } = useWorkbench()
+  const label = useRef(name)
+  label.current = name
+  const [spoken, setSpoken] = useState('')
+  useLayoutEffect(() => {
+    let run = results.getSnapshot()[tabId]?.queryId
+    let resultAt = results.getSnapshot()[tabId]?.announced ?? 0
+    let operationAt = results.operations.getSnapshot()[tabId]?.announced ?? 0
+    let comparisonAt = 0
+    const say = (text: string) => {
+      const prefix = documents.getSnapshot().activeId === tabId ? '' : label.current + '. '
+      if (text) setSpoken(before => before === prefix + text ? prefix + text + '\u00a0' : prefix + text)
+    }
+    const takeComparisons = (current: TabResults | undefined) => {
+      if (!current?.comparisons.length) return ''
+      const announcements = compare.getSnapshot().announcements
+      if (!announcements.size) return ''
+      const fresh = current.sets.flatMap(entry => {
+        const item = announcements.get(entry.key)
+        return item && item.at > comparisonAt ? [item] : []
+      }).sort((a, b) => a.at - b.at)
+      if (!fresh.length) return ''
+      comparisonAt = fresh[fresh.length - 1].at
+      return fresh.map(item => item.text).join(' ')
+    }
+    takeComparisons(results.getSnapshot()[tabId])
+    // A debounced completion can publish a new comparison before its scheduled frame.
+    // Read both sentences in one update so React cannot replace one with the other.
+    const changed = () => {
+      const current = results.getSnapshot()[tabId]
+      if (run !== current?.queryId) { run = current?.queryId; resultAt = 0; setSpoken('') }
+      const comparison = takeComparisons(current)
+      if (current && current.announced > resultAt) {
+        resultAt = current.announced
+        say(comparison ? current.announcement + ' ' + comparison : current.announcement)
+      } else if (comparison) say(comparison)
+    }
+    const stopResults = results.subscribe(changed)
+    const stopOperations = results.operations.subscribe(() => {
+      const current = results.operations.getSnapshot()[tabId]
+      if (current && current.announced > operationAt) {
+        operationAt = current.announced
+        say(current.announcement)
+      }
+    })
+    const stopCompare = compare.subscribe(changed)
+    return () => { stopResults(); stopOperations(); stopCompare() }
+  }, [tabId, results, compare, documents])
+  return <div role="status" aria-live="polite" className="visually-hidden" data-output-announcer="" data-tab-id={tabId}>{spoken}</div>
 }
-
-/**
- * The query output's one live region, outside the dock, so that it reads out how a run, a copy or a save ended wherever
- * the output panels are and whichever of them shows.
- */
-export function OutputAnnouncer({ tabId }: { tabId: string }) {
-  const { results } = useWorkbench()
-  const tab = useServiceSelector(results, snapshot => snapshot[tabId])
-  return <Announcer key={tabId} text={tab?.announcement ?? ''} announced={tab?.announced ?? 0} />
-}
-
-/** The run's plan sets, which the Execution plan panel lists; closed results have none. */
-function plansOf(tab: TabResults | undefined): readonly ResultSetEntry[] {
-  return tab && tab.status !== 'closed' ? [...tab.planSets, ...tab.sets.filter(set => set.descriptor.kind === 'executionPlan')] : []
-}
-/** Whether the run has a Results view: it has sets, multi-server summary cards (even on pure-DDL/DML with 0 sets), or had
- *  them until they were closed (all at once, or one at a time down to the last, `emptied`), which the view then says; or
- *  it was made with Discard results after execution and is running or read sets it did not keep, which the view says too. */
-export const hasResultsView = (tab: TabResults | undefined): boolean => !!tab && (tab.sets.length > 0 || hasMultiSummary(tab) || tab.status === 'closed' || !!tab.emptied
-  || !!tab.discard && (tab.status === 'running' || (tab.summary?.discardedResultSets ?? tab.multiSummary?.discardedResultSets ?? 0) > 0))
 
 export const discardSetting = 'queryResults.grid.discardResults'
 /** What the Results view shows in place of grids for a run made with Discard results after execution, which kept none:
@@ -156,40 +181,13 @@ export function emptyResultsText(tab: Pick<TabResults, 'status' | 'emptied'>): s
     : tab.status === 'running' ? 'Result sets appear here as the query returns them.' : 'The query returned no result sets.'
 }
 /**
- * An estimate keeps its chosen output independently of ordinary runs. Otherwise show Messages until a set opens,
- * then Results unless the user picked a view; Execution plan only while the run has a plan. Undefined before either ran.
- * A run whose results were closed stays on Results: closing the last one does not jump to Messages.
- */
-export function outputViewOf(tab: TabResults | undefined, estimated?: EstimatedPlanState, livePlan = false): OutputViewName | undefined {
-  if (estimated) return estimated.view ?? 'plan'
-  if (!tab) return undefined
-  if (tab.view === 'statistics') return 'statistics'
-  const hasSets = hasResultsView(tab)
-  return tab.view === 'plan' && (plansOf(tab).length > 0 || livePlan) ? 'plan' : tab.view !== 'messages' && hasSets ? 'results' : 'messages'
-}
-
-/**
- * Keeps the output panels on the active query's view: when the query or its view changes, that view's panel shows in
- * place of the output panel its group shows. A group where the output panels share tabs with another panel stays as it is.
- */
-export function OutputViewSync({ tabId }: { tabId: string }) {
-  const { results, panes, queries, queryPlans } = useWorkbench()
-  const tab = useServiceSelector(results, snapshot => snapshot[tabId])
-  const estimated = useServiceSelector(queries, snapshot => snapshot[tabId]?.estimated)
-  const hasLivePlan = useServiceSelector(queryPlans, snapshot => !!snapshot[tabId])
-  const view = outputViewOf(tab, estimated, hasLivePlan)
-  useEffect(() => { if (view) panes.select(view) }, [panes, tabId, view, estimated?.requestId])
-  return null
-}
-
-/**
  * The Messages strip under the results: one line ("Messages · 2 · no errors", and the first error while it is closed) that
  * opens to the messages themselves, showing the first error. It opens itself when an error, PRINT or RAISERROR output
  * arrives, so results and messages show together, but only where the pane has room for the stack's sets at their floors and
  * a few lines of messages (`fits`); the user's open or close holds for the run. Open, it takes at most what the stack leaves
  * (and 40 % of the pane), never less than a few lines.
  */
-function MessagesStrip({ tabId, tab, fits, maxHeight, visible }: { tabId: string; tab: TabResults; fits: boolean; maxHeight?: number; visible: boolean }) {
+function MessagesStrip({ tabId, tab, fits, maxHeight, visible, name }: { name: string; tabId: string; tab: TabResults; fits: boolean; maxHeight?: number; visible: boolean }) {
   const { results } = useWorkbench()
   const id = useId(), errorId = id + 'error'
   const summary = messagesSummary(tab.messages)
@@ -203,7 +201,7 @@ function MessagesStrip({ tabId, tab, fits, maxHeight, visible }: { tabId: string
       <span className="messages-strip-facts" data-errors={summary.errors > 0 || undefined}> · {summary.text}</span>
       {!open && summary.firstError && <span id={errorId} className="messages-strip-error">{summary.firstError}</span>}
     </button>
-    {open && <MessagesView id={id} tabId={tabId} tab={tab} firstError visible={visible} />}
+    {open && <MessagesView id={id} tabId={tabId} tab={tab} firstError visible={visible} name={name} />}
   </div>
 }
 
@@ -267,21 +265,129 @@ function useHeight(): [(element: HTMLDivElement | null) => void, number] {
   return [setElement, height]
 }
 
-const emptyTitles: Record<OutputPaneId, string> = { results: 'Query results', messages: 'Messages', plan: 'Execution plan', statistics: 'Client Statistics' }
-const emptyIcons = { results: 'table', messages: 'output', plan: 'execution-plan', statistics: 'graph' } as const
-const regionNames: Record<OutputPaneId, string> = { results: 'Query results', messages: 'Query messages', plan: 'Query execution plans', statistics: 'Query client statistics' }
-const viewNames: Record<OutputPaneId, string> = { results: 'Results', messages: 'Messages', plan: 'Execution plan', statistics: 'Client Statistics' }
+const viewNames: Record<OutputViewName, string> = { results: 'Results', messages: 'Messages', plan: 'Execution plan', statistics: 'Client Statistics' }
 
-/**
- * One output panel for the active query: Results (stacked grids, and the Messages strip under them), Messages, or
- * Execution plan (the run's showplan sets). Each docks, pops out and tabs on its own. Its toolbar's tabs are the output
- * panels in its group (Results once a set exists, Execution plan once the run returned a plan), and choosing one shows it
- * as the group's dock tab would. The views follow the ARIA tabs pattern: one Tab stop, arrow keys, Home and End move
- * between them and show the one they reach. The first output panel showing (Results, else Messages, else Execution plan)
- * also holds the run summary and the copy and save strips, so they show once, wherever the panels are.
- */
-function OutputPane({ pane, tabId, query, connected, hint }: Props) {
-  const { results, panes, queries, queryPlans, settings, pivot, compare } = useWorkbench()
+/** Align to the trigger unless the progress box would cross an edge of its window. */
+export function progressPosition(anchor: Pick<DOMRect, 'right' | 'bottom'>, box: Pick<DOMRect, 'width' | 'height'>, view: Pick<Window, 'innerWidth' | 'innerHeight'>) {
+  const inset = 4
+  return {
+    left: Math.max(inset, Math.min(anchor.right - box.width, view.innerWidth - box.width - inset)),
+    top: Math.max(inset, Math.min(anchor.bottom + 2, view.innerHeight - box.height - inset))
+  }
+}
+
+function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: TabResults; pane: OutputViewName }) {
+  const workbench = useWorkbench()
+  const { results, compare, output } = workbench
+  const operation = useServiceSelector(results.operations, snapshot => snapshot[tabId])
+  const comparison = useServiceSelector(compare, snapshot => snapshot.actionable[tabId])
+  const preference = output.get(tabId).position
+  const position = preference === 'right' ? axis === 'right' ? 'Right' : 'Right, temporarily below until the editor is wider' : 'Below'
+  const positionTitle = 'Toggle output position. ' + position + ' for ' + name
+  const jobs = tab?.jobs.filter(job => job.visible) ?? []
+  const busy = jobs.length || operation?.items.some(item => item.shown)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const tools = useRef<HTMLDivElement>(null)
+  // Only move feedback into the popover when the toolbar's container query hides its inline slot.
+  const hasFeedback = !!tab?.jobNotice
+  const [folded, setFolded] = useState(false)
+  useLayoutEffect(() => {
+    const inline = hasFeedback && tools.current?.parentElement?.querySelector<HTMLElement>('.job-notice')
+    if (!inline) return
+    const update = () => setFolded(!inline.getClientRects().length)
+    update()
+    const watch = observeResize([inline], update)
+    return () => watch.dispose()
+  }, [hasFeedback])
+  const notice = !!(busy || (folded && hasFeedback) || comparison || operation?.notice)
+  const [opened, setOpened] = useState(false)
+  const open = opened && notice
+  const popup = useRef<HTMLDivElement>(null)
+  const id = useId()
+  useLayoutEffect(() => {
+    const root = tools.current?.closest('[data-output-panel]')
+    const close = () => setOpened(false)
+    root?.addEventListener('varia-dismiss-output', close)
+    return () => { close(); root?.removeEventListener('varia-dismiss-output', close) }
+  }, [pane, tab?.queryId])
+  useLayoutEffect(() => {
+    const box = popup.current, source = trigger.current
+    if (!open || !source || !box) { setOpened(false); return }
+    // The top layer escapes the split's clipping while retaining the toolbar's
+    // owner document, event path and tab order, even in a very short group.
+    box.showPopover?.()
+    const page = source.ownerDocument, win = windowOf(source)
+    const place = () => {
+      const { left, top } = progressPosition(source.getBoundingClientRect(), box.getBoundingClientRect(), win)
+      box.style.left = left + 'px'
+      box.style.top = top + 'px'
+    }
+    const outside = (event: Event) => {
+      if (!event.composedPath().includes(source) && !event.composedPath().includes(box)) setOpened(false)
+    }
+    place()
+    const watch = observeResize([box, source.closest<HTMLElement>('.output-toolbar') ?? source], place)
+    page.addEventListener('pointerdown', outside, true)
+    page.addEventListener('focusin', outside, true)
+    win.addEventListener('resize', place)
+    return () => {
+      watch.dispose()
+      page.removeEventListener('pointerdown', outside, true)
+      page.removeEventListener('focusin', outside, true)
+      win.removeEventListener('resize', place)
+    }
+  }, [open])
+  return <div className="output-tools" ref={tools} onKeyDown={event => {
+    if (event.key === 'Escape' && open) { event.stopPropagation(); setOpened(false); trigger.current?.focus() }
+  }}>
+    {notice && <button className="icon-button" title="Output progress" aria-label="Output progress" ref={trigger}
+      aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpened(!open)}>
+      <Icon name={busy ? 'loading' : comparison ? 'warning' : 'info'} spin={!!busy} />
+    </button>}
+    {open && <div popover="manual" role="group" aria-label="Output progress" ref={popup} id={id} className="output-progress">
+      {jobs.map(job => {
+        const text = jobText(job)
+        return <div key={job.jobId} className="job-strip"><span>{text.what}</span>{' '}<span className="job-done">{text.done}</span>
+          <button aria-label={'Cancel ' + text.what} onClick={() => results.cancelJob(job.jobId)}>Cancel</button></div>
+      })}
+      {folded && tab?.jobNotice && <div className="job-strip">{tab.jobNotice}</div>}
+      <CompareNotice tabId={tabId} />
+      <OperationStrip tabId={tabId} />
+    </div>}
+    {!cross && <button className="icon-button output-position" data-axis={axis} aria-label={positionTitle} title={positionTitle}
+      onClick={() => output.togglePosition(tabId)}><Icon name="split-horizontal" /></button>}
+    <button className="icon-button" data-output-hide="" aria-label={'Hide output for ' + name} title="Hide output"
+      onClick={() => { output.hide(tabId); focusQuery(workbench, tabId) }}><Icon name="close" /></button>
+  </div>
+}
+
+function OutputPane(props: Props) {
+  const { tabId, name, activate } = props
+  const { results, panes, queries, queryPlans, settings, pivot, compare, output, documents, connections, resultVisibility } = useWorkbench()
+  const state = useServiceSelector(output, () => output.get(tabId))
+  const pane = state.view ?? 'results'
+  const root = useRef<HTMLElement>(null)
+  const target = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === tabId))
+  const hint = useServiceSelector(connections, list => {
+    const targets = target?.multiTargets?.filter(item => item.enabled && item.connectionId && connections.isLive(item.connectionId))
+    const connected = target?.multiMode === 'cross' ? targets?.some(item => item.provider === 'bigquery') && targets.some(item => item.provider === 'sqlserver')
+      : target?.multiMode ? targets?.length : target?.connectionId && connections.isLive(target.connectionId)
+    return connected ? 'Execute a query to view results and messages.' : list.some(item => item.id === target?.connectionId && item.lost) ? lostHint : 'Connect this query to a server to execute it.'
+  })
+  useLayoutEffect(() => root.current ? output.register(tabId, root.current) : undefined, [output, tabId])
+  useLayoutEffect(() => {
+    const element = root.current
+    const dismiss = () => {
+      if (compare.getSnapshot().pickers[tabId]) compare.close(tabId)
+      if (compare.getSnapshot().matchMenu?.tabId === tabId) compare.closeMatchMenu()
+    }
+    element?.addEventListener('varia-dismiss-output', dismiss)
+    return () => {
+      // A hidden grid stays mounted. Its popovers in the document body must close with the output view.
+      dismissOutput(element ?? undefined)
+      element?.removeEventListener('varia-dismiss-output', dismiss)
+    }
+  }, [tabId, pane, compare, state.visible])
   const previewOpen = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.cellPreview'])
   const previewLeft = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.cellPreviewPosition'] === 'left')
   const profileOpen = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.columnProfile'])
@@ -299,12 +405,10 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const sampling = pane === 'plan' && !estimated && livePlan?.running && !livePlan.released &&
     livePlan.queryId === tab?.queryId ? livePlan.queryId : undefined
   useLayoutEffect(() => sampling ? panes.selectLivePlan(tabId, sampling) : undefined, [panes, tabId, sampling])
-  const paneVisible = useServiceSelector(panes, snapshot => !!snapshot[pane])
-  // A selected Results panel can live in a minimized window, independently of the main window.
-  const onScreen = () => pane === 'results' && panes.onScreen('results')
-  const resultsVisible = useSyncExternalStore(panes.subscribeResultsVisibility, onScreen, onScreen)
-  const leader = useServiceSelector(panes, snapshot => outputPaneIds.find(id => snapshot[id]) === pane)
-  const peers = useServiceSelector(panes.peers, snapshot => snapshot[pane])
+  const paneVisible = state.visible
+  const resultsVisible = paneVisible && pane === 'results'
+  // Switching views keeps the grid mounted at the same size. Its ResizeObserver won't see the change.
+  useLayoutEffect(() => resultVisibility.outputChanged(), [resultVisibility, resultsVisible])
   const hasSets = hasResultsView(tab)
   const multiSummary = hasMultiSummary(tab)
   // Grids or multi-server Summary to show: not when the results were closed, all at once or down to the last.
@@ -319,33 +423,21 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   // Closed results keep the tab, without a count of sets that are gone. The count is of the query's own results (groups):
   // a Pivot or a comparison is a view of them, not one more, so with only comparisons left the badge hides.
   const sets = tab && tab.status !== 'closed' ? tab.groups.length : 0, messages = tab?.messages.length ?? 0
-  const jobs = tab?.jobs.filter(job => job.visible) ?? []
-  const id = useId(), panelId = id + 'panel', tabIds: Record<OutputPaneId, string> = { results: id + 'results', messages: id + 'messages', plan: id + 'plan', statistics: id + 'statistics' }
+  const id = useId(), panelId = id + 'panel', tabIds: Record<OutputViewName, string> = { results: id + 'results', messages: id + 'messages', plan: id + 'plan', statistics: id + 'statistics' }
   const [viewRef, viewHeight] = useHeight()
-  const available: Record<OutputPaneId, boolean> = { results: hasSets, messages: !!tab, plan: plans.length > 0 || !!estimated || !!livePlan, statistics: statisticsCount > 0 }
-  // Only the panel its group shows lists the tabs: a hidden panel's tabs are gone, not merely out of sight.
-  const views = (!tab && !estimated) || !paneVisible ? [] : (peers.length ? peers : [pane]).filter(view => view === pane || available[view])
+  const views = state.available
   // The strip line shows once there is something to read beyond row counts (or the user opened the strip); it opens itself
   // only when the stack keeps room for its sets at their floors.
   const stripSummary = tab ? messagesSummary(tab.messages) : undefined
-  const showStrip = !!tab && pane === 'results' && hasSets && messages > 0 && (stripSummary!.readable || tab.strip)
+  const showStrip = !!tab && hasSets && messages > 0 && (stripSummary!.readable || tab.strip)
   const need = tab && showStrip && shown ? tabs ? tabsNeed(tab, results.viewState(tabId).grids) : stackNeed(tab, results.viewState(tabId).collapsed, results.viewState(tabId).grids) : 0
   const stripFits = viewHeight > 0 && viewHeight >= need + g.messagesStripOpen
   const stripMax = viewHeight > 0 ? Math.max(g.messagesStripOpen, Math.min(Math.floor(viewHeight * 0.4), viewHeight - need)) : undefined
   // The results tools share the views' row until the pane needs a second row to keep the controls available.
   const showTools = pane === 'results' && paneVisible && shown
-  /** Shows another output panel of this group; with `focus` (a click or a key on these tabs), focus moves to its tab, since the one pressed leaves with its panel. */
-  const select = (view: OutputPaneId, focus = false) => {
-    if (view === pane) return
-    results.setView(tabId, view)
-    panes.select(view)
-    if (!focus) return
-    const attempt = () => {
-      const target = document.querySelector<HTMLElement>('[data-pane="' + view + '"] [data-output-tab="' + view + '"]')
-      target?.focus()
-      return !!target && document.activeElement === target
-    }
-    if (!attempt()) requestAnimationFrame(() => { attempt() })
+  const select = (view: OutputViewName) => {
+    output.show(tabId, view)
+    root.current?.querySelector<HTMLElement>('[data-output-tab="' + view + '"]')?.focus({ preventScroll: true })
   }
   const tabKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!views.length || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
@@ -354,19 +446,19 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
       : event.key === 'Home' ? views[0] : event.key === 'End' ? views[views.length - 1] : undefined
     if (!next) return
     event.preventDefault()
-    select(next, true)
+    select(next)
   }
-  const tabProps = (name: OutputPaneId) => ({
+  const tabProps = (name: OutputViewName) => ({
     id: tabIds[name], role: 'tab', 'data-output-tab': name, 'aria-selected': name === pane, ...name === pane ? { 'aria-controls': panelId } : {},
-    tabIndex: name === pane ? 0 : -1, className: name === pane ? 'active' : '', onClick: () => select(name, true)
+    tabIndex: name === pane ? 0 : -1, className: name === pane ? 'active' : '', onClick: () => select(name)
   })
-  const labels: Record<OutputPaneId, string> = {
+  const labels: Record<OutputViewName, string> = {
     results: sets > 0 ? `Results, ${formatCount(sets)} ${plural(sets, 'result set')}` : tab && discardNotice(tab, true) ? 'Results, not kept' : 'Results',
     messages: errors ? 'Messages, contains errors' : messages > 0 ? `Messages, ${formatCount(messages)} ${plural(messages, 'message')}` : 'Messages',
     plan: estimated ? 'Execution plan, Estimated' : plans.length > 0 ? `Execution plan, ${formatCount(plans.length)} ${plural(plans.length, 'plan')}` : 'Execution plan',
     statistics: 'Client Statistics'
   }
-  const badges: Record<OutputPaneId, ReactNode> = {
+  const badges: Record<OutputViewName, ReactNode> = {
     results: sets > 0 && <span className="badge">{sets}</span>,
     messages: errors ? <span className="badge error-count">!</span> : messages > 0 && <span className="badge">{messages}</span>,
     plan: planCount > 0 && <span className="badge">{planCount}</span>,
@@ -374,7 +466,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   }
   // Column Profile and Cell Preview each dock left or right (queryResults.grid.columnProfilePosition, cellPreviewPosition).
   // When both share a side, Column Profile stays closest to the grid; Pivot stays on the right.
-  const view = tab && pane === 'results' ? results.viewState(tabId) : undefined
+  const view = tab ? results.viewState(tabId) : undefined
   const shownKey = tab && (tabs ? selectedEntry(tab)?.key : profiledEntry(tab.sets, view?.profiled)?.key)
   const drawersAllowed = !!tab && shown && tab.sets.length > 0 && (!tabs || !summaryActive)
   const profilePanel = drawersAllowed && profileOpen ? <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
@@ -384,31 +476,23 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const grids = !tab ? null : shown ? tabs ? <ResultsTabs visible={resultsVisible} key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack visible={resultsVisible} key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
     : discardNotice(tab, true) ? <DiscardNotice key={tab.queryId} tabId={tabId} tab={tab} />
     : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
-  return <section className="output-panel" aria-label={regionNames[pane]} data-output-panel={pane} data-tab-id={tabId} data-query-id={tab?.queryId}>
-    <div className="output-toolbar">
-      {views.length > 0 && <div className="output-views" role="tablist" aria-label="Query output views" onKeyDown={tabKey}>
+  const title = 'Query output — ' + name
+  return <section className="output-panel" ref={root} aria-label={title} data-output-panel={pane} data-output-owner={tabId}
+    data-tab-id={tabId} data-query-id={tab?.queryId} onFocusCapture={activate} onPointerDownCapture={activate}>
+    <div className="output-toolbar" role="toolbar" aria-label={title}>
+      {views.length > 0 && <div className="output-views" role="tablist" aria-label={'Query output views — ' + name} onKeyDown={tabKey}>
         {/* The badges are drawn; the names say what they mean ("!" alone is not spoken). */}
         {views.map(view => <button key={view} {...tabProps(view)} aria-label={labels[view]}><span className="output-tab-label">{viewNames[view]}</span>{badges[view]}</button>)}
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} />}
       {pane === 'plan' && <PlanHistoryButton />}
       {pane === 'plan' && estimated ? <span className="output-status">Estimated{estimated.loading ? ' · Compiling…' : estimated.released ? ' · Released' : estimated.error ? ' · Unavailable' : ''}</span>
-        : leader && tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}
-      {/* Visual progress only: the output's live region announces how a copy or save ended. */}
-      {leader && jobs.map(job => { const text = jobText(job); return <div key={job.jobId} className="job-strip"><span>{text.what}</span>{' '}<span className="job-done">{text.done}</span><button onClick={() => results.cancelJob(job.jobId)}>Cancel</button></div> })}
-      {/* The live region announces it; this is the visible copy. */}
-      {leader && tab?.jobNotice && <div className="job-strip job-notice">{tab.jobNotice}</div>}
-      {/* A first comparison All rows could not fit, said here once its popover has gone; a later notice leaves it. */}
-      {leader && <CompareNotice tabId={tabId} />}
-      {/* Sorts, filters and the other operations over whole results: their strip, notice and live region. */}
-      {leader && <OperationStrip tabId={tabId} />}
-      <PaneMenuButton pane={pane} />
+        : tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}
+      {tab?.jobNotice && <div className="job-strip job-notice" title={tab.jobNotice}>{tab.jobNotice}</div>}
+      <OutputTools {...props} tab={tab} pane={pane} />
     </div>
-    {pane === 'plan' && estimated ? <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={tabIds[pane]}>{paneVisible && <EstimatedPlans state={estimated} tabId={tabId} visible={paneVisible} />}</div>
-      : pane === 'statistics' ? <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={views.length ? tabIds[pane] : undefined} aria-label={views.length ? undefined : 'Client Statistics'}><ClientStatisticsPane tabId={tabId} /></div>
-      : !tab ? <EmptyState className="output-empty" icon={emptyIcons[pane]} title={emptyTitles[pane]} detail={!query ? 'Query results appear here for query tabs.' : hint ?? (connected ? 'Execute a query to view results and messages.' : 'Connect this query to a server to execute it.')} />
-      : <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={tabIds[pane]}>
-        {pane === 'results' ? <>
+    <div ref={viewRef} className="output-view output-content" role={views.length ? 'tabpanel' : undefined} id={panelId} aria-labelledby={views.length ? tabIds[pane] : undefined}>
+      {tab && hasSets && <div className="output-view output-results" inert={pane !== 'results'}>
           {/* Siblings keyed by run: their keys must differ, or React keeps a superseded run's grids beside the new ones. */}
           <div className="results-main" ref={layoutFocus.mainRef} onFocus={(event: FocusEvent<HTMLDivElement>) => {
             const grid = (event.target as Element).closest('[data-result-grid]')
@@ -421,13 +505,17 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
             {/* One keyed list so flipping either drawer's side moves its DOM node in place; Column Profile stays closest to the grid. */}
             {[previewLeft ? previewPanel : null, profileLeft ? profilePanel : null, <Fragment key="grids">{grids}</Fragment>, !profileLeft ? profilePanel : null, !previewLeft ? previewPanel : null]}
             {pivotOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <PivotPanel key={'pivot:' + tab.queryId} tabId={tabId} tab={tab} />}
-            {compareOpen && shown && tab.sets.length > 0 && paneVisible && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
+            {compareOpen && shown && tab.sets.length > 0 && resultsVisible && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
           </div>
-          {showStrip && <MessagesStrip tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} visible={resultsVisible} />}
-        </> : pane === 'plan' ? plans.length > 0 || livePlan ? paneVisible && <ResultPlans tabId={tabId} queryId={tab.queryId} plans={plans} visible={paneVisible} order={tab.summary?.planOrder} live={livePlan} />
-          : <EmptyState className="output-empty" icon="execution-plan" detail="A plan appears here when the query returns one, as SET SHOWPLAN_XML ON and SET STATISTICS XML ON do." />
-          : <MessagesView tabId={tabId} tab={tab} visible={paneVisible} />}
+          {showStrip && <MessagesStrip name={name} tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} visible={resultsVisible} />}
       </div>}
+      {!views.length && <EmptyState className="output-empty" icon="table" title="Query results" detail={hint} />}
+      {pane === 'plan' && paneVisible && (estimated
+        ? <EstimatedPlans state={estimated} tabId={tabId} visible />
+        : tab && <ResultPlans tabId={tabId} queryId={tab.queryId} plans={plans} visible order={tab.summary?.planOrder} live={livePlan} />)}
+      {pane === 'statistics' && <ClientStatisticsPane tabId={tabId} />}
+      {pane === 'messages' && tab && <MessagesView tabId={tabId} tab={tab} visible={paneVisible} name={name} />}
+    </div>
   </section>
 }
 

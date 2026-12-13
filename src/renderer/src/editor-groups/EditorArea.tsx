@@ -38,6 +38,7 @@ import DatabaseProperties from '../properties/DatabaseProperties'
 import TableProperties from '../properties/TableProperties'
 import { withKey } from '../query-context'
 import QueryBar from '../QueryBar'
+import QuerySplit from '../results/QuerySplit'
 import ReleaseNotes from '../release-notes/ReleaseNotes'
 import RestoreDatabase from '../restore/RestoreDatabase'
 import ObjectSearch from '../search/ObjectSearch'
@@ -105,20 +106,16 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     // React has rendered the bar back, so the slot is already the size it will keep and that measure is right. (A
     // cross-engine tab has no slot until React commits.)
     const bar = visible ? <QueryBar tabId={api.id} status={status} onActivate={activatePanel} /> : <div className="query-bar" aria-hidden="true" />
-    if (sql && multiMode === 'cross') {
-      return <div className="document-view">
-        {bar}
-        <CrossEngineEditor tabId={api.id} visible={visible} primarySlotRef={slot} onActivate={activatePanel} />
-      </div>
-    }
     const editor = <div className="editor-container" ref={slot} hidden={plan && !planSource} data-document-id={api.id} />
     if (plan) return <div className="document-view">
       {visible && <PlanDocument documentId={api.id} source={planSource} onSource={setPlanSource} />}
       {editor}
     </div>
-    if (sql) return <div className="document-view">
+    if (sql) return <div className="document-view query-document">
       {bar}
-      {editor}
+      <QuerySplit tabId={api.id} visible={visible} cross={multiMode === 'cross'} activate={activatePanel}>
+        {multiMode === 'cross' ? <CrossEngineEditor tabId={api.id} visible={visible} primarySlotRef={slot} onActivate={activatePanel} /> : editor}
+      </QuerySplit>
     </div>
     return editor
   }

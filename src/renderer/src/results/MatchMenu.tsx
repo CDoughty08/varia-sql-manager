@@ -5,7 +5,7 @@ import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { windows } from '../core/windows'
 import { sqlTypeLabel } from '../grid/measure'
-import { focusResultGrid } from '../grid/ResultGrid'
+import { focusOutput } from '../contributions/output-focus'
 import { trapFocus } from '../trap-focus'
 import { placePopover } from './ComparePopover'
 import type { ChangeBase } from './CompareService'
@@ -50,7 +50,8 @@ export default function MatchMenu({ tabId, entryKey, state, anchor, focusBack, o
   readonly focusBack: () => HTMLElement | null
   onClose(): void
 }) {
-  const { compare } = useWorkbench()
+  const workbench = useWorkbench()
+  const { compare } = workbench
   const ids = useId()
   const pairs = useMemo(() => compare.pairsOf(tabId, entryKey), [compare, tabId, entryKey])
   const [mode, setMode] = useState<Mode>(state.asked?.mode ?? 'auto')
@@ -115,13 +116,13 @@ export default function MatchMenu({ tabId, entryKey, state, anchor, focusBack, o
   useLayoutEffect(() => {
     const form = card.current
     return () => {
-      if (!form?.contains(form.ownerDocument.activeElement)) return
+      if (!form?.contains(form.ownerDocument.activeElement) || workbench.documents.getSnapshot().activeId !== tabId || !workbench.output.onScreen(tabId, 'results')) return
       // Its toolbar drawn again (a change landed), what opened it is gone: its comparison's grid takes the focus.
       const target = back.current()
       if (target?.isConnected) target.focus({ preventScroll: true })
-      else focusResultGrid(form.ownerDocument, tabId, entryKey)
+      else focusOutput(workbench, tabId, { entry: entryKey })
     }
-  }, [host, tabId, entryKey])
+  }, [host, tabId, entryKey, workbench])
   // The active row stays in view.
   useLayoutEffect(() => { list.current?.querySelector<HTMLElement>(`[data-index="${shown[at] ?? -1}"]`)?.scrollIntoView?.({ block: 'nearest' }) }, [at, shown])
 
@@ -160,7 +161,7 @@ export default function MatchMenu({ tabId, entryKey, state, anchor, focusBack, o
 
   return <>
     <span ref={home} hidden />
-    {host && createPortal(<form ref={card} className="compare-popover compare-match" role="dialog" aria-label="Match rows by" style={place ?? { visibility: 'hidden' }}
+    {host && createPortal(<form ref={card} data-output-owner={tabId} className="compare-popover compare-match" role="dialog" aria-label="Match rows by" style={place ?? { visibility: 'hidden' }}
       onKeyDown={keyDown} onSubmit={event => { event.preventDefault(); apply() }}>
       <div className="compare-body">
         <fieldset className="compare-match-modes">

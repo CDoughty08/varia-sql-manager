@@ -66,6 +66,9 @@ describe('Getting Started registration and dependencies', () => {
     } finally { fixture.dispose() }
   })
   it('searches all words across guide metadata and refuses inherited/unknown route names', () => {
+    expect(matchingGuides('hidden output')).toEqual(['query-output'])
+    expect(matchingGuides('split resize')).toEqual(['query-output'])
+    expect(matchingGuides('client statistics')).toEqual(['query-output'])
     expect(matchingGuides('copy headers')).toEqual(['results'])
     expect(matchingGuides('  ENTRA ')).toEqual(['connect'])
     expect(matchingGuides('gcloud key file')).toEqual(['bigquery'])
@@ -290,6 +293,11 @@ describe('contextual references', () => {
     expect(lessonShortcut('query.execute', 'queryEditor', platform, rules.filter(rule => rule.command !== 'query.execute'))).toBeUndefined()
     const remapped = [...rules.filter(rule => rule.command !== 'query.execute'), resolveKeybinding('query.execute', { key: 'mod+alt+enter', when: 'editorFocus || queryBarFocus' }, platform)!]
     expect(lessonShortcut('query.execute', 'queryEditor', platform, remapped)).toBe(platform === 'darwin' ? '⌥⌘↩' : 'Ctrl+Alt+Enter')
+    expect(lessonShortcut('view.toggleResultsPane', 'queryEditor', platform, rules)).toBe(platform === 'darwin' ? '⌘R' : 'Ctrl+R')
+    expect(lessonShortcut('window.switchPane', 'queryEditor', platform, rules)).toBe('F6')
+    const outputOnly = resolveKeybinding('view.toggleOutputPosition', { key: 'f9', when: 'outputPaneVisible && resultsFocus' }, platform)!
+    expect(lessonShortcut('view.toggleOutputPosition', 'resultsGrid', platform, [outputOnly])).toBe('F9')
+    expect(lessonShortcut('view.toggleOutputPosition', 'queryEditor', platform, [outputOnly])).toBeUndefined()
     // SSIS Studio lesson contexts isolate SSIS-only shortcuts from SQL Workbench counterparts (Ctrl+Shift+F / Ctrl+F).
     expect(lessonShortcut('workspace.toggle', 'ssisStudio', platform, rules)).toBe(platform === 'darwin' ? '⇧⌘W' : 'Ctrl+Shift+W')
     expect(lessonShortcut('ssis.findInSolution', 'ssisStudio', platform, rules)).toBe(platform === 'darwin' ? '⇧⌘F' : 'Ctrl+Shift+F')
@@ -317,6 +325,8 @@ describe('contextual references', () => {
   })
   it('derives command paths, dynamic titles and setting values from the real catalogs', () => {
     expect(lessonCommand('query.execute', 'win32', defaultSettings)).toEqual({ title: 'Execute', path: 'Query › Execute' })
+    expect(lessonCommand('view.toggleOutputPosition', 'win32', defaultSettings).path).toBe('Window › Toggle Output Position')
+    expect(lessonCommand('editor.moveToNewWindow', 'win32', defaultSettings).path).toBe('Query tab context menu › Move into New Window')
     expect(lessonCommand('output.copy', 'win32', defaultSettings).path).toBe('Results context menu › Copy')
     expect(lessonCommand('explorer.newMultiServerQuery', 'win32', defaultSettings).path).toBe('Object Explorer context menu › New Multi-Server Query')
     expect(lessonCommand('ssisStudio.compareGitDiff', 'win32', defaultSettings).path).toBe('SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR…')

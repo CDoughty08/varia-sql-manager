@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, editorWordPoint, movePane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, outputPane, paneMenuButton, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -34,13 +34,21 @@ async function close() {
   application = undefined
 }
 async function setText(target, scope, value) {
-  await target.bringToFront()
-  await editorTextbox(scope).focus()
+  if (target === page) {
+    await target.bringToFront()
+    await editorTextbox(scope).focus()
+  } else {
+    await focusQueryWindow(application, target)
+    await editorSurface(scope).click()
+  }
+  await expect(editorTextbox(scope)).toBeFocused()
   await target.keyboard.press(`${mod}+A`)
-  await target.keyboard.insertText(value)
+  if (target === page) await target.keyboard.insertText(value)
+  else await target.keyboard.type(value)
 }
 async function suggestAndAccept(target = page, scope = target, label = 'Customer') {
   await setText(target, scope, 'Cus')
+  await expect.poll(() => text(scope)).toBe('Cus')
   await target.keyboard.press('Control+Space')
   await expect(suggestionOption(target, label)).toBeVisible()
   await target.keyboard.press('Tab')
@@ -163,8 +171,10 @@ try {
 
   // The original clipping bug: the query panel is near its minimum height, with Results immediately underneath. A visible DOM
   // node alone passes even when clipped, so check every widget corner by hit testing outside the editor's rectangle.
+  await page.keyboard.press(`${mod}+r`)
+  await expect(outputPane(page)).toBeVisible()
   const normalHeight = (await editorSurface(page).boundingBox()).height
-  await resizeQueryHeight(110)
+  await resizeQueryHeight(130)
   await writeFile(join(control, 'language-widget-overflow'), '')
   await hover(page, page, 'Customer table (fake language service).', true, 'language-hover-small-editor.png')
   await setText(page, page, 'Cus')
@@ -446,19 +456,21 @@ try {
   console.log('Language checks: docking Object Explorer back preserves both documents and their language contexts.')
 
   await setText(page, groupB, '-- varia-fake: sets=W1*3 messages=1')
-  await checkResultsPopout(application, page, failures, async () => {
+  await checkResultsPopout(application, page, failures, async target => {
     await suggestAndAccept(page, groupA, 'CustomerAppData')
     await ownContext(documentA, idA, 'AppData')
     await hover(page, groupA, 'language-server-a/AppData')
-    await suggestAndAccept(page, groupB, 'CustomerMaster')
+    const moved = editorGroupForDocument(target, tabB)
+    await suggestAndAccept(target, moved, 'CustomerMaster')
     await ownContext(documentB, idB, 'master')
-    await hover(page, groupB, 'language-server-b/master')
+    await hover(target, moved, 'language-server-b/master')
+    await expect.poll(() => text(groupA)).toBe('CustomerAppData')
   })
-  console.log('Both editors keep their own suggestions and hover after focusing Results and docking it back.')
+  console.log('Both editors keep their own suggestions and hover after focusing Results in a query popout and docking it back.')
 
-  // Hide output to extend the query to the viewport's bottom, then scroll the caret to the last line. Both widgets
-  // must choose the room above it while the other editor group remains visible beside this one.
+  // Hide this query's output so both widgets have room above its final line.
   await page.keyboard.press(`${mod}+r`)
+  await expect(outputPane(page)).toHaveCount(0)
   const bottomB = editorGroupForDocument(page, tabB), windowHeight = await page.evaluate(() => innerHeight)
   await expect.poll(async () => { const box = await editorSurface(bottomB).boundingBox(); return box.y + box.height }).toBeGreaterThan(windowHeight - 40)
   await setText(page, bottomB, '\n'.repeat(100) + 'CustomerMaster')
@@ -469,7 +481,6 @@ try {
   await widgetGeometry(page, suggestionWidget(page), bottomB)
   await page.screenshot({ path: resolve('artifacts', 'language-suggest-bottom-edge.png') })
   await page.keyboard.press('Escape')
-  await page.keyboard.press(`${mod}+r`)
   console.log('Language checks: hover and suggestions remain inside the viewport beside a last-line caret at the bottom edge.')
   expect(failures).toEqual([])
   await close()

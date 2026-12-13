@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useLayoutEffect, useRef } from 'react'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useTicker } from '../core/useTicker'
 import { gridLimits as g } from '../grid/constants'
 import { operationNoun, phaseText, type OperationKind, type ResultOperation } from './operations'
@@ -15,7 +15,7 @@ const cancelNames: Readonly<Record<OperationKind, string>> = { sort: 'Cancel sor
  */
 export default function OperationStrip({ tabId }: { tabId: string }) {
   const { results } = useWorkbench()
-  const state = useServiceSnapshot(results.operations)[tabId]
+  const state = useServiceSelector(results.operations, snapshot => snapshot[tabId])
   const shown = state?.items.filter(item => item.shown) ?? []
   // The display clock for the elapsed time, as the run summary's; progress itself comes only from the backend.
   const now = useTicker(shown.some(item => !item.ending))
@@ -37,15 +37,8 @@ export default function OperationStrip({ tabId }: { tabId: string }) {
     {shown.map(item => <Strip key={item.id} item={item} now={now} cancel={() => results.operations.cancel(tabId, item.id)}
       onFocus={button => { focused.current = button }} onBlur={button => { if (focused.current === button && button.isConnected && button.ownerDocument.hasFocus()) focused.current = null }} />)}
     {state?.notice && <div className="op-strip op-notice">{state.notice}</div>}
-    <Announcer key={tabId} anchor={anchor} text={state?.announcement ?? ''} announced={state?.announced ?? 0} />
+    <span ref={anchor} hidden />
   </>
-}
-
-/** The operations' live region for one query tab (keyed by it): a sentence from before the tab was shown stays unread, so
- *  switching query tabs repeats nothing (as OutputPane's Announcer). */
-function Announcer({ anchor, text, announced }: { anchor: React.Ref<HTMLSpanElement>; text: string; announced: number }) {
-  const [shownAt] = useState(announced)
-  return <span ref={anchor} className="visually-hidden" aria-live="polite" data-announced={announced}>{announced > shownAt ? text : ''}</span>
 }
 
 function Strip({ item, now, cancel, onFocus, onBlur }: { item: ResultOperation; now: number; cancel: () => void; onFocus: (button: HTMLButtonElement) => void; onBlur: (button: HTMLButtonElement) => void }) {

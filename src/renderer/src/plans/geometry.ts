@@ -13,7 +13,9 @@ export function union(items: readonly Rect[]): Rect {
   return { x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) }
 }
 export function fit(rect: Rect, width: number, height: number): Camera {
-  const scale = Math.max(0.00001, Math.min(1, (width - 48) / Math.max(1, rect.width), (height - 48) / Math.max(1, rect.height)))
+  // A small split can be shorter than the usual pair of 24 px margins.
+  const usable = (size: number) => size - Math.min(48, size / 4)
+  const scale = Math.max(0.00001, Math.min(1, usable(width) / Math.max(1, rect.width), usable(height) / Math.max(1, rect.height)))
   return { scale, x: (width - rect.width * scale) / 2 - rect.x * scale, y: (height - rect.height * scale) / 2 - rect.y * scale }
 }
 export function zoomAt(camera: Camera, x: number, y: number, factor: number): Camera {

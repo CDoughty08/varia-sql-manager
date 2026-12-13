@@ -283,7 +283,7 @@ describe('LiveService hidden workspace throttling', () => {
       openFakeStream(stream)
       await settle()
       workspace.switchTo('ssis')
-      panes.set(hidden, undefined, undefined, { editor: true, plan: false })
+      panes.set(hidden, undefined, true)
       await vi.advanceTimersByTimeAsync(301_000)
       expect(stream.ended).toBe(false)
       expect(stream.updates).toEqual([{ probes: [{ probe: 'activity.overview', intervalMs: limits.live.hiddenIntervalMs }] }])
@@ -291,7 +291,7 @@ describe('LiveService hidden workspace throttling', () => {
       panes.set(hidden)
       await vi.advanceTimersByTimeAsync(2100)
       expect(stream.updates.at(-1)?.paused).toBe(true)
-      panes.set(hidden, undefined, undefined, { editor: true, plan: false })
+      panes.set(hidden, undefined, true)
       await settle()
       expect(stream.updates.at(-1)?.paused).toBe(false)
       workspace.switchTo('sql')
@@ -310,7 +310,7 @@ describe('LiveService hidden workspace throttling', () => {
 
   it('keeps documentOwner visible and marked popout when its tab is active in a popped-out editor group', () => {
     const panes = new PaneService()
-    panes.set({ explorer: false, editor: false, results: false, messages: false, plan: false, statistics: false })
+    panes.set({ explorer: false, editor: false })
     const documents = {
       getSnapshot: () => ({ documents: [{ id: 't1', connectionId: 'c1' }], activeId: 't1', busy: false }),
       get: (id: string) => id === 't1' ? { id: 't1', connectionId: 'c1' } : undefined,

@@ -2,7 +2,7 @@
 // text, datetime2(7), decimal, uniqueidentifier, a longer text, bit and an int that is NULL in every fifth row, with the
 // text SSMS shows for each, so a copy or a saved file can be compared exactly. The rows come from a cross join every
 // version from 2016 has (about 2,600² rows on SQL Server 2022), cheap for the server to produce.
-import { connectDialogWindow, submitConnect, toolbarButton } from './ui.mjs'
+import { connectDialogWindow, editorText, editorTextbox, errorMessages, messages, outputStatus, outputView, queryBarButton, submitConnect, toolbarButton } from './ui.mjs'
 
 export const liveColumns = ['id', 'name', 'created', 'amount', 'key', 'note', 'active', 'score']
 
@@ -20,6 +20,41 @@ export function liveRow(n) {
   const cents = n % 100000
   return [String(n), `Customer ${n}`, created, `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`, '6F9619FF-8B86-D011-B42D-00C04FC964FF',
     `Note ${n}: Lorem ipsum dolor sit amet, consectetur adipiscing elit`, String(n % 2), n % 5 === 0 ? null : String(n % 1000)]
+}
+
+/** A scratch batch's PRINT can arrive while execution is still running. Wait for the matching completion
+ * before another Ctrl+A/F5 can replace the editor or execute against the previous batch. */
+export async function runScratchBatch(page, expect, sql, marker, insert) {
+  const wait = { timeout: 30000 }
+  const editor = editorTextbox(page)
+  const focus = async () => {
+    await editor.focus()
+    await expect(editor).toBeFocused(wait)
+    await expect(editor).toBeEditable(wait)
+  }
+  const currentText = async () => (await editorText(page)).replaceAll('\u00a0', ' ')
+  await focus()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.press('Delete')
+  await expect.poll(async () => (await currentText()).trim(), wait).toBe('')
+  const print = `PRINT '${marker}';`
+  await insert(`${sql.replaceAll('\r\n', '\n')}\n${print}`)
+  await expect.poll(currentText, wait).toContain(print)
+  await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled(wait)
+  await focus()
+  await page.keyboard.press('F5')
+  await outputView(page, /^Messages/).click()
+  const log = messages(page)
+  await expect(log).toContainText(marker, wait)
+  await expect(outputStatus(page)).toContainText(/^Completed( with errors)? · /, wait)
+  await expect(log).toContainText('Completion time:', wait)
+  const errors = await errorMessages(page).count()
+  if (errors > 0) {
+    const msgText = await log.innerText().catch(() => '')
+    const sqlText = await currentText().catch(() => '')
+    throw new Error(`Expected 0 SQL errors for marker '${marker}', received ${errors}.\nMessages:\n${msgText}\nEditor:\n${sqlText}`)
+  }
+  await expect(errorMessages(page)).toHaveCount(0)
 }
 
 /** Fills the Connect dialog for VARIA_TEST_SQL_SERVER (SQL authentication when a test login is set) and connects. */
