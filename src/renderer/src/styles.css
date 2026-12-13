@@ -5409,8 +5409,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-exec-preset-load:hover { background: var(--varia-list-hoverBackground); }
 .ssis-exec-preset-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-exec-preset-meta { flex: none; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
-.ssis-env-feedback { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-.ssis-env-feedback-row { display: flex; align-items: center; gap: var(--varia-space-2); }
+.ssis-env-status-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
+.ssis-env-status-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 420px; max-height: 280px; overflow: auto; }
+.ssis-exec-preset-alert-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .ssis-env-steps { list-style: none; margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); display: flex; flex-direction: column; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
 .ssis-env-step { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-1); }
 .ssis-env-step.is-done .codicon { color: var(--varia-successForeground); }

@@ -1,6 +1,7 @@
 // Strict zod schemas for SSIS Catalog requests, and the shapes of their answers. Main validates every request with them
 // before the backend re-checks it against its embedded catalogue (Ssis/ssis-catalog.json).
 import { z } from 'zod'
+import { limits as wireLimits } from '../ipc/wire/protocol.ts'
 import type { ObjectRef } from '../explorer/refs.ts'
 import { objectRefSchema } from '../explorer/schema.ts'
 import {
@@ -130,6 +131,20 @@ export interface SsisCloneEnvironment {
   readonly targetEnvironment: string
   readonly description?: string
   readonly variables: readonly SsisCloneEnvironmentVariable[]
+}
+const utf8Encoder = new TextEncoder()
+const utf8Length = (text: string | undefined): number => text ? utf8Encoder.encode(text).byteLength : 0
+/** Safe client-side ceiling for a single cloneEnvironment RPC request body (leaving framing headroom under the 4 MiB wire limit). */
+export const cloneEnvironmentMaxPayloadBytes = wireLimits.requestBody - 65_536
+/** Estimates the UTF-8 wire-encoded byte size of a cloneEnvironment request so the editor can warn before hitting TOO_LARGE. */
+export function estimateCloneEnvironmentBytes(action: Pick<SsisCloneEnvironment, 'targetFolder' | 'targetEnvironment' | 'description' | 'variables'>): number {
+  // Base RPC request envelope (method, connectionId, requestId, action keys, msgpack headers).
+  let total = 256 + utf8Length(action.targetFolder) + utf8Length(action.targetEnvironment) + utf8Length(action.description)
+  for (const variable of action.variables) {
+    // Per-variable map keys + string headers (~80 bytes) plus exact UTF-8 payload bytes.
+    total += 80 + utf8Length(variable.name) + utf8Length(variable.dataType) + utf8Length(variable.value) + utf8Length(variable.description)
+  }
+  return total
 }
 /** Set Object Parameter Value: binds a project (20) or package (30) parameter to a literal ('V') or referenced variable ('R'). */
 export interface SsisSetObjectParameterValue {

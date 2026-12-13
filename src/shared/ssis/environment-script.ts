@@ -21,11 +21,35 @@ const db = `[${catalogDatabase}]`
 const sqlLiteral = (text: string): string => `N'${text.replaceAll("'", "''")}'`
 const sqlNullable = (text: string | undefined): string => text === undefined ? 'NULL' : sqlLiteral(text)
 const safeInt = (value: string): string => /^[+-]?\d+$/.test(value.trim()) ? value.trim() : sqlLiteral(value)
-const safeNum = (value: string): string => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim()) ? value.trim() : sqlLiteral(value)
+
+/** Normalizes decimal/float strings the way C# ConvertVariant parses them (trims whitespace, strips thousands commas). */
+function normalizeNumeric(value: string, allowExponent: boolean): string | undefined {
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  const parts = trimmed.split(',')
+  if (parts.length > 1) {
+    if (!/^[+-]?\d{1,3}$/.test(parts[0]!)) return undefined
+    for (let i = 1; i < parts.length - 1; i++) {
+      if (!/^\d{3}$/.test(parts[i]!)) return undefined
+    }
+    const tail = parts[parts.length - 1]!
+    const tailOk = allowExponent ? /^\d{3}(?:\.\d*)?(?:[eE][+-]?\d+)?$/.test(tail) : /^\d{3}(?:\.\d*)?$/.test(tail)
+    if (!tailOk) return undefined
+    return parts.join('')
+  }
+  const plain = allowExponent
+    ? /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
+    : /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/
+  return plain.test(trimmed) ? trimmed : undefined
+}
+
+const safeNum = (value: string, allowExponent = true): string => normalizeNumeric(value, allowExponent) ?? sqlLiteral(value)
 
 function decimalSqlType(value: string): string {
-  const trimmed = value.trim().replace(/^[+-]/, '')
-  const match = /^(\d*)(?:\.(\d+))?$/.exec(trimmed)
+  const normalized = normalizeNumeric(value, false)
+  if (!normalized) return 'decimal(38, 10)'
+  const unsigned = normalized.replace(/^[+-]/, '')
+  const match = /^(\d*)(?:\.(\d*))?$/.exec(unsigned)
   if (!match) return 'decimal(38, 10)'
   const frac = match[2]?.length ?? 0
   return `decimal(38, ${Math.min(38, frac)})`
@@ -39,10 +63,10 @@ function typedVariantBinding(varName: string, dataType: string, value: string, s
   if (lower === 'sbyte' || lower === 'int16') return { decl: `DECLARE ${varName} smallint = ${safeInt(value || '0')};`, expr: varName }
   if (lower === 'int32') return { decl: `DECLARE ${varName} int = ${safeInt(value || '0')};`, expr: varName }
   if (lower === 'int64' || lower === 'uint32' || lower === 'uint64') return { decl: `DECLARE ${varName} bigint = ${safeInt(value || '0')};`, expr: varName }
-  if (lower === 'single') return { decl: `DECLARE ${varName} real = ${safeNum(value || '0')};`, expr: varName }
-  if (lower === 'double') return { decl: `DECLARE ${varName} float = ${safeNum(value || '0')};`, expr: varName }
-  if (lower === 'decimal') return { decl: `DECLARE ${varName} ${decimalSqlType(value || '0')} = ${safeNum(value || '0')};`, expr: varName }
-  if (lower === 'datetime') return { decl: `DECLARE ${varName} datetime = ${sqlLiteral(value)};`, expr: varName }
+  if (lower === 'single') return { decl: `DECLARE ${varName} real = ${safeNum(value || '0', true)};`, expr: varName }
+  if (lower === 'double') return { decl: `DECLARE ${varName} float = ${safeNum(value || '0', true)};`, expr: varName }
+  if (lower === 'decimal') return { decl: `DECLARE ${varName} ${decimalSqlType(value || '0')} = ${safeNum(value || '0', false)};`, expr: varName }
+  if (lower === 'datetime') return { decl: `DECLARE ${varName} datetime2(7) = ${sqlLiteral(value)};`, expr: varName }
   return { expr: sqlLiteral(value) }
 }
 

@@ -1038,16 +1038,17 @@ internal sealed class SsisActionService : IDisposable
         var folder = action.TargetFolder ?? action.Folder ?? "";
         var environment = action.TargetEnvironment ?? action.Environment ?? "";
         var variable = activeVariableName ?? action.VariableName ?? "";
+        var parameter = action.ParameterName ?? "";
         return number switch
         {
             27190 => Error("ALREADY_EXISTS", "Folder " + ScriptingErrors.Display(folder) + " already exists."),
-            27181 => Error("ALREADY_EXISTS", "Environment " + ScriptingErrors.Display(environment) + " already exists in folder " + ScriptingErrors.Display(folder) + "."),
-            27166 => Error("ALREADY_EXISTS", "Variable " + ScriptingErrors.Display(variable) + " already exists in environment " + ScriptingErrors.Display(environment) + "."),
+            27157 or 27177 => Error("ALREADY_EXISTS", "Environment " + ScriptingErrors.Display(environment) + " already exists in folder " + ScriptingErrors.Display(folder) + "."),
+            27173 => Error("ALREADY_EXISTS", "Variable " + ScriptingErrors.Display(variable) + " already exists in environment " + ScriptingErrors.Display(environment) + "."),
+            27104 => Error("NOT_FOUND", "Folder " + ScriptingErrors.Display(folder) + " does not exist, or you do not have permission to change it."),
             27182 => Error("NOT_FOUND", "Environment " + ScriptingErrors.Display(environment) + " does not exist in folder " + ScriptingErrors.Display(folder) + ", or you do not have permission to change it."),
-            27183 or 27184 => Error("NOT_FOUND", "Folder " + ScriptingErrors.Display(folder) + " does not exist, or you do not have permission to change it."),
-            27176 => Error("NOT_FOUND", "Variable " + ScriptingErrors.Display(variable) + " does not exist in environment " + ScriptingErrors.Display(environment) + "."),
-            27109 => Error("NOT_FOUND", "Project " + ScriptingErrors.Display(action.Project ?? "") + " does not exist in folder " + ScriptingErrors.Display(folder) + ", or you do not have Modify permission on it."),
-            27194 => Error("PERMISSION_DENIED", "You do not have permission to " + Doing(action) + "."),
+            27183 => Error("NOT_FOUND", "Variable " + ScriptingErrors.Display(variable) + " does not exist in environment " + ScriptingErrors.Display(environment) + "."),
+            27176 => Error("NOT_FOUND", "Parameter " + ScriptingErrors.Display(parameter) + " does not exist in project " + ScriptingErrors.Display(action.Project ?? "") + ", or you do not have permission to change it."),
+            27109 or 27194 => Error("NOT_FOUND", "Project " + ScriptingErrors.Display(action.Project ?? "") + " does not exist in folder " + ScriptingErrors.Display(folder) + ", or you do not have Modify permission on it."),
             _ => null
         };
     }
@@ -1537,10 +1538,15 @@ internal sealed class SsisActionService : IDisposable
         await command.ExecuteNonQueryAsync(token);
     }
 
+    private const int MaxCompletedSummarySteps = 5;
+
     private static string Completed(List<ActionStepDto> steps, string before)
     {
         var done = steps.Where(step => step.Status == "done").Select(step => step.Title).ToList();
-        return done.Count == 0 ? "" : " Completed before " + before + ": " + string.Join(", ", done) + ".";
+        if (done.Count == 0) return "";
+        if (done.Count <= MaxCompletedSummarySteps) return " Completed before " + before + ": " + string.Join(", ", done) + ".";
+        return " Completed " + done.Count.ToString(CultureInfo.InvariantCulture) + " steps before " + before + " ("
+            + string.Join(", ", done.Take(MaxCompletedSummarySteps)) + ", +" + (done.Count - MaxCompletedSummarySteps).ToString(CultureInfo.InvariantCulture) + " more).";
     }
 
     /// <summary>Cancels a disconnected connection's writes and drops its gate.</summary>

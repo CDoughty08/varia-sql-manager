@@ -96,6 +96,8 @@ export interface SsisExecutePackageState {
   readonly presets: readonly SsisExecutePreset[]
   readonly activePresetId?: string
   readonly presetNotice?: { readonly tone: 'info' | 'warning' | 'error'; readonly text: string }
+  /** Environment name from a loaded preset that no longer matches any reference on this project (cleared on load). */
+  readonly droppedPresetEnvironment?: string
   /** Parameter override keys (`${objectType}:${name.toLowerCase()}`) omitted/scrubbed on preset save that must be filled before Execute. */
   readonly pendingPresetSecrets: readonly string[]
   /** PropertyOverrideRow ids whose secret values were omitted/scrubbed on preset save and must be filled before Execute. */
@@ -262,6 +264,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
           executeError: undefined,
           activePresetId: undefined,
           presetNotice: undefined,
+          droppedPresetEnvironment: undefined,
           pendingPresetSecrets: [],
           pendingPresetPropertySecretIds: []
         })
@@ -345,12 +348,23 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const state = this.get(id)
     if (!state || state.executing) return
     const next: ExecutePackageDraft = { ...state.draft, ...patch }
+    const clearDroppedEnv = patch.useEnvironment !== undefined || patch.referenceId !== undefined
     // Turning on Environment selects the first available reference when none is picked yet.
     if (patch.useEnvironment && next.referenceId === null && state.model?.references.length) {
-      this.patch(id, { draft: { ...next, referenceId: state.model.references[0].id }, executeError: undefined, scriptNotice: undefined })
+      this.patch(id, {
+        draft: { ...next, referenceId: state.model.references[0].id },
+        ...clearDroppedEnv ? { droppedPresetEnvironment: undefined } : {},
+        executeError: undefined,
+        scriptNotice: undefined
+      })
       return
     }
-    this.patch(id, { draft: next, executeError: undefined, scriptNotice: undefined })
+    this.patch(id, {
+      draft: next,
+      ...clearDroppedEnv ? { droppedPresetEnvironment: undefined } : {},
+      executeError: undefined,
+      scriptNotice: undefined
+    })
   }
 
   setOverride(id: string, key: string, value: string | undefined): void {
@@ -465,11 +479,13 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       ...model.packageParameters.map(param => parameterOverrideKey(30, param.name))
     ])
     let referenceId: number | null = null
+    let droppedPresetEnvironment: string | undefined
     if (preset.useEnvironment && preset.environment) {
       const targetFolder = (preset.environmentFolder ?? model.folder).toLowerCase()
       const targetEnv = preset.environment.toLowerCase()
       const matched = model.references.find(ref => (ref.folder ?? model.folder).toLowerCase() === targetFolder && ref.environment.toLowerCase() === targetEnv)
-      referenceId = matched?.id ?? null
+      if (matched) referenceId = matched.id
+      else droppedPresetEnvironment = `${preset.environmentFolder ?? model.folder}\\${preset.environment}`
     }
     const propertyOverrides: PropertyOverrideRow[] = []
     const pendingPresetPropertySecretIds: string[] = []
@@ -482,7 +498,11 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const allSecretKeys = [...new Set([...preset.sensitiveOverrides, ...preset.strippedSecretOverrides])]
     const pendingPresetSecrets = allSecretKeys.filter(key => modelParamKeys.has(key))
     const removedSecretKeys = allSecretKeys.filter(key => !modelParamKeys.has(key))
-    const nextDraft: ExecutePackageDraft = {
+    const presetCustomLevel = preset.loggingLevel === 100 ? (preset.customizedLoggingLevel ?? '').trim() : ''
+    const customLevelMissing = preset.loggingLevel === 100
+      && presetCustomLevel.length > 0
+      && !model.customizedLoggingLevels.some(level => level.name === presetCustomLevel)
+    const rawDraft: ExecutePackageDraft = {
       useEnvironment: preset.useEnvironment && referenceId !== null,
       referenceId,
       use32bit: preset.use32bit,
@@ -490,7 +510,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       useAnyWorker: preset.useAnyWorker,
       retryCount: preset.retryCount,
       loggingLevel: preset.loggingLevel,
-      customizedLoggingLevel: preset.customizedLoggingLevel ?? '',
+      customizedLoggingLevel: presetCustomLevel,
       dumpOnError: preset.dumpOnError,
       dumpOnEvent: preset.dumpOnEvent,
       dumpEventCode: preset.dumpEventCode ?? '0',
@@ -498,16 +518,31 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       propertyOverrides,
       openLiveMonitor: preset.openLiveMonitor
     }
+    const nextDraft = this.reconcileDraft(id, rawDraft, model, false)
     const missingSecretsCount = pendingPresetSecrets.length + pendingPresetPropertySecretIds.length
-    const removedNote = removedSecretKeys.length > 0
-      ? ` Skipped ${removedSecretKeys.length} removed parameter${removedSecretKeys.length === 1 ? '' : 's'} not in this package.`
-      : ''
-    const presetNotice = missingSecretsCount > 0
-      ? { tone: 'warning' as const, text: `Loaded preset "${preset.name}". Enter ${missingSecretsCount} missing sensitive/secret ${missingSecretsCount === 1 ? 'value' : 'values'} before executing.${removedNote}` }
-      : { tone: removedSecretKeys.length > 0 ? 'warning' as const : 'info' as const, text: `Loaded preset "${preset.name}".${removedNote}` }
+    const warnings: string[] = []
+    if (missingSecretsCount > 0) {
+      warnings.push(`Enter ${missingSecretsCount} missing sensitive/secret ${missingSecretsCount === 1 ? 'value' : 'values'} before executing.`)
+    }
+    if (droppedPresetEnvironment) {
+      warnings.push(`Environment "${droppedPresetEnvironment}" was not found on this project and was cleared.`)
+    }
+    if (customLevelMissing) {
+      warnings.push(model.customizedLoggingLevels.length > 0
+        ? `Customized logging level "${presetCustomLevel}" was not found in SSISDB and was reset.`
+        : `Customized logging level "${presetCustomLevel}" was not found in SSISDB (no customized logging levels are configured on this server).`)
+    }
+    if (removedSecretKeys.length > 0) {
+      warnings.push(`Skipped ${removedSecretKeys.length} removed parameter${removedSecretKeys.length === 1 ? '' : 's'} not in this package.`)
+    }
+    const presetNotice = {
+      tone: warnings.length > 0 ? 'warning' as const : 'info' as const,
+      text: warnings.length > 0 ? `Loaded preset "${preset.name}". ${warnings.join(' ')}` : `Loaded preset "${preset.name}".`
+    }
     this.patch(id, {
       draft: nextDraft,
       activePresetId: preset.id,
+      droppedPresetEnvironment,
       pendingPresetSecrets,
       pendingPresetPropertySecretIds,
       presetNotice,

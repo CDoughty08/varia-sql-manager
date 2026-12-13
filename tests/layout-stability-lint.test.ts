@@ -77,4 +77,28 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
       }
     }
   })
+
+  it('mounts no in-flow catalog write feedback or InlineError above toolbars/grids in SsisEnvironmentEditor.tsx (including SsisFolderActions and SsisParameterBindings)', () => {
+    const src = read('src', 'renderer', 'src', 'ssis', 'SsisEnvironmentEditor.tsx')
+    expect(src).not.toContain('InlineError')
+    expect(src).not.toContain('CatalogEditorFeedback')
+    expect(src).not.toMatch(/className="[^"]*ssis-notice/)
+    expect(src).toContain('<StateChipPopover')
+    for (const [start, end, label] of [
+      ['return <div className="ssis-references ssis-env-editor">', 'role="toolbar"', 'SsisEnvironmentEditor'],
+      ['return <div className="ssis-references ssis-folder-actions">', 'role="toolbar"', 'SsisFolderActions'],
+      ['return <div className="ssis-references ssis-param-bindings">', 'role="toolbar"', 'SsisParameterBindings']
+    ] as const) {
+      const between = sliceBetween(src, start, end, label)
+      expect(between, `${label}: nothing in-flow above toolbar`).not.toMatch(/role="alert"|role="status"|InlineError|ssis-notice|StepResultsList/)
+    }
+  })
+
+  it('surfaces loaded preset secret/environment notices via StateChipPopover rather than an in-flow banner in SsisExecutePackage.tsx', () => {
+    const src = read('src', 'renderer', 'src', 'ssis', 'SsisExecutePackage.tsx')
+    const banner = sliceBetween(src, 'const banner = <>', 'const frame: FrameState', 'SsisExecutePackage.tsx banner')
+    expect(banner).not.toContain('missingPresetSecretCount')
+    expect(banner).not.toContain('Loaded preset omitted')
+    expect(src).toContain('<StateChipPopover')
+  })
 })

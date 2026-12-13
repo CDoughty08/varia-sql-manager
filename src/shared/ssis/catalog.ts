@@ -298,7 +298,7 @@ export const ssisVerbs = [
 ] as const
 export type SsisVerb = typeof ssisVerbs[number]
 export type SsisVerbClass = 'document' | 'confirm' | 'inline'
-export type SsisCommandId = 'ssis.folderProperties' | 'ssis.projectProperties' | 'ssis.packageProperties' | 'ssis.environmentProperties' | 'ssis.refreshProperties' | 'ssis.addReference' | 'ssis.removeReference'
+export type SsisCommandId = 'ssis.folderProperties' | 'ssis.projectProperties' | 'ssis.packageProperties' | 'ssis.environmentProperties' | 'ssis.refreshProperties' | 'ssis.addReference' | 'ssis.removeReference' | 'ssis.newFolder' | 'ssis.newEnvironment' | 'ssis.cloneEnvironment' | 'ssis.editParameterBinding'
 export interface SsisVerbSpec {
   /** The palette's title; menus show `menuTitle`. */
   readonly title: string
@@ -347,7 +347,7 @@ export const ssisVerbContextValues = (state: Readonly<Record<SsisVerb, SsisVerbS
 export interface SsisCommandEntry {
   readonly title: string
   readonly category: 'Integration Services'
-  readonly icon: 'settings-gear' | 'refresh' | 'add' | 'trash'
+  readonly icon: 'settings-gear' | 'refresh' | 'add' | 'trash' | 'folder-library' | 'copy' | 'edit'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -385,7 +385,40 @@ export function ssisCommandEntries(): { readonly [K in SsisCommandId]: SsisComma
     title: 'Remove Reference', category: 'Integration Services', icon: 'trash', keywords: ['ssis', 'environment', 'reference', 'project', 'delete', 'configure'], precondition: 'backendReady && activeDocumentIsSsis',
     unavailableHint: 'Select a reference in Project Properties › References first.', menus: [{ menu: 'output.context', group: '0_reference', order: 2, title: 'Remove Reference…', mnemonic: 'm', when: onReferences }]
   }
-  return { ...verbs, 'ssis.refreshProperties': refresh, 'ssis.addReference': addReference, 'ssis.removeReference': removeReference } as { readonly [K in SsisCommandId]: SsisCommandEntry }
+  const newFolder: SsisCommandEntry = {
+    title: 'New Folder…', category: 'Integration Services', icon: 'folder-library', keywords: ['ssis', 'ssisdb', 'catalog', 'folder', 'create', 'new'],
+    precondition: 'backendReady && hasConnection',
+    unavailableHint: 'Select SSISDB or an SSIS Catalog folder in Object Explorer, or open Catalog/Folder Properties first.',
+    menus: [{ menu: 'explorer.context', group: '0_new', order: 1, title: 'New Folder…', mnemonic: 'n', when: "(explorerNode == 'ssisCatalog' || explorerNode == 'ssisFolder') && !explorerServerLost" }]
+  }
+  const newEnvironment: SsisCommandEntry = {
+    title: 'New Environment…', category: 'Integration Services', icon: 'add', keywords: ['ssis', 'ssisdb', 'catalog', 'environment', 'create', 'new'],
+    precondition: 'backendReady && hasConnection',
+    unavailableHint: 'Select an SSIS Catalog folder or Environments node in Object Explorer, or open Folder Properties first.',
+    menus: [{ menu: 'explorer.context', group: '0_new', order: 2, title: 'New Environment…', mnemonic: 'e', when: "(explorerNode == 'ssisFolder' || (explorerNode == 'folder' && explorerFolder == 'ssisEnvironments')) && !explorerServerLost" }]
+  }
+  const cloneEnvironment: SsisCommandEntry = {
+    title: 'Clone Environment…', category: 'Integration Services', icon: 'copy', keywords: ['ssis', 'ssisdb', 'catalog', 'environment', 'clone', 'copy', 'duplicate'],
+    precondition: 'backendReady && hasConnection',
+    unavailableHint: 'Select an SSIS Catalog environment in Object Explorer, or open Environment Properties first.',
+    menus: [{ menu: 'explorer.context', group: '1_environment', order: 1, title: 'Clone Environment…', mnemonic: 'l', when: "explorerNode == 'ssisEnvironment' && !explorerServerLost" }]
+  }
+  const editParameterBinding: SsisCommandEntry = {
+    title: 'Edit Parameter Binding…', category: 'Integration Services', icon: 'edit', keywords: ['ssis', 'ssisdb', 'catalog', 'parameter', 'binding', 'variable', 'configure'],
+    precondition: 'backendReady && hasConnection',
+    unavailableHint: 'Select an SSIS Catalog project or package in Object Explorer, or open Project/Package Properties first.',
+    menus: [{ menu: 'explorer.context', group: '2_parameters', order: 1, title: 'Edit Parameter Binding…', mnemonic: 'b', when: "(explorerNode == 'ssisProject' || explorerNode == 'ssisPackage') && !explorerServerLost" }]
+  }
+  return {
+    ...verbs,
+    'ssis.refreshProperties': refresh,
+    'ssis.addReference': addReference,
+    'ssis.removeReference': removeReference,
+    'ssis.newFolder': newFolder,
+    'ssis.newEnvironment': newEnvironment,
+    'ssis.cloneEnvironment': cloneEnvironment,
+    'ssis.editParameterBinding': editParameterBinding
+  } as { readonly [K in SsisCommandId]: SsisCommandEntry }
 }
 /** What ssis.execute does (D-ssis 4.4), by verb: its title, the steps it runs in order (reported back as done, failed,
  *  cancelled or skipped), the only catalog procedures its statements may call (SsisSql's write lint), whether it takes a

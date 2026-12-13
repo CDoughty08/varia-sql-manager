@@ -9,19 +9,21 @@ import {
   type SsisEnvironmentVariableDataType,
   type SsisParameterDataType
 } from '../../../shared/ssis/catalog.ts'
-import type {
-  SsisAction,
-  SsisCloneEnvironmentVariable,
-  SsisEnvironmentModel,
-  SsisFolderModel,
-  SsisPackageModel,
-  SsisParameter,
-  SsisProjectModel
+import {
+  cloneEnvironmentMaxPayloadBytes,
+  estimateCloneEnvironmentBytes,
+  type SsisAction,
+  type SsisCloneEnvironmentVariable,
+  type SsisEnvironmentModel,
+  type SsisFolderModel,
+  type SsisPackageModel,
+  type SsisParameter,
+  type SsisProjectModel
 } from '../../../shared/ssis/schema.ts'
 import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
-import InlineError from '../kit/InlineError'
+import StateChipPopover from '../kit/StateChipPopover'
 import type { GridViewState } from '../results/ResultsService'
 import { sensitiveMask } from './properties-view'
 import { idleCatalogEditor, type CatalogWriteNotice } from './SsisPropertiesService'
@@ -52,33 +54,86 @@ function StepResultsList({ steps }: { readonly steps: readonly ActionStep[] }) {
 }
 
 /**
- * Surfaces in-flight status, errors, and multi-step Clone Environment step summaries cleanly.
- * Single-step transient success outcomes are routed through NotificationService toasts (zero layout shift).
+ * Zero-shift toolbar status chip + floating popover for in-flight catalog writes (with Stop) and multi-step Clone
+ * Environment per-step summaries (with optional cleanup of a partial clone target). Outcomes themselves go to
+ * NotificationService toasts only, never in-flow above the toolbar or grid.
  */
-function CatalogEditorFeedback({ documentId, context, notice, writing }: {
+function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: {
   readonly documentId: string
-  readonly context: string
   readonly notice?: CatalogWriteNotice
-  readonly writing?: { readonly requestId: string; readonly text: string }
+  readonly writing?: { readonly requestId: string; readonly text: string; readonly stopping?: boolean }
+  readonly canWrite: boolean
 }) {
   const { ssisProperties: service } = useWorkbench()
-  const showMultiStepSuccess = notice?.tone === 'success' && (notice.steps?.length ?? 0) > 1
-  return <>
-    {writing && <div className="ssis-notice" role="status"><Icon name="loading" spin /><span className="ssis-notice-text">{writing.text}…</span></div>}
-    {showMultiStepSuccess && <div className="ssis-notice ssis-env-feedback" role="status">
-      <div className="ssis-env-feedback-row">
-        <Icon name="check" />
-        <span className="ssis-notice-text">{notice.text}</span>
-        <button type="button" aria-label="Dismiss notice" onClick={() => service.dismissCatalogNotice(documentId)}><Icon name="close" /></button>
+  const [open, setOpen] = useState(false)
+  const hasSteps = (notice?.steps?.length ?? 0) > 1 || !!notice?.partialCloneTarget
+  useEffect(() => {
+    if (!writing && !hasSteps) setOpen(false)
+  }, [writing, hasSteps])
+
+  if (writing) {
+    return <>
+      <StateChipPopover
+        open={open}
+        onOpenChange={setOpen}
+        tone="info"
+        placement="below"
+        align="end"
+        autoFocusOnKeyboard
+        triggerClassName="ssis-tool ssis-env-status-chip"
+        triggerAriaLabel={`Catalog write in progress: ${writing.text}`}
+        triggerContent={<><Icon name="loading" spin /><span>{writing.stopping ? 'Stopping…' : `${writing.text}…`}</span></>}
+        popoverAriaLabel="Catalog write status"
+      >
+        <div className="ssis-env-status-popover">
+          <p className="ssis-properties-note">{writing.stopping ? 'Cancelling request in SQL Server…' : `${writing.text}…`}</p>
+        </div>
+      </StateChipPopover>
+      <button type="button" className="danger" disabled={writing.stopping} onClick={() => service.stopCatalogAction(documentId)}>
+        <Icon name="debug-stop" />Stop
+      </button>
+    </>
+  }
+
+  if (!notice || !hasSteps) return null
+  const steps = notice.steps ?? []
+  const doneCount = steps.filter(step => step.status === 'done').length
+  const label = notice.tone === 'success'
+    ? `Clone complete (${steps.length} steps)`
+    : `Clone incomplete (${doneCount}/${steps.length})`
+
+  return <StateChipPopover
+    open={open}
+    onOpenChange={setOpen}
+    tone={notice.tone === 'error' ? 'error' : 'success'}
+    placement="below"
+    align="end"
+    autoFocusOnKeyboard
+    triggerClassName="ssis-tool ssis-env-status-chip"
+    triggerAriaLabel={label}
+    triggerContent={<><Icon name={notice.tone === 'error' ? 'error' : 'pass'} /><span>{label}</span></>}
+    popoverAriaLabel="Catalog write step results"
+  >
+    <div className="ssis-env-status-popover">
+      <p className="ssis-properties-note">{notice.text}</p>
+      <StepResultsList steps={steps} />
+      <div className="ssis-references-actions">
+        {notice.partialCloneTarget && <button type="button" className="danger" disabled={!canWrite}
+          onClick={() => {
+            const target = notice.partialCloneTarget!
+            setOpen(false)
+            void service.runCatalogAction(
+              documentId,
+              { verb: 'deleteEnvironment', folder: target.folder, environment: target.environment },
+              `Delete partial target ${target.folder}\\${target.environment}`
+            )
+          }}>
+          <Icon name="trash" />Delete partial target
+        </button>}
+        <button type="button" onClick={() => { setOpen(false); service.dismissCatalogNotice(documentId) }}>Dismiss</button>
       </div>
-      <StepResultsList steps={notice.steps!} />
-    </div>}
-    {notice?.tone === 'error' && <div className="ssis-env-feedback">
-      <InlineError message={notice.text} code={notice.code} context={context}
-        actions={[{ label: 'Dismiss', run: () => service.dismissCatalogNotice(documentId) }]} />
-      {notice.steps && notice.steps.length > 0 && <StepResultsList steps={notice.steps} />}
-    </div>}
-  </>
+    </div>
+  </StateChipPopover>
 }
 
 type EnvPanel =
@@ -243,6 +298,12 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     setPanel({ kind: 'cloneEnv' })
   }
 
+  useEffect(() => {
+    if (editor.pendingPanel !== 'cloneEnv') return
+    service.consumePendingPanel(documentId)
+    openClone(null)
+  }, [editor.pendingPanel, service, documentId])
+
   const includedCloneCount = cloneVars.filter(item => item.include && !(item.sensitive && item.skipSensitive)).length
   const overCloneCap = includedCloneCount > ssisLimits.cloneVariables
 
@@ -357,6 +418,11 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   const sensitiveCloneItems = cloneVars.filter(item => item.sensitive)
   const missingSensitiveClone = sensitiveCloneItems.filter(item => item.include && !item.skipSensitive && item.value.length === 0)
   const skippedSensitiveClone = sensitiveCloneItems.filter(item => item.skipSensitive || !item.include)
+  const estimatedCloneBytes = useMemo(
+    () => preview.action?.verb === 'cloneEnvironment' ? estimateCloneEnvironmentBytes(preview.action) : 0,
+    [preview.action]
+  )
+  const overClonePayloadLimit = estimatedCloneBytes > cloneEnvironmentMaxPayloadBytes
 
   const submitAction = async (action: SsisAction | undefined, title: string) => {
     if (!action) return
@@ -365,7 +431,6 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   }
 
   return <div className="ssis-references ssis-env-editor">
-    <CatalogEditorFeedback documentId={documentId} context={`Environment ${model.name}`} notice={editor.notice} writing={editor.writing} />
     <div className="ssis-references-bar" role="toolbar" aria-label="Environment actions" tabIndex={-1} ref={barRef}>
       <button type="button" disabled={!canWrite} onClick={event => openAddVar(event.currentTarget)}><Icon name="add" />Add variable</button>
       <button type="button" disabled={!canWrite || !selectedVar} onClick={event => openEditValue(event.currentTarget)}><Icon name="edit" />Edit value</button>
@@ -380,6 +445,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
         triggerRef.current = event.currentTarget
         setPanel({ kind: 'deleteEnv' })
       }}><Icon name="trash" />Delete environment</button>
+      <CatalogWriteStatusChip documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} />
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
     </div>
 
@@ -519,14 +585,12 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePanel() } }}>
       <h3>Clone Environment</h3>
       <p className="ssis-properties-note">Creates a new environment and copies variables step by step without an outer transaction; per-step outcomes are reported after execution.</p>
-      {model.truncated && <div className="ssis-notice" role="status">
-        <Icon name="warning" />
-        <span className="ssis-notice-text">This environment has more than {ssisLimits.rows.toLocaleString('en-US')} variables and was truncated on read; only the loaded variables can be cloned from this tab.</span>
-      </div>}
-      {sensitiveCloneItems.length > 0 && <div className="ssis-notice" role="status">
-        <Icon name="warning" />
-        <span className="ssis-notice-text">SSISDB never returns sensitive variable values (<code>sensitive = 1</code>). Provide a new value for each sensitive variable below, or choose Skip to omit it from the clone.</span>
-      </div>}
+      {model.truncated && <p className="ssis-properties-note">
+        This environment has more than {ssisLimits.rows.toLocaleString('en-US')} variables and was truncated on read; only the loaded variables can be cloned from this tab.
+      </p>}
+      {sensitiveCloneItems.length > 0 && <p className="ssis-properties-note">
+        SSISDB never returns sensitive variable values (<code>sensitive = 1</code>). Provide a new value for each sensitive variable below, or choose Skip to omit it from the clone.
+      </p>}
       {model.variables.length > ssisLimits.cloneVariables && <p className="ssis-properties-note">
         At most {ssisLimits.cloneVariables} variables can be copied in one Clone Environment operation ({includedCloneCount} / {ssisLimits.cloneVariables} selected).
       </p>}
@@ -597,12 +661,15 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
         </table>
       </div>}
       {overCloneCap && <p className="ssis-properties-note">Select at most {ssisLimits.cloneVariables} variables before cloning (currently {includedCloneCount}).</p>}
+      {overClonePayloadLimit && <p className="ssis-properties-note">
+        Estimated request payload ({(estimatedCloneBytes / (1024 * 1024)).toFixed(2)} MiB) exceeds the 4 MiB request frame limit; deselect variables or shorten values before cloning.
+      </p>}
       {skippedSensitiveClone.length > 0 && <p className="ssis-properties-note">Warning: {skippedSensitiveClone.length} sensitive variable{skippedSensitiveClone.length === 1 ? '' : 's'} will be skipped ({skippedSensitiveClone.map(v => displayText(v.name)).join(', ')}).</p>}
       {missingSensitiveClone.length > 0 && <p className="ssis-properties-note">Enter values for {missingSensitiveClone.length} sensitive variable{missingSensitiveClone.length === 1 ? '' : 's'} or mark them Skip before cloning.</p>}
       <div className="ssis-references-actions">
         <button type="button" onClick={closePanel}>Cancel</button>
         <button type="button" className="primary"
-          disabled={!canWrite || cloneFolder.trim().length === 0 || cloneName.trim().length === 0 || missingSensitiveClone.length > 0 || overCloneCap}
+          disabled={!canWrite || cloneFolder.trim().length === 0 || cloneName.trim().length === 0 || missingSensitiveClone.length > 0 || overCloneCap || overClonePayloadLimit}
           onClick={() => void submitAction(preview.action, `Clone environment to ${cloneFolder.trim()}\\${cloneName.trim()}`)}>
           Clone environment
         </button>
@@ -650,6 +717,19 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
     wasOpen.current = open
   }, [mode, canWrite])
 
+  useEffect(() => {
+    if (editor.pendingPanel === 'newFolder') {
+      service.consumePendingPanel(documentId)
+      setFolderName('')
+      setMode('folder')
+    } else if (editor.pendingPanel === 'newEnvironment') {
+      service.consumePendingPanel(documentId)
+      setEnvName('')
+      setEnvDesc('')
+      setMode('environment')
+    }
+  }, [editor.pendingPanel, service, documentId])
+
   const close = () => {
     setMode('none')
     service.setScriptPreview(documentId, undefined)
@@ -681,10 +761,10 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
   }
 
   return <div className="ssis-references ssis-folder-actions">
-    <CatalogEditorFeedback documentId={documentId} context={`Folder ${model.name}`} notice={editor.notice} writing={editor.writing} />
     <div className="ssis-references-bar" role="toolbar" aria-label="Folder actions" tabIndex={-1} ref={barRef}>
       <button type="button" disabled={!canWrite} onClick={event => { triggerRef.current = event.currentTarget; setEnvName(''); setEnvDesc(''); setMode('environment') }}><Icon name="add" />New environment…</button>
       <button type="button" disabled={!canWrite} onClick={event => { triggerRef.current = event.currentTarget; setFolderName(''); setMode('folder') }}><Icon name="folder-library" />New folder…</button>
+      <CatalogWriteStatusChip documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} />
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
     </div>
     {mode === 'environment' && <div className="ssis-references-panel" role="group" aria-label="New environment"
@@ -794,24 +874,35 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
     return [...names].sort((a, b) => a.localeCompare(b))
   }, [model])
 
-  const openEditor = (button: HTMLButtonElement | null) => {
-    if (!selectedParam) return
+  const openEditorFor = (target: SsisParameter, button: HTMLButtonElement | null) => {
     triggerRef.current = button
-    if (!selectedParam.valueSet) {
+    if (!target.valueSet) {
       setBindingMode('default')
-      setLiteralValue(selectedParam.sensitive ? '' : (selectedParam.dataType === 'Boolean' ? normalizeBool(selectedParam.designDefault ?? '') : selectedParam.designDefault ?? ''))
+      setLiteralValue(target.sensitive ? '' : (target.dataType === 'Boolean' ? normalizeBool(target.designDefault ?? '') : target.designDefault ?? ''))
       setVariableName('')
-    } else if (selectedParam.valueType === 'R') {
+    } else if (target.valueType === 'R') {
       setBindingMode('variable')
-      setVariableName(selectedParam.variable ?? '')
-      setLiteralValue(selectedParam.dataType === 'Boolean' && !selectedParam.sensitive ? 'False' : '')
+      setVariableName(target.variable ?? '')
+      setLiteralValue(target.dataType === 'Boolean' && !target.sensitive ? 'False' : '')
     } else {
       setBindingMode('literal')
-      setLiteralValue(selectedParam.sensitive ? '' : (selectedParam.dataType === 'Boolean' ? normalizeBool(selectedParam.value ?? '') : selectedParam.value ?? ''))
+      setLiteralValue(target.sensitive ? '' : (target.dataType === 'Boolean' ? normalizeBool(target.value ?? '') : target.value ?? ''))
       setVariableName('')
     }
-    setEditingParamName(selectedParam.name)
+    setEditingParamName(target.name)
   }
+
+  const openEditor = (button: HTMLButtonElement | null) => {
+    if (!selectedParam) return
+    openEditorFor(selectedParam, button)
+  }
+
+  useEffect(() => {
+    if (editor.pendingPanel !== 'editBinding') return
+    service.consumePendingPanel(documentId)
+    const target = selectedParam ?? model.parameters[0]
+    if (target) openEditorFor(target, null)
+  }, [editor.pendingPanel, selectedParam, model.parameters, service, documentId])
 
   const closeEditor = () => {
     setEditingParamName(undefined)
@@ -897,10 +988,10 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
   const canSave = canWrite && !!previewAction && !(bindingMode === 'literal' && editingParam?.sensitive && literalValue.length === 0)
 
   return <div className="ssis-references ssis-param-bindings">
-    <CatalogEditorFeedback documentId={documentId} context={`Parameters of ${model.name}`} notice={editor.notice} writing={editor.writing} />
     <div className="ssis-references-bar" role="toolbar" aria-label="Parameter bindings" tabIndex={-1} ref={barRef}>
       <button type="button" disabled={!canWrite || !selectedParam} onClick={event => openEditor(event.currentTarget)}><Icon name="edit" />Edit binding…</button>
       <button type="button" disabled={!canWrite || !selectedParam?.valueSet} onClick={() => void quickClear()}><Icon name="discard" />Reset to default</button>
+      <CatalogWriteStatusChip documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} />
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
     </div>
 

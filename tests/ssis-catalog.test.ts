@@ -61,7 +61,16 @@ describe('SSIS catalogue', () => {
   it('gives each verb one command, on Object Explorer\'s menu for its own kind only, and each document its own view', () => {
     expect(ssisVerbs).toEqual(['folderProperties', 'projectProperties', 'packageProperties', 'environmentProperties'])
     const entries = ssisCommandEntries()
-    expect(Object.keys(entries)).toEqual([...ssisVerbs.map(verb => ssisVerbSpecs[verb].command), 'ssis.refreshProperties', 'ssis.addReference', 'ssis.removeReference'])
+    expect(Object.keys(entries)).toEqual([
+      ...ssisVerbs.map(verb => ssisVerbSpecs[verb].command),
+      'ssis.refreshProperties',
+      'ssis.addReference',
+      'ssis.removeReference',
+      'ssis.newFolder',
+      'ssis.newEnvironment',
+      'ssis.cloneEnvironment',
+      'ssis.editParameterBinding'
+    ])
     for (const verb of ssisVerbs) {
       const spec = ssisVerbSpecs[verb], key = ssisVerbContextKey(verb), kind = spec.kinds[0]
       expect(spec, verb).toMatchObject({ class: 'document', writes: false, document: kind, menuTitle: 'Properties', group: '9_properties', mnemonic: 'p' })

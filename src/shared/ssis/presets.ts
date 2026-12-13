@@ -27,7 +27,7 @@ const SECRET_KEY_VALUE_REGEX =
 const SECRET_COLON_VALUE_REGEX =
   /(?:^|[{\[,\s"'`])(?:password|pwd|passwd|passphrase|account[\s_]*key|shared[\s_]*access[\s_]*signature|sas[\s_]*token|secret|client[\s_]*secret|access[\s_]*token|refresh[\s_]*token|api[\s_]*key|private[\s_]*key|auth[\s_]*key)(?:["'`])?\s*:\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|[^,}\]\s"']+)/i
 
-const SECRET_URL_USERINFO_REGEX = /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i
+const SECRET_URL_USERINFO_REGEX = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^/\s:@]+:[^/\s@]+@/i
 
 const SECRET_AUTH_HEADER_REGEX = /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/i
 

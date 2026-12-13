@@ -554,7 +554,7 @@ Headers, header sort, column resize and Save Results As, with the results grid's
 | `ssisEnvironment` | Environment Properties | `environment` | General, Variables |
 
 Validation statuses shown in words: `N` Not validated; any other code shows as the catalog stores it.
-Commands: `ssis.folderProperties`, `ssis.projectProperties`, `ssis.packageProperties`, `ssis.environmentProperties`, `ssis.refreshProperties`, `ssis.addReference`, `ssis.removeReference`.
+Commands: `ssis.folderProperties`, `ssis.projectProperties`, `ssis.packageProperties`, `ssis.environmentProperties`, `ssis.refreshProperties`, `ssis.addReference`, `ssis.removeReference`, `ssis.newFolder`, `ssis.newEnvironment`, `ssis.cloneEnvironment`, `ssis.editParameterBinding`.
 
 ### Writes (`ssis.execute`)
 

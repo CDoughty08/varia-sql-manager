@@ -52,15 +52,21 @@ export interface SsisPropertiesState {
   /** Inline CRUD, Clone Environment, and Parameter Bindings write state + live Script drawer preview. */
   readonly catalogEditor?: CatalogWriteEditor
 }
+export type CatalogEditorPanelIntent = 'newFolder' | 'newEnvironment' | 'cloneEnv' | 'editBinding'
+export type ExplorerRefreshVerb = 'createFolder' | 'createEnvironment' | 'deleteEnvironment' | 'cloneEnvironment'
+
 export interface CatalogWriteNotice {
   readonly tone: 'success' | 'error'
   readonly text: string
   readonly code?: string
   readonly steps?: readonly ActionStep[]
+  /** Set when a multi-step cloneEnvironment created its target environment before failing or being stopped. */
+  readonly partialCloneTarget?: { readonly folder: string; readonly environment: string }
 }
 export interface CatalogWriteEditor {
-  readonly writing?: { readonly requestId: string; readonly text: string }
+  readonly writing?: { readonly requestId: string; readonly text: string; readonly stopping?: boolean }
   readonly notice?: CatalogWriteNotice
+  readonly pendingPanel?: CatalogEditorPanelIntent
   readonly scriptAction?: SsisAction
   readonly skippedSensitiveNames?: readonly string[]
   readonly scriptNotice?: string
@@ -99,6 +105,8 @@ export interface SsisPropertiesServiceOptions extends CustomDocumentTargetOption
   /** Focuses a document's first control (the app's DOM); tests leave it out. */
   readonly focus?: (id: string) => void
   readonly notify?: (toast: ToastInput) => void
+  /** Refreshes Object Explorer after folder/environment catalog writes. */
+  readonly refreshExplorer?: (connectionId: string, verb: ExplorerRefreshVerb) => void
   readonly newId?: () => string
   readonly now?: () => number
 }
@@ -110,6 +118,8 @@ const goneCodes: ReadonlySet<string> = new Set(['NOT_FOUND', 'CATALOG_MISSING'])
  */
 const retryableCodes: ReadonlySet<ErrorCode> = new Set(['BACKEND_LOST', 'BACKEND_UNAVAILABLE', 'BACKEND_CRASH', 'CONNECTION_LOST', 'SESSION_LOST', 'TIMEOUT', 'BUSY', 'TOO_MANY_REQUESTS', 'DUPLICATE_REQUEST'])
 const objectKey = (target: ObjectRef) => refKey('', { type: 'object', object: target })
+const writeRequestKey = (id: string) => `write:${id}`
+const explorerRefreshVerbs: ReadonlySet<SsisAction['verb']> = new Set(['createFolder', 'createEnvironment', 'deleteEnvironment', 'cloneEnvironment'])
 
 /**
  * The SSIS Catalog's properties documents (D-ssis 6, S1c): Folder, Project, Package and Environment Properties as
@@ -320,6 +330,40 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
   dismissCatalogNotice(id: string): void {
     this.editCatalog(id, editor => ({ ...editor, notice: undefined }))
   }
+  /** Opens a properties tab for `node` and queues an inline editor panel (e.g. New Folder, New Environment, Clone, Edit Binding). */
+  openWithPanel(node: ExplorerMenuNode, panel: CatalogEditorPanelIntent): string {
+    const id = this.open(node)
+    this.requestPanel(id, panel)
+    return id
+  }
+  /** Switches to the panel's section and marks the inline editor panel to open once the model is ready. */
+  requestPanel(id: string, panel: CatalogEditorPanelIntent): void {
+    const state = this.get(id)
+    if (!state) return
+    const section = panel === 'cloneEnv' ? 'variables' : panel === 'editBinding' ? 'parameters' : 'general'
+    const hasSection = ssisDocumentSpecs[state.kind].sections.some(item => item.id === section)
+    if (hasSection && state.frame.section !== section) {
+      this.patch(id, { frame: { ...state.frame, section } })
+    }
+    this.editCatalog(id, editor => ({ ...editor, pendingPanel: panel }))
+  }
+  consumePendingPanel(id: string): void {
+    if (this.get(id)?.catalogEditor?.pendingPanel !== undefined) {
+      this.editCatalog(id, editor => ({ ...editor, pendingPanel: undefined }))
+    }
+  }
+  canStopCatalogAction(id: string | undefined): boolean {
+    const writing = this.get(id)?.catalogEditor?.writing
+    return !!writing && !writing.stopping && !this.disposed && id !== undefined && this.requests.has(writeRequestKey(id))
+  }
+  /** Cancels an in-flight SSISDB catalog write (especially multi-step Clone Environment) via ssis.cancel. */
+  stopCatalogAction(id: string): void {
+    if (!this.canStopCatalogAction(id)) return
+    const requestId = this.requests.get(writeRequestKey(id))
+    if (!requestId) return
+    this.editCatalog(id, editor => editor.writing?.requestId === requestId ? { ...editor, writing: { ...editor.writing, stopping: true } } : editor)
+    this.cancel([requestId])
+  }
   scriptText(id: string): string {
     const editor = this.get(id)?.catalogEditor
     if (!editor?.scriptAction) return ''
@@ -341,10 +385,13 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     const state = this.get(id)
     if (!state || !this.canWriteCatalog(id)) return undefined
     const requestId = this.newId()
+    const writeKey = writeRequestKey(id)
+    this.requests.set(writeKey, requestId)
     this.editCatalog(id, editor => ({ ...editor, writing: { requestId, text }, notice: undefined }))
     let result: Awaited<ReturnType<VariaApi['executeSsis']>>
     try { result = await this.options.api.executeSsis({ connectionId: state.connectionId, requestId, action }) }
     catch (failure) { result = { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
+    if (this.requests.get(writeKey) === requestId) this.requests.delete(writeKey)
     if (this.disposed || this.get(id)?.catalogEditor?.writing?.requestId !== requestId) return undefined
     const executeResult: SsisExecuteResult | undefined = result.ok ? result.value : undefined
     const failed = result.ok ? result.value.error : { code: result.code ?? 'BACKEND_ERROR', message: result.error }
@@ -353,19 +400,35 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
       && state.kind === 'ssisEnvironment'
       && state.target.ssisFolder === action.folder
       && state.target.name === action.environment
-    const notice: CatalogWriteNotice = !failed
-      ? { tone: 'success', text: deletedSelf ? `Deleted environment ${action.folder}\\${action.environment}. Close this tab.` : `${text}: done.`, ...steps?.length ? { steps } : {} }
-      : { tone: 'error', text: failed.message, ...failed.code ? { code: failed.code } : {}, ...steps?.length ? { steps } : {} }
+    const partialCloneTarget = failed && action.verb === 'cloneEnvironment' && steps?.[0]?.status === 'done'
+      ? { folder: action.targetFolder, environment: action.targetEnvironment }
+      : undefined
+    const toastMessage = !failed
+      ? (deletedSelf ? `Deleted environment ${action.folder}\\${action.environment}. Close this tab.` : `${text}: done.`)
+      : failed.message
+    const keepChipNotice = (steps?.length ?? 0) > 1 || !!partialCloneTarget
+    const chipNotice: CatalogWriteNotice | undefined = keepChipNotice
+      ? {
+          tone: !failed ? 'success' : 'error',
+          text: toastMessage,
+          ...failed?.code ? { code: failed.code } : {},
+          ...steps?.length ? { steps } : {},
+          ...partialCloneTarget ? { partialCloneTarget } : {}
+        }
+      : undefined
     this.editCatalog(id, editor => ({
       ...editor,
       writing: undefined,
-      notice
+      notice: chipNotice
     }))
     this.options.notify?.({
-      severity: !failed ? 'success' : 'error',
+      severity: !failed ? 'success' : failed.code === 'CANCELLED' ? 'warning' : 'error',
       key: 'ssis.catalog.action',
-      message: notice.text
+      message: toastMessage
     })
+    if (explorerRefreshVerbs.has(action.verb) && (!failed || partialCloneTarget)) {
+      try { this.options.refreshExplorer?.(state.connectionId, action.verb as ExplorerRefreshVerb) } catch (failure) { onUnexpectedError(failure) }
+    }
     if (deletedSelf) {
       // Do not re-describe the environment we just deleted (that would surface a red NOT_FOUND error).
       this.patch(id, { gone: true, error: undefined })
@@ -398,22 +461,35 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     }
   }
   private closed(id: string): void {
-    const requestId = this.requests.get(id)
-    this.requests.delete(id)
-    if (requestId) this.cancel([requestId])
+    const toCancel: string[] = []
+    const readId = this.requests.get(id)
+    if (readId) { this.requests.delete(id); toCancel.push(readId) }
+    const writeId = this.requests.get(writeRequestKey(id))
+    if (writeId) { this.requests.delete(writeRequestKey(id)); toCancel.push(writeId) }
+    if (toCancel.length > 0) this.cancel(toCancel)
     this.targetBindings.forget(id)
     const { [id]: _closed, ...rest } = this.getSnapshot().documents
     this.publish({ documents: rest })
   }
 
-  /** Disconnect cancels reads and keeps the last model. Only an exact-target document update can reattach it. */
+  /** Disconnect cancels reads and writes and keeps the last model. Only an exact-target document update can reattach it. */
   private connectionsChanged(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
       const disconnected = !this.live(state.connectionId) || !this.targetBindings.matchesConnection(state.id, state.connectionId) || this.options.documents.get(state.id)?.connectionId !== state.connectionId
-      if (disconnected && this.requests.has(state.id)) {
-        this.cancel([this.requests.get(state.id)!])
-        this.requests.delete(state.id)
-        this.patch(state.id, { loading: false })
+      if (disconnected) {
+        const toCancel: string[] = []
+        const readId = this.requests.get(state.id)
+        if (readId) { this.requests.delete(state.id); toCancel.push(readId) }
+        const writeKey = writeRequestKey(state.id)
+        const writeId = this.requests.get(writeKey)
+        if (writeId) { this.requests.delete(writeKey); toCancel.push(writeId) }
+        if (toCancel.length > 0) this.cancel(toCancel)
+        if (readId || writeId) {
+          this.patch(state.id, {
+            ...readId ? { loading: false } : {},
+            ...writeId && state.catalogEditor ? { catalogEditor: { ...state.catalogEditor, writing: undefined } } : {}
+          })
+        }
       }
       if (state.disconnected !== disconnected) this.patch(state.id, { disconnected })
     }
@@ -422,20 +498,38 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
   private documentsChanged(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
       const connectionId = this.options.documents.get(state.id)?.connectionId
+      const cancelDocRequests = (): { readonly read: boolean; readonly write: boolean } => {
+        const toCancel: string[] = []
+        const readId = this.requests.get(state.id)
+        if (readId) { this.requests.delete(state.id); toCancel.push(readId) }
+        const writeKey = writeRequestKey(state.id)
+        const writeId = this.requests.get(writeKey)
+        if (writeId) { this.requests.delete(writeKey); toCancel.push(writeId) }
+        if (toCancel.length > 0) this.cancel(toCancel)
+        return { read: !!readId, write: !!writeId }
+      }
       if (connectionId === undefined || !this.targetBindings.matchesConnection(state.id, connectionId) || connectionId === state.connectionId) {
         if ((connectionId === undefined || !this.targetBindings.matchesConnection(state.id, connectionId)) && !state.disconnected) {
-          const requestId = this.requests.get(state.id)
-          if (requestId) { this.requests.delete(state.id); this.cancel([requestId]) }
-          this.patch(state.id, { disconnected: true, loading: false })
+          const cancelled = cancelDocRequests()
+          this.patch(state.id, {
+            disconnected: true,
+            loading: false,
+            ...cancelled.write && state.catalogEditor ? { catalogEditor: { ...state.catalogEditor, writing: undefined } } : {}
+          })
         }
         if (connectionId === state.connectionId && this.targetBindings.matchesConnection(state.id, connectionId) && this.live(connectionId) && state.disconnected) this.patch(state.id, { disconnected: false })
         continue
       }
-      const requestId = this.requests.get(state.id)
-      if (requestId) { this.requests.delete(state.id); this.cancel([requestId]) }
+      const cancelled = cancelDocRequests()
       const connection = this.live(connectionId)
       // The header names the connection it now reads on.
-      this.patch(state.id, { connectionId, loading: false, disconnected: !connection, ...connection ? { serverLabel: connection.displayName || connection.server } : {} })
+      this.patch(state.id, {
+        connectionId,
+        loading: false,
+        disconnected: !connection,
+        ...cancelled.write && state.catalogEditor ? { catalogEditor: { ...state.catalogEditor, writing: undefined } } : {},
+        ...connection ? { serverLabel: connection.displayName || connection.server } : {}
+      })
       this.refresh(state.id)
     }
   }

@@ -17,10 +17,20 @@ import {
 } from '../src/shared/ssis/presets'
 import { buildSsisCatalogActionScript } from '../src/shared/ssis/environment-script'
 import { parameterOverrideKey, sensitiveScriptHeader, sensitiveValuePlaceholder } from '../src/shared/ssis/execute-script'
-import { ssisExecuteSchema, type SsisPackageExecuteModel, type SsisParameter } from '../src/shared/ssis/schema'
+import {
+  cloneEnvironmentMaxPayloadBytes,
+  estimateCloneEnvironmentBytes,
+  ssisExecuteSchema,
+  type SsisPackageExecuteModel,
+  type SsisParameter
+} from '../src/shared/ssis/schema'
+import { SsisPropertiesService } from '../src/renderer/src/ssis/SsisPropertiesService'
+import { CatalogPropertiesService } from '../src/renderer/src/ssis/CatalogPropertiesService'
+import { menuForTarget } from '../src/renderer/src/menus/targets'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import SsisExecutePackageView from '../src/renderer/src/ssis/SsisExecutePackage'
+import { deferred } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const tempDirs: string[] = []
@@ -126,6 +136,21 @@ describe('SSIS Execute Package preset secret scrubbing', () => {
     expect(isSensitivePropertyPath('\\Package.Variables[User::DbPassword].Properties[Value]')).toBe(true)
     expect(isSensitivePropertyPath('\\Package.Connections[Db].Properties[Password]')).toBe(true)
     expect(isSensitivePropertyPath('\\Package\\DFT.Properties[DefaultBufferMaxRows]')).toBe(false)
+  })
+
+  it('guards SECRET_URL_USERINFO_REGEX against quadratic backtracking on long scheme-like runs (<1 ms for 4,000 chars)', () => {
+    const hostile = 'a'.repeat(4000)
+    // Warm up JIT once, then time 10 runs and verify average is well under 1 ms.
+    expect(containsSecretToken(hostile)).toBe(false)
+    const start = performance.now()
+    for (let i = 0; i < 10; i++) {
+      expect(containsSecretToken(hostile)).toBe(false)
+    }
+    const avgMs = (performance.now() - start) / 10
+    expect(avgMs).toBeLessThan(1)
+    // Real URL userinfo still matches cleanly (even after punctuation/whitespace).
+    expect(containsSecretToken('endpoint=https://svc:Pass123@api.contoso.com/v1')).toBe(true)
+    expect(containsSecretToken('sqlserver+tcp://sa:StrongPass@sql01:1433')).toBe(true)
   })
 
   it('never persists sensitive values and scrubs secret tokens across both overrides (including CM.*) and propertyOverrides', () => {
@@ -387,13 +412,13 @@ describe('Execute Package UI & service preset workflow', () => {
     expect(afterLoad.pendingPresetPropertySecretIds).toHaveLength(1)
     expect(fixture.ssisExecute.canExecute(docId)).toBe(false)
 
-    // Render view: Presets trigger beside Environment + inline missing-secret prompt + Secret required badge.
+    // Render view: Presets trigger beside Environment + zero-shift status chip for missing preset secrets + Secret required badge.
     const markup = renderToStaticMarkup(createElement(
       WorkbenchProvider,
       { workbench: fixture as unknown as Workbench, children: createElement(SsisExecutePackageView, { documentId: docId }) }
     ))
     expect(markup).toContain('Presets: Nightly Batch')
-    expect(markup).toContain('Loaded preset omitted 3 sensitive or secret-bearing values')
+    expect(markup).toContain('3 preset secrets needed')
     expect(markup).toContain('Secret required')
 
     // Supply all 3 missing secrets -> canExecute turns true!
@@ -461,6 +486,61 @@ describe('Execute Package UI & service preset workflow', () => {
       severity: 'error',
       message: 'Preset store quota exceeded.'
     })
+
+    // Loading a preset whose environment reference and customized logging level no longer exist warns explicitly and runs reconcileDraft.
+    const missingEnvPreset: SsisExecutePreset = {
+      id: randomUUID(),
+      name: 'Removed Env Preset',
+      folder: model.folder,
+      project: model.project,
+      package: model.name,
+      updatedAt: new Date().toISOString(),
+      useEnvironment: true,
+      environmentFolder: 'DeletedFolder',
+      environment: 'DeletedEnv',
+      use32bit: false,
+      runInScaleOut: false,
+      useAnyWorker: true,
+      retryCount: 0,
+      loggingLevel: 100,
+      customizedLoggingLevel: 'DeletedCustomLevel',
+      dumpOnError: false,
+      dumpOnEvent: false,
+      openLiveMonitor: true,
+      overrides: {},
+      sensitiveOverrides: [],
+      strippedSecretOverrides: [],
+      propertyOverrides: []
+    }
+    stored.push(missingEnvPreset)
+    await fixture.ssisExecute.loadPresets(docId)
+    fixture.ssisExecute.applyPreset(docId, missingEnvPreset.id)
+    const afterMissingEnv = fixture.ssisExecute.get(docId)!
+    expect(afterMissingEnv.draft.useEnvironment).toBe(false)
+    expect(afterMissingEnv.draft.referenceId).toBeNull()
+    expect(afterMissingEnv.droppedPresetEnvironment).toBe('DeletedFolder\\DeletedEnv')
+    // reconcileDraft reset the missing customizedLoggingLevel to the model's first valid customized level ('AuditOnly').
+    expect(afterMissingEnv.draft.customizedLoggingLevel).toBe('AuditOnly')
+    expect(afterMissingEnv.presetNotice?.tone).toBe('warning')
+    expect(afterMissingEnv.presetNotice?.text).toContain('DeletedFolder\\DeletedEnv')
+    expect(afterMissingEnv.presetNotice?.text).toContain('was not found on this project and was cleared')
+    expect(afterMissingEnv.presetNotice?.text).toContain('DeletedCustomLevel')
+    expect(fixture.notifications.getSnapshot().visible.at(-1)).toMatchObject({
+      severity: 'warning'
+    })
+
+    // When the server has NO customized logging levels configured at all, loading a preset with loggingLevel=100 still warns explicitly.
+    fixture.api.describeSsis.mockResolvedValueOnce({
+      ok: true,
+      value: { model: { ...model, customizedLoggingLevels: [] }, elapsedMs: 1 }
+    })
+    fixture.ssisExecute.refresh(docId)
+    await settled()
+    fixture.ssisExecute.applyPreset(docId, missingEnvPreset.id)
+    const afterNoCustomLevels = fixture.ssisExecute.get(docId)!
+    expect(afterNoCustomLevels.presetNotice?.tone).toBe('warning')
+    expect(afterNoCustomLevels.presetNotice?.text).toContain('DeletedCustomLevel')
+    expect(afterNoCustomLevels.presetNotice?.text).toContain('no customized logging levels are configured')
   })
 })
 
@@ -546,6 +626,52 @@ describe('SSISDB Environment, Clone, and Parameter Binding scripts & schemas', (
     })
     expect(clearParam).toContain('[SSISDB].[catalog].[clear_object_parameter_value]')
     expect(clearParam).toContain('@object_name = NULL')
+
+    // DateTime uses datetime2(7) (handles 7-digit fractions without Msg 241), and Decimal/Double strip thousands commas like ConvertVariant.
+    const dateScript = buildSsisCatalogActionScript({
+      verb: 'createEnvironmentVariable',
+      folder: 'Finance',
+      environment: 'Prod',
+      variableName: 'Cutoff',
+      dataType: 'DateTime',
+      sensitive: false,
+      value: '2026-06-15T08:30:00.1234567'
+    })
+    expect(dateScript).toContain("DECLARE @var_value datetime2(7) = N'2026-06-15T08:30:00.1234567';")
+
+    const decScript = buildSsisCatalogActionScript({
+      verb: 'setEnvironmentVariableValue',
+      folder: 'Finance',
+      environment: 'Prod',
+      variableName: 'Budget',
+      dataType: 'Decimal',
+      value: '1,234.5'
+    })
+    expect(decScript).toContain('DECLARE @var_value decimal(38, 1) = 1234.5;')
+
+    const dblScript = buildSsisCatalogActionScript({
+      verb: 'setEnvironmentVariableValue',
+      folder: 'Finance',
+      environment: 'Prod',
+      variableName: 'Rate',
+      dataType: 'Double',
+      value: '1,234.5e2'
+    })
+    expect(dblScript).toContain('DECLARE @var_value float = 1234.5e2;')
+
+    // Payload estimator flags 512 x 4,000-char 3-byte UTF-8 values (>6 MB) above the 4 MiB frame ceiling.
+    const bigValue = '€'.repeat(4000)
+    const hugeClone = {
+      targetFolder: 'Finance',
+      targetEnvironment: 'HugeCopy',
+      variables: Array.from({ length: 512 }, (_, idx) => ({
+        name: `Var${idx}`,
+        dataType: 'String' as const,
+        sensitive: false,
+        value: bigValue
+      }))
+    }
+    expect(estimateCloneEnvironmentBytes(hugeClone)).toBeGreaterThan(cloneEnvironmentMaxPayloadBytes)
   })
 
   it('validates all 10 new ssis.execute verbs in ssisExecuteSchema and preserves Azure-SSIS IR guard in SsisPropertiesService', async () => {
@@ -675,5 +801,249 @@ describe('SSISDB Environment, Clone, and Parameter Binding scripts & schemas', (
     expect(fixture.api.describeSsis.mock.calls.length).toBe(describeCallsBeforeDelete)
     expect(fixture.ssisProperties.get(azureId)?.gone).toBe(true)
     expect(fixture.ssisProperties.get(azureId)?.error).toBeUndefined()
+  })
+
+  it('refreshes Object Explorer on folder/environment writes, cancels in-flight writes on Stop/close/dispose, and exposes New Folder from the catalog node', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    const refreshed: [string, string][] = []
+    fixture.ssisProperties.dispose()
+    const svc = new SsisPropertiesService({
+      api: fixture.api,
+      documents: fixture.documents,
+      files: fixture.files,
+      connections: fixture.connections,
+      notify: toast => { fixture.notifications.notify(toast) },
+      refreshExplorer: (connectionId, verb) => { refreshed.push([connectionId, verb]) }
+    })
+    cleanups.push(() => svc.dispose())
+
+    fixture.connect(connectionInfo('c1'))
+    const envModel = {
+      view: 'environment' as const,
+      id: 1,
+      folder: 'Finance',
+      name: 'Prod',
+      createdBy: 'CONTOSO\\etl',
+      created: '2026-10-21T14:05:06+00:00',
+      variables: [{ name: 'Port', type: 'Int32', sensitive: false, value: '1433' }],
+      truncated: false
+    }
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: envModel, elapsedMs: 1 } })
+    const docId = svc.open({
+      id: 1,
+      connectionId: 'c1',
+      kind: 'ssisEnvironment',
+      label: 'Prod',
+      ref: { type: 'object', object: { kind: 'ssisEnvironment', ssisFolder: 'Finance', name: 'Prod' } },
+      lost: false
+    })
+    await settled()
+
+    // 1. Refresh callback fires on createFolder, createEnvironment, cloneEnvironment, deleteEnvironment.
+    for (const [verb, action] of [
+      ['createFolder', { verb: 'createFolder' as const, folder: 'Ops' }],
+      ['createEnvironment', { verb: 'createEnvironment' as const, folder: 'Finance', environment: 'QA' }],
+      ['cloneEnvironment', { verb: 'cloneEnvironment' as const, targetFolder: 'Finance', targetEnvironment: 'Stage', variables: [] }],
+      ['deleteEnvironment', { verb: 'deleteEnvironment' as const, folder: 'Finance', environment: 'QA' }]
+    ] as const) {
+      fixture.api.executeSsis.mockResolvedValueOnce({ ok: true, value: { steps: [{ status: 'done', title: verb }], elapsedMs: 2 } })
+      await svc.runCatalogAction(docId, action, verb)
+      await settled()
+    }
+    expect(refreshed).toEqual([
+      ['c1', 'createFolder'],
+      ['c1', 'createEnvironment'],
+      ['c1', 'cloneEnvironment'],
+      ['c1', 'deleteEnvironment']
+    ])
+
+    // 2. Partial clone failure records partialCloneTarget and triggers explorer refresh.
+    fixture.api.executeSsis.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        steps: [
+          { status: 'done', title: 'Create environment PartialCopy' },
+          { status: 'failed', title: 'Create variable Bad', message: 'Failed' }
+        ],
+        elapsedMs: 4,
+        error: { code: 'SQL_ERROR', message: 'Failed at step 2', retryable: true }
+      }
+    })
+    await svc.runCatalogAction(docId, {
+      verb: 'cloneEnvironment',
+      targetFolder: 'Finance',
+      targetEnvironment: 'PartialCopy',
+      variables: [{ name: 'Bad', dataType: 'String', sensitive: false, value: 'x' }]
+    }, 'Clone environment')
+    await settled()
+    expect(svc.get(docId)?.catalogEditor?.notice?.partialCloneTarget).toEqual({ folder: 'Finance', environment: 'PartialCopy' })
+    expect(refreshed.at(-1)).toEqual(['c1', 'cloneEnvironment'])
+
+    // 3. In-flight catalog write can be stopped via stopCatalogAction (calls cancelSsis) and tab close cancels an in-flight write too.
+    const inflight1 = deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>()
+    fixture.api.executeSsis.mockReturnValueOnce(inflight1.promise)
+    const run1 = svc.runCatalogAction(docId, {
+      verb: 'cloneEnvironment',
+      targetFolder: 'Finance',
+      targetEnvironment: 'SlowCopy',
+      variables: []
+    }, 'Clone environment')
+    expect(svc.canStopCatalogAction(docId)).toBe(true)
+    const reqId1 = svc.get(docId)!.catalogEditor!.writing!.requestId
+    svc.stopCatalogAction(docId)
+    expect(fixture.api.cancelSsis).toHaveBeenCalledWith([reqId1])
+    inflight1.resolve({ ok: true, value: { steps: [{ status: 'cancelled', title: 'Create environment SlowCopy' }], elapsedMs: 1, error: { code: 'CANCELLED', message: 'Cancelled', retryable: true } } })
+    await run1
+    await settled()
+
+    const inflight2 = deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>()
+    fixture.api.executeSsis.mockReturnValueOnce(inflight2.promise)
+    void svc.runCatalogAction(docId, {
+      verb: 'cloneEnvironment',
+      targetFolder: 'Finance',
+      targetEnvironment: 'CloseCopy',
+      variables: []
+    }, 'Clone environment')
+    const reqId2 = svc.get(docId)!.catalogEditor!.writing!.requestId
+    fixture.documents.close(docId)
+    expect(fixture.api.cancelSsis).toHaveBeenCalledWith([reqId2])
+    inflight2.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+
+    // 3b. dispose() also cancels an in-flight write:<id> via cancelSsis.
+    const docId2 = svc.open({
+      id: 2,
+      connectionId: 'c1',
+      kind: 'ssisEnvironment',
+      label: 'Prod',
+      ref: { type: 'object', object: { kind: 'ssisEnvironment', ssisFolder: 'Finance', name: 'Prod' } },
+      lost: false
+    })
+    await settled()
+    const inflight3 = deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>()
+    fixture.api.executeSsis.mockReturnValueOnce(inflight3.promise)
+    void svc.runCatalogAction(docId2, {
+      verb: 'cloneEnvironment',
+      targetFolder: 'Finance',
+      targetEnvironment: 'DisposeCopy',
+      variables: []
+    }, 'Clone environment')
+    const reqId3 = svc.get(docId2)!.catalogEditor!.writing!.requestId
+    svc.dispose()
+    expect(fixture.api.cancelSsis).toHaveBeenCalledWith([reqId3])
+    inflight3.resolve({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+
+    // 4. Context menus expose New Folder… on ssisCatalog (0 folders!), New Environment… on ssisFolder & ssisEnvironments,
+    // Clone Environment… on ssisEnvironment, and Edit Parameter Binding… on ssisProject & ssisPackage.
+    const catalogMenu = fixture.menus.resolve(menuForTarget.explorer, {
+      kind: 'explorer',
+      node: { id: 10, connectionId: 'c1', lost: false, kind: 'ssisCatalog', label: 'SSISDB', ref: { type: 'object', object: { kind: 'ssisCatalog', name: 'SSISDB' } } }
+    })
+    expect(catalogMenu.some(item => item.kind === 'command' && item.id === 'ssis.newFolder' && item.enabled)).toBe(true)
+
+    const envsFolderMenu = fixture.menus.resolve(menuForTarget.explorer, {
+      kind: 'explorer',
+      node: { id: 11, connectionId: 'c1', lost: false, kind: 'folder', folder: 'ssisEnvironments', label: 'Environments', ref: { type: 'folder', owner: { kind: 'ssisFolder', name: 'Finance' }, folder: 'ssisEnvironments' } }
+    })
+    expect(envsFolderMenu.some(item => item.kind === 'command' && item.id === 'ssis.newEnvironment' && item.enabled)).toBe(true)
+
+    const envMenu = fixture.menus.resolve(menuForTarget.explorer, {
+      kind: 'explorer',
+      node: { id: 12, connectionId: 'c1', lost: false, kind: 'ssisEnvironment', label: 'Prod', ref: { type: 'object', object: { kind: 'ssisEnvironment', ssisFolder: 'Finance', name: 'Prod' } } }
+    })
+    expect(envMenu.some(item => item.kind === 'command' && item.id === 'ssis.cloneEnvironment' && item.enabled)).toBe(true)
+
+    const projMenu = fixture.menus.resolve(menuForTarget.explorer, {
+      kind: 'explorer',
+      node: { id: 13, connectionId: 'c1', lost: false, kind: 'ssisProject', label: 'Warehouse', ref: { type: 'object', object: { kind: 'ssisProject', ssisFolder: 'Finance', name: 'Warehouse' } } }
+    })
+    expect(projMenu.some(item => item.kind === 'command' && item.id === 'ssis.editParameterBinding' && item.enabled)).toBe(true)
+
+    // Executing ssis.newFolder on the ssisCatalog node opens Catalog Properties with its New Folder panel active.
+    await fixture.commands.execute('ssis.newFolder', {
+      target: {
+        kind: 'explorer',
+        node: { id: 10, connectionId: 'c1', lost: false, kind: 'ssisCatalog', label: 'SSISDB', ref: { type: 'object', object: { kind: 'ssisCatalog', name: 'SSISDB' } } }
+      }
+    }, 'menu')
+    const catalogDocs = Object.values(fixture.ssisCatalogProperties.getSnapshot().documents)
+    expect(catalogDocs).toHaveLength(1)
+    expect(catalogDocs[0].creatingFolder).toBe(true)
+  })
+
+  it('cancels CatalogPropertiesService.createFolder on disconnect and retarget and ignores late replies', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.ssisCatalogProperties.dispose()
+    const catRefreshed: string[] = []
+    const catToasts: string[] = []
+    const catSvc = new CatalogPropertiesService({
+      api: fixture.api,
+      documents: fixture.documents,
+      files: fixture.files,
+      connections: fixture.connections,
+      targetIdOf: () => 'same-server',
+      notify: toast => { catToasts.push(toast.message) },
+      refreshExplorer: connectionId => { catRefreshed.push(connectionId) }
+    })
+    cleanups.push(() => catSvc.dispose())
+    fixture.api.describeSsis.mockResolvedValue({
+      ok: true,
+      value: {
+        model: {
+          view: 'catalog' as const,
+          name: 'SSISDB',
+          profile: {
+            band: 17, cloud: false, hostPlatform: 'Windows' as const, auth: 'integrated' as const, rcsi: false,
+            features: { customizedLoggingLevels: true, scaleOut: true, eventMessageGuid: true, executedCount: true, operationLogSize: true, checkSchemaVersion: true },
+            roles: { sysadmin: true, admin: true, ssisAdmin: false, ssisLogreader: false }
+          },
+          folders: 0,
+          properties: [{ name: 'RETENTION_WINDOW', value: '365' }],
+          truncated: false
+        },
+        revision: 'a'.repeat(64),
+        elapsedMs: 1
+      }
+    })
+    fixture.connect(connectionInfo('c1'))
+    const catNode = { id: 10, connectionId: 'c1', lost: false, kind: 'ssisCatalog' as const, label: 'SSISDB', ref: { type: 'object' as const, object: { kind: 'ssisCatalog' as const, name: 'SSISDB' } } }
+    const catDocId = catSvc.openNewFolder(catNode)
+    await settled()
+
+    // Disconnect while createFolder is in flight -> cancels folder:<id>, clears creatingFolderBusy, ignores late reply.
+    const catInflight1 = deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>()
+    fixture.api.executeSsis.mockReturnValueOnce(catInflight1.promise)
+    const createPromise1 = catSvc.createFolder(catDocId, 'FirstFolder')
+    expect(catSvc.get(catDocId)?.creatingFolderBusy).toBe(true)
+    const folderReqId1 = fixture.api.executeSsis.mock.calls.at(-1)![0].requestId
+    fixture.connections.remove('c1')
+    expect(fixture.api.cancelSsis).toHaveBeenCalledWith([folderReqId1])
+    expect(catSvc.get(catDocId)?.creatingFolderBusy).toBeUndefined()
+    catInflight1.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Create the folder' }], elapsedMs: 2 } })
+    expect(await createPromise1).toBe(false)
+    expect(catRefreshed).toEqual([])
+    expect(catToasts).toEqual([])
+
+    // Reconnect on c2 and retarget to c3 while a second createFolder is in flight -> cancels folder:<id>, clears creatingFolderBusy, ignores late reply.
+    fixture.connect(connectionInfo('c2'))
+    fixture.documents.update(catDocId, { connectionId: 'c2' })
+    await settled()
+    catSvc.setCreatingFolder(catDocId, true)
+    const catInflight2 = deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>()
+    fixture.api.executeSsis.mockReturnValueOnce(catInflight2.promise)
+    const createPromise2 = catSvc.createFolder(catDocId, 'RetargetFolder')
+    expect(catSvc.get(catDocId)?.creatingFolderBusy).toBe(true)
+    const folderReqId2 = fixture.api.executeSsis.mock.calls.at(-1)![0].requestId
+    fixture.connect(connectionInfo('c3'))
+    fixture.documents.update(catDocId, { connectionId: 'c3' })
+    expect(fixture.api.cancelSsis).toHaveBeenCalledWith([folderReqId2])
+    expect(catSvc.get(catDocId)?.creatingFolderBusy).toBeUndefined()
+    catInflight2.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Create the folder' }], elapsedMs: 2 } })
+    expect(await createPromise2).toBe(false)
+    expect(catRefreshed).toEqual([])
+    expect(catToasts).toEqual([])
   })
 })

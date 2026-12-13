@@ -655,19 +655,44 @@ internal static class SsisActionChecks
                 "Azure-SSIS IR guard blocks box SQL logins before connecting and allows EngineEdition 5 & 8 for " + act.Verb);
         }
 
-        // CatalogWriteError maps duplicate/missing/permission SSISDB numbers cleanly (including cloneEnvironment active variable names) and preserves 27123 for WINDOWS_AUTH_REQUIRED.
-        var cloneDupVarErr = service.CatalogWriteError(new("cloneEnvironment", TargetFolder: "TargetF", TargetEnvironment: "TargetE"), 27166, activeVariableName: "ApiKey");
+        // CatalogWriteError maps real SSISDB error numbers (per sys.messages 1033) cleanly including clone target/variable names, drops wrong numbers (27166, 27181, 27184), and preserves 27123 for WINDOWS_AUTH_REQUIRED.
+        var cloneDupVarErr = service.CatalogWriteError(new("cloneEnvironment", TargetFolder: "TargetF", TargetEnvironment: "TargetE"), 27173, activeVariableName: "ApiKey");
         var cloneMissingEnvErr = service.CatalogWriteError(new("cloneEnvironment", TargetFolder: "TargetF", TargetEnvironment: "TargetE"), 27182);
+        var missingFolderErr = service.CatalogWriteError(new("createEnvironment", Folder: "MissingF", Environment: "E"), 27104);
+        var missingVarErr = service.CatalogWriteError(new("deleteEnvironmentVariable", Folder: "F", Environment: "E", VariableName: "GoneVar"), 27183);
+        var missingParamErr = service.CatalogWriteError(new("setObjectParameterValue", Folder: "F", Project: "Proj", ParameterName: "BatchSize"), 27176);
+        var missingProjErr = service.CatalogWriteError(new("setObjectParameterValue", Folder: "F", Project: "Proj"), 27194);
         check(service.CatalogWriteError(new("createFolder", Folder: "F"), 27190)?.Code == "ALREADY_EXISTS"
-            && service.CatalogWriteError(new("createEnvironment", Folder: "F", Environment: "E"), 27181)?.Code == "ALREADY_EXISTS"
-            && service.CatalogWriteError(new("createEnvironmentVariable", Folder: "F", Environment: "E", VariableName: "V"), 27166)?.Code == "ALREADY_EXISTS"
+            && service.CatalogWriteError(new("createEnvironment", Folder: "F", Environment: "E"), 27157) is { Code: "ALREADY_EXISTS" } dupEnv1 && dupEnv1.Message.Contains("E", StringComparison.Ordinal)
+            && service.CatalogWriteError(new("createEnvironment", Folder: "F", Environment: "E"), 27177) is { Code: "ALREADY_EXISTS" }
+            && service.CatalogWriteError(new("createEnvironmentVariable", Folder: "F", Environment: "E", VariableName: "V"), 27173)?.Code == "ALREADY_EXISTS"
             && cloneDupVarErr is { Code: "ALREADY_EXISTS" } && cloneDupVarErr.Message.Contains("ApiKey", StringComparison.Ordinal) && cloneDupVarErr.Message.Contains("TargetE", StringComparison.Ordinal)
             && cloneMissingEnvErr is { Code: "NOT_FOUND" } && cloneMissingEnvErr.Message.Contains("TargetE", StringComparison.Ordinal) && cloneMissingEnvErr.Message.Contains("TargetF", StringComparison.Ordinal)
+            && missingFolderErr is { Code: "NOT_FOUND" } && missingFolderErr.Message.Contains("Folder", StringComparison.Ordinal) && missingFolderErr.Message.Contains("MissingF", StringComparison.Ordinal)
             && service.CatalogWriteError(new("deleteEnvironment", Folder: "F", Environment: "E"), 27182)?.Code == "NOT_FOUND"
-            && service.CatalogWriteError(new("deleteEnvironmentVariable", Folder: "F", Environment: "E", VariableName: "V"), 27176)?.Code == "NOT_FOUND"
-            && service.CatalogWriteError(new("setObjectParameterValue", Folder: "F", Project: "P"), 27194)?.Code == "PERMISSION_DENIED"
+            && missingVarErr is { Code: "NOT_FOUND" } && missingVarErr.Message.Contains("Variable", StringComparison.Ordinal) && missingVarErr.Message.Contains("GoneVar", StringComparison.Ordinal)
+            && missingParamErr is { Code: "NOT_FOUND" } && missingParamErr.Message.Contains("Parameter", StringComparison.Ordinal) && missingParamErr.Message.Contains("BatchSize", StringComparison.Ordinal) && !missingParamErr.Message.Contains("Variable", StringComparison.Ordinal)
+            && service.CatalogWriteError(new("setObjectParameterValue", Folder: "F", Project: "Proj"), 27109)?.Code == "NOT_FOUND"
+            && missingProjErr is { Code: "NOT_FOUND" } && missingProjErr.Message.Contains("Project", StringComparison.Ordinal) && missingProjErr.Message.Contains("Proj", StringComparison.Ordinal)
+            && service.CatalogWriteError(new("createEnvironment", Folder: "F", Environment: "E"), 27181) is null
+            && service.CatalogWriteError(new("createEnvironmentVariable", Folder: "F", Environment: "E", VariableName: "V"), 27166) is null
+            && service.CatalogWriteError(new("createEnvironment", Folder: "F", Environment: "E"), 27184) is null
             && service.CatalogWriteError(new("createFolder", Folder: "F"), 27123) is null,
-            "CatalogWriteError maps SSISDB conflict/missing/permission error numbers cleanly including clone target/variable names without overriding 27123");
+            "CatalogWriteError maps real SSISDB error numbers (27190, 27157/27177, 27173, 27104, 27182, 27183, 27176 as parameter, 27109/27194 as project), drops wrong 27166/27181/27184, and preserves 27123");
+
+        // Completed() caps long step summaries on a late 512-step clone failure while preserving every entry in steps[].
+        var longPlan = Enumerable.Range(0, 512)
+            .Select(i => (Title: "Create variable " + new string('v', 80) + "_" + i, Run: (Func<Task>)(() => i == 511 ? throw new InvalidOperationException("late-fail") : Task.CompletedTask)))
+            .ToList();
+        var longResult = await service.RunStepsAsync(null, longPlan, _ => Task.FromResult<SsisError?>(null), "clone the environment", "", CancellationToken.None);
+        check(longResult.Steps.Count == 512
+            && longResult.Steps.Count(s => s.Status == "done") == 511
+            && longResult.Steps[511].Status == "failed"
+            && longResult.Error is { Code: "BACKEND_ERROR" }
+            && longResult.Error.Message.Contains("Completed 511 steps before the failure", StringComparison.Ordinal)
+            && longResult.Error.Message.Contains("+506 more", StringComparison.Ordinal)
+            && longResult.Error.Message.Length < 1024,
+            "RunStepsAsync Completed() caps the summary error message for large multi-step failures while keeping all 512 steps in steps[]: len=" + longResult.Error?.Message.Length);
     }
 
     /// <summary>Offline checks for Execute Package created-execution outcome reporting and unexpected-exception hardening

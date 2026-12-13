@@ -10,6 +10,7 @@ import {
 } from '../../../shared/ssis/catalog-properties.ts'
 import type { SsisCatalogModel } from '../../../shared/ssis/schema.ts'
 import { onUnexpectedError } from '../core/errors'
+import type { ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { initialFrameState, type FrameState } from '../kit/document-frame'
@@ -48,6 +49,8 @@ export interface CatalogPropertiesState {
   readonly edits: number
   readonly frame: FrameState
   readonly scriptNotice?: string
+  readonly creatingFolder?: boolean
+  readonly creatingFolderBusy?: boolean
 }
 export interface CatalogPropertiesSnapshot { readonly documents: Readonly<Record<string, CatalogPropertiesState>> }
 
@@ -58,6 +61,8 @@ export interface CatalogPropertiesServiceOptions extends CustomDocumentTargetOpt
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly focus?: (id: string) => void
   readonly focusEditor?: () => void
+  readonly notify?: (toast: ToastInput) => void
+  readonly refreshExplorer?: (connectionId: string) => void
   readonly newId?: () => string
 }
 
@@ -120,6 +125,50 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
     })
     void this.describe(document.id)
     return document.id
+  }
+
+  /** Opens Catalog Properties on the SSISDB node with its New Folder panel active (supports creating the first folder in an empty catalog). */
+  openNewFolder(node: ExplorerMenuNode): string {
+    const id = this.open(node)
+    this.setCreatingFolder(id, true)
+    return id
+  }
+
+  setCreatingFolder(id: string, open: boolean): void {
+    const state = this.get(id)
+    if (!state) return
+    const frame = open && state.frame.section !== 'general' ? { ...state.frame, section: 'general' } : state.frame
+    this.patch(id, { creatingFolder: open || undefined, frame })
+  }
+
+  async createFolder(id: string, folderName: string): Promise<boolean> {
+    const state = this.get(id)
+    const trimmed = folderName.trim()
+    if (!state || !trimmed || state.creatingFolderBusy || state.disconnected || !this.live(state.connectionId) || this.readOnly(id)) return false
+    const requestId = this.newId()
+    const key = `folder:${id}`
+    this.requests.set(key, requestId)
+    this.patch(id, { creatingFolderBusy: true })
+    let result: Awaited<ReturnType<VariaApi['executeSsis']>>
+    try {
+      result = await this.options.api.executeSsis({ connectionId: state.connectionId, requestId, action: { verb: 'createFolder', folder: trimmed } })
+    } catch (failure) {
+      result = { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' }
+    }
+    if (this.disposed || this.requests.get(key) !== requestId) return false
+    this.requests.delete(key)
+    if (!this.get(id)) return false
+    const failed = result.ok ? result.value.error : { code: result.code ?? 'BACKEND_ERROR', message: result.error }
+    if (failed) {
+      this.patch(id, { creatingFolderBusy: undefined })
+      this.options.notify?.({ severity: 'error', key: 'ssis.catalog.action', message: failed.message })
+      return false
+    }
+    this.patch(id, { creatingFolderBusy: undefined, creatingFolder: undefined })
+    this.options.notify?.({ severity: 'success', key: 'ssis.catalog.action', message: `Create folder ${trimmed}: done.` })
+    try { this.options.refreshExplorer?.(state.connectionId) } catch (failure) { onUnexpectedError(failure) }
+    if (this.canRefresh(id)) this.refresh(id)
+    return true
   }
 
   /** Why the document cannot change the properties (shown in its banner), if it cannot. */
@@ -278,9 +327,12 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    const toCancel: string[] = []
     const requestId = this.requests.get(id)
-    this.requests.delete(id)
-    if (requestId) this.cancel([requestId])
+    if (requestId) { this.requests.delete(id); toCancel.push(requestId) }
+    const folderId = this.requests.get(`folder:${id}`)
+    if (folderId) { this.requests.delete(`folder:${id}`); toCancel.push(folderId) }
+    if (toCancel.length) this.cancel(toCancel)
     this.targetBindings.forget(id)
     const { [id]: _closed, ...rest } = this.getSnapshot().documents
     this.publish({ documents: rest })
@@ -321,11 +373,13 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
         continue
       }
       // Document was retargeted to a replacement live connection on the same target.
+      const toCancel: string[] = []
       const requestId = this.requests.get(state.id)
-      if (requestId) {
-        this.requests.delete(state.id)
-        this.cancel([requestId])
-      }
+      if (requestId) { this.requests.delete(state.id); toCancel.push(requestId) }
+      const folderKey = `folder:${state.id}`
+      const folderId = this.requests.get(folderKey)
+      if (folderId) { this.requests.delete(folderKey); toCancel.push(folderId) }
+      if (toCancel.length) this.cancel(toCancel)
       const connection = this.live(connectionId)
       const phaseReset = state.phase === 'applying'
         ? { phase: 'ready' as const, stale: true }
@@ -336,6 +390,7 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
         connectionId,
         disconnected: !connection,
         ...(connection ? { server: connection.server, serverLabel: connection.displayName || connection.server } : {}),
+        ...(folderId ? { creatingFolderBusy: undefined } : {}),
         ...phaseReset
       })
       if (connection && !this.changed(state.id)) this.refresh(state.id)
@@ -343,12 +398,18 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
   }
 
   private cancelInFlightOnDisconnect(state: CatalogPropertiesState): void {
+    const toCancel: string[] = []
     const requestId = this.requests.get(state.id)
-    if (!requestId) return
-    this.requests.delete(state.id)
-    this.cancel([requestId])
-    if (state.phase === 'applying') this.patch(state.id, { phase: 'ready', stale: true, error: { code: 'CONNECTION_LOST', message: catalogPropertiesMessages.connectionLost, retryable: false } })
-    else if (state.phase === 'loading') this.patch(state.id, { phase: state.model ? 'ready' : 'loadFailed', ...state.model ? { stale: true } : {}, error: { code: 'CONNECTION_LOST', message: catalogPropertiesMessages.readLost, retryable: true } })
+    if (requestId) { this.requests.delete(state.id); toCancel.push(requestId) }
+    const folderKey = `folder:${state.id}`
+    const folderId = this.requests.get(folderKey)
+    if (folderId) { this.requests.delete(folderKey); toCancel.push(folderId) }
+    if (toCancel.length === 0) return
+    this.cancel(toCancel)
+    const folderPatch = folderId ? { creatingFolderBusy: undefined } : {}
+    if (requestId && state.phase === 'applying') this.patch(state.id, { phase: 'ready', stale: true, error: { code: 'CONNECTION_LOST', message: catalogPropertiesMessages.connectionLost, retryable: false }, ...folderPatch })
+    else if (requestId && state.phase === 'loading') this.patch(state.id, { phase: state.model ? 'ready' : 'loadFailed', ...state.model ? { stale: true } : {}, error: { code: 'CONNECTION_LOST', message: catalogPropertiesMessages.readLost, retryable: true }, ...folderPatch })
+    else if (folderId) this.patch(state.id, folderPatch)
   }
 
   dispose(): void {
