@@ -77,11 +77,16 @@ internal static class QueryStoreLiveChecks
             $"ALTER DATABASE CURRENT SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL, INTERVAL_LENGTH_MINUTES = 1{waitOption});\n"
             + "CREATE TABLE dbo.QsItems (Id int NOT NULL PRIMARY KEY, Category int NOT NULL, Payload nvarchar(200) NOT NULL);\n"
             + "CREATE INDEX IX_QsItems_Category ON dbo.QsItems(Category);\n"
-            + "INSERT dbo.QsItems (Id, Category, Payload) SELECT TOP (500) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) % 7, REPLICATE(N'x', 40) FROM sys.all_objects;\n"
-            + "CREATE PROCEDURE dbo.usp_QsRegressProbe @work int AS BEGIN SET NOCOUNT ON; SELECT COUNT_BIG(*) AS TotalCount FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= @work AND b.Id <= @work OPTION (MAXDOP 1); END;\n",
+            + "INSERT dbo.QsItems (Id, Category, Payload) SELECT TOP (500) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) % 7, REPLICATE(N'x', 40) FROM sys.all_objects;\n",
             db);
         check(setup.Error is null, "Query Store scratch database setup succeeds: " + setup.Error);
         if (setup.Error is not null) return;
+
+        var procSetup = await Sql(
+            "CREATE PROCEDURE dbo.usp_QsRegressProbe @work int AS BEGIN SET NOCOUNT ON; SELECT COUNT_BIG(*) AS TotalCount FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= @work AND b.Id <= @work OPTION (MAXDOP 1); END;",
+            db);
+        check(procSetup.Error is null, "Query Store regression probe procedure creation succeeds: " + procSetup.Error);
+        if (procSetup.Error is not null) return;
 
         // Interval 1: run a twice-executed workload query AND the fast baseline of usp_QsRegressProbe (@work = 5).
         var workload = await Sql(
@@ -164,9 +169,9 @@ internal static class QueryStoreLiveChecks
                 await service.DispatchAsync("query.execute", JsonSerializer.SerializeToElement(
                     new QueryArgs(info.Id, blockerSession, db, "BEGIN TRAN; UPDATE dbo.QsItems SET Payload = Payload WHERE Id = 1;", Guid.NewGuid().ToString(), 1000, 60, StopOnError: true), json), json);
                 var waitTask = Sql(
-                    "SELECT /* QsWaitProbe */ COUNT_BIG(*) FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= 180 AND b.Id <= 180 OPTION (MAXDOP 2);",
+                    "SELECT /* QsWaitProbe */ COUNT_BIG(*) FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= 250 AND b.Id <= 250 OPTION (MAXDOP 2);",
                     db);
-                // Poll sys.dm_exec_requests until the probe genuinely shows a lock wait (bounded 5s) before releasing the blocker.
+                // Poll sys.dm_exec_requests until the probe genuinely shows a lock wait (bounded 5s), then hold briefly so Lock wait >= 30ms alongside CPU/IO waits.
                 var waitDeadline = Stopwatch.StartNew();
                 while (!waitTask.IsCompleted && waitDeadline.Elapsed < TimeSpan.FromSeconds(5))
                 {
@@ -175,13 +180,16 @@ internal static class QueryStoreLiveChecks
                         + "WHERE r.wait_type LIKE N'LCK%' AND t.text LIKE N'%QsWaitProbe%';",
                         "master");
                     if (blocked.Error is null && int.TryParse(blocked.Scalar, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 0)
+                    {
+                        await Task.Delay(50);
                         break;
+                    }
                     await Task.Delay(25);
                 }
                 await service.DispatchAsync("query.execute", JsonSerializer.SerializeToElement(
                     new QueryArgs(info.Id, blockerSession, db, "ROLLBACK TRAN;", Guid.NewGuid().ToString(), 1000, 60, StopOnError: true), json), json);
                 await waitTask;
-                await Sql("SELECT /* QsWaitProbe */ COUNT_BIG(*) FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= 180 AND b.Id <= 180 OPTION (MAXDOP 2);\nEXEC sys.sp_query_store_flush_db;", db);
+                await Sql("SELECT /* QsWaitProbe */ COUNT_BIG(*) FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= 250 AND b.Id <= 250 OPTION (MAXDOP 2);\nEXEC sys.sp_query_store_flush_db;", db);
             }
             finally
             {
