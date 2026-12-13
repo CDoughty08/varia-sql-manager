@@ -134,6 +134,7 @@ Sections: **Hidden views** (Live views in tabs that are not shown, or in a minim
 | `objectExplorer.autoExpandSingleChild` | Auto-expand single children | Boolean | True | All | At once | When you expand a node whose only child can expand too, keep expanding down to the first node with more than one child, and select it. Each level loads as it goes; selecting another row stops it. |
 | `objectExplorer.pinnedServerHeadersTop` | Pinned server headers at top | Integer 0–10 | 2 | All | At once | Maximum number of off-screen server headers to show at the top of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers. |
 | `objectExplorer.pinnedServerHeadersBottom` | Pinned server headers at bottom | Integer 0–10 | 2 | All | At once | Maximum number of off-screen server headers to show at the bottom of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers. |
+| `objectExplorer.groupConnectionsByFolder` | Group connections by folder | Boolean | False | All | At once | Group connected and remembered servers under their Connection Folders in Object Explorer. Connections without a folder stay at the top level. |
 
 ### Environment › Network
 
@@ -530,4 +531,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (232 today).
+A patch holds at most one entry per setting (233 today).

@@ -33,6 +33,8 @@ import { SsisDocumentService } from '../../src/renderer/src/ssis-studio/SsisDocu
 import { SsisStudioService } from '../../src/renderer/src/ssis-studio/SsisStudioService'
 import { ssisStudioContribution } from '../../src/renderer/src/contributions/ssis-studio'
 import { ExplorerService } from '../../src/renderer/src/explorer/ExplorerService'
+import { ExplorerPinsService } from '../../src/renderer/src/services/explorer-pins'
+import { ConnectionFoldersService } from '../../src/renderer/src/services/connection-folders'
 import { DatabaseListService } from '../../src/renderer/src/services/database-list'
 import { ResultSelectionService } from '../../src/renderer/src/services/result-selection'
 import { ResultsService } from '../../src/renderer/src/results/ResultsService'
@@ -420,9 +422,14 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const editorGroups = new EditorGroupService(documents)
   // Monaco's command and keybinding registries, for the editor chords the bridge registers.
   const monaco = { editor: { registerCommand: vi.fn<BridgeMonaco['editor']['registerCommand']>(() => ({ dispose: vi.fn() })), addKeybindingRules: vi.fn<BridgeMonaco['editor']['addKeybindingRules']>(() => ({ dispose: vi.fn() })) } }
+  const explorerPins = new ExplorerPinsService({})
+  const connectionFolders = new ConnectionFoldersService({})
   const explorer = new ExplorerService({
     api, connections, events, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}),
     groupBySchema: { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe },
+    groupConnectionsByFolder: { get: () => settings.get('objectExplorer.groupConnectionsByFolder'), subscribe: settings.subscribe },
+    pins: explorerPins,
+    connectionFolders,
     // The Agent node's service verbs need Varia on Windows (AG-2); a test asks for it.
     ...(options.windowsClient ? { windowsClient: true } : {})
   })
@@ -663,6 +670,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisStudio,
     menus,
     explorer,
+    explorerPins,
+    connectionFolders,
     databaseList,
     menuTargets,
     resultSelection,
@@ -798,6 +807,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     results.dispose()
     resultVisibility.dispose()
     explorer.dispose()
+    explorerPins.dispose()
+    connectionFolders.dispose()
     databaseList.dispose()
     scripting.dispose()
     actions.dispose()
@@ -872,6 +883,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     workspace,
     ssisStudio,
     explorer,
+    explorerPins,
+    connectionFolders,
     databaseList,
     resultSelection,
     results,

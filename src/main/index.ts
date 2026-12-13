@@ -47,6 +47,8 @@ import { recentFilesMenuModel } from '../shared/files/recent'
 import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
 import { InspectorVitalsStore } from './inspector-vitals-store'
+import { ExplorerPinsStore } from './explorer-pins-store'
+import { ConnectionFoldersStore } from './connection-folders-store'
 import { ConnectionStore } from './connection-store'
 import { SavedPasswordStore } from './saved-passwords'
 import { ProxyCredentialStore, proxyCredentialsFile } from './proxy-credentials'
@@ -1335,6 +1337,8 @@ app.whenReady().then(async () => {
     smokeProfile
   })
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
+  const explorerPins = new ExplorerPinsStore(join(app.getPath('userData'), 'explorer-pins.json'), { pathsRefused })
+  const connectionFolders = new ConnectionFoldersStore(join(app.getPath('userData'), 'connection-folders.json'), { pathsRefused })
   const connectionStore = new ConnectionStore(join(profileDirectory, profileFiles.connections.current))
   bigQueryStore = new BigQueryConnectionStore(join(profileDirectory, profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
   const history = connectionHistory(connectionStore, bigQueryStore)
@@ -1946,6 +1950,10 @@ app.whenReady().then(async () => {
   handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
   handle('varia:inspector-vitals-save', value => inspectorVitals.save(value))
+  handle('varia:explorer-pins-load', () => explorerPins.load())
+  handle('varia:explorer-pins-save', value => explorerPins.save(value))
+  handle('varia:connection-folders-load', () => connectionFolders.load())
+  handle('varia:connection-folders-save', value => connectionFolders.save(value))
   handle('varia:layout-import', async () => {
     const selection = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Load workspace layout', filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['openFile'] }), { canceled: true, filePaths: [] })
     return selection.canceled || !selection.filePaths[0] ? null : layouts.import(selection.filePaths[0])

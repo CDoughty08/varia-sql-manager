@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { AdvancedConnectionOptions, ApiResult, BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, DatabaseInfo, DiscoveredServer, ErrorDetails, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
@@ -10,6 +10,7 @@ import { isLiveConnection } from './services/connection-availability'
 import { advancedDefaults, advancedToStore, canRememberPassword, connectionDefaults, credentialBinding, rememberedProfile, type ConnectionLibrary, type ConnectionLibraryView, type ConnectionProfile, type ConnectionProfileInput, type ConnectionSaveView, type SecretStorageState } from '../../shared/connections'
 import { bigQueryTargetOptions, connectionTargetOptions, isBigQueryTarget } from '../../shared/connection-targets'
 import { connectionKey } from '../../shared/connections'
+import { connectionFolderMemberKey, groupConnectionsByFolder } from '../../shared/connection-folders'
 import type { BigQueryConnectionProfile, BigQueryLibraryView, PickedKeyFile } from '../../shared/bigquery-connections'
 import type { ProviderId } from '../../shared/providers'
 import type { BigQueryAuthenticationMode } from '../../shared/auth'
@@ -67,7 +68,9 @@ export function sqlRowText(profile: Pick<ConnectionProfile, 'options'>): string 
 const palette: readonly (readonly [string, string])[] = [['Default', ''], ...connectionPresets.map(preset => [preset.label, preset.stored] as const)]
 /** A History row of either engine. */
 type HistoryRow = { readonly sql: ConnectionProfile } | { readonly bigQuery: BigQueryConnectionProfile }
-const rowTime = (row: HistoryRow) => ('sql' in row ? row.sql : row.bigQuery).lastConnected ?? ''
+const entryOf = (row: HistoryRow) => 'sql' in row ? row.sql : row.bigQuery
+const memberKeyOf = (row: HistoryRow) => connectionFolderMemberKey({ options: entryOf(row).options })
+const rowTime = (row: HistoryRow) => entryOf(row).lastConnected ?? ''
 const bigQueryShape = bigQueryFormShape
 const bigQueryKey = (from: BigQueryConnectionOptions) => { try { return connectionKey(bigQueryFormOptions({ ...from, displayName: undefined, color: undefined, environment: undefined, readOnly: undefined })) } catch { return undefined } }
 const railStorageKey = 'varia.connect.railWidth'
@@ -238,7 +241,18 @@ function ConnectFooterReset({ disabled, onReset }: { readonly disabled: boolean;
 }
 
 export default function ConnectDialog({ initial, initialFailure, initialTargetId, raise, incomingRequest, onAcceptRequest, reviewOpen, review, initialAutoReconnect, initialEngine, onConnected, onClose }: Props) {
-  const { theme, platform, gestures, connections, backend, connectionReady, startupReconnect, settings, documents, bigQueryCost } = useWorkbench()
+  const { theme, platform, gestures, connections, connectionFolders, backend, connectionReady, startupReconnect, settings, documents, bigQueryCost } = useWorkbench()
+  const foldersState = useServiceSnapshot(connectionFolders)
+  const [creatingFolder, setCreatingFolder] = useState(false)
+  const [newFolderName, setNewFolderName] = useState('')
+  const [folderError, setFolderError] = useState('')
+  const [renamingFolderId, setRenamingFolderId] = useState<string>()
+  const [renameFolderName, setRenameFolderName] = useState('')
+  const [draggingFolderId, setDraggingFolderId] = useState<string>()
+  const [draggingMemberKey, setDraggingMemberKey] = useState<string>()
+  const newFolderButtonRef = useRef<HTMLButtonElement | null>(null)
+  const pendingFolderFocus = useRef<{ readonly kind: 'newButton' } | { readonly kind: 'folder'; readonly id: string } | undefined>(undefined)
+  const [folderDropTarget, setFolderDropTarget] = useState<string>()
   const defaultCostThreshold = useServiceSnapshot(settings).values['queryExecution.bigQuery.costThreshold']
   const executionTimeout = settings.get('queryExecution.executionTimeout')
   const { active } = useServiceSnapshot(theme)
@@ -1474,15 +1488,113 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const hasFavorites = library.profiles.some(profile => profile.favorite) || bigQueryLibrary.profiles.some(profile => profile.favorite)
   const hasRecent = library.profiles.some(profile => profile.lastConnected && !profile.favorite) || bigQueryLibrary.profiles.some(profile => profile.lastConnected && !profile.favorite)
   const hasRegistered = library.profiles.some(profile => profile.registered)
-  const filtered = library.profiles.filter(profile => matches(sqlRowText(profile)))
+  const filtered = useMemo(() => library.profiles.filter(profile => !filterQuery || sqlRowText(profile).toLowerCase().includes(filterQuery)), [library.profiles, filterQuery])
   // Both engines' entries, each list by recency where it has one.
-  const rows: HistoryRow[] = [...filtered.map(sql => ({ sql })), ...bigQueryLibrary.profiles.filter(profile => matches(bigQueryRowText(profile))).map(profile => ({ bigQuery: profile }))]
-  const entryOf = (row: HistoryRow) => 'sql' in row ? row.sql : row.bigQuery
+  const allRows = useMemo<HistoryRow[]>(
+    () => [...library.profiles.map(sql => ({ sql })), ...bigQueryLibrary.profiles.map(bigQuery => ({ bigQuery }))],
+    [library.profiles, bigQueryLibrary.profiles]
+  )
+  const rows = useMemo<HistoryRow[]>(
+    () => !filterQuery
+      ? allRows
+      : [...filtered.map(sql => ({ sql })), ...bigQueryLibrary.profiles.filter(profile => bigQueryRowText(profile).toLowerCase().includes(filterQuery)).map(bigQuery => ({ bigQuery }))],
+    [allRows, filtered, bigQueryLibrary.profiles, filterQuery]
+  )
+  const unfilteredGroupedHistory = useMemo(
+    () => groupConnectionsByFolder(foldersState, allRows, memberKeyOf),
+    [foldersState, allRows]
+  )
+  const groupedHistory = useMemo(
+    () => filterQuery ? groupConnectionsByFolder(foldersState, rows, memberKeyOf) : unfilteredGroupedHistory,
+    [foldersState, rows, filterQuery, unfilteredGroupedHistory]
+  )
+  const unfilteredKeysByFolder = useMemo(() => {
+    const map = new Map<string, readonly string[]>()
+    for (const group of unfilteredGroupedHistory.groups) {
+      const unique: string[] = []
+      const seen = new Set<string>()
+      for (const item of group.items) {
+        const key = memberKeyOf(item)
+        if (key && !seen.has(key)) { seen.add(key); unique.push(key) }
+      }
+      map.set(group.folder.id, unique)
+    }
+    return map
+  }, [unfilteredGroupedHistory])
+  const ungroupedRows = groupedHistory.ungrouped
   // Deduplicate Favorites out of Recent Connections so each server appears in one list and highlights once.
-  const favorite = rows.filter(row => entryOf(row).favorite)
-  const recent = rows.filter(row => entryOf(row).lastConnected && !entryOf(row).favorite).sort((a, b) => rowTime(b).localeCompare(rowTime(a)))
+  const favorite = ungroupedRows.filter(row => entryOf(row).favorite)
+  const recent = ungroupedRows.filter(row => entryOf(row).lastConnected && !entryOf(row).favorite).sort((a, b) => rowTime(b).localeCompare(rowTime(a)))
   // Saved with Save and not yet connected (a favorite is listed under Favorites); connecting moves it to Recent.
-  const savedOnly = rows.filter(row => entryOf(row).saved && !entryOf(row).lastConnected && !entryOf(row).favorite)
+  const savedOnly = ungroupedRows.filter(row => entryOf(row).saved && !entryOf(row).lastConnected && !entryOf(row).favorite)
+  const activeMemberKey = useMemo(() => connectionFolderMemberKey({ options: isBigQuery ? bigQuery : options }), [isBigQuery, bigQuery, options])
+  const activeFolderId = activeMemberKey ? connectionFolders.folderIdOf(activeMemberKey) ?? '' : ''
+  useEffect(() => {
+    const target = pendingFolderFocus.current
+    if (!target) return
+    pendingFolderFocus.current = undefined
+    if (target.kind === 'folder') {
+      const summary = sourcesPane.current?.querySelector<HTMLElement>(`[data-folder-summary="${CSS.escape(target.id)}"]`)
+      if (summary) { summary.focus({ preventScroll: true }); return }
+    }
+    newFolderButtonRef.current?.focus({ preventScroll: true })
+  }, [creatingFolder, renamingFolderId, foldersState])
+  function cancelCreateFolder() {
+    pendingFolderFocus.current = { kind: 'newButton' }
+    setCreatingFolder(false)
+    setNewFolderName('')
+    setFolderError('')
+  }
+  function submitNewFolder() {
+    const result = connectionFolders.createFolder(newFolderName)
+    if (!result.ok) {
+      setFolderError(result.error)
+      return
+    }
+    pendingFolderFocus.current = { kind: 'folder', id: result.folder.id }
+    setNewFolderName('')
+    setFolderError('')
+    setCreatingFolder(false)
+  }
+  function cancelRenameFolder() {
+    if (renamingFolderId) pendingFolderFocus.current = { kind: 'folder', id: renamingFolderId }
+    setRenamingFolderId(undefined)
+    setRenameFolderName('')
+    setFolderError('')
+  }
+  function submitRenameFolder() {
+    if (!renamingFolderId) return
+    const targetId = renamingFolderId
+    const result = connectionFolders.renameFolder(targetId, renameFolderName)
+    if (!result.ok) {
+      setFolderError(result.error)
+      return
+    }
+    pendingFolderFocus.current = { kind: 'folder', id: targetId }
+    setRenamingFolderId(undefined)
+    setRenameFolderName('')
+    setFolderError('')
+  }
+  function deleteFolder(folderId: string, folderIndex: number) {
+    const remaining = foldersState.folders.filter(item => item.id !== folderId)
+    const nextFolder = remaining[folderIndex] ?? remaining[folderIndex - 1]
+    pendingFolderFocus.current = nextFolder ? { kind: 'folder', id: nextFolder.id } : { kind: 'newButton' }
+    connectionFolders.deleteFolder(folderId)
+    setFolderError('')
+    if (renamingFolderId === folderId) {
+      setRenamingFolderId(undefined)
+      setRenameFolderName('')
+    }
+  }
+  function assignToFolder(memberKey: string, folderId: string | undefined, atIndex?: number) {
+    const outcome = connectionFolders.assignConnectionOutcome(memberKey, folderId, atIndex, { silent: true })
+    setFolderError(outcome.warning ?? '')
+  }
+  function clearFolderDrag() {
+    setDraggingFolderId(undefined)
+    setDraggingMemberKey(undefined)
+    setFolderDropTarget(undefined)
+  }
   // Labels & Custom Properties belong to the type shown.
   const labelled = isBigQuery ? bigQuery : options
   const sqlAdvCount = advancedCount(options.advanced)
@@ -1505,7 +1617,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   /** Reset: the type shown goes back to a new connection's fields; the other type's stay. */
   function reset() {
     closeChangePassword()
-    setError(''); setTested(undefined); setFailure(undefined); setBusyNotice(''); setLastRemoved(undefined)
+    setError(''); setFolderError(''); setTested(undefined); setFailure(undefined); setBusyNotice(''); setLastRemoved(undefined)
     // Reset clears the shown type's form only, its Reconnect on startup included.
     if (isBigQuery) {
       const defaults = bigQueryDefaults()
@@ -1522,7 +1634,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     maxWidth: connectRailLimits.maxWidth,
     minOtherWidth: connectRailLimits.minFormWidth
   }
-  function profileRows(entries: readonly HistoryRow[], empty: string) {
+  function profileRows(entries: readonly HistoryRow[], empty: string, folderContext?: { readonly folderId: string; readonly keys: readonly string[] }) {
     const keyDown = (event: KeyboardEvent<HTMLButtonElement>, row: HistoryRow) => {
       if (event.key !== 'Enter' || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return
       event.preventDefault()
@@ -1531,12 +1643,48 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       flushSync(() => { if ('sql' in row) choose(row.sql); else chooseBigQuery(row.bigQuery) })
       connectButton.current?.click()
     }
-    return entries.length ? entries.map(row => 'bigQuery' in row ? bigQueryRow(row.bigQuery, keyDown) : sqlRow(row.sql, keyDown)) : <p className="connection-empty">{empty}</p>
+    return entries.length ? entries.map((row, index) => 'bigQuery' in row ? bigQueryRow(row.bigQuery, keyDown, folderContext, index) : sqlRow(row.sql, keyDown, folderContext, index)) : <p className="connection-empty">{empty}</p>
   }
-  function bigQueryRow(profile: BigQueryConnectionProfile, keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: HistoryRow) => void) {
+  function rowDragHandlers(memberKey: string, folderContext?: { readonly folderId: string; readonly keys: readonly string[] }, index = 0) {
+    return {
+      draggable: !locked && foldersState.folders.length > 0 && !!memberKey,
+      onDragStart: (event: DragEvent<HTMLDivElement>) => {
+        if (!memberKey) return
+        setDraggingMemberKey(memberKey)
+        setDraggingFolderId(undefined)
+        event.dataTransfer.setData('application/x-varia-connect-member', memberKey)
+        event.dataTransfer.effectAllowed = 'move'
+      },
+      onDragOver: (event: DragEvent<HTMLDivElement>) => {
+        if (!draggingMemberKey || draggingMemberKey === memberKey || !folderContext) return
+        event.preventDefault()
+        event.stopPropagation()
+        event.dataTransfer.dropEffect = 'move'
+        setFolderDropTarget(`row:${folderContext.folderId}:${index}`)
+      },
+      onDrop: (event: DragEvent<HTMLDivElement>) => {
+        if (!draggingMemberKey || !folderContext) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (connectionFolders.folderIdOf(draggingMemberKey) === folderContext.folderId) {
+          const others = folderContext.keys.filter(key => key !== draggingMemberKey)
+          const dest = others.indexOf(memberKey)
+          if (dest >= 0) connectionFolders.reorderConnection(folderContext.folderId, draggingMemberKey, dest, folderContext.keys)
+        } else {
+          const dest = folderContext.keys.indexOf(memberKey)
+          assignToFolder(draggingMemberKey, folderContext.folderId, dest >= 0 ? dest : undefined)
+        }
+        clearFolderDrag()
+      },
+      onDragEnd: clearFolderDrag
+    }
+  }
+  function bigQueryRow(profile: BigQueryConnectionProfile, keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: HistoryRow) => void, folderContext?: { readonly folderId: string; readonly keys: readonly string[] }, index = 0) {
     const name = profile.options.displayName || profile.options.project
+    const memberKey = connectionFolderMemberKey({ options: profile.options })
     const connectedLive = liveTargets.profileIds.has(profile.id) || (() => { try { return liveTargets.bqKeys.has(connectionKey(profile.options)) } catch { return false } })()
-    return <div key={profile.id} className={'connection-list-row' + (bigQuerySelectedId === profile.id && isBigQuery ? ' selected' : '')}>
+    const drag = rowDragHandlers(memberKey, folderContext, index)
+    return <div key={profile.id} className={'connection-list-row' + (bigQuerySelectedId === profile.id && isBigQuery ? ' selected' : '') + (folderContext && folderDropTarget === `row:${folderContext.folderId}:${index}` ? ' connect-folder-drop-before' : '')} {...drag}>
       <button type="button" className="connection-choice" disabled={locked} onClick={() => chooseBigQuery(profile)} onKeyDown={event => keyDown(event, { bigQuery: profile })} onDoubleClick={event => { if (gestures.matches('connections.connect', event)) connectButton.current?.click() }} title={[profile.options.displayName, `${profile.options.project} · ${profile.options.dataset || '<no default dataset>'}`].filter(Boolean).join('\n')}>
         <span className="connection-swatch" style={{ backgroundColor: theme.accent(profile.options.color) ?? 'var(--varia-connection-default)' }} />
         <Icon name="bigquery" />
@@ -1551,12 +1699,14 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       </span>
     </div>
   }
-  function sqlRow(profile: ConnectionProfile, keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: HistoryRow) => void) {
+  function sqlRow(profile: ConnectionProfile, keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: HistoryRow) => void, folderContext?: { readonly folderId: string; readonly keys: readonly string[] }, index = 0) {
     const k = entryKeys.get(profile.id)
+    const memberKey = connectionFolderMemberKey({ options: profile.options })
     const connectedLive = liveTargets.profileIds.has(profile.id) || (!!k && liveTargets.sqlKeys.has(k))
     const name = profile.options.displayName || profile.options.server
     const detail = [profile.options.displayName ? profile.options.server : '', profile.options.database || '', showsIdentity(profile.options.authentication) ? identityOf(profile.options.authentication) : profile.options.username ?? ''].filter(Boolean).join(' · ')
-    return <div key={profile.id} className={'connection-list-row' + (selectedId === profile.id && !isBigQuery ? ' selected' : '')}>
+    const drag = rowDragHandlers(memberKey, folderContext, index)
+    return <div key={profile.id} className={'connection-list-row' + (selectedId === profile.id && !isBigQuery ? ' selected' : '') + (folderContext && folderDropTarget === `row:${folderContext.folderId}:${index}` ? ' connect-folder-drop-before' : '')} {...drag}>
       <button type="button" className="connection-choice" disabled={locked} onClick={() => choose(profile)} onKeyDown={event => keyDown(event, { sql: profile })} onDoubleClick={event => { if (gestures.matches('connections.connect', event)) connectButton.current?.click() }} title={rowTitle(profile.options)}>
         <span className="connection-swatch" style={{ backgroundColor: theme.accent(profile.options.color) ?? 'var(--varia-connection-default)' }} />
         <Icon name="server" />
@@ -1601,6 +1751,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     // While testing, Escape stops the test, and while connecting, Escape is Stop, as the footer's buttons are.
     else if (event.key === 'Escape' && testing) { event.preventDefault(); event.stopPropagation(); stopTest() }
     else if (event.key === 'Escape' && busy) { event.preventDefault(); event.stopPropagation(); if (!saving) stop() }
+    else if (event.key === 'Escape' && creatingFolder) { event.preventDefault(); event.stopPropagation(); cancelCreateFolder() }
+    else if (event.key === 'Escape' && renamingFolderId) { event.preventDefault(); event.stopPropagation(); cancelRenameFolder() }
     else if (event.key === 'Escape' && !locked) { event.preventDefault(); event.stopPropagation(); requestClose() }
     trapFocus(event)
   }
@@ -1662,7 +1814,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
             <input className="ui-field connection-filter" ref={filterInput} aria-label="Filter connections" placeholder="Filter connections" maxLength={256} value={filter} onChange={event => setFilter(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }} />
             {filter && <button type="button" className="ui-button icon-button connection-filter-clear" aria-label="Clear filter" onClick={() => { setFilter(''); filterInput.current?.focus() }}><Icon name="close" /></button>}
           </div>
-          <div id="connection-sources" className="connection-sources" role="tabpanel" aria-label={tab === 'history' ? 'History' : 'Browse'}>
+          <div id="connection-sources" className="connection-sources" role="tabpanel" aria-label={tab === 'history' ? 'History' : 'Browse'}
+            onDragLeave={event => { if (folderDropTarget && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFolderDropTarget(undefined) }}>
             {!loaded && <p className="connection-empty">Loading saved connections…</p>}
             {tab === 'browse' && isBigQuery ? <>
               <div className="browse-toolbar"><span>Google Cloud projects</span><button className="ui-button" data-control-variant="secondary" type="button" disabled={bigQueryLists.projectsBusy || locked || !bigQueryReady(bigQuery) && !bigQueryCredentialReady(bigQuery)} onClick={() => void bigQueryLists.loadProjects()}>Refresh</button></div>
@@ -1672,7 +1825,94 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
               {!bigQueryLists.projectsBusy && bigQueryLists.projects.length > 0 && matchingProjects.length === 0 && <p className="connection-empty">No matching projects.</p>}
               {bigQueryLists.projectsNote && <p className="field-note">{bigQueryLists.projectsNote}</p>}
               {bigQueryLists.account.state === 'ok' && bigQueryLists.projects.length > 0 && <p className="field-note">Projects visible to {bigQueryLists.account.account.account}.</p>}
-            </> : tab === 'history' ? <><details open><summary>Favorites ({favorite.length})</summary>{profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}</details>{savedOnly.length > 0 && <details open><summary>Saved ({savedOnly.length})</summary>{profileRows(savedOnly, '')}</details>}<details open><summary>Recent Connections ({recent.length})</summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details></> : <>
+            </> : tab === 'history' ? <>
+              <div className="connect-folders-bar">
+                <button ref={newFolderButtonRef} type="button" className="ui-button connect-new-folder-btn" data-control-variant="secondary" data-control-size="dense" disabled={locked} aria-label="New connection folder" onClick={() => { if (creatingFolder) cancelCreateFolder(); else { setCreatingFolder(true); setNewFolderName(''); setFolderError('') } }}><Icon name="add" /><span>Folder</span></button>
+              </div>
+              {creatingFolder && <div className="connect-folder-form">
+                <input className="ui-field connect-folder-input" aria-label="New folder name" placeholder="Folder name…" maxLength={80} value={newFolderName} autoFocus onChange={event => { setNewFolderName(event.target.value); setFolderError('') }} onKeyDown={event => {
+                  if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); submitNewFolder() }
+                  else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelCreateFolder() }
+                }} />
+                <button type="button" className="ui-button primary" data-control-size="dense" disabled={locked || !newFolderName.trim()} onClick={submitNewFolder}>Create</button>
+                <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={cancelCreateFolder}>Cancel</button>
+              </div>}
+              {groupedHistory.groups.map(({ folder, items }, folderIndex) => {
+                const isRenaming = renamingFolderId === folder.id
+                const folderKeys = unfilteredKeysByFolder.get(folder.id) ?? []
+                const isDropTarget = folderDropTarget === `folder:${folder.id}`
+                if (isRenaming) {
+                  return <div key={folder.id} className={'connect-folder-section connect-folder-renaming' + (isDropTarget ? ' connect-folder-drop-active' : '')}>
+                    <div className="connect-folder-rename">
+                      <input className="ui-field connect-folder-input" aria-label={`Rename folder ${folder.name}`} maxLength={80} value={renameFolderName} autoFocus onChange={event => { setRenameFolderName(event.target.value); setFolderError('') }} onKeyDown={event => {
+                        if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); submitRenameFolder() }
+                        else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelRenameFolder() }
+                      }} />
+                      <button type="button" className="ui-button primary" data-control-size="dense" disabled={locked || !renameFolderName.trim()} onClick={submitRenameFolder}>Save</button>
+                      <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={cancelRenameFolder}>Cancel</button>
+                    </div>
+                    {!folder.collapsed && profileRows(items, filterQuery ? 'No matching connections in this folder' : 'Drag a connection here or assign it in Labels & Custom Properties.', { folderId: folder.id, keys: folderKeys })}
+                  </div>
+                }
+                return <details key={folder.id} className={'connect-folder-section' + (isDropTarget ? ' connect-folder-drop-active' : '')} open={!folder.collapsed}
+                  onToggle={event => {
+                    const nextCollapsed = !event.currentTarget.open
+                    if (nextCollapsed !== !!folder.collapsed) connectionFolders.setCollapsed(folder.id, nextCollapsed)
+                  }}
+                  onDragOver={event => {
+                    if (!draggingMemberKey && (!draggingFolderId || draggingFolderId === folder.id)) return
+                    event.preventDefault()
+                    event.dataTransfer.dropEffect = 'move'
+                    setFolderDropTarget(`folder:${folder.id}`)
+                  }}
+                  onDrop={event => {
+                    if (draggingFolderId && draggingFolderId !== folder.id) {
+                      event.preventDefault()
+                      connectionFolders.reorderFolder(draggingFolderId, folderIndex)
+                      clearFolderDrag()
+                      return
+                    }
+                    if (draggingMemberKey) {
+                      event.preventDefault()
+                      assignToFolder(draggingMemberKey, folder.id)
+                      clearFolderDrag()
+                    }
+                  }}>
+                  <summary className="connect-folder-summary" data-folder-summary={folder.id} draggable={!locked && groupedHistory.groups.length > 1}
+                    onDragStart={event => {
+                      setDraggingFolderId(folder.id)
+                      setDraggingMemberKey(undefined)
+                      event.dataTransfer.setData('application/x-varia-connect-folder', folder.id)
+                      event.dataTransfer.effectAllowed = 'move'
+                    }}
+                    onDragEnd={clearFolderDrag}>
+                    <span className="connect-folder-title"><Icon name={folder.collapsed ? 'folder' : 'folder-opened'} /><span>{folder.name} ({items.length})</span></span>
+                    <span className="connect-folder-actions" onClick={event => event.stopPropagation()}>
+                      <button type="button" className="ui-button icon-button" aria-label={`Rename folder ${folder.name}`} title="Rename folder" disabled={locked} onClick={() => { setRenamingFolderId(folder.id); setRenameFolderName(folder.name); setFolderError('') }}><Icon name="edit" /></button>
+                      <button type="button" className="ui-button icon-button" aria-label={`Delete folder ${folder.name}`} title="Delete folder (connections move to ungrouped)" disabled={locked} onClick={() => deleteFolder(folder.id, folderIndex)}><Icon name="trash" /></button>
+                    </span>
+                  </summary>
+                  {profileRows(items, filterQuery ? 'No matching connections in this folder' : 'Drag a connection here or assign it in Labels & Custom Properties.', { folderId: folder.id, keys: folderKeys })}
+                </details>
+              })}
+              <div className={'connect-ungrouped-drop' + (folderDropTarget === 'ungrouped' ? ' connect-folder-drop-active' : '')}
+                onDragOver={event => {
+                  if (!draggingMemberKey || !connectionFolders.folderIdOf(draggingMemberKey)) return
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'move'
+                  setFolderDropTarget('ungrouped')
+                }}
+                onDrop={event => {
+                  if (!draggingMemberKey) return
+                  event.preventDefault()
+                  assignToFolder(draggingMemberKey, undefined)
+                  clearFolderDrag()
+                }}>
+                <details open><summary>Favorites ({favorite.length})</summary>{profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}</details>
+                {savedOnly.length > 0 && <details open><summary>Saved ({savedOnly.length})</summary>{profileRows(savedOnly, '')}</details>}
+                <details open><summary>Recent Connections ({recent.length})</summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details>
+              </div>
+            </> : <>
               <div className="browse-toolbar"><label htmlFor="browse-scope">Server source</label><select className="ui-field" id="browse-scope" value={scope} disabled={locked} onChange={event => { browseRequest.current++; setBrowseBusy(false); setBrowseNote(''); setScope(event.target.value as typeof scope) }}><option value="local">Local</option><option value="network">Network</option><option value="registered">Registered Servers</option></select>{scope !== 'registered' && <button className="ui-button" data-control-variant="secondary" type="button" disabled={browseBusy || locked} onClick={() => void browse(scope)}>Refresh</button>}</div>
               {scope === 'registered' ? <>{profileRows(filtered.filter(profile => profile.registered).map(sql => ({ sql })), filterQuery && hasRegistered ? 'No matching registered servers.' : 'No registered servers. Use Register server to add one.')}<p className="field-note">Registered servers are saved in Varia on this computer.</p></> : <>
                 {browseBusy && <p className="connection-empty">Discovering {scope} servers…</p>}
@@ -1825,6 +2065,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       </div>
                     </div>
                     <div className="property-row"><label htmlFor="connect-environment">Environment</label><EnvironmentField id="connect-environment" controlClassName="ui-field" value={labelled.environment} disabled={locked} onChange={environment => { if (!isBigQuery) environmentOwner.current = options.server.trim().toLowerCase(); labelEdit({ environment }) }} /></div>
+                    {foldersState.folders.length > 0 && <div className="property-row"><label htmlFor="connect-folder">Folder</label><select className="ui-field" id="connect-folder" disabled={locked || !activeMemberKey} value={activeFolderId} onChange={event => { if (activeMemberKey) assignToFolder(activeMemberKey, event.target.value || undefined) }}><option value="">None (Ungrouped)</option>{foldersState.folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></div>}
                     <div className="property-row"><label htmlFor="connect-auto-reconnect">Reconnect on startup</label><select className="ui-field" id="connect-auto-reconnect" disabled={locked} value={isBigQuery ? bigQueryReconnect : autoReconnect} onChange={event => { const value = event.target.value as ConnectionDetails['autoReconnect']; if (isBigQuery) { bigQueryUpdate({}); setBigQueryReconnect(value) } else { reconnectOwned.current = true; markEdited(); detailFields.current.add('autoReconnect'); setAutoReconnect(value) } }}><option value="inherit">Use global default</option><option value="on">On</option><option value="off">Off</option></select></div>
                     <div className="property-row"><span /><label className="checkbox-label" htmlFor="connect-read-only"><input id="connect-read-only" type="checkbox" disabled={locked} checked={!!labelled.readOnly} onChange={event => labelEdit({ readOnly: event.target.checked })} />Open tabs read-only by default</label></div>
                   </div>
@@ -1853,12 +2094,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         </div>
       </div>
       <div className="connect-actions">
-        {(busy || testing || tested || notice || (busyNotice && !confirmClose && !sourcePrompt) || error || (activeAdvancedError && properties !== 'advanced')) && <div className="connect-outcome">
+        {(busy || testing || tested || notice || (busyNotice && !confirmClose && !sourcePrompt) || error || folderError || (activeAdvancedError && properties !== 'advanced')) && <div className="connect-outcome">
           {busy && <p className="field-note" role="status">{!isBigQuery && options.authentication === 'entraMfa' ? mfaWaiting : connectingLabel}</p>}
           {testing && <p className="field-note" role="status">{testing.kind === 'save' ? `Checking the password with ${testing.server}…` : `Testing the connection to ${testing.server}…`}{!isBigQuery && options.authentication === 'entraMfa' ? ' Complete the sign-in in your web browser.' : ''}</p>}
           {tested && <div className="connect-tested" role="status"><p className="field-note" data-tone="success"><Icon name="pass" />{tested.text}</p>{tested.warning && <p className="field-note" data-tone="warning"><Icon name="warning" />{tested.warning}</p>}</div>}
           {notice && <p className="field-note" role="status">{notice}{lastRemoved && <> <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={() => void undoRemove()}>Undo</button></>}</p>}
           {busyNotice && !confirmClose && !sourcePrompt && <p className="field-note" role="status">{busyNotice}</p>}
+          {!error && folderError && <p className="field-note" role="alert" data-tone="warning">{folderError}</p>}
           {!error && activeAdvancedError && properties !== 'advanced' && <p className="field-note" role="alert" data-tone="warning">{activeAdvancedError}</p>}
           {error && <div ref={failureBox} className="connect-failure">
             <InlineError message={error} code={shownFailure?.code} details={shownFailure?.details} context={shownFailure ? `${shownFailure.checking === 'save' ? 'Checking the password with' : shownFailure.checking ? 'Testing the connection to' : 'Connecting to'} ${shownFailure.server}` : undefined} actions={fixActions}

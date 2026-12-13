@@ -88,6 +88,10 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
   const server: ObjectRef = { kind: 'server' }, appData: ObjectRef = { kind: 'database', name: 'AppData' }, orders: ObjectRef = { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' }
   // Once server-a connects, this is its real Columns folder, loaded, so Copy Name can copy the list.
   const loadedColumns = folder(orders, 'columns', 'Columns', false, true), loadedNode = (loadedColumns as { node: { id: number } }).node
+  const pinnableTable: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: 'server-a', ref: { type: 'object', object: orders }, label: 'dbo.Orders', kind: 'table', pinnable: true } }
+  const pinnedTable: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: 'server-a', ref: { type: 'object', object: orders }, label: 'dbo.Orders', kind: 'table', pinnable: true, pinned: true, pinnedItem: true } }
+  const pinnedFolderTarget: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: 'server-a', ref: { type: 'object', object: server }, label: '★ Pinned (1)', kind: 'folder', pinnedFolder: true } }
+  const connectionFolderTarget: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: '', ref: { type: 'object', object: server }, label: 'Production', kind: 'folder', connectionFolder: true, connectionFolderId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } }
   const field = (facts: Partial<InputTarget>): MenuTarget => ({ kind: 'input', element: {} as HTMLElement, readOnly: false, secret: false, hasSelection: true, empty: false, canUndo: true, canRedo: false, ...facts })
   const targets: [string, MenuTarget][] = [
     ['the query editor', { kind: 'editor', tabId: saved.id }], ['a saved query\'s tab', { kind: 'documentTab', tabId: saved.id }], ['an unsaved query\'s tab', { kind: 'documentTab', tabId: unsaved.id }],
@@ -99,6 +103,7 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
     ['a server whose connection was lost', at({ type: 'object', object: server }, 'server-l.example', 'server-l', true)], ['the Databases folder', folder(server, 'databases', 'Databases')],
     ['a database', object(appData, 'AppData')], ['a Tables folder', folder(appData, 'tables', 'Tables')], ['a filtered Tables folder', folder(appData, 'tables', 'Tables', true)],
     ['the Programmability folder', folder(appData, 'programmability', 'Programmability')], ['a table', object(orders, 'dbo.Orders')],
+    ['a pinnable table', pinnableTable], ['a pinned table', pinnedTable], ['a Pinned Objects folder', pinnedFolderTarget], ['a Connection Folder', connectionFolderTarget],
     ['a Columns folder still loading', folder(orders, 'columns', 'Columns')], ['a fully loaded Columns folder', loadedColumns],
     ['a column', object({ kind: 'column', database: 'AppData', parent: { kind: 'table', schema: 'dbo', name: 'Orders' }, name: 'Id' }, 'Id')],
     ['a return value', object({ kind: 'returnValue', database: 'AppData', parent: { kind: 'function', schema: 'dbo', name: 'Total' } }, 'Returns int')],

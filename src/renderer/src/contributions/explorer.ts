@@ -1,5 +1,6 @@
 import type { ApiResult, BigQueryProject, VariaApi } from '../../../shared/contracts'
 import { bigQueryProjectSchema } from '../../../shared/connections'
+import { explorerPinsLimits } from '../../../shared/explorer/pins.ts'
 import { insertTextFor } from '../../../shared/explorer/refs.ts'
 import { bigQueryPath } from '../../../shared/bigquery/names.ts'
 import { bigQueryPreviewRows } from '../../../shared/bigquery/objects'
@@ -28,11 +29,12 @@ const bigQueryPrincipalOf = (connection: LiveConnection | undefined): string | u
  * on a server that is still connected (not lost with a backend restart, even when the backend restarted while the menu
  * was open or the command was waiting).
  */
-export function explorerContribution({ commands, documents, connections, explorer, explorerStatus, settings, peek, peekTabs, dependencies, queries, bigQueryProperties, objectSearch, quickInput, bigQueryStarred, disconnectCoordinator, notifications }: Pick<Workbench, 'commands' | 'documents' | 'connections' | 'explorer'>
+export function explorerContribution({ commands, documents, connections, explorer, explorerPins, connectionFolders, explorerStatus, settings, peek, peekTabs, dependencies, queries, bigQueryProperties, objectSearch, quickInput, bigQueryStarred, disconnectCoordinator, startupReconnect, backend, notifications }: Pick<Workbench, 'commands' | 'documents' | 'connections' | 'explorer'>
+  & { explorerPins?: Pick<Workbench['explorerPins'], 'pin' | 'unpin' | 'clearServer' | 'isPinned' | 'pinsFor'>; connectionFolders?: Pick<Workbench['connectionFolders'], 'getSnapshot'> }
   & { queries?: Pick<Workbench['queries'], 'execute'>; bigQueryProperties?: Pick<Workbench['bigQueryProperties'], 'canOpen' | 'open'> }
   & { objectSearch?: Pick<Workbench['objectSearch'], 'refreshNode'> & Partial<Pick<Workbench['objectSearch'], 'refreshBigQuery'>> }
   & { quickInput?: Pick<Workbench['quickInput'], 'show' | 'setAnswer' | 'hide' | 'setMessage'>; bigQueryStarred?: Pick<Workbench['bigQueryStarred'], 'starredFor' | 'isStarred' | 'setStarred'> }
-  & { disconnectCoordinator?: Pick<Workbench['disconnectCoordinator'], 'disconnectMany'>; notifications?: Pick<Workbench['notifications'], 'notify'> }
+  & { disconnectCoordinator?: Pick<Workbench['disconnectCoordinator'], 'disconnectMany'>; startupReconnect?: Pick<Workbench['startupReconnect'], 'reconnectTargets'>; backend?: Pick<Workbench['backend'], 'getSnapshot'>; notifications?: Pick<Workbench['notifications'], 'notify'> }
   & { explorerStatus?: Pick<Workbench['explorerStatus'], 'refresh'>; settings?: Pick<Workbench['settings'], 'toggle'>; peek?: Pick<Workbench['peek'], 'canPeek' | 'peek' | 'getSnapshot' | 'close' | 'refresh'>
     peekTabs?: Pick<Workbench['peekTabs'], 'canOpen' | 'open' | 'view'>; dependencies?: Pick<Workbench['dependencies'], 'canOpen' | 'open'> },
   api: Pick<VariaApi, 'writeClipboardText'> & Partial<Pick<VariaApi, 'bigQueryConnectionProjects' | 'explorerChildren' | 'explorerCancel'>>): Disposable {
@@ -76,6 +78,123 @@ export function explorerContribution({ commands, documents, connections, explore
     }),
     // The setting is the state: ExplorerService follows it, and its context key checks the button and the palette entry.
     commands.register('explorer.groupBySchema', { when: () => !!settings, run: () => settings?.toggle('objectExplorer.groupBySchema') }),
+    commands.register('explorer.groupConnectionsByFolder', { when: () => !!settings, run: () => settings?.toggle('objectExplorer.groupConnectionsByFolder') }),
+    commands.register('explorer.pinObject', {
+      when: args => {
+        if (!explorerPins) return false
+        const node = nodeOf(args)
+        const info = node && live(node) ? explorer.pinNodeInfo(node.id) : undefined
+        return !!info && !explorerPins.isPinned(info.serverKey, info.pinKey)
+      },
+      run: args => {
+        if (!explorerPins) return
+        const node = nodeOf(args)
+        const info = node && live(node) ? explorer.pinNodeInfo(node.id) : undefined
+        if (!info) return
+        const outcome = explorerPins.pin(info.serverKey, info.input)
+        if (outcome.limitReached) {
+          const message = outcome.limitReason === 'maxServers'
+            ? `At most ${explorerPinsLimits.maxServers} servers can store pinned objects.`
+            : `At most ${explorerPinsLimits.maxPinsPerServer} pinned objects are supported per server.`
+          notifications?.notify({ severity: 'warning', key: 'explorer.pins.limit', message })
+        }
+      }
+    }),
+    commands.register('explorer.unpinObject', {
+      when: args => {
+        if (!explorerPins) return false
+        const node = nodeOf(args)
+        const info = node && live(node) ? explorer.pinNodeInfo(node.id) : undefined
+        return !!info && explorerPins.isPinned(info.serverKey, info.pinKey)
+      },
+      run: args => {
+        if (!explorerPins) return
+        const node = nodeOf(args)
+        const info = node && live(node) ? explorer.pinNodeInfo(node.id) : undefined
+        if (!info) return
+        explorerPins.unpin(info.serverKey, info.pinKey)
+      }
+    }),
+    commands.register('explorer.clearPinnedObjects', {
+      when: args => {
+        if (!explorerPins) return false
+        const node = nodeOf(args)
+        const key = node && !node.lost ? explorer.serverKeyOf(node.id) : undefined
+        return !!key && explorerPins.pinsFor(key).length > 0
+      },
+      run: args => {
+        if (!explorerPins) return
+        const node = nodeOf(args)
+        const key = node && !node.lost ? explorer.serverKeyOf(node.id) : undefined
+        if (!key) return
+        explorerPins.clearServer(key)
+      }
+    }),
+    commands.register('explorer.connectFolder', {
+      when: args => {
+        const node = nodeOf(args)
+        return !!node?.connectionFolder && !!node.connectionFolderId
+      },
+      run: args => {
+        const node = nodeOf(args)
+        if (!node?.connectionFolderId) return
+        const folderName = connectionFolders?.getSnapshot().folders.find(folder => folder.id === node.connectionFolderId)?.name ?? node.label
+        const servers = explorer.folderServerNodes(node.connectionFolderId)
+        const offlineTargets = servers
+          .filter(server => server.lost && !!server.targetId
+            && (!server.connectionLifecycle || server.connectionLifecycle.state === 'disconnected' || server.connectionLifecycle.state === 'lost'))
+          .map(server => server.targetId!)
+        if (!offlineTargets.length) {
+          const inFlight = servers.some(server => server.connectionLifecycle?.state === 'connecting' || server.connectionLifecycle?.state === 'disconnecting')
+          const message = !servers.length
+            ? `No connections are in ${folderName}.`
+            : inFlight
+              ? `Connections in ${folderName} are already connected or connecting.`
+              : `All connections in ${folderName} are already connected.`
+          notifications?.notify({ severity: 'info', key: 'explorer.folder.connect', message })
+          return
+        }
+        const state = backend?.getSnapshot().state
+        if (state?.status !== 'ready' || !startupReconnect) {
+          notifications?.notify({ severity: 'warning', key: 'explorer.folder.connect', message: 'Wait for the SQL backend to be ready before connecting.' })
+          return
+        }
+        const started = startupReconnect.reconnectTargets(state.generation, offlineTargets)
+        if (started > 0) {
+          const skipped = offlineTargets.length - started
+          const suffix = skipped > 0 ? ` (${skipped} require interactive sign-in)` : ''
+          notifications?.notify({ severity: 'info', key: 'explorer.folder.connect', message: `Connecting ${started} connection${started === 1 ? '' : 's'} in ${folderName}…${suffix}` })
+        } else {
+          notifications?.notify({ severity: 'info', key: 'explorer.folder.connect', message: `Connections in ${folderName} require interactive sign-in. Select a server and choose Reconnect….` })
+        }
+      }
+    }),
+    commands.register('explorer.disconnectFolder', {
+      when: args => {
+        if (!disconnectCoordinator) return false
+        const node = nodeOf(args)
+        if (!node?.connectionFolder || !node.connectionFolderId) return false
+        return explorer.folderServerNodes(node.connectionFolderId).some(server => !server.lost && !!server.targetId)
+      },
+      run: async args => {
+        if (!disconnectCoordinator) return
+        const node = nodeOf(args)
+        if (!node?.connectionFolderId) return
+        const targetIds = explorer.folderServerNodes(node.connectionFolderId)
+          .filter(server => !server.lost && !!server.targetId)
+          .map(server => server.targetId!)
+        if (!targetIds.length) return
+        const outcomes = await disconnectCoordinator.disconnectMany(targetIds)
+        let firstError: string | undefined
+        let firstWarning: string | undefined
+        for (const outcome of outcomes.values()) {
+          if ('error' in outcome && outcome.error) { firstError = outcome.error; break }
+          if (!firstWarning && 'warning' in outcome && outcome.warning) firstWarning = outcome.warning
+        }
+        if (firstError) commands.reportError(firstError)
+        else if (firstWarning) commands.reportWarning(firstWarning)
+      }
+    }),
     commands.register('explorer.newQuery', {
       when: args => args?.target?.kind === 'searchHit' ? !!bigQueryHit(args) : !!queryNode(args),
       run: args => {
