@@ -59,16 +59,30 @@ export class QueryHistoryKeyStore {
     readonly persistenceMode: QueryHistoryPersistenceMode
     readonly persistenceReason?: QueryHistoryPersistenceReason
     readonly hasKeyFile: boolean
+    readonly keyFileError?: boolean
   }> {
     if (this.pathsRefused) {
       return { persistenceMode: 'memory-only', persistenceReason: 'profile-refused', hasKeyFile: false }
     }
-    const hasKeyFile = await lstat(this.path).then(info => info.isFile(), () => false)
+    let hasKeyFile = false
+    let keyFileError = false
+    try {
+      const info = await lstat(this.path)
+      if (info.isFile()) hasKeyFile = true
+      else keyFileError = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') keyFileError = true
+    }
     const state = await within(this.cipher.state(), this.timeoutMs, { available: false as const, reason: 'unavailable' as const })
     if (!state.available) {
-      return { persistenceMode: 'memory-only', persistenceReason: state.reason ?? 'unavailable', hasKeyFile }
+      return {
+        persistenceMode: 'memory-only',
+        persistenceReason: state.reason ?? 'unavailable',
+        hasKeyFile,
+        ...keyFileError ? { keyFileError: true } : {}
+      }
     }
-    return { persistenceMode: 'encrypted', hasKeyFile }
+    return { persistenceMode: 'encrypted', hasKeyFile, ...keyFileError ? { keyFileError: true } : {} }
   }
 
   key(): Promise<QueryHistoryKeyResult> {

@@ -1,7 +1,30 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const fsHook = vi.hoisted(() => ({
+  beforeOpen: undefined as ((path: string) => NodeJS.ErrnoException | undefined) | undefined,
+  beforeLstat: undefined as ((path: string) => NodeJS.ErrnoException | undefined) | undefined
+}))
+
+vi.mock('node:fs/promises', async original => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    open: ((path: Parameters<typeof fs.open>[0], ...rest: unknown[]) => {
+      const injected = fsHook.beforeOpen?.(String(path))
+      if (injected) return Promise.reject(injected)
+      return (fs.open as (...args: unknown[]) => ReturnType<typeof fs.open>)(path, ...rest)
+    }) as typeof fs.open,
+    lstat: ((path: Parameters<typeof fs.lstat>[0], ...rest: unknown[]) => {
+      const injected = fsHook.beforeLstat?.(String(path))
+      if (injected) return Promise.reject(injected)
+      return (fs.lstat as (...args: unknown[]) => ReturnType<typeof fs.lstat>)(path, ...rest)
+    }) as typeof fs.lstat
+  }
+})
+
 import { QueryHistoryKeyStore, queryHistoryKeyFile } from '../src/main/query-history-key'
 import { openHistoryEnvelope, QueryHistoryStore, sealHistoryEnvelope } from '../src/main/query-history-store'
 import { lockedCipher, testCipher } from '../src/main/secret-cipher'
@@ -15,6 +38,8 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  fsHook.beforeOpen = undefined
+  fsHook.beforeLstat = undefined
   await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
 })
 
@@ -851,5 +876,332 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     const afterStaleJournal = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
     expect((await afterStaleJournal.list()).entries.map(item => item.id)).toEqual([e3.id, e2.id])
     expect(await readdir(historyDir)).not.toContain('journal.bin')
+  })
+
+  it('retries initialization after a transient journal.bin read failure so pinned, journaled, and newly recorded entries all survive', async () => {
+    const root = await makeTempDir()
+    const keyPath = join(root, queryHistoryKeyFile)
+    const historyDir = join(root, 'query-history')
+    const journalPath = join(historyDir, 'journal.bin')
+    let clock = 1_700_000_000_000
+
+    const writer = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    const pinned = (await writer.record({ sqlText: "SELECT 'PINNED_BASE';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 10 }))!
+    const unpinned = (await writer.record({ sqlText: "SELECT 'UNPINNED_BASE';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 10 }))!
+    await writer.togglePin({ entryId: pinned.id, pinned: true })
+    await writer.flush()
+
+    // Leave two more mutations in journal.bin (not flushed to index.bin)
+    const journaled = (await writer.record({ sqlText: "SELECT 'JOURNALED_ENTRY';", dialect: 'sqlserver', server: 'SRV-2', status: 'succeeded', durationMs: 12 }))!
+    const journalPinned = (await writer.record({ sqlText: "SELECT 'JOURNALED_PINNED';", dialect: 'sqlserver', server: 'SRV-2', status: 'succeeded', durationMs: 12 }))!
+    await writer.togglePin({ entryId: journalPinned.id, pinned: true })
+    expect(await readdir(historyDir)).toContain('journal.bin')
+
+    // Reopen with transient EBUSY failures exhausting the 3 bounded read retries on list()
+    let remainingJournalFailures = 3
+    fsHook.beforeOpen = path => {
+      if (path === journalPath && remainingJournalFailures > 0) {
+        remainingJournalFailures--
+        return Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' })
+      }
+      return undefined
+    }
+
+    const reopened = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    const degradedList = await reopened.list()
+    expect(degradedList.entries).toEqual([])
+    expect(degradedList.status.persistenceMode).toBe('memory-only')
+    expect(degradedList.status.persistenceReason).toBe('unavailable')
+    expect(remainingJournalFailures).toBe(0)
+
+    // File is now readable again: recording a new query must retry initialization and preserve all prior entries
+    const added = (await reopened.record({ sqlText: "SELECT 'AFTER_TRANSIENT_RECOVERY';", dialect: 'sqlserver', server: 'SRV-3', status: 'succeeded', durationMs: 15 }))!
+    expect((await reopened.status()).persistenceMode).toBe('encrypted')
+    await reopened.dispose()
+
+    // Clean reopen verifies every original pinned/unpinned/journaled entry AND the new entry survived with payloads intact
+    const clean = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
+    const cleanList = await clean.list()
+    expect(cleanList.status.persistenceMode).toBe('encrypted')
+    expect(cleanList.entries.map(item => item.id)).toEqual([added.id, journalPinned.id, journaled.id, unpinned.id, pinned.id])
+    expect(cleanList.entries.find(item => item.id === pinned.id)?.pinned).toBe(true)
+    expect(cleanList.entries.find(item => item.id === journalPinned.id)?.pinned).toBe(true)
+    expect((await clean.get(pinned.id))?.sqlText).toBe("SELECT 'PINNED_BASE';")
+    expect((await clean.get(unpinned.id))?.sqlText).toBe("SELECT 'UNPINNED_BASE';")
+    expect((await clean.get(journaled.id))?.sqlText).toBe("SELECT 'JOURNALED_ENTRY';")
+    expect((await clean.get(journalPinned.id))?.sqlText).toBe("SELECT 'JOURNALED_PINNED';")
+    expect((await clean.get(added.id))?.sqlText).toBe("SELECT 'AFTER_TRANSIENT_RECOVERY';")
+  })
+
+  it('degrades to session memory-only without touching disk on persistent journal.bin read failures', async () => {
+    const root = await makeTempDir()
+    const keyPath = join(root, queryHistoryKeyFile)
+    const historyDir = join(root, 'query-history')
+    const indexPath = join(historyDir, 'index.bin')
+    const journalPath = join(historyDir, 'journal.bin')
+    let clock = 1_700_000_000_000
+
+    const writer = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    const pinned = (await writer.record({ sqlText: "SELECT 'PERSIST_PINNED';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 10 }))!
+    const unpinned = (await writer.record({ sqlText: "SELECT 'PERSIST_UNPINNED';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 10 }))!
+    await writer.togglePin({ entryId: pinned.id, pinned: true })
+    await writer.flush()
+    const journaled = (await writer.record({ sqlText: "SELECT 'PERSIST_JOURNALED';", dialect: 'sqlserver', server: 'SRV-2', status: 'succeeded', durationMs: 10 }))!
+
+    const indexBefore = await readFile(indexPath)
+    const journalBefore = await readFile(journalPath)
+    const entryFilesBefore = (await readdir(join(historyDir, 'entries'))).sort()
+
+    // Persistent EACCES on journal.bin throughout the entire degraded session
+    fsHook.beforeOpen = path => path === journalPath
+      ? Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+      : undefined
+
+    const degraded = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    const initialList = await degraded.list()
+    expect(initialList.entries).toEqual([])
+    expect(initialList.status.persistenceMode).toBe('memory-only')
+    expect(initialList.status.persistenceReason).toBe('unavailable')
+
+    const sessionOnly = (await degraded.record({ sqlText: "SELECT 'SESSION_MEMORY_ONLY';", dialect: 'sqlserver', server: 'SRV-3', status: 'succeeded', durationMs: 8 }))!
+    expect((await degraded.status()).persistenceMode).toBe('memory-only')
+    expect((await degraded.status()).persistenceReason).toBe('unavailable')
+    expect((await degraded.get(sessionOnly.id))?.sqlText).toBe("SELECT 'SESSION_MEMORY_ONLY';")
+
+    // Further mutating operations in the degraded session must never touch disk
+    await degraded.togglePin({ entryId: sessionOnly.id, pinned: true })
+    await degraded.configure({ maxEntries: 100 })
+    await degraded.clear({ keepPinned: false })
+    await degraded.dispose()
+
+    // Restore file access and verify disk files were untouched byte-for-byte
+    fsHook.beforeOpen = undefined
+    expect((await readFile(indexPath)).equals(indexBefore)).toBe(true)
+    expect((await readFile(journalPath)).equals(journalBefore)).toBe(true)
+    expect((await readdir(join(historyDir, 'entries'))).sort()).toEqual(entryFilesBefore)
+
+    // Clean reopen recovers all original pinned, unpinned, and journaled entries intact
+    const clean = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
+    const cleanList = await clean.list()
+    expect(cleanList.status.persistenceMode).toBe('encrypted')
+    expect(cleanList.entries.map(item => item.id)).toEqual([journaled.id, unpinned.id, pinned.id])
+    expect(cleanList.entries.find(item => item.id === pinned.id)?.pinned).toBe(true)
+    expect((await clean.get(pinned.id))?.sqlText).toBe("SELECT 'PERSIST_PINNED';")
+    expect((await clean.get(unpinned.id))?.sqlText).toBe("SELECT 'PERSIST_UNPINNED';")
+    expect((await clean.get(journaled.id))?.sqlText).toBe("SELECT 'PERSIST_JOURNALED';")
+  })
+
+  it('protects existing history across transient and persistent index.bin read failures', async () => {
+    const root = await makeTempDir()
+    const keyPath = join(root, queryHistoryKeyFile)
+    const historyDir = join(root, 'query-history')
+    const indexPath = join(historyDir, 'index.bin')
+    let clock = 1_700_000_000_000
+
+    const writer = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    const pinned = (await writer.record({ sqlText: "SELECT 'IDX_PINNED';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 10 }))!
+    await writer.togglePin({ entryId: pinned.id, pinned: true })
+    await writer.flush()
+    const journaled = (await writer.record({ sqlText: "SELECT 'IDX_JOURNALED';", dialect: 'sqlserver', server: 'SRV-2', status: 'succeeded', durationMs: 10 }))!
+
+    // 1. Transient index.bin failure exhausting list() retries recovers on subsequent write
+    let remainingIndexFailures = 3
+    fsHook.beforeOpen = path => {
+      if (path === indexPath && remainingIndexFailures > 0) {
+        remainingIndexFailures--
+        return Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' })
+      }
+      return undefined
+    }
+    const transient = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    expect((await transient.status()).persistenceMode).toBe('memory-only')
+    const recovered = (await transient.record({ sqlText: "SELECT 'IDX_RECOVERED';", dialect: 'sqlserver', server: 'SRV-3', status: 'succeeded', durationMs: 10 }))!
+    expect((await transient.status()).persistenceMode).toBe('encrypted')
+    await transient.dispose()
+
+    // 2. Persistent index.bin failure on direct record() stays memory-only and preserves disk
+    fsHook.beforeOpen = path => path === indexPath
+      ? Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+      : undefined
+    const persistent = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    const memOnly = (await persistent.record({ sqlText: "SELECT 'IDX_MEM_ONLY';", dialect: 'sqlserver', server: 'SRV-4', status: 'succeeded', durationMs: 10 }))!
+    expect((await persistent.status()).persistenceMode).toBe('memory-only')
+    expect((await persistent.get(memOnly.id))?.sqlText).toBe("SELECT 'IDX_MEM_ONLY';")
+    await persistent.dispose()
+
+    // 3. Clean reopen sees all persisted entries intact
+    fsHook.beforeOpen = undefined
+    const clean = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
+    const cleanList = await clean.list()
+    expect(cleanList.entries.map(item => item.id)).toEqual([recovered.id, journaled.id, pinned.id])
+    expect(cleanList.entries.find(item => item.id === pinned.id)?.pinned).toBe(true)
+    expect((await clean.get(pinned.id))?.sqlText).toBe("SELECT 'IDX_PINNED';")
+    expect((await clean.get(journaled.id))?.sqlText).toBe("SELECT 'IDX_JOURNALED';")
+    expect((await clean.get(recovered.id))?.sqlText).toBe("SELECT 'IDX_RECOVERED';")
+  })
+
+  it('recovers via bounded read retry on direct record(), rejects clear() on unreadable disk, and keeps togglePin/delete recoverable', async () => {
+    const root = await makeTempDir()
+    const keyPath = join(root, queryHistoryKeyFile)
+    const historyDir = join(root, 'query-history')
+    const journalPath = join(historyDir, 'journal.bin')
+    let clock = 1_700_000_000_000
+
+    const writer = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    const base = (await writer.record({ sqlText: "SELECT 'RETRY_BASE';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 10 }))!
+    await writer.togglePin({ entryId: base.id, pinned: true })
+    await writer.flush()
+    const journaled = (await writer.record({ sqlText: "SELECT 'RETRY_JOURNALED';", dialect: 'sqlserver', server: 'SRV-2', status: 'succeeded', durationMs: 10 }))!
+
+    // 1. Brief 2-attempt EBUSY on direct record() recovers transparently inside readRegularFileVerified without degrading!
+    let briefFailures = 2
+    fsHook.beforeOpen = path => {
+      if (path === journalPath && briefFailures > 0) {
+        briefFailures--
+        return Object.assign(new Error('EBUSY: brief lock'), { code: 'EBUSY' })
+      }
+      return undefined
+    }
+    const directWriter = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    const directAdded = (await directWriter.record({ sqlText: "SELECT 'DIRECT_RECORD_RECOVERED';", dialect: 'sqlserver', server: 'SRV-3', status: 'succeeded', durationMs: 10 }))!
+    expect(briefFailures).toBe(0)
+    expect((await directWriter.status()).persistenceMode).toBe('encrypted')
+    expect((await directWriter.list()).entries.map(item => item.id)).toEqual([directAdded.id, journaled.id, base.id])
+
+    // 2. Sustained failure on togglePin(), delete(), and clear(): clear() throws (never lies with deleted: 0),
+    //    and togglePin()/delete() do NOT permanently lock the store into memory-only!
+    fsHook.beforeOpen = path => path === journalPath
+      ? Object.assign(new Error('EBUSY: sustained lock'), { code: 'EBUSY' })
+      : undefined
+    const recovering = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    expect(await recovering.togglePin({ entryId: journaled.id, pinned: true })).toBeNull()
+    expect(await recovering.delete(journaled.id)).toBe(false)
+    await expect(recovering.clear()).rejects.toThrow('Could not read query history storage.')
+
+    // Once the lock clears, the SAME instance recovers cleanly to encrypted mode!
+    fsHook.beforeOpen = undefined
+    const pinnedNow = await recovering.togglePin({ entryId: journaled.id, pinned: true })
+    expect(pinnedNow?.pinned).toBe(true)
+    expect((await recovering.status()).persistenceMode).toBe('encrypted')
+    expect((await recovering.list()).entries.map(item => item.id)).toEqual([directAdded.id, journaled.id, base.id])
+  })
+
+  it('preserves opted-out zero-touch invariant across get/togglePin/delete/clear, orphaned files, and lstat errors', async () => {
+    const validId = '11111111-1111-4111-8111-111111111111'
+
+    // 1. Fresh opted-out store: get/togglePin/delete/clear never touch keyStore.key() or disk
+    const freshRoot = await makeTempDir()
+    const freshKeyStore = new QueryHistoryKeyStore(join(freshRoot, queryHistoryKeyFile), testCipher())
+    const freshKeySpy = vi.spyOn(freshKeyStore, 'key')
+    const freshStore = new QueryHistoryStore(join(freshRoot, 'query-history'), freshKeyStore, { enabled: false })
+    expect(await freshStore.get(validId)).toBeNull()
+    expect(await freshStore.togglePin({ entryId: validId })).toBeNull()
+    expect(await freshStore.delete(validId)).toBe(false)
+    expect(await freshStore.clear()).toEqual({ deleted: 0 })
+    expect(freshKeySpy).not.toHaveBeenCalled()
+    expect(await readdir(freshRoot)).toEqual([])
+
+    // 2. Opted-out store with orphaned index.bin and NO query-history-key.json: never calls key(), never quarantines or writes
+    const orphanRoot = await makeTempDir()
+    const orphanDir = join(orphanRoot, 'query-history')
+    await mkdir(orphanDir, { recursive: true })
+    const orphanIndex = join(orphanDir, 'index.bin')
+    await writeFile(orphanIndex, Buffer.from('ORPHANED_ENCRYPTED_BYTES'))
+    const orphanKeyStore = new QueryHistoryKeyStore(join(orphanRoot, queryHistoryKeyFile), testCipher())
+    const orphanKeySpy = vi.spyOn(orphanKeyStore, 'key')
+    const orphanStore = new QueryHistoryStore(orphanDir, orphanKeyStore, { enabled: false })
+
+    const orphanStatus = await orphanStore.status()
+    expect(orphanStatus.persistenceMode).toBe('memory-only')
+    expect(orphanStatus.persistenceReason).toBe('unavailable')
+    expect((await orphanStore.list()).entries).toEqual([])
+    expect(await orphanStore.get(validId)).toBeNull()
+    expect(await orphanStore.togglePin({ entryId: validId })).toBeNull()
+    expect(await orphanStore.delete(validId)).toBe(false)
+    await expect(orphanStore.clear()).rejects.toThrow('Could not access query history storage.')
+    expect(orphanKeySpy).not.toHaveBeenCalled()
+    expect(await readdir(orphanRoot)).toEqual(['query-history'])
+    expect(await readdir(orphanDir)).toEqual(['index.bin'])
+
+    // 3. Opted-out store where lstat on key file or index.bin fails with EACCES: never calls key() or writes
+    const errRoot = await makeTempDir()
+    const errKeyPath = join(errRoot, queryHistoryKeyFile)
+    const errKeyStore = new QueryHistoryKeyStore(errKeyPath, testCipher())
+    const errKeySpy = vi.spyOn(errKeyStore, 'key')
+    const errStore = new QueryHistoryStore(join(errRoot, 'query-history'), errKeyStore, { enabled: false })
+    fsHook.beforeLstat = path => path === errKeyPath
+      ? Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      : undefined
+    const errStatus = await errStore.status()
+    expect(errStatus.persistenceMode).toBe('memory-only')
+    expect(errStatus.persistenceReason).toBe('unavailable')
+    await expect(errStore.clear()).rejects.toThrow('Could not access query history storage.')
+    expect(errKeySpy).not.toHaveBeenCalled()
+    fsHook.beforeLstat = undefined
+    expect(await readdir(errRoot)).toEqual([])
+  })
+
+  it('retries after transient keyStore unavailability on read paths and preserves blobs when journal.bin was quarantined', async () => {
+    const root = await makeTempDir()
+    const keyPath = join(root, queryHistoryKeyFile)
+    const historyDir = join(root, 'query-history')
+    const writer = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
+    const saved = (await writer.record({ sqlText: "SELECT 'KEY_RETRY_SURVIVOR';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 10 }))!
+    await writer.dispose()
+
+    // 1. Transient keyStore.key() returning unavailable does not permanently lock out read/mutate recovery
+    const realKeyStore = new QueryHistoryKeyStore(keyPath, testCipher())
+    let failKeyCalls = 2
+    const flakyKeyStore = {
+      key: async () => {
+        if (failKeyCalls > 0) {
+          failKeyCalls--
+          return { kind: 'unavailable' as const, reason: 'unavailable' as const }
+        }
+        return realKeyStore.key()
+      },
+      probe: () => realKeyStore.probe()
+    }
+    const store = new QueryHistoryStore(historyDir, flakyKeyStore)
+    const firstList = await store.list()
+    expect(firstList.entries).toEqual([])
+    expect(firstList.status.persistenceMode).toBe('memory-only')
+    expect(firstList.status.persistenceReason).toBe('unavailable')
+    await expect(store.clear()).rejects.toThrow('Could not access query history storage.')
+
+    // Next call succeeds once key store recovers
+    const recoveredList = await store.list()
+    expect(recoveredList.status.persistenceMode).toBe('encrypted')
+    expect(recoveredList.entries.map(item => item.id)).toEqual([saved.id])
+    expect((await store.get(saved.id))?.sqlText).toBe("SELECT 'KEY_RETRY_SURVIVOR';")
+
+    // 2. Quarantined journal.bin.invalid-* (with absent index.bin and journal.bin) protects entry .bin blobs from orphan sweep
+    await rm(join(historyDir, 'index.bin'), { force: true })
+    await rm(join(historyDir, 'journal.bin'), { force: true })
+    await writeFile(join(historyDir, 'journal.bin.invalid-11111111-1111-4111-8111-111111111111.json'), Buffer.from('quarantined'))
+
+    const restarted = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
+    expect((await restarted.list()).entries).toEqual([])
+    expect(await readdir(join(historyDir, 'entries'))).toContain(`${saved.id}.bin`)
   })
 })

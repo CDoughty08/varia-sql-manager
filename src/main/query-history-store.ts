@@ -49,7 +49,7 @@ const posix = process.platform !== 'win32'
 const journalCompactThreshold = 128
 const maxJournalEvictedIds = 64
 const maxJournalFrameBytes = 65_536
-const retryableUnlinkCodes = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const retryableFsCodes = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
 async function removeFileWithRetry(filePath: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -58,7 +58,7 @@ async function removeFileWithRetry(filePath: string): Promise<void> {
       return
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (!code || !retryableUnlinkCodes.has(code) || attempt === 2) return
+      if (!code || !retryableFsCodes.has(code) || attempt === 2) return
       await new Promise(resolve => setTimeout(resolve, 15 * (attempt + 1)))
     }
   }
@@ -149,22 +149,43 @@ async function assertRealDirectory(dirPath: string): Promise<void> {
 }
 
 async function readRegularFileVerified(filePath: string, limit: number): Promise<Buffer | undefined> {
-  let info
-  try {
-    info = await lstat(filePath, { bigint: true })
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw new Error('Could not read query history storage.')
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let info
+    try {
+      info = await lstat(filePath, { bigint: true })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') return undefined
+      if (code && retryableFsCodes.has(code) && attempt < 2) {
+        await new Promise(resolve => setTimeout(resolve, 15 * (attempt + 1)))
+        continue
+      }
+      throw new Error('Could not read query history storage.')
+    }
+    if (info.isSymbolicLink() || !info.isFile()) {
+      throw new Error('Query history file is not a regular file.')
+    }
+    try {
+      const bytes = await readRegularFile(filePath, limit, { followLinks: false, expect: { dev: info.dev, ino: info.ino } })
+      if (bytes === undefined) {
+        if (attempt < 2) {
+          await new Promise(resolve => setTimeout(resolve, 15 * (attempt + 1)))
+          continue
+        }
+        throw new Error('Could not read query history storage.')
+      }
+      return bytes
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') return undefined
+      if (code && retryableFsCodes.has(code) && attempt < 2) {
+        await new Promise(resolve => setTimeout(resolve, 15 * (attempt + 1)))
+        continue
+      }
+      throw new Error('Could not read query history storage.')
+    }
   }
-  if (info.isSymbolicLink() || !info.isFile()) {
-    throw new Error('Query history file is not a regular file.')
-  }
-  try {
-    return await readRegularFile(filePath, limit, { followLinks: false, expect: { dev: info.dev, ino: info.ino } })
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw new Error('Could not read query history storage.')
-  }
+  throw new Error('Could not read query history storage.')
 }
 
 async function assertRegularFileOrMissing(filePath: string): Promise<boolean> {
@@ -201,6 +222,17 @@ type JournalOp =
   | { readonly op: 'put'; readonly epoch: number; readonly entry: QueryHistoryEntry; readonly evicted?: readonly string[] }
   | { readonly op: 'pin'; readonly epoch: number; readonly id: string; readonly pinned: boolean; readonly evicted?: readonly string[] }
   | { readonly op: 'del'; readonly epoch: number; readonly id: string }
+
+type DiskLoadResult =
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'read-failed'; readonly error: Error; readonly pathViolation: boolean }
+
+type InitMode = 'read' | 'record' | 'mutate' | 'clear'
+
+interface ProbedUninitializedStatus {
+  readonly status: QueryHistoryStatusInfo
+  readonly storageInaccessible: boolean
+}
 
 function compareEntriesDesc(a: QueryHistoryEntry, b: QueryHistoryEntry): number {
   return b.executedAt - a.executedAt || b.id.localeCompare(a.id)
@@ -348,49 +380,88 @@ export class QueryHistoryStore {
     }
   }
 
-  private async ensureInitialized(): Promise<void> {
+  private async ensureInitialized(mode: InitMode = 'read'): Promise<void> {
     if (this.initialized) return
-    this.initialized = true
     if (this.pathsRefused) {
       this.persistenceMode = 'memory-only'
       this.persistenceReason = 'profile-refused'
+      this.initialized = true
       return
     }
-    const result = await this.keyStore.key()
-    if (result.kind !== 'key') {
-      this.persistenceMode = 'memory-only'
-      this.persistenceReason = result.reason
+    if (!this.key) {
+      const result = await this.keyStore.key()
+      if (result.kind !== 'key') {
+        this.persistenceMode = 'memory-only'
+        this.persistenceReason = result.reason
+        if (result.reason === 'unavailable') {
+          if (mode === 'clear') throw new Error('Could not access query history storage.')
+          if (mode === 'record') this.initialized = true
+          return
+        }
+        this.initialized = true
+        return
+      }
+      this.key = result.key
+      if (result.reset) {
+        this.persistenceMode = 'encrypted'
+        this.persistenceReason = undefined
+        await this.purgeDiskStore()
+        this.entries = []
+        this.initialized = true
+        return
+      }
+    }
+    const loaded = await this.loadIndexFromDisk()
+    if (loaded.kind === 'ok') {
+      this.persistenceMode = 'encrypted'
+      this.persistenceReason = undefined
+      this.initialized = true
       return
     }
-    this.key = result.key
-    this.persistenceMode = 'encrypted'
-    this.persistenceReason = undefined
-    if (result.reset) {
-      await this.purgeDiskStore()
-      this.entries = []
-      return
+    this.clearSearchCache()
+    this.entries = []
+    this.indexWritten = false
+    this.indexEpoch = 0
+    this.journalFrames = 0
+    this.persistenceMode = 'memory-only'
+    this.persistenceReason = 'unavailable'
+    if (mode === 'clear') {
+      throw loaded.error
     }
-    await this.loadIndexFromDisk()
+    if (loaded.pathViolation && mode !== 'read') {
+      throw loaded.error
+    }
+    if (mode === 'record') {
+      // Unreadable disk state when recording a new entry: degrade this session to memory-only without touching disk.
+      this.key = undefined
+      this.initialized = true
+    }
   }
 
   private async hasExistingDiskFiles(): Promise<boolean> {
     const [hasIndex, hasJournal] = await Promise.all([
-      lstat(this.indexPath()).then(info => info.isFile(), () => false),
-      lstat(this.journalPath()).then(info => info.isFile(), () => false)
+      lstat(this.indexPath()).then(() => true, error => (error as NodeJS.ErrnoException).code !== 'ENOENT'),
+      lstat(this.journalPath()).then(() => true, error => (error as NodeJS.ErrnoException).code !== 'ENOENT')
     ])
     return hasIndex || hasJournal
   }
 
-  private async probeUninitializedStatus(): Promise<QueryHistoryStatusInfo | undefined> {
-    if (this.initialized || this.recordingEnabled) return undefined
+  private async probeUninitializedStatus(): Promise<ProbedUninitializedStatus | undefined> {
+    if (this.initialized || this.key || this.recordingEnabled) return undefined
     if (this.pathsRefused) {
-      return this.buildStatusFor('memory-only', 'profile-refused')
+      return { status: this.buildStatusFor('memory-only', 'profile-refused'), storageInaccessible: false }
     }
     if (!this.keyStore.probe) return undefined
     const probed = await this.keyStore.probe()
+    if (probed.keyFileError) {
+      return { status: this.buildStatusFor('memory-only', 'unavailable'), storageInaccessible: true }
+    }
     if (probed.hasKeyFile) return undefined
-    if (await this.hasExistingDiskFiles()) return undefined
-    return this.buildStatusFor(probed.persistenceMode, probed.persistenceReason)
+    // Never call keyStore.key() (which may prompt OS Keychain or create a key file) while recording is opted out and no key file exists.
+    if (await this.hasExistingDiskFiles()) {
+      return { status: this.buildStatusFor('memory-only', 'unavailable'), storageInaccessible: true }
+    }
+    return { status: this.buildStatusFor(probed.persistenceMode, probed.persistenceReason), storageInaccessible: false }
   }
 
   private async purgeDiskStore(): Promise<void> {
@@ -408,35 +479,33 @@ export class QueryHistoryStore {
     } catch { /* Folder may not exist yet or is unsafe. */ }
   }
 
-  private async loadIndexFromDisk(): Promise<void> {
-    if (!this.key) return
+  private async loadIndexFromDisk(): Promise<DiskLoadResult> {
+    if (!this.key) {
+      return { kind: 'read-failed', error: new Error('Could not read query history storage.'), pathViolation: false }
+    }
     try {
       await assertRealDirectory(this.dir)
       await assertRealDirectory(this.entriesDir())
-    } catch {
-      this.entries = []
-      return
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error('Could not access query history storage.')
+      return { kind: 'read-failed', error: err, pathViolation: err.message.startsWith('Query history') }
     }
     let raw: Buffer | undefined
+    let journalRaw: Buffer | undefined
     try {
       raw = await readRegularFileVerified(this.indexPath(), maxEncryptedIndexFileBytes)
-    } catch {
-      // Unreadable or non-regular index file: preserve existing blobs and never delete orphans.
-      this.entries = []
-      return
-    }
-    let journalRaw: Buffer | undefined
-    let journalReadFailed = false
-    try {
       journalRaw = await readRegularFileVerified(this.journalPath(), maxEncryptedIndexFileBytes)
-    } catch {
-      journalReadFailed = true
+    } catch (error) {
+      // Transient or non-regular read failure on index or journal: never mark empty state writable or sweep orphans.
+      const err = error instanceof Error ? error : new Error('Could not read query history storage.')
+      return { kind: 'read-failed', error: err, pathViolation: err.message.startsWith('Query history') }
     }
-    if (journalReadFailed) {
-      // Transient or non-regular journal read failure: preserve index, journal, and entry blobs without sweeping orphans.
-      this.entries = []
-      return
-    }
+
+    this.persistenceMode = 'encrypted'
+    this.persistenceReason = undefined
+    this.indexWritten = false
+    this.indexEpoch = 0
+    this.journalFrames = 0
 
     const byId = new Map<string, QueryHistoryEntry>()
     let hadInvalid = false
@@ -445,14 +514,13 @@ export class QueryHistoryStore {
 
     if (raw === undefined && journalRaw === undefined) {
       this.entries = []
-      this.indexWritten = false
-      this.indexEpoch = 0
-      this.journalFrames = 0
       const hasQuarantined = await readdir(this.dir)
-        .then(names => names.some(name => name.startsWith(`${indexFileName}.invalid-`)))
-        .catch(() => false)
+        .then(names => names.some(name =>
+          name.startsWith(`${indexFileName}.invalid-`) || name.startsWith(`${journalFileName}.invalid-`)
+        ))
+        .catch(error => (error as NodeJS.ErrnoException).code !== 'ENOENT')
       if (!hasQuarantined) await this.cleanupOrphanFiles()
-      return
+      return { kind: 'ok' }
     }
 
     if (raw !== undefined) {
@@ -460,7 +528,7 @@ export class QueryHistoryStore {
         await quarantine(this.indexPath()).catch(() => {})
         if (journalRaw !== undefined) await quarantine(this.journalPath()).catch(() => {})
         this.entries = []
-        return
+        return { kind: 'ok' }
       }
       let parsedJson: unknown
       try {
@@ -471,7 +539,7 @@ export class QueryHistoryStore {
         await quarantine(this.indexPath()).catch(() => {})
         if (journalRaw !== undefined) await quarantine(this.journalPath()).catch(() => {})
         this.entries = []
-        return
+        return { kind: 'ok' }
       }
 
       if (
@@ -482,7 +550,7 @@ export class QueryHistoryStore {
         await quarantine(this.indexPath()).catch(() => {})
         if (journalRaw !== undefined) await quarantine(this.journalPath()).catch(() => {})
         this.entries = []
-        return
+        return { kind: 'ok' }
       }
       const rawEpoch = (parsedJson as { epoch?: unknown }).epoch
       this.indexEpoch = typeof rawEpoch === 'number' && Number.isSafeInteger(rawEpoch) && rawEpoch >= 0 ? rawEpoch : 0
@@ -571,7 +639,7 @@ export class QueryHistoryStore {
         await mapBounded(evictedOnLoad, 16, id => this.deleteEntryPayload(id))
       }
       // Preserve other entry blobs when index/journal required salvage rather than sweeping orphans blindly.
-      return
+      return { kind: 'ok' }
     }
 
     if (evictedOnLoad.length > 0 || sawStaleEpochFrame || replayedFrames >= journalCompactThreshold) {
@@ -586,9 +654,10 @@ export class QueryHistoryStore {
       if (persisted && evictedOnLoad.length > 0) {
         await mapBounded(evictedOnLoad, 16, id => this.deleteEntryPayload(id))
       }
-      if (!persisted) return
+      if (!persisted) return { kind: 'ok' }
     }
     await this.cleanupOrphanFiles()
+    return { kind: 'ok' }
   }
 
   private async cleanupOrphanFiles(): Promise<void> {
@@ -843,8 +912,8 @@ export class QueryHistoryStore {
   status(): Promise<QueryHistoryStatusInfo> {
     return this.serial(async () => {
       const probed = await this.probeUninitializedStatus()
-      if (probed) return probed
-      await this.ensureInitialized()
+      if (probed) return probed.status
+      await this.ensureInitialized('read')
       return this.buildStatus()
     })
   }
@@ -854,7 +923,7 @@ export class QueryHistoryStore {
       const input = queryHistoryRecordSchema.parse(rawInput)
       if (!this.recordingEnabled) return null
       if (!input.sqlText.trim()) return null
-      await this.ensureInitialized()
+      await this.ensureInitialized('record')
 
       const { sqlText, redacted } = redactCredentialDdl(input.sqlText, input.dialect)
       const payloadBytes = Buffer.byteLength(sqlText, 'utf8')
@@ -922,16 +991,16 @@ export class QueryHistoryStore {
       if (probed) {
         return {
           entries: [] as QueryHistoryEntry[],
-          mode: probed.persistenceMode,
+          mode: probed.status.persistenceMode,
           key: undefined as Buffer | undefined,
-          status: probed
+          status: probed.status
         }
       }
-      await this.ensureInitialized()
+      await this.ensureInitialized('read')
       return {
         entries: [...this.entries],
         mode: this.persistenceMode,
-        key: this.key,
+        key: this.persistenceMode === 'encrypted' ? this.key : undefined,
         status: this.buildStatus()
       }
     })
@@ -1006,7 +1075,8 @@ export class QueryHistoryStore {
   get(rawId: string | { readonly entryId: string }): Promise<QueryHistoryRecord | null> {
     return this.serial(async () => {
       const entryId = typeof rawId === 'string' ? queryHistoryEntryIdSchema.parse(rawId) : queryHistoryGetSchema.parse(rawId).entryId
-      await this.ensureInitialized()
+      if (await this.probeUninitializedStatus()) return null
+      await this.ensureInitialized('read')
       const entry = this.entries.find(item => item.id === entryId)
       if (!entry) return null
       const sqlText = await this.readEntryPayloadWith(entryId, this.persistenceMode, this.key, false)
@@ -1019,7 +1089,8 @@ export class QueryHistoryStore {
   togglePin(rawInput: { readonly entryId: string; readonly pinned?: boolean }): Promise<QueryHistoryEntry | null> {
     return this.serial(async () => {
       const { entryId, pinned } = queryHistoryTogglePinSchema.parse(rawInput)
-      await this.ensureInitialized()
+      if (await this.probeUninitializedStatus()) return null
+      await this.ensureInitialized('mutate')
       const index = this.entries.findIndex(item => item.id === entryId)
       if (index < 0) return null
       const prevEntries = [...this.entries]
@@ -1046,7 +1117,8 @@ export class QueryHistoryStore {
   delete(rawId: string | { readonly entryId: string }): Promise<boolean> {
     return this.serial(async () => {
       const entryId = typeof rawId === 'string' ? queryHistoryEntryIdSchema.parse(rawId) : queryHistoryDeleteSchema.parse(rawId).entryId
-      await this.ensureInitialized()
+      if (await this.probeUninitializedStatus()) return false
+      await this.ensureInitialized('mutate')
       const index = this.entries.findIndex(item => item.id === entryId)
       if (index < 0) return false
       const prevEntries = [...this.entries]
@@ -1068,7 +1140,12 @@ export class QueryHistoryStore {
   clear(rawOptions?: { readonly keepPinned?: boolean }): Promise<{ readonly deleted: number }> {
     return this.serial(async () => {
       const options = queryHistoryClearSchema.parse(rawOptions) ?? {}
-      await this.ensureInitialized()
+      const probed = await this.probeUninitializedStatus()
+      if (probed) {
+        if (probed.storageInaccessible) throw new Error('Could not access query history storage.')
+        return { deleted: 0 }
+      }
+      await this.ensureInitialized('clear')
       const prevEntries = [...this.entries]
       const toRemove = options.keepPinned ? this.entries.filter(entry => !entry.pinned) : [...this.entries]
       const remaining = options.keepPinned ? this.entries.filter(entry => entry.pinned) : []
