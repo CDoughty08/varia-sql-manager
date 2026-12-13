@@ -75,6 +75,7 @@ import { ExplorerService } from '../explorer/ExplorerService'
 import { ServerDropService } from '../editor-groups/server-drop'
 import { ExplorerStatusService } from '../explorer/ExplorerStatusService'
 import { DatabaseListService } from '../services/database-list'
+import { catalogFingerprints } from '../../../shared/ssis/catalog'
 import { SsisTreeProbe } from '../ssis/SsisTreeProbe'
 import { AgentTreeLive } from '../agent/AgentTreeLive'
 import { ResultSelectionService } from '../services/result-selection'
@@ -147,6 +148,8 @@ import { SsisExecutePackageService } from '../ssis/SsisExecutePackageService'
 import { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
 import { SsisWatchedService } from '../ssis/SsisWatchedService'
 import { JobActivityService } from '../agent/JobActivityService'
+import { FleetJobActivityService } from '../agent/FleetJobActivityService'
+import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
 import { JobDocumentService } from '../agent/JobDocumentService'
@@ -374,6 +377,10 @@ export interface Workbench extends Disposable {
   readonly jobHistory: JobHistoryService
   /** SQL Server Agent's Job Activity Monitors (AG-3): one per connection, each a live view of its jobs. */
   readonly jobActivity: JobActivityService
+  /** Multi-Server / Fleet SQL Server Agent Job Activity Monitor (QOL-19). */
+  readonly fleetJobActivity: FleetJobActivityService
+  /** Persisted Maintenance "Suspend & Restore" Snapshots for SQL Server Agent jobs (QOL-19). */
+  readonly suspendSnapshots: SuspendSnapshotService
   readonly logViewer: LogViewerService
   /** SQL Server Agent's overview and health checks (AG-15), one per connection. */
   readonly agentOverview: AgentOverviewService
@@ -740,9 +747,20 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     root: id => findInWindows(`[data-ssis-document="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
     focusHeld, frame
   })
-  const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf, focus: id => ssisFocus.focus(id) })
+  const ssisProperties = new SsisPropertiesService({
+    api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
+    refreshExplorer: (connectionId, verb) => {
+      const fingerprints = catalogFingerprints.filter(fp => verb === 'createFolder' ? fp.id === 'folders' : fp.id === 'environments' || fp.id === 'variables')
+      ssisTree.reload(connectionId, fingerprints)
+    },
+    focus: id => ssisFocus.focus(id)
+  })
   const ssisCatalogProperties = new CatalogPropertiesService({
-    api, documents, files, connections, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
+    api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
+    refreshExplorer: connectionId => ssisTree.reload(connectionId, catalogFingerprints.filter(fp => fp.id === 'folders')),
+    focusEditor: () => focusLater(() => documents.focusActive()),
     focus: id => focusLater(() => findInWindows(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
   })
   const properties = new DatabasePropertiesService({
@@ -780,7 +798,17 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, connections, live, targetIdOf, owner: id => documentOwner(id, documents, panes, editorGroups), settings: () => settings.getSnapshot().values,
     focus: id => focusLater(() => findInWindows(`[data-activity-monitor="${CSS.escape(id)}"] [data-activity-focus]`)?.focus()),
     // AG-16: a session's Agent job link opens the job's document at its History (created below; called only later).
-    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') }
+    openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') },
+    // QOL-16: View Live Plan / View Cached Plan opens Showplan XML directly in Varia's Pixi Execution Plan tab.
+    openPlan: (xml, title, connectionId, database) => {
+      documents.openText({ name: title, text: xml, kind: 'sqlplan', connectionId, database })
+      documents.focusActive()
+    },
+    notify: (kind, message) => {
+      if (kind === 'error') commands.reportError(message)
+      else if (kind === 'warning') commands.reportWarning(message)
+      else notifications.notify({ severity: 'info', message })
+    }
   })
   const ssisPlaces = new SsisPlacesService({ api })
   const operations = new SsisOperationsService({
@@ -790,6 +818,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
     api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
     onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
     focus: id => focusLater(() => findInWindows(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())
@@ -829,11 +858,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, targetIdOf, focus: focusAgentObject('data-agent-proxy', 'data-agent-proxy-focus') })
   const credentialDocuments = new CredentialDocumentService({ api, documents, files, connections, targetIdOf, focus: focusAgentObject('data-credential', 'data-credential-focus') })
+  const suspendSnapshots = new SuspendSnapshotService(api, {
+    onWarning: message => notifications.notify({ severity: 'warning', key: 'agent.suspendSnapshots.warning', message })
+  })
   const jobActivity = new JobActivityService({
-    api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns,
+    api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
     focus: id => focusLater(() => findInWindows(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
+  })
+  const fleetJobActivity = new FleetJobActivityService({
+    api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots,
+    started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
+    focus: id => focusLater(() => findInWindows(`[data-agent-fleet="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
   const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
   const logViewer = new LogViewerService({
@@ -1218,6 +1255,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisWatched,
     jobHistory,
     jobActivity,
+    fleetJobActivity,
+    suspendSnapshots,
     logViewer,
     agentOverview,
     agentJobs,
@@ -1307,6 +1346,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisWatched.dispose()
       jobHistory.dispose()
       jobActivity.dispose()
+      fleetJobActivity.dispose()
+      suspendSnapshots.dispose()
       logViewer.dispose()
       agentOverview.dispose()
       agentJobs.dispose()

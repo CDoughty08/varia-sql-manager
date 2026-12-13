@@ -90,7 +90,7 @@ const highlightLabel = (highlight: number): string => 'Highlighted ' + highlight
 /** `mode` is the white space mode `value` was written under; `marked`, that the cell shows marks (runs of nodes) in place of
  *  `text` alone; `old`, a one-row comparison's changed cell's previous value as drawn before the new one (null for NULL,
  *  undefined for none: an unchanged cell, or its tile not read yet). */
-interface CellSlot { readonly el: HTMLDivElement; readonly text: Text; column: number; bits: number; value: string; old: string | null | undefined; oldBits: number; mode: WhitespaceMode; marked: boolean; label: string; shown: boolean; left: number; width: number }
+interface CellSlot { readonly el: HTMLDivElement; readonly text: Text; column: number; bits: number; value: string; old: string | null | undefined; oldBits: number; mode: WhitespaceMode; decorKey: string; marked: boolean; label: string; shown: boolean; left: number; width: number }
 /**
  * A pooled row. `header` is its row header for screen readers, inside the row; `mark` draws the number in the sticky
  * row-number column (one composited layer for every row, where a sticky header in each row made a layer per row). The
@@ -225,6 +225,8 @@ export interface GridViewOptions {
   onViewport?(viewport: GridViewport): void
   /** What a screen reader hears for a toned row's active cell ("blocked"); nothing when it returns undefined. */
   toneLabel?(tone: LiveTone): string | undefined
+  /** Optional lightweight decoration drawn before a cell's text via DOM Text nodes (e.g. Fleet Server color dot + [ENV] badge). */
+  cellDecorator?(row: number, column: number): { readonly dotColor?: string; readonly badgeText?: string; readonly badgeTone?: string } | undefined
   /** A comparison's inputs as its gutter names them (diff-gutter.ts), and the larger one's row count. */
   readonly diffSides?: DiffSides
   /** A one-row comparison's pairs that have changed cells (its answer's `columnChanges`): only their widths make room for
@@ -1710,6 +1712,7 @@ export class GridView {
       done()
       let chars = 0
       for (const result of results) chars = Math.max(chars, result.widths[0] ?? 0)
+      chars += this.decorationExtraChars(column, this.rows())
       const userSized = this.o.state.userSized ??= new Set()
       userSized.add(column)
       let nextWidth = fitWidth(this.headerTextWidth(column), chars, this.charWidth)
@@ -1932,7 +1935,7 @@ export class GridView {
     el.style.display = 'none'
     el.append(text)
     parent.append(el)
-    const cell: CellSlot = { el, text, column: -1, bits: 0, value: '', old: undefined, oldBits: 0, mode: 'none', marked: false, label: '', shown: false, left: Number.NaN, width: -1 }
+    const cell: CellSlot = { el, text, column: -1, bits: 0, value: '', old: undefined, oldBits: 0, mode: 'none', decorKey: '', marked: false, label: '', shown: false, left: Number.NaN, width: -1 }
     this.slots.set(el, { cell, ...row ? { row } : {} })
     return cell
   }
@@ -2082,7 +2085,8 @@ export class GridView {
       } else {
         for (let column = 0; column < this.columns; column++) {
           if (state.userSized?.has(column)) continue
-          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious(widths[column] ?? 0, widths[this.previousOf(column)] ?? 0), this.charWidth)
+          const extra = this.decorationExtraChars(column, measured)
+          const nextWidth = initialWidth(this.headerTextWidth(column), withPrevious((widths[column] ?? 0) + extra, widths[this.previousOf(column)] ?? 0), this.charWidth)
           if (this.mappedAxis) this.mappedAxis.setDescriptorWidth(column, nextWidth)
           else this.layout.setWidth(column, nextWidth)
         }
@@ -2794,13 +2798,17 @@ export class GridView {
     // A changed cell of a one-row comparison: its previous value, once its tile is read (until then the new value alone).
     const read = old >= 0 && bits & CHG && !(bits & LOAD) ? this.previousCell(sourceRow, old + sourceColumn, tile) : undefined
     const previous = read === undefined ? undefined : read.text, previousBits = read?.bits ?? 0
-    if (value !== cell.value || this.whitespace !== cell.mode || previous !== cell.old || previousBits !== cell.oldBits) {
+    const decor = !(bits & (NULL | ERR | LOAD)) && read === undefined ? this.o.cellDecorator?.(sourceRow, sourceColumn) : undefined
+    const decorKey = decor ? `${decor.dotColor ?? ''}\u001f${decor.badgeTone ?? ''}\u001f${decor.badgeText ?? ''}` : ''
+    if (value !== cell.value || this.whitespace !== cell.mode || previous !== cell.old || previousBits !== cell.oldBits || decorKey !== cell.decorKey) {
       cell.value = value
       cell.mode = this.whitespace
       cell.old = previous
       cell.oldBits = previousBits
+      cell.decorKey = decorKey
       const runs = bits & (NULL | ERR | LOAD) ? undefined : whitespaceRuns(value, this.whitespace)
       if (read !== undefined) this.writeChange(cell, read, displayText(value))
+      else if (decor) this.writeDecorated(cell, decor, displayText(value))
       else if (runs) this.writeMarked(cell, runs)
       else {
         if (cell.marked) { cell.marked = false; cell.el.replaceChildren(cell.text) }
@@ -2808,6 +2816,45 @@ export class GridView {
         cell.text.nodeValue = displayText(value)
       }
     }
+  }
+  /** Extra character cells reserved for cellDecorator's dot and/or badge so short labels do not clip. */
+  private decorationExtraChars(column: number, rowCount: number): number {
+    const decorator = this.o.cellDecorator
+    if (!decorator || rowCount <= 0) return 0
+    const limit = Math.min(rowCount, g.measureInitialRows)
+    let extra = 0
+    for (let row = 0; row < limit; row++) {
+      const decor = decorator(row, column)
+      if (!decor) continue
+      const needed = (decor.dotColor ? 2 : 0) + (decor.badgeText ? decor.badgeText.length + 2 : 0)
+      if (needed > extra) extra = needed
+    }
+    return extra
+  }
+  /** Writes a decorated cell (color dot and/or environment badge before text) using only DOM elements and Text nodes. */
+  private writeDecorated(cell: CellSlot, decor: { readonly dotColor?: string; readonly badgeText?: string; readonly badgeTone?: string }, text: string): void {
+    const doc = cell.el.ownerDocument
+    cell.marked = true
+    const nodes: Node[] = []
+    if (decor.dotColor) {
+      const dot = doc.createElement('span')
+      dot.className = 'rg-cell-dot'
+      dot.style.backgroundColor = decor.dotColor
+      dot.setAttribute('aria-hidden', 'true')
+      nodes.push(dot)
+    }
+    if (decor.badgeText) {
+      const badge = doc.createElement('span')
+      badge.className = 'rg-cell-badge'
+      if (decor.badgeTone) badge.dataset.tone = decor.badgeTone
+      const badgeNode = doc.createTextNode('')
+      badgeNode.nodeValue = decor.badgeText
+      badge.append(badgeNode)
+      nodes.push(badge)
+    }
+    cell.text.nodeValue = text
+    nodes.push(cell.text)
+    cell.el.replaceChildren(...nodes)
   }
   /**
    * Writes a value with its white space marked: its text as Text nodes, and the marks in spans hidden from screen readers,

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (656)
+## Commands (666)
 
 ### File
 
@@ -520,6 +520,10 @@ keys it uses are listed below.
 | Refresh Properties | `ssis.refreshProperties` | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsSsis` | — |
 | Add Reference | `ssis.addReference` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Add Reference… |
 | Remove Reference | `ssis.removeReference` | — | — | — | `backendReady && activeDocumentIsSsis` | Query Output context menu › Remove Reference… |
+| New Folder… | `ssis.newFolder` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Folder… |
+| New Environment… | `ssis.newEnvironment` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Environment… |
+| Clone Environment… | `ssis.cloneEnvironment` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Clone Environment… |
+| Edit Parameter Binding… | `ssis.editParameterBinding` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Edit Parameter Binding… |
 | Catalog Properties | `ssis.catalogProperties` | — | — | — | `backendReady && explorerSelectionKind == 'ssisCatalog'` | Object Explorer context menu › Properties |
 | Apply Catalog Properties | `ssisCatalogProperties.apply` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
 | Discard Catalog Property Changes | `ssisCatalogProperties.discard` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
@@ -632,6 +636,8 @@ keys it uses are listed below.
 | Kill Process… | `activity.killProcess` | — | — | — | `activeDocumentIsActivityMonitor` | Query Output context menu › Kill Process… |
 | Open Job | `activity.openJob` | — | — | — | `activeDocumentIsActivityMonitor` | Query Output context menu › Open Job |
 | Stop Job | `activity.stopJob` | — | — | — | `activeDocumentIsActivityMonitor` | Query Output context menu › Stop Job |
+| View Live Plan | `activity.viewLivePlan` | — | — | — | `activeDocumentIsActivityMonitor` | Query Output context menu › View Live Plan |
+| View Cached Plan | `activity.viewCachedPlan` | — | — | — | `activeDocumentIsActivityMonitor` | Query Output context menu › View Cached Plan |
 | Close Activity Monitor | `activity.close` | Shift+Escape (`activityMonitorFocus`) | Shift+Escape (`activityMonitorFocus`) | ⇧⎋ (`activityMonitorFocus`) | `activeDocumentIsActivityMonitor && !documentBusy` | — |
 
 ### SQL Server Agent
@@ -647,6 +653,10 @@ keys it uses are listed below.
 | Script Job as CREATE | `agent.scriptJob` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Script Job as CREATE |
 | Change Job Owner… | `agent.changeJobOwner` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
 | Attach Schedule to Jobs… | `agent.attachJobSchedule` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
+| Fleet Job Activity Monitor | `agent.fleetJobActivity` | — | — | — | `backendReady && hasConnection` | View › Fleet Job Activity Monitor; Object Explorer context menu › Open Fleet Job Activity… |
+| Refresh Fleet Jobs | `agent.refreshFleetJobs` | — | — | — | `backendReady && activeDocumentIsFleetJobActivity` | — |
+| Suspend Jobs… | `agent.suspendJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Suspend Jobs… |
+| Manage Maintenance Suspend Snapshots… | `agent.manageSuspendSnapshots` | — | — | — | `backendReady` | — |
 | Change Job Category… | `agent.changeJobCategory` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Change Category… |
 | Change Category… (not in the palette) | `explorer.changeJobCategory` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Change Category… |
 | Open Job… | `agent.openJob` | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobActivity && liveGridFocus`) | `backendReady && hasConnection` | Job Activity Monitor context menu › Open |
@@ -896,6 +906,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `2_monitor` | Activity **M**onitor | `activity.open` | Always |
 | `2_monitor` | I**n**tegration Services Operations | `ssis.allOperations` | Always |
 | `2_monitor` | Jo**b** Activity Monitor | `agent.jobActivity` | Always |
+| `2_monitor` | Flee**t** Job Activity Monitor | `agent.fleetJobActivity` | Always |
 | `3_theme` | T**h**eme › | Submenu: View › Theme | Always |
 | `4_zoom` | Zoom **I**n | `view.zoomIn` | Always |
 | `4_zoom` | Zoom **O**ut | `view.zoomOut` | Always |
@@ -1042,6 +1053,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `0_new` | **N**ew Alert… | `agent.newAlert` | `((explorerNode == 'folder' && explorerFolder == 'agentAlerts') \|\| explorerNode == 'agentAlert') && !explorerServerLost` |
 | `0_new` | **N**ew Credential… | `agent.newCredential` | `((explorerNode == 'folder' && explorerFolder == 'credentials') \|\| explorerNode == 'credential') && !explorerServerLost && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
 | `0_new` | **N**ew Database… | `explorer.newDatabase` | `explorerNode == 'folder' && explorerFolder == 'databases' && !explorerServerLost && explorerServerEngine == 'box'` |
+| `0_new` | **N**ew Folder… | `ssis.newFolder` | `(explorerNode == 'ssisCatalog' \|\| explorerNode == 'ssisFolder') && !explorerServerLost` |
 | `0_new` | **N**ew Job… | `agent.newJob` | `((explorerNode == 'folder' && explorerFolder == 'agentJobs') \|\| explorerNode == 'agentJob') && !explorerServerLost` |
 | `0_new` | **N**ew Login… | `explorer.newLogin` | `((explorerNode == 'folder' && explorerFolder == 'logins') \|\| explorerNode == 'login') && !explorerServerLost && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
 | `0_new` | **N**ew Operator… | `agent.newOperator` | `((explorerNode == 'folder' && explorerFolder == 'agentOperators') \|\| explorerNode == 'agentOperator') && !explorerServerLost` |
@@ -1050,11 +1062,14 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `0_new` | **A**ttach… | `explorer.attachDatabase` | `explorerActionAttach != '' && explorerNode == 'folder'` |
 | `0_new` | Crea**t**e Catalog… | `explorer.createCatalog` | `explorerNode == 'folder' && explorerFolder == 'integrationServicesCatalogs' && !explorerServerLost` |
 | `0_new` | **C**reate Job Like This… | `agent.createJobLike` | `explorerNode == 'agentJob' && !explorerServerLost` |
+| `0_new` | New **E**nvironment… | `ssis.newEnvironment` | `(explorerNode == 'ssisFolder' \|\| (explorerNode == 'folder' && explorerFolder == 'ssisEnvironments')) && !explorerServerLost` |
 | `0_new` | **O**perators and Notifications… | `agent.operators` | `explorerNode == 'folder' && (explorerFolder == 'agentOperators' \|\| explorerFolder == 'agentAlerts') && !explorerServerLost` |
 | `0_new` | **R**estore Database… | `explorer.restoreDatabase` | `explorerActionRestore != '' && explorerNode == 'folder'` |
 | `0_new` | R**e**store Files and Filegroups… | `explorer.restoreFiles` | `explorerActionRestoreFiles != '' && explorerNode == 'folder'` |
+| `1_environment` | Cl**o**ne Environment… | `ssis.cloneEnvironment` | `explorerNode == 'ssisEnvironment' && !explorerServerLost` |
 | `1_monitor` | **J**ob Activity Monitor | `agent.jobActivity` | `(explorerNode == 'agent' \|\| explorerNode == 'agentJobActivity') && !explorerServerLost` |
 | `1_monitor` | **J**ob History | `bigquery.jobHistory` | `((explorerNode == 'server' && explorerProvider == 'bigquery' && !explorerMultiSelected) \|\| explorerNode == 'bqProject') && !explorerServerLost` |
+| `1_monitor` | Open **F**leet Job Activity… | `agent.fleetJobActivity` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected && explorerProvider == 'sqlserver'` |
 | `1_monitor` | View **H**istory | `agent.viewHistory` | `(explorerNode == 'agent' \|\| (explorerNode == 'folder' && explorerFolder == 'agentJobs') \|\| explorerNode == 'agentJob') && !explorerServerLost` |
 | `1_monitor` | **M**anage Schedules | `agent.schedules` | `explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost` |
 | `1_monitor` | View A**g**ent Log | `agent.viewAgentLog` | `((explorerNode == 'folder' && explorerFolder == 'agentErrorLogs') \|\| explorerNode == 'agentErrorLog') && !explorerServerLost` |
@@ -1087,6 +1102,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `2_job` | S**t**art Job at Step… | `explorer.startJob` | `explorerActionStartJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Stop **J**ob | `explorer.stopJob` | `explorerActionStopJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |
+| `2_parameters` | Edit Parameter **B**inding… | `ssis.editParameterBinding` | `(explorerNode == 'ssisProject' \|\| explorerNode == 'ssisPackage') && !explorerServerLost` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
 | `2_script` | **C**ompare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost` |
@@ -1308,6 +1324,8 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `0_session` | **K**ill Process… | `activity.killProcess` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `0_session` | Open **J**ob | `activity.openJob` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `0_session` | Sto**p** Job | `activity.stopJob` | `outputView == 'live' && outputLiveRows == 'session'` |
+| `0_session` | View Live Plan | `activity.viewLivePlan` | `outputView == 'live' && outputLiveRows == 'session'` |
+| `0_session` | View Cached Plan | `activity.viewCachedPlan` | `outputView == 'live' && outputLiveRows == 'session'` |
 | `1_copy` | **C**opy | `output.copy` | Always |
 | `1_copy` | Copy with **H**eaders | `output.copyWithHeaders` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `1_copy` | Copy Raw | `output.copyRaw` | `outputView == 'grid' \|\| outputView == 'live'` |
@@ -1682,6 +1700,7 @@ Right-click a job in Job Activity Monitor's list (a right-click outside the sele
 | `3_state` | **E**nable Job | `agent.enableJobs` | Always |
 | `3_state` | **D**isable Job | `agent.disableJobs` | Always |
 | `3_state` | Chan**g**e Category… | `agent.changeJobCategory` | Always |
+| `3_state` | S**u**spend Jobs… | `agent.suspendJobs` | Always |
 | `4_script` | Sc**r**ipt Job as CREATE | `agent.scriptJob` | Always |
 | `5_history` | View **H**istory | `agent.viewHistory` | Always |
 | `9_view` | Re**f**resh | `agent.refreshJobs` | Always |
@@ -1748,7 +1767,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (256)
+## Context keys (257)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1807,6 +1826,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisCanGoBack` | boolean | state | The active Integration Services document has a place to go Back to. |
 | `ssisCanGoForward` | boolean | state | The active Integration Services document has a place to go Forward to. |
 | `activeDocumentIsJobActivity` | boolean | state | The active document is SQL Server Agent's Job Activity Monitor. |
+| `activeDocumentIsFleetJobActivity` | boolean | state | The active document is SQL Server Agent's Fleet Job Activity Monitor. |
 | `activeDocumentIsAgentJob` | boolean | state | The active document is a SQL Server Agent job (Job Properties, or New Job). |
 | `activeDocumentIsAgentAlert` | boolean | state | The active document is a SQL Server Agent alert (Alert Properties, or New Alert). |
 | `activeDocumentIsAgentOperator` | boolean | state | The active document is a SQL Server Agent operator (Operator Properties, or New Operator). |

@@ -10,7 +10,7 @@
 // probe fills the tiles, and Pause stops it.
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import {
-  activityBanner, backendReady, bannerGlyph, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tileCaptions, toolbarButton
+  activityBanner, backendReady, bannerGlyph, bufferPoolGrid, bufferPoolSurface, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, toolbarButton
 } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -165,7 +165,7 @@ try {
   expect(subscribed.at(-1).params).toMatchObject({
     source: 'activity',
     args: { filters: [{ table: 'sessions', view: 'all', showSystem: false, showVaria: false }, { table: 'waitCategories', hideBenign: true }, { table: 'waitTypes', hideBenign: true }, { table: 'files', fileView: 'all', latencyWarningMs: 20, latencyErrorMs: 50 }] },
-    probes: [{ probe: 'activity.overview', intervalMs: 2000 }, { probe: 'activity.sessions', intervalMs: 2000 }, { probe: 'activity.resources', intervalMs: 5000 }, { probe: 'activity.queries', intervalMs: 30000, paused: true }]
+    probes: [{ probe: 'activity.overview', intervalMs: 2000 }, { probe: 'activity.sessions', intervalMs: 2000 }, { probe: 'activity.resources', intervalMs: 5000 }, { probe: 'activity.queries', intervalMs: 30000, paused: true }, { probe: 'activity.memory', intervalMs: 5000, paused: true }]
   })
   // Sessions and Resource Waits show on first open, so their probes run from the start.
   expect(subscribed.at(-1).params.probes.slice(0, 3).map(probe => probe.paused)).toEqual([undefined, undefined, undefined])
@@ -726,6 +726,65 @@ try {
   await firstTabs.getByRole('tab', { name: 'Sessions', exact: true }).click()
   await expect.poll(async () => (await queriesPatches()).at(-1)?.paused).toBe(true)
   console.log('Recent queries passed: the probe runs only while the pane shows, rows arrive by CPU, a rank chip reorders the rows at once.')
+
+  step = 'tempdb, plan peek and buffer pool'
+  // View Cached Plan from the Sessions context menu opens a .sqlplan tab with connection and database context.
+  await (await sessionMenu(sessionsGrid, 'svc_reporting')).getByRole('menuitem', { name: /^View Cached Plan/ }).click()
+  const cachedPlanTab = queryTabs().filter({ hasText: 'Cached Plan - SPID 61.sqlplan' })
+  await expect(cachedPlanTab).toHaveCount(1)
+  await expect(cachedPlanTab).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(async () => (await calls('activity.sessionPlan')).at(-1)?.params).toMatchObject({ mode: 'cached', sessionId: 61 })
+  await page.keyboard.press(mod + '+W')
+  await expect(cachedPlanTab).toHaveCount(0)
+  await queryTabs().filter({ hasText: 'activity-server - Activity Monitor' }).click()
+  await expect(sessionsGrid).toBeVisible()
+
+  // Large cached plan (> 8 MiB graph limit): opens cleanly in XML source fallback without freezing.
+  await writeFile(join(control, 'activity-large-plan'), '')
+  const largePlanStart = Date.now()
+  await (await sessionMenu(sessionsGrid, 'svc_reporting')).getByRole('menuitem', { name: /^View Cached Plan/ }).click()
+  await expect(cachedPlanTab).toHaveCount(1, { timeout: 20_000 })
+  await expect(cachedPlanTab).toHaveAttribute('aria-selected', 'true')
+  const largePlanElapsedMs = Date.now() - largePlanStart
+  await page.keyboard.press(mod + '+W')
+  await expect(cachedPlanTab).toHaveCount(0)
+  await rm(join(control, 'activity-large-plan'))
+  await queryTabs().filter({ hasText: 'activity-server - Activity Monitor' }).click()
+  await expect(sessionsGrid).toBeVisible()
+
+  // TempDB & Memory pane: resumes activity.memory only while shown, renders TempDB Files, TempDB Sessions, and Memory Clerks.
+  const memoryUpdates = (await calls('live.update')).length
+  const memoryPatches = async () => (await calls('live.update')).slice(memoryUpdates).flatMap(call => call.params.probes ?? []).filter(probe => probe.probe === 'activity.memory')
+  await firstTabs.getByRole('tab', { name: 'TempDB & Memory', exact: true }).click()
+  await expect.poll(async () => (await memoryPatches()).some(probe => probe.paused === false)).toBe(true)
+  await expect(tempdbFilesGrid(monitor())).toBeVisible()
+  await expect(tempdbFilesGrid(monitor()).getByRole('gridcell', { name: 'tempdev', exact: true })).toBeVisible()
+  const memTools = tempdbMemoryTools(monitor())
+  await memTools.getByRole('button', { name: 'TempDB Sessions', exact: true }).click()
+  await expect(tempdbSessionsGrid(monitor()).getByRole('gridcell', { name: 'app_billing', exact: true })).toBeVisible()
+  await memTools.getByRole('button', { name: 'Memory Clerks', exact: true }).click()
+  await expect(memoryClerksGrid(monitor()).getByRole('gridcell', { name: 'MEMORYCLERK_SQLBUFFERPOOL', exact: true })).toBeVisible()
+
+  // Buffer Pool Snapshot: strictly manual one-shot (pauses activity.memory while shown), confirm -> Cancel runs nothing,
+  // confirm -> Run Snapshot Now captures and renders the database breakdown.
+  await memTools.getByRole('button', { name: 'Buffer Pool', exact: true }).click()
+  await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'idle')
+  await expect.poll(async () => (await memoryPatches()).at(-1)?.paused).toBe(true)
+  expect(await calls('activity.bufferPoolSnapshot')).toEqual([])
+  await monitor().getByRole('button', { name: 'Capture Buffer Pool Snapshot…', exact: true }).click()
+  await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'confirm')
+  await expect(monitor().getByText(/Estimated buffer pool size: 400 MB/)).toBeVisible()
+  await monitor().getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'idle')
+  expect(await calls('activity.bufferPoolSnapshot')).toEqual([])
+  await monitor().getByRole('button', { name: 'Capture Buffer Pool Snapshot…', exact: true }).click()
+  await monitor().getByRole('button', { name: 'Run Snapshot Now', exact: true }).click()
+  await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'ready')
+  expect(await calls('activity.bufferPoolSnapshot')).toHaveLength(1)
+  await expect(bufferPoolGrid(monitor()).getByRole('gridcell', { name: 'SalesDb', exact: true })).toBeVisible()
+  await expect(monitor().getByText(/400\.00 MB cached/)).toBeVisible()
+  await firstTabs.getByRole('tab', { name: 'Sessions', exact: true }).click()
+  console.log(`TempDB, plan peek and buffer pool passed: View Cached Plan opened .sqlplan tab (large ~8.5 MiB plan opened in ${largePlanElapsedMs} ms), TempDB & Memory grids rendered, and Buffer Pool confirm/cancel/capture worked.`)
 
   step = 'panes'
   const first = monitor().getByRole('tablist', { name: 'First pane', exact: true })

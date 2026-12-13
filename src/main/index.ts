@@ -12,6 +12,8 @@ import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClie
 import { ssisRunnerSpawnSpec } from './ssis-runner'
 import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
 import { SsisRecentStore } from './ssis-recent'
+import { SsisPresetsStore } from './ssis-presets-store'
+import { ssisDeletePresetSchema, ssisListPresetsFilterSchema } from '../shared/ssis/presets'
 import { SsisWorkspaceRegistry, type RegisteredSsisHandle } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
@@ -50,6 +52,7 @@ import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
 import { SqlFormattingProfileStore } from './sql-formatting-profiles'
 import { InspectorVitalsStore } from './inspector-vitals-store'
+import { SuspendSnapshotStore } from './suspend-snapshot'
 import { ExplorerPinsStore } from './explorer-pins-store'
 import { ConnectionFoldersStore } from './connection-folders-store'
 import { ConnectionStore } from './connection-store'
@@ -1341,6 +1344,7 @@ app.whenReady().then(async () => {
     smokeProfile
   })
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
+  const suspendSnapshots = new SuspendSnapshotStore(join(app.getPath('userData'), 'agent-suspend-snapshots.json'), { smokeProfile })
   const explorerPins = new ExplorerPinsStore(join(app.getPath('userData'), 'explorer-pins.json'), { pathsRefused })
   const connectionFolders = new ConnectionFoldersStore(join(app.getPath('userData'), 'connection-folders.json'), { pathsRefused })
   const formattingProfiles = new SqlFormattingProfileStore(join(app.getPath('userData'), 'sql-formatting-profiles.json'), { smokeProfile })
@@ -1354,6 +1358,7 @@ app.whenReady().then(async () => {
   const savedPasswords = new SavedPasswordStore(join(profileDirectory, profileFiles.savedPasswords.current), secretCipher)
   // SSIS Studio: opaque workspace handle registry, exact-root trust store, OS-encrypted project password vault, and recent list.
   const ssisRecent = new SsisRecentStore(join(app.getPath('userData'), 'ssis-recent.json'), { smokeProfile })
+  const ssisPresets = new SsisPresetsStore(join(app.getPath('userData'), 'ssis-execute-presets.json'), { smokeProfile })
   const ssisRegistry = new SsisWorkspaceRegistry({ smokeProfile })
   const ssisTrust = new SsisWorkspaceTrustStore(join(app.getPath('userData'), 'ssis-workspace-trust.json'), { smokeProfile })
   ssisScriptBuildRunner = new ScriptBuildRunner({ isWorkspaceTrusted: rootPath => ssisTrust.isTrusted(rootPath) })
@@ -1974,8 +1979,14 @@ app.whenReady().then(async () => {
   handle('varia:layouts-save', value => layouts.save(value))
   handle('varia:ssis-layouts-load', () => ssisLayouts.load())
   handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
+  handle('varia:ssis-presets-list', value => ssisPresets.list(ssisListPresetsFilterSchema.parse(value)))
+  handle('varia:ssis-presets-save', value => ssisPresets.save(value as Parameters<SsisPresetsStore['save']>[0]))
+  handle('varia:ssis-presets-delete', async value => ({ deleted: await ssisPresets.delete(ssisDeletePresetSchema.parse(value).id) }))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
   handle('varia:inspector-vitals-save', value => inspectorVitals.save(value))
+  handle('varia:agent-suspend-load', () => suspendSnapshots.load())
+  handle('varia:agent-suspend-save', value => suspendSnapshots.save(value))
+  handle('varia:agent-suspend-remove', value => suspendSnapshots.remove(value))
   handle('varia:explorer-pins-load', () => explorerPins.load())
   handle('varia:explorer-pins-save', value => explorerPins.save(value))
   handle('varia:connection-folders-load', () => connectionFolders.load())
@@ -2186,7 +2197,7 @@ app.whenReady().then(async () => {
       // channel can always find it.
       const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' ? (validated as { requestId?: string }).requestId : undefined
       const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests }, prepared.context?.requestId, languageRequestId)
-      const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details']['params']).requestId)
+      const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details' | 'activity.sessionPlan' | 'activity.bufferPoolSnapshot']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).
       const progress = method === 'actions.execute' ? actionProgressRelay((validated as RpcMethods['actions.execute']['params']).requestId, event.sender) : undefined
       // An object index build's progress goes back only to the window that started it (varia:explorer-index-progress).

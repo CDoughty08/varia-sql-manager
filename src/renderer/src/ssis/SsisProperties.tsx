@@ -45,9 +45,20 @@ export default function SsisProperties({ documentId }: { readonly documentId: st
   const close = { label: 'Close', run: () => void commands.execute('file.close', { tabId: documentId }, 'toolbar') }
   const notice = hasNotice(state) ? <SsisNotice state={state} close={close} retry={retry} /> : undefined
   const sections = ssisSectionViews(state)
+  const scriptText = service.scriptText(documentId)
+  const scriptProp = state.model ? {
+    script: {
+      content: scriptText
+        ? { state: 'ready' as const, text: scriptText }
+        : { state: 'idle' as const, message: 'Open an environment edit, clone, folder action, or parameter binding panel to preview its T-SQL script.' },
+      onDeliver: (destination: Parameters<typeof service.deliverScript>[1]) => void service.deliverScript(documentId, destination),
+      notice: state.catalogEditor?.scriptNotice
+    }
+  } : {}
   return <DocumentFrame id={ssisFrameId(documentId)} title={displayText(title)} subtitle={spec.title} crumbs={ssisCrumbs(state)} state={stateView} verbs={verbs} facts={ssisFacts(state.model)}
     banner={state.model ? notice : undefined} attributes={{ 'data-ssis-document': documentId }}
-    {...sections.length ? { sections, frame: state.frame, onFrame: frame => service.setFrame(documentId, frame) } : {}}>
+    {...sections.length ? { sections, frame: state.frame, onFrame: frame => service.setFrame(documentId, frame) } : {}}
+    {...scriptProp}>
     {/* A first read retried keeps its failure (and Retry, which keeps focus) above the skeleton while it reads. */}
     {state.loading ? <>{notice}<Skeleton rows={6} label={`Reading the ${spec.noun}`} /></> : notice}
   </DocumentFrame>

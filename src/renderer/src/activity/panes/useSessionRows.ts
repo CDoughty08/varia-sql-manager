@@ -18,6 +18,8 @@ export interface SessionRows {
   readonly onFocus: () => void
   /** For LiveGridPane: a click or Enter on a link cell (the Agent Job column) opens the job of the active row, if it runs one. */
   readonly onOpenLink: () => void
+  /** Whether a session row is currently selected (for toolbar plan-peek button enablement). */
+  readonly hasSelection: boolean
 }
 
 /** What an action says when the active row names no session it can act on. */
@@ -26,6 +28,7 @@ export const noSessionText = 'Select a session first: this row names no session 
 export function useSessionRows(monitorId: string, table: SessionTable): SessionRows {
   const { activity, commands } = useWorkbench()
   const [grid, setGrid] = useState<LiveGrid>()
+  const [hasSelection, setHasSelection] = useState(false)
   const current = useRef<{ grid?: LiveGrid; key?: string; session?: SessionRef }>({})
   const { rows, openLink } = useMemo<{ rows: LiveRowActions; openLink: () => void }>(() => {
     const read = async (): Promise<SessionRef | undefined> => {
@@ -36,6 +39,8 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
       if (action === 'details') activity.openDetails(monitorId, session)
       else if (action === 'openJob') { const why = activity.openJob(monitorId, session); if (why) commands.reportWarning(why) }
       else if (action === 'stopJob') void activity.stopJob(monitorId, session)
+      else if (action === 'viewLivePlan') void activity.viewSessionPlan(monitorId, session, 'live')
+      else if (action === 'viewCachedPlan') void activity.viewSessionPlan(monitorId, session, 'cached')
       // The confirm refuses what Kill may not end (the permission, Varia's own pools) and says why.
       else activity.askKill(monitorId, session)
     }
@@ -50,6 +55,7 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
         if (!snapshot?.selection) return false
         if (snapshot.activeKey === undefined || snapshot.activeKey !== key) return true
         if (action === 'openJob' || action === 'stopJob') return !jobUnavailable(session, action === 'openJob' ? 'open' : 'stop')
+        if (action === 'viewLivePlan' || action === 'viewCachedPlan') return !!session
         return !!session && (action === 'details' || !isVariaPool(session))
       },
       run: action => {
@@ -66,11 +72,12 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
   useEffect(() => activity.registerSessionRows(monitorId, rows).dispose, [activity, monitorId, rows])
   useEffect(() => {
     current.current = { grid }
-    if (!grid) return
+    if (!grid) { setHasSelection(false); return }
     const columns = sessionColumns(table)
     let reads = 0, last: { key?: string; table?: unknown } = {}
     const update = () => {
       const snapshot = grid.getSnapshot()
+      setHasSelection(!!snapshot.selection)
       if (snapshot.activeKey === last.key && snapshot.table === last.table) return
       last = { key: snapshot.activeKey, table: snapshot.table }
       const mine = ++reads
@@ -78,7 +85,7 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
     }
     update()
     const stop = grid.subscribe(update)
-    return () => { reads++; stop(); current.current = {} }
+    return () => { reads++; stop(); current.current = {}; setHasSelection(false) }
   }, [grid, table])
-  return { onGrid: setGrid, rows, onFocus: () => activity.focusSessionRows(monitorId, rows), onOpenLink: openLink }
+  return { onGrid: setGrid, rows, onFocus: () => activity.focusSessionRows(monitorId, rows), onOpenLink: openLink, hasSelection }
 }

@@ -8,8 +8,10 @@ import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import { catalogDatabase, ssisLimits } from '../../../shared/ssis/catalog.ts'
 import { buildExecutePackageScript, isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey } from '../../../shared/ssis/execute-script.ts'
+import { preparePresetForSave, type SsisExecutePreset } from '../../../shared/ssis/presets.ts'
 import type { SsisExecutePackage, SsisExecuteParameter, SsisPackageExecuteModel, SsisPropertyOverride } from '../../../shared/ssis/schema.ts'
 import { onUnexpectedError } from '../core/errors'
+import type { ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { frameLimits } from '../kit/document-frame'
@@ -91,6 +93,15 @@ export interface SsisExecutePackageState {
   readonly scriptOpen: boolean
   readonly scriptSize: number
   readonly scriptNotice?: string
+  readonly presets: readonly SsisExecutePreset[]
+  readonly activePresetId?: string
+  readonly presetNotice?: { readonly tone: 'info' | 'warning' | 'error'; readonly text: string }
+  /** Environment name from a loaded preset that no longer matches any reference on this project (cleared on load). */
+  readonly droppedPresetEnvironment?: string
+  /** Parameter override keys (`${objectType}:${name.toLowerCase()}`) omitted/scrubbed on preset save that must be filled before Execute. */
+  readonly pendingPresetSecrets: readonly string[]
+  /** PropertyOverrideRow ids whose secret values were omitted/scrubbed on preset save and must be filled before Execute. */
+  readonly pendingPresetPropertySecretIds: readonly string[]
 }
 
 export interface SsisExecutePackageSnapshot {
@@ -109,11 +120,13 @@ export interface StartedExecution {
 
 export interface SsisExecutePackageServiceOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'describeSsis' | 'executeSsis' | 'cancelSsis' | 'writeClipboardText'>
+    & Partial<Pick<VariaApi, 'listSsisExecutePresets' | 'saveSsisExecutePreset' | 'deleteSsisExecutePreset'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe'> & DeliverScriptDeps['documents']
   readonly files: DeliverScriptDeps['files']
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly onStarted?: (started: StartedExecution) => void
   readonly onOpenMonitor?: (connectionId: string, executionId: number) => void
+  readonly notify?: (toast: ToastInput) => void
   readonly focus?: (id: string) => void
   readonly newId?: () => string
   readonly now?: () => number
@@ -246,7 +259,15 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
           this.pendingEnvironments.delete(existing.id)
         }
         if (existing.model) draft = this.reconcileDraft(existing.id, draft, existing.model, true)
-        this.patch(existing.id, { draft, executeError: undefined })
+        this.patch(existing.id, {
+          draft,
+          executeError: undefined,
+          activePresetId: undefined,
+          presetNotice: undefined,
+          droppedPresetEnvironment: undefined,
+          pendingPresetSecrets: [],
+          pendingPresetPropertySecretIds: []
+        })
       }
       this.options.documents.activate(existing.id)
       if (!existing.loading) this.refresh(existing.id)
@@ -273,9 +294,13 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       activeTab: 'parameters',
       executing: false,
       scriptOpen: false,
-      scriptSize: frameLimits.scriptDefault
+      scriptSize: frameLimits.scriptDefault,
+      presets: [],
+      pendingPresetSecrets: [],
+      pendingPresetPropertySecretIds: []
     })
     void this.describe(document.id)
+    void this.loadPresets(document.id)
     return document.id
   }
 
@@ -309,6 +334,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     if (!this.live(state.connectionId) || !this.targetBindings.matchesConnection(state.id, state.connectionId)) return false
     const referenceId = state.draft.useEnvironment ? (state.draft.referenceId ?? undefined) : undefined
     if (missingRequiredParameters(state.model, referenceId, state.draft.overrides).length > 0) return false
+    if (state.pendingPresetSecrets.length > 0 || state.pendingPresetPropertySecretIds.length > 0) return false
     if (state.draft.loggingLevel === 100 && state.draft.customizedLoggingLevel.trim().length === 0) return false
     if (state.draft.dumpOnEvent && !isValidDumpEventCode(state.draft.dumpEventCode)) return false
     const overrideValues = Object.values(state.draft.overrides)
@@ -322,12 +348,23 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const state = this.get(id)
     if (!state || state.executing) return
     const next: ExecutePackageDraft = { ...state.draft, ...patch }
+    const clearDroppedEnv = patch.useEnvironment !== undefined || patch.referenceId !== undefined
     // Turning on Environment selects the first available reference when none is picked yet.
     if (patch.useEnvironment && next.referenceId === null && state.model?.references.length) {
-      this.patch(id, { draft: { ...next, referenceId: state.model.references[0].id }, executeError: undefined, scriptNotice: undefined })
+      this.patch(id, {
+        draft: { ...next, referenceId: state.model.references[0].id },
+        ...clearDroppedEnv ? { droppedPresetEnvironment: undefined } : {},
+        executeError: undefined,
+        scriptNotice: undefined
+      })
       return
     }
-    this.patch(id, { draft: next, executeError: undefined, scriptNotice: undefined })
+    this.patch(id, {
+      draft: next,
+      ...clearDroppedEnv ? { droppedPresetEnvironment: undefined } : {},
+      executeError: undefined,
+      scriptNotice: undefined
+    })
   }
 
   setOverride(id: string, key: string, value: string | undefined): void {
@@ -336,7 +373,10 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const next = { ...state.draft.overrides }
     if (value === undefined) delete next[key]
     else next[key] = value
-    this.patch(id, { draft: { ...state.draft, overrides: next }, executeError: undefined, scriptNotice: undefined })
+    const pendingPresetSecrets = value !== undefined && value.length > 0
+      ? state.pendingPresetSecrets.filter(item => item !== key)
+      : state.pendingPresetSecrets
+    this.patch(id, { draft: { ...state.draft, overrides: next }, pendingPresetSecrets, executeError: undefined, scriptNotice: undefined })
   }
 
   addPropertyOverride(id: string): void {
@@ -350,14 +390,211 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const state = this.get(id)
     if (!state || state.executing) return
     const propertyOverrides = state.draft.propertyOverrides.map(row => row.id === rowId ? { ...row, ...patch } : row)
-    this.patch(id, { draft: { ...state.draft, propertyOverrides }, executeError: undefined, scriptNotice: undefined })
+    const updatedRow = propertyOverrides.find(row => row.id === rowId)
+    const pendingPresetPropertySecretIds = updatedRow && updatedRow.value.length > 0
+      ? state.pendingPresetPropertySecretIds.filter(item => item !== rowId)
+      : state.pendingPresetPropertySecretIds
+    this.patch(id, { draft: { ...state.draft, propertyOverrides }, pendingPresetPropertySecretIds, executeError: undefined, scriptNotice: undefined })
   }
 
   removePropertyOverride(id: string, rowId: string): void {
     const state = this.get(id)
     if (!state || state.executing) return
     const propertyOverrides = state.draft.propertyOverrides.filter(row => row.id !== rowId)
-    this.patch(id, { draft: { ...state.draft, propertyOverrides }, executeError: undefined, scriptNotice: undefined })
+    const pendingPresetPropertySecretIds = state.pendingPresetPropertySecretIds.filter(item => item !== rowId)
+    this.patch(id, { draft: { ...state.draft, propertyOverrides }, pendingPresetPropertySecretIds, executeError: undefined, scriptNotice: undefined })
+  }
+
+  // --- Saved Parameter Presets -----------------------------------------------------------------------------------------
+
+  async loadPresets(id: string): Promise<void> {
+    const state = this.get(id)
+    if (!state || !this.options.api.listSsisExecutePresets) return
+    let result: Awaited<ReturnType<VariaApi['listSsisExecutePresets']>>
+    try {
+      result = await this.options.api.listSsisExecutePresets({ folder: state.folder, project: state.project, package: state.package })
+    } catch {
+      return
+    }
+    if (this.disposed || !this.get(id) || !result.ok) return
+    this.patch(id, { presets: result.value })
+  }
+
+  async savePreset(id: string, name: string): Promise<boolean> {
+    const state = this.get(id)
+    if (!state || !state.model || state.executing || !this.options.api.saveSsisExecutePreset) return false
+    const trimmed = name.trim()
+    if (!trimmed) {
+      const message = 'Enter a name for the preset.'
+      this.patch(id, { presetNotice: { tone: 'error', text: message } })
+      this.options.notify?.({ severity: 'error', key: 'ssis.execute.preset', message })
+      return false
+    }
+    const prepared = preparePresetForSave({
+      name: trimmed,
+      server: state.server,
+      folder: state.folder,
+      project: state.project,
+      package: state.package,
+      model: state.model,
+      draft: state.draft,
+      existingPendingSecrets: state.pendingPresetSecrets
+    })
+    let result: Awaited<ReturnType<VariaApi['saveSsisExecutePreset']>>
+    try {
+      result = await this.options.api.saveSsisExecutePreset(prepared.input)
+    } catch (failure) {
+      result = { ok: false, error: failure instanceof Error ? failure.message : 'Could not save preset.' }
+    }
+    if (this.disposed || !this.get(id)) return false
+    if (!result.ok) {
+      this.patch(id, { presetNotice: { tone: 'error', text: result.error } })
+      this.options.notify?.({ severity: 'error', key: 'ssis.execute.preset', message: result.error })
+      return false
+    }
+    const saved = result.value
+    const current = this.get(id)!
+    const nextPresets = [saved, ...current.presets.filter(item => item.id !== saved.id)]
+    const scrubbedTotal = prepared.omittedSensitiveCount + prepared.scrubbedSecretCount
+    const noticeText = scrubbedTotal > 0
+      ? `Saved preset "${saved.name}". ${scrubbedTotal} sensitive or secret-bearing ${scrubbedTotal === 1 ? 'value was' : 'values were'} omitted and will be requested when loaded.`
+      : `Saved preset "${saved.name}".`
+    this.patch(id, {
+      presets: nextPresets,
+      activePresetId: saved.id,
+      presetNotice: { tone: scrubbedTotal > 0 ? 'warning' : 'info', text: noticeText }
+    })
+    this.options.notify?.({ severity: scrubbedTotal > 0 ? 'warning' : 'success', key: 'ssis.execute.preset', message: noticeText })
+    return true
+  }
+
+  applyPreset(id: string, presetId: string): void {
+    const state = this.get(id)
+    if (!state || !state.model || state.executing) return
+    const preset = state.presets.find(item => item.id === presetId)
+    if (!preset) return
+    const model = state.model
+    const modelParamKeys = new Set<string>([
+      ...model.projectParameters.map(param => parameterOverrideKey(20, param.name)),
+      ...model.packageParameters.map(param => parameterOverrideKey(30, param.name))
+    ])
+    let referenceId: number | null = null
+    let droppedPresetEnvironment: string | undefined
+    if (preset.useEnvironment && preset.environment) {
+      const targetFolder = (preset.environmentFolder ?? model.folder).toLowerCase()
+      const targetEnv = preset.environment.toLowerCase()
+      const matched = model.references.find(ref => (ref.folder ?? model.folder).toLowerCase() === targetFolder && ref.environment.toLowerCase() === targetEnv)
+      if (matched) referenceId = matched.id
+      else droppedPresetEnvironment = `${preset.environmentFolder ?? model.folder}\\${preset.environment}`
+    }
+    const propertyOverrides: PropertyOverrideRow[] = []
+    const pendingPresetPropertySecretIds: string[] = []
+    for (const row of preset.propertyOverrides) {
+      const rowId = this.newId()
+      const requiresSecret = row.sensitive || row.requiresSecret === true
+      propertyOverrides.push({ id: rowId, path: row.path, value: requiresSecret ? '' : (row.value ?? ''), sensitive: requiresSecret })
+      if (requiresSecret) pendingPresetPropertySecretIds.push(rowId)
+    }
+    const allSecretKeys = [...new Set([...preset.sensitiveOverrides, ...preset.strippedSecretOverrides])]
+    const pendingPresetSecrets = allSecretKeys.filter(key => modelParamKeys.has(key))
+    const removedSecretKeys = allSecretKeys.filter(key => !modelParamKeys.has(key))
+    const presetCustomLevel = preset.loggingLevel === 100 ? (preset.customizedLoggingLevel ?? '').trim() : ''
+    const customLevelMissing = preset.loggingLevel === 100
+      && presetCustomLevel.length > 0
+      && !model.customizedLoggingLevels.some(level => level.name === presetCustomLevel)
+    const rawDraft: ExecutePackageDraft = {
+      useEnvironment: preset.useEnvironment && referenceId !== null,
+      referenceId,
+      use32bit: preset.use32bit,
+      runInScaleOut: model.scaleOutSupported ? preset.runInScaleOut : false,
+      useAnyWorker: preset.useAnyWorker,
+      retryCount: preset.retryCount,
+      loggingLevel: preset.loggingLevel,
+      customizedLoggingLevel: presetCustomLevel,
+      dumpOnError: preset.dumpOnError,
+      dumpOnEvent: preset.dumpOnEvent,
+      dumpEventCode: preset.dumpEventCode ?? '0',
+      overrides: { ...preset.overrides },
+      propertyOverrides,
+      openLiveMonitor: preset.openLiveMonitor
+    }
+    const nextDraft = this.reconcileDraft(id, rawDraft, model, false)
+    const missingSecretsCount = pendingPresetSecrets.length + pendingPresetPropertySecretIds.length
+    const warnings: string[] = []
+    if (missingSecretsCount > 0) {
+      warnings.push(`Enter ${missingSecretsCount} missing sensitive/secret ${missingSecretsCount === 1 ? 'value' : 'values'} before executing.`)
+    }
+    if (droppedPresetEnvironment) {
+      warnings.push(`Environment "${droppedPresetEnvironment}" was not found on this project and was cleared.`)
+    }
+    if (customLevelMissing) {
+      warnings.push(model.customizedLoggingLevels.length > 0
+        ? `Customized logging level "${presetCustomLevel}" was not found in SSISDB and was reset.`
+        : `Customized logging level "${presetCustomLevel}" was not found in SSISDB (no customized logging levels are configured on this server).`)
+    }
+    if (removedSecretKeys.length > 0) {
+      warnings.push(`Skipped ${removedSecretKeys.length} removed parameter${removedSecretKeys.length === 1 ? '' : 's'} not in this package.`)
+    }
+    const presetNotice = {
+      tone: warnings.length > 0 ? 'warning' as const : 'info' as const,
+      text: warnings.length > 0 ? `Loaded preset "${preset.name}". ${warnings.join(' ')}` : `Loaded preset "${preset.name}".`
+    }
+    this.patch(id, {
+      draft: nextDraft,
+      activePresetId: preset.id,
+      droppedPresetEnvironment,
+      pendingPresetSecrets,
+      pendingPresetPropertySecretIds,
+      presetNotice,
+      executeError: undefined,
+      scriptNotice: undefined
+    })
+    this.options.notify?.({ severity: presetNotice.tone === 'warning' ? 'warning' : 'info', key: 'ssis.execute.preset', message: presetNotice.text })
+  }
+
+  async deletePreset(id: string, presetId: string): Promise<boolean> {
+    const state = this.get(id)
+    if (!state || state.executing || !this.options.api.deleteSsisExecutePreset) return false
+    const existing = state.presets.find(item => item.id === presetId)
+    let result: Awaited<ReturnType<VariaApi['deleteSsisExecutePreset']>>
+    try {
+      result = await this.options.api.deleteSsisExecutePreset(presetId)
+    } catch (failure) {
+      result = { ok: false, error: failure instanceof Error ? failure.message : 'Could not delete preset.' }
+    }
+    if (this.disposed || !this.get(id)) return false
+    if (!result.ok) {
+      this.patch(id, { presetNotice: { tone: 'error', text: result.error } })
+      this.options.notify?.({ severity: 'error', key: 'ssis.execute.preset', message: result.error })
+      return false
+    }
+    const current = this.get(id)!
+    const text = existing ? `Deleted preset "${existing.name}".` : 'Deleted preset.'
+    this.patch(id, {
+      presets: current.presets.filter(item => item.id !== presetId),
+      ...current.activePresetId === presetId ? { activePresetId: undefined } : {},
+      presetNotice: { tone: 'info', text }
+    })
+    this.options.notify?.({ severity: 'info', key: 'ssis.execute.preset', message: text })
+    return true
+  }
+
+  dismissPendingPresetSecret(id: string, key: string): void {
+    const state = this.get(id)
+    if (!state) return
+    this.patch(id, { pendingPresetSecrets: state.pendingPresetSecrets.filter(item => item !== key) })
+  }
+
+  clearPendingPresetSecrets(id: string, keys: readonly string[]): void {
+    const state = this.get(id)
+    if (!state || keys.length === 0) return
+    const drop = new Set(keys)
+    const next = state.pendingPresetSecrets.filter(item => !drop.has(item))
+    if (next.length !== state.pendingPresetSecrets.length) this.patch(id, { pendingPresetSecrets: next })
+  }
+
+  dismissPresetNotice(id: string): void {
+    if (this.get(id)) this.patch(id, { presetNotice: undefined })
   }
 
   setActiveTab(id: string, activeTab: ExecutePackageTab): void {
@@ -454,7 +691,12 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     if (model && model.view === 'packageExecute') {
       const firstLoad = !current.model
       const nextDraft = this.reconcileDraft(id, current.draft, model, firstLoad)
-      this.patch(id, { loading: false, model, error: undefined, gone: false, loadedAt: this.now(), draft: nextDraft })
+      const modelParamKeys = new Set<string>([
+        ...model.projectParameters.map(param => parameterOverrideKey(20, param.name)),
+        ...model.packageParameters.map(param => parameterOverrideKey(30, param.name))
+      ])
+      const pendingPresetSecrets = current.pendingPresetSecrets.filter(key => modelParamKeys.has(key))
+      this.patch(id, { loading: false, model, error: undefined, gone: false, loadedAt: this.now(), draft: nextDraft, pendingPresetSecrets })
       return
     }
     const error: SsisExecuteError = result.ok

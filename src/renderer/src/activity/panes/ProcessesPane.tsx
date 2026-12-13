@@ -85,6 +85,19 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
         aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters">
         <Icon name="clear-all" />
       </button>
+      <span className="activity-tools-separator" aria-hidden="true" />
+      <button type="button" className="activity-tool" disabled={!sessionRows.hasSelection || !!state.planBusy}
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => sessionRows.rows.run('viewLivePlan')}
+        title="View Live Plan (sys.dm_exec_query_statistics_xml) for the selected session">
+        <Icon name="execution-plan" /><span>Live Plan</span>
+      </button>
+      <button type="button" className="activity-tool" disabled={!sessionRows.hasSelection || !!state.planBusy}
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => sessionRows.rows.run('viewCachedPlan')}
+        title="View Cached Plan (sys.dm_exec_query_plan) for the selected session">
+        <Icon name="execution-plan" /><span>Cached Plan</span>
+      </button>
     </div>
     <PaneState problem={problem} hasRows={!!table} waiting={waiting}>
       <LiveGridPane live={handle} probe={probe} table={0} label="Sessions" toneLabel={processesToneLabel} state={activity.gridState(state.id, 'processes')} filters={filters} onFind={find}

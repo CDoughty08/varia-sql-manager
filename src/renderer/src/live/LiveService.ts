@@ -807,7 +807,7 @@ class Handle implements LiveHandle {
       if (series > 0 && !this.rings.has(probe.probe)) { this.rings.set(probe.probe, new MetricRing(2, series)); rings = true }
     }
     if (this.status === 'connecting') this.status = this.runningStatus(record)
-    if (this.args === record.sent.args) this.argsAckSeq = Math.max(this.argsAckSeq, this.argsSeq)
+    if (this.filtersMatch(record.sent)) this.argsAckSeq = Math.max(this.argsAckSeq, this.argsSeq)
     if (rings) this.service.rebalance()
     record.becameReady(true)
   }
@@ -1130,6 +1130,16 @@ class Handle implements LiveHandle {
     return Object.keys(patch).length ? patch : undefined
   }
 
+  /** Whether every source arg and probe view/filter currently wanted already matches what the backend accepted. */
+  private filtersMatch(sent: Sent): boolean {
+    if (this.args !== sent.args) return false
+    for (const [probe, want] of this.settings) {
+      const had = sent.probes.get(probe)
+      if (!had || want.view !== had.view || !sameFilter(want.filter, had.filter)) return false
+    }
+    return true
+  }
+
   /** Brings the backend to what the view wants, one update at a time, each from what the backend last accepted. */
   private queueSync(): void {
     if (this.syncQueued) return
@@ -1153,7 +1163,7 @@ class Handle implements LiveHandle {
         for (const [key, track] of tracks) this.remember(key, track.seq, track.keys)
         if (!update) {
           if (this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
-          if (this.args === record.sent.args && !record.refused) this.argsAckSeq = Math.max(this.argsAckSeq, argsSeq)
+          if (this.filtersMatch(record.sent) && !record.refused) this.argsAckSeq = Math.max(this.argsAckSeq, argsSeq)
           // The view came back to what the backend runs: a refusal no longer matters.
           if (record.refused) this.accepted(record)
           return
@@ -1161,13 +1171,16 @@ class Handle implements LiveHandle {
         const sent: Sent = { paused: wanted.paused, virtual: record.sent.virtual && wanted.paused, args: this.args, probes: new Map([...wanted.probes].map(([probe, settings]) => [probe, { ...settings }])) }
         this.counts.updates++
         this.counts.lastPatch = update
-        if (patch?.args) this.argsInFlightSeq = argsSeq
+        const tracksFilterOrArgs = !!patch?.args || !!patch?.probes?.some(entry =>
+          'view' in entry || 'filter' in entry || !!entry.clear?.some(item => item === 'view' || item === 'filter')
+        )
+        if (tracksFilterOrArgs) this.argsInFlightSeq = argsSeq
         const result = await record.live.update(update)
         if (this.argsInFlightSeq === argsSeq) this.argsInFlightSeq = 0
         if (record !== this.stream) continue
         if (!result.ok) { this.refused(record, result); return }
-        if (patch?.args) {
-          if (this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
+        if (tracksFilterOrArgs) {
+          if (patch?.args && this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
           this.argsAckSeq = Math.max(this.argsAckSeq, argsSeq)
         }
         record.sent = sent
@@ -1236,8 +1249,10 @@ class Handle implements LiveHandle {
     }
     const interval = next.intervalMs !== settings.intervalMs
     const unpaused = settings.paused && !next.paused
-    const discrete = next.paused !== settings.paused || !sameSort(next.sort, settings.sort) || next.view !== settings.view || !sameFilter(next.filter, settings.filter)
+    const filterOrView = next.view !== settings.view || !sameFilter(next.filter, settings.filter)
+    const discrete = next.paused !== settings.paused || !sameSort(next.sort, settings.sort) || filterOrView
     this.settings.set(probe, next)
+    if (filterOrView) this.argsSeq++
     if (interval) this.service.rebalance()
     if (!interval && !discrete) return
     if (unpaused) {

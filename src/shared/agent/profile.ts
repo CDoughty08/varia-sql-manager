@@ -78,6 +78,12 @@ export function agentRoleOf(state: AgentProfileState | undefined): AgentRole {
   return profile.operatorRole ? 'operator' : profile.readerRole ? 'reader' : profile.userRole ? 'user' : 'none'
 }
 
+/** Whether this login's msdb Agent role can see every job on the server (sysadmin, SQLAgentOperatorRole or SQLAgentReaderRole). */
+export function agentSeesAllJobs(state: AgentProfileState | undefined): boolean {
+  const role = agentRoleOf(state)
+  return role === 'sysadmin' || role === 'operator' || role === 'reader'
+}
+
 /** The reason a verb waits on the role, or cannot be offered because the read failed; undefined once the role is known. */
 export function agentRoleReason(state: AgentProfileState | undefined): string | undefined {
   if (!state || state.status === 'unknown') return 'Reading this login\'s Agent role…'

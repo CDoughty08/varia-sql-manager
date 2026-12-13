@@ -410,6 +410,7 @@ internal sealed class ActivitySessionRows(ActivityCatalog catalog)
             sessions.Set(cells, "hostProcessId", LiveCell.Of(rows.Long(row, "host_process_id")));
             sessions.Set(cells, "queryHash", LiveCell.Of(ActivityRowWriter.Hex(rows.Bytes(row, "query_hash"))));
             sessions.Set(cells, "varia", LiveCell.Of(label));
+            sessions.Set(cells, "connectionId", LiveCell.Of(rows.Get(row, "connection_id") is Guid cid ? cid.ToString("D") : null));
             if (SessionTone(node?.BlockedBy > 0, node?.Downstream > 0, rollingBack, !rows.Flag(row, "is_user_process")) is { } tone) sessions.Tone(cells, tone, catalog);
             var live = new LiveRow(cells);
             built.Add(live);
@@ -520,6 +521,7 @@ internal sealed class ActivitySessionRows(ActivityCatalog catalog)
             active.Set(cells, "varia", LiveCell.Of(same?.Varia));
             active.Set(cells, "application", LiveCell.Of(same?.Application));
             SetJob(active, cells, same?.Job);
+            active.Set(cells, "connectionId", LiveCell.Of(requests.Get(row, "connection_id") is Guid cid ? cid.ToString("D") : null));
             if (ActiveTone(blockedBy is not null, requests.Text(row, "command") == "KILLED/ROLLBACK") is { } tone) active.Tone(cells, tone, catalog);
             rows.Add(new LiveRow(cells));
         }
