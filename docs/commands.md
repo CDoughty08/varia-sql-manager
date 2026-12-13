@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (637)
+## Commands (643)
 
 ### File
 
@@ -227,6 +227,12 @@ keys it uses are listed below.
 | Then Sort Descending (not in the palette) | `output.thenSortDescending` | — | — | — | Always | Query Output context menu › Then Sort Descending |
 | Clear Sort (not in the palette) | `output.clearSort` | — | — | — | Always | Query Output context menu › Clear Sort |
 | Fit Column (not in the palette) | `output.fitColumn` | — | — | — | Always | Query Output context menu › Fit Column |
+| Choose Columns… | `output.columnPicker` | — | — | — | Always | Query Output context menu › Columns › Choose Columns…; Results toolbar › More results tools › Columns… |
+| Pin or Unpin Column (not in the palette) | `output.pinColumn` | — | — | — | Always | Query Output context menu › Columns › Pin / Unpin Column |
+| Pin Columns Up to Here (not in the palette) | `output.pinColumnsUpToHere` | — | — | — | Always | Query Output context menu › Columns › Pin Columns Up to Here |
+| Unpin All Columns | `output.unpinAllColumns` | — | — | — | Always | Query Output context menu › Columns › Unpin All Columns |
+| Hide Column (not in the palette) | `output.hideColumn` | — | — | — | Always | Query Output context menu › Columns › Hide Column |
+| Show All Columns | `output.showAllColumns` | — | — | — | Always | Query Output context menu › Columns › Show All Columns |
 | Go to Error Line (not in the palette) | `output.revealError` | — | — | — | `!documentBusy` | — |
 | Find in Results | `output.find` | Ctrl+F (`outputGridFocus`) | Ctrl+F (`outputGridFocus`) | ⌘F (`outputGridFocus`) | Always | — |
 | Find Next in Results | `output.findNext` | F3 (`outputGridFocus`) | F3 (`outputGridFocus`) | ⌘G (`outputGridFocus`), F3 (`outputGridFocus`) | `hasResultSets` | — |
@@ -1298,6 +1304,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `2_sort` | **U**pdate Pivot | `output.updatePivot` | `outputView == 'grid' && !outputGridBare` |
 | `2_sort` | Tra**n**spose › | Submenu: Query Output context menu › Transpose | `outputGridTransposable` |
 | `2_width` | F**i**t Column | `output.fitColumn` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `2_width` | Columns › | Submenu: Query Output context menu › Columns | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 | `3_compare` | Go to Ne**x**t Difference | `output.compareNextDifference` | `outputGridComparison` |
 | `3_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `outputGridComparison` |
 | `3_compare` | Go to Possible Match | `output.compareGoToPossibleMatch` | `outputGridComparison` |
@@ -1356,6 +1363,17 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `1_rows` | **S**elected Rows | `output.transposeSelectedRows` | `outputGridTransposable` |
 | `2_headers` | Using Column as **H**eaders | `output.transposeWithHeaders` | `outputGridTransposable` |
 | `2_headers` | **C**hoose Headers… | `output.transposeChooseHeaders` | `outputGridTransposable` |
+
+#### Query Output context menu › Columns
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `1_pin` | **P**in / Unpin Column | `output.pinColumn` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `1_pin` | Pin Columns **U**p to Here | `output.pinColumnsUpToHere` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `1_pin` | Unpin **A**ll Columns | `output.unpinAllColumns` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `2_visibility` | **H**ide Column | `output.hideColumn` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `2_visibility` | **S**how All Columns | `output.showAllColumns` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
+| `3_picker` | **C**hoose Columns… | `output.columnPicker` | `outputView == 'grid' && !outputGridBare && !resultsGridTransposed` |
 
 #### Panel tab context menu (`dockTab.context`)
 
@@ -1573,6 +1591,7 @@ Click the ⋯ button at the end of the results toolbar (More results tools), or 
 | `2_view` | Choose **H**eaders… | `output.transposeChooseHeaders` | `resultsGridTransposed` |
 | `2_view` | Load **i**nto Memory | `output.loadIntoMemory` | Always |
 | `2_view` | Load Sa**m**ple… | `output.loadSample` | `!resultsGridComparison` |
+| `2_view` | Columns… | `output.columnPicker` | Always |
 | `3_show` | Cell Preview | `output.toggleCellPreview` | Always |
 | `3_show` | Cell Preview on Left | `output.toggleCellPreviewLeft` | Always |
 | `3_show` | Column Pro**f**ile | `output.toggleColumnProfile` | Always |

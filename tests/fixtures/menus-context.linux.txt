@@ -455,6 +455,15 @@ output.context, for a results grid with selected cells
     &Choose Headers…  ++++
   ---
   F&it Column  ----
+  Columns >
+    &Pin / Unpin Column  ++++
+    Pin Columns &Up to Here  ++++
+    Unpin &All Columns  ----
+    ---
+    &Hide Column  ++++
+    &Show All Columns  ----
+    ---
+    &Choose Columns…  ++++
   ---
   Sa&ve Results As…  Ctrl+S  ++++
   ---
@@ -527,6 +536,15 @@ output.context, for a results grid without
     &Choose Headers…  ++++
   ---
   F&it Column  ----
+  Columns >
+    &Pin / Unpin Column  ----
+    Pin Columns &Up to Here  ----
+    Unpin &All Columns  ----
+    ---
+    &Hide Column  ----
+    &Show All Columns  ----
+    ---
+    &Choose Columns…  ++++
   ---
   Sa&ve Results As…  Ctrl+S  ++++
   ---

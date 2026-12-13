@@ -1465,6 +1465,34 @@ export const commandCatalog = {
     title: 'Fit Column', category: 'Query', keywords: ['resize', 'width', 'autosize'], palette: false, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'output.context', group: '2_width', order: 1, mnemonic: 'i', when: "outputView == 'grid' || outputView == 'live'" }]
   },
+  // Column pinning (freeze on left), column visibility toggles, reordering and jump picker (column-layout.ts).
+  'output.columnPicker': {
+    title: 'Choose Columns…', category: 'Query', icon: 'search-columns', keywords: ['columns', 'column', 'picker', 'visibility', 'hide', 'show', 'pin', 'freeze', 'reorder', 'jump', 'grid'], providers: both,
+    menus: [
+      { menu: 'output.columnsMenu', group: '3_picker', order: 1, title: 'Choose Columns…', mnemonic: 'c', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" },
+      { menu: 'output.tools', group: '2_view', order: 7, title: 'Columns…' }
+    ]
+  },
+  'output.pinColumn': {
+    title: 'Pin or Unpin Column', category: 'Query', icon: 'pin', keywords: ['pin', 'unpin', 'freeze', 'column', 'left', 'grid'], palette: false, providers: both,
+    menus: [{ menu: 'output.columnsMenu', group: '1_pin', order: 1, title: 'Pin / Unpin Column', mnemonic: 'p', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }]
+  },
+  'output.pinColumnsUpToHere': {
+    title: 'Pin Columns Up to Here', category: 'Query', icon: 'pin', keywords: ['pin', 'freeze', 'columns', 'up', 'left', 'grid'], palette: false, providers: both,
+    menus: [{ menu: 'output.columnsMenu', group: '1_pin', order: 2, mnemonic: 'u', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }]
+  },
+  'output.unpinAllColumns': {
+    title: 'Unpin All Columns', category: 'Query', icon: 'pin', keywords: ['unpin', 'unfreeze', 'columns', 'reset', 'grid'], providers: both,
+    menus: [{ menu: 'output.columnsMenu', group: '1_pin', order: 3, mnemonic: 'a', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }]
+  },
+  'output.hideColumn': {
+    title: 'Hide Column', category: 'Query', icon: 'eye', keywords: ['hide', 'column', 'visibility', 'grid'], palette: false, providers: both,
+    menus: [{ menu: 'output.columnsMenu', group: '2_visibility', order: 1, mnemonic: 'h', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }]
+  },
+  'output.showAllColumns': {
+    title: 'Show All Columns', category: 'Query', icon: 'eye', keywords: ['show', 'all', 'columns', 'unhide', 'visibility', 'grid'], providers: both,
+    menus: [{ menu: 'output.columnsMenu', group: '2_visibility', order: 2, mnemonic: 's', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }]
+  },
   'output.revealError': {
     title: 'Go to Error Line', category: 'Query', icon: 'go-to-file', palette: false, precondition: '!documentBusy', providers: both,
     unavailableHint: 'The error has no location in this query, or the query text has changed since execution.'

@@ -30,10 +30,33 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
   (first 4,096 rows plus visible rows, within width limits). From the keyboard menu, the active column.
+- **Columns** (grid menu › **Columns**, results toolbar **Columns** button, **More results tools**, or palette): opens the
+  **Columns** picker popover (**Choose Columns…**) or directly runs **Pin / Unpin Column**, **Pin Columns Up to Here**,
+  **Unpin All Columns**, **Hide Column**, or **Show All Columns** on the clicked or active column.
 - **Close Results** (grid menu, results toolbar, palette): releases all the query's result sets, keeps Messages. Once a
   BigQuery job starts you can use the palette even before rows arrive. Choose whether to cancel the job or leave it running, unless a choice was remembered
   ([BigQuery](bigquery.md#re-attaching-to-jobs)); otherwise it is unavailable while executing.
   Hiding the results pane keeps results. The toolbar never switches or closes documents.
+
+## Column pinning, visibility and jump picker
+
+- **Freeze columns on the left:** Pin up to **8 columns** (and at most **60% of the grid viewport width**, whichever limit
+  is reached first) from the grid context menu (**Columns › Pin / Unpin Column** or **Pin Columns Up to Here**), the
+  **Columns** picker popover, or the Command Palette. Pinned columns stay fixed at the left edge beside the row-number
+  gutter while scrolling horizontally, scroll vertically in lockstep with the rest of the grid, and support seamless
+  keyboard navigation (`ArrowLeft`/`ArrowRight`, `Home`/`End`, `Shift+Arrow`, `Ctrl+A`), drag selection, sorting,
+  filtering, and column resizing across the pinned divider.
+- **Columns picker & jump-to-column:** Click the **Columns** button in the results toolbar (or run **Choose Columns…**)
+  to open a searchable floating picker listing every column with its SQL data type. Filter live by column name or SQL type,
+  tick or untick visibility checkboxes (at least one column always remains visible), pin or unpin columns, move columns up
+  or down within their group, click a column name (or press Enter in the search box) to scroll straight to it (unhiding it
+  automatically if hidden), or use **Show All**, **Unpin All**, and **Reset Order**. When any column is pinned, hidden, or
+  reordered, the toolbar button highlights as a compact chip (for example `12/48` or `2 pinned`).
+- **Scope & copy behavior:** Pinned, hidden, and reordered column state is kept per result set while you switch between
+  Result tabs and resets cleanly when a new query runs. **Copy** (`Ctrl+C`, Copy with Headers, Copy Special) and the
+  selection summary bar exclude user-hidden columns (copying the selected visible columns in result-set column order);
+  **Save Results As** exports the full result set's columns. Column layout controls are unavailable on bare preview grids
+  and while a grid is transposed.
 
 ## Sorting, filtering and highlighting
 

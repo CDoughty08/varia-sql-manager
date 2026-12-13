@@ -23,6 +23,7 @@ import { copyPlan, describeSelection, transposedCopyPlan, type GridSelection } f
 import { diffKeyFlags, type DiffSides } from './diff-gutter'
 import { registerGridSource } from './anchor'
 import { visibleColumnCount } from './hidden-columns'
+import { buildColumnViewLayout, copyPlanForLayout, isDefaultColumnLayout } from './column-layout'
 
 /** The name a grid's accessible label starts with for a Pivot or a comparison: its own ("Differences: Result 1 → Result 3"),
  *  never "Result N of M" by the number Varia gave it (D8). Undefined for an original result, which keeps "Result N of M". */
@@ -216,7 +217,18 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       setSummaryState({ kind: 'idle' })
       return
     }
-    const parts = turnedView ? transposedCopyPlan(selection, visibleCols) : copyPlan(selection, visibleCols)
+    const gridState = results.gridState(tabId, key)
+    let parts
+    if (turnedView) {
+      parts = transposedCopyPlan(selection, visibleCols)
+    } else if (!isDefaultColumnLayout(gridState.columnLayout, visibleCols) && gridState.drawnSelection?.entry === key) {
+      const colView = buildColumnViewLayout(visibleCols, gridState.columnLayout)
+      const planned = copyPlanForLayout(gridState.drawnSelection, colView)
+      if (planned.tooManyRanges) { setSummaryState({ kind: 'idle' }); return }
+      parts = planned.parts
+    } else {
+      parts = copyPlan(selection, visibleCols)
+    }
     const plan = buildSelectionPlan(parts, currentSnap.rowsAvailable, entry.descriptor.columns, turnedView)
     if (plan.totalCells <= 1) {
       setSummaryState({ kind: 'idle' })
@@ -265,7 +277,16 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       onSelection: selection => {
         if (selection) {
           const current = shownRef.current.handle.getSnapshot()
-          results.announceSelection(tabId, describeSelection(selection, current.rowsAvailable, visibleColumnCount(entry.descriptor)))
+          const totalCols = visibleColumnCount(entry.descriptor)
+          const gridState = results.gridState(tabId, key)
+          const colLayout = gridState.columnLayout
+          if (!now.turnedView && colLayout && !isDefaultColumnLayout(colLayout, totalCols)) {
+            const colView = buildColumnViewLayout(totalCols, colLayout)
+            const announced = gridState.drawnSelection?.entry === key ? gridState.drawnSelection : selection
+            results.announceSelection(tabId, describeSelection(announced, current.rowsAvailable, colView.visibleCount))
+          } else {
+            results.announceSelection(tabId, describeSelection(selection, current.rowsAvailable, totalCols))
+          }
         }
         refreshSummary(selection)
         results.selectionChanged()
@@ -301,6 +322,9 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       fitDrawn: row => { if (row === undefined) view.fitNames(); else view.fitRow(row) },
       filterColumn: column => apiRef.current?.openFunnel(column),
       selectColumn: column => view.selectColumn(column),
+      setColumnLayout: layout => view.setColumnLayout(layout),
+      jumpToColumn: column => view.jumpToColumn(column),
+      pinMetrics: () => view.pinMetrics(),
       // Previous and Next Difference and Go to Possible Match move in what the grid shows: its view's positions, once swapped.
       ...entry.descriptor.kind === 'diff' && !now.turnedView ? { diff: { active: () => view.diffActive(), handle: () => shownRef.current.handle, land: (row, first, settle, focus) => view.landDiff(row, first, settle, focus), tone: row => view.diffTone(row), toneWhenRead: (row, signal) => view.toneWhenRead(row, signal) } } : {}
     })

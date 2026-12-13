@@ -1411,10 +1411,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .results-segments button[aria-pressed="true"]:not(:disabled), .results-segments button[aria-expanded="true"]:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; transition: none; }
   .results-segments button:disabled, .results-choice-trigger:disabled { color: GrayText; opacity: 1; }
 }
-/* Progressive-disclosure triggers (White space, Sort text by): compact icon at default, tinted chip when non-default. */
-.results-choice-trigger { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 22px; padding: 0 5px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); }
-.results-choice-trigger[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); transition: none; }
-.results-choice-trigger[data-active] { padding: 0 7px 0 5px; background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); font-weight: 600; transition: none; }
+/* Progressive-disclosure triggers (White space, Sort text by, Columns): compact icon at default, tinted chip when non-default. */
+.results-choice-trigger, .results-segments button.results-choice-trigger { display: inline-flex; flex: none; align-items: center; gap: 4px; height: 22px; padding: 0 5px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); }
+.results-choice-trigger[aria-expanded="true"], .results-segments button.results-choice-trigger[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); transition: none; }
+.results-choice-trigger[data-active], .results-segments button.results-choice-trigger[data-active] { padding: 0 7px 0 5px; background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); font-weight: 600; transition: none; }
 .results-choice-menu { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: 1px; min-width: 176px; padding: 4px; background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .results-choice-head { padding: 3px 8px 4px; margin-bottom: 2px; border-bottom: 1px solid var(--varia-menu-separatorBackground); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
 .results-choice-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 5px 8px; border: 0; border-radius: var(--varia-radius-sm); color: var(--varia-menu-foreground); text-align: left; }
@@ -1472,7 +1472,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .results-toolbar[data-fold~="tight"] > .results-segments button, .results-toolbar[data-fold~="tight"] > .results-segments button.results-icon-toggle, .results-toolbar[data-fold~="tight"] .results-choice-trigger { padding: 0 3px; }
 .results-toolbar[data-fold~="tight"] .results-divider { margin: 0 1px; }
 .results-toolbar[data-fold~="tight"] .results-search { padding-left: 4px; }
-.results-toolbar[data-fold~="view"] .results-transpose, .results-toolbar[data-fold~="view"] .results-compare,
+.results-toolbar[data-fold~="view"] .results-transpose, .results-toolbar[data-fold~="view"] .results-compare, .results-toolbar[data-fold~="view"] .results-columns,
 .results-toolbar[data-fold~="sort"] .results-sort, .results-toolbar[data-fold~="space"] .results-space, .results-toolbar[data-fold~="show"] .results-show { display: none; }
 .job-strip, .op-strip { display: flex; min-width: 0; align-items: center; gap: 6px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
 /* Strips give way to a narrow window: a long file name is cut short, while Cancel and the status line keep their room. */
@@ -1731,9 +1731,13 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .rg:focus-visible::after { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .rg-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; contain: strict; outline: none; }
 .rg-spacer { position: relative; }
-.rg-head { position: sticky; top: 0; z-index: 2; height: 22px; }
+.rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
 .rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
-.rg-corner { position: sticky; left: 0; z-index: 3; width: var(--rg-rhw); }
+.rg-corner { position: sticky; left: 0; top: 0; z-index: 3; flex: none; width: var(--rg-rhw); }
+.rg-head-pin { position: sticky; left: var(--rg-rhw); top: 0; z-index: 3; flex: none; width: var(--rg-pinw, 0px); height: 22px; box-sizing: border-box; }
+.rg-head-pin::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 2px; z-index: 3; background: var(--varia-resultsGrid-splitterBackground); pointer-events: none; }
+.rg-cp { margin-right: 4px; color: var(--varia-resultsGrid-headerDescriptionForeground); font-size: var(--varia-size-xs); vertical-align: -1px; }
+.rg-ch.sel .rg-cp { color: inherit; }
 .rg-ch:hover, .rg-corner:hover { background: var(--varia-resultsGrid-hoverBackground); }
 .rg-ch.unnamed { color: var(--varia-resultsGrid-headerDescriptionForeground); }
 /* The column's SQL type after its name (gridLimits.typeGap), muted mono and smaller. Name and type are each isolated,
@@ -1808,6 +1812,39 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .column-filter-count { flex-shrink: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .column-filter-note { margin: 0; padding: 2px var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .column-filter-note.error { color: var(--varia-errorForeground); }
+/* Column visibility, pinning, reordering, and jump picker (ColumnPickerPopover). */
+.state-chip-popover.column-picker-popover { width: min(380px, calc(100vw - 16px)); max-width: min(380px, calc(100vw - 16px)); gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); overflow: hidden; }
+.column-picker-head { display: flex; align-items: center; gap: var(--varia-space-2); }
+.column-picker-title { font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-editorWidget-foreground); }
+.column-picker-count { margin-left: auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.column-picker-close { flex: none; }
+.column-picker-search { display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 6px; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-descriptionForeground); }
+.column-picker-search:focus-within { border-color: var(--varia-focusBorder); box-shadow: 0 0 0 1px var(--varia-focusBorder); }
+.column-picker-search input { flex: 1 1 0; width: 0; border: 0; outline: none; background: none; color: var(--varia-input-foreground); font: inherit; font-size: var(--varia-size-xs); }
+.column-picker-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
+.column-picker-action { height: 22px; padding: 0 8px; border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); }
+.column-picker-action:hover:not(:disabled) { background: var(--varia-list-hoverBackground); }
+.column-picker-action:disabled { opacity: 0.45; cursor: not-allowed; }
+.column-picker-action:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; transition: none; }
+.column-picker-list { display: flex; flex-direction: column; max-height: 280px; overflow: auto; overscroll-behavior: contain; padding: 2px 0; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); }
+.column-picker-empty { padding: var(--varia-space-3) var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: center; }
+.column-picker-row { display: flex; align-items: center; gap: var(--varia-space-1); min-height: var(--varia-row); padding: 1px var(--varia-space-2); }
+.column-picker-row:hover { background: var(--varia-list-hoverBackground); }
+.column-picker-row.is-hidden .column-picker-name { color: var(--varia-descriptionForeground); text-decoration: line-through; }
+.column-picker-check { flex: none; margin: 0; }
+.column-picker-jump { display: flex; flex: 1 1 0; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); min-width: 0; padding: 2px 4px; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-editorWidget-foreground); text-align: left; }
+.column-picker-jump:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; transition: none; }
+.column-picker-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); font-weight: 500; }
+.column-picker-type { flex: none; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+.column-picker-controls { display: inline-flex; flex: none; align-items: center; gap: 1px; }
+.column-picker-move, .column-picker-pin { width: 22px; height: 22px; padding: 0; }
+.column-picker-move:disabled, .column-picker-pin:disabled { opacity: 0.35; cursor: not-allowed; }
+.column-picker-pin[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+.column-picker-note { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+@media (forced-colors: active) {
+  .column-picker-pin[aria-pressed="true"]:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; transition: none; }
+  .column-picker-action:disabled, .column-picker-move:disabled, .column-picker-pin:disabled { color: GrayText; opacity: 1; }
+}
 .rg-co { font-size: var(--varia-size-xs); }
 .rg-co:empty { display: none; }
 .rg-ch.sel { background: var(--varia-resultsGrid-headerSelectionBackground); color: var(--varia-resultsGrid-headerSelectionForeground); }
@@ -1912,6 +1949,23 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .rg-rh { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .rg-rhs { position: sticky; left: 0; z-index: 1; width: var(--rg-rhw); height: 0; }
 .rg-rhs-rows { position: absolute; top: 0; left: 0; width: 100%; }
+/* Frozen leading columns (GridView in-row sticky container): keeps pinned gridcells inside their role="row" for ARIA/AT,
+   sticks beside the row-number gutter on horizontal scroll, stays opaque over scrollable cells, and draws a crisp divider on top. */
+.rg.has-pin .rg-row { contain: style; }
+.rg-pin-row { position: sticky; left: var(--rg-rhw); top: 0; z-index: 2; width: var(--rg-pinw, 0px); height: 20px; margin-left: var(--rg-rhw); box-sizing: border-box; background-color: var(--varia-resultsGrid-background); }
+.rg-pin-row.is-odd { background-image: linear-gradient(var(--varia-resultsGrid-alternateRowBackground), var(--varia-resultsGrid-alternateRowBackground)); }
+.rg-pin-row.tone-error { background-color: var(--varia-resultsGrid-rowErrorBackground); }
+.rg-pin-row.tone-warning { background-color: var(--varia-resultsGrid-rowWarningBackground); }
+.rg-pin-row.tone-running { background-color: var(--varia-resultsGrid-rowRunningBackground); }
+.rg-pin-row.tone-muted { background-color: var(--varia-resultsGrid-rowMutedBackground); }
+.rg-pin-row::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 2px; z-index: 3; background: var(--varia-resultsGrid-splitterBackground); pointer-events: none; }
+.rg-pin-row[data-gap]::before { content: ''; position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.rg-pin-row[data-gap~='above']::before { border-top: 1px dashed var(--varia-resultsGrid-diffContextForeground); }
+.rg-pin-row[data-gap~='below']::before { border-bottom: 1px dashed var(--varia-resultsGrid-diffContextForeground); }
+@media (forced-colors: active) {
+  .rg-pin-row { background-color: Canvas; }
+  .rg-pin-row::after, .rg-head-pin::after { background: CanvasText; forced-color-adjust: none; }
+}
 .rg-rn { position: absolute; left: 0; width: 100%; height: 20px; box-sizing: border-box; padding: 0 6px; overflow: hidden; text-align: right; background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-rowNumberForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 .rg-rn:hover { background: var(--varia-resultsGrid-hoverBackground); }
 /* The row-size bar (queryResults.grid.rowSize): behind the number, the row's share of the largest row in the first chart

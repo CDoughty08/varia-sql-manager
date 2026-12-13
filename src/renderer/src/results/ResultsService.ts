@@ -23,6 +23,7 @@ import { orderPlanEntries } from '../plans/sources'
 import { ResultOperations, type OperationTicket } from './operations'
 import { nameMeetsOthers, sameFileName, saveName, type SaveSubject } from './save-names'
 import { isHiddenColumn, visibleColumnCount } from '../grid/hidden-columns'
+import { buildColumnViewLayout, copyPlanForLayout, emptyColumnLayoutState, hideColumn as hideColumnState, isDefaultColumnLayout, mapSelectionToDescriptor, mapSelectionToDisplay, moveColumn as moveColumnState, normalizeColumnLayout, pinColumn as pinColumnState, pinColumnsUpTo as pinColumnsUpToState, remapDrawnSelectionForLayout, resetColumnLayout as resetColumnLayoutState, resetColumnOrder as resetColumnOrderState, sameColumnLayoutState, showAllColumns as showAllColumnsState, showColumn as showColumnState, toggleColumnVisibility as toggleColumnVisibilityState, togglePinColumn as togglePinColumnState, unpinAllColumns as unpinAllColumnsState, unpinColumn as unpinColumnState, type ColumnLayoutChange, type ColumnLayoutState } from '../grid/column-layout'
 import type { DiffUnit } from '../grid/diff-navigation'
 import { isRemoteHandle, isRemoteView, RemoteDeclined, remoteStop, remoteOrderable, remoteSelectionText, unorderableText, type RemoteViews } from './remote-views'
 import type { MemoryUsage } from './memory'
@@ -404,6 +405,10 @@ export interface GridViewState {
    *  columns sized apart from it (grid/uniform-layout.ts), whether the first rows have set that width, and the name column's
    *  width once the user has sized it. The selection is the one above, in the result's rows and columns, in both. */
   transposed?: { topRow: number; virtualTop: number; scrollLeft: number; width: number; overrides: Map<number, number>; sized: boolean; nameWidth?: number }
+  /** Per-result-entry pinned, hidden and reordered column layout (independent of `hidden-columns.ts` protocol suffixes). */
+  columnLayout?: ColumnLayoutState
+  /** Display-coordinate selection while `columnLayout` is non-default, kept in sync with descriptor-space `selection`. */
+  drawnSelection?: GridSelection
 }
 /**
  * A tab's stack, all of it by entry key: `weights` are the shares a splitter drag left (used while every entry of the run
@@ -426,6 +431,12 @@ export interface GridController {
   filterColumn?(column: number): void
   /** Selects a whole column (in the result's columns) and scrolls it into view, without taking the focus. */
   selectColumn?(column: number): void
+  /** Applies an updated user column layout (pinned, hidden, reordered) to the mounted grid. */
+  setColumnLayout?(layout: ColumnLayoutState): void
+  /** Scrolls (and selects) a base descriptor column into view (Jump-to-Column). */
+  jumpToColumn?(column: number): void
+  /** Current grid scroller client width and row-header width, for enforcing the 60% pinned-width cap. */
+  pinMetrics?(): { readonly viewportWidth: number; readonly rowHeader: number }
   /** A comparison's grid: what moving between its differences reads and does (CompareService.navigate). */
   diff?: DiffGridControls
 }
@@ -691,6 +702,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   /** A revision that changes with any grid's selection (every arrow key): a store of its own, so a selection move redraws
    *  only what follows the selection (the column profile), never everything the service's snapshot feeds. */
   readonly selections: ExternalStore<number> = this.selectionStore
+  private readonly columnLayoutStore = new (class extends SnapshotStore<number> { bump() { this.publish(this.getSnapshot() + 1) } clear() { this.clearListeners() } })(0)
+  /** A revision that changes when any grid's pinned, hidden or reordered column layout changes. */
+  readonly columnLayouts: ExternalStore<number> = this.columnLayoutStore
   private scheduled = false
   private disposed = false
   /** The last sample group handed out (negative, counting down), never reused in this window. */
@@ -1917,7 +1931,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   setSelection(tabId: string, key: EntryKey, selection: GridSelection | undefined): void {
     const set = this.entry(this.runs.get(tabId), key)
     if (!set) return
-    this.gridState(tabId, set.key).selection = selection
+    const state = this.gridState(tabId, set.key)
+    state.selection = selection
+    state.drawnSelection = undefined
     this.controllers.get(set.key)?.repaint()
     this.selectionChanged()
   }
@@ -1945,9 +1961,112 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   clearSelections(tabId: string): void {
     for (const [key, state] of this.views.get(tabId)?.grids ?? []) {
       state.selection = undefined
+      state.drawnSelection = undefined
       this.controllers.get(key)?.repaint()
     }
     this.selectionChanged()
+  }
+
+  /** The user column layout (pinned, hidden, reordered) of `key` in `tabId`; empty when unmodified. */
+  columnLayout(tabId: string, key: EntryKey): ColumnLayoutState {
+    const set = this.entry(this.runs.get(tabId), key)
+    if (!set) return emptyColumnLayoutState
+    return this.views.get(tabId)?.grids.get(set.key)?.columnLayout ?? emptyColumnLayoutState
+  }
+  /** Replaces `key`'s user column layout (normalized against its visible data columns) and notifies the mounted grid. */
+  setColumnLayout(tabId: string, key: EntryKey, next: ColumnLayoutState): boolean {
+    const set = this.entry(this.runs.get(tabId), key)
+    if (!set) return false
+    const totalColumns = visibleColumnCount(set.descriptor)
+    const normalized = normalizeColumnLayout(totalColumns, next)
+    const state = this.gridState(tabId, set.key)
+    if (sameColumnLayoutState(state.columnLayout, normalized)) return false
+    const prevLayout = state.columnLayout
+    state.columnLayout = isDefaultColumnLayout(normalized, totalColumns) ? undefined : normalized
+    const controller = this.controllers.get(set.key)
+    if (controller?.setColumnLayout) {
+      controller.setColumnLayout(normalized)
+    } else if (state.selection && !this.orientation(tabId, set.key).transposed) {
+      const prevView = buildColumnViewLayout(totalColumns, prevLayout)
+      const nextView = buildColumnViewLayout(totalColumns, normalized)
+      if (nextView.isDefault) {
+        const remapped = state.drawnSelection ? remapDrawnSelectionForLayout(state.drawnSelection, prevView, nextView) : undefined
+        state.drawnSelection = undefined
+        if (remapped) state.selection = remapped
+      } else {
+        const prevDrawn = state.drawnSelection ?? mapSelectionToDisplay(state.selection, prevView)
+        const nextDrawn = remapDrawnSelectionForLayout(prevDrawn, prevView, nextView)
+        state.drawnSelection = nextDrawn
+        if (nextDrawn) state.selection = mapSelectionToDescriptor(nextDrawn, nextView)
+      }
+      this.selectionStore.bump()
+    } else if (!state.columnLayout) {
+      state.drawnSelection = undefined
+    }
+    this.columnLayoutStore.bump()
+    return true
+  }
+  private applyColumnLayout(tabId: string, key: EntryKey, apply: (current: ColumnLayoutState, totalColumns: number, widths?: Float64Array, viewportWidth?: number, rowHeader?: number) => ColumnLayoutChange): ColumnLayoutChange {
+    const set = this.entry(this.runs.get(tabId), key)
+    if (!set || this.orientation(tabId, set.key).transposed) return { state: emptyColumnLayoutState, changed: false }
+    const totalColumns = visibleColumnCount(set.descriptor)
+    const state = this.gridState(tabId, set.key)
+    const metrics = this.controllers.get(set.key)?.pinMetrics?.()
+    const result = apply(state.columnLayout ?? emptyColumnLayoutState, totalColumns, state.widths, metrics?.viewportWidth, metrics?.rowHeader)
+    if (result.changed) this.setColumnLayout(tabId, set.key, result.state)
+    return result
+  }
+  pinColumn(tabId: string, key: EntryKey, column: number): ColumnLayoutChange {
+    return this.applyColumnLayout(tabId, key, (current, total, widths, vw, rh) => pinColumnState(current, total, column, widths, vw, rh))
+  }
+  unpinColumn(tabId: string, key: EntryKey, column: number): ColumnLayoutChange {
+    return this.applyColumnLayout(tabId, key, (current, total) => unpinColumnState(current, total, column))
+  }
+  togglePinColumn(tabId: string, key: EntryKey, column: number): ColumnLayoutChange {
+    return this.applyColumnLayout(tabId, key, (current, total, widths, vw, rh) => togglePinColumnState(current, total, column, widths, vw, rh))
+  }
+  pinColumnsUpTo(tabId: string, key: EntryKey, column: number): ColumnLayoutChange {
+    return this.applyColumnLayout(tabId, key, (current, total, widths, vw, rh) => pinColumnsUpToState(current, total, column, widths, vw, rh))
+  }
+  unpinAllColumns(tabId: string, key: EntryKey): ColumnLayoutChange {
+    return this.applyColumnLayout(tabId, key, (current, total) => unpinAllColumnsState(current, total))
+  }
+  hideColumn(tabId: string, key: EntryKey, column: number): ColumnLayoutChange {
+    return this.applyColumnLayout(tabId, key, (current, total) => hideColumnState(current, total, column))
+  }
+  toggleColumnVisibility(tabId: string, key: EntryKey, column: number): ColumnLayoutChange {
+    return this.applyColumnLayout(tabId, key, (current, total) => toggleColumnVisibilityState(current, total, column))
+  }
+  showAllColumns(tabId: string, key: EntryKey): ColumnLayoutChange {
+    return this.applyColumnLayout(tabId, key, (current, total) => showAllColumnsState(current, total))
+  }
+  moveColumn(tabId: string, key: EntryKey, column: number, direction: -1 | 1): ColumnLayoutChange {
+    return this.applyColumnLayout(tabId, key, (current, total) => moveColumnState(current, total, column, direction))
+  }
+  resetColumnOrder(tabId: string, key: EntryKey): ColumnLayoutChange {
+    return this.applyColumnLayout(tabId, key, (current, total) => resetColumnOrderState(current, total))
+  }
+  resetColumnLayout(tabId: string, key: EntryKey): boolean {
+    return this.setColumnLayout(tabId, key, resetColumnLayoutState())
+  }
+  /** Current grid viewport width and row header width for enforcing the 60% pinned-width cap. */
+  pinMetrics(tabId: string, key: EntryKey): { readonly viewportWidth: number; readonly rowHeader: number } | undefined {
+    const set = this.entry(this.runs.get(tabId), key)
+    return set ? this.controllers.get(set.key)?.pinMetrics?.() : undefined
+  }
+  /** Jumps (scrolls) to a base descriptor column, automatically unhiding it first if hidden. */
+  jumpToColumn(tabId: string, key: EntryKey, column: number): boolean {
+    const set = this.entry(this.runs.get(tabId), key)
+    if (!set || this.orientation(tabId, set.key).transposed) return false
+    const totalColumns = visibleColumnCount(set.descriptor)
+    if (!Number.isInteger(column) || column < 0 || column >= totalColumns) return false
+    const current = this.columnLayout(tabId, set.key)
+    if (current.hidden.includes(column)) {
+      const shown = showColumnState(current, totalColumns, column)
+      if (shown.changed) this.setColumnLayout(tabId, set.key, shown.state)
+    }
+    this.controllers.get(set.key)?.jumpToColumn?.(column)
+    return true
   }
 
   /** The entry a copy of this tab's runs now (the service's own state, a frame ahead of the published job list): a
@@ -1993,12 +2112,48 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const state = snapshot.state
     if (state === 'lost' || state === 'released') return state === 'lost' ? unavailable : closedResults
     // A grid drawn transposed copies as drawn: the selection it shows, written turned.
-    const turned = transposedView(this.views.get(tabId)?.grids.get(set.key), set.descriptor)
+    const gridState = this.views.get(tabId)?.grids.get(set.key)
+    const turned = transposedView(gridState, set.descriptor)
     const view = this.drawnView(run, set.key)
     const available = view ? view.rows : snapshot.rowsAvailable
     const columns = visibleColumnCount(set.descriptor)
-    if ((turned ? hasTransposedOverlappingCopyBlocks : hasOverlappingCopyBlocks)(selection, columns, available)) return overlappingSelectionMessage
-    const parts = (turned ? transposedCopyPlan : copyPlan)(selection, columns)
+    let parts
+    if (turned) {
+      if (hasTransposedOverlappingCopyBlocks(selection, columns, available)) return overlappingSelectionMessage
+      parts = transposedCopyPlan(selection, columns)
+    } else if (!isDefaultColumnLayout(gridState?.columnLayout, columns)) {
+      const colView = buildColumnViewLayout(columns, gridState?.columnLayout)
+      const drawn = gridState?.drawnSelection?.entry === set.key ? gridState.drawnSelection : undefined
+      if (drawn) {
+        if (hasOverlappingCopyBlocks(drawn, colView.visibleCount, available)) return overlappingSelectionMessage
+        const planned = copyPlanForLayout(drawn, colView)
+        if (planned.tooManyRanges) return 'Too many disjoint visible columns selected to copy (at most 64 contiguous column groups). Show more columns or select a smaller range.'
+        parts = planned.parts
+      } else {
+        if (hasOverlappingCopyBlocks(selection, columns, available)) return overlappingSelectionMessage
+        const raw = copyPlan(selection, columns)
+        const visibleSet = new Set(colView.visibleDescriptorColumns())
+        let tooManyRanges = false
+        parts = raw.flatMap(part => {
+          const kept: number[] = []
+          for (const [first, last] of part.columns) for (let c = first; c <= last; c++) if (visibleSet.has(c)) kept.push(c)
+          if (kept.length === 0) return []
+          const ranges: [number, number][] = []
+          let s = kept[0], e = kept[0]
+          for (let i = 1; i < kept.length; i++) {
+            if (kept[i] === e + 1) e = kept[i]
+            else { ranges.push([s, e]); s = e = kept[i] }
+          }
+          ranges.push([s, e])
+          if (ranges.length > g.selectionBlocks) { tooManyRanges = true; return [] }
+          return [{ rows: part.rows, columns: ranges }]
+        })
+        if (tooManyRanges) return 'Too many disjoint visible columns selected to copy (at most 64 contiguous column groups). Show more columns or select a smaller range.'
+      }
+    } else {
+      if (hasOverlappingCopyBlocks(selection, columns, available)) return overlappingSelectionMessage
+      parts = copyPlan(selection, columns)
+    }
     if (parts.length === 0) return undefined
     this.cancelRunning(this.copying)
     const jobId = this.newId()
@@ -2530,6 +2685,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.turnedStore.clear()
     this.comparingStore.clear()
     this.selectionStore.clear()
+    this.columnLayoutStore.clear()
     this.clearListeners()
   }
 
