@@ -953,7 +953,8 @@ internal static class BqQueryFormatter
             var asHasLeadOrInterior = sel.AsModifier is not null
                 && (BqLayoutHelpers.HasLeadingComment(sel.AsModifier.AsKeyword)
                     || BqLayoutHelpers.HasTrailingComment(sel.AsModifier.AsKeyword)
-                    || BqLayoutHelpers.HasLeadingComment(sel.AsModifier.TargetKeyword));
+                    || BqLayoutHelpers.HasLeadingComment(sel.AsModifier.TargetKeyword)
+                    || (sel.DistinctOrAll is not null && BqLayoutHelpers.HasTrailingComment(sel.DistinctOrAll)));
             var asHasTrailNl = sel.AsModifier is not null && BqLayoutHelpers.HasTrailingCommentFollowedByNewline(sel.AsModifier.TargetKeyword);
 
             if (BqLayoutHelpers.HasTrailingComment(sel.SelectKeyword))
