@@ -6,6 +6,8 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { durationText, statusLabel } from '../../../shared/ssis/execution.ts'
 import type { SsisPackageRun } from '../../../shared/ssis/schema.ts'
+import { gesturesFor } from '../core/gestures'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
 import Tile from '../kit/Tile'
@@ -147,6 +149,7 @@ export function RunHistoryChart({ history, height, label, selected, compareSelec
   const [shown, setShown] = useState<CardAt | undefined>(undefined)
   const [focus, setFocus] = useState<number | undefined>(undefined)
   const plot = useRef<HTMLDivElement>(null)
+  const gestures = useOptionalWorkbench()?.gestures ?? gesturesFor('win32')
   const opener = useRef(onOpen)
   opener.current = onOpen
   const compareToggler = useRef(onToggleCompare)
@@ -154,12 +157,15 @@ export function RunHistoryChart({ history, height, label, selected, compareSelec
   const compareModeRef = useRef(compareMode)
   compareModeRef.current = compareMode
   const activate = useCallback((id: number, event: MouseEvent<HTMLButtonElement>) => {
-    if (compareToggler.current && (compareModeRef.current || event.shiftKey || event.ctrlKey || event.metaKey)) {
+    if (
+      compareToggler.current &&
+      (compareModeRef.current || gestures.matches('grid.extendSelection', event) || gestures.matches('grid.addToSelection', event))
+    ) {
       compareToggler.current(id)
       return
     }
     opener.current(id)
-  }, [])
+  }, [gestures])
   // The card sits over its bar, measured when shown: bars keep a most width, so they need not fill the plot.
   const show = useCallback((id: number, bar: HTMLElement) => setShown({ id, x: bar.offsetLeft + bar.offsetWidth / 2, width: bar.parentElement?.clientWidth ?? 0 }), [])
   const barIds = bars.map(bar => bar.id).join(',')
