@@ -196,6 +196,12 @@ if (args is [SafetyClassifierChecks.Argument])
     Console.WriteLine("Passed " + passed + " safety classifier checks.");
     return;
 }
+if (args is [GoogleSqlParserChecks.Argument])
+{
+    GoogleSqlParserChecks.Run(Check);
+    Console.WriteLine("Passed " + passed + " GoogleSQL parser checks.");
+    return;
+}
 if (args is [XlsxWriterChecks.Argument])
 {
     await XlsxWriterChecks.RunAsync(Check);
@@ -215,6 +221,7 @@ if (args is ["--bigquery-checks"])
     await BigQueryJobHistoryChecks.RunAsync(Collect);
     await MultiQueryBigQueryChecks.RunAsync(Collect);
     await BigQueryResultNameChecks.RunAsync(Collect);
+    GoogleSqlParserChecks.Run(Collect);
     foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
     Console.WriteLine("Passed " + passed + " BigQuery checks, failed " + failed.Count + ".");
     Environment.ExitCode = failed.IsEmpty ? 0 : 1;
@@ -960,6 +967,7 @@ if (liveGroup is null)
         ("BigQueryIndex", () => BigQueryIndexChecks.RunAsync(Check)),
         ("BigQueryJobHistory", () => BigQueryJobHistoryChecks.RunAsync(Check)),
         ("BigQueryResultName", () => BigQueryResultNameChecks.RunAsync(Check)),
+        ("GoogleSqlParser", Sync(() => GoogleSqlParserChecks.Run(Check))),
         ("Pivot", Sync(() => PivotChecks.Run(Check))),
         ("Distinct", Sync(() => DistinctChecks.Run(Check))),
         ("FloatExact", Sync(() => FloatExactChecks.Run(Check))),

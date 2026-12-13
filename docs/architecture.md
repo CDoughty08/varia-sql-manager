@@ -273,6 +273,14 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   Closed Query, hot exit and AutoRecover. Nothing runs or is sent on a switch or restore. SQL Server's language services
   serve only `sql` models; GoogleSQL's tokens use the `.sql` colour scopes, and its signature help reads the generated
   catalogue (`src/shared/googlesql/catalog.ts`) through `shared/googlesql/lexer.ts`. docs/googlesql.md has the behaviour.
+- **GoogleSQL CST/AST parser (`GoogleSqlParser`).** `backend/Varia.Backend/BigQuery/GoogleSqlParser.cs` and
+  `GoogleSqlAst.cs` provide an in-memory, zero-dependency, trivia-preserving, fail-closed recursive-descent GoogleSQL
+  CST/AST parser bounded at `1,000,000` characters (`DefaultMaxInputLength`), nesting depth `128`
+  (`DefaultMaxNestingDepth`), and a linear-time speculative recovery budget. Diagnostics carry only structured codes,
+  positions, and token category descriptions — never raw SQL text, identifiers, or literal values. It complements
+  `GoogleSqlScanner` (which remains the execution-path scanner for safety guardrails, read-only inspection, `#Name`
+  markers, and `ORDER BY` ordering), and `GoogleSqlParser` and `GoogleSqlScanner` are held to shared lexical golden
+  checks in `GoogleSqlParserChecks`, while `src/shared/googlesql/lexer.ts` remains the renderer lexer.
 - **SQL text transforms** (Toggle Brackets, Move Commas to Front/End: `editor/sql-transforms.ts`) work on tokens from
   `shared/sql/lexer.ts`, never regular expressions over the text, so strings, comments, variables and quoted names never
   change. They return offset edits applied as one undo step with selections mapped through them, refuse a model over
