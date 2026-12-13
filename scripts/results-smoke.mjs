@@ -370,7 +370,16 @@ try {
   // pinned headers and pinned row cells stay aligned to the row-header edge; then unpin all and confirm zero pinned DOM.
   await scroller().evaluate(element => { element.scrollTop = 0; element.scrollLeft = 0 })
   const showGroup = resultsToolbar(page).getByRole('group', { name: 'Show', exact: true })
-  await showGroup.getByRole('button', { name: 'Columns', exact: true }).click()
+  const openColumnsPicker = async (name) => {
+    const btn = showGroup.getByRole('button', typeof name === 'string' ? { name, exact: true } : { name })
+    if (await btn.isVisible()) {
+      await btn.click()
+    } else {
+      await moreResultsTools(page).click()
+      await resultsToolsMenu(page).getByRole('menuitem', { name: 'Columns…', exact: true }).click()
+    }
+  }
+  await openColumnsPicker('Columns')
   const colPicker = page.getByRole('dialog', { name: 'Columns', exact: true })
   await expect(colPicker).toBeVisible()
   await colPicker.getByRole('button', { name: 'Pin c000', exact: true }).click()
@@ -392,7 +401,7 @@ try {
       pinnedCellsInRow1: pinnedCells.length
     }
   }, gridPart)).toEqual({ headAligned: true, rowAligned: true, pinnedCellsInRow1: 2 })
-  await showGroup.getByRole('button', { name: /^Columns \(/ }).click()
+  await openColumnsPicker(/^Columns \(/)
   await expect(colPicker).toBeVisible()
   await colPicker.getByRole('button', { name: 'Unpin All', exact: true }).click()
   await page.keyboard.press('Escape')
