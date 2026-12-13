@@ -24,6 +24,7 @@ import MonacoAdvancedPreview from './MonacoAdvancedPreview'
 import EditorTabOptionsPreview from './EditorTabOptionsPreview'
 import { indexStorageNote } from './index-storage-note'
 import { ProxySignInSection } from './ProxySignInSection'
+import { QueryHistoryOptionsSection } from './QueryHistoryOptionsSection'
 import { SsisRemoteHostSection } from './SsisRemoteHostSection'
 import { usesProxyServer } from '../../../shared/network'
 import type { SecretStorageState } from '../../../shared/connections'
@@ -843,6 +844,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 </div>}
                 {groups(visibleGroups)}
                 {form.page.id === 'environment.network' && <ProxySignInSection server={String(draft['environment.network.proxyServer'])} usesServer={usesProxyServer(draft)} />}
+                {form.page.id === 'environment.queryHistory' && <QueryHistoryOptionsSection />}
                 {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview fontSize={Number(draft['environment.fonts.editorFontSize'])} theme={themeState?.active} />}
                 {form.page.id === 'integrationServices.remoteHost' && <SsisRemoteHostSection platform={platform} />}
               </div>}

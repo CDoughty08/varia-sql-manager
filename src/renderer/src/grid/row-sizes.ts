@@ -23,7 +23,8 @@ export class RowSizes {
   private readonly pending = new Map<number, AbortController>()
   /** Blocks whose read failed, by when: not asked again for a while, so a refusal never repeats every frame. */
   private readonly failed = new Map<number, number>()
-  private readonly abort = new AbortController()
+  private profiling: AbortController | undefined
+  private suspended = false
   private profiled = false
   /** When the last profile failed (BUSY, TOO_LARGE): asked again once it has waited, as a failed block is. */
   private profileFailedAt: number | undefined
@@ -55,22 +56,28 @@ export class RowSizes {
   ensure(first: number, last: number): void {
     if (this.disposed) return
     const snapshot = this.handle.getSnapshot()
-    if (snapshot.state === 'released' || snapshot.state === 'lost' || snapshot.rowsAvailable <= 0) return
     if (snapshot.revision !== this.revision) {
+      this.suspend()
       this.revision = snapshot.revision
-      for (const controller of this.pending.values()) controller.abort()
-      this.pending.clear()
+      this.profiled = false
+      this.profileFailedAt = undefined
+      this.profileMax = this.profileAverage = this.readMax = 0
       this.blocks.clear()
       this.readSum = 0
       this.readCount = 0
       this.failed.clear()
       this.woken.clear()
     }
+    if (snapshot.state === 'released' || snapshot.state === 'lost' || snapshot.rowsAvailable <= 0) return
+    if (this.suspended) {
+      this.suspended = false
+      this.wake()
+    }
     // The largest row of the whole set is asked for once it is complete: profiling a set still streaming would scan its
     // rows again for every page, and compete with the reads that paint its first rows.
     const waited = this.profileFailedAt === undefined || performance.now() - this.profileFailedAt >= rowSizeLimits.retryMs
     // A windowed BigQuery result has no profile (REMOTE_RESULT) until it is loaded into memory.
-    if (!this.profiled && waited && snapshot.state === 'complete' && snapshot.residence !== 'remote') this.profile()
+    if (!this.profiling && !this.profiled && waited && snapshot.state === 'complete' && snapshot.residence !== 'remote') this.profile()
     const end = Math.min(last, snapshot.rowsAvailable - 1)
     for (let block = Math.floor(Math.max(0, first) / rowSizeLimits.blockRows); block * rowSizeLimits.blockRows <= end; block++) {
       const held = this.blocks.get(block)
@@ -98,12 +105,20 @@ export class RowSizes {
     return { bytes, share, large, estimated: block.estimated.has(row) }
   }
 
-  dispose(): void {
-    this.disposed = true
+  /** Keep the completed profile and bounded block cache, but issue no wake until the next visible frame. */
+  suspend(): void {
+    this.suspended = true
     if (this.wakeTimer !== undefined) this.timers.clearTimeout(this.wakeTimer)
     this.wakeTimer = undefined
-    this.abort.abort()
+    this.profiling?.abort()
+    this.profiling = undefined
+    for (const controller of this.pending.values()) controller.abort()
     this.pending.clear()
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.suspend()
     this.blocks.clear()
     this.readSum = 0
     this.readCount = 0
@@ -111,13 +126,10 @@ export class RowSizes {
 
   private read(block: number): void {
     const controller = new AbortController()
-    const stop = () => controller.abort()
-    this.abort.signal.addEventListener('abort', stop)
     this.pending.set(block, controller)
     const first = block * rowSizeLimits.blockRows
-    const revision = this.revision
     this.handle.rowBytes(first, rowSizeLimits.blockRows, controller.signal).then(result => {
-      if (this.disposed || revision !== this.revision) return
+      if (controller.signal.aborted) return
       const estimated = new Set(result.estimated)
       let sum = 0
       for (const bytes of result.bytes) { sum += bytes; if (bytes > this.readMax) this.readMax = bytes }
@@ -157,13 +169,13 @@ export class RowSizes {
       // A failed read leaves the block's bars empty; the grid asks again as it scrolls, once the block has waited.
       if (!this.disposed && !controller.signal.aborted) this.failed.set(block, performance.now())
     }).finally(() => {
-      this.abort.signal.removeEventListener('abort', stop)
       if (this.pending.get(block) === controller) this.pending.delete(block)
     })
   }
 
   /** Arms the one wake for the earliest block wake still to come; when it fires it paints, then arms for the next. */
   private wake(): void {
+    if (this.suspended) return
     const now = performance.now()
     let due = Infinity
     for (const entry of this.woken.values()) if (entry.due > now && entry.due < due) due = entry.due
@@ -172,26 +184,29 @@ export class RowSizes {
     this.wakeTimer = undefined
     if (due === Infinity) return
     this.wakeDue = due
-    this.wakeTimer = this.timers.setTimeout(() => {
+    const timer = this.timers.setTimeout(() => {
+      if (this.suspended || this.wakeTimer !== timer) return
       this.wakeTimer = undefined
-      if (this.disposed) return
       this.changed()
       this.wake()
     }, due - now)
+    this.wakeTimer = timer
   }
 
   private profile(): void {
-    this.profiled = true
-    this.handle.profile([], this.abort.signal).then(result => {
-      if (this.disposed) return
+    const controller = this.profiling = new AbortController()
+    this.handle.profile([], controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      this.profiling = undefined
+      this.profiled = true
       this.profileMax = result.rowBytes?.max ?? 0
       this.profileAverage = result.rowBytes?.average ?? 0
       this.profileFailedAt = undefined
       this.changed()
     }, () => {
       // The rows read scale the bars meanwhile; a paint after the wait asks again.
-      if (this.disposed) return
-      this.profiled = false
+      if (controller.signal.aborted) return
+      this.profiling = undefined
       this.profileFailedAt = performance.now()
     })
   }

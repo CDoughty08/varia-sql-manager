@@ -90,6 +90,20 @@ only when a summary line stops being true.
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
     replies; Script writes `<password>`.
+  - **Local Query Execution History** ([query-history.md](query-history.md)). Main owns a dedicated 32-byte key in
+    `query-history-key.json` (`src/main/query-history-key.ts`, atomic, `0600`, reusing `SecretCipher`'s fail-closed
+    availability checks without sharing `search-index-key.ts`'s quarantine/reset lifecycle, and honoring
+    `profilePathsRefused(smokeProfile)`). When OS disk encryption is unavailable or locked, `QueryHistoryStore`
+    (`src/main/query-history-store.ts`) never writes plaintext to disk and runs strictly in memory (`memory-only`).
+    On disk, `<userData>/query-history/index.bin`, the encrypted append-only journal `<userData>/query-history/journal.bin`
+    (length-prefixed frames with AAD `(1, 'journal')`, compacted into `index.bin` every 128 writes and on shutdown), and
+    per-entry `<userData>/query-history/entries/<id>.bin` (`0700` dirs, `0600` files, atomic writes) are `node:zlib`
+    gzip-compressed (async off-thread, bounded `maxOutputLength` on read) and AES-256-GCM encrypted with a fresh 12-byte
+    random IV per write and AAD binding `(version, id)`. Before storing
+    `sqlText` or deriving previews, `redactCredentialDdl` (`src/shared/query-history.ts`) redacts sensitive string
+    literals in credential-bearing DDL to `'***REDACTED***'`. Retention enforces both `maxEntries` (`100`–`5,000`)
+    and `maxPayloadBytes` (`16`–`256` MiB) by evicting oldest unpinned entries and removing orphaned `.bin` files;
+    strict UUID `entryId` validation prevents path traversal.
 - **Drag-and-drop boundary.** Preload reads dropped paths from trusted drop events (`varia:files-dropped`, never on
   `window.varia`), and main validates each dropped path (`validateDroppedPath`, `src/main/launch-files.ts`) before
   opening: on Windows only local drive paths without UNC, device/NT prefixes, drive-relative paths or NTFS alternate
@@ -416,6 +430,18 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - The Tabs layout (`ResultsTabs`, `queryResults.grid.layout`) mounts only the focused entry's `ResultGrid`; switching
     unmounts the other (its `GridShell` returns pool and registration, state stays in `GridViewState`) and releases
     nothing in the backend.
+  - A query's selected Results panel can belong to a minimized window. `DockWorkspace` listens to the owner
+    and `PaneService.onScreen` combines window and dock visibility. `OutputPane` passes it to both grid
+    layouts and their drawers. Hidden grids stay mounted but suspend frames, automatic reads, selection
+    summaries and sort preparation. A hidden sort can swap immediately and release the old view. On reveal,
+    read the latest state even when the size is unchanged. Keep explicit jobs and streaming independent.
+    Keep the profiled entry per query and the value statistics choice per comparison in grid view state.
+  - The shared Results dock has one Cell Preview drawer. Its workbench-wide `PreviewPool` can serve several
+    hosts and allows two outstanding `getCell` promises. Aborting a request can settle the promise while
+    worker formatting finishes. Hold a sorted view only during a read. Reserve raw and formatted text plus
+    the larger possible Monaco model before display. The allowance fits one maximum binary value in hex
+    with its prefix and model. Hiding the drawer cancels fills and releases visible text. Only pins in
+    `CellPreviews` may keep hidden text under a separate `uiCacheUnits` limit.
   - `GridView` works in drawn rows and columns for geometry, pools and scrolling, and meets the result's rows and columns
     at named seams (`selection`/`select`, `sourceRange`, a cell's lookup in `paintCell`, `targetOf`, `buttonColumn`, Open
     Value and Fit), each the identity in a table; saved state, marks and callbacks are always in result coordinates.
@@ -664,6 +690,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   (READ UNCOMMITTED, or READ COMMITTED for an SSISDB with RCSI; LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW), under the live
   gates and one budget per probe (shared by an `ActivityReader` probe's statements); failures are values that back off.
   The out-of-band open-transaction observer (`Plans/TxnObserverSql.cs`, run by `SqlService.TransactionObserver.cs`) mirrors `LivePlanSql`'s three permission scopes and `LiveSql` lint to query `sys.dm_exec_sessions`, `sys.dm_exec_connections`, and `sys.dm_tran_active_transactions` on a separate short-timeout pooled connection by `(@spid, @client)`.
+- **Live visibility.** Report the selected view, including group maximization and a child window's visibility.
+  Let `LiveService` apply main-window hiding and the SSIS workspace throttle separately. A docked plan
+  selected behind SSIS still samples at the background interval, but its snapshot counts as off screen
+  for eviction. Plan history and estimates do not keep the live view selected.
 - **Views.** Views open live data only through `LiveService` (`src/renderer/src/live/`), which pauses hidden views, ends
   dormant ones and follows Reconnect; badges and summaries read `LiveService.peek` and never subscribe. Charts draw only
   through `ChartView` (`live/ChartView.ts`): a canvas from the probe's ring, at most one draw a frame and none off screen

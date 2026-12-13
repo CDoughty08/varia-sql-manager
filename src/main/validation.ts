@@ -31,6 +31,15 @@ import { agentCounterValuesResultSchema, agentCounterValuesSchema } from '../sha
 import { agentErrorLogsResultSchema, agentErrorLogsSchema } from '../shared/agent/error-log.ts'
 import { languageParseResultSchema, languageParseSchema } from '../shared/agent/parse.ts'
 import { languageCloseSchema, languageRequestSchema, languageCompleteRequestSchema, languageHoverRequestSchema, languageDiagnosticsRequestSchema, languageCompletionsSchema, languageHoverSchema, languageStatusSchema, languageRefreshRequestSchema, languageRefreshResultSchema, languageDiagnosticResultSchema, languageDefinitionSchema } from '../shared/language-service'
+export {
+  queryHistoryClearSchema,
+  queryHistoryDeleteSchema,
+  queryHistoryEntryIdSchema,
+  queryHistoryGetSchema,
+  queryHistoryListSchema,
+  queryHistoryRecordSchema,
+  queryHistoryTogglePinSchema
+} from '../shared/query-history'
 
 // Identifiers are used verbatim by the backend, so they are never trimmed here (a database may be named ' x').
 const name = z.string().min(1).max(128).refine(value => value.trim().length > 0)
@@ -394,5 +403,29 @@ export const indexChangedEventSchema = z.discriminatedUnion('reason', [
 ])
 /** varia:results-save. The name only suggests the file; the path comes from main's save dialog. `suggestedSuffix`, the end
  *  of the name that tells results apart ('-Result2-Pivot'), is kept whole when main shortens the name. */
-export const resultsSaveRequestSchema = z.object({ jobId: z.uuid(), generation: u31, resultId: u32, format: z.enum(['csv', 'tsv', 'json']).optional(), suggestedName: z.string().min(1).max(limits.jobs.suggestedName), suggestedSuffix: z.string().min(1).max(limits.jobs.suggestedName).optional(), viewId: u32.optional(), ...turned }).strict().refine(...turnedRule)
+const sheetNameSchema = z.string().max(128).refine(value => !value.includes('\0'), 'Sheet name must not contain NUL.')
+export const resultsSaveRequestSchema = z.object({
+  jobId: z.uuid(),
+  generation: u31,
+  resultId: u32,
+  resultIds: z.array(u32).min(1).max(64).optional(),
+  sheetNames: z.array(sheetNameSchema).min(1).max(64).optional(),
+  viewIds: z.array(u32.nullable()).min(1).max(64).optional(),
+  sheetTransposed: z.array(z.boolean()).min(1).max(64).optional(),
+  sheetHeaderColumns: z.array(z.number().int().min(0).max(limits.page.maxColumns - 1).nullable()).min(1).max(64).optional(),
+  format: z.enum(['csv', 'tsv', 'json', 'xlsx']).optional(),
+  suggestedName: z.string().min(1).max(limits.jobs.suggestedName),
+  suggestedSuffix: z.string().min(1).max(limits.jobs.suggestedName).optional(),
+  viewId: u32.optional(),
+  windowed: z.boolean().optional(),
+  ...turned
+}).strict().refine(...turnedRule)
   .refine(request => request.suggestedSuffix === undefined || request.suggestedName.endsWith(request.suggestedSuffix), 'The suffix ends the suggested name.')
+  .refine(request => request.resultIds === undefined || (request.resultIds[0] === request.resultId && new Set(request.resultIds).size === request.resultIds.length), 'Result IDs must be distinct and start with resultId.')
+  .refine(request => request.resultIds === undefined || request.format === undefined || request.format === 'xlsx', 'Multi-result export requires Excel (.xlsx) format.')
+  .refine(request => request.resultIds === undefined || request.resultIds.length === 1 || (request.viewId === undefined && !request.transposed), 'Multi-sheet export does not support scalar viewId or transposed mode.')
+  .refine(request => request.sheetNames === undefined || request.sheetNames.length === (request.resultIds?.length ?? 1), 'Sheet names must match the exported result count.')
+  .refine(request => request.viewIds === undefined || (request.viewId === undefined && (request.format === 'xlsx' || request.resultIds !== undefined) && request.viewIds.length === (request.resultIds?.length ?? 1)), 'Per-sheet view IDs require Excel format or resultIds, match the exported result count, and cannot be combined with viewId.')
+  .refine(request => request.sheetTransposed === undefined || (!request.transposed && request.headerColumn === undefined && (request.format === 'xlsx' || request.resultIds !== undefined) && request.sheetTransposed.length === (request.resultIds?.length ?? 1)), 'Per-sheet transposed flags require Excel format or resultIds, match the exported result count, and cannot be combined with transposed.')
+  .refine(request => request.sheetHeaderColumns === undefined || (request.sheetTransposed !== undefined && request.sheetHeaderColumns.length === request.sheetTransposed.length && request.sheetHeaderColumns.every((col, idx) => col === null || request.sheetTransposed![idx])), 'Per-sheet header columns require matching transposed sheets.')
+  .refine(request => !request.windowed || (request.format !== 'xlsx' && request.resultIds === undefined && request.sheetNames === undefined && request.viewIds === undefined && request.sheetTransposed === undefined && request.sheetHeaderColumns === undefined), 'Windowed results cannot be exported as Excel (.xlsx).')

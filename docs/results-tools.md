@@ -95,6 +95,14 @@ to column commands in Tools > Options > Environment > Shortcuts.
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
   Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
   and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does).
+- When several grids are loading, they take turns reading rows. Visible rows take priority over reading
+  ahead, so you can start reviewing one grid while the others are still loading. If the visible grids
+  repeatedly fill the shared cache before all their rows appear, the affected grid pauses those reads.
+  Make the grid smaller or hide another grid, then choose **Retry**.
+- When you switch from Results to Messages in the same group, hide Results or minimize its window,
+  the grid pauses drawing, row sizing, selection summaries, column profiling and cell previews. Queries,
+  searches, copies and saves continue. When you return, the grid shows the latest rows and your selection.
+  A separate Results window can stay visible while the main window is minimized.
 - **Profile** (results toolbar, or **Column Profile** on the grid menu) opens a panel with each column's NULLs, distinct
   values (exact up to 16,384, then estimated; equal under the column's collation), lowest and highest values, lengths in
   characters and bytes, and a histogram, computed in the backend over the rows the grid shows. A re-sort of a loaded
@@ -103,7 +111,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
   Result 3"), and a Pivot's names the Pivot, never the number Varia gave it. A comparison's cards show each column's
   changes instead of its values: a bar and "N changed · N differ only by collation · N added · N removed · N same", with
   ⚷ on key columns; **Show value statistics** shows the usual figures and histogram, of the new side's values (the old
-  side's for removed rows), as its caption says.
+  side's for removed rows), as its caption says. Each comparison remembers this choice while you view other
+  results. Rebuilding the comparison starts with change counts again.
   The panel follows the grid's selection: the cards of the selected columns are tinted, the active cell's column's card
   is shaded and scrolled into view, and a click, Enter or Space on a card selects its column in the grid. The cards are
   one Tab stop (the active column's card), with the arrows, Home and End between them. **Selected Columns Only** (the
@@ -131,6 +140,19 @@ to column commands in Tools > Options > Environment > Shortcuts.
   (`queryResults.grid.cellPreviewPosition`) and resizes via its inner-edge sash (`queryResults.grid.cellPreviewWidth`, 220
   to 900 px; double-click resets to 380 px). When both Column Profile and Cell Preview are open on the same side, they sit
   side by side with **Column Profile closest to the grid**.
+  Switch queries and return to the same cell. Each result remembers Pretty or Raw, Word Wrap and Show White
+  Space. A language override follows the current cell. **Pin** keeps a value through sorts, filters and switching
+  queries. **Follow selection** returns to the cell selected in the grid. Closing Cell Preview clears pins in all
+  queries. Running the query again, replacing a result or losing its connection to the backend clears its pin.
+
+  Pins share space for 16,777,216 UTF-16 units of raw and formatted text across all windows. If a new pin
+  needs space, Varia releases the least recently viewed hidden pins first and tells you when you return.
+  Visible pins stay in place. If releasing all hidden pins would still leave too little room, Varia keeps every
+  existing pin. Unpin a value in another query and try again.
+
+  Hiding the preview releases its editor and unpinned text. When you return, the preview reads the
+  current cell or shows its pin. **Copy Raw** preserves the stored line breaks. Selecting and copying
+  text in the editor uses the displayed line breaks, with Windows clipboard conventions on Windows.
 - **Row size** draws a bar behind each row number for the row's size (the sum of DATALENGTH over its columns), flagging
   only genuine large outliers (over half the largest row and either at least 4 KiB or 2.5× the mean) in the warning
   colour so uniform rows stay calm; hover a row number for the exact bytes.
@@ -482,7 +504,14 @@ A [named result](#named-results) shows its name wherever an unnamed one says "Re
 - The first-launch query names its result ("Sample Query"); a hot-exit session with the earlier text keeps it, still
   treated as the untouched welcome query.
 
-## Save Results As names
+## Save Results As names and Excel (.xlsx) export
+
+**Save Results As…** saves the focused grid to **CSV (Comma delimited)**, **Text (Tab delimited)**, **JSON**, or native **Excel Workbook (`*.xlsx`)** (local tables in Peek and Properties and windowed BigQuery results stay CSV/TSV/JSON). **Export All Results to Excel…** (results toolbar button, grid context menu, **⋯** More results tools, or the Command Palette) exports every in-memory result set of the current query run (up to 64 sheets) into one multi-sheet `.xlsx` workbook, honouring each grid's active sort, filter and transposed view and using each result's `#Name` or `Result N` as its sanitized worksheet name. Windowed BigQuery results must be loaded into memory first (`Load into Memory`) or saved individually as CSV/TSV/JSON.
+
+Native `.xlsx` export streams OOXML directly from the backend with zero third-party packages:
+- **Formula injection safety:** all text strings are written as `inlineStr` (never `<f>` formulas), and cells starting with `=`, `+`, `-`, `@`, tab, or CR are marked with `quotePrefix="1"`.
+- **Type & precision fidelity:** numbers up to 15 significant digits write as Excel numeric cells (wider `bigint`/`decimal` values and `NaN`/`±Infinity` fall back to text without precision loss), `bit`/booleans write as native Excel booleans, `NULL` cells are omitted, dates `>= 1900-01-01` and millisecond-accurate datetimes write as Excel date serials (including Excel's Lotus 1-2-3 serial-60 offset; `yyyy-mm-dd hh:mm:ss.000` for `datetime`, `datetime2` with scale > 0, and BigQuery `DATETIME`; `yyyy-mm-dd hh:mm:ss` for `smalldatetime` and `datetime2(0)`), and pre-1900 dates, `datetimeoffset`, and sub-millisecond `datetime2(7)` values fall back to ISO text. Carriage returns (`\r`) are entitized so Windows line endings round-trip unchanged.
+- **Excel bounds & widths:** the first 1,000 rows (up to 8 MiB) auto-size columns before streaming the remaining rows in constant memory; rows past Excel's 1,048,576-row limit or columns past 16,384 are truncated cleanly and reported in the completion toast.
 
 A save can finish after you switch tabs, run the query again or close its results. Check the notification
 for the outcome. **Show results** opens that query's Results pane while the saved result is still available.
@@ -511,7 +540,7 @@ only when a non-default mode (`Spaces`, `All`, `Chars`, `Bytes`) is active so th
 widths.
 
 The toolbar fits its own pane, so a docked or popped-out Results panel folds like a narrow window. Tools give way in
-order: **Tabs**; the search box's magnifier, Previous and Next (Clear stays; Enter, Shift+Enter, F3, Shift+F3 still step) and tighter
+order: **Export All Results to Excel** and **Tabs**; the search box's magnifier, Previous and Next (Clear stays; Enter, Shift+Enter, F3, Shift+F3 still step) and tighter
 padding; **Transposed**, **Headers**, **Compare**; **Sort text by**; **White space**; the Profile, Row size and Pivot
 group. The search field keeps its placeholder ("Search cells", "Search column names", or "Search cells & columns") and narrows last. Below
 400 px, the tools move to a second row so the search field, **Cells**, **Columns**, **Both**, **⋯**, and **Close Results** stay
