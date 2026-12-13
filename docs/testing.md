@@ -36,6 +36,11 @@ rules.
   other views. With `--peak`, this reports a separate peak during replacement. The optional
   `--screenshot` saves the visible graphs under `artifacts/` alongside the JSON measurements.
   These samples exclude worker heaps and native and GPU memory. There is no CI threshold.
+- After a smoke build, run `node scripts/plan-comparison-return-bench.mjs after-1` to time a return to Plan
+  History with two 8,000-operator documents and the real backend. The benchmark counts successful parses
+  and checks that returning during preparation reuses both pending requests. It holds their replies until
+  the tab is visible again. Use `before-1` for a build that restarts pending parses. Results under `artifacts/`
+  include tab activation, matching and drawing both canvases. No database or timing threshold is required.
 - By-hand benchmarks that enforce nothing, each a flag after `--` on the tests project above:
   - `--pivot-bench` (backend, stage by stage) and `node scripts/pivot-bench.mjs` (the built app against
     `VARIA_TEST_SQL_SERVER`); docs/pivot-performance-findings.md.

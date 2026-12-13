@@ -1,34 +1,38 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
-import type { SavedPlanView } from './preparation'
+import { useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { ComparisonNavigation } from './PlanHistoryService'
 import { usePlanReservation } from './usePlanReservation'
 import EmptyState from '../kit/EmptyState'
 import { windows } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { comparisonChoices, snapshotInput, documentInput, type ComparisonInput } from './comparison-inputs'
+import { comparisonChoices, documentInput, snapshotInput, type ComparisonInput } from './comparison-inputs'
 import type { ComparisonIndex } from './comparison.worker'
 import ComparisonDetails from './ComparisonDetails'
 import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
 import { resolvePlanSqlConnectionId } from './missing-index-script'
-import type { Camera } from './geometry'
 import type { SourceStatement } from './sources'
 import './comparison.css'
 
 type Prepared = { statements: SourceStatement[]; notices: string[] }
-interface Comparison { prepared: [Prepared, Prepared]; pairs: ComparisonIndex[] }
+interface Comparison { runId: string; prepared: [Prepared, Prepared]; pairs: ComparisonIndex[] }
+interface ComparisonControls { readonly linked: boolean; readonly details: boolean; readonly pairing: boolean; readonly statements: boolean; readonly provenance: [boolean, boolean] }
+interface LocalRun { readonly id: string; readonly owner: string; readonly seat?: undefined; readonly navigation: ComparisonNavigation; readonly inputs: [ComparisonInput, ComparisonInput]; readonly scopes: [string, string] }
+const defaultControls: ComparisonControls = { linked: true, details: false, pairing: false, statements: false, provenance: [false, false] }
+const emptyPlanHistorySnapshot: { readonly picks?: [string, string]; readonly run?: undefined; readonly controls?: ComparisonControls; readonly failure?: string } = {}
+const emptyPlanHistoryStore = { subscribe: () => () => {}, getSnapshot: () => emptyPlanHistorySnapshot }
 const pageSize = 50
 const sideNames = ['Left', 'Right'] as const
 const inputLabels = ['Left comparison input', 'Right comparison input'] as const
 const mark = (operator: ComparisonIndex['operators'][number]) => operator.status !== 'paired' ? operator.status : [operator.structural ? 'Structure changed' : operator.structureUnknown ? 'Parent relationship unavailable' : '', operator.propertiesChanged ? 'Properties changed' : operator.propertiesUnverified ? 'Property equality unverified (shortened fields)' : ''].filter(Boolean).join(' · ') || 'Paired'
 
-/** Owns exactly two immutable inputs. Each frozen input keeps one preparation scope for as long as it is held, so a swap
+/** Plan History owns the immutable inputs (or standalone `initialInputs` owns its own local run). While mounted, each frozen input keeps one preparation scope for as long as it is held, so a swap
  * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs
  * or unmounting drops the scopes. Hiding detaches readers and releases cached models while in-flight parses settle. */
-export default function PlanComparison({ initialSnapshot, initialDocument, initialInputs, active: selectedView = true, close }: {
-  initialSnapshot?: string; initialDocument?: string; initialInputs?: readonly [ComparisonInput, ComparisonInput]; active?: boolean; close(): void
+export default function PlanComparison({ initialInputs, active: selectedView = true, close }: {
+  initialInputs?: readonly [ComparisonInput, ComparisonInput]; active?: boolean; close(): void
 }) {
   const container = useRef<HTMLElement>(null)
   const [hidden, setHidden] = useState(false)
-  // A selected comparison in a minimized popout is not a visible owner of both graphs.
+  // Also release the pair when its owner document hides before the workbench unmounts the tab.
   useLayoutEffect(() => {
     const element = container.current!
     let page = element.ownerDocument
@@ -44,26 +48,32 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
     return () => { adoption.dispose(); page.removeEventListener('visibilitychange', update) }
   }, [])
   const active = selectedView && !hidden
-  const { retainedPlans, documents, planPreparation, files, connections } = useWorkbench()
+  const { retainedPlans, planHistory, documents, planPreparation, files, connections } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), docs = useServiceSnapshot(documents)
+  const standalone = !!initialInputs
   const initialChoices = useMemo(() => initialInputs ? [
     { id: 'initial:0', label: initialInputs[0].label, detail: initialInputs[0].provenance },
     { id: 'initial:1', label: initialInputs[1].label, detail: initialInputs[1].provenance }
   ] : [], [initialInputs])
   const choices = useMemo(() => [...initialChoices, ...comparisonChoices(history.entries, docs.documents)], [initialChoices, history.entries, docs.documents])
-  const initial = initialInputs ? 'initial:0' : initialSnapshot ? 'snapshot:' + initialSnapshot : initialDocument ? 'document:' + initialDocument : choices[0]?.id ?? ''
-  const [picks, setPicks] = useState<[string, string]>(() =>
-    initialInputs ? ['initial:0', 'initial:1'] : [initial, choices.find(choice => choice.id !== initial)?.id ?? initial]
-  )
-  const [run, setRun] = useState<{ id: string; owner: string; inputs: [ComparisonInput, ComparisonInput]; scopes: [string, string] } | undefined>(() => {
+  const serviceState = useServiceSnapshot(planHistory ?? emptyPlanHistoryStore)
+  const [localPicks, setLocalPicks] = useState<[string, string]>(() => initialInputs ? ['initial:0', 'initial:1'] : ['', ''])
+  const [localRun, setLocalRun] = useState<LocalRun | undefined>(() => {
     if (!initialInputs) return undefined
     const id = 'comparison:' + crypto.randomUUID()
-    return { id, owner: id, inputs: [initialInputs[0], initialInputs[1]], scopes: [id + ':input:0', id + ':input:1'] }
+    return { id, owner: id, navigation: new ComparisonNavigation(), inputs: [initialInputs[0], initialInputs[1]], scopes: [id + ':input:0', id + ':input:1'] }
   })
-  const { seat, paused } = usePlanReservation(run?.id ?? '')
-  const sideViews = useMemo(() => sideNames.map(() => ({ current: undefined as SavedPlanView | undefined })), [run])
+  const [localControls, setLocalControls] = useState<ComparisonControls>(defaultControls)
+  const [localFailure, setLocalFailure] = useState<string>()
+  const picks = standalone ? localPicks : (serviceState.picks ?? ['', ''])
+  const run = standalone ? localRun : serviceState.run
+  const controls = standalone ? localControls : serviceState.controls
+  const failure = standalone ? localFailure : serviceState.failure
+  const { seat, paused } = usePlanReservation(run?.id ?? '', run?.seat)
+  const navigation = useMemo(() => run?.navigation ?? new ComparisonNavigation(), [run])
+  const { lastSide, cameras: camerasRef, sides: sideViews } = navigation
   const [matched, setComparison] = useState<Comparison>()
-  const comparison = active && !paused ? matched : undefined
+  const comparison = active && !paused && matched?.runId === run?.id ? matched : undefined
   // React keeps the previous render's state. Once a pair is discarded, retire that last
   // reference as well, even if the user leaves the comparison hidden indefinitely.
   const hadMatch = useRef(false)
@@ -72,53 +82,87 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
     if (!matched && hadMatch.current) retire()
     hadMatch.current = !!matched
   }, [matched])
-  const [error, setError] = useState('')
-  const [linked, setLinked] = useState(true)
+  const [captureError, setCaptureError] = useState('')
+  const error = captureError || failure
+  const { linked = true, details, pairing, statements = false, provenance = [false, false] } = controls ?? {}
   const [selected, setSelected] = useState<[string, string]>(['', ''])
   const [pairIndex, setPairIndex] = useState(0), [operatorIndex, setOperatorIndex] = useState(-1), [page, setPage] = useState(0)
-  const [details, setDetails] = useState(false), [pairing, setPairing] = useState(false)
   const linkedRef = useRef(linked)
-  const lastSide = useRef(0)
-  const camerasRef = useRef<[Camera | undefined, Camera | undefined]>([undefined, undefined])
   const leftViewer = useRef<PlanViewerHandle>(null)
   const rightViewer = useRef<PlanViewerHandle>(null)
   const viewerRefs = [leftViewer, rightViewer] as const
   linkedRef.current = linked
-  const capture = (id: string): ComparisonInput => {
+  const captureLocal = (id: string): ComparisonInput => {
     if (id === 'initial:0' && initialInputs) return initialInputs[0]
     if (id === 'initial:1' && initialInputs) return initialInputs[1]
     if (id.startsWith('snapshot:')) {
       const entry = history.entries.find(entry => 'snapshot:' + entry.id === id)
       if (entry) return snapshotInput(entry)
-    } else {
+    } else if (id.startsWith('document:')) {
       const document = docs.documents.find(document => 'document:' + document.id === id), model = document && documents.getModel(document.id)
       if (document && model && !documents.isFilling(document.id)) return documentInput(document, model)
     }
     throw new Error('The selected input is unavailable or still loading. Select a retained snapshot or an open plan document.')
   }
+  const configure = (patch: Partial<ComparisonControls>) => {
+    if (standalone) setLocalControls(prev => ({ ...prev, ...patch }))
+    else planHistory.configure(patch)
+  }
+  const pickSide = (index: number, value: string): boolean => {
+    if (!standalone) return planHistory.pick(index, value)
+    if (localPicks[index] === value || !choices.some(choice => choice.id === value)) return false
+    setLocalPicks(index === 0 ? [value, localPicks[1]] : [localPicks[0], value])
+    setLocalRun(undefined)
+    setLocalFailure(undefined)
+    return true
+  }
+  const swap = () => {
+    if (!standalone) { planHistory.swap(); return }
+    setLocalPicks([localPicks[1], localPicks[0]])
+    setLocalFailure(undefined)
+    setLocalRun(prev => prev && {
+      id: 'comparison:' + crypto.randomUUID(), owner: prev.owner, navigation: new ComparisonNavigation(),
+      inputs: [prev.inputs[1], prev.inputs[0]], scopes: [prev.scopes[1], prev.scopes[0]]
+    })
+  }
   const start = () => {
-    setComparison(undefined); setError('')
     try {
-      const id = 'comparison:' + crypto.randomUUID()
-      const left = capture(picks[0]), same = picks[0] === picks[1]
-      setRun({ id, owner: id, inputs: [left, same ? left : capture(picks[1])], scopes: [id + ':input:0', id + (same ? ':input:0' : ':input:1')] })
+      if (!standalone) planHistory.compare()
+      else {
+        const id = 'comparison:' + crypto.randomUUID()
+        const left = captureLocal(localPicks[0]), same = localPicks[0] === localPicks[1]
+        const right = same ? left : captureLocal(localPicks[1])
+        setLocalFailure(undefined)
+        setLocalRun({ id, owner: id, navigation: new ComparisonNavigation(), inputs: [left, right], scopes: [id + ':input:0', id + (same ? ':input:0' : ':input:1')] })
+      }
+      setComparison(undefined); setCaptureError('')
     }
-    catch (error) { setRun(undefined); setError(error instanceof Error ? error.message : 'The inputs could not be acquired.') }
+    catch (error) { setCaptureError(error instanceof Error ? error.message : 'The inputs could not be acquired.') }
   }
   const owner = run?.owner
-  useEffect(() => {
-    if (!owner) return
-    return () => { for (const side of [0, 1]) planPreparation.close(`${owner}:input:${side}`) }
-  }, [owner, planPreparation])
+  const localOwnerScopes = useRef<readonly [string, string] | undefined>(undefined)
+  if (standalone) localOwnerScopes.current = localRun?.scopes
+  // A hidden document drops its models but can rejoin submitted parses. Only the service knows
+  // when the frozen inputs have been replaced or closed. Swapping keeps the same owner and scopes.
   useLayoutEffect(() => {
-    setSelected(['', '']); camerasRef.current = [undefined, undefined]; setPairIndex(0); setOperatorIndex(-1); setPage(0)
-  }, [run])
+    const scopes = standalone ? localOwnerScopes.current : undefined
+    return () => {
+      if (standalone) {
+        if (scopes) for (const scope of new Set(scopes)) planPreparation.close(scope)
+      } else {
+        const held = planHistory.getSnapshot().run
+        if (held && held.owner === owner) for (const scope of held.scopes) planPreparation.evict(scope)
+      }
+    }
+  }, [standalone, owner, planPreparation, planHistory])
+  useLayoutEffect(() => {
+    setSelected(navigation.selected); setPairIndex(0); setOperatorIndex(-1); setPage(0)
+  }, [navigation])
   useLayoutEffect(() => {
     setComparison(undefined)
     seat.active = active
-    if (!run) return
+    if (!run || failure) return
     if (!active || paused) { for (const scope of run.scopes) planPreparation.evict(scope); return }
-    setError('')
     const stop = new AbortController(), scopes = run.scopes
     let worker: Worker | undefined
     // Leaving a generation only detaches from the shared preparations; a failure also drops them so a retry starts clean.
@@ -131,8 +175,17 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
         worker.terminate()
       }
     }
-    const release = () => { detach(); for (const scope of scopes) planPreparation.close(scope) }
-    const timer = setTimeout(() => { release(); setError('Comparison preparation exceeded 35 seconds. Choose inputs and compare again.') }, 35_000)
+    const fail = (message: string) => {
+      if (stop.signal.aborted) return
+      clearTimeout(timer); detach()
+      if (standalone) {
+        for (const scope of new Set(scopes)) planPreparation.close(scope)
+        setLocalFailure(message)
+      } else {
+        planHistory.fail(run.id, message)
+      }
+    }
+    const timer = setTimeout(() => fail('Comparison preparation exceeded 35 seconds. Choose inputs and compare again.'), 35_000)
     const parse = (xml: string) => window.varia.parsePlan(xml)
     const load = (side: number) => planPreparation.load(scopes[side], [run.inputs[side].source], parse, stop.signal)
     const left = load(0)
@@ -143,18 +196,25 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
       const first = label(a, run.inputs[0])
       const prepared: [Prepared, Prepared] = [first, a === b ? first : label(b, run.inputs[1])]
       worker = new Worker(new URL('./comparison.worker.ts', import.meta.url), { type: 'module' })
-      const failed = () => { if (!stop.signal.aborted) { clearTimeout(timer); release(); setError('The comparison worker could not match these plans. Choose inputs and compare again.') } }
+      const failed = () => fail('The comparison worker could not match these plans. Choose inputs and compare again.')
       worker.onerror = failed; worker.onmessageerror = failed
       worker.onmessage = (event: MessageEvent<{ ok: boolean; pairs: ComparisonIndex[]; error?: string }>) => {
         worker?.terminate(); clearTimeout(timer)
         if (stop.signal.aborted || seat.isPaused()) return
-        if (event.data.ok) setComparison({ prepared, pairs: event.data.pairs })
-        else { release(); setError(event.data.error ?? 'The plans could not be compared.') }
+        if (!event.data.ok) { fail(event.data.error || 'The plans could not be compared.'); return }
+        const { pairs } = event.data
+        const { statement, operator } = navigation
+        const index = statement ? pairs.findIndex(pair => pair.left === statement[0] && pair.right === statement[1]) : -1
+        const operators = pairs[index]?.operators ?? []
+        setPairIndex(Math.max(0, index))
+        setOperatorIndex(operator ? operators.findIndex(op => op.left === operator[0] && op.right === operator[1]) : -1)
+        setPage(Math.min(navigation.page, Math.max(0, Math.ceil(operators.length / pageSize) - 1)))
+        setComparison({ runId: run.id, prepared, pairs })
       }
       worker.postMessage({ left: prepared[0].statements, right: prepared[1].statements })
-    }).catch(error => { if (!stop.signal.aborted) { clearTimeout(timer); release(); setError(error instanceof Error ? error.message : 'Comparison preparation failed.') } })
+    }).catch(error => fail(error instanceof Error && error.message ? error.message : 'Comparison preparation failed.'))
     return () => { clearTimeout(timer); detach() }
-  }, [run, active, planPreparation, seat, paused])
+  }, [run, active, standalone, planPreparation, planHistory, seat, paused, failure, navigation])
   const indexes = useMemo(() => comparison?.prepared.map(prepared => ({ statements: new Map(prepared.statements.map(s => [s.id, s])),
     nodes: new Map(prepared.statements.flatMap(s => s.nodes.map(node => [node.id, node] as const))) })), [comparison])
   const lookup = useMemo(() => {
@@ -183,6 +243,13 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
   }
   const selectStatement = (index: number) => { setPairIndex(index); setOperatorIndex(-1); setPage(0); if (linked) setSelected(['', '']) }
   const pair = comparison?.pairs[pairIndex], operator = pair?.operators[operatorIndex]
+  useLayoutEffect(() => {
+    if (!comparison) return
+    navigation.statement = pair && [pair.left, pair.right]
+    navigation.operator = operator && [operator.left, operator.right]
+    navigation.page = page
+    navigation.selected = selected
+  }, [navigation, comparison, pair, operator, page, selected])
   const counts = useMemo(() => {
     const operators = comparison?.pairs.flatMap(pair => pair.operators) ?? []
     return `${comparison?.pairs.filter(pair => pair.status === 'paired').length ?? 0} paired statements · ${operators.filter(op => op.status === 'paired').length} paired operators · ${operators.filter(op => op.status === 'ambiguous').length} ambiguous entries · ${operators.filter(op => op.status === 'left-only' || op.status === 'right-only').length} unmatched entries`
@@ -191,20 +258,19 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
     <div className="comparison-controls">
       {sideNames.map((side, index) => <label key={side}>{side} plan <select aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
         aria-description={choices.find(choice => choice.id === picks[index])?.detail} onChange={event => {
-        setRun(undefined); setComparison(undefined); setError(''); setPicks(previous => index === 0 ? [event.target.value, previous[1]] : [previous[0], event.target.value])
+        if (pickSide(index, event.target.value)) { setComparison(undefined); setCaptureError('') }
       }}>
-        {!choices.some(choice => choice.id === picks[index]) && <option value={picks[index]}>Input unavailable</option>}
+        {!choices.some(choice => choice.id === picks[index]) && <option value={picks[index]} disabled>{picks[index] ? 'Input unavailable' : 'Choose a plan'}</option>}
         {choices.map(choice => <option key={choice.id} value={choice.id} title={choice.detail}>{choice.label}</option>)}
       </select></label>)}
       <button type="button" onClick={start} disabled={!picks.every(pick => choices.some(choice => choice.id === pick))}>Compare selected plans</button>
       <button type="button" onClick={() => {
-        setPicks([picks[1], picks[0]]); setError(''); setComparison(undefined)
-        if (run) setRun({ id: 'comparison:' + crypto.randomUUID(), owner: run.owner, inputs: [run.inputs[1], run.inputs[0]], scopes: [run.scopes[1], run.scopes[0]] })
+        swap(); setCaptureError(''); setComparison(undefined)
       }}>Swap plans</button>
       <button type="button" onClick={() => { void files.open() }} disabled={docs.busy}>Open saved plan…</button>
       <button type="button" onClick={close}>Close comparison</button>
       <label><input type="checkbox" checked={linked} onChange={event => {
-        setLinked(event.target.checked)
+        configure({ linked: event.target.checked })
         if (event.target.checked) {
           const side = lastSide.current, found = lookup[side].get(selected[side])
           const operator = found && comparison?.pairs[found.statement].operators[found.operator]
@@ -216,12 +282,15 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
           }
         }
       }} />Link selection, zoom and pan</label>
-      <button type="button" aria-pressed={details} onClick={() => setDetails(!details)}>Differences</button>
-      <button type="button" aria-pressed={pairing} onClick={() => setPairing(!pairing)}>Pairing list</button>
+      <button type="button" aria-pressed={details} onClick={() => configure({ details: !details })}>Differences</button>
+      <button type="button" aria-pressed={pairing} onClick={() => configure({ pairing: !pairing })}>Pairing list</button>
     </div>
     {!run && <p className="comparison-note">Choose two retained snapshots or open .sqlplan documents. Compare freezes the current XML, including unsaved edits. Later edits, saves, source closure and history removal do not alter these inputs. Compare again to use new contents. Saved XML has no retained capture provenance.</p>}
     {error && <p className="comparison-note" role="alert">{error}</p>}
-    {run && <div className="comparison-provenance">{run.inputs.map((input, side) => <details key={side}><summary title={input.provenance}>{sideNames[side]} · {input.snapshot
+    {run && <div className="comparison-provenance">{run.inputs.map((input, side) => <details key={side} open={provenance[side]} onToggle={event => {
+      const open = event.currentTarget.open
+      if (open !== provenance[side]) configure({ provenance: side === 0 ? [open, provenance[1]] : [provenance[0], open] })
+    }}><summary title={input.provenance}>{sideNames[side]} · {input.snapshot
       ? `${input.snapshot.captureType === 'actual' ? 'Actual' : input.snapshot.captureType === 'estimated' ? 'Estimated' : 'SQL-returned (unspecified)'} · ${input.snapshot.context.estimateMode ?? 'Mode unavailable'} · ${input.snapshot.outcome.status}${input.snapshot.partialExecution ? ' · Partial execution' : ''}`
       : input.document
         ? `${input.label} · revision ${input.document.revision} · Capture provenance unavailable`
@@ -241,7 +310,7 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
       <EmptyState icon="execution-plan" title="Comparison paused to free memory"
         detail={<span role="status"><span className="visually-hidden">Comparison paused to free memory. Choose Load comparison to resume. </span>Loading both sides may pause another view.</span>}
         actions={[{ label: 'Load comparison', primary: true, run: () => {
-          container.current?.querySelector<HTMLSelectElement>('select')?.focus({ preventScroll: true })
+          container.current?.querySelector<HTMLSelectElement>('select')?.focus()
           seat.load()
         } }]} />
     </div>}
@@ -282,7 +351,8 @@ export default function PlanComparison({ initialSnapshot, initialDocument, initi
             } }} />
       </section>
       })}</div>
-      {details && <ComparisonDetails left={indexes?.[0].nodes.get(operator?.left ?? '')} right={indexes?.[1].nodes.get(operator?.right ?? '')}
+      {details && <ComparisonDetails statements={statements} toggleStatements={() => configure({ statements: !statements })}
+        left={indexes?.[0].nodes.get(operator?.left ?? '')} right={indexes?.[1].nodes.get(operator?.right ?? '')}
         leftStatement={indexes?.[0].statements.get(pair?.left ?? '')} rightStatement={indexes?.[1].statements.get(pair?.right ?? '')}
         reason={operator ? `${mark(operator)} · ${operator.reason}` : pair?.reason} />}
     </>}

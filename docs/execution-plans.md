@@ -182,7 +182,7 @@ Behaviour:
 - Sampling runs at most once a second, slowed by the scheduler's time budget, renderer acknowledgements and load
   backoff. Statements that finish between samples appear through Actual capture when available. SQL Server can return
   NULL when profiling is unavailable or the plan exceeds its XML nesting limit.
-- Hidden-view settings apply when you hide the plan, open Plan history or minimize the window showing it.
+- Hidden-view settings apply when you hide the plan or minimize the window showing it.
   Switching to SSIS Studio keeps a selected docked plan sampling at most once every 30 seconds. A visible
   plan in another window keeps its usual interval.
 - The first sample (or a changed plan or batch) carries the parsed plan; later samples carry counters only. Live and
@@ -280,9 +280,13 @@ capture running, and proceeding cancels, waits, then closes with rollback.
 
 ## Plan history
 
-Open **Window › Execution Plan** (or **Show Execution Plan** in the palette) and select **Plan history**. The window
-copies the original XML of completed Actual captures, Showplan results returned by SQL, and successful estimates,
-whether or not their viewer was opened. Transient live samples are not retained.
+Choose **Window › Plan History**, search for **Plan History** in the Command Palette or select
+**Plan history (N)** in an execution plan or a `.sqlplan` tab. Each opens the same Plan History tab in the main
+SQL Workbench, even after all query tabs close. From a popout, the main window comes forward and the query stays
+in its own window. Return to the query tab to execute again.
+
+The workbench copies the original XML of completed Actual captures, Showplan results returned by SQL and successful
+estimates, whether or not you opened their viewer. Transient live samples are not retained.
 
 - Select a snapshot to view it. **Open snapshot document** opens an independent `.sqlplan` document. **Save plan as…**
   saves `.sqlplan` or `.xml` directly, including XML too large for an editor. Saved files contain only the original
@@ -291,8 +295,8 @@ whether or not their viewer was opened. Transient live samples are not retained.
   keeps pins; **Clear all snapshots** removes them too. Both cancel pending copies. Opened documents and saved files are
   unaffected, and editing a document does not change its snapshot.
 - History belongs to the workbench window, across all its query tabs (popouts use their owner's). It survives
-  re-execution, closing results or tabs, disconnecting, backend loss and closing the pane. Closing or reloading the
-  window clears it, pins included; it is not part of hot exit or recovery.
+  re-execution, closing results or tabs, disconnecting, backend loss and closing Plan History. Closing or reloading
+  the window clears the history, including pins. Hot exit and AutoRecover omit the tab and its contents.
 - Each entry records, when known, its source, capture type, batch, tab, server, requested and final database, timing,
   SPID/login and the submitted SQL with its starting line. Metadata is copied at start and completion, so later edits do
   not rewrite it. SQL can contain sensitive literals; history stays in memory unless saved.
@@ -305,22 +309,27 @@ whether or not their viewer was opened. Transient live samples are not retained.
 - Acquisition: a query stays reserved until its XML copy settles, so the next F5 cannot release XML before it is
   copied. Closing a tab before its execution completes creates no history. Backend loss keeps entries already copied;
   unread sources fail with a notice, and failures do not block later documents. Clearing invalidates pending reads.
-  Excess concurrent completions are skipped with a notice rather than queued. The pane shows the latest retention issue,
-  not a full log.
+  When too many executions finish together, the workbench skips excess copies. Plan History shows the latest
+  retention issue.
 - Building a graph needs the backend parser; XML source and saving work without it.
 
 ## Comparing plans
 
-Open **Window › Execution Plan › Plan history › Compare plans**, choose left and right inputs (retained snapshots or
-open `.sqlplan` documents; **Open saved plan…** adds a file) and press **Compare selected plans**. The same input can
-be chosen twice. Similar choices are told apart by folder, start time or a short identifier; the full path or capture
-context is the tooltip. There is one comparison pane per window; closing it releases everything, and nothing is
-persisted.
+In **Window › Plan History**, select **Compare plans**. Choose left and right inputs from retained snapshots
+or open `.sqlplan` documents and press **Compare selected plans**. To add a file, choose **Open saved plan…**
+and return to Plan History. You can choose the same input twice. Similar choices show a folder, start time or
+short identifier. Hover for the full path or capture context.
 
 - Pressing Compare freezes both XML strings, including a document's unsaved edits. Later edits, saves, renames,
-  closing or history eviction do not change the comparison; Compare again to refresh. A document still loading cannot
-  be chosen. **Swap plans** reverses the sides and delta direction, reusing parses and layouts. **Open frozen XML** opens
-  one side's exact input.
+  closing a source or removing a snapshot leave the frozen inputs intact. An unavailable input cannot be used
+  for a new comparison. **Swap plans** reverses the sides and delta direction, reusing parses and layouts.
+- **Open frozen XML** opens one side's exact input. Return to Plan History to see the comparison again. While
+  hidden, the tab releases both graphs and the matching worker. Returning can reuse a parse still in progress.
+  The tab remembers the selected pair and operator, view settings and expanded details. If the comparison
+  paused, choose **Load comparison** to resume it. If it failed, the error stays visible until you choose
+  different inputs or press **Compare selected plans** to retry.
+- The active comparison keeps its own two frozen XML inputs outside the snapshot budget, even after you
+  clear history. Choosing another input, comparing again, closing the comparison or closing the tab releases them.
 - Retained inputs keep capture type, estimation mode, batch/repetition, outcome and partial/incomplete/truncated flags.
   Saved XML has none of these, and they are shown as unavailable; runtime fields do not imply a capture type.
 

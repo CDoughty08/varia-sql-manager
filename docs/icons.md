@@ -9,7 +9,7 @@ half pixels, so they are sharp at 100 % zoom where the icon's box starts on a wh
 same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured
 with theme keys; Microsoft's SSMS icons are never used.
 
-## Varia's icons (56)
+## Varia's icons (57)
 
 | Id | Use |
 | --- | --- |
@@ -27,6 +27,7 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `role` | Server, database and application roles. |
 | `shield` | Audits, audit specifications, security policies. |
 | `execution-plan` | Execution plan documents. |
+| `plan-history` | Plan History document and command. |
 | `execution-plan-actual` | Include Actual Execution Plan toggle and menu item. |
 | `execution-plan-live` | Include Live Execution Plan toggle and menu item. |
 | `execution-plan-estimated` | Display Estimated Execution Plan action and menu item. |
