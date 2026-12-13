@@ -401,7 +401,7 @@ export function ssisCommandEntries(): { readonly [K in SsisCommandId]: SsisComma
     title: 'Clone Environment…', category: 'Integration Services', icon: 'copy', keywords: ['ssis', 'ssisdb', 'catalog', 'environment', 'clone', 'copy', 'duplicate'],
     precondition: 'backendReady && hasConnection',
     unavailableHint: 'Select an SSIS Catalog environment in Object Explorer, or open Environment Properties first.',
-    menus: [{ menu: 'explorer.context', group: '1_environment', order: 1, title: 'Clone Environment…', mnemonic: 'l', when: "explorerNode == 'ssisEnvironment' && !explorerServerLost" }]
+    menus: [{ menu: 'explorer.context', group: '1_environment', order: 1, title: 'Clone Environment…', mnemonic: 'o', when: "explorerNode == 'ssisEnvironment' && !explorerServerLost" }]
   }
   const editParameterBinding: SsisCommandEntry = {
     title: 'Edit Parameter Binding…', category: 'Integration Services', icon: 'edit', keywords: ['ssis', 'ssisdb', 'catalog', 'parameter', 'binding', 'variable', 'configure'],

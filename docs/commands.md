@@ -1035,7 +1035,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `0_new` | **O**perators and Notifications… | `agent.operators` | `explorerNode == 'folder' && (explorerFolder == 'agentOperators' \|\| explorerFolder == 'agentAlerts') && !explorerServerLost` |
 | `0_new` | **R**estore Database… | `explorer.restoreDatabase` | `explorerActionRestore != '' && explorerNode == 'folder'` |
 | `0_new` | R**e**store Files and Filegroups… | `explorer.restoreFiles` | `explorerActionRestoreFiles != '' && explorerNode == 'folder'` |
-| `1_environment` | C**l**one Environment… | `ssis.cloneEnvironment` | `explorerNode == 'ssisEnvironment' && !explorerServerLost` |
+| `1_environment` | Cl**o**ne Environment… | `ssis.cloneEnvironment` | `explorerNode == 'ssisEnvironment' && !explorerServerLost` |
 | `1_monitor` | **J**ob Activity Monitor | `agent.jobActivity` | `(explorerNode == 'agent' \|\| explorerNode == 'agentJobActivity') && !explorerServerLost` |
 | `1_monitor` | **J**ob History | `bigquery.jobHistory` | `((explorerNode == 'server' && explorerProvider == 'bigquery' && !explorerMultiSelected) \|\| explorerNode == 'bqProject') && !explorerServerLost` |
 | `1_monitor` | View **H**istory | `agent.viewHistory` | `(explorerNode == 'agent' \|\| (explorerNode == 'folder' && explorerFolder == 'agentJobs') \|\| explorerNode == 'agentJob') && !explorerServerLost` |
