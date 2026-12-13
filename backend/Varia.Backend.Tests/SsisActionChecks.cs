@@ -29,6 +29,7 @@ internal static class SsisActionChecks
         await RefusedFirstAsync(check);
         await GatesAsync(check);
         ExecutePackageOffline(check);
+        await EnvironmentAndBindingsOfflineAsync(check);
         await StepHardeningAsync(check);
     }
 
@@ -40,11 +41,17 @@ internal static class SsisActionChecks
         var catalog = SsisCatalog.Current;
         var stop = catalog.Action("stopOperation");
         var exec = catalog.Action("executePackage");
-        check(catalog.Actions.Select(action => action.Verb).SequenceEqual(["stopOperation", "configureCatalog", "createCatalog", "addReference", "removeReference", "executePackage"]) && stop is { Title: "Stop Operation", Revision: false, WindowsAuthOnBox: true, Server: false }
+        check(catalog.Actions.Select(action => action.Verb).SequenceEqual([
+                "stopOperation", "configureCatalog", "createCatalog", "addReference", "removeReference", "executePackage",
+                "createFolder", "createEnvironment", "deleteEnvironment", "createEnvironmentVariable",
+                "setEnvironmentVariableValue", "setEnvironmentVariableProperty", "setEnvironmentVariableProtection", "deleteEnvironmentVariable",
+                "cloneEnvironment", "setObjectParameterValue", "clearObjectParameterValue"
+            ]) && stop is { Title: "Stop Operation", Revision: false, WindowsAuthOnBox: true, Server: false }
             && stop.Steps.SequenceEqual(["Stop the operation"]) && stop.Procedures.SequenceEqual(["stop_operation"]) && catalog.Action("startExecution") is null
             && exec is { Title: "Execute Package", Revision: false, WindowsAuthOnBox: true, Server: false }
-            && exec.Procedures.SequenceEqual(["create_execution", "set_execution_parameter_value", "set_execution_property_override_value", "start_execution"]),
-            "the embedded catalogue's ssis.execute verbs: Stop Operation, Configure Catalog, Create Catalog, Add/Remove Reference, and Execute Package");
+            && exec.Procedures.SequenceEqual(["create_execution", "set_execution_parameter_value", "set_execution_property_override_value", "start_execution"])
+            && !catalog.Retryable("ALREADY_EXISTS"),
+            "the embedded catalogue's ssis.execute verbs: Stop Operation, Configure Catalog, Create Catalog, Add/Remove Reference, Execute Package, and Environment/Folder/Variable/Clone/Parameter Binding actions");
         check(catalog.StoppableOperationTypes.Order().SequenceEqual([200, 300, 301]) && catalog.FinalStatuses.Order().SequenceEqual([3, 4, 6, 7, 9]) && catalog.OpenStatuses.Order().SequenceEqual([1, 2, 5, 8])
             && !catalog.Retryable("WINDOWS_AUTH_REQUIRED") && !catalog.Retryable("ALREADY_FINAL") && !catalog.Retryable("NOT_STARTED") && catalog.Retryable("NOT_RUNNING") && catalog.Retryable("CANCELLED"),
             "Stop Operation applies to executions and validations; the catalogue's open and final statuses and the write error codes come from the catalogue");
@@ -493,6 +500,174 @@ internal static class SsisActionChecks
             && !execAction.ToString().Contains("super-secret-token", StringComparison.Ordinal)
             && !execAction.ToString().Contains("top-secret", StringComparison.Ordinal),
             "sensitive executePackage parameter and property override values are redacted in ToString");
+    }
+
+    /// <summary>Offline checks for QOL-21: folder/environment/variable CRUD, Clone Environment, Parameter Bindings,
+    /// zero-literal WriteTemplates, exact CLR sql_variant typing, secret redaction, and Azure-SSIS IR EngineEdition 5/8 guard.</summary>
+    private static async Task EnvironmentAndBindingsOfflineAsync(Action<bool, string> check)
+    {
+        var catalog = SsisCatalog.Current;
+        var newVerbs = new[]
+        {
+            "createFolder", "createEnvironment", "deleteEnvironment", "createEnvironmentVariable",
+            "setEnvironmentVariableValue", "setEnvironmentVariableProperty", "setEnvironmentVariableProtection", "deleteEnvironmentVariable",
+            "cloneEnvironment", "setObjectParameterValue", "clearObjectParameterValue"
+        };
+        var expectedProcedures = new[]
+        {
+            "create_folder", "create_environment", "delete_environment", "create_environment_variable",
+            "set_environment_variable_value", "set_environment_variable_property", "set_environment_variable_protection", "delete_environment_variable",
+            "set_object_parameter_value", "clear_object_parameter_value"
+        };
+        var actualProcedures = newVerbs.SelectMany(v => catalog.Action(v)!.Procedures).Distinct(StringComparer.Ordinal).Order().ToList();
+        check(expectedProcedures.Order().SequenceEqual(actualProcedures),
+            "QOL-21 allowlists all 10 SSISDB.catalog stored procedures (including set_environment_variable_protection) and no others: " + string.Join(", ", actualProcedures));
+
+        // Zero string literals in every new WriteTemplate (verified by SsisSql.LintWrite + explicit quote check).
+        var lintErrors = new List<string>();
+        foreach (var verb in newVerbs)
+        {
+            var spec = catalog.Action(verb)!;
+            foreach (var template in SsisSql.WriteTemplates(verb))
+            {
+                lintErrors.AddRange(SsisSql.LintWrite(template, spec.Procedures).Select(p => verb + ": " + p));
+                if (template.Contains('\'')) lintErrors.Add(verb + ": contains single quote");
+                if (!template.StartsWith("SET LOCK_TIMEOUT -1;\n", StringComparison.Ordinal)) lintErrors.Add(verb + ": missing SET LOCK_TIMEOUT -1");
+            }
+        }
+        check(lintErrors.Count == 0, "all 10 new SsisSql.WriteTemplates pass SsisSql.LintWrite with zero string literals: " + string.Join("; ", lintErrors));
+
+        // Exact CLR types produced by ConvertVariant for all 13 SSISDB data types (prevents Error 27156) + secret-safe error message.
+        var clrChecks = new (string DataType, string Raw, Type ExpectedType)[]
+        {
+            ("Boolean", "true", typeof(bool)),
+            ("Boolean", "-1", typeof(bool)),
+            ("Byte", "42", typeof(byte)),
+            ("SByte", "-5", typeof(short)),
+            ("Int16", "1234", typeof(short)),
+            ("Int32", "123456", typeof(int)),
+            ("Int64", "9000000000", typeof(long)),
+            ("UInt32", "4000000000", typeof(long)),
+            ("UInt64", "9223372036854775807", typeof(long)),
+            ("Single", "2.5", typeof(float)),
+            ("Double", "3.14159", typeof(double)),
+            ("Decimal", "99.95", typeof(decimal)),
+            ("DateTime", "2026-06-15T08:30:00", typeof(DateTime)),
+            ("String", "hello", typeof(string))
+        };
+        var badClr = clrChecks.Where(item => SsisActionService.ConvertVariant(item.DataType, item.Raw).GetType() != item.ExpectedType).ToList();
+        var unknownTypeRejected = false;
+        try { SsisActionService.ConvertVariant("Object", "x", "Param"); }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { unknownTypeRejected = true; }
+        var secretNotEchoed = false;
+        try { SsisActionService.ConvertVariant("Int32", "TopSecretPassword123!", "SecretPort"); }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS" && !ex.Message.Contains("TopSecretPassword123!", StringComparison.Ordinal)) { secretNotEchoed = true; }
+        check(badClr.Count == 0 && unknownTypeRejected && secretNotEchoed,
+            "ConvertVariant yields exact CLR sql_variant types for all 13 SSISDB types, rejects unknown types, and never echoes sensitive values in errors");
+
+        // Validation for all 10 new verbs (valid cases, invalid cases, cross-verb field rejection).
+        using var reads = new SsisService(new SsisChecks.FakeHost());
+        using var service = new SsisActionService(new SsisChecks.FakeHost(), reads);
+        static SsisExecuteArgs Wrap(SsisActionDto action) => new(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), action);
+        string ValidateCode(SsisActionDto action)
+        {
+            try { service.Validate(Wrap(action)); return "ok"; }
+            catch (RequestException error) { return error.Code; }
+        }
+        var validationCases = new (SsisActionDto Action, string Expected)[]
+        {
+            (new("createFolder", Folder: "Finance"), "ok"),
+            (new("createFolder", Folder: ""), "INVALID_PARAMS"),
+            (new("createFolder", Folder: "Finance", Environment: "Prod"), "INVALID_PARAMS"),
+            (new("createEnvironment", Folder: "Finance", Environment: "Prod", Description: "Production"), "ok"),
+            (new("createEnvironment", Folder: "Finance", Environment: ""), "INVALID_PARAMS"),
+            (new("deleteEnvironment", Folder: "Finance", Environment: "Prod"), "ok"),
+            (new("createEnvironmentVariable", Folder: "Finance", Environment: "Prod", VariableName: "Port", DataType: "Int32", Sensitive: false, Value: "1433", Description: "SQL port"), "ok"),
+            (new("createEnvironmentVariable", Folder: "Finance", Environment: "Prod", VariableName: "Port", DataType: "SByte", Sensitive: false, Value: "-5"), "INVALID_PARAMS"),
+            (new("createEnvironmentVariable", Folder: "Finance", Environment: "Prod", VariableName: "Port", DataType: "Int32", Sensitive: false, Value: "not-an-int"), "INVALID_PARAMS"),
+            (new("createEnvironmentVariable", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey", DataType: "String", Sensitive: true, Value: "super-secret"), "ok"),
+            (new("setEnvironmentVariableValue", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey", DataType: "String", Value: "rotated-secret", Sensitive: true), "ok"),
+            (new("setEnvironmentVariableValue", Folder: "Finance", Environment: "Prod", VariableName: "Small", DataType: "SByte", Value: "1"), "INVALID_PARAMS"),
+            (new("setEnvironmentVariableValue", Folder: "Finance", Environment: "Prod", VariableName: "Count", DataType: "Int32", Value: "bad"), "INVALID_PARAMS"),
+            (new("setEnvironmentVariableProperty", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey", PropertyName: "Description", PropertyValue: "Updated"), "ok"),
+            (new("setEnvironmentVariableProperty", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey", PropertyName: "Sensitive", PropertyValue: "True"), "INVALID_PARAMS"),
+            (new("setEnvironmentVariableProperty", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey", PropertyName: "Name", PropertyValue: "Other"), "INVALID_PARAMS"),
+            (new("setEnvironmentVariableProtection", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey", Sensitive: true), "ok"),
+            (new("setEnvironmentVariableProtection", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey", Sensitive: false), "ok"),
+            (new("setEnvironmentVariableProtection", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey"), "INVALID_PARAMS"),
+            (new("deleteEnvironmentVariable", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey"), "ok"),
+            (new("cloneEnvironment", TargetFolder: "Finance", TargetEnvironment: "Staging", Description: "Copy", Variables: [new("Port", "Int32", false, "1433"), new("ApiKey", "String", true, "secret-clone")]), "ok"),
+            (new("cloneEnvironment", TargetFolder: "Finance", TargetEnvironment: "Staging", Variables: [new("BadType", "SByte", false, "1")]), "INVALID_PARAMS"),
+            (new("cloneEnvironment", TargetFolder: "Finance", TargetEnvironment: "Staging", Variables: [new("Port", "Int32", false, "1433"), new("port", "Int32", false, "1434")]), "INVALID_PARAMS"),
+            (new("cloneEnvironment", TargetFolder: "Finance", TargetEnvironment: "Staging", Variables: [new("Port", "Int32", false, "nope")]), "INVALID_PARAMS"),
+            (new("setObjectParameterValue", ObjectType: 20, Folder: "Finance", Project: "Loads", ParameterName: "SignedByte", DataType: "SByte", ValueType: "V", Value: "-5"), "ok"),
+            (new("setObjectParameterValue", ObjectType: 20, Folder: "Finance", Project: "Loads", ParameterName: "Server", DataType: "String", ValueType: "V", Value: "sql01"), "ok"),
+            (new("setObjectParameterValue", ObjectType: 20, Folder: "Finance", Project: "Loads", ParameterName: "Port", DataType: "Int32", ValueType: "R", Value: "PortVariable"), "ok"),
+            (new("setObjectParameterValue", ObjectType: 30, Folder: "Finance", Project: "Loads", Package: "Daily.dtsx", ParameterName: "BatchSize", DataType: "Int32", ValueType: "V", Value: "500"), "ok"),
+            (new("setObjectParameterValue", ObjectType: 30, Folder: "Finance", Project: "Loads", ParameterName: "BatchSize", DataType: "Int32", ValueType: "V", Value: "500"), "INVALID_PARAMS"),
+            (new("setObjectParameterValue", ObjectType: 20, Folder: "Finance", Project: "Loads", Package: "Daily.dtsx", ParameterName: "Server", DataType: "String", ValueType: "V", Value: "sql01"), "INVALID_PARAMS"),
+            (new("setObjectParameterValue", ObjectType: 20, Folder: "Finance", Project: "Loads", ParameterName: "Port", DataType: "Int32", ValueType: "V", Value: "bad-int"), "INVALID_PARAMS"),
+            (new("clearObjectParameterValue", ObjectType: 20, Folder: "Finance", Project: "Loads", ParameterName: "Server"), "ok"),
+            (new("clearObjectParameterValue", ObjectType: 30, Folder: "Finance", Project: "Loads", Package: "Daily.dtsx", ParameterName: "BatchSize"), "ok"),
+            (new("clearObjectParameterValue", ObjectType: 30, Folder: "Finance", Project: "Loads", ParameterName: "BatchSize"), "INVALID_PARAMS"),
+            (new("stopOperation", OperationId: 1, VariableName: "Leak"), "INVALID_PARAMS")
+        };
+        var badValidations = validationCases.Where(item => ValidateCode(item.Action) != item.Expected).Select(item => item.Action.Verb + " got " + ValidateCode(item.Action)).ToList();
+        check(badValidations.Count == 0, "SsisActionService.Validate accepts valid environment/clone/binding verbs and rejects malformed or cross-verb fields: " + string.Join("; ", badValidations));
+
+        // Sensitive fields are redacted in SsisActionDto and SsisCloneVariableDto PrintMembers.
+        var cloneVar = new SsisCloneVariableDto("ApiKey", "String", true, "never-leak-clone-secret");
+        var setValAction = new SsisActionDto("setEnvironmentVariableValue", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey", DataType: "String", Value: "never-leak-var-secret", Sensitive: true);
+        var setPropAction = new SsisActionDto("setEnvironmentVariableProperty", Folder: "Finance", Environment: "Prod", VariableName: "ApiKey", PropertyName: "Description", PropertyValue: "never-leak-prop-val");
+        check(!cloneVar.ToString().Contains("never-leak-clone-secret", StringComparison.Ordinal)
+            && !setValAction.ToString().Contains("never-leak-var-secret", StringComparison.Ordinal)
+            && !setPropAction.ToString().Contains("never-leak-prop-val", StringComparison.Ordinal),
+            "SsisActionDto and SsisCloneVariableDto redact Value and PropertyValue in ToString");
+
+        // Azure-SSIS IR Guard preservation: box server SQL logins get WINDOWS_AUTH_REQUIRED before connecting,
+        // while Azure SQL Database (EngineEdition == 5) and Azure SQL Managed Instance (EngineEdition == 8) pass preflight!
+        var sampleActions = new SsisActionDto[]
+        {
+            new("createEnvironmentVariable", Folder: "Finance", Environment: "Prod", VariableName: "V1", DataType: "String", Sensitive: true, Value: "secret"),
+            new("cloneEnvironment", TargetFolder: "Finance", TargetEnvironment: "ProdCopy", Variables: [new("V1", "Int32", false, "1")]),
+            new("setObjectParameterValue", ObjectType: 20, Folder: "Finance", Project: "Loads", ParameterName: "P1", DataType: "String", ValueType: "R", Value: "V1")
+        };
+        foreach (var act in sampleActions)
+        {
+            var boxHost = new SsisChecks.FakeHost(auth: "sql", edition: 3);
+            using var boxReads = new SsisService(boxHost);
+            using var boxActions = new SsisActionService(boxHost, boxReads);
+            var boxResult = await boxActions.ExecuteAsync(Wrap(act), CancellationToken.None);
+
+            var azureDbHost = new SsisChecks.FakeHost(auth: "sql", edition: 5);
+            using var azureDbReads = new SsisService(azureDbHost);
+            using var azureDbActions = new SsisActionService(azureDbHost, azureDbReads);
+            var azureDbResult = await azureDbActions.ExecuteAsync(Wrap(act), CancellationToken.None);
+
+            var azureMiHost = new SsisChecks.FakeHost(auth: "sql", edition: 8);
+            using var azureMiReads = new SsisService(azureMiHost);
+            using var azureMiActions = new SsisActionService(azureMiHost, azureMiReads);
+            var azureMiResult = await azureMiActions.ExecuteAsync(Wrap(act), CancellationToken.None);
+
+            check(boxResult.Error?.Code == "WINDOWS_AUTH_REQUIRED" && boxHost.ActionConnections == 0
+                && azureDbResult.Error?.Code == "AUTH_KERBEROS" && azureDbHost.ActionConnections == 1
+                && azureMiResult.Error?.Code == "AUTH_KERBEROS" && azureMiHost.ActionConnections == 1,
+                "Azure-SSIS IR guard blocks box SQL logins before connecting and allows EngineEdition 5 & 8 for " + act.Verb);
+        }
+
+        // CatalogWriteError maps duplicate/missing/permission SSISDB numbers cleanly (including cloneEnvironment active variable names) and preserves 27123 for WINDOWS_AUTH_REQUIRED.
+        var cloneDupVarErr = service.CatalogWriteError(new("cloneEnvironment", TargetFolder: "TargetF", TargetEnvironment: "TargetE"), 27166, activeVariableName: "ApiKey");
+        var cloneMissingEnvErr = service.CatalogWriteError(new("cloneEnvironment", TargetFolder: "TargetF", TargetEnvironment: "TargetE"), 27182);
+        check(service.CatalogWriteError(new("createFolder", Folder: "F"), 27190)?.Code == "ALREADY_EXISTS"
+            && service.CatalogWriteError(new("createEnvironment", Folder: "F", Environment: "E"), 27181)?.Code == "ALREADY_EXISTS"
+            && service.CatalogWriteError(new("createEnvironmentVariable", Folder: "F", Environment: "E", VariableName: "V"), 27166)?.Code == "ALREADY_EXISTS"
+            && cloneDupVarErr is { Code: "ALREADY_EXISTS" } && cloneDupVarErr.Message.Contains("ApiKey", StringComparison.Ordinal) && cloneDupVarErr.Message.Contains("TargetE", StringComparison.Ordinal)
+            && cloneMissingEnvErr is { Code: "NOT_FOUND" } && cloneMissingEnvErr.Message.Contains("TargetE", StringComparison.Ordinal) && cloneMissingEnvErr.Message.Contains("TargetF", StringComparison.Ordinal)
+            && service.CatalogWriteError(new("deleteEnvironment", Folder: "F", Environment: "E"), 27182)?.Code == "NOT_FOUND"
+            && service.CatalogWriteError(new("deleteEnvironmentVariable", Folder: "F", Environment: "E", VariableName: "V"), 27176)?.Code == "NOT_FOUND"
+            && service.CatalogWriteError(new("setObjectParameterValue", Folder: "F", Project: "P"), 27194)?.Code == "PERMISSION_DENIED"
+            && service.CatalogWriteError(new("createFolder", Folder: "F"), 27123) is null,
+            "CatalogWriteError maps SSISDB conflict/missing/permission error numbers cleanly including clone target/variable names without overriding 27123");
     }
 
     /// <summary>Offline checks for Execute Package created-execution outcome reporting and unexpected-exception hardening

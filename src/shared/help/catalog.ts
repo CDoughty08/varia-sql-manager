@@ -101,6 +101,7 @@ export const guideCatalog = {
       'Solution Library', 'Blueprint', 'Roslyn', 'Workspace Trust', 'Clean Git', 'Vault',
       'Pause at Start', 'Data Viewer', 'Solution Search', 'Find All References',
       'Environment Matrix', 'Semantic Diff', 'Git Diff', 'PR Diff', 'Heat Map', 'Gantt',
+      'Environment Editor', 'Clone Environment', 'Parameter Bindings', 'Execute Package Presets',
       'Timeline', 'Linter', 'Validate Package',
       'cross-platform', 'macOS', 'Linux', 'portability', 'Portability Drawer', 'PORT000',
       'Varia.Ssis.Engine', 'Varia.Ssis.Runner', 'varia-ssis-run', 'VariaRemoteHostService',

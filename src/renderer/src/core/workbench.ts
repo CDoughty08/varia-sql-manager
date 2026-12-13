@@ -710,7 +710,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     root: id => findInWindows(`[data-ssis-document="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
     focusHeld, frame
   })
-  const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf, focus: id => ssisFocus.focus(id) })
+  const ssisProperties = new SsisPropertiesService({ api, documents, files, connections, targetIdOf, notify: toast => { notifications.notify(toast) }, focus: id => ssisFocus.focus(id) })
   const ssisCatalogProperties = new CatalogPropertiesService({
     api, documents, files, connections, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
     focus: id => focusLater(() => findInWindows(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
@@ -760,6 +760,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
     api, documents, files, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
     onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
     focus: id => focusLater(() => findInWindows(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())

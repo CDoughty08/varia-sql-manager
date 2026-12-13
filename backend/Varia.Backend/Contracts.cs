@@ -1353,21 +1353,36 @@ internal sealed record SsisPropertyOverrideDto(string Path, string Value, bool S
         return true;
     }
 }
+internal sealed record SsisCloneVariableDto(string Name, string DataType, bool Sensitive, string Value, string? Description = null)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Name = ").Append(Name).Append(", DataType = ").Append(DataType)
+            .Append(", Sensitive = ").Append(Sensitive).Append(", Value = <redacted>");
+        return true;
+    }
+}
 /// <summary>ssis.execute's action (src/shared/ssis/schema.ts SsisAction): the verb and its own members, null for other verbs'.
 /// SsisActionService.Validate refuses a member its verb does not take.
-/// Sensitive fields (Password, Parameters, PropertyOverrides) are never printed.</summary>
+/// Sensitive fields (Password, Value, PropertyValue, Parameters, PropertyOverrides, Variables) are never printed.</summary>
 internal sealed record SsisActionDto(string Verb, long? OperationId = null, string? Password = null, bool? EnableClr = null, bool? StartupProcedure = null,
     string? Folder = null, string? Project = null, string? Type = null, string? EnvironmentFolder = null, string? Environment = null, long? ReferenceId = null, List<SsisPropertyDto>? Properties = null,
     string? Package = null, bool? Use32bit = null, bool? RunInScaleOut = null, bool? UseAnyWorker = null, int? RetryCount = null, int? LoggingLevel = null,
     string? CustomizedLoggingLevel = null, bool? DumpOnError = null, bool? DumpOnEvent = null, string? DumpEventCode = null,
-    List<SsisExecuteParameterDto>? Parameters = null, List<SsisPropertyOverrideDto>? PropertyOverrides = null)
+    List<SsisExecuteParameterDto>? Parameters = null, List<SsisPropertyOverrideDto>? PropertyOverrides = null,
+    string? Description = null, string? VariableName = null, string? DataType = null, bool? Sensitive = null, string? Value = null,
+    string? PropertyName = null, string? PropertyValue = null, string? TargetFolder = null, string? TargetEnvironment = null,
+    List<SsisCloneVariableDto>? Variables = null, int? ObjectType = null, string? ParameterName = null, string? ValueType = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("Verb = ").Append(Verb).Append(", OperationId = ").Append(OperationId).Append(", Password = ").Append(Password is null ? "null" : "<redacted>")
             .Append(", EnableClr = ").Append(EnableClr).Append(", StartupProcedure = ").Append(StartupProcedure).Append(", ReferenceId = ").Append(ReferenceId)
             .Append(", Properties = ").Append(Properties is null ? "null" : Properties.Count + " properties")
-            .Append(", Parameters = ").Append(Parameters?.Count ?? 0).Append(", PropertyOverrides = ").Append(PropertyOverrides?.Count ?? 0);
+            .Append(", Parameters = ").Append(Parameters?.Count ?? 0).Append(", PropertyOverrides = ").Append(PropertyOverrides?.Count ?? 0)
+            .Append(", Value = ").Append(Value is null ? "null" : "<redacted>")
+            .Append(", PropertyValue = ").Append(PropertyValue is null ? "null" : "<redacted>")
+            .Append(", Variables = ").Append(Variables?.Count ?? 0);
         return true;
     }
 }

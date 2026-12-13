@@ -2,14 +2,19 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { ErrorDetails, VariaApi } from '../../../shared/contracts'
 import { displayText, refKey, type ObjectRef } from '../../../shared/explorer/refs.ts'
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
+import type { ActionStep } from '../../../shared/actions/schema.ts'
+import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import { catalogDatabase, isSsisDocumentKind, ssisDocumentName, ssisDocumentSpecs, ssisLimits, type SsisDocumentKind } from '../../../shared/ssis/catalog.ts'
+import { buildSsisCatalogActionScript } from '../../../shared/ssis/environment-script.ts'
 import type { SsisAction, SsisEnvironmentModel, SsisExecuteResult, SsisFolderModel, SsisPackageModel, SsisProjectModel } from '../../../shared/ssis/schema.ts'
 import { alreadyReferenced, referenceName, referenceTree, sameChoice, type ReferenceChoice } from './references'
 import { onUnexpectedError } from '../core/errors'
+import type { ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { initialFrameState, type FrameState } from '../kit/document-frame'
 import type { GridViewState } from '../results/ResultsService'
+import { deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
 import type { ExplorerMenuNode } from '../menus/targets'
 import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
@@ -44,7 +49,23 @@ export interface SsisPropertiesState {
   readonly lists: Map<string, GridViewState>
   /** Project Properties' References editor; idle for the other documents. */
   readonly references: ReferencesEditor
+  /** Inline CRUD, Clone Environment, and Parameter Bindings write state + live Script drawer preview. */
+  readonly catalogEditor?: CatalogWriteEditor
 }
+export interface CatalogWriteNotice {
+  readonly tone: 'success' | 'error'
+  readonly text: string
+  readonly code?: string
+  readonly steps?: readonly ActionStep[]
+}
+export interface CatalogWriteEditor {
+  readonly writing?: { readonly requestId: string; readonly text: string }
+  readonly notice?: CatalogWriteNotice
+  readonly scriptAction?: SsisAction
+  readonly skippedSensitiveNames?: readonly string[]
+  readonly scriptNotice?: string
+}
+export const idleCatalogEditor: CatalogWriteEditor = {}
 export interface SsisPropertiesSnapshot { readonly documents: Readonly<Record<string, SsisPropertiesState>> }
 
 /**
@@ -68,13 +89,16 @@ export const idleReferences: ReferencesEditor = { adding: false, filter: '' }
 /** Why the References section cannot change anything on this connection, or undefined when it can: SSISDB on a box server
  *  refuses a SQL Server login (error 27123); Azure SQL Database (5) and Managed Instance (8) host an Azure-SSIS catalog instead. */
 export const referencesReadOnlyReason = 'Changing references needs Windows authentication on this server (SSISDB refuses SQL Server logins, error 27123).'
+export const catalogWriteReadOnlyReason = 'Changing SSISDB folders, environments, variables, or parameter bindings needs Windows authentication on this server (SSISDB refuses SQL Server logins, error 27123).'
 
 export interface SsisPropertiesServiceOptions extends CustomDocumentTargetOptions {
-  readonly api: Pick<VariaApi, 'describeSsis' | 'cancelSsis' | 'executeSsis'>
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'update'>
+  readonly api: Pick<VariaApi, 'describeSsis' | 'cancelSsis' | 'executeSsis'> & Partial<Pick<VariaApi, 'writeClipboardText'>>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe' | 'update'> & Partial<DeliverScriptDeps['documents']>
+  readonly files?: DeliverScriptDeps['files']
   readonly connections: ExternalStore<readonly LiveConnection[]>
   /** Focuses a document's first control (the app's DOM); tests leave it out. */
   readonly focus?: (id: string) => void
+  readonly notify?: (toast: ToastInput) => void
   readonly newId?: () => string
   readonly now?: () => number
 }
@@ -257,6 +281,102 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     const prior = now.loading ? this.requests.get(id) : undefined
     if (prior) this.cancel([prior])
     void this.describe(id)
+  }
+
+  // --- Folders, Environments, Variables, Clone, and Parameter Bindings ----------------------------------------------------
+
+  /** Why SSISDB catalog writes are read-only on this connection (SQL login on box server; Azure-SSIS IR editions 5 and 8 are allowed). */
+  catalogReadOnly(id: string | undefined): string | undefined {
+    const state = this.get(id), connection = state && this.live(state.connectionId)
+    if (!connection) return undefined
+    const principal = connection.authentication?.principal
+    return principal?.provider === 'sqlserver' && principal.authentication === 'sql' && connection.engineEdition !== 5 && connection.engineEdition !== 8 ? catalogWriteReadOnlyReason : undefined
+  }
+  canWriteCatalog(id: string | undefined): boolean {
+    const state = this.get(id)
+    return !!state && !!state.model && !state.loading && !state.catalogEditor?.writing && !state.gone && !state.disconnected && this.canRefresh(id) && !this.catalogReadOnly(id)
+  }
+  private editCatalog(id: string, change: (editor: CatalogWriteEditor) => CatalogWriteEditor): void {
+    const state = this.get(id)
+    if (state) this.patch(id, { catalogEditor: change(state.catalogEditor ?? idleCatalogEditor) })
+  }
+  setScriptPreview(id: string, action: SsisAction | undefined, skippedSensitiveNames?: readonly string[]): void {
+    const prev = this.get(id)?.catalogEditor ?? idleCatalogEditor
+    const nextSkipped = skippedSensitiveNames?.length ? skippedSensitiveNames : undefined
+    const sameAction = (prev.scriptAction === undefined && action === undefined)
+      || (prev.scriptAction !== undefined && action !== undefined && JSON.stringify(prev.scriptAction) === JSON.stringify(action))
+    const sameSkipped = (prev.skippedSensitiveNames === undefined && nextSkipped === undefined)
+      || (prev.skippedSensitiveNames !== undefined && nextSkipped !== undefined
+        && prev.skippedSensitiveNames.length === nextSkipped.length
+        && prev.skippedSensitiveNames.every((item, idx) => item === nextSkipped[idx]))
+    if (sameAction && sameSkipped) return
+    this.editCatalog(id, editor => ({
+      ...editor,
+      ...action ? { scriptAction: action } : { scriptAction: undefined },
+      ...nextSkipped ? { skippedSensitiveNames: nextSkipped } : { skippedSensitiveNames: undefined },
+      scriptNotice: undefined
+    }))
+  }
+  dismissCatalogNotice(id: string): void {
+    this.editCatalog(id, editor => ({ ...editor, notice: undefined }))
+  }
+  scriptText(id: string): string {
+    const editor = this.get(id)?.catalogEditor
+    if (!editor?.scriptAction) return ''
+    return buildSsisCatalogActionScript(editor.scriptAction, editor.skippedSensitiveNames)
+  }
+  async deliverScript(id: string, destination: ScriptDestination): Promise<void> {
+    const state = this.get(id)
+    const text = this.scriptText(id)
+    if (!state || !text || !this.options.files || !this.options.api.writeClipboardText || !this.options.documents.newQuery) return
+    const safeName = (state.model?.name ?? state.target.name ?? 'SSISDB').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || 'SSISDB'
+    const notice = await deliverScript(
+      { destination, text, database: catalogDatabase, connectionId: state.connectionId, fileName: `SSIS-${safeName}.sql` },
+      { documents: this.options.documents as DeliverScriptDeps['documents'], files: this.options.files, api: { writeClipboardText: this.options.api.writeClipboardText } }
+    )
+    if (this.get(id)) this.editCatalog(id, editor => ({ ...editor, scriptNotice: notice }))
+  }
+  /** Runs one SSISDB write action (folder, environment, variable, clone, parameter binding) through ssis.execute and reports per-step results. */
+  async runCatalogAction(id: string, action: SsisAction, text: string): Promise<SsisExecuteResult | undefined> {
+    const state = this.get(id)
+    if (!state || !this.canWriteCatalog(id)) return undefined
+    const requestId = this.newId()
+    this.editCatalog(id, editor => ({ ...editor, writing: { requestId, text }, notice: undefined }))
+    let result: Awaited<ReturnType<VariaApi['executeSsis']>>
+    try { result = await this.options.api.executeSsis({ connectionId: state.connectionId, requestId, action }) }
+    catch (failure) { result = { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
+    if (this.disposed || this.get(id)?.catalogEditor?.writing?.requestId !== requestId) return undefined
+    const executeResult: SsisExecuteResult | undefined = result.ok ? result.value : undefined
+    const failed = result.ok ? result.value.error : { code: result.code ?? 'BACKEND_ERROR', message: result.error }
+    const steps = executeResult?.steps
+    const deletedSelf = !failed && action.verb === 'deleteEnvironment'
+      && state.kind === 'ssisEnvironment'
+      && state.target.ssisFolder === action.folder
+      && state.target.name === action.environment
+    const notice: CatalogWriteNotice = !failed
+      ? { tone: 'success', text: deletedSelf ? `Deleted environment ${action.folder}\\${action.environment}. Close this tab.` : `${text}: done.`, ...steps?.length ? { steps } : {} }
+      : { tone: 'error', text: failed.message, ...failed.code ? { code: failed.code } : {}, ...steps?.length ? { steps } : {} }
+    this.editCatalog(id, editor => ({
+      ...editor,
+      writing: undefined,
+      notice
+    }))
+    this.options.notify?.({
+      severity: !failed ? 'success' : 'error',
+      key: 'ssis.catalog.action',
+      message: notice.text
+    })
+    if (deletedSelf) {
+      // Do not re-describe the environment we just deleted (that would surface a red NOT_FOUND error).
+      this.patch(id, { gone: true, error: undefined })
+      return executeResult
+    }
+    const now = this.get(id)
+    if (!now || now.gone || !this.live(now.connectionId)) return executeResult
+    const prior = now.loading ? this.requests.get(id) : undefined
+    if (prior) this.cancel([prior])
+    void this.describe(id)
+    return executeResult
   }
 
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }

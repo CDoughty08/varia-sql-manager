@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { ObjectRef } from '../explorer/refs.ts'
 import { objectRefSchema } from '../explorer/schema.ts'
 import {
-  catalogPropertyValueChars, describeTargets, describeViews, loggingLevels, messageTypes, operationKinds, operationStatuses, ssisActions, ssisLimits, ssisParameterDataTypes, writableCatalogProperties, type OperationKind, type SsisActionVerb, type SsisDescribeView, type SsisErrorCode, type SsisFeature
+  catalogPropertyValueChars, describeTargets, describeViews, loggingLevels, messageTypes, operationKinds, operationStatuses, ssisActions, ssisEnvironmentVariableDataTypes, ssisEnvironmentVariableProperties, ssisLimits, ssisParameterDataTypes, writableCatalogProperties, type OperationKind, type SsisActionVerb, type SsisDescribeView, type SsisEnvironmentVariableDataType, type SsisEnvironmentVariableProperty, type SsisErrorCode, type SsisFeature, type SsisParameterDataType
 } from './catalog.ts'
 import type { ActionStep } from '../actions/schema.ts'
 import { catalogPropertyAccepts } from './catalog-properties.ts'
@@ -64,8 +64,114 @@ export interface SsisExecutePackage {
   readonly parameters: readonly SsisExecuteParameter[]
   readonly propertyOverrides: readonly SsisPropertyOverride[]
 }
-/** What ssis.execute runs, by verb (src/shared/ssis/catalog.ts `ssisActions`); later verbs join the union. */
-export type SsisAction = SsisStopOperation | SsisCreateCatalog | SsisConfigureCatalog | SsisAddReference | SsisRemoveReference | SsisExecutePackage
+/** Create Folder: catalog.create_folder. */
+export interface SsisCreateFolder { readonly verb: 'createFolder'; readonly folder: string }
+/** Create Environment: catalog.create_environment. */
+export interface SsisCreateEnvironment { readonly verb: 'createEnvironment'; readonly folder: string; readonly environment: string; readonly description?: string }
+/** Delete Environment: catalog.delete_environment. */
+export interface SsisDeleteEnvironment { readonly verb: 'deleteEnvironment'; readonly folder: string; readonly environment: string }
+/** Create Environment Variable: catalog.create_environment_variable. Sensitive values are zeroed on the wire and never logged. */
+export interface SsisCreateEnvironmentVariable {
+  readonly verb: 'createEnvironmentVariable'
+  readonly folder: string
+  readonly environment: string
+  readonly variableName: string
+  readonly dataType: SsisEnvironmentVariableDataType
+  readonly sensitive: boolean
+  readonly value: string
+  readonly description?: string
+}
+/** Set Environment Variable Value: catalog.set_environment_variable_value. */
+export interface SsisSetEnvironmentVariableValue {
+  readonly verb: 'setEnvironmentVariableValue'
+  readonly folder: string
+  readonly environment: string
+  readonly variableName: string
+  readonly dataType: SsisEnvironmentVariableDataType
+  readonly value: string
+  readonly sensitive?: boolean
+}
+/** Set Environment Variable Property: catalog.set_environment_variable_property ('Description' only). */
+export interface SsisSetEnvironmentVariableProperty {
+  readonly verb: 'setEnvironmentVariableProperty'
+  readonly folder: string
+  readonly environment: string
+  readonly variableName: string
+  readonly propertyName: SsisEnvironmentVariableProperty
+  readonly propertyValue: string
+}
+/** Set Environment Variable Protection: catalog.set_environment_variable_protection (@sensitive bit). */
+export interface SsisSetEnvironmentVariableProtection {
+  readonly verb: 'setEnvironmentVariableProtection'
+  readonly folder: string
+  readonly environment: string
+  readonly variableName: string
+  readonly sensitive: boolean
+}
+/** Delete Environment Variable: catalog.delete_environment_variable. */
+export interface SsisDeleteEnvironmentVariable {
+  readonly verb: 'deleteEnvironmentVariable'
+  readonly folder: string
+  readonly environment: string
+  readonly variableName: string
+}
+/** One variable copied by Clone Environment. */
+export interface SsisCloneEnvironmentVariable {
+  readonly name: string
+  readonly dataType: SsisEnvironmentVariableDataType
+  readonly sensitive: boolean
+  readonly value: string
+  readonly description?: string
+}
+/** Clone Environment: creates a target environment and copies selected variables one step at a time (no outer transaction). */
+export interface SsisCloneEnvironment {
+  readonly verb: 'cloneEnvironment'
+  readonly targetFolder: string
+  readonly targetEnvironment: string
+  readonly description?: string
+  readonly variables: readonly SsisCloneEnvironmentVariable[]
+}
+/** Set Object Parameter Value: binds a project (20) or package (30) parameter to a literal ('V') or referenced variable ('R'). */
+export interface SsisSetObjectParameterValue {
+  readonly verb: 'setObjectParameterValue'
+  readonly objectType: 20 | 30
+  readonly folder: string
+  readonly project: string
+  readonly package?: string
+  readonly parameterName: string
+  readonly dataType: SsisParameterDataType
+  readonly valueType: 'V' | 'R'
+  readonly value: string
+  readonly sensitive?: boolean
+}
+/** Clear Object Parameter Value: resets a project (20) or package (30) parameter back to its design default. */
+export interface SsisClearObjectParameterValue {
+  readonly verb: 'clearObjectParameterValue'
+  readonly objectType: 20 | 30
+  readonly folder: string
+  readonly project: string
+  readonly package?: string
+  readonly parameterName: string
+}
+/** What ssis.execute runs, by verb (src/shared/ssis/catalog.ts `ssisActions`). */
+export type SsisAction =
+  | SsisStopOperation
+  | SsisCreateCatalog
+  | SsisConfigureCatalog
+  | SsisAddReference
+  | SsisRemoveReference
+  | SsisExecutePackage
+  | SsisCreateFolder
+  | SsisCreateEnvironment
+  | SsisDeleteEnvironment
+  | SsisCreateEnvironmentVariable
+  | SsisSetEnvironmentVariableValue
+  | SsisSetEnvironmentVariableProperty
+  | SsisSetEnvironmentVariableProtection
+  | SsisDeleteEnvironmentVariable
+  | SsisCloneEnvironment
+  | SsisSetObjectParameterValue
+  | SsisClearObjectParameterValue
 /** `revision` is a describe's, for a verb that changes what a document showed (`ssisActions[verb].revision`); others refuse it. */
 export interface SsisExecuteRequest { readonly connectionId: string; readonly requestId: string; readonly action: SsisAction; readonly revision?: string }
 
@@ -123,6 +229,81 @@ const ssisExecutePackageSchema = z.object({
     seenParams.add(key)
   }
 }) satisfies z.ZodType<SsisExecutePackage>
+const optionalDescription = boundedText(ssisLimits.description).optional()
+const packageNameField = z.string().min(1).refine(value => value.length <= ssisLimits.packageName, `At most ${ssisLimits.packageName} UTF-16 code units.`).refine(value => !value.includes('\0'), 'A package name cannot contain a NUL character.')
+const ssisCloneVariableSchema = z.object({
+  name: catalogName.refine(wellFormed, 'Invalid variable name.'),
+  dataType: z.enum(ssisEnvironmentVariableDataTypes),
+  sensitive: z.boolean(),
+  value: boundedText(ssisLimits.value),
+  description: optionalDescription
+}).strict() satisfies z.ZodType<SsisCloneEnvironmentVariable>
+const ssisCloneEnvironmentSchema = z.object({
+  verb: z.literal('cloneEnvironment'),
+  targetFolder: catalogName,
+  targetEnvironment: catalogName,
+  description: optionalDescription,
+  variables: z.array(ssisCloneVariableSchema).max(ssisLimits.cloneVariables)
+}).strict().superRefine((value, ctx) => {
+  const seen = new Set<string>()
+  for (const variable of value.variables) {
+    const key = variable.name.toLowerCase()
+    if (seen.has(key)) { ctx.addIssue({ code: 'custom', path: ['variables'], message: `Duplicate variable: ${variable.name}.` }); break }
+    seen.add(key)
+  }
+}) satisfies z.ZodType<SsisCloneEnvironment>
+const ssisSetEnvironmentVariablePropertySchema = z.object({
+  verb: z.literal('setEnvironmentVariableProperty'),
+  folder: catalogName,
+  environment: catalogName,
+  variableName: catalogName.refine(wellFormed, 'Invalid variable name.'),
+  propertyName: z.enum(ssisEnvironmentVariableProperties),
+  propertyValue: boundedText(ssisLimits.description)
+}).strict() satisfies z.ZodType<SsisSetEnvironmentVariableProperty>
+const ssisSetEnvironmentVariableProtectionSchema = z.object({
+  verb: z.literal('setEnvironmentVariableProtection'),
+  folder: catalogName,
+  environment: catalogName,
+  variableName: catalogName.refine(wellFormed, 'Invalid variable name.'),
+  sensitive: z.boolean()
+}).strict() satisfies z.ZodType<SsisSetEnvironmentVariableProtection>
+const ssisSetObjectParameterValueSchema = z.object({
+  verb: z.literal('setObjectParameterValue'),
+  objectType: z.union([z.literal(20), z.literal(30)]),
+  folder: catalogName,
+  project: catalogName,
+  package: packageNameField.optional(),
+  parameterName: catalogName.refine(wellFormed, 'Invalid parameter name.'),
+  dataType: z.enum(ssisParameterDataTypes),
+  valueType: z.enum(['V', 'R']),
+  value: boundedText(ssisLimits.value),
+  sensitive: z.boolean().optional()
+}).strict().superRefine((value, ctx) => {
+  if (value.objectType === 30 && value.package === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['package'], message: 'Package parameter binding requires a package name.' })
+  }
+  if (value.objectType === 20 && value.package !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['package'], message: 'Project parameter binding takes no package name.' })
+  }
+  if (value.valueType === 'R' && (value.value.length === 0 || value.value.length > ssisLimits.name)) {
+    ctx.addIssue({ code: 'custom', path: ['value'], message: 'Referenced environment variable name must be 1 to 128 characters.' })
+  }
+}) satisfies z.ZodType<SsisSetObjectParameterValue>
+const ssisClearObjectParameterValueSchema = z.object({
+  verb: z.literal('clearObjectParameterValue'),
+  objectType: z.union([z.literal(20), z.literal(30)]),
+  folder: catalogName,
+  project: catalogName,
+  package: packageNameField.optional(),
+  parameterName: catalogName.refine(wellFormed, 'Invalid parameter name.')
+}).strict().superRefine((value, ctx) => {
+  if (value.objectType === 30 && value.package === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['package'], message: 'Clearing a package parameter requires a package name.' })
+  }
+  if (value.objectType === 20 && value.package !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['package'], message: 'Clearing a project parameter takes no package name.' })
+  }
+}) satisfies z.ZodType<SsisClearObjectParameterValue>
 export const ssisActionSchema = z.discriminatedUnion('verb', [
   z.object({ verb: z.literal('stopOperation'), operationId }).strict(),
   z.object({ verb: z.literal('createCatalog'), password: catalogPassword, enableClr: z.boolean(), startupProcedure: z.boolean() }).strict(),
@@ -135,7 +316,40 @@ export const ssisActionSchema = z.discriminatedUnion('verb', [
   z.object({ verb: z.literal('addReference'), folder: catalogName, project: catalogName, type: z.enum(['R', 'A']), environmentFolder: catalogName, environment: catalogName }).strict()
     .refine(action => action.type === 'A' || action.environmentFolder === action.folder, { path: ['environmentFolder'], message: 'A relative reference is to an environment in the project\'s own folder.' }),
   z.object({ verb: z.literal('removeReference'), folder: catalogName, project: catalogName, referenceId: operationId }).strict(),
-  ssisExecutePackageSchema
+  ssisExecutePackageSchema,
+  z.object({ verb: z.literal('createFolder'), folder: catalogName }).strict(),
+  z.object({ verb: z.literal('createEnvironment'), folder: catalogName, environment: catalogName, description: optionalDescription }).strict(),
+  z.object({ verb: z.literal('deleteEnvironment'), folder: catalogName, environment: catalogName }).strict(),
+  z.object({
+    verb: z.literal('createEnvironmentVariable'),
+    folder: catalogName,
+    environment: catalogName,
+    variableName: catalogName.refine(wellFormed, 'Invalid variable name.'),
+    dataType: z.enum(ssisEnvironmentVariableDataTypes),
+    sensitive: z.boolean(),
+    value: boundedText(ssisLimits.value),
+    description: optionalDescription
+  }).strict(),
+  z.object({
+    verb: z.literal('setEnvironmentVariableValue'),
+    folder: catalogName,
+    environment: catalogName,
+    variableName: catalogName.refine(wellFormed, 'Invalid variable name.'),
+    dataType: z.enum(ssisEnvironmentVariableDataTypes),
+    value: boundedText(ssisLimits.value),
+    sensitive: z.boolean().optional()
+  }).strict(),
+  ssisSetEnvironmentVariablePropertySchema,
+  ssisSetEnvironmentVariableProtectionSchema,
+  z.object({
+    verb: z.literal('deleteEnvironmentVariable'),
+    folder: catalogName,
+    environment: catalogName,
+    variableName: catalogName.refine(wellFormed, 'Invalid variable name.')
+  }).strict(),
+  ssisCloneEnvironmentSchema,
+  ssisSetObjectParameterValueSchema,
+  ssisClearObjectParameterValueSchema
 ]) satisfies z.ZodType<SsisAction>
 export const ssisExecuteSchema = z.object({
   connectionId: z.uuid(), requestId: z.uuid(), action: ssisActionSchema, revision: z.string().length(ssisLimits.revision).regex(/^[0-9a-f]+$/).optional()

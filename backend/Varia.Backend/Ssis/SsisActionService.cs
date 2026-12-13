@@ -68,8 +68,7 @@ internal sealed class SsisActionService : IDisposable
         {
             case "stopOperation":
                 if (action.OperationId is not (>= 1 and <= MaxSafeInteger)) throw Invalid("operationId.");
-                if (action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null || HasReferenceMembers(action) || HasExecuteOnlyFields(action) || action.Properties is not null)
-                    throw Invalid("Stop Operation takes only an operationId.");
+                RejectUnexpectedFields(action, "Stop Operation", operationId: true);
                 break;
             case "addReference":
                 Name(action.Folder, "folder");
@@ -79,16 +78,13 @@ internal sealed class SsisActionService : IDisposable
                 if (action.Type is not ("R" or "A")) throw Invalid("type.");
                 // A relative reference is to an environment in the project's own folder; the catalog looks for it there.
                 if (action.Type == "R" && !string.Equals(action.EnvironmentFolder, action.Folder, StringComparison.Ordinal)) throw Invalid("A relative reference is to an environment in the project's own folder.");
-                if (action.ReferenceId is not null || action.Properties is not null || action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null || HasExecuteOnlyFields(action))
-                    throw Invalid("Add Reference takes a folder, project, type, environmentFolder and environment.");
+                RejectUnexpectedFields(action, "Add Reference", folder: true, project: true, type: true, environmentFolder: true, environment: true);
                 break;
             case "removeReference":
                 Name(action.Folder, "folder");
                 Name(action.Project, "project");
                 if (action.ReferenceId is not (>= 1 and <= MaxSafeInteger)) throw Invalid("referenceId.");
-                if (action.Properties is not null || action.Type is not null || action.EnvironmentFolder is not null || action.Environment is not null || action.OperationId is not null || action.Password is not null
-                    || action.EnableClr is not null || action.StartupProcedure is not null || HasExecuteOnlyFields(action))
-                    throw Invalid("Remove Reference takes a folder, project and referenceId.");
+                RejectUnexpectedFields(action, "Remove Reference", folder: true, project: true, referenceId: true);
                 break;
             case "createCatalog":
                 // The password's length and characters only: SQL Server's own policy decides the rest, and nothing echoes it. A lone
@@ -96,8 +92,7 @@ internal sealed class SsisActionService : IDisposable
                 if (action.Password is not { Length: > 0 } password || password.Length > catalog.Limit("catalogPassword") || password.Contains('\0') || !SsisCreate.WellFormed(password))
                     throw Invalid("password.");
                 if (action.EnableClr is null || action.StartupProcedure is null) throw Invalid("Create Catalog needs enableClr and startupProcedure.");
-                if (action.OperationId is not null || HasReferenceMembers(action) || HasExecuteOnlyFields(action)) throw Invalid("Create Catalog takes no other verb's fields.");
-                if (action.Properties is not null) throw Invalid("Create Catalog takes no properties.");
+                RejectUnexpectedFields(action, "Create Catalog", password: true, enableClr: true, startupProcedure: true);
                 break;
             case "configureCatalog":
                 ValidateProperties(action);
@@ -106,6 +101,72 @@ internal sealed class SsisActionService : IDisposable
                 break;
             case "executePackage":
                 ValidateExecutePackage(action);
+                break;
+            case "createFolder":
+                Name(action.Folder, "folder");
+                RejectUnexpectedFields(action, "Create Folder", folder: true);
+                break;
+            case "createEnvironment":
+                Name(action.Folder, "folder");
+                Name(action.Environment, "environment");
+                OptionalDescription(action.Description);
+                RejectUnexpectedFields(action, "Create Environment", folder: true, environment: true, description: true);
+                break;
+            case "deleteEnvironment":
+                Name(action.Folder, "folder");
+                Name(action.Environment, "environment");
+                RejectUnexpectedFields(action, "Delete Environment", folder: true, environment: true);
+                break;
+            case "createEnvironmentVariable":
+                Name(action.Folder, "folder");
+                Name(action.Environment, "environment");
+                WellFormedName(action.VariableName, "variableName");
+                if (string.IsNullOrEmpty(action.DataType) || !ValidEnvironmentVariableDataTypes.Contains(action.DataType)) throw Invalid("dataType.");
+                if (action.Sensitive is null) throw Invalid("sensitive.");
+                BoundedValue(action.Value, "value");
+                OptionalDescription(action.Description);
+                RejectUnexpectedFields(action, "Create Environment Variable", folder: true, environment: true, variableName: true, dataType: true, sensitive: true, value: true, description: true);
+                ConvertVariant(action.DataType, action.Value!, action.VariableName);
+                break;
+            case "setEnvironmentVariableValue":
+                Name(action.Folder, "folder");
+                Name(action.Environment, "environment");
+                WellFormedName(action.VariableName, "variableName");
+                if (string.IsNullOrEmpty(action.DataType) || !ValidEnvironmentVariableDataTypes.Contains(action.DataType)) throw Invalid("dataType.");
+                BoundedValue(action.Value, "value");
+                RejectUnexpectedFields(action, "Set Environment Variable Value", folder: true, environment: true, variableName: true, dataType: true, value: true, sensitive: true);
+                ConvertVariant(action.DataType, action.Value!, action.VariableName);
+                break;
+            case "setEnvironmentVariableProperty":
+                Name(action.Folder, "folder");
+                Name(action.Environment, "environment");
+                WellFormedName(action.VariableName, "variableName");
+                if (action.PropertyName is not "Description") throw Invalid("propertyName.");
+                if (action.PropertyValue is null || action.PropertyValue.Length > catalog.Limit("description") || action.PropertyValue.Contains('\0') || !SsisCreate.WellFormed(action.PropertyValue))
+                    throw Invalid("propertyValue.");
+                RejectUnexpectedFields(action, "Set Environment Variable Property", folder: true, environment: true, variableName: true, propertyName: true, propertyValue: true);
+                break;
+            case "setEnvironmentVariableProtection":
+                Name(action.Folder, "folder");
+                Name(action.Environment, "environment");
+                WellFormedName(action.VariableName, "variableName");
+                if (action.Sensitive is null) throw Invalid("sensitive.");
+                RejectUnexpectedFields(action, "Set Environment Variable Protection", folder: true, environment: true, variableName: true, sensitive: true);
+                break;
+            case "deleteEnvironmentVariable":
+                Name(action.Folder, "folder");
+                Name(action.Environment, "environment");
+                WellFormedName(action.VariableName, "variableName");
+                RejectUnexpectedFields(action, "Delete Environment Variable", folder: true, environment: true, variableName: true);
+                break;
+            case "cloneEnvironment":
+                ValidateCloneEnvironment(action);
+                break;
+            case "setObjectParameterValue":
+                ValidateSetObjectParameterValue(action);
+                break;
+            case "clearObjectParameterValue":
+                ValidateClearObjectParameterValue(action);
                 break;
             default:
                 throw Invalid("verb.");
@@ -119,8 +180,7 @@ internal sealed class SsisActionService : IDisposable
     /// held to the property's editor (SsisCatalogProperty.Accepts).</summary>
     private void ValidateProperties(SsisActionDto action)
     {
-        if (action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null || HasReferenceMembers(action) || HasExecuteOnlyFields(action))
-            throw Invalid("Configure Catalog takes only properties.");
+        RejectUnexpectedFields(action, "Configure Catalog", properties: true);
         var writable = catalog.CatalogProperties.Count(property => property.Writable);
         if (action.Properties is not { Count: > 0 } properties || properties.Count > writable) throw Invalid("properties.");
         if (properties.Select(item => item?.Name).Distinct(StringComparer.Ordinal).Count() != properties.Count) throw Invalid("each property may be named once.");
@@ -131,13 +191,126 @@ internal sealed class SsisActionService : IDisposable
         }
     }
 
-    private static bool HasReferenceMembers(SsisActionDto action) =>
-        action.Folder is not null || action.Project is not null || action.Type is not null || action.EnvironmentFolder is not null || action.Environment is not null || action.ReferenceId is not null;
+    private static void RejectUnexpectedFields(SsisActionDto action, string verbName,
+        bool operationId = false, bool password = false, bool enableClr = false, bool startupProcedure = false,
+        bool folder = false, bool project = false, bool type = false, bool environmentFolder = false, bool environment = false,
+        bool referenceId = false, bool properties = false, bool package = false, bool executeFlags = false,
+        bool description = false, bool variableName = false, bool dataType = false, bool sensitive = false,
+        bool value = false, bool propertyName = false, bool propertyValue = false, bool targetFolder = false,
+        bool targetEnvironment = false, bool variables = false, bool objectType = false, bool parameterName = false,
+        bool valueType = false)
+    {
+        var unexpected =
+            (!operationId && action.OperationId is not null)
+            || (!password && action.Password is not null)
+            || (!enableClr && action.EnableClr is not null)
+            || (!startupProcedure && action.StartupProcedure is not null)
+            || (!folder && action.Folder is not null)
+            || (!project && action.Project is not null)
+            || (!type && action.Type is not null)
+            || (!environmentFolder && action.EnvironmentFolder is not null)
+            || (!environment && action.Environment is not null)
+            || (!referenceId && action.ReferenceId is not null)
+            || (!properties && action.Properties is not null)
+            || (!package && action.Package is not null)
+            || (!executeFlags && HasExecuteOnlyFields(action))
+            || (!description && action.Description is not null)
+            || (!variableName && action.VariableName is not null)
+            || (!dataType && action.DataType is not null)
+            || (!sensitive && action.Sensitive is not null)
+            || (!value && action.Value is not null)
+            || (!propertyName && action.PropertyName is not null)
+            || (!propertyValue && action.PropertyValue is not null)
+            || (!targetFolder && action.TargetFolder is not null)
+            || (!targetEnvironment && action.TargetEnvironment is not null)
+            || (!variables && action.Variables is not null)
+            || (!objectType && action.ObjectType is not null)
+            || (!parameterName && action.ParameterName is not null)
+            || (!valueType && action.ValueType is not null);
+        if (unexpected) throw Invalid(verbName + " takes no other verb's fields.");
+    }
 
     /// <summary>A folder, project or environment name: sysname, no NUL (SQL Server would read it cut there).</summary>
     private void Name(string? value, string member)
     {
         if (value is not { Length: > 0 } || value.Length > catalog.Limit("name") || value.Contains('\0')) throw Invalid(member + ".");
+    }
+
+    private void WellFormedName(string? value, string member)
+    {
+        Name(value, member);
+        if (!SsisCreate.WellFormed(value!)) throw Invalid(member + ".");
+    }
+
+    private void OptionalDescription(string? description)
+    {
+        if (description is not null && (description.Length > catalog.Limit("description") || description.Contains('\0') || !SsisCreate.WellFormed(description)))
+            throw Invalid("description.");
+    }
+
+    private void BoundedValue(string? value, string member)
+    {
+        if (value is null || value.Length > catalog.Limit("value") || value.Contains('\0') || !SsisCreate.WellFormed(value))
+            throw Invalid(member + ".");
+    }
+
+    private void ValidateCloneEnvironment(SsisActionDto action)
+    {
+        RejectUnexpectedFields(action, "Clone Environment", targetFolder: true, targetEnvironment: true, description: true, variables: true);
+        Name(action.TargetFolder, "targetFolder");
+        Name(action.TargetEnvironment, "targetEnvironment");
+        OptionalDescription(action.Description);
+        if (action.Variables is null || action.Variables.Count > catalog.Limit("cloneVariables")) throw Invalid("variables.");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var v in action.Variables)
+        {
+            if (v is null) throw Invalid("variables.");
+            WellFormedName(v.Name, "variable name");
+            if (string.IsNullOrEmpty(v.DataType) || !ValidEnvironmentVariableDataTypes.Contains(v.DataType)) throw Invalid("variable dataType.");
+            BoundedValue(v.Value, "variable value");
+            OptionalDescription(v.Description);
+            if (!seen.Add(v.Name)) throw Invalid("duplicate variable.");
+            ConvertVariant(v.DataType, v.Value, v.Name);
+        }
+    }
+
+    private void ValidateSetObjectParameterValue(SsisActionDto action)
+    {
+        RejectUnexpectedFields(action, "Set Parameter Value", objectType: true, folder: true, project: true, package: true, parameterName: true, dataType: true, valueType: true, value: true, sensitive: true);
+        if (action.ObjectType is not (20 or 30)) throw Invalid("objectType.");
+        Name(action.Folder, "folder");
+        Name(action.Project, "project");
+        if (action.ObjectType == 30)
+        {
+            if (string.IsNullOrEmpty(action.Package) || action.Package.Length > catalog.Limit("packageName") || action.Package.Contains('\0')) throw Invalid("package.");
+        }
+        else if (action.Package is not null) throw Invalid("package.");
+        WellFormedName(action.ParameterName, "parameterName");
+        if (string.IsNullOrEmpty(action.DataType) || !ValidDataTypes.Contains(action.DataType)) throw Invalid("dataType.");
+        if (action.ValueType is not ("V" or "R")) throw Invalid("valueType.");
+        BoundedValue(action.Value, "value");
+        if (action.ValueType == "R")
+        {
+            if (action.Value!.Length == 0 || action.Value.Length > catalog.Limit("name")) throw Invalid("referenced variable name.");
+        }
+        else
+        {
+            ConvertVariant(action.DataType, action.Value!, action.ParameterName);
+        }
+    }
+
+    private void ValidateClearObjectParameterValue(SsisActionDto action)
+    {
+        RejectUnexpectedFields(action, "Clear Parameter Value", objectType: true, folder: true, project: true, package: true, parameterName: true);
+        if (action.ObjectType is not (20 or 30)) throw Invalid("objectType.");
+        Name(action.Folder, "folder");
+        Name(action.Project, "project");
+        if (action.ObjectType == 30)
+        {
+            if (string.IsNullOrEmpty(action.Package) || action.Package.Length > catalog.Limit("packageName") || action.Package.Contains('\0')) throw Invalid("package.");
+        }
+        else if (action.Package is not null) throw Invalid("package.");
+        WellFormedName(action.ParameterName, "parameterName");
     }
 
     public async Task<SsisExecuteResult> ExecuteAsync(SsisExecuteArgs args, CancellationToken token)
@@ -296,6 +469,17 @@ internal sealed class SsisActionService : IDisposable
                             "configureCatalog" => await ConfigureCatalogAsync(connection, args.Action.Properties!, args.Revision!, spec, token),
                             "addReference" or "removeReference" => await ReferenceAsync(connection, args.Action, spec, token),
                             "executePackage" => await ExecutePackageAsync(connection, args.Action, spec, token),
+                            "createFolder" => await CreateFolderAsync(connection, args.Action, spec, token),
+                            "createEnvironment" => await CreateEnvironmentAsync(connection, args.Action, spec, token),
+                            "deleteEnvironment" => await DeleteEnvironmentAsync(connection, args.Action, spec, token),
+                            "createEnvironmentVariable" => await CreateEnvironmentVariableAsync(connection, args.Action, spec, token),
+                            "setEnvironmentVariableValue" => await SetEnvironmentVariableValueAsync(connection, args.Action, spec, token),
+                            "setEnvironmentVariableProperty" => await SetEnvironmentVariablePropertyAsync(connection, args.Action, spec, token),
+                            "setEnvironmentVariableProtection" => await SetEnvironmentVariableProtectionAsync(connection, args.Action, spec, token),
+                            "deleteEnvironmentVariable" => await DeleteEnvironmentVariableAsync(connection, args.Action, spec, token),
+                            "cloneEnvironment" => await CloneEnvironmentAsync(connection, args.Action, spec, token),
+                            "setObjectParameterValue" => await SetObjectParameterValueAsync(connection, args.Action, spec, token),
+                            "clearObjectParameterValue" => await ClearObjectParameterValueAsync(connection, args.Action, spec, token),
                             _ => throw new InvalidOperationException("Unknown SSIS verb.")
                         };
                     }
@@ -326,6 +510,17 @@ internal sealed class SsisActionService : IDisposable
         "addReference" => "add the environment reference",
         "removeReference" => "remove the environment reference",
         "executePackage" => "execute the package",
+        "createFolder" => "create the folder",
+        "createEnvironment" => "create the environment",
+        "deleteEnvironment" => "delete the environment",
+        "createEnvironmentVariable" => "create the environment variable",
+        "setEnvironmentVariableValue" => "set the environment variable value",
+        "setEnvironmentVariableProperty" => "update the environment variable property",
+        "setEnvironmentVariableProtection" => "update the environment variable sensitivity",
+        "deleteEnvironmentVariable" => "delete the environment variable",
+        "cloneEnvironment" => "clone the environment",
+        "setObjectParameterValue" => "set the parameter value",
+        "clearObjectParameterValue" => "clear the parameter value",
         _ => action.Verb
     };
 
@@ -334,17 +529,21 @@ internal sealed class SsisActionService : IDisposable
         "Boolean", "Byte", "SByte", "Int16", "Int32", "Int64", "UInt32", "UInt64", "Single", "Double", "Decimal", "DateTime", "String"
     };
 
+    // SSISDB catalog.create_environment_variable does not support SByte (12 types only).
+    private static readonly HashSet<string> ValidEnvironmentVariableDataTypes = new(StringComparer.Ordinal)
+    {
+        "Boolean", "Byte", "Int16", "Int32", "Int64", "UInt32", "UInt64", "Single", "Double", "Decimal", "DateTime", "String"
+    };
+
     private static bool HasExecuteOnlyFields(SsisActionDto action) =>
-        action.Package is not null || action.Use32bit is not null
+        action.Use32bit is not null
         || action.RunInScaleOut is not null || action.UseAnyWorker is not null || action.RetryCount is not null || action.LoggingLevel is not null
         || action.CustomizedLoggingLevel is not null || action.DumpOnError is not null || action.DumpOnEvent is not null || action.DumpEventCode is not null
         || action.Parameters is not null || action.PropertyOverrides is not null;
 
     private void ValidateExecutePackage(SsisActionDto action)
     {
-        if (action.OperationId is not null || action.Password is not null || action.EnableClr is not null || action.StartupProcedure is not null
-            || action.Type is not null || action.EnvironmentFolder is not null || action.Environment is not null || action.Properties is not null)
-            throw Invalid("Execute Package takes no other verb's fields.");
+        RejectUnexpectedFields(action, "Execute Package", folder: true, project: true, package: true, referenceId: true, executeFlags: true);
         Name(action.Folder, "folder");
         Name(action.Project, "project");
         if (string.IsNullOrEmpty(action.Package) || action.Package.Length > catalog.Limit("packageName") || action.Package.Contains('\0')) throw Invalid("package.");
@@ -406,7 +605,8 @@ internal sealed class SsisActionService : IDisposable
                 && dt >= SqlDateTime.MinValue.Value && dt <= SqlDateTime.MaxValue.Value
                 ? dt
                 : throw BadVariant("DateTime", name),
-            _ => value
+            "String" => value,
+            _ => throw BadVariant(dataType, name)
         };
     }
 
@@ -830,6 +1030,249 @@ internal sealed class SsisActionService : IDisposable
         27194 => Error("PERMISSION_DENIED", "You need Modify permission on project " + ScriptingErrors.Display(action.Project ?? "") + " to change its references."),
         _ => null
     };
+
+    // --- Folders, Environments, Variables, Clone, and Parameter Bindings ----------------------------------------------------
+
+    internal SsisError? CatalogWriteError(SsisActionDto action, int number, string? activeVariableName = null)
+    {
+        var folder = action.TargetFolder ?? action.Folder ?? "";
+        var environment = action.TargetEnvironment ?? action.Environment ?? "";
+        var variable = activeVariableName ?? action.VariableName ?? "";
+        return number switch
+        {
+            27190 => Error("ALREADY_EXISTS", "Folder " + ScriptingErrors.Display(folder) + " already exists."),
+            27181 => Error("ALREADY_EXISTS", "Environment " + ScriptingErrors.Display(environment) + " already exists in folder " + ScriptingErrors.Display(folder) + "."),
+            27166 => Error("ALREADY_EXISTS", "Variable " + ScriptingErrors.Display(variable) + " already exists in environment " + ScriptingErrors.Display(environment) + "."),
+            27182 => Error("NOT_FOUND", "Environment " + ScriptingErrors.Display(environment) + " does not exist in folder " + ScriptingErrors.Display(folder) + ", or you do not have permission to change it."),
+            27183 or 27184 => Error("NOT_FOUND", "Folder " + ScriptingErrors.Display(folder) + " does not exist, or you do not have permission to change it."),
+            27176 => Error("NOT_FOUND", "Variable " + ScriptingErrors.Display(variable) + " does not exist in environment " + ScriptingErrors.Display(environment) + "."),
+            27109 => Error("NOT_FOUND", "Project " + ScriptingErrors.Display(action.Project ?? "") + " does not exist in folder " + ScriptingErrors.Display(folder) + ", or you do not have Modify permission on it."),
+            27194 => Error("PERMISSION_DENIED", "You do not have permission to " + Doing(action) + "."),
+            _ => null
+        };
+    }
+
+    private async Task<SsisExecuteResult> CreateFolderAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = template;
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+            await cmd.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(CatalogWriteError(action, error.Number)), Doing(action), "", token);
+    }
+
+    private async Task<SsisExecuteResult> CreateEnvironmentAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = template;
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+            cmd.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Environment });
+            cmd.Parameters.Add(new SqlParameter("@environment_description", SqlDbType.NVarChar, catalog.Limit("description")) { Value = (object?)action.Description ?? DBNull.Value });
+            await cmd.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(CatalogWriteError(action, error.Number)), Doing(action), "", token);
+    }
+
+    private async Task<SsisExecuteResult> DeleteEnvironmentAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = template;
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+            cmd.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Environment });
+            await cmd.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(CatalogWriteError(action, error.Number)), Doing(action), "", token);
+    }
+
+    private async Task<SsisExecuteResult> CreateEnvironmentVariableAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        var typedValue = ConvertVariant(action.DataType!, action.Value!, action.VariableName);
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = template;
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+            cmd.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Environment });
+            cmd.Parameters.Add(new SqlParameter("@variable_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.VariableName });
+            cmd.Parameters.Add(new SqlParameter("@data_type", SqlDbType.NVarChar, 128) { Value = action.DataType });
+            cmd.Parameters.Add(new SqlParameter("@sensitive", SqlDbType.Bit) { Value = action.Sensitive!.Value });
+            cmd.Parameters.Add(new SqlParameter("@value", SqlDbType.Variant) { Value = typedValue });
+            cmd.Parameters.Add(new SqlParameter("@description", SqlDbType.NVarChar, catalog.Limit("description")) { Value = (object?)action.Description ?? DBNull.Value });
+            await cmd.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(CatalogWriteError(action, error.Number)), Doing(action), "", token);
+    }
+
+    private async Task<SsisExecuteResult> SetEnvironmentVariableValueAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        var typedValue = ConvertVariant(action.DataType!, action.Value!, action.VariableName);
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = template;
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+            cmd.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Environment });
+            cmd.Parameters.Add(new SqlParameter("@variable_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.VariableName });
+            cmd.Parameters.Add(new SqlParameter("@value", SqlDbType.Variant) { Value = typedValue });
+            await cmd.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(CatalogWriteError(action, error.Number)), Doing(action), "", token);
+    }
+
+    private async Task<SsisExecuteResult> SetEnvironmentVariablePropertyAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = template;
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+            cmd.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Environment });
+            cmd.Parameters.Add(new SqlParameter("@variable_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.VariableName });
+            cmd.Parameters.Add(new SqlParameter("@property_name", SqlDbType.NVarChar, 128) { Value = action.PropertyName });
+            cmd.Parameters.Add(new SqlParameter("@property_value", SqlDbType.NVarChar, catalog.Limit("description")) { Value = action.PropertyValue });
+            await cmd.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(CatalogWriteError(action, error.Number)), Doing(action), "", token);
+    }
+
+    private async Task<SsisExecuteResult> SetEnvironmentVariableProtectionAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = template;
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+            cmd.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Environment });
+            cmd.Parameters.Add(new SqlParameter("@variable_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.VariableName });
+            cmd.Parameters.Add(new SqlParameter("@sensitive", SqlDbType.Bit) { Value = action.Sensitive!.Value });
+            await cmd.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(CatalogWriteError(action, error.Number)), Doing(action), "", token);
+    }
+
+    private async Task<SsisExecuteResult> DeleteEnvironmentVariableAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = template;
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+            cmd.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Environment });
+            cmd.Parameters.Add(new SqlParameter("@variable_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.VariableName });
+            await cmd.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(CatalogWriteError(action, error.Number)), Doing(action), "", token);
+    }
+
+    private async Task<SsisExecuteResult> CloneEnvironmentAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        // Convert all variables up front so invalid types fail before creating the target environment.
+        var converted = new List<(SsisCloneVariableDto Variable, object TypedValue)>(action.Variables!.Count);
+        foreach (var v in action.Variables) converted.Add((v, ConvertVariant(v.DataType, v.Value, v.Name)));
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var templates = SsisSql.WriteTemplates(spec.Verb);
+        string? currentVariable = null;
+        var plan = new List<(string Title, Func<Task> Run)>
+        {
+            ("Create environment " + ScriptingErrors.Display(action.TargetEnvironment!), async () =>
+            {
+                currentVariable = null;
+                await using var cmd = connection.CreateCommand();
+                cmd.CommandText = templates[0];
+                cmd.CommandTimeout = 0;
+                cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.TargetFolder });
+                cmd.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.TargetEnvironment });
+                cmd.Parameters.Add(new SqlParameter("@environment_description", SqlDbType.NVarChar, catalog.Limit("description")) { Value = (object?)action.Description ?? DBNull.Value });
+                await cmd.ExecuteNonQueryAsync(token);
+            })
+        };
+        foreach (var (variable, typedValue) in converted)
+        {
+            var capturedVar = variable;
+            var capturedVal = typedValue;
+            plan.Add(("Create variable " + ScriptingErrors.Display(capturedVar.Name), async () =>
+            {
+                currentVariable = capturedVar.Name;
+                await using var cmd = connection.CreateCommand();
+                cmd.CommandText = templates[1];
+                cmd.CommandTimeout = 0;
+                cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.TargetFolder });
+                cmd.Parameters.Add(new SqlParameter("@environment_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.TargetEnvironment });
+                cmd.Parameters.Add(new SqlParameter("@variable_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = capturedVar.Name });
+                cmd.Parameters.Add(new SqlParameter("@data_type", SqlDbType.NVarChar, 128) { Value = capturedVar.DataType });
+                cmd.Parameters.Add(new SqlParameter("@sensitive", SqlDbType.Bit) { Value = capturedVar.Sensitive });
+                cmd.Parameters.Add(new SqlParameter("@value", SqlDbType.Variant) { Value = capturedVal });
+                cmd.Parameters.Add(new SqlParameter("@description", SqlDbType.NVarChar, catalog.Limit("description")) { Value = (object?)capturedVar.Description ?? DBNull.Value });
+                await cmd.ExecuteNonQueryAsync(token);
+            }));
+        }
+        return await RunStepsAsync(connection, plan, error => Task.FromResult(CatalogWriteError(action, error.Number, currentVariable)), Doing(action),
+            " Steps completed before Stop stay in the catalog (SSISDB has no outer transaction across environment steps).", token);
+    }
+
+    private async Task<SsisExecuteResult> SetObjectParameterValueAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        object paramValue = action.ValueType == "R"
+            ? action.Value!
+            : ConvertVariant(action.DataType!, action.Value!, action.ParameterName);
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = template;
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@object_type", SqlDbType.SmallInt) { Value = (short)action.ObjectType!.Value });
+            cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+            cmd.Parameters.Add(new SqlParameter("@project_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Project });
+            cmd.Parameters.Add(new SqlParameter("@parameter_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.ParameterName });
+            cmd.Parameters.Add(new SqlParameter("@parameter_value", SqlDbType.Variant) { Value = paramValue });
+            cmd.Parameters.Add(new SqlParameter("@object_name", SqlDbType.NVarChar, catalog.Limit("packageName")) { Value = action.ObjectType == 30 ? action.Package : DBNull.Value });
+            cmd.Parameters.Add(new SqlParameter("@value_type", SqlDbType.Char, 1) { Value = action.ValueType });
+            await cmd.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(CatalogWriteError(action, error.Number)), Doing(action), "", token);
+    }
+
+    private async Task<SsisExecuteResult> ClearObjectParameterValueAsync(SqlConnection connection, SsisActionDto action, SsisActionSpec spec, CancellationToken token)
+    {
+        if (Options.BeforeWrite is { } hook) await hook(token);
+        var template = SsisSql.WriteTemplates(spec.Verb)[0];
+        return await RunStepsAsync(connection, [(spec.Steps[0], async () =>
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = template;
+            cmd.CommandTimeout = 0;
+            cmd.Parameters.Add(new SqlParameter("@object_type", SqlDbType.SmallInt) { Value = (short)action.ObjectType!.Value });
+            cmd.Parameters.Add(new SqlParameter("@folder_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Folder });
+            cmd.Parameters.Add(new SqlParameter("@project_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.Project });
+            cmd.Parameters.Add(new SqlParameter("@parameter_name", SqlDbType.NVarChar, catalog.Limit("name")) { Value = action.ParameterName });
+            cmd.Parameters.Add(new SqlParameter("@object_name", SqlDbType.NVarChar, catalog.Limit("packageName")) { Value = action.ObjectType == 30 ? action.Package : DBNull.Value });
+            await cmd.ExecuteNonQueryAsync(token);
+        })], error => Task.FromResult(CatalogWriteError(action, error.Number)), Doing(action), "", token);
+    }
 
     // --- Create Catalog -----------------------------------------------------------------------------------------------------
 

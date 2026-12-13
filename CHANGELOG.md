@@ -25,6 +25,11 @@
 
 - **Actionable missing-index scripts in Execution Plans:** Statements with Showplan missing-index suggestions now expose **Script Missing Index…** and **Copy Script** (plus **Copy All** and **Open All** for multiple suggestions) in both the **Missing indexes** Properties section and a zero-shift **Missing Index** toolbar chip popover. Generated `CREATE NONCLUSTERED INDEX` scripts unquote and re-escape identifiers safely, order `EQUALITY` before `INEQUALITY` and `INCLUDE` columns, avoid `USE [db];`, and open directly in a query tab bound to the plan's connection and database.
 
+#### Integration Services (SSISDB)
+
+- **SSISDB Environment & Variable CRUD, Clone Environment, and Parameter Bindings:** Extended `ssis.execute` (`SsisActionService`) and SSIS Properties tabs with inline folder/environment creation (`create_folder`, `create_environment`), environment deletion (`delete_environment`), full typed environment variable CRUD (`create_environment_variable`, `set_environment_variable_value`, `set_environment_variable_property`, `set_environment_variable_protection`, `delete_environment_variable`), **Clone Environment…** (explicitly handling SSISDB's write-only `sensitive = 1` variables with prompt-or-skip controls and per-step result reporting), and **Project / Package Parameter Bindings** (`set_object_parameter_value` / `clear_object_parameter_value` for design default, literal, or referenced environment variable) with a live T-SQL **Script** drawer emitting unquoted `<sensitive value>` placeholders while preserving Azure-SSIS IR (`EngineEdition` 5 and 8) SQL-login support.
+- **Execute Package saved parameter presets:** Added a **Presets ▾** dropdown beside the Environment selector in **Execute Package** (Save, Load, Delete), persisted atomically to `<userData>/ssis-execute-presets.json`. Sensitive parameter values and raw secret tokens (`Password=`, `Pwd=`, `AccountKey=`, `SharedAccessSignature=`, `Secret=`, `AccessToken=`, etc.) are strictly refused/scrubbed across both parameter overrides (including `CM.*` connection managers) and property overrides, and loaded presets highlight and prompt inline for omitted secrets before execution.
+
 ### Fixes
 
 #### Results and object search

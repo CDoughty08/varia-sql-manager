@@ -233,11 +233,19 @@ export const describeTargets: { readonly [V in SsisDescribeView]: NodeKind } = {
   catalog: 'ssisCatalog', folder: 'ssisFolder', project: 'ssisProject', package: 'ssisPackage', packageExecute: 'ssisPackage', environment: 'ssisEnvironment', packages: 'ssisCatalog'
 }
 
-/** SSIS parameter data types accepted by catalog.set_execution_parameter_value (internal.data_type_mapping). */
+/** SSIS parameter data types accepted by SSISDB (internal.data_type_mapping). */
 export const ssisParameterDataTypes = [
   'Boolean', 'Byte', 'SByte', 'Int16', 'Int32', 'Int64', 'UInt32', 'UInt64', 'Single', 'Double', 'Decimal', 'DateTime', 'String'
 ] as const
 export type SsisParameterDataType = typeof ssisParameterDataTypes[number]
+/** SSIS environment variable data types accepted by catalog.create_environment_variable (SSISDB excludes SByte). */
+export const ssisEnvironmentVariableDataTypes = [
+  'Boolean', 'Byte', 'Int16', 'Int32', 'Int64', 'UInt32', 'UInt64', 'Single', 'Double', 'Decimal', 'DateTime', 'String'
+] as const
+export type SsisEnvironmentVariableDataType = typeof ssisEnvironmentVariableDataTypes[number]
+/** Environment variable properties accepted by catalog.set_environment_variable_property (only Description; sensitivity uses set_environment_variable_protection). */
+export const ssisEnvironmentVariableProperties = ['Description'] as const
+export type SsisEnvironmentVariableProperty = typeof ssisEnvironmentVariableProperties[number]
 
 /** `validation_status` of a project, package or reference: the catalog writes 'N' when it deploys one (the fake catalog's
  *  procedures do as the real ones). Other codes are shown as the catalog stores them until a real catalog records them. */
@@ -426,7 +434,36 @@ export const ssisActions = {
     revision: false,
     windowsAuthOnBox: true,
     scope: 'catalog'
-  }
+  },
+  /** Create a new folder in SSISDB: catalog.create_folder. */
+  createFolder: { title: 'Create Folder', steps: ['Create the folder'], procedures: ['create_folder'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Create a new environment in an SSISDB folder: catalog.create_environment. */
+  createEnvironment: { title: 'Create Environment', steps: ['Create the environment'], procedures: ['create_environment'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Delete an environment from an SSISDB folder: catalog.delete_environment. */
+  deleteEnvironment: { title: 'Delete Environment', steps: ['Delete the environment'], procedures: ['delete_environment'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Create a typed variable inside an SSISDB environment: catalog.create_environment_variable. */
+  createEnvironmentVariable: { title: 'Create Environment Variable', steps: ['Create the environment variable'], procedures: ['create_environment_variable'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Update the typed value of an SSISDB environment variable: catalog.set_environment_variable_value. */
+  setEnvironmentVariableValue: { title: 'Set Environment Variable Value', steps: ['Set the environment variable value'], procedures: ['set_environment_variable_value'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Update Description property of an SSISDB environment variable: catalog.set_environment_variable_property. */
+  setEnvironmentVariableProperty: { title: 'Set Environment Variable Property', steps: ['Set the environment variable property'], procedures: ['set_environment_variable_property'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Update sensitivity protection of an SSISDB environment variable: catalog.set_environment_variable_protection. */
+  setEnvironmentVariableProtection: { title: 'Set Environment Variable Protection', steps: ['Set the environment variable protection'], procedures: ['set_environment_variable_protection'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Delete a variable from an SSISDB environment: catalog.delete_environment_variable. */
+  deleteEnvironmentVariable: { title: 'Delete Environment Variable', steps: ['Delete the environment variable'], procedures: ['delete_environment_variable'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Clone an SSISDB environment into a target folder/environment and copy variables step-by-step (no outer transaction). */
+  cloneEnvironment: {
+    title: 'Clone Environment',
+    steps: ['Create the environment', 'Create environment variables'],
+    procedures: ['create_environment', 'create_environment_variable'],
+    revision: false,
+    windowsAuthOnBox: true,
+    scope: 'catalog'
+  },
+  /** Bind a project (20) or package (30) parameter to a literal value ('V') or referenced environment variable ('R'). */
+  setObjectParameterValue: { title: 'Set Parameter Value', steps: ['Set the parameter value'], procedures: ['set_object_parameter_value'], revision: false, windowsAuthOnBox: true, scope: 'catalog' },
+  /** Clear a project (20) or package (30) parameter override/binding back to its design default. */
+  clearObjectParameterValue: { title: 'Clear Parameter Value', steps: ['Clear the parameter value'], procedures: ['clear_object_parameter_value'], revision: false, windowsAuthOnBox: true, scope: 'catalog' }
 } as const satisfies { readonly [verb: string]: SsisActionSpec }
 export type SsisActionVerb = keyof typeof ssisActions
 export const ssisActionVerbs = Object.keys(ssisActions) as SsisActionVerb[]
@@ -546,6 +583,8 @@ export const ssisErrorRetryable = {
   CONFIGURATION_PENDING: false,
   /** Add Reference to an environment the project already references the same way (relative, or absolute to that folder). */
   ALREADY_REFERENCED: false,
+  /** A folder, environment, or environment variable with that name already exists in the catalog. */
+  ALREADY_EXISTS: false,
   /** An unexpected internal error while running an SSIS action step. */
   BACKEND_ERROR: false,
   SQL_ERROR: true
@@ -639,7 +678,9 @@ export const ssisLimits = {
   /** Maximum active SSIS executions watched by the status bar at once per connection. */
   watchedExecutions: 3,
   /** Maximum package status rows returned by the Object Explorer live status probe. */
-  explorerPackages: 2_000
+  explorerPackages: 2_000,
+  /** Maximum variables copied in a single Clone Environment request. */
+  cloneVariables: 512
 } as const
 /** The package page's run history choices (Settings › integrationServices.runHistoryRuns, and the chart's Runs control): the
  *  newest this many runs, or every run the page read. */
