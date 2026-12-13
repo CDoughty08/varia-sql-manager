@@ -519,6 +519,14 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     }
     const { descriptor, label: resolvedLabel, createdAt, sourceResultId } = res.value
     const handle = this.client.open(descriptor)
+    if (handle.getSnapshot().state === 'lost') {
+      handle.dispose()
+      const error = 'The SQL backend restarted.'
+      if (this.getSnapshot().pinPicker?.entryKey === key) {
+        this.publish({ ...this.getSnapshot(), pinPicker: { ...this.getSnapshot().pinPicker!, error } })
+      }
+      return { error }
+    }
     const baseline: PinnedBaseline = {
       resultId: descriptor.resultId,
       generation: descriptor.generation,
@@ -555,14 +563,18 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     return res.value.unpinned
   }
 
-  /** Unpins all currently held baselines. */
-  async unpinAllBaselines(ids?: readonly number[], generation?: number): Promise<void> {
+  /** Unpins all currently held baselines and returns the result IDs that were successfully unpinned. */
+  async unpinAllBaselines(ids?: readonly number[], generation?: number): Promise<readonly number[]> {
     const targets = ids
       ? ids.map(resultId => ({ resultId, generation: generation ?? this.baselineById(resultId)?.generation }))
       : this.getSnapshot().baselines.map(item => ({ resultId: item.resultId, generation: item.generation }))
+    const removed: number[] = []
     for (const target of targets) {
-      if (target.generation !== undefined) await this.unpinBaseline(target.resultId, target.generation)
+      if (target.generation !== undefined && await this.unpinBaseline(target.resultId, target.generation)) {
+        removed.push(target.resultId)
+      }
     }
+    return removed
   }
 
   /** Renames an active pinned baseline. */
@@ -779,6 +791,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     return this.targetsOf(tabId, key, { first: true }).length > 0
       || this.baselineTargetsOf(tabId, key).length > 0
       || this.otherTabTargetsOf(tabId, key).length > 0
+      || this.remoteOtherTabTargetsOf(tabId, key).length > 0
   }
 
   /** Opens the popover on a Table (or from Summary / Combined in a multi-server run, auto-selecting Server 1 → Server 2

@@ -379,5 +379,139 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
     for (const fn of messageListeners) fn({ data: { t: 'diff', rid: 3, generation: 1, resultId: 10, right: 20, exact: false, context: -1, owner: 20 } })
     await new Promise(resolve => setImmediate(resolve))
     expect(posted.some(m => m.t === 'end' && m.rid === 3 && !m.ok && m.code === 'RESULT_UNAVAILABLE')).toBe(true)
+
+    // L1: Raw string upper bound (>512 chars of padded whitespace) is rejected before trim
+    expect(() => validateRequest('results.pinBaseline', { resultId: 5, generation: 1, label: ' '.repeat(520) + 'A' })).toThrow()
+    expect(() => validateRequest('results.renameBaseline', { resultId: 5, generation: 1, label: ' '.repeat(520) + 'A' })).toThrow()
+  })
+
+  it('H3/H4: inline baseline rename does not nest inside label, avoids duplicate commits, restores focus on Escape, and surfaces remote load refusals & expiry', async () => {
+    const f = makeFixture()
+    const [k1] = f.loadTab('t1', 'q1', [descriptor(1, { index: 0, columns: [col('Id'), col('Name', 'nvarchar')], name: 'OnlyLocal' })])
+    f.loadTab('t3', 'q3', [descriptor(4, { index: 0, columns: [col('Id'), col('Name', 'nvarchar')], residence: 'remote', rowsStored: 0, rowsAvailable: 2000 })])
+
+    // H4: canPick is true even when ONLY a windowed BigQuery result in another tab shares columns
+    expect(f.compare.canPick('t1', k1)).toBe(true)
+    f.compare.open('t1', k1)
+    expect(f.compare.getSnapshot().pickers.t1?.target).toBeUndefined()
+
+    // Pin a baseline so we can also test H3 inline rename in ComparePopover
+    await f.compare.pinBaseline('t1', k1, 'Orig')
+    f.compare.open('t1', k1)
+
+    const loadIntoMemory = vi.fn(async () => 'Not enough result memory to load this BigQuery result.')
+    const isExpired = vi.fn(() => false)
+    ;(f.results as unknown as { loadIntoMemory: typeof loadIntoMemory; isExpired: typeof isExpired }).loadIntoMemory = loadIntoMemory
+    ;(f.results as unknown as { isExpired: typeof isExpired }).isExpired = isExpired
+
+    const workbench = { results: f.results, compare: f.compare } as unknown as Workbench
+    const container = document.createElement('div')
+    container.setAttribute('data-pane', 'results')
+    document.body.append(container)
+    const root = createRoot(container)
+    const unmount = () => { if (!drawnFixtures.delete(unmount)) return; act(() => { root.unmount(); container.remove() }) }
+    drawnFixtures.add(unmount)
+    const draw = () => act(() => { root.render(createElement(StrictMode, null, createElement(WorkbenchProvider, { workbench, children: createElement(ComparePopover, { tabId: 't1', tab: f.results.getSnapshot().t1 }) }))) })
+    draw()
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Compare"]')!
+    // H3: Clicking Rename renders input OUTSIDE <label>, commits once on Enter + blur, and surfaces errors
+    const renameBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Rename baseline Orig"]')!
+    act(() => { renameBtn.click() })
+    const input = dialog.querySelector<HTMLInputElement>('.compare-baseline-rename')!
+    expect(input).not.toBeNull()
+    expect(input.closest('label')).toBeNull()
+
+    // Escape cancels rename and restores focus without dismissing ComparePopover
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await Promise.resolve()
+    })
+    expect(document.querySelector('[role="dialog"][aria-label="Compare"]')).not.toBeNull()
+    expect(dialog.querySelector('.compare-baseline-rename')).toBeNull()
+    expect(document.activeElement).toBe(dialog.querySelector('button[aria-label="Rename baseline Orig"]'))
+
+    // Enter + blur commits ONLY ONCE and displays backend error in status region
+    f.renameBaseline.mockResolvedValueOnce({ ok: false, error: 'Duplicate baseline name.' })
+    act(() => { dialog.querySelector<HTMLButtonElement>('button[aria-label="Rename baseline Orig"]')!.click() })
+    const input2 = dialog.querySelector<HTMLInputElement>('.compare-baseline-rename')!
+    await act(async () => {
+      input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      input2.blur()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    expect(f.renameBaseline).toHaveBeenCalledTimes(1)
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain('Duplicate baseline name.')
+
+    // H4: Clicking Load result into memory surfaces refusal message in status
+    const loadBtn = dialog.querySelector<HTMLButtonElement>('.compare-load-remote')!
+    await act(async () => { loadBtn.click(); await new Promise(resolve => setTimeout(resolve, 0)) })
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain('Not enough result memory')
+
+    // H4: Expired remote target disables the button and labels it Expired in BigQuery
+    isExpired.mockReturnValue(true)
+    draw()
+    const expiredBtn = dialog.querySelector<HTMLButtonElement>('.compare-load-remote')!
+    expect(expiredBtn.disabled).toBe(true)
+    expect(expiredBtn.textContent).toBe('Expired in BigQuery')
+
+    unmount()
+    f.compare.dispose()
+  })
+
+  it('M1/M2: refuses lost handles on racing backend restart, returns only succeeded IDs from unpinAllBaselines, and handles Escape/errors in PinnedBaselinesSection', async () => {
+    const f = makeFixture()
+    const [k1] = f.loadTab('t1', 'q1', [descriptor(1, { columns: [col('Id'), col('Name', 'nvarchar')] })])
+
+    // M2: Racing backend restart marks newly opened baseline handle as lost -> refused & disposed, never published
+    const origOpen = f.client.open
+    f.client.open = vi.fn((desc) => {
+      const h = origOpen(desc) as FakeHandle
+      h.snapshot = { ...h.snapshot, state: 'lost' }
+      return h
+    })
+    const lostOutcome = await f.compare.pinBaseline('t1', k1, 'Race Baseline')
+    expect(lostOutcome).toEqual({ error: 'The SQL backend restarted.' })
+    expect(f.compare.getSnapshot().baselines).toHaveLength(0)
+    f.client.open = origOpen
+
+    // M1: unpinAllBaselines returns only successfully unpinned IDs
+    const p1 = await f.compare.pinBaseline('t1', k1, 'B1')
+    const p2 = await f.compare.pinBaseline('t1', k1, 'B2')
+    if (!('baseline' in p1) || !('baseline' in p2)) throw new Error('expected baselines')
+    f.unpinBaseline.mockResolvedValueOnce({ ok: true, value: { unpinned: true, usedBytes: 0, baselineUsedBytes: 0, baselineLimitBytes: 1024 } })
+    f.unpinBaseline.mockResolvedValueOnce({ ok: false, error: 'Backend busy.' })
+    const removed = await f.compare.unpinAllBaselines()
+    expect(removed).toEqual([p1.baseline.resultId])
+    expect(f.compare.getSnapshot().baselines).toHaveLength(1)
+
+    // M1: PinnedBaselinesSection calls preventDefault+stopPropagation on Escape, restores focus, and shows rename errors
+    const onRename = vi.fn(async () => ({ error: 'Invalid baseline label.' }))
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const unmount = () => { if (!drawnFixtures.delete(unmount)) return; act(() => { root.unmount(); container.remove() }) }
+    drawnFixtures.add(unmount)
+    act(() => {
+      root.render(createElement(PinnedBaselinesSection, {
+        baselines: [{ resultId: 901, label: 'Alpha', rows: '10 rows', logical: '1 KB', stored: '1 KB', state: 'raw', stateLabel: 'Raw', createdAt: 1797184200000, createdLabel: '12:00' }],
+        onRename
+      }))
+    })
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Rename baseline Alpha"]')!.click() })
+    const editInput = container.querySelector<HTMLInputElement>('.memory-baseline-input')!
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { editInput.dispatchEvent(esc); await Promise.resolve() })
+    expect(esc.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(container.querySelector('button[aria-label="Rename baseline Alpha"]'))
+
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Rename baseline Alpha"]')!.click() })
+    await act(async () => {
+      container.querySelector<HTMLFormElement>('.memory-baseline-edit')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await Promise.resolve()
+    })
+    expect(container.querySelector('.memory-baseline-error')?.textContent).toContain('Invalid baseline label.')
+    unmount()
+    f.compare.dispose()
   })
 })

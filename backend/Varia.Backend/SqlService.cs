@@ -3499,7 +3499,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var set = Stored(store.Find(args.ResultId) ?? throw Unavailable(args.ResultId));
         // Only a query's own rows (a group's Table): a pivot's figures, a diff's or a live table's columns are not data to
         // summarise, and a pivot is never made of a pivot.
-        if (set.Kind is not ("rows" or "combined")) throw new RequestException("INVALID_PARAMS", "Only a query's results can be pivoted.");
+        if (set.Kind is not ("rows" or "combined") || set.Budget.Baseline is not null || set.Budget.Live is not null)
+            throw new RequestException("INVALID_PARAMS", "Only a query's results can be pivoted.");
         var spec = PivotSpecOf(args, set);
         if (!set.IsComplete) throw new RequestException("RESULT_OPEN", "Pivot the results after they finish loading.");
         if (set.Budget.Executing) throw new RequestException("BUSY", "Pivot the results after the query finishes executing.");
@@ -3863,7 +3864,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     private ResultsPinBaselineResult PinBaseline(ResultsPinBaselineArgs args)
     {
-        if (args.ResultId == 0 || args.Generation < 0)
+        if (args.ResultId == 0 || args.Generation <= 0)
             throw new RequestException("INVALID_PARAMS", "A result ID and generation are required.");
         var source = Stored(store.Find(args.ResultId) ?? throw Unavailable(args.ResultId));
         var baseline = store.PinBaseline(source, out var info, args.Label);
@@ -3874,7 +3875,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     private ResultsUnpinBaselineResult UnpinBaseline(ResultsUnpinBaselineArgs args)
     {
-        if (args.ResultId == 0 || args.Generation < 0)
+        if (args.ResultId == 0 || args.Generation <= 0)
             throw new RequestException("INVALID_PARAMS", "A result ID and generation are required.");
         var unpinned = store.UnpinBaseline(args.ResultId);
         if (unpinned)
@@ -3888,7 +3889,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     private ResultsRenameBaselineResult RenameBaseline(ResultsRenameBaselineArgs args)
     {
-        if (args.ResultId == 0 || args.Generation < 0 || string.IsNullOrWhiteSpace(args.Label))
+        if (args.ResultId == 0 || args.Generation <= 0 || string.IsNullOrWhiteSpace(args.Label))
             throw new RequestException("INVALID_PARAMS", "A baseline ID, generation and label are required.");
         var info = store.RenameBaseline(args.ResultId, args.Label);
         lock (memoryGate) detailPending = true;

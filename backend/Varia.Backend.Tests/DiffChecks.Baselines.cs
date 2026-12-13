@@ -212,5 +212,35 @@ internal static partial class DiffChecks
         check(!inLargest && inBaselines is not null && inBaselines.Label == "Tiny Baseline" && inBaselines.Rows == 1
             && detail.Baselines!.Count == 3 && detail.BaselineUsedBytes == store.BaselineUsedBytes && detail.BaselineLimitBytes == store.BaselineBytes,
             $"ResultMemoryDetail.Baselines reports tiny baseline omitted from Largest: inLargest={inLargest} baselines={detail.Baselines?.Count} label={inBaselines?.Label}");
+
+        // 6. H1: Reject pivoting a pinned baseline (never leak an orphaned pivot in BaselineBudget) and reject pinning a baseline of a baseline.
+        var baseUsedBeforePivot = store.BaselineUsedBytes;
+        check(Code("results.pivot", new { resultId = baseId, rows = new[] { 1 }, values = new[] { new { column = 0, aggregate = "count" } } }) == "INVALID_PARAMS"
+            && store.BaselineUsedBytes == baseUsedBeforePivot,
+            "PivotAsync rejects pinned baselines with INVALID_PARAMS and does not leak into BaselineBudget");
+        check(Code("results.pinBaseline", new { resultId = baseId, generation = 1, label = "Nested Baseline" }) == "INVALID_PARAMS",
+            "PinBaseline rejects pinning an already-pinned baseline with INVALID_PARAMS");
+
+        // 7. L1: Reject generation <= 0 on baseline RPCs.
+        check(Code("results.pinBaseline", new { resultId = setA.ResultId, generation = 0, label = "Bad Gen" }) == "INVALID_PARAMS"
+            && Code("results.unpinBaseline", new { resultId = baseId, generation = 0 }) == "INVALID_PARAMS"
+            && Code("results.renameBaseline", new { resultId = baseId, generation = 0, label = "Bad Gen" }) == "INVALID_PARAMS",
+            "baseline RPCs reject generation <= 0 with INVALID_PARAMS");
+
+        // 8. M3: HasSpare / TryReserveSpare check shared BaselineBudget.UsedBytes across multiple baselines.
+        var spareStore = new ResultStore(4L << 20, 2L << 20) { Packing = PagePacking.Off, SealBytes = 64 * 1024 };
+        // BaselineBytes = 1 MiB; spare threshold is 7/8 of 1 MiB = 896 KiB.
+        var sb = spareStore.BeginQuery("spare-tab");
+        var halfRows = Enumerable.Range(0, 480).Select(i => new string?[] { i.ToString(CultureInfo.InvariantCulture), new string('q', 1000), "1.00" }).ToArray();
+        var halfSet = Fill(spareStore, sb, 0, halfRows);
+        var b1 = spareStore.PinBaseline(halfSet, out _, "B1");
+        var b2 = spareStore.PinBaseline(halfSet, out _, "B2");
+        // Each individual baseline is ~490 KiB (< 896 KiB), but together BaselineUsedBytes (~980 KiB) exceeds 7/8 of BaselineBytes!
+        check(b1.Budget.UsedBytes < spareStore.BaselineBytes * 7 / 8
+            && b2.Budget.UsedBytes < spareStore.BaselineBytes * 7 / 8
+            && spareStore.BaselineUsedBytes > spareStore.BaselineBytes * 7 / 8
+            && !spareStore.HasSpare(b2.Budget)
+            && !spareStore.TryReserveSpare(b2.Budget, 1024),
+            $"HasSpare/TryReserveSpare check shared BaselineBudget.UsedBytes across baselines: used={spareStore.BaselineUsedBytes} limit={spareStore.BaselineBytes}");
     }
 }

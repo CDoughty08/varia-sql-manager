@@ -173,7 +173,7 @@ export const requestSchemas = {
   'results.pinBaseline': z.object({
     generation: z.number().int().min(1).max(2 ** 31 - 1),
     resultId: z.number().int().min(1).max(0xffffffff),
-    label: z.string().trim().min(1).max(resultNameChars).refine(value => !refusedResultNameChars.test(value), 'Baseline label contains invalid characters.').optional()
+    label: z.string().max(512).trim().min(1).max(resultNameChars).refine(value => !refusedResultNameChars.test(value), 'Baseline label contains invalid characters.').optional()
   }).strict(),
   'results.unpinBaseline': z.object({
     generation: z.number().int().min(1).max(2 ** 31 - 1),
@@ -182,7 +182,7 @@ export const requestSchemas = {
   'results.renameBaseline': z.object({
     generation: z.number().int().min(1).max(2 ** 31 - 1),
     resultId: z.number().int().min(1).max(0xffffffff),
-    label: z.string().trim().min(1).max(resultNameChars).refine(value => !refusedResultNameChars.test(value), 'Baseline label contains invalid characters.')
+    label: z.string().max(512).trim().min(1).max(resultNameChars).refine(value => !refusedResultNameChars.test(value), 'Baseline label contains invalid characters.')
   }).strict(),
   'explorer.children': explorerChildrenParamsSchema,
   'explorer.index': objectIndexParamsSchema,

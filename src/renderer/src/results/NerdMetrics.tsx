@@ -69,7 +69,7 @@ export interface PinnedBaselinesProps {
   readonly baselines: readonly BaselineRow[]
   readonly usage?: string
   readonly pinned?: boolean
-  readonly onRename?: (resultId: number, label: string) => void | Promise<unknown>
+  readonly onRename?: (resultId: number, label: string) => void | { readonly error?: string } | Promise<void | { readonly error?: string } | unknown>
   readonly onRelease?: (resultId: number) => void | Promise<unknown>
   readonly onReleaseAll?: (resultIds: readonly number[]) => void | Promise<unknown>
 }
@@ -79,18 +79,32 @@ export interface PinnedBaselinesProps {
 export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRename, onRelease, onReleaseAll }: PinnedBaselinesProps) {
   const [editingId, setEditingId] = useState<number | null>(null)
   const [draft, setDraft] = useState('')
+  const [renameError, setRenameError] = useState<string | undefined>()
+  const renameButtonsRef = useRef(new Map<number, HTMLButtonElement>())
   const tabIndex = pinned ? undefined : -1
 
   if (baselines.length === 0) return null
 
   const startEdit = (row: BaselineRow) => {
+    setRenameError(undefined)
     setEditingId(row.resultId)
     setDraft(row.label)
   }
-  const commitEdit = (resultId: number) => {
+  const restoreFocus = (resultId: number) => {
+    queueMicrotask(() => renameButtonsRef.current.get(resultId)?.focus({ preventScroll: true }))
+  }
+  const commitEdit = async (resultId: number) => {
     const trimmed = draft.trim()
     setEditingId(null)
-    if (trimmed && onRename) void onRename(resultId, trimmed)
+    if (trimmed && onRename) {
+      const outcome = await onRename(resultId, trimmed)
+      if (outcome && typeof outcome === 'object' && 'error' in outcome && typeof outcome.error === 'string' && outcome.error) {
+        setRenameError(outcome.error)
+      } else {
+        setRenameError(undefined)
+      }
+    }
+    restoreFocus(resultId)
   }
 
   return <div className="memory-group memory-baselines-group">
@@ -98,19 +112,26 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
       <span className="memory-baselines-title"><Icon name="pin" /><span>Pinned baselines</span></span>
       <span className="memory-group-aside">
         {usage && <span>{usage}</span>}
-        {onReleaseAll && <button type="button" className="memory-close-all" tabIndex={tabIndex} onClick={() => void onReleaseAll(baselines.map(b => b.resultId))}>Release all</button>}
+        {onReleaseAll && <button type="button" className="memory-close-all" tabIndex={tabIndex} onClick={() => { setRenameError(undefined); void onReleaseAll(baselines.map(b => b.resultId)) }}>Release all</button>}
       </span>
     </h4>
     <ul className="memory-baselines" aria-label="Pinned baselines">
       {baselines.map(row => {
         const editing = editingId === row.resultId
         return <li key={row.resultId} className="memory-baseline-row">
-          {editing ? <form className="memory-baseline-edit" onSubmit={event => { event.preventDefault(); commitEdit(row.resultId) }}>
+          {editing ? <form className="memory-baseline-edit" onSubmit={event => { event.preventDefault(); void commitEdit(row.resultId) }}>
             <input type="text" className="memory-baseline-input" value={draft} maxLength={128} aria-label={`Rename baseline ${row.label}`} autoFocus
               onChange={event => setDraft(event.target.value)}
-              onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setEditingId(null) } }} />
+              onKeyDown={event => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setEditingId(null)
+                  restoreFocus(row.resultId)
+                }
+              }} />
             <button type="submit" className="memory-baseline-action" aria-label="Save baseline name" title="Save"><Icon name="check" /></button>
-            <button type="button" className="memory-baseline-action" aria-label="Cancel rename" title="Cancel" onClick={() => setEditingId(null)}><Icon name="close" /></button>
+            <button type="button" className="memory-baseline-action" aria-label="Cancel rename" title="Cancel" onClick={() => { setEditingId(null); restoreFocus(row.resultId) }}><Icon name="close" /></button>
           </form> : <>
             <div className="memory-baseline-info">
               <span className="memory-baseline-label" title={row.label}>{row.label}</span>
@@ -118,13 +139,15 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
             </div>
             <span className="memory-state" data-state={row.state}>{row.stateLabel}</span>
             <span className="memory-baseline-actions">
-              {onRename && <button type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Rename baseline ${row.label}`} title={`Rename ${row.label}`} onClick={() => startEdit(row)}><Icon name="edit" /></button>}
-              {onRelease && <button type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Release baseline ${row.label}`} title={`Release ${row.label} to free memory`} onClick={() => void onRelease(row.resultId)}><Icon name="close" /></button>}
+              {onRename && <button ref={node => { if (node) renameButtonsRef.current.set(row.resultId, node); else renameButtonsRef.current.delete(row.resultId) }}
+                type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Rename baseline ${row.label}`} title={`Rename ${row.label}`} onClick={() => startEdit(row)}><Icon name="edit" /></button>}
+              {onRelease && <button type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Release baseline ${row.label}`} title={`Release ${row.label} to free memory`} onClick={() => { setRenameError(undefined); void onRelease(row.resultId) }}><Icon name="close" /></button>}
             </span>
           </>}
         </li>
       })}
     </ul>
+    {renameError && <p className="memory-baseline-error" role="status">{renameError}</p>}
   </div>
 }
 

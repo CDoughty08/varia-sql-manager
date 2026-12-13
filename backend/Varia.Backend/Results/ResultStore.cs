@@ -490,7 +490,7 @@ internal sealed partial class ResultStore
 
     private bool FitsGlobal(long bytes) => UsedBytes + bytes <= GlobalBytes;
 
-    private bool FitsQuery(QueryBudget query, long bytes) => query.UsedBytes + bytes <= QueryLimit(query, Volatile.Read(ref figures));
+    private bool FitsQuery(QueryBudget query, long bytes) => (query.Baseline?.UsedBytes ?? query.UsedBytes) + bytes <= QueryLimit(query, Volatile.Read(ref figures));
 
     /// <summary>The query's limit: its half of the budget (or its own smaller ceiling), raised by the allowances in force
     /// (<see cref="Allow"/>). The only limit reader: every reservation of the query, on any thread and through any room,
@@ -743,7 +743,8 @@ internal sealed partial class ResultStore
     {
         var budget = Volatile.Read(ref figures);
         var limit = QueryLimit(query, budget);
-        return query.UsedBytes <= limit - limit / 8 && UsedBytes <= budget.Global - budget.Global / 8;
+        var queryUsed = query.Baseline?.UsedBytes ?? query.UsedBytes;
+        return queryUsed <= limit - limit / 8 && UsedBytes <= budget.Global - budget.Global / 8;
     }
 
     /// <summary>Takes bytes for what only makes a request faster (a sort's whole keys), leaving an eighth of the query's
@@ -756,7 +757,8 @@ internal sealed partial class ResultStore
     {
         var budget = Volatile.Read(ref figures);
         var limit = QueryLimit(query, budget);
-        if (query.UsedBytes + bytes > limit - limit / 8 || UsedBytes + bytes > budget.Global - budget.Global / 8) return false;
+        var queryUsed = query.Baseline?.UsedBytes ?? query.UsedBytes;
+        if (queryUsed + bytes > limit - limit / 8 || UsedBytes + bytes > budget.Global - budget.Global / 8) return false;
         // The same reading as the eighth left free: a lowering in between cannot let spare memory take that eighth.
         return TryReserve(query, bytes, checkSystem ?? bytes >= WorkCheckBytes, budget, out _, out _);
     }

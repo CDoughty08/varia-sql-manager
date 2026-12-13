@@ -54,7 +54,7 @@ internal sealed partial class ResultStore
     /// and rejects open, executing, non-table, or windowed remote results.</summary>
     public ResultSetBuffer PinBaseline(ResultSetBuffer source, out BaselineInfo info, string? label = null)
     {
-        if (source.Kind != "rows" || source.Budget.Live is not null)
+        if (source.Kind != "rows" || source.Budget.Live is not null || source.Budget.Baseline is not null)
             throw new RequestException("INVALID_PARAMS", "Only a query's own table result can be pinned as a baseline.");
         if (source.IsRemote) throw SqlService.RemoteRefused();
         if (!source.IsComplete) throw new RequestException("RESULT_OPEN", "Pin a result as a baseline after it finishes loading.");

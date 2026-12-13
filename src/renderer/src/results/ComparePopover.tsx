@@ -199,6 +199,9 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
   const [renamingId, setRenamingId] = useState<number | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [loadingRemote, setLoadingRemote] = useState<string | null>(null)
+  const [statusError, setStatusError] = useState<string | undefined>()
+  const renameCommittedRef = useRef(false)
+  const baselineRenameButtonsRef = useRef(new Map<number, HTMLButtonElement>())
   // The window it opens in: the one its results are drawn in (the main window, or a popout's).
   const [host, setHost] = useState<HTMLElement | undefined>()
   useLayoutEffect(() => { setHost(home.current?.ownerDocument.body) }, [])
@@ -261,7 +264,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
 
   // Closed, it is placed afresh (and takes the focus again) when it next opens.
   useLayoutEffect(() => { if (!picker) setPlace(undefined) }, [!!picker])
-  useLayoutEffect(() => { setFilter(''); setRenamingId(null) }, [!!picker, picker?.active])
+  useLayoutEffect(() => { setFilter(''); setRenamingId(null); setStatusError(undefined) }, [!!picker, picker?.active])
   // The focus goes in once it is placed, and again when it opens on another Table: to the picked target when there is a
   // list, else to Compare.
   const placed = !!place
@@ -360,12 +363,32 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
     const lost = !at || at === owner.body || !at.isConnected || !!form?.contains(at)
     if (focused !== undefined && lost && results.getSnapshot()[tabId]?.focused === focused) focusResultGrid(owner, tabId, focused)
   }
+  const commitBaselineRename = async (resultId: number, restoreFocus = false) => {
+    if (renameCommittedRef.current) return
+    renameCommittedRef.current = true
+    const trimmed = renameDraft.trim()
+    setRenamingId(null)
+    if (trimmed) {
+      const outcome = await compare.renameBaseline(resultId, trimmed)
+      if ('error' in outcome) setStatusError(outcome.error)
+      else setStatusError(undefined)
+    }
+    if (restoreFocus) {
+      queueMicrotask(() => baselineRenameButtonsRef.current.get(resultId)?.focus({ preventScroll: true }))
+    }
+  }
   const keyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
-      if (renamingId !== null) { setRenamingId(null); return }
+      if (renamingId !== null) {
+        const canceledId = renamingId
+        renameCommittedRef.current = true
+        setRenamingId(null)
+        queueMicrotask(() => baselineRenameButtonsRef.current.get(canceledId)?.focus({ preventScroll: true }))
+        return
+      }
       dismiss()
     }
     // Never let Enter in the quick search box trigger native HTML form submission; move focus to the checked target if visible, else the first visible target.
@@ -378,11 +401,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
     // Enter on an inline baseline rename input commits the rename rather than submitting Compare.
     else if (event.key === 'Enter' && (event.target as Element).matches('.compare-baseline-rename')) {
       event.preventDefault()
-      if (renamingId !== null && renameDraft.trim()) {
-        const id = renamingId, next = renameDraft.trim()
-        setRenamingId(null)
-        void compare.renameBaseline(id, next)
-      }
+      if (renamingId !== null) void commitBaselineRename(renamingId, true)
     }
     // Enter on an unchecked visible target selects it instead of submitting a hidden previously-checked target.
     else if (event.key === 'Enter' && (event.target as Element).matches('.compare-targets input[type="radio"]:not(:checked)')) {
@@ -422,7 +441,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
     {host && createPortal(<form ref={card} className="compare-popover" role="dialog" aria-label="Compare" aria-busy={running || undefined} style={place ?? { visibility: 'hidden' }}
       onKeyDown={keyDown} onBlur={leave} onSubmit={event => { event.preventDefault(); void start() }}>
       <div className="compare-head">
-        <h2 {...active && entrySecondary(active) ? { title: `Compare ${name}` } : {}}>Compare {name}{totalTargets > 0 && <span> with</span>}</h2>
+        <h2 {...active && entrySecondary(active) ? { title: `Compare ${name}` } : {}}>Compare {name}{(totalTargets > 0 || remoteOtherTabs.length > 0) && <span> with</span>}</h2>
         <span className="compare-head-actions">
           {canPinActive && active && <button type="button" className="icon-button" aria-label="Pin as baseline" title="Pin as Baseline… (keep snapshot for cross-tab comparison)"
             onClick={() => compare.openPinPicker(tabId, active.key, picker.anchor)}><Icon name="pin" /></button>}
@@ -466,26 +485,30 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
                 const paired = target.pairing.pairs.length, all = paired + target.pairing.oldOnly.length + target.pairing.newOnly.length
                 const isRenaming = renamingId === baseline.resultId
                 return <div key={target.id} className={picker.target === target.id ? 'compare-target compare-target-baseline picked' : 'compare-target compare-target-baseline'}>
-                  <label className="compare-target-radio">
+                  {isRenaming ? <div className="compare-target-radio">
                     <input type="radio" name={ids + 'target'} checked={picker.target === target.id} onChange={() => compare.pick(tabId, target.id)} />
                     <span className="compare-target-body">
-                      {isRenaming
-                        ? <input type="text" className="compare-baseline-rename" value={renameDraft} maxLength={128} aria-label={`Rename baseline ${baseline.label}`} autoFocus
-                            onClick={event => event.stopPropagation()}
-                            onChange={event => setRenameDraft(event.target.value)}
-                            onBlur={() => { if (renameDraft.trim()) void compare.renameBaseline(baseline.resultId, renameDraft.trim()); setRenamingId(null) }} />
-                        : <span className="compare-target-name" title={baseline.label}>{baseline.label}</span>}
+                      <input type="text" className="compare-baseline-rename" value={renameDraft} maxLength={128} aria-label={`Rename baseline ${baseline.label}`} autoFocus
+                        onClick={event => event.stopPropagation()}
+                        onChange={event => setRenameDraft(event.target.value)}
+                        onBlur={() => { void commitBaselineRename(baseline.resultId, false) }} />
+                    </span>
+                  </div> : <label className="compare-target-radio">
+                    <input type="radio" name={ids + 'target'} checked={picker.target === target.id} onChange={() => compare.pick(tabId, target.id)} />
+                    <span className="compare-target-body">
+                      <span className="compare-target-name" title={baseline.label}>{baseline.label}</span>
                       <span className="compare-target-meta">
                         {paired < all && <span className="compare-chip" title={`${formatCount(paired)} of ${formatCount(all)} columns pair; the rest are not compared`}>{formatCount(paired)} of {formatCount(all)} columns</span>}
                         <small>{formatCount(baseline.rows)} {baseline.rows === 1 ? 'row' : 'rows'}</small>
                       </span>
                     </span>
-                  </label>
+                  </label>}
                   <span className="compare-target-actions">
-                    <button type="button" className="icon-button" aria-label={`Rename baseline ${baseline.label}`} title="Rename baseline"
-                      onClick={event => { event.stopPropagation(); setRenamingId(baseline.resultId); setRenameDraft(baseline.label) }}><Icon name="edit" /></button>
+                    <button type="button" ref={node => { if (node) baselineRenameButtonsRef.current.set(baseline.resultId, node); else baselineRenameButtonsRef.current.delete(baseline.resultId) }}
+                      className="icon-button" aria-label={`Rename baseline ${baseline.label}`} title="Rename baseline"
+                      onClick={event => { event.stopPropagation(); renameCommittedRef.current = false; setStatusError(undefined); setRenamingId(baseline.resultId); setRenameDraft(baseline.label) }}><Icon name="edit" /></button>
                     <button type="button" className="icon-button" aria-label={`Unpin baseline ${baseline.label}`} title="Unpin baseline"
-                      onClick={event => { event.stopPropagation(); void compare.unpinBaseline(baseline.resultId) }}><Icon name="close" /></button>
+                      onClick={event => { event.stopPropagation(); setStatusError(undefined); void compare.unpinBaseline(baseline.resultId) }}><Icon name="close" /></button>
                   </span>
                 </div>
               })}
@@ -509,18 +532,23 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
               {remoteOtherTabs.map(target => {
                 const cleanTab = target.tabName.replace(/\.sql$/i, '')
                 const busy = loadingRemote === target.id
+                const expired = typeof results.isExpired === 'function' && results.isExpired(target.tabId, target.entry.key)
                 return <div key={target.id} className="compare-target compare-target-remote" aria-disabled="true">
                   <span className="compare-target-body">
                     <span className="compare-target-name" title={`${cleanTab} · ${entryName(target.entry)}`}>{cleanTab} · {entryName(target.entry)}</span>
                     <span className="compare-target-meta">
-                      <span className="compare-chip">Windowed BigQuery</span>
-                      <button type="button" className="compare-load-remote" disabled={busy}
+                      <span className="compare-chip">{expired ? 'Expired in BigQuery' : 'Windowed BigQuery'}</span>
+                      <button type="button" className="compare-load-remote" disabled={busy || expired}
+                        title={expired ? 'BigQuery no longer keeps this result. Re-run its query in that tab.' : undefined}
                         onClick={() => {
-                          if (typeof results.loadIntoMemory !== 'function') return
+                          if (typeof results.loadIntoMemory !== 'function' || expired) return
+                          setStatusError(undefined)
                           setLoadingRemote(target.id)
-                          void results.loadIntoMemory(target.tabId, target.entry.key).finally(() => setLoadingRemote(current => current === target.id ? null : current))
+                          void results.loadIntoMemory(target.tabId, target.entry.key).then(refused => {
+                            if (typeof refused === 'string' && refused) setStatusError(refused)
+                          }).finally(() => setLoadingRemote(current => current === target.id ? null : current))
                         }}>
-                        {busy ? 'Loading…' : 'Load result into memory first'}
+                        {expired ? 'Expired in BigQuery' : busy ? 'Loading…' : 'Load result into memory first'}
                       </button>
                     </span>
                   </span>
@@ -550,7 +578,7 @@ export default function ComparePopover({ tabId, tab }: { tabId: string; tab: Tab
         </section>}
         {filtered.length > 0 && <p className="compare-note warning"><Icon name="filter" /><span>{filtered.map(item => item.kind === 'sameTab' ? distinctName(item.entry, tab.sets) : item.name).join(' and ')} {filtered.length > 1 ? 'are' : 'is'} sorted or filtered here. The comparison uses all the stored rows, in their own order.</span></p>}
         {/* Mounted, and in the accessibility tree, while the popover is, so a failure written into it is read out. */}
-        <p className={picker.error ? 'compare-note error' : picker.cancelled ? 'compare-note' : 'visually-hidden'} role="status">{picker.error ?? (picker.cancelled ? 'Comparison cancelled.' : '')}</p>
+        <p className={(statusError ?? picker.error) ? 'compare-note error' : picker.cancelled ? 'compare-note' : 'visually-hidden'} role="status">{statusError ?? picker.error ?? (picker.cancelled ? 'Comparison cancelled.' : '')}</p>
         {/* All rows did not fit: the same comparison with Changes only, from here. */}
         {picker.refusedRows && sides && <button type="button" className="compare-refused-action" onClick={() => void start(0)}>Show changes only</button>}
       </div>

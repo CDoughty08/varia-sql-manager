@@ -371,8 +371,10 @@ internal static class ResultDiffer
     {
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         match ??= DiffMatch.Auto;
-        using var leftPin = left.Pin();
-        using var rightPin = right.Pin();
+        var firstPinSet = left.ResultId <= right.ResultId ? left : right;
+        var secondPinSet = ReferenceEquals(firstPinSet, left) ? right : left;
+        using var firstPin = firstPinSet.Pin();
+        using var secondPin = ReferenceEquals(firstPinSet, secondPinSet) ? null : secondPinSet.Pin();
         var pairs = Pairs(left.Columns, right.Columns, left.Wires, right.Wires);
         if (pairs.Length == 0)
             throw new RequestException("INVALID_PARAMS", Pairs(left.Columns, right.Columns).Length == 0

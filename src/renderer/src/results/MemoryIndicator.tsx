@@ -200,11 +200,12 @@ function MemoryBaselines({ memory, pinned }: { memory: MemoryUsage; pinned: bool
   if (rows.length === 0) return null
   const usage = `${rows.length} / 8${detail?.baselineLimitBytes ? ` · ${formatBytes(detail.baselineUsedBytes ?? 0)} / ${formatBytes(detail.baselineLimitBytes)}` : ''}`
   const onRename = async (resultId: number, label: string) => {
-    if (!compare || typeof compare.renameBaseline !== 'function') return
+    if (!compare || typeof compare.renameBaseline !== 'function') return { error: 'Baseline rename is not available.' }
     const res = await compare.renameBaseline(resultId, label, generation)
     if ('label' in res && generation !== undefined) {
       setRenamed(current => new Map(current).set(`${generation}:${resultId}`, res.label))
     }
+    return res
   }
   const onRelease = async (resultId: number) => {
     if (!compare || typeof compare.unpinBaseline !== 'function') return
@@ -213,11 +214,11 @@ function MemoryBaselines({ memory, pinned }: { memory: MemoryUsage; pinned: bool
   }
   const onReleaseAll = async (ids: readonly number[]) => {
     if (!compare || typeof compare.unpinAllBaselines !== 'function') return
-    await compare.unpinAllBaselines(ids, generation)
-    if (generation !== undefined) {
+    const removedIds = await compare.unpinAllBaselines(ids, generation)
+    if (generation !== undefined && removedIds.length > 0) {
       setReleased(current => {
         const next = new Set(current)
-        for (const id of ids) next.add(`${generation}:${id}`)
+        for (const id of removedIds) next.add(`${generation}:${id}`)
         return next
       })
     }
@@ -307,7 +308,10 @@ export default function MemoryIndicator() {
     {/* The panel is portaled to the end of the page, so while it is pinned these stops carry Tab into it right after the
         Memory control, and out of it back to what follows the control. Each only hands focus on: no key listener. */}
     {mode === 'pinned' && <span ref={enter} tabIndex={0} className="visually-hidden"
-      onFocus={() => panel.current?.querySelector<HTMLElement>('.memory-nerd-toggle')?.focus({ preventScroll: true })} />}
+      onFocus={() => {
+        const first = [...panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)') ?? []].find(element => element.tabIndex >= 0)
+        ;(first ?? panel.current?.querySelector<HTMLElement>('.memory-nerd-toggle'))?.focus({ preventScroll: true })
+      }} />}
     {/* Escape the footer's clipping while letting other workbench surfaces take priority. */}
     {/* A press inside a preview pins it: the pointer leaving no longer closes what the user is working in. */}
     {createPortal(<section ref={panel} id={id} className="memory-details" hidden={!open} aria-labelledby={heading}

@@ -240,37 +240,45 @@ internal sealed class ResultSetBuffer
                 ? SqlService.LowMemory
                 : "Pinning this baseline exceeds the baseline memory limit (25% of result memory). Unpin a baseline or close other results and try again.");
         }
-        var clone = new ResultSetBuffer(store, baselineQueryBudget, baselineResultId, Index, BatchNumber, Iteration, Kind, Columns, Wires, metaBytes, sealBytes, Lengths, complete: true)
+        try
         {
-            ResultName = label ?? ResultName,
-            TargetKey = TargetKey,
-            TargetLabel = TargetLabel,
-            TargetEnvironment = TargetEnvironment,
-            TargetProvider = TargetProvider,
-            StatementSlot = StatementSlot,
-            RolledBackPreview = snapRolledBack,
-            Incomplete = snapIncomplete
-        };
-        clone.charged = totalCharge;
-        clone.rowsRead = snapRowsRead;
-        clone.rowsStored = snapRowsStored;
-        clone.rowsAvailable = snapRowsAvailable;
-        clone.bytesStored = logicalBytes;
-        clone.truncatedCells = snapTruncatedCells;
-        clone.truncated = snapTruncated;
-        clone.packDone = snapPackDone;
-        clone.residence = snapResidence;
-        clone.rowsTotal = snapRowsTotal;
-        clone.packedBytes = packedB;
-        clone.packedLogical = packedL;
-        for (var i = 0; i < snap.Length; i++)
-        {
-            var item = snap[i];
-            clone.pages.Add(new StoredPage(item.FirstRow, item.Rows, item.Length, item.Stored, item.Lengths, clone) { KeptRaw = item.KeptRaw });
+            var clone = new ResultSetBuffer(store, baselineQueryBudget, baselineResultId, Index, BatchNumber, Iteration, Kind, Columns, Wires, metaBytes, sealBytes, Lengths, complete: true)
+            {
+                ResultName = label ?? ResultName,
+                TargetKey = TargetKey,
+                TargetLabel = TargetLabel,
+                TargetEnvironment = TargetEnvironment,
+                TargetProvider = TargetProvider,
+                StatementSlot = StatementSlot,
+                RolledBackPreview = snapRolledBack,
+                Incomplete = snapIncomplete
+            };
+            clone.charged = totalCharge;
+            clone.rowsRead = snapRowsRead;
+            clone.rowsStored = snapRowsStored;
+            clone.rowsAvailable = snapRowsAvailable;
+            clone.bytesStored = logicalBytes;
+            clone.truncatedCells = snapTruncatedCells;
+            clone.truncated = snapTruncated;
+            clone.packDone = snapPackDone;
+            clone.residence = snapResidence;
+            clone.rowsTotal = snapRowsTotal;
+            clone.packedBytes = packedB;
+            clone.packedLogical = packedL;
+            for (var i = 0; i < snap.Length; i++)
+            {
+                var item = snap[i];
+                clone.pages.Add(new StoredPage(item.FirstRow, item.Rows, item.Length, item.Stored, item.Lengths, clone) { KeptRaw = item.KeptRaw });
+            }
+            clone.sealedPages = clone.pages.Count;
+            if (packedB != 0 || packedL != 0) store.Held(packedB, packedL, 0);
+            return clone;
         }
-        clone.sealedPages = clone.pages.Count;
-        if (packedB != 0 || packedL != 0) store.Held(packedB, packedL, 0);
-        return clone;
+        catch
+        {
+            store.Return(baselineQueryBudget, totalCharge);
+            throw;
+        }
     }
 
     public QueryBudget Budget { get; }
