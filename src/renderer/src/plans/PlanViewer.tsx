@@ -1,4 +1,7 @@
 import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type Ref, type RefCallback } from 'react'
+import type { PlanReservation } from './mounted-plans'
+import type { SavedPlanView } from './preparation'
+import { usePlanReservation } from './usePlanReservation'
 import { type PlanNode, type PlanStatement } from '../../../shared/plans'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeIntersection, observeResize, windows } from '../core/windows'
@@ -32,11 +35,13 @@ export interface PlanViewerProps {
   openDocument?(sourceKey: string, target?: PlanXmlTarget): void
   navigateXml?(target: PlanXmlTarget): void; xmlNavigation?: PlanXmlTarget
   controllerRef?: Ref<PlanViewerHandle>; onSelectionChanged?(id: string): void; onCameraChanged?(camera: Camera): void
+  /** Compare reserves both graphs together before it starts matching. */
+  pairedView?: MutableRefObject<SavedPlanView | undefined>
+  onPause?(): () => void
   prepared?: Pick<Content, 'statements' | 'notices'>; navigation?: PlanNavigation; marks?: ReadonlyMap<string, string>; compact?: boolean; transient?: boolean
 }
 
 interface Content { statements: SourceStatement[]; notices: string[]; layout?: PlanLayout; error?: string; empty?: boolean }
-type CapturedSelection = Pick<SourceStatement, 'sourceKey' | 'sourceRevision' | 'sourceStatementIndex' | 'id'> & { nodeId?: string }
 /** Optional host control for paired views. Remote updates do not emit selection/camera events. */
 export interface PlanNavigation {
   selected?: string; statement?: string; camera?: Camera
@@ -171,8 +176,25 @@ export function findOperators(statements: readonly PlanStatement[], query: strin
 }
 
 /** One shared world, a virtual operator outline and a text inspector. No statement owns a nested graph scroller. */
-export default function PlanViewer({ sources, identity, scope = identity, visible = true, connectionId, database, openQueryTab, openDocument, live, controllerRef, onSelectionChanged, onCameraChanged, navigateXml, xmlNavigation,
-  prepared, navigation, marks, compact = false, transient = false }: PlanViewerProps) {
+// Unmount the heavy subtree on displacement. Clearing the caches alone still leaves operator
+// maps, layout statements, canvas callbacks and the previous React render reachable.
+export default function PlanViewer(props: PlanViewerProps) {
+  const { seat, paused } = usePlanReservation(props.identity)
+  const recovery = useMemo(() => ({ current: undefined } as MutableRefObject<SavedPlanView | undefined>), [seat])
+  useLayoutEffect(() => paused ? props.onPause?.() : undefined, [paused, props.onPause])
+  if (paused) return <section className="plan-viewer plan-paused" aria-label="Execution plan viewer">
+    <EmptyState icon="execution-plan" title="Plan paused to free memory"
+      detail={<span role="status"><span className="visually-hidden">Plan paused to free memory. Choose Load plan to resume. </span>Loading this plan may pause another view.</span>}
+      actions={[{ label: 'Load plan', primary: true, run: seat.load }]} />
+  </section>
+  return <PlanSurface {...props} seat={seat} recovery={props.pairedView ?? recovery} />
+}
+
+function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = identity, visible = true, connectionId, database, openQueryTab, openDocument, live, controllerRef, onSelectionChanged, onCameraChanged, navigateXml, xmlNavigation,
+  prepared, navigation, marks, compact = false, transient = false }: PlanViewerProps & {
+    seat: PlanReservation
+    recovery: MutableRefObject<SavedPlanView | undefined>
+  }) {
   const { theme, planPreparation, resultClient, documents, settings, commands, platform, connections, notifications } = useWorkbench()
   const preferences = useServiceSnapshot(settings).values
   const [generation, setGeneration] = useState(resultClient.backendGeneration)
@@ -182,9 +204,10 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   }, [resultClient])
   const colors = useServiceSnapshot(theme).active.colors
   const [parsed, setParsed] = useState<Content>({ statements: [], notices: [] })
-  const [layoutState, setLayoutState] = useState<{ scope?: string; identity?: string; topology?: string; layout?: PlanLayout; statements?: readonly PlanStatement[]; error?: string }>({})
+  const [layoutState, setLayoutState] = useState<{ scope?: string; identity?: string; topology?: string; layout?: PlanLayout; error?: string }>({})
   const released = !!live?.released
-  const [preferredMode, setMode] = useState<'live' | 'actual'>(live?.running ? 'live' : 'actual')
+  const saved = recovery.current ?? planPreparation.view(identity)
+  const [preferredMode, setMode] = useState<'live' | 'actual'>(saved?.mode ?? (live?.running ? 'live' : 'actual'))
   const mode = released ? 'actual' : preferredMode
   const actual = useMemo(() => live ? queryPlanStatements(parsed.statements) : parsed.statements, [parsed.statements, !!live])
   const display = useMemo(() => live && !released ? mode === 'live' ? { statements: live.model.statements, omitted: 0 } : completedPlanView(live.model.statements, actual) : { statements: actual, omitted: 0 }, [live?.model.statements, actual, mode, released])
@@ -192,8 +215,11 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const fullTopology = useMemo(() => planTopology(statements), [statements])
   const statementsRef = useRef(statements)
   statementsRef.current = statements
-  useEffect(() => { if (live && !live.running) setMode('actual') }, [live?.running])
-  const saved = planPreparation.view(identity)
+  const wasRunning = useRef(saved?.running)
+  useEffect(() => {
+    if (wasRunning.current && live && !live.running) setMode('actual')
+    wasRunning.current = live?.running
+  }, [live?.running])
   const [collapsed, setCollapsed] = useState(() => new Set(saved?.collapsed ?? []))
   useEffect(() => {
     if (!statementsRef.current.length) return
@@ -208,10 +234,14 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     return statementsRef.current.map(entry => ({ id: entry.id, nodes: entry.nodes.map((node, index) => ({ id: node.id, parentId: node.parentId, index })).filter(node => visible.has(node.id)) }))
   }, [fullTopology, collapsed])
   const topology = useMemo(() => JSON.stringify(projection), [projection])
+  const [showSql, setShowSql] = useState(saved?.showSql ?? false)
+  const [onScreen, setOnScreen] = useState(false)
+  const [canvasOnScreen, setCanvasOnScreen] = useState(false)
+  const active = visible && onScreen
+  const graphActive = active && canvasOnScreen && !showSql
   const sameLayoutContext = layoutState.scope === scope && layoutState.identity === identity
   const exactLayout = sameLayoutContext && layoutState.topology === topology
-  const activeLayout = exactLayout ? layoutState : sameLayoutContext && statements.length > 0 && !layoutState.error && layoutState.layout ? layoutState : undefined
-  const layoutStatements = exactLayout ? statements : activeLayout?.statements ?? statements
+  const activeLayout = exactLayout ? layoutState : graphActive && sameLayoutContext && statements.length > 0 && !layoutState.error && layoutState.layout ? layoutState : undefined
   const content: Content = {
     ...parsed,
     ...activeLayout?.layout ? { layout: activeLayout.layout } : {},
@@ -222,14 +252,24 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       ...display.omitted ? ['Some partial snapshots were omitted to stay within the combined viewer limits. Captured actual plans take priority; use Live mode to inspect retained snapshots.'] : [], ...live?.note ? [live.note] : []]
   }
   const hasLayout = !!content.layout
-  const layoutRef = useRef<{ layout?: PlanLayout; statements: readonly PlanStatement[] }>({ layout: content.layout, statements: layoutStatements })
-  layoutRef.current = { layout: content.layout, statements: layoutStatements }
+  // Keep just the latest statements for the graph actually on screen. The layout state must not
+  // pin the first live sample after the counters change. A new topology can reuse the old graph
+  // until the replacement arrives, without pairing its geometry with unrelated statements.
+  const layoutRef = useRef<{ layout?: PlanLayout; statements: readonly PlanStatement[] }>({ statements: [] })
+  // No worker will retire an obsolete graph while its canvas is hidden.
+  useLayoutEffect(() => {
+    if (!graphActive && !exactLayout && layoutState.layout) setLayoutState({})
+  }, [graphActive, exactLayout, layoutState.layout])
+  if (exactLayout || !content.layout) layoutRef.current = { layout: content.layout, statements }
   const [storedSelection, setSelected] = useState(saved?.selected ?? '')
   // A capture can borrow a live id in the combined view. Resolve its original identity during
   // the first released render so even a transient text replacement cannot discard a SQL selection.
   // null means the previous view had no capture to match. undefined means no transition is pending.
-  const [beforeRelease, setBeforeRelease] = useState<CapturedSelection | null>()
-  const restoring = released && beforeRelease !== undefined
+  const [beforeRelease, setBeforeRelease] = useState(saved?.capture)
+  // A paused query can lose its live snapshot before it remounts. Wait for the captures
+  // to finish loading before resolving a temporary id or deciding that the selection is gone.
+  const awaitingCapture = !!beforeRelease && !parsed.statements.length && !parsed.empty && !parsed.error
+  const restoring = released && beforeRelease !== undefined && !awaitingCapture
   const captureIndex = released && beforeRelease ? statements.findIndex(entry => entry.sourceKey === beforeRelease.sourceKey && entry.sourceRevision === beforeRelease.sourceRevision
     && (beforeRelease.sourceStatementIndex === undefined ? entry.id === beforeRelease.id : entry.sourceStatementIndex === beforeRelease.sourceStatementIndex)) : -1
   const capture = captureIndex < 0 ? undefined : statements[captureIndex]
@@ -245,9 +285,9 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     const timer = setTimeout(() => setAppliedQuery(query), filterDebounceMs)
     return () => clearTimeout(timer)
   }, [query])
-  const [warningsOnly, setWarningsOnly] = useState(false)
-  const [ranking, setRanking] = useState<OperatorRanking>('plan')
-  const [compactInspector, setCompactInspector] = useState(false)
+  const [warningsOnly, setWarningsOnly] = useState(saved?.warningsOnly ?? false)
+  const [ranking, setRanking] = useState<OperatorRanking>(saved?.ranking ?? 'plan')
+  const [compactInspector, setCompactInspector] = useState(saved?.compactInspector ?? false)
   const outline = preferences['queryResults.plan.outline'], inspector = compact ? compactInspector : preferences['queryResults.plan.properties']
   const minimap = preferences['queryResults.plan.minimap'], flow = preferences['queryResults.plan.rowFlow']
   const [outlineWidth, setOutlineWidth] = useState(preferences['queryResults.plan.outlineWidth'])
@@ -269,7 +309,6 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     return () => { zoomListeners.current.delete(listener) }
   }, [])
   const [hovered, setHovered] = useState<HoveredOperator>()
-  const [showSql, setShowSql] = useState(false)
   const sqlView = useRef<HTMLElement>(null)
   const returnToGraph = useRef(false)
   const pendingPillFocus = useRef<'graph' | 'filter' | undefined>(undefined)
@@ -279,8 +318,6 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   useLayoutEffect(() => {
     if (!showSql && returnToGraph.current) { returnToGraph.current = false; (root.current?.getClientRects().length ? root.current : tree.current)?.focus() }
   }, [showSql])
-  const [onScreen, setOnScreen] = useState(false)
-  const [canvasOnScreen, setCanvasOnScreen] = useState(false)
   useEffect(() => {
     const element = viewer.current, surface = root.current
     if (!element || !surface) return
@@ -295,9 +332,25 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     })
     return () => { visibility.dispose(); surfaceVisibility.dispose(); adoption.dispose(); owner.removeEventListener('visibilitychange', changed) }
   }, [])
-  const active = visible && onScreen
-  const graphActive = active && canvasOnScreen
+  const liveStatements = released ? undefined : live?.model.statements
+  const liveRef = useRef(liveStatements)
+  liveRef.current = liveStatements
+  useLayoutEffect(() => () => { seat.active = false }, [seat])
+  useLayoutEffect(() => {
+    if (pairedView) return
+    if (seat.active && !active) seat.requested = false
+    seat.active = active
+    if (seat.requested && !active) return
+    const models = liveStatements ? [parsed.statements, liveStatements] : [parsed.statements]
+    if (!prepared) seat.reserveInterim(models)
+    else if (parsed.statements === prepared.statements) seat.reserve(models)
+  }, [seat, pairedView, active, parsed.statements, liveStatements, prepared])
+  useLayoutEffect(() => {
+    const button = outlineButton.current, owner = button?.ownerDocument
+    if (seat.requested && owner?.activeElement === owner?.body) button?.focus({ preventScroll: true })
+  }, [seat])
   const outlineScroll = useRef(0)
+  const restoreOutline = useRef(saved?.scroll || undefined)
   const outlineScrollApi = useRef<OutlineScrollApi | undefined>(undefined)
   const camera = useRef<Camera | undefined>(saved?.camera)
   const navigationRef = useRef(navigation)
@@ -313,8 +366,10 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     setSelected('')
     events.current.onSelectionChanged?.('')
   }
-  const latest = useRef({ selected, statement, xmlSource, query, collapsed: [...collapsed] })
-  latest.current = { selected, statement, xmlSource, query, collapsed: [...collapsed] }
+  const consumedXml = useRef(saved?.consumedXml)
+  const latest = useRef<SavedPlanView>({ selected, query })
+  latest.current = { selected, statement, xmlSource, query, collapsed: [...collapsed], mode: preferredMode, running: live?.running, capture: beforeRelease,
+    warningsOnly, ranking, compactInspector, showSql }
   const events = useRef({ onCameraChanged, onSelectionChanged })
   events.current = { onCameraChanged, onSelectionChanged }
   useImperativeHandle(controllerRef, () => ({ getCamera: () => camera.current ? { ...camera.current } : undefined,
@@ -333,9 +388,12 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const preparedSources = useRef<{ generation: number; sources: readonly PlanSource[] } | undefined>(undefined)
   const sourceKey = useMemo(() => JSON.stringify(sources.map(({ key, revision }) => [key, revision])), [sources])
   const labelId = useId()
-  useEffect(() => () => {
-    if (!transient && (scope === identity || documents.get(scope))) planPreparation.rememberView(scope, identity, { ...latest.current, camera: camera.current })
-  }, [identity, scope, planPreparation, documents, transient])
+  useLayoutEffect(() => () => {
+    const view = { ...latest.current, camera: camera.current, consumedXml: consumedXml.current,
+      scroll: restoreOutline.current ?? outlineScroll.current }
+    if (pairedView || seat.isPaused()) recovery.current = view
+    if (!transient && (scope === identity || documents.get(scope))) planPreparation.rememberView(scope, identity, view)
+  }, [identity, scope, planPreparation, documents, transient, seat, recovery, pairedView])
   useEffect(() => {
     if (prepared) { setParsed({ ...prepared, empty: !prepared.statements.length }); return }
     if (!active) return
@@ -346,10 +404,21 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       setParsed({ statements: [], notices: [] })
     const parse = (xml: string) => window.varia.parsePlan(xml)
     void planPreparation.load(scope, input, parse, stop.signal).then(
-      value => { if (!stop.signal.aborted) { preparedSources.current = { generation, sources: input }; setParsed({ ...value, empty: !value.statements.length }) } },
-      error => { if (!stop.signal.aborted) setParsed({ statements: [], notices: [], error: message(error) }) })
+      value => {
+        if (stop.signal.aborted || seat.isPaused()) return
+        // Admit before constructing the operator maps and layout projection in React.
+        const snapshot = liveRef.current
+        if (!seat.reserve(snapshot ? [value.statements, snapshot] : [value.statements])) return
+        preparedSources.current = { generation, sources: input }
+        setParsed({ ...value, empty: !value.statements.length })
+      },
+      error => {
+        if (stop.signal.aborted || seat.isPaused()) return
+        seat.requested = false
+        setParsed({ statements: [], notices: [], error: message(error) })
+      })
     return () => stop.abort()
-  }, [identity, scope, sourceKey, retry, active, generation, planPreparation, prepared])
+  }, [identity, scope, sourceKey, retry, active, generation, planPreparation, prepared, seat])
   const [layoutOwner] = useState(() => Symbol('plan viewer'))
   // Release is a boundary even for a hidden graph or a capture with the same topology.
   useLayoutEffect(() => {
@@ -361,10 +430,10 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     if (graphActive) return () => planPreparation.layoutWorkers.release(layoutOwner)
   }, [graphActive, layoutOwner, planPreparation, released])
   useEffect(() => {
-    if (!graphActive) return
+    if (!graphActive || seat.isPaused()) return
     const cached = planPreparation.layout(scope, topology)
     if (cached) {
-      setLayoutState({ scope, identity, topology, layout: cached, statements: statementsRef.current })
+      setLayoutState({ scope, identity, topology, layout: cached })
       return
     }
     if (!statementsRef.current.length) {
@@ -375,12 +444,13 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     setLayoutState(previous => previous.scope === scope && previous.identity === identity && previous.layout && !previous.error ? previous : {})
     const epoch = planPreparation.epoch
     return planPreparation.layoutWorkers.request(layoutOwner, projection, reply => {
+      if (seat.isPaused()) return
       if (reply.ok) {
         planPreparation.rememberLayout(scope, topology, reply.layout, sourceRef.current, epoch)
-        setLayoutState({ scope, identity, topology, layout: reply.layout, statements: statementsRef.current })
+        setLayoutState({ scope, identity, topology, layout: reply.layout })
       } else setLayoutState({ scope, identity, topology, error: reply.error })
     })
-  }, [identity, scope, topology, retry, graphActive, planPreparation, released, layoutOwner])
+  }, [identity, scope, topology, retry, graphActive, planPreparation, released, layoutOwner, seat])
   const matches = useMemo(() => findOperators(content.statements, appliedQuery, warningsOnly), [content.statements, appliedQuery, warningsOnly])
   const filterActive = Boolean(appliedQuery.trim() || warningsOnly)
   useLayoutEffect(() => {
@@ -472,11 +542,12 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const source = live && !released && mode === 'actual' && !current?.partial ? current : undefined
   const nodeId = source && selectedNode?.nodeId
   useLayoutEffect(() => {
+    if (live && awaitingCapture) return
     if (!live || released) { setBeforeRelease(undefined); return }
     if (!source) { setBeforeRelease(null); return }
     const { sourceKey, sourceRevision, sourceStatementIndex, id } = source
     setBeforeRelease({ sourceKey, sourceRevision, sourceStatementIndex, id, nodeId })
-  }, [!!live, released, source?.sourceKey, source?.sourceRevision, source?.sourceStatementIndex, source?.id, nodeId])
+  }, [!!live, released, awaitingCapture, source?.sourceKey, source?.sourceRevision, source?.sourceStatementIndex, source?.id, nodeId])
   useLayoutEffect(() => {
     if (!restoring) return
     setStatement(capture && { id: capture.id, sourceKey: capture.sourceKey })
@@ -491,6 +562,11 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     setShowSql(false)
   }, [restoring])
   const shown = useMemo(() => rankOperators(appliedQuery.trim() || warningsOnly ? matches : matches.filter(match => match.statement === activeStatement), ranking, operatorCosts), [matches, appliedQuery, warningsOnly, activeStatement, ranking, operatorCosts])
+  useLayoutEffect(() => {
+    if (restoreOutline.current === undefined || !shown.length || !outline || !tree.current?.clientHeight) return
+    outlineScrollApi.current?.syncScroll(Math.min(restoreOutline.current, Math.max(0, shown.length * outlineRowHeight - tree.current.clientHeight)))
+    restoreOutline.current = undefined
+  }, [shown, outline, active])
   const rowHeight = outlineRowHeight
   const choose = (id: string) => {
     if (!allNodes.has(id)) return
@@ -538,10 +614,13 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     outlineScrollApi.current?.syncScroll(element.scrollTop)
   }, [selected, shown, outline, allNodes, parents, collapsed])
   useEffect(() => {
-    if (!xmlNavigation) return
+    if (!xmlNavigation || xmlNavigation === consumedXml.current) return
     const statement = statementsRef.current.find(s => s.sourceStatementIndex === xmlNavigation.statement)
     const node = statement?.nodes[xmlNavigation.operator ?? 0]
-    if (node && (xmlNavigation.nodeId === undefined || xmlNavigation.nodeId === node.nodeId)) selection.current(node.id)
+    if (node && (xmlNavigation.nodeId === undefined || xmlNavigation.nodeId === node.nodeId)) {
+      consumedXml.current = xmlNavigation
+      selection.current(node.id)
+    }
   }, [xmlNavigation, fullTopology])
   const toggleBranch = (id: string) => {
     if (!branches.has(id)) return

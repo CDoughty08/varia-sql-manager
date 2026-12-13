@@ -415,7 +415,8 @@ belongs to the query tab. Execute normally, then open **Client Statistics** besi
 | Plan history | 32 entries and 64 MiB accounted payload (pins count; oldest unpinned evicted first; when pins fill it, new entries are rejected with a notice); 64 documents per execution; 2 acquisitions per window, 5 s deadline each |
 | Comparison | 2 frozen inputs (up to 32 MiB UTF-16 XML); 35 s preparation deadline; up to 20,000 operator entries; 50 pairing entries per page; text cells show 4,096 characters (equality uses the full value) |
 | Diagnostics | 64 items per structured list, 128 thread entries per operator, 16,384 structured entries per document, 1 Mi-character diagnostic text allowance |
-| Preparation | 2 active reads or parses across viewers and comparisons, 64 distinct requests including the queue |
+| Preparation | Up to 2 plans assembled at once and 2 active XML reads or parses, each with a limit of 64 requests including its queue |
+| Mounted viewers | 32 views, 20,000 operators and 1,024 statements across models, 24 Mi serialized text units for parsed data and space for 20,000 graph nodes. A comparison reserves both graphs together |
 | Parsed LRU | 64 entries, 20,000 operators, 16 Mi serialized text units |
 | Layout LRU | 32 entries, 20,000 operators, 4 Mi weighted units |
 | Labels | 128 reusable spare sprites; 2,048 fitted-text entries |
@@ -424,6 +425,16 @@ belongs to the query tab. Execute normally, then open **Client Statistics** besi
 
 Exceeding an estimate limit fails the request with advice to estimate a smaller selection. Diagnostic omissions produce
 a notice; runtime aggregates still use every thread entry, and the original XML is the complete fallback.
+
+### When a plan pauses
+
+If the open graphs reach the shared limit, Varia pauses hidden views first. If the remaining graphs are
+visible, choose **Load plan** or **Load comparison** in the view you want to use. This can pause another
+view. A paused plan waits for you to load it, so two large graphs cannot keep reloading each other.
+
+The viewer keeps its selection, outline settings, zoom and position. Compare keeps both frozen inputs.
+Loading a view does not execute SQL again. Normal limits on live snapshots, retained plans and estimates
+still apply. A paused live plan counts as hidden for sampling and eviction.
 
 ## Implementation notes
 
@@ -447,6 +458,10 @@ Deferral and caching:
   output releases Pixi; showing it reuses cached parses and layouts, as do Graph/XML and tab switches. GPU contexts are
   recreated on show. Pixi draws on demand, with no animation ticker, culls to the viewport and draws nothing while
   hidden.
+- The mounted-view budget is separate from both reuse caches. Shared models count once, and each
+  graph reserves its full shape even with branches collapsed. A valid plan assembled from multiple
+  sources can use the viewer alone if it exceeds the serialized text allowance. The source limits
+  still apply. Pausing unmounts graph data and cancels pending layout and matching work.
 - The viewer and both sides of Compare share two preparation slots. Compare freezes selected documents
   when you click Compare. Preparation waits for a slot before reading the source and submitting the XML.
   Leaving the view drops a waiting request when its last reader leaves. A submitted

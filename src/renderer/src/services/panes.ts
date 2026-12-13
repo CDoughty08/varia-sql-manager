@@ -89,9 +89,25 @@ export class PaneService extends GenericPaneService<PaneId> {
     }
   }
   livePlanVisible(tabId: string, queryId: string): boolean {
-    if (!this.live.plan || this.livePlanViews.get(tabId)?.queryId !== queryId) return false
+    if (!this.live.plan || this.livePlanViews.get(tabId)?.queryId !== queryId || this.planPaused(tabId, 'live', queryId)) return false
     const page = this.live.planPage
     return this.location('plan') !== 'window' || (!!page?.defaultView && !page.defaultView.closed && page.visibilityState === 'visible')
+  }
+  // A pressure placeholder cannot display samples and should not outrank a usable view on eviction.
+  private readonly pausedPlans = new Map<string, { kind: 'estimate' | 'live'; id: string }>()
+  pausePlan(tabId: string, kind: 'estimate' | 'live', id: string): () => void {
+    const view = { kind, id }
+    this.pausedPlans.set(tabId, view)
+    this.liveChanges.emit()
+    return () => {
+      if (this.pausedPlans.get(tabId) !== view) return
+      this.pausedPlans.delete(tabId)
+      this.liveChanges.emit()
+    }
+  }
+  private planPaused(tabId: string, kind: 'estimate' | 'live', id: string): boolean {
+    const paused = this.pausedPlans.get(tabId)
+    return paused?.kind === kind && paused.id === id
   }
   /** The mounted plan view. Its tab can stay selected beside another output panel, even after its window is minimized. */
   private readonly displayedPlans = new Map<string, { kind: 'estimate' | 'live'; id: string }>()
@@ -102,7 +118,7 @@ export class PaneService extends GenericPaneService<PaneId> {
   }
   planOnScreen(tabId: string, kind: 'estimate' | 'live', id: string): boolean {
     const current = this.displayedPlans.get(tabId)
-    return current?.kind === kind && current.id === id && this.onScreen('plan')
+    return current?.kind === kind && current.id === id && !this.planPaused(tabId, kind, id) && this.onScreen('plan')
   }
   // Minimize and restore change which selected panels are on screen without changing the dock layout.
   private readonly ownerChanges = new Emitter<void>()
@@ -132,7 +148,7 @@ export class PaneService extends GenericPaneService<PaneId> {
     this.live.planPage?.removeEventListener('visibilitychange', this.planWindowChanged)
     this.live = { editor: false, plan: false }
     this.liveChanges.dispose()
-    this.livePlanViews.clear()
+    this.livePlanViews.clear(); this.pausedPlans.clear()
     super.dispose(); this.peers.dispose(); this.ownerChanges.dispose(); this.displayedPlans.clear()
   }
 }
