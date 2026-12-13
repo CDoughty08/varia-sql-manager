@@ -549,8 +549,8 @@ interface RunningLoad extends LoadStatus { readonly queryId: string; readonly su
 /** The queries over a windowed result besides Load into memory that its strip shows running, with Stop. */
 export type AuxiliaryKind = 'sample' | 'rerun'
 interface JobFeedback { readonly text: string; readonly current?: () => boolean }
-/** A copy loses its generation on cancellation. A save holds its result until it ends, even across a Pivot rebuild. */
-interface RunningJob { job: ResultJob; readonly tabId: string; timer?: unknown; copy?: CopyGeneration; handle?: ResultSetEntry['handle']; done?: Promise<void> }
+/** A copy loses its generation on cancellation. A save holds its results until it ends, even across a Pivot rebuild. */
+interface RunningJob { job: ResultJob; readonly tabId: string; timer?: unknown; copy?: CopyGeneration; handle?: ResultSetEntry['handle']; handles?: readonly ResultSetEntry['handle'][]; done?: Promise<void> }
 
 const emptyView = (): TabViewState => ({ stackScrollTop: 0, grids: new Map(), collapsed: new Set() })
 
@@ -576,6 +576,7 @@ const saveCancelled = 'Saving was cancelled. The file was not written.'
 /** Main's and the backend's own sentences for a save; anything else is prefixed. */
 const saveSentences: ReadonlySet<string> = new Set<ErrorCode>(['EXPORT_FAILED', 'JOB_BUSY', 'RESULT_OPEN', 'RESULT_UNAVAILABLE', 'RESULT_NOT_FOUND', 'REMOTE_RESULT'])
 const excelWindowedReason = 'Excel export requires results to be loaded in memory. Use Load into Memory or Save Results As (CSV/TSV/JSON) for windowed BigQuery results.'
+const excelWhileRunning = 'Wait for the query to finish before exporting all results to Excel.'
 const excelMaxSheets = 64
 const sameMessages = (a: readonly MessageEntry[], b: readonly MessageEntry[]) => a.length === b.length && a.every((entry, index) => entry.text === b[index].text && entry.kind === b[index].kind && entry.targetKey === b[index].targetKey && entry.dialect === b[index].dialect && entry.line === b[index].line)
 const runStatus = (summary: QueryResult): RunStatus => summary.status
@@ -2147,7 +2148,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
 
   /** In-memory data result sets of a query run eligible for multi-sheet Excel (.xlsx) export. */
   private exportableExcelEntries(run: Run | undefined): { entries: ResultSetEntry[]; windowed: number; loading: number } {
-    if (!run || run.bare || run.status === 'closed' || run.status === 'lost') return { entries: [], windowed: 0, loading: 0 }
+    if (!run || run.bare || run.status === 'running' || run.status === 'closed' || run.status === 'lost') return { entries: [], windowed: 0, loading: 0 }
     const entries: ResultSetEntry[] = []
     let windowed = 0, loading = 0
     for (const set of run.sets) {
@@ -2165,8 +2166,10 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   canExportAllExcel(tabId: string): { ok: true; count: number; windowed: number } | { ok: false; reason: string } {
     const run = this.runs.get(tabId)
     if (!run || run.bare || run.status === 'closed' || run.status === 'lost') return { ok: false, reason: 'Execute a query that returns results first.' }
-    const { entries, windowed } = this.exportableExcelEntries(run)
+    if (run.status === 'running') return { ok: false, reason: excelWhileRunning }
+    const { entries, windowed, loading } = this.exportableExcelEntries(run)
     if (entries.length === 0) return { ok: false, reason: windowed > 0 ? excelWindowedReason : 'Execute a query that returns results first.' }
+    if (loading > 0) return { ok: false, reason: stillLoading }
     return { ok: true, count: entries.length, windowed }
   }
 
@@ -2186,7 +2189,8 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    */
   async saveAllAsExcel(tabId: string, baseName: string): Promise<string | undefined> {
     const run = this.runs.get(tabId)
-    if (!run || run.bare) return undefined
+    if (!run || run.bare || run.status === 'closed' || run.status === 'lost') return undefined
+    if (run.status === 'running') return excelWhileRunning
     const { entries, windowed, loading } = this.exportableExcelEntries(run)
     if (entries.length === 0) return windowed > 0 ? excelWindowedReason : undefined
     if (loading > 0) return stillLoading
@@ -2225,6 +2229,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const running: RunningJob = {
       tabId,
       handle: first.handle,
+      handles: selected.map(set => set.handle),
       done,
       job: {
         jobId,
@@ -3465,7 +3470,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   private publishReplacement(run: Run, old: ResultSetEntry): void {
     this.releasePreview(run.tabId, old)
     this.publishNow(run.tabId)
-    this.releaseEntries(run, [old], [...this.saves.values()].flatMap(save => save.handle === old.handle && save.done ? [save.done] : []))
+    this.releaseEntries(run, [old], [...this.saves.values()].flatMap(save => (save.handle === old.handle || save.handles?.includes(old.handle)) && save.done ? [save.done] : []))
   }
 
   /** Releases stored results in one request and disposes their handles. A close may race a bounded XML copy: the copy

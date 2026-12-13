@@ -364,4 +364,85 @@ describe('Renderer output.exportAllExcel command and ResultsService.saveAllAsExc
       format: 'xlsx'
     }))
   })
+
+  it('refuses Export All Results to Excel while the query run is still running even after a first result set completes, then exports all sets once finished', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const tab = f.documents.create('MultiBatch.sql', "SELECT 1;\nGO\nWAITFOR DELAY '00:00:10'; SELECT 2;", 'master')
+
+    // Batch 1 finishes its result set while batch 2 is still running.
+    const batch1 = descriptor(31, { index: 0, batchNumber: 1, rowsRead: 1, rowsStored: 1, rowsAvailable: 1, state: 'complete' })
+    const batch2 = descriptor(32, { index: 1, batchNumber: 2, rowsRead: 1, rowsStored: 1, rowsAvailable: 1, state: 'complete' })
+    f.results.begin(tab.id, 'q-batches')
+    f.resultClient.emit('q-batches', { type: 'resultSet.opened', descriptor: batch1 })
+    f.resultClient.emit('q-batches', { type: 'resultSet.closed', descriptor: batch1 })
+
+    expect(f.results.getSnapshot()[tab.id].status).toBe('running')
+    expect(f.resultClient.handle(31)!.getSnapshot().state).toBe('complete')
+    expect(f.commands.isEnabled('output.exportAllExcel', { tabId: tab.id })).toBe(false)
+    expect(f.results.canExportAllExcel(tab.id)).toEqual({
+      ok: false,
+      reason: 'Wait for the query to finish before exporting all results to Excel.'
+    })
+    expect(await f.commands.execute('output.exportAllExcel', { tabId: tab.id }, 'palette')).toBe(false)
+    expect(await f.results.saveAllAsExcel(tab.id, 'MultiBatch')).toBe(
+      'Wait for the query to finish before exporting all results to Excel.'
+    )
+    expect(f.api.saveResults).not.toHaveBeenCalled()
+
+    // Batch 2 arrives and the run completes -> both result set IDs are exported together.
+    f.resultClient.emit('q-batches', { type: 'resultSet.opened', descriptor: batch2 })
+    f.resultClient.emit('q-batches', { type: 'resultSet.closed', descriptor: batch2 })
+    await f.results.finish(tab.id, 'q-batches', { summary: summaryOf([batch1, batch2], { completedBatches: 2, totalBatches: 2 }) })
+
+    expect(f.commands.isEnabled('output.exportAllExcel', { tabId: tab.id })).toBe(true)
+    expect(f.results.canExportAllExcel(tab.id)).toEqual({ ok: true, count: 2, windowed: 0 })
+    f.api.saveResults.mockResolvedValueOnce({
+      ok: true,
+      value: { rows: 2, bytes: 512, truncatedCells: 0, partial: false, capped: 0, sheets: 2, fileName: 'MultiBatch.xlsx', format: 'xlsx' }
+    })
+    expect(await f.results.saveAllAsExcel(tab.id, 'MultiBatch')).toBeUndefined()
+    expect(f.api.saveResults).toHaveBeenCalledTimes(1)
+    expect(f.api.saveResults).toHaveBeenLastCalledWith(expect.objectContaining({
+      generation: 1,
+      resultId: 31,
+      resultIds: [31, 32],
+      sheetNames: ['Result 1', 'Result 2'],
+      format: 'xlsx',
+      suggestedName: 'MultiBatch'
+    }))
+  })
+
+  it('defers releasing a replaced sheet 2 handle until an in-flight saveAllAsExcel settles', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const tab = f.documents.create('PivotHold.sql', 'SELECT 1;', 'master')
+
+    const table = descriptor(41, { index: 0, rowsRead: 4, rowsStored: 4, rowsAvailable: 4 })
+    f.results.begin(tab.id, 'q-hold')
+    f.resultClient.emit('q-hold', { type: 'resultSet.opened', descriptor: table })
+    await f.results.finish(tab.id, 'q-hold', { summary: summaryOf([table]) })
+
+    const pivot1 = descriptor(42, { index: 0, kind: 'pivot', rowsRead: 2, rowsStored: 2, rowsAvailable: 2 })
+    const pivot2 = descriptor(43, { index: 0, kind: 'pivot', rowsRead: 3, rowsStored: 3, rowsAvailable: 3 })
+    const pivotKey = f.results.addSet(tab.id, pivot1, 'Pivot of Result 1', ['1:41'])
+    expect(pivotKey).toBeDefined()
+    const pivot1Handle = f.resultClient.handle(42)!
+
+    // Hold saveAllAsExcel in flight (e.g. while the Save File dialog is open) over [table(41), pivot1(42)].
+    let resolveSave!: (value: { ok: true; value: { rows: number; bytes: number; truncatedCells: number; partial: false; capped: number; sheets: number; fileName: string; format: 'xlsx' } }) => void
+    f.api.saveResults.mockReturnValueOnce(new Promise(resolve => { resolveSave = resolve }))
+    const saving = f.results.saveAllAsExcel(tab.id, 'PivotHold')
+    expect(f.api.saveResults).toHaveBeenCalledWith(expect.objectContaining({ resultId: 41, resultIds: [41, 42], format: 'xlsx' }))
+
+    // Replacing sheet 2 (Pivot rebuild) must defer releasing pivot1(42) until saveAllAsExcel settles.
+    expect(f.results.addSet(tab.id, pivot2, 'Pivot of Result 1', ['1:41'])).toBe(pivotKey)
+    expect(f.resultClient.released()).not.toContain(42)
+    expect(pivot1Handle.dispose).not.toHaveBeenCalled()
+
+    resolveSave({ ok: true, value: { rows: 6, bytes: 1024, truncatedCells: 0, partial: false, capped: 0, sheets: 2, fileName: 'PivotHold.xlsx', format: 'xlsx' } })
+    expect(await saving).toBeUndefined()
+    await vi.waitFor(() => expect(f.resultClient.released()).toContain(42))
+    expect(pivot1Handle.dispose).toHaveBeenCalledTimes(1)
+  })
 })
