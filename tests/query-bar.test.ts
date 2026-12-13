@@ -159,7 +159,7 @@ describe('query bar', () => {
     expect(html).toMatch(/^<div class="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-connection-accent="" style="--query-bar-accent:var\(--varia-connection-red\)">/)
     // Idle Execute is the bar's only filled button, paired with the muted All scope pill; disabled Cancel is hidden.
     expect(html).toMatch(/<button type="button" class="ui-button query-bar-action execute primary" aria-label="Execute" aria-keyshortcuts="F5" title="Execute \(F5\)">.*<kbd aria-hidden="true">F5<\/kbd><\/button>/)
-    expect(html).toContain('<span class="query-scope" title="Execution scope: Entire query">All</span>')
+    expect(html).toContain('<span class="query-scope" title="Execution scope: Entire query"><span class="query-scope-text">All</span></span>')
     expect(html).not.toContain('aria-label="Cancel"')
     // One unified Plan ▾ trigger replaces the three separate plan buttons on the modern QueryBar.
     expect(html).toMatch(/<button type="button" class="ui-button query-bar-action plan-menu-trigger" aria-label="Plan" aria-haspopup="menu" aria-expanded="false" title="Execution plan options">/)
@@ -320,14 +320,14 @@ describe('query bar', () => {
     const modernSelected = render(createElement(QueryBar))
     expect(modernSelected).toContain('aria-label="Run Selection"')
     expect(modernSelected).toContain('Run Selection · Lines 1–2 (F5)')
-    expect(modernSelected).toContain('<span class="query-scope" data-selection="" title="Execution scope: Lines 1–2">Lines 1–2</span>')
+    expect(modernSelected).toContain('<span class="query-scope" data-selection="" title="Execution scope: Lines 1–2"><span class="query-scope-text">Lines 1–2</span></span>')
     // Single-line selection uses "Line N".
     vi.spyOn(editorStatus, 'getSnapshot').mockReturnValue({ line: 2, column: 5, character: 5, eol: 'lf', selection: { uri: documentUri(query.id), startLine: 2, endLine: 2 } })
-    expect(render(createElement(QueryBar))).toContain('<span class="query-scope" data-selection="" title="Execution scope: Line 2">Line 2</span>')
+    expect(render(createElement(QueryBar))).toContain('<span class="query-scope" data-selection="" title="Execution scope: Line 2"><span class="query-scope-text">Line 2</span></span>')
     documents.create('b.sql', '', 'master')
     const html = render(createElement(QueryBar))
     expect(html).toContain('aria-label="Execute"')
-    expect(html).toContain('<span class="query-scope" title="Execution scope: Entire query">All</span>')
+    expect(html).toContain('<span class="query-scope" title="Execution scope: Entire query"><span class="query-scope-text">All</span></span>')
     expect(html).not.toContain('data-selection=""')
   })
   it('names the lost connection on Execute, and shows no colour or tag for a disconnected query', () => {

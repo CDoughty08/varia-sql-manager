@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (643)
+## Commands (646)
 
 ### File
 
@@ -58,7 +58,7 @@ keys it uses are listed below.
 | Copy Line Down | `edit.copyLinesDown` | Shift+Alt+Down * | Ctrl+Shift+Alt+Down * | ⌥⇧↓ * | `activeDocumentIsText` | Edit › Advanced › Copy Line Down |
 | Delete Line | `edit.deleteLines` | Ctrl+Shift+K * | Ctrl+Shift+K * | ⇧⌘K * | `activeDocumentIsText` | — |
 | Duplicate Selection | `edit.duplicateSelection` | — | — | — | `activeDocumentIsText` | — |
-| Insert Line Above | `edit.insertLineAbove` | Ctrl+Shift+Enter * | Ctrl+Shift+Enter * | ⇧⌘↩ * | `activeDocumentIsText` | — |
+| Insert Line Above | `edit.insertLineAbove` | — | — | — | `activeDocumentIsText` | — |
 | Insert Line Below | `edit.insertLineBelow` | — | — | — | `activeDocumentIsText` | — |
 | Join Lines | `edit.joinLines` | — | — | ⌃J * | `activeDocumentIsText` | — |
 | Sort Lines Ascending | `edit.sortLinesAscending` | — | — | — | `activeDocumentIsText` | — |
@@ -183,12 +183,14 @@ keys it uses are listed below.
 | Show Properties | `ssisWindow.properties` | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, ⌥↩ (`!editorFocus && !textInputFocus`) | Always | Window › Properties |
 | Show Column Lineage | `ssisWindow.columnLineage` | — | — | — | Always | Window › Column Lineage |
 | Search… | `workbench.search` | Ctrl+Q | — | — | Always | View › Search… |
+| Query History | `view.queryHistory` | Shift+Alt+H | Shift+Alt+H | ⌃⇧H | Always | View › Query History |
 
 ### Query
 
 | Command | Id | Windows | Linux | macOS | Available when | Menus |
 | --- | --- | --- | --- | --- | --- | --- |
 | Execute | `query.execute` | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), ⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected \|\| backendReady)` | Query › Execute; Editor context menu › Execute |
+| Execute Current Statement | `query.executeStatementAtCaret` | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | Ctrl+Shift+Enter (`editorFocus \|\| queryBarFocus`) | ⇧⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && (activeDocumentConnected \|\| backendReady)` | Query › Execute Current Statement; Editor context menu › Execute Current Statement |
 | Cancel Executing Query | `query.cancel` | Alt+Pause | Alt+Pause | — | `queryRunning` | Query › Cancel Executing Query; Editor context menu › Cancel Executing Query |
 | Parse | `query.parse` | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | ⌥⌘F5 (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Parse; Editor context menu › Parse |
 | Include Actual Execution Plan | `query.includeActualPlan` | Ctrl+M (`editorFocus \|\| queryBarFocus`) | Ctrl+M (`editorFocus \|\| queryBarFocus`) | — | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer`; checked when `includeActualPlan` | Query › Include Actual Execution Plan |
@@ -305,6 +307,7 @@ keys it uses are listed below.
 | Previous Result View | `output.previousResultView` | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | Ctrl+Shift+Alt+PageUp (`!textInputFocus`) | ⌃⌥⇧⇞ (`!textInputFocus`) | `resultsTabs && hasResultSets` | — |
 | Go to Result… | `output.goToResult` | Ctrl+Shift+O | Ctrl+Shift+O | ⇧⌘O | `resultsTabs && hasResults` | Window › Go to Result…; Results toolbar › More results tools › Go to Result… |
 | Show Row Size in Results | `output.toggleRowSize` | — | — | — | Always; checked when `resultsRowSize` | Query Output context menu › Show Row Size; Results toolbar › More results tools › Row Size |
+| Export All Results to Excel… | `output.exportAllExcel` | — | — | — | Always | Query Output context menu › Export All Results to Excel…; Results toolbar › More results tools › Export All Results to Excel… |
 | Open Value in New Tab (not in the palette) | `output.openValue` | — | — | — | Always | — |
 | Copy Operator (not in the palette) | `plan.copyOperator` | Ctrl+C * (`planOutlineFocus`) | Ctrl+C * (`planOutlineFocus`) | ⌘C * (`planOutlineFocus`) | Always | Execution plan outline context menu › Copy |
 | Copy Plan Properties (not in the palette) | `plan.copyProperties` | — | — | — | Always | Execution plan Properties context menu › Copy |
@@ -874,6 +877,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_palette` | **G**o to Query… | `workbench.quickOpen` | Always |
 | `0_palette` | Se**a**rch… | `workbench.search` | Always |
 | `0_palette` | Search Ob**j**ects… | `explorer.searchObjects` | Always |
+| `0_palette` | **Q**uery History | `view.queryHistory` | Always |
 | `0_workspace` | SQL **W**orkbench | `workspace.switchSql` | Always |
 | `0_workspace` | SSIS St**u**dio | `workspace.switchSsis` | Always |
 | `1_layout` | **S**ave Layout… | `layout.save` | Always |
@@ -908,6 +912,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_connection` | C**o**nnection › | Submenu: Query › Connection | Always |
 | `0_connection` | Change **D**atabase… | `query.changeDatabase` | Always |
 | `1_execute` | E**x**ecute | `query.execute` | Always |
+| `1_execute` | Exec**u**te Current Statement | `query.executeStatementAtCaret` | Always |
 | `1_execute` | **C**ancel Executing Query | `query.cancel` | Always |
 | `1_execute` | **P**arse | `query.parse` | Always |
 | `1_execute` | **I**nclude Actual Execution Plan | `query.includeActualPlan` | Always |
@@ -995,6 +1000,7 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | `2_definition` | Pee**k** Definition | `edit.peekDefinition` | Always |
 | `2_definition` | Open De**f**inition in Peek Tab | `edit.openPeekTab` | Always |
 | `2_execute` | E**x**ecute | `query.execute` | Always |
+| `2_execute` | Exec**u**te Current Statement | `query.executeStatementAtCaret` | Always |
 | `2_execute` | Ca**n**cel Executing Query | `query.cancel` | Always |
 | `2_execute` | Pa**r**se | `query.parse` | Always |
 | `2_execute` | **D**isplay Estimated Execution Plan | `query.estimatePlan` | Always |
@@ -1309,6 +1315,7 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `3_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `outputGridComparison` |
 | `3_compare` | Go to Possible Match | `output.compareGoToPossibleMatch` | `outputGridComparison` |
 | `3_save` | Sa**v**e Results As… | `output.saveResultsAs` | `outputView == 'grid' \|\| outputView == 'live'` |
+| `3_save` | Export All Results to Excel… | `output.exportAllExcel` | `outputView == 'grid' && !outputGridBare` |
 | `4_view` | Show Spaces and Ta**b**s | `output.showSpaces` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Show All **W**hite Space | `output.showAllWhitespace` | `outputView == 'grid' \|\| outputView == 'live'` |
 | `4_view` | Cell Preview | `output.toggleCellPreview` | `outputView == 'grid' && !outputGridBare` |
@@ -1612,6 +1619,7 @@ Click the ⋯ button at the end of the results toolbar (More results tools), or 
 | `5_compare` | Sa**v**e Results As… | `output.saveResultsAs` | `resultsGridComparison` |
 | `5_compare` | Go to Next Difference | `output.compareNextDifference` | `resultsGridComparison` |
 | `5_compare` | Go to Previous Difference | `output.comparePreviousDifference` | `resultsGridComparison` |
+| `6_export` | Export All Results to Excel… | `output.exportAllExcel` | Always |
 | `z_close` | C**l**ose Results | `output.closeResults` | Always |
 
 #### Peek Properties context menu (`peek.properties.context`)

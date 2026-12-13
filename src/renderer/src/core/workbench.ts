@@ -20,6 +20,8 @@ import { guardNumberWheel } from './number-wheel'
 import { guardModals } from './modal-guard'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { QueryService } from '../services/queries'
+import { QueryHistoryService } from '../services/query-history'
+import { queryHistoryContribution } from '../contributions/query-history'
 import { ConnectionService } from '../services/connections'
 import { ConnectionTargetService } from '../services/connection-targets'
 import { bindStartupReconnect } from '../services/connection-startup'
@@ -111,6 +113,7 @@ import { settingsContribution } from '../contributions/settings'
 import { editingContribution } from '../contributions/editing'
 import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
+import { StatementPreviewService } from '../editor/statement-preview'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
 import type { SettingsService } from '../settings/SettingsService'
 import { ScriptingService } from '../scripting/ScriptingService'
@@ -218,6 +221,8 @@ export interface Workbench extends Disposable {
   /** Per-principal BigQuery Starred Projects shown in Object Explorer. */
   readonly bigQueryStarred: BigQueryStarredService
   readonly queries: QueryService
+  /** Opt-in encrypted local query execution history tab and recording service. */
+  readonly queryHistory: QueryHistoryService
   readonly connections: ConnectionService
   readonly connectionTargets: ConnectionTargetService
   readonly connectionReady: Promise<void>
@@ -260,6 +265,8 @@ export interface Workbench extends Disposable {
   readonly shellOptions: ShellOptionsService
   /** Edit › Bookmarks: each open query's bookmarks, for this session. */
   readonly bookmarks: BookmarkService
+  /** Ctrl+Shift (⌘⇧) statement-at-caret highlight preview, QueryBar pill state, and execution flash (QOL-06). */
+  readonly statementPreview: StatementPreviewService
   /** The query editor's dialogs (Go To Line). */
   readonly editorDialogs: EditorDialogs
   /** Load sample's dialog for a windowed BigQuery result. */
@@ -588,10 +595,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   costChoiceChanged = () => bigQueryCost.optOutChanged()
   queries.estimateOf = (id, sql) => bigQueryCost.estimateFor(id, sql)
-  queries.setCostGate((tabId, sql, origin, signal, rerunOf) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf))
+  queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap))
   const safetyPrompts = new SafetyPromptService()
   const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
-  queries.setSafetyGate((tabId, sql, origin, signal) => safetyGuard.beforeExecute(tabId, sql, origin, signal))
+  queries.setSafetyGate((tabId, sql, origin, signal, lineMap) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap))
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
   const planPreparation = new PlanPreparationCache()
   const planReleases = resultClient.onRelease(keys => planPreparation.release(keys))
@@ -894,6 +901,18 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     if (view && windows.active() !== view) view.focus()
     target.focus()
   }))
+  const queryHistory = new QueryHistoryService({
+    api, documents, connections, settings, notifications,
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-query-history="${CSS.escape(id)}"]`)
+      const target = root?.querySelector<HTMLElement>('[data-query-history-search]') ?? root?.querySelector<HTMLElement>('input, button')
+      if (!target || documents.getSnapshot().activeId !== id) return
+      const view = target.ownerDocument.defaultView
+      if (view && windows.active() !== view) view.focus()
+      target.focus()
+    })
+  })
+  queries.onQueryRecorded = record => { void queryHistory.recordExecution(record) }
   const searchDetails = new SearchDetailsService({ api, peek, connections, searches: objectSearch, scriptingOptions, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal) })
   const context = new ContextKeyService({
     platform,
@@ -974,6 +993,25 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
     menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api })
+  const statementPreview = new StatementPreviewService({
+    platform,
+    api,
+    documents,
+    connections,
+    settings,
+    modalOpen,
+    menuOpen: () => menus.ownsKeyboard(),
+    quickInputOpen: () => context.getState().quickInputVisible,
+    isSqlWorkspace: () => windows.activeWorkspace() === 'sql',
+    queryBarHasFocus: () => context.getState().queryBarFocus,
+    onPreviewChange: (tabId, resolved) => {
+      if (resolved && resolved.found && !resolved.fallbackToBatch && resolved.effectiveSql.trim() && resolved.dialect === 'bigquery') {
+        bigQueryCost.previewStatement(tabId, resolved.effectiveSql, resolved.lineMap, resolved.primaryRange?.startColumn)
+      } else {
+        bigQueryCost.clearStatementPreview(tabId)
+      }
+    }
+  })
   const keybindings = new KeybindingService({ platform, commands, context, modalOpen, menus,
     workspace: () => windows.activeWorkspace(),
     keyArgs: command => {
@@ -1001,8 +1039,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
         || !!documents.boundEditor?.getContainerDomNode().contains(target)
         || ssisDocuments.scripts.containsTarget(target)
     },
-    keyDown: event => { peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat) },
-    keyUp: event => { peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key) }, blur: () => { peek.blur(); profilePeek.blur(); inspector.blur() } })
+    keyDown: event => { peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat); statementPreview.handleKeyDown(event) },
+    keyUp: event => { peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key); statementPreview.handleKeyUp(event) }, blur: () => { peek.blur(); profilePeek.blur(); inspector.blur(); statementPreview.clear() } })
   const shortcutsBinding = userShortcuts.bind({ keybindings, gestures: gesturesFor(platform) })
   if (!shortcuts) void userShortcuts.load()
   const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), send: state => api.setMenuState(state) })
@@ -1092,6 +1130,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editorOptions,
     shellOptions,
     bookmarks,
+    statementPreview,
     editorDialogs,
     sampleDialog,
     editorStatus,
@@ -1159,6 +1198,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     updates,
     releaseNotes,
     help,
+    queryHistory,
     dialogWindows: true,
     attachLayoutHost: host => {
       layoutHosts.add(host)
@@ -1287,6 +1327,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       editorOptions.dispose()
       shellOptions.dispose()
       bookmarks.dispose()
+      statementPreview.dispose()
       editorDialogs.dispose()
       sampleDialog.dispose()
       editorStatus.dispose()
@@ -1308,6 +1349,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       notifications.dispose()
       releaseNotes.dispose()
       help.dispose()
+      queryHistory.dispose()
       updates.dispose()
       theme.dispose()
       events.dispose()
@@ -1358,6 +1400,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     agentObjectsContribution(workbench),
     agentProxyContribution(workbench),
     searchContribution(workbench, api),
+    queryHistoryContribution({
+      commands,
+      queryHistory: { open: withSqlWorkspace(workspace, () => queryHistory.open()) }
+    }),
     settingsContribution(workbench),
     notificationsContribution(workbench),
     inspectorContribution(workbench)

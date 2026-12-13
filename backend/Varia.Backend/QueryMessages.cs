@@ -44,10 +44,88 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
         + (string.IsNullOrEmpty(entry.TargetKey) ? 0 : Encoding.UTF8.GetByteCount(entry.TargetKey))
         + (string.IsNullOrEmpty(entry.Dialect) ? 0 : Encoding.UTF8.GetByteCount(entry.Dialect));
 
+    public const int MaxLineMapSegments = 256;
+    public const int MaxLineNumber = 1_000_000;
+
+    /// <summary>Validates a bounded compact line-map array sent over IPC (max 256 segments, positive 1-based bounds, strictly monotonic non-overlapping effective ranges).</summary>
+    public static void ValidateLineMap(IReadOnlyList<LineMapSegment>? lineMap)
+    {
+        if (lineMap is null) return;
+        if (lineMap.Count > MaxLineMapSegments)
+            throw new RequestException("INVALID_PARAMS", $"Line map cannot exceed {MaxLineMapSegments} segments.");
+        long prevEnd = 0;
+        for (var i = 0; i < lineMap.Count; i++)
+        {
+            var seg = lineMap[i];
+            if (seg.EffectiveStartLine is < 1 or > MaxLineNumber
+                || seg.SourceStartLine is < 1 or > MaxLineNumber
+                || seg.LineCount is < 1 or > MaxLineNumber
+                || (seg.SourceStartColumn is { } col && col is < 1 or > MaxLineNumber))
+                throw new RequestException("INVALID_PARAMS", "Line map segment bounds are out of range.");
+            var effEnd = (long)seg.EffectiveStartLine + seg.LineCount - 1;
+            var srcEnd = (long)seg.SourceStartLine + seg.LineCount - 1;
+            if (effEnd > MaxLineNumber || srcEnd > MaxLineNumber)
+                throw new RequestException("INVALID_PARAMS", "Line map segment end line exceeds maximum.");
+            if (i > 0 && seg.EffectiveStartLine <= prevEnd)
+                throw new RequestException("INVALID_PARAMS", "Line map segments must be strictly ascending and non-overlapping.");
+            prevEnd = effEnd;
+        }
+    }
+
+    /// <summary>Maps a 1-based line inside synthesized effective SQL back to its 1-based source editor line.</summary>
+    public static int? TranslateLine(IReadOnlyList<LineMapSegment>? lineMap, int effectiveLine) =>
+        TranslatePosition(lineMap, effectiveLine, 1)?.Line;
+
+    /// <summary>Maps a 1-based (line, column) inside synthesized effective SQL back to its 1-based source editor position,
+    /// applying each segment's first-line <see cref="LineMapSegment.SourceStartColumn"/> offset (falling back to
+    /// <paramref name="fallbackFirstLineStartColumn"/> only when line 1's segment omits <c>SourceStartColumn</c>).</summary>
+    public static (int Line, int Column)? TranslatePosition(
+        IReadOnlyList<LineMapSegment>? lineMap,
+        int effectiveLine,
+        int effectiveColumn,
+        int fallbackFirstLineStartColumn = 1)
+    {
+        if (lineMap is null || lineMap.Count == 0 || effectiveLine < 1 || effectiveColumn < 1) return null;
+        LineMapSegment? nearestBefore = null;
+        for (var i = 0; i < lineMap.Count; i++)
+        {
+            var seg = lineMap[i];
+            if (seg.EffectiveStartLine < 1 || seg.SourceStartLine < 1 || seg.LineCount < 1) continue;
+            var segEnd = (long)seg.EffectiveStartLine + seg.LineCount - 1;
+            if (effectiveLine >= seg.EffectiveStartLine && effectiveLine <= segEnd)
+            {
+                var mappedLine = (long)seg.SourceStartLine + (effectiveLine - seg.EffectiveStartLine);
+                long mappedCol = effectiveColumn;
+                if (effectiveLine == seg.EffectiveStartLine)
+                {
+                    var segStartCol = seg.SourceStartColumn ?? (effectiveLine == 1 ? fallbackFirstLineStartColumn : 1);
+                    if (segStartCol > 1) mappedCol = (long)segStartCol + effectiveColumn - 1;
+                }
+                return mappedLine is > 0 and <= int.MaxValue && mappedCol is > 0 and <= int.MaxValue
+                    ? ((int)mappedLine, (int)mappedCol)
+                    : null;
+            }
+            if (segEnd < effectiveLine && (nearestBefore is null || seg.EffectiveStartLine > nearestBefore.EffectiveStartLine))
+                nearestBefore = seg;
+        }
+        if (nearestBefore is not null)
+        {
+            var clamped = (long)nearestBefore.SourceStartLine + nearestBefore.LineCount - 1;
+            return clamped is > 0 and <= int.MaxValue ? ((int)clamped, effectiveColumn) : null;
+        }
+        return lineMap[0].SourceStartLine is > 0 ? (lineMap[0].SourceStartLine, effectiveColumn) : null;
+    }
+
     /// <summary>A script location only exists for a line in a submitted batch, not inside a stored procedure.</summary>
-    public static int? ScriptLine(int startLine, int batchStartLine, int errorLine, string? procedure = null)
+    public static int? ScriptLine(int startLine, int batchStartLine, int errorLine, string? procedure = null, IReadOnlyList<LineMapSegment>? lineMap = null)
     {
         if (!string.IsNullOrEmpty(procedure) || startLine < 1 || batchStartLine < 1 || errorLine < 1) return null;
+        if (lineMap is { Count: > 0 })
+        {
+            var effectiveLine = (long)batchStartLine + errorLine - 1;
+            if (effectiveLine is < 1 or > int.MaxValue) return null;
+            return TranslateLine(lineMap, (int)effectiveLine);
+        }
         var line = (long)startLine + batchStartLine + errorLine - 2;
         return line is > 0 and <= int.MaxValue ? (int)line : null;
     }

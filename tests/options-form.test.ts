@@ -24,7 +24,8 @@ describe('Options page tree', () => {
     ])
   })
   it('shows a category\'s first page when it is selected, with the path to it expanded', () => {
-    expect(firstPage('queryExecution')).toBe('queryExecution.sqlServer.general')
+    expect(firstPage('queryExecution')).toBe('queryExecution.general')
+    expect(firstPage('queryExecution.sqlServer')).toBe('queryExecution.sqlServer.general')
     expect(firstPage('textEditor.transactSql')).toBe('textEditor.transactSql.general')
     expect(firstPage('objectExplorer.scripting')).toBe('objectExplorer.scripting')
     // A top-level category selects its first child page; a top-level leaf page is its own first page.
@@ -60,8 +61,8 @@ describe('Options search', () => {
     // Two memories have a limit: results', and the Search Objects index's.
     expect(searchPages('memory limit', 'win32')!.pages).toEqual(['queryResults.sqlServer.grid', 'objectExplorer.commands'])
     expect(searchPages('index memory', 'win32')!.pages).toEqual(['objectExplorer.commands'])
-    // BigQuery's window cache is part of the budget too.
-    expect(searchPages('budget', 'win32')!.pages).toEqual(['queryResults.sqlServer.grid', 'queryResults.bigQuery.results'])
+    // Query History, SQL Server grid, and BigQuery's window cache all have storage/memory budgets.
+    expect(searchPages('budget', 'win32')!.pages).toEqual(['environment.queryHistory', 'queryResults.sqlServer.grid', 'queryResults.bigQuery.results'])
   })
   it('finds nothing for text nothing has, and filters nothing for an empty query', () => {
     expect(searchPages('zzz-no-such-setting', 'win32')).toEqual({ pages: [], shown: new Set() })

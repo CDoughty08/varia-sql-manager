@@ -43,23 +43,38 @@ internal sealed class BigQueryResultNamePlan
     public IReadOnlyDictionary<int, int> SlotByQueryIndex { get; }
 
     /// <summary>Builds a plan for <paramref name="sql"/>, or null when it holds no well-formed <c>#Name</c> marker.</summary>
-    public static BigQueryResultNamePlan? Build(string? sql, int sourceStartLine = 1)
+    public static BigQueryResultNamePlan? Build(string? sql, int sourceStartLine = 1, IReadOnlyList<LineMapSegment>? lineMap = null)
     {
         if (string.IsNullOrEmpty(sql) || !sql.Contains("#name", StringComparison.OrdinalIgnoreCase)) return null;
+        var hasLineMap = lineMap is { Count: > 0 };
+        var scanStartLine = hasLineMap ? 1 : sourceStartLine;
+        int MapLine(int effectiveLine, int fallback) => hasLineMap
+            ? (QueryMessages.TranslateLine(lineMap, effectiveLine) ?? fallback)
+            : fallback;
+        ResultMarker MapMarker(ResultMarker m) => hasLineMap ? m with { Line = MapLine(m.Line, m.Line) } : m;
+
         if (sql.Length > ResultNames.MaxParseChars)
         {
-            var oversizedMarkers = GoogleSqlScanner.ScanMarkers(sql, sourceStartLine).Where(marker => marker.Name is not null).ToList();
+            var oversizedMarkers = GoogleSqlScanner.ScanMarkers(sql, scanStartLine).Where(marker => marker.Name is not null).Select(MapMarker).ToList();
             if (oversizedMarkers.Count == 0) return null;
             var limit = ResultNames.MaxParseChars.ToString("N0", CultureInfo.InvariantCulture);
             return Refused(oversizedMarkers, $"was not applied: its script is longer than {limit} characters.");
         }
-        var scan = GoogleSqlScanner.ScanScript(sql, sourceStartLine);
-        var markers = scan.Markers.Where(marker => marker.Name is not null).ToList();
+        var scan = GoogleSqlScanner.ScanScript(sql, scanStartLine);
+        var markers = scan.Markers.Where(marker => marker.Name is not null).Select(MapMarker).ToList();
         if (markers.Count == 0) return null;
         if (scan.Unbalanced)
             return Refused(markers, "was not applied: its script could not be parsed cleanly to place it.");
 
         var statements = scan.Statements;
+        int EditorLineOf(GoogleSqlStatement statement) => MapLine(statement.StartLine, statement.EditorLine);
+        string DescribeStmt(GoogleSqlStatement statement)
+        {
+            var article = statement.Kind is "IF" or "INSERT" or "UPDATE" or "EXECUTE IMMEDIATE" ? "an " : "a ";
+            var noun = statement.Kind == "statement" ? "a statement" : article + statement.Kind + " statement";
+            return noun + " on line " + EditorLineOf(statement).ToString("N0", CultureInfo.InvariantCulture);
+        }
+
         var notes = new List<(int Offset, string Text)>();
         var named = new List<ResultMarker>?[statements.Count];
         var next = 0;
@@ -70,8 +85,8 @@ internal sealed class BigQueryResultNamePlan
                 notes.Add((marker.Offset, ResultNames.Note(marker, "is unused: no statement follows it in its script.")));
             else if (statements[next].StartOffset < marker.End)
                 notes.Add((marker.Offset, ResultNames.Note(marker, IsControlFlowBlock(statements[next].Kind)
-                    ? $"was not applied: it is inside {Describe(statements[next])}, where how often a statement runs is not known."
-                    : $"was not applied: it is inside {Describe(statements[next])}, not before one.")));
+                    ? $"was not applied: it is inside {DescribeStmt(statements[next])}, where how often a statement runs is not known."
+                    : $"was not applied: it is inside {DescribeStmt(statements[next])}, not before one.")));
             else (named[next] ??= []).Add(marker);
         }
 
@@ -95,10 +110,10 @@ internal sealed class BigQueryResultNamePlan
             }
             if (statement.Class == StatementClass.Unknown)
             {
-                blocker ??= Describe(statement);
+                blocker ??= DescribeStmt(statement);
                 if (own is not null)
                     foreach (var marker in own)
-                        notes.Add((marker.Offset, ResultNames.Note(marker, $"was not applied: {Describe(statement)} may return zero or multiple result sets, so its result set cannot be named unambiguously.")));
+                        notes.Add((marker.Offset, ResultNames.Note(marker, $"was not applied: {DescribeStmt(statement)} may return zero or multiple result sets, so its result set cannot be named unambiguously.")));
                 continue;
             }
             if (own is { Count: > 0 })
@@ -109,7 +124,7 @@ internal sealed class BigQueryResultNamePlan
                     notes.Add((own[k].Offset, ResultNames.Note(own[k], "is unused: a later name takes its statement's result set.")));
                 var winner = own[^1];
                 var slotIndex = slots.Count;
-                slots.Add(new(queryIndex, statement.StartLine, statement.StartColumn, statement.EditorLine, winner.Name!, winner.Line, blocker));
+                slots.Add(new(queryIndex, statement.StartLine, statement.StartColumn, EditorLineOf(statement), winner.Name!, winner.Line, blocker));
                 byPosition.TryAdd((statement.StartLine, statement.StartColumn), slotIndex);
                 // Line-only fallback is allowed only when no other top-level statement of any class overlaps this line
                 // (so an inner SELECT of an IF/LOOP/EXECUTE IMMEDIATE sharing or ending on this line can never steal it).
@@ -131,13 +146,6 @@ internal sealed class BigQueryResultNamePlan
 
     private static bool IsControlFlowBlock(string kind) =>
         kind is "IF" or "LOOP" or "WHILE" or "REPEAT" or "FOR" or "BEGIN … END" or "CASE";
-
-    private static string Describe(GoogleSqlStatement statement)
-    {
-        var article = statement.Kind is "IF" or "INSERT" or "UPDATE" or "EXECUTE IMMEDIATE" ? "an " : "a ";
-        var noun = statement.Kind == "statement" ? "a statement" : article + statement.Kind + " statement";
-        return noun + " on line " + statement.EditorLine.ToString("N0", CultureInfo.InvariantCulture);
-    }
 }
 
 /// <summary>

@@ -89,6 +89,7 @@ View
   &Go to Query…  Ctrl+P  ++++
   Se&arch…  ++++
   Search Ob&jects…  -+++
+  &Query History  Shift+Alt+H  ++++
   ---
   SQL &Workbench [x]  ++++
   SSIS St&udio [ ]  ++++
@@ -138,6 +139,7 @@ Query
   Change &Database…  Ctrl+U  -+--
   ---
   E&xecute  F5  ++--
+  Exec&ute Current Statement  Ctrl+Shift+Enter  ++--
   &Cancel Executing Query  Alt+Pause  --+-
   &Parse  Ctrl+F5  -+--
   &Include Actual Execution Plan  Ctrl+M [ ]  ++--

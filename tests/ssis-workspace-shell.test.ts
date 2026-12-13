@@ -266,6 +266,48 @@ describe('LiveService hidden workspace throttling', () => {
     workspace.dispose()
   })
 
+  it('keeps a selected docked tab throttled beyond the hidden timeout, but pauses a covered group and a minimized window', async () => {
+    vi.useFakeTimers()
+    const settings = new FakeSettings({ 'ssisStudio.enabled': true })
+    const workspace = new WorkspaceService({ settings }), panes = new PaneService()
+    const fake = fakeLiveClient()
+    const live = new LiveService({ client: fake.client, settings, workspaceHidden: workspace.sqlHidden,
+      page: { hidden: () => false, subscribe: () => () => {} } })
+    try {
+      const documents = { getSnapshot: () => ({ activeId: 't1' }), get: () => ({ connectionId: 'c1' }), subscribe: () => () => {} } as unknown as Parameters<typeof documentOwner>[1]
+      const hidden = panes.getSnapshot()
+      panes.set({ ...hidden, editor: true })
+      const owner = documentOwner('t1', documents, panes)
+      const handle = live.open({ connectionId: 'c1', source: 'activity', probes: [{ probe: 'activity.overview', intervalMs: 2000 }] }, owner)
+      const stream = fake.streams[0]
+      openFakeStream(stream)
+      await settle()
+      workspace.switchTo('ssis')
+      panes.set(hidden, undefined, undefined, { editor: true, plan: false })
+      await vi.advanceTimersByTimeAsync(301_000)
+      expect(stream.ended).toBe(false)
+      expect(stream.updates).toEqual([{ probes: [{ probe: 'activity.overview', intervalMs: limits.live.hiddenIntervalMs }] }])
+      // Dock selection can change while both snapshots remain fully occluded.
+      panes.set(hidden)
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(stream.updates.at(-1)?.paused).toBe(true)
+      panes.set(hidden, undefined, undefined, { editor: true, plan: false })
+      await settle()
+      expect(stream.updates.at(-1)?.paused).toBe(false)
+      workspace.switchTo('sql')
+      panes.set({ ...hidden, editor: true })
+      await settle()
+      expect(stream.updates.at(-1)?.probes).toEqual([{ probe: 'activity.overview', intervalMs: 2000 }])
+      live.setPageHidden(true)
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(stream.updates.at(-1)?.paused).toBe(true)
+      handle.dispose()
+    } finally {
+      live.dispose(); panes.dispose(); workspace.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps documentOwner visible and marked popout when its tab is active in a popped-out editor group', () => {
     const panes = new PaneService()
     panes.set({ explorer: false, editor: false, results: false, messages: false, plan: false, statistics: false })
@@ -274,14 +316,18 @@ describe('LiveService hidden workspace throttling', () => {
       get: (id: string) => id === 't1' ? { id: 't1', connectionId: 'c1' } : undefined,
       subscribe: () => () => {}
     } as unknown as Parameters<typeof documentOwner>[1]
+    let hidden = false
     const groups = {
-      getSnapshot: () => ({ activeGroup: 'g2', groups: [{ id: 'g2', active: 't1', documents: ['t1'], windowId: 'win-2' }] }),
+      getSnapshot: () => ({ activeGroup: 'g2', groups: [{ id: 'g2', active: 't1', documents: ['t1'], windowId: 'win-2', hidden }] }),
       subscribe: () => () => {}
     } as unknown as Parameters<typeof documentOwner>[3]
 
     const owner = documentOwner('t1', documents, panes, groups)
     expect(owner.popout?.()).toBe(true)
     expect(owner.visible()).toBe(true)
+    hidden = true
+    expect(owner.popout?.()).toBe(true)
+    expect(owner.visible()).toBe(false)
     panes.dispose()
   })
 })

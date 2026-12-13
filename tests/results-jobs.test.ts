@@ -158,7 +158,7 @@ describe('ResultsJobHost save', () => {
     await settle()
     expect(dialog).toHaveBeenCalledWith({
       title: 'Save Grid Results', defaultPath: join('/home/me/Documents', 'Query_1__Result_____1_.txt'),
-      filters: [{ name: 'Text (Tab delimited)', extensions: ['txt', 'tsv'] }, { name: 'CSV (Comma delimited)', extensions: ['csv'] }, { name: 'JSON', extensions: ['json'] }, { name: 'All Files', extensions: ['*'] }],
+      filters: [{ name: 'Text (Tab delimited)', extensions: ['txt', 'tsv'] }, { name: 'CSV (Comma delimited)', extensions: ['csv'] }, { name: 'JSON', extensions: ['json'] }, { name: 'Excel Workbook', extensions: ['xlsx'] }, { name: 'All Files', extensions: ['*'] }],
       properties: ['showOverwriteConfirmation', 'createDirectory']
     })
     // The chosen file's extension wins: out.csv is CSV, with the CSV defaults, and the path is used as chosen.
@@ -231,8 +231,8 @@ describe('ResultsJobHost save', () => {
     expect(cancelled.progress).toEqual([])
   })
   it('chooses the format from the extension, keeps the requested one otherwise, and remembers the folder and format', async () => {
-    expect([formatFromPath('/a/b.CSV'), formatFromPath('/a/b.txt'), formatFromPath('/a/b.tsv'), formatFromPath('/a/b.tab'), formatFromPath('/a/b.json'), formatFromPath('/a/b.xlsx'), formatFromPath('/a/b')])
-      .toEqual(['csv', 'tsv', 'tsv', 'tsv', 'json', undefined, undefined])
+    expect([formatFromPath('/a/b.CSV'), formatFromPath('/a/b.txt'), formatFromPath('/a/b.tsv'), formatFromPath('/a/b.tab'), formatFromPath('/a/b.json'), formatFromPath('/a/b.xlsx'), formatFromPath('/a/b.ods'), formatFromPath('/a/b')])
+      .toEqual(['csv', 'tsv', 'tsv', 'tsv', 'json', 'xlsx', undefined, undefined])
     const paths = ['/data/out.json', '/data/out.dat']
     const dialog = vi.fn<JobHostDeps['showSaveDialog']>(async () => ({ canceled: false, filePath: paths.shift() }))
     const { jobs, calls } = host({ showSaveDialog: dialog })
@@ -243,7 +243,7 @@ describe('ResultsJobHost save', () => {
     await first
     const second = jobs.save(saveRequest())
     await settle()
-    expect(dialog.mock.calls[1][0]).toMatchObject({ defaultPath: join('/data', 'Query1-Result1.json'), filters: [{ name: 'JSON', extensions: ['json'] }, expect.anything(), expect.anything(), expect.anything()] })
+    expect(dialog.mock.calls[1][0]).toMatchObject({ defaultPath: join('/data', 'Query1-Result1.json'), filters: [{ name: 'JSON', extensions: ['json'] }, expect.anything(), expect.anything(), expect.anything(), expect.anything()] })
     expect(calls[1].params).toMatchObject({ path: '/data/out.dat', format: 'json' })
     calls[1].resolve(done)
     expect(await second).toMatchObject({ fileName: 'out.dat', format: 'json' })
