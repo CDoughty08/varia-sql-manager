@@ -259,6 +259,12 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     const key = run.grid?.key ?? results.focusedEntry(tabId)?.key ?? (!tabs() ? tab.sets[0]?.key : undefined)
     return key === undefined ? { reason: 'Select a result grid first.' } : { tabId, key }
   }
+  const exportAllExcelTarget = (args?: CommandArgs): { tabId: string } | { reason: string } => {
+    const run = outputRun(sources, args)
+    if (!run || run.view?.bare || run.tab.bare) return { reason: noResults }
+    const status = results.canExportAllExcel(run.tabId)
+    return status.ok ? { tabId: run.tabId } : { reason: status.reason }
+  }
   const previewCell = (args?: CommandArgs) => {
     if (!args?.cell && !selected(targetOf(args))) return undefined
     const cell = addressedCell(args)
@@ -437,6 +443,17 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         if ('live' in target) { target.live.save(); return }
         const name = documents.get(target.tabId)?.name ?? ''
         const failure = await results.saveAs(target.tabId, target.key, baseName(name))
+        if (failure) commands.reportError(failure)
+      }
+    }),
+    commands.register('output.exportAllExcel', {
+      unavailable: args => { const target = exportAllExcelTarget(args); return 'reason' in target ? target.reason : undefined },
+      when: args => !('reason' in exportAllExcelTarget(args)),
+      run: async args => {
+        const target = exportAllExcelTarget(args)
+        if ('reason' in target) return
+        const name = documents.get(target.tabId)?.name ?? ''
+        const failure = await results.saveAllAsExcel(target.tabId, baseName(name))
         if (failure) commands.reportError(failure)
       }
     }),

@@ -35,6 +35,43 @@ describe('mounted plan memory', () => {
     expect(next.isPaused()).toBe(false)
   })
 
+  it('keeps the small hidden view when displacing one large view is sufficient', () => {
+    const pool = new MountedPlans(), visible = new PlanReservation(pool), incoming = new PlanReservation(pool)
+    const small = new PlanReservation(pool), large = new PlanReservation(pool)
+    visible.active = incoming.active = true
+    visible.reserve([sample(5_000)])
+    small.reserve([sample(10)])
+    large.reserve([sample(9_000)])
+    expect(incoming.reserve([sample(8_000)])).toBe(true)
+    expect(large.isPaused()).toBe(true)
+    expect(small.isPaused()).toBe(false)
+    expect(pool.stats.nodes).toBe(13_010)
+  })
+
+  it('restores a tentative victim that did not contribute to the exhausted allowance', () => {
+    const pool = new MountedPlans(), big = new PlanReservation(pool), text = new PlanReservation(pool)
+    const incoming = new PlanReservation(pool), hugeText = sample(1)
+    pool.measure(hugeText, mountedLimits.units)
+    big.reserve([sample(9_000)])
+    text.reserve([hugeText])
+    const added = sample(3)
+    pool.measure(added, 1)
+    incoming.active = true
+    expect(incoming.reserve([added])).toBe(true)
+    expect(text.isPaused()).toBe(true)
+    expect(big.isPaused()).toBe(false)
+    expect(pool.stats).toMatchObject({ nodes: 9_003, units: 1 })
+  })
+
+  it('charges only accepted XML when the second document exceeds the combined limit', async () => {
+    const cache = new PlanPreparationCache()
+    const value = { ...document, statements: sample(6_000) }
+    const loaded = await cache.load('tab', [source('a'), source('b')], async () => ({ ok: true as const, value }), signal())
+    expect(loaded.notices.join(' ')).toContain('combined operator')
+    expect(cache.mounted.measure(loaded.statements)).toMatchObject({ nodes: 6_000, units: JSON.stringify(value).length })
+    cache.dispose()
+  })
+
   it('never evicts a smaller view in vain and grants both maximum-size comparison sides on explicit load', () => {
     const pool = new MountedPlans(), main = new PlanReservation(pool), inactive = new PlanReservation(pool)
     const compare = new PlanReservation(pool), views = [sample(planLimits.nodes), sample(planLimits.nodes)]

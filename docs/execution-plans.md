@@ -416,7 +416,7 @@ belongs to the query tab. Execute normally, then open **Client Statistics** besi
 | Comparison | 2 frozen inputs (up to 32 MiB UTF-16 XML); 35 s preparation deadline; up to 20,000 operator entries; 50 pairing entries per page; text cells show 4,096 characters (equality uses the full value) |
 | Diagnostics | 64 items per structured list, 128 thread entries per operator, 16,384 structured entries per document, 1 Mi-character diagnostic text allowance |
 | Preparation | Up to 2 plans assembled at once and 2 active XML reads or parses, each with a limit of 64 requests including its queue |
-| Mounted viewers | 32 views, 20,000 operators and 1,024 statements across models, 24 Mi serialized text units for parsed data and space for 20,000 graph nodes. A comparison reserves both graphs together |
+| Mounted viewers | 32 views, 20,000 operators and 1,024 statements across models, 24 Mi serialized text units for accepted XML models and space for 20,000 graph nodes. A comparison reserves both graphs together |
 | Parsed LRU | 64 entries, 20,000 operators, 16 Mi serialized text units |
 | Layout LRU | 32 entries, 20,000 operators, 4 Mi weighted units |
 | Labels | 128 reusable spare sprites; 2,048 fitted-text entries |
@@ -434,7 +434,9 @@ view. A paused plan waits for you to load it, so two large graphs cannot keep re
 
 The viewer keeps its selection, outline settings, zoom and position. Compare keeps both frozen inputs.
 Loading a view does not execute SQL again. Normal limits on live snapshots, retained plans and estimates
-still apply. A paused live plan counts as hidden for sampling and eviction.
+still apply. Live samples use the operator and layout allowances, with their own live data limits.
+A visible plan can grow as new samples arrive, pausing another graph if necessary.
+A paused live plan counts as hidden for sampling and eviction.
 
 ## Implementation notes
 
