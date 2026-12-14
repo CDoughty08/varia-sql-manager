@@ -408,10 +408,13 @@ describe('explicit Execute after reconnect', () => {
     workbench.documents.update(query.id, { targetId: opened.targetId, attachWanted: true })
     workbench.targets.attachTarget(opened.targetId!, opened.id)
 
-    // Switch active tab to a non-query / different tab while the Connect modal is still mounted
-    const otherTab = workbench.documents.create('other-running.sql', 'SELECT 2;', 'master')
+    // Switch active tab to a non-query tab while the Connect modal is still mounted so query.execute's default active-tab precondition is false
+    const otherTab = workbench.documents.openCustom('help', 'Guide', undefined, '')
     workbench.documents.activate(otherTab.id)
     expect(workbench.documents.getSnapshot().activeId).toBe(otherTab.id)
+    expect(workbench.commands.isEnabled('query.execute')).toBe(false)
+    expect(workbench.commands.isEnabled('query.execute', { tabId: query.id })).toBe(true)
+    expect(workbench.commands.isEnabled('query.execute', { tabId: 'nonexistent-tab-id' })).toBe(false)
 
     let sqlAtExecute = ''
     const execute = vi.spyOn(workbench.queries, 'execute').mockImplementation(async id => {

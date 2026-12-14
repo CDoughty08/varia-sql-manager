@@ -36,6 +36,7 @@ import {
 } from '../../../shared/formatting'
 import { sqlFormatBehaviorFromSettings } from '../../../shared/settings/sql-formatting'
 import type { ThemeState } from '../../../shared/theme/types'
+import { isElement } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
@@ -988,8 +989,10 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
         pendingRewriteRef.current?.resolve(false)
         const ownerDoc = studioRootRef.current?.ownerDocument ?? document
         const active = ownerDoc.activeElement
-        rewriteReturnFocusRef.current = active instanceof HTMLElement ? active : null
-        setPendingRewriteConfirm({ request, resolve })
+        rewriteReturnFocusRef.current = isElement(active) ? active : null
+        const next = { request, resolve }
+        pendingRewriteRef.current = next
+        setPendingRewriteConfirm(next)
       })
     }
     if (workbench.sqlFormatting) {
@@ -1572,11 +1575,20 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
             aria-labelledby="sql-fmt-rewrite-confirm-title"
             tabIndex={-1}
             onKeyDown={event => {
-              trapFocus(event)
+              if (event.key === 'Tab') {
+                trapFocus(event)
+                event.stopPropagation()
+                return
+              }
               if (event.key === 'Escape') {
                 event.preventDefault()
                 event.stopPropagation()
                 closeRewriteConfirm(false)
+                return
+              }
+              if (event.key === 'Enter' && event.target === event.currentTarget) {
+                event.preventDefault()
+                event.stopPropagation()
               }
             }}
           >
