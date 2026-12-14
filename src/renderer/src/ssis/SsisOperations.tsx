@@ -13,7 +13,7 @@ import type { SsisExecutionMessage, SsisExecutionModel } from '../../../shared/s
 import type { StatusTone } from '../../../shared/theme/tones'
 import type { CommandId } from '../core/types'
 import { findInWindows } from '../core/focus'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
 import { Chip, ChipGroup } from '../kit/Chip'
@@ -259,12 +259,13 @@ const pathText = (...parts: readonly string[]) => parts.map(part => displayText(
  */
 function NavBar({ documentId, state, run }: { readonly documentId: string; readonly state: SsisOperationsState; readonly run?: SsisExecutionModel }) {
   const { operations, commands } = useWorkbench()
+  const canNavigate = operations.canNavigate(documentId)
   const { trail } = state
   const place = trail.places[trail.at]!
   const previous = canGoBack(trail) ? trail.places[trail.at - 1] : undefined, next = canGoForward(trail) ? trail.places[trail.at + 1] : undefined
   const step = (command: CommandId) => { void commands.execute(command, { tabId: documentId }, 'toolbar') }
   const crumb = (key: string, label: string, title: string, go?: () => void) => <li key={key} title={title}>
-    {go ? <button type="button" className="link-button ssis-crumb" onClick={go}>{label}</button> : <span className="ssis-crumb" aria-current={key === 'here' ? 'page' : undefined}>{label}</span>}
+    {go && canNavigate ? <button type="button" className="link-button ssis-crumb" onClick={go}>{label}</button> : <span className="ssis-crumb" aria-current={key === 'here' ? 'page' : undefined}>{label}</span>}
   </li>
   const crumbs = [crumb('server', displayText(state.label), state.server)]
   crumbs.push(place.kind === 'list' ? crumb('here', 'SSISDB', 'SSISDB, the Integration Services Catalog') : crumb('catalog', 'SSISDB', 'Go to the catalog\'s operations', () => operations.go(documentId, { kind: 'list' })))
@@ -468,6 +469,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
   const values = useServiceSnapshot(settings).values
   const read = ssisPlaces.run(place.key)
   const connected = operations.connected(documentId)
+  const canNavigate = operations.canNavigate(documentId)
   const model = read?.model
   const execHandle = operations.executionHandle(documentId)
   const execLive = useSyncExternalStore(execHandle?.subscribe ?? noSubscribe, execHandle?.getSnapshot ?? noLiveSnapshot, execHandle?.getSnapshot ?? noLiveSnapshot)
@@ -596,7 +598,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     const body = <div className="ssis-page" data-ssis-page="execution">
       <ReadProblem error={read?.error} gone={!!read?.gone} connected={connected} server={state.label} context={`Reading execution ${place.executionId} on ${state.label}`}
         onRetry={() => operations.refreshPlace(documentId)} onBack={canGoBack(state.trail) ? () => operations.step(documentId, -1) : undefined} />
-      {!read?.gone && <Skeleton rows={8} label={`Reading execution ${place.executionId}`} />}
+      {(!read || read.loading) && <Skeleton rows={8} label={`Reading execution ${place.executionId}`} />}
     </div>
     return <DocumentFrame id={`ssis-operations-${documentId}`} title={`Execution ${place.executionId}`} state={readState(read, connected)} verbs={verbs} body={body} attributes={{ 'data-ssis-operations': documentId }} />
   }
@@ -653,8 +655,8 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
       {executionIntervals.map(ms => <option key={ms} value={ms}>{`${ms / 1000} s`}</option>)}
     </select>}
     <button type="button" className="ssis-tool" disabled={!connected || !!read?.error || read?.loading} title={`Re-run ${overview.package} with this run's settings`} onClick={rerun}><Icon name="play" />Re-run…</button>
-    <button type="button" className="ssis-tool" disabled={!older} title={older ? `Execution ${older.id}, the run of ${overview.package} before this one` : 'No earlier run'} onClick={() => older && open(older.id)}><Icon name="arrow-left" />Older run</button>
-    <button type="button" className="ssis-tool" disabled={effectiveModel.newer === undefined} title={effectiveModel.newer === undefined ? 'No later run' : `Execution ${effectiveModel.newer}, the run of ${overview.package} after this one`} onClick={() => effectiveModel.newer !== undefined && open(effectiveModel.newer)}>Newer run<Icon name="arrow-right" /></button>
+    <button type="button" className="ssis-tool" disabled={!canNavigate || !older} title={older ? `Execution ${older.id}, the run of ${overview.package} before this one` : 'No earlier run'} onClick={() => older && open(older.id)}><Icon name="arrow-left" />Older run</button>
+    <button type="button" className="ssis-tool" disabled={!canNavigate || effectiveModel.newer === undefined} title={effectiveModel.newer === undefined ? 'No later run' : `Execution ${effectiveModel.newer}, the run of ${overview.package} after this one`} onClick={() => effectiveModel.newer !== undefined && open(effectiveModel.newer)}>Newer run<Icon name="arrow-right" /></button>
   </>
   const history = historyOf(effectiveModel)
   const lastRuns = `${effectiveModel.runs.length.toLocaleString('en-US')} ${effectiveModel.runs.length === 1 ? 'run' : 'runs'}`
@@ -708,9 +710,9 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     <div className="ssis-run-summary">
       <RunSection name={`This run against the last ${lastRuns}`} className="ssis-run-history" expanded={values['integrationServices.runHistoryExpanded']}
         onToggle={() => void settings.toggle('integrationServices.runHistoryExpanded')} folded={verdict}
-        tools={<button type="button" className="ssis-tool ssis-run-section-tool" title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All runs<Icon name="arrow-right" /></button>}>
+        tools={<button type="button" className="ssis-tool ssis-run-section-tool" disabled={!canNavigate} title={`Every run of ${overview.package}`} onClick={() => operations.go(documentId, { kind: 'package', folder: overview.folder, project: overview.project, package: overview.package })}>All runs<Icon name="arrow-right" /></button>}>
         <div className="ssis-history-verdict-row"><p className="ssis-history-verdict">{verdict}</p><Legend history={history} /></div>
-        <RunHistoryChart history={history} height={112} label={`This run against the last ${lastRuns} of ${overview.package}`} onOpen={open} />
+        <RunHistoryChart history={history} height={112} label={`This run against the last ${lastRuns} of ${overview.package}`} onOpen={canNavigate ? open : undefined} />
       </RunSection>
       <RunSection name="Tasks" className="ssis-run-tasks" expanded={values['integrationServices.runTasksExpanded']} onToggle={() => void settings.toggle('integrationServices.runTasksExpanded')}
         folded={tasksFolded}>
@@ -786,10 +788,11 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
 export default function SsisOperations({ documentId }: { readonly documentId: string }) {
   const workbench = useWorkbench()
   const service = workbench.operations
-  const { documents } = useServiceSnapshot(service)
-  useServiceSnapshot(service.context)
-  useServiceSnapshot(workbench.ssisPlaces)
-  const state = documents[documentId]
+  const state = useServiceSelector(service, snapshot => snapshot.documents[documentId])
+  const shadowed = useServiceSelector(service, () => service.shadowed(documentId))
+  useServiceSelector(service.context, snapshot => snapshot.byDocument[documentId])
+  const key = state?.trail.places[state.trail.at]?.key
+  useServiceSelector(workbench.ssisPlaces, snapshot => key ? snapshot.places[key] : undefined)
   if (!state) return <EmptyState className="workspace-empty" icon="pulse" title={operationsTitle} detail="This document has closed." />
   const place: SsisPlace = state.trail.places[state.trail.at]!
   const run = place.kind === 'execution' ? workbench.ssisPlaces.run(place.key)?.model : undefined
@@ -803,7 +806,7 @@ export default function SsisOperations({ documentId }: { readonly documentId: st
     <NavBar documentId={documentId} state={state} run={run} />
     {place.kind === 'list' ? <ListPage documentId={documentId} state={state} />
       : place.kind === 'package' ? <PackagePage key={place.key} documentId={documentId} state={state} place={place} />
-      : service.shadowed(documentId) ? <DocumentFrame id={`ssis-operations-${documentId}`} title={`Execution ${place.executionId}`}
+      : shadowed ? <DocumentFrame id={`ssis-operations-${documentId}`} title={`Execution ${place.executionId}`}
         attributes={{ 'data-ssis-operations': documentId }}>
         <p>This execution is open in its own tab.</p>
         <button type="button" className="ssis-tool" onClick={() => service.go(documentId, place)}>Focus run</button>

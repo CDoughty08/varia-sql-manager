@@ -147,7 +147,7 @@ export function executionCommandEntries(): { readonly [K in ExecutionCommandId]:
     'ssis.openRunBeside': {
       title: 'Open Execution Beside', category: 'Integration Services', icon: 'split-horizontal', keywords: ['ssis', 'run', 'monitor', 'compare'],
       precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Operations.',
-      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 3, title: 'Open beside', mnemonic: 'b' }]
+      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 4, title: 'Open beside', mnemonic: 'b' }]
     },
     'ssis.goBack': {
       title: 'Go Back', category: 'Integration Services', icon: 'arrow-left', keywords: ['ssis', 'back', 'previous', 'history', 'navigate'],

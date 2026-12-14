@@ -662,6 +662,22 @@ describe('Independent SSIS execution tabs', () => {
     f.dispose()
   })
 
+  it('disambiguates run names on owner changes and restores the remaining title on close', async () => {
+    const { f, connection, ops } = setup()
+    const other = { ...connectionInfo('second'), server: connection.server }
+    f.connect(other)
+    const first = ops.openRunTab(connection.id, 81)
+    await vi.waitFor(() => expect(f.documents.get(first)?.name).toContain('Load.dtsx #81'))
+    const original = f.documents.get(first)?.name
+    const second = ops.openRunTab(other.id, 81)
+    await vi.waitFor(() => expect(f.documents.get(second)?.name).toContain('Load.dtsx #81'))
+    expect(f.documents.get(first)?.name).toContain(' (1)')
+    expect(f.documents.get(second)?.name).toContain(' (2)')
+    await f.documents.close(second)
+    expect(f.documents.get(first)?.name).toBe(original)
+    f.dispose()
+  })
+
   it('keeps a paused Stopping overlay on transfer instead of enabling Stop on a stale Running row', async () => {
     const { f, connection, ops, streams } = setup()
     const list = ops.openExecution(connection.id, 81)
@@ -717,7 +733,11 @@ describe('Independent SSIS execution tabs', () => {
     await f.documents.close(first)
     const next = ops.openRunTab(connection.id, 91)
     expect(next).not.toBe(first)
+    expect(ops.canNavigate(next)).toBe(true)
     f.connections.disconnected(connection.id)
+    expect(ops.canNavigate(next)).toBe(false)
+    ops.go(next, { kind: 'list' })
+    expect(f.documents.active?.id).toBe(next)
     for (const reply of replies) reply({ ok: false, error: 'Late failure' })
     await Promise.resolve()
     expect(f.ssisPlaces.get(key)).toBeUndefined()

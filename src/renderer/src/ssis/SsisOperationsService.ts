@@ -87,6 +87,10 @@ interface StopTarget extends SelectedOperation {
   readonly generation: number
   readonly placeKey: string
 }
+const samePath = (left: SelectedOperation['expectedExecution'], right: SelectedOperation['expectedExecution']) =>
+  left?.folder === right?.folder && left?.project === right?.project && left?.package === right?.package
+const sameOperation = (left: SelectedOperation | undefined, right: SelectedOperation) =>
+  left?.id === right.id && left.type === right.type && left.name === right.name && samePath(left.expectedExecution, right.expectedExecution)
 export interface SsisOperationsNotice { readonly tone: 'info' | 'error'; readonly text: string; readonly code?: string }
 export interface SsisOperationsState {
   readonly id: string
@@ -144,6 +148,7 @@ export const operationsText = {
   stoppingOperation: (id: number) => `Stopping operation ${id}…`,
   stopSent: (id: number) => `Stop Operation sent for operation ${id}. The catalog shows it Stopping until it ends.`,
   stopFailed: (message: string) => `Stop Operation failed: ${message}`,
+  stopSkipped: (id: number) => `Stop Operation was not sent for #${id}. The selection, connection or operation state changed. Check the run and try again if needed.`,
   notStoppable: (id: number) => `Operation ${id} cannot be stopped: only an execution or validation that is running or pending can be.`,
   noCatalog: 'This server has no SSIS Catalog. Create it on the Integration Services Catalogs node, or connect to a server that has one, then open Operations again.',
   failed: 'Operations stopped reading the catalog.',
@@ -282,6 +287,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly registration: Disposable
   private readonly runRegistration: Disposable
   private readonly opening = new Set<string>()
+  // Several tabs can acquire the same identity after connections coalesce. Keep their order and pick the first live owner.
+  private readonly fixedOwners = new Map<string, Set<string>>()
+  private readonly runPackages = new Map<string, string>()
   private readonly generations = new Map<string, number>()
   private readonly pausedTransfers = new Set<string>()
   private readonly stopSettings: () => void
@@ -407,8 +415,23 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     return id
   }
   private fixedOwner(connectionId: string, executionId: number): SsisOperationsState | undefined {
-    return Object.values(this.getSnapshot().documents).find(item =>
-      item.fixedExecutionId === executionId && item.connectionId === connectionId && this.live(item.id))
+    const ids = this.fixedOwners.get(`${connectionId}:${executionId}`)
+    if (ids) for (const id of ids) if (this.live(id)) return this.get(id)
+  }
+
+  private indexOwner(before?: SsisOperationsState, after?: SsisOperationsState): void {
+    if (before?.connectionId === after?.connectionId && before?.fixedExecutionId === after?.fixedExecutionId) return
+    if (before?.connectionId && before.fixedExecutionId) {
+      const key = `${before.connectionId}:${before.fixedExecutionId}`
+      const ids = this.fixedOwners.get(key)
+      if (ids?.delete(before.id) && !ids.size) this.fixedOwners.delete(key)
+    }
+    if (after?.connectionId && after.fixedExecutionId) {
+      const key = `${after.connectionId}:${after.fixedExecutionId}`
+      const ids = this.fixedOwners.get(key) ?? new Set<string>()
+      ids.add(after.id)
+      this.fixedOwners.set(key, ids)
+    }
   }
 
   /** History stays in Operations when the same execution has a dedicated owner. */
@@ -590,11 +613,18 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   place(id: string): SsisPlace | undefined { const state = this.get(id); return state ? currentPlace(state.trail) : undefined }
   canGoBack(id: string): boolean { const state = this.get(id); return !!state && canGoBack(state.trail) }
   canGoForward(id: string): boolean { const state = this.get(id); return !!state && canGoForward(state.trail) }
+  /** Offline Operations can walk its local history. A fixed tab must open or activate a connected document. */
+  canNavigate(id: string): boolean {
+    const state = this.get(id)
+    return !!state && (!state.fixedExecutionId || this.live(id))
+  }
+
   /** Go to a place: a new step after the shown one (the steps ahead are dropped); the place shown already stays as it is. */
   go(id: string, target: SsisPlaceTarget): void {
     const state = this.get(id)
-    if (!state?.connectionId || !this.live(id)) return
+    if (!state) return
     if (state.fixedExecutionId) {
+      if (!state.connectionId || !this.canNavigate(id)) return
       if (target.kind === 'execution') this.openRunTab(state.connectionId, target.executionId)
       else if (target.kind === 'package') this.openPackage(state.connectionId, target.folder, target.project, target.package)
       else {
@@ -604,7 +634,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       }
       return
     }
-    if (target.kind === 'execution') {
+    if (target.kind === 'execution' && state.connectionId && this.live(id)) {
       const owner = this.fixedOwner(state.connectionId, target.executionId)
       if (owner) { this.options.documents.activate(owner.id); return }
     }
@@ -757,17 +787,22 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.publishContext()
   }
 
-  private nameRun(state: SsisOperationsState, run: SsisExecutionModel): void {
-    if (run.overview.id !== state.fixedExecutionId) return
-    const document = this.options.documents.get(state.id)
-    if (!document) return
+  /** Tab labels depend on the package and the set of tabs with the same connection label and run ID. */
+  private namePeers(state: SsisOperationsState): void {
     const peers = Object.values(this.getSnapshot().documents).filter(item =>
       item.label === state.label && item.fixedExecutionId === state.fixedExecutionId)
-    const collision = peers.filter(item => item.server === state.server)
-    const server = peers.length === 1 ? state.label : collision.length === 1 ? state.server
-      : `${state.server} (${collision.indexOf(state) + 1})`
-    const name = `${displayText(run.overview.package)} #${state.fixedExecutionId} - ${displayText(server)}`
-    if ((document.baseName ?? document.name) !== name) this.options.documents.update(state.id, { name })
+    const counts = new Map<string, number>(), seen = new Map<string, number>()
+    for (const peer of peers) counts.set(peer.server, (counts.get(peer.server) ?? 0) + 1)
+    for (const peer of peers) {
+      const ordinal = (seen.get(peer.server) ?? 0) + 1
+      seen.set(peer.server, ordinal)
+      const packageName = this.runPackages.get(peer.id)
+      const document = this.options.documents.get(peer.id)
+      if (!packageName || !document) continue
+      const server = peers.length === 1 ? peer.label : counts.get(peer.server) === 1 ? peer.server : `${peer.server} (${ordinal})`
+      const name = `${displayText(packageName)} #${peer.fixedExecutionId} - ${displayText(server)}`
+      if ((document.baseName ?? document.name) !== name) this.options.documents.update(peer.id, { name })
+    }
   }
 
   private syncLiveExecution(id: string): void {
@@ -778,7 +813,17 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     }
     const runRead = this.options.places.run(place.key)
     const runModel = runRead?.model
-    if (runModel && runRead.connectionId === state.connectionId) this.nameRun(state, runModel)
+    const question = state.confirm
+    if (question && (!runModel || runRead.connectionId !== question.connectionId || runModel.overview.id !== question.id
+      || !samePath(question.expectedExecution, runModel.overview))) {
+      this.patch(id, { confirm: undefined })
+      this.stopSkipped(id, question.id)
+    }
+    if (runModel && runRead.connectionId === state.connectionId && runModel.overview.id === state.fixedExecutionId
+      && this.runPackages.get(id) !== runModel.overview.package) {
+      this.runPackages.set(id, runModel.overview.package)
+      this.namePeers(state)
+    }
     if (!runModel || runRead?.connectionId !== state.connectionId || runModel.overview.id !== place.executionId || !executionRunning(runModel.overview.status)) {
       this.closeLiveExecution(id)
       if (state.liveExecution || state.failedStreamKey) this.patch(id, { liveExecution: undefined, failedStreamKey: undefined })
@@ -986,16 +1031,16 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         this.clearPendingLastRun(id)
         this.closeLiveExecution(id)
         const keys = state.trail.places.map(place => place.key)
-        if (generation === undefined) this.generations.delete(id)
-        else this.generations.set(id, generation)
+        // Never expose a retained model to a reentrant Stop under a different connection generation.
+        this.generations.delete(id)
+        if (generation !== undefined) {
+          this.options.places.keepOnly(new Set(), keys)
+          this.generations.set(id, generation)
+        }
         if (!state.fixedExecutionId) this.fetchedFilters.set(id, state.filters)
         this.patch(id, { connectionId, selected: undefined, confirm: undefined, stopping: [], liveExecution: undefined, failedStreamKey: undefined })
         if (generation === undefined) this.options.places.stopReads(keys)
-        else {
-          // A restored handle can keep its old id. Drop all cached pages before re-enabling their actions.
-          this.options.places.keepOnly(new Set(), keys)
-          this.show(id)
-        }
+        else this.show(id)
       }
       if (this.shadowed(id)) {
         this.closeLiveExecution(id)
@@ -1110,8 +1155,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         ...type === executionOperationType && folder && project && name ? { expectedExecution: { folder, project, package: name } } : {}
       }
       const before = this.get(id)?.selected
-      if (before?.id !== selected.id || before.pending || before.status !== selected.status || before.type !== selected.type || before.name !== selected.name
-        || before.expectedExecution?.folder !== selected.expectedExecution?.folder || before.expectedExecution?.project !== selected.expectedExecution?.project)
+      if (before?.pending || before?.status !== selected.status || !sameOperation(before, selected))
         this.patch(id, { selected })
     }, error => {
       if (currentRead()) this.patch(id, { selected: undefined })
@@ -1138,7 +1182,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     let target: SelectedOperation | undefined
     if (place.kind === 'execution') {
       const page = this.options.places.run(place.key), overview = page?.model?.overview
-      if (this.shadowed(id) || !page || page.loading || page.error || page.gone || page.connectionId !== connectionId
+      if (this.shadowed(id) || !page || page.gone || page.connectionId !== connectionId
         || !overview || overview.id !== place.executionId || !overview.folder || !overview.project || !overview.package) return
       const status = state.liveExecution?.executionId === place.executionId ? state.liveExecution.status : overview.status
       target = {
@@ -1184,17 +1228,24 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (!place || this.get(id)?.confirm) return
     if (place.kind === 'list') {
       const entry = this.grids.get(id), read = entry?.read
-      const selectedId = this.get(id)?.selected?.id
-      if (!entry || selectedId === undefined) return
+      const selected = this.get(id)?.selected, generation = this.generations.get(id)
+      if (!entry || !selected) return
       await entry.reading
-      if (this.grids.get(id) !== entry || read !== entry.read || this.get(id)?.selected?.id !== selectedId || this.place(id)?.key !== place.key) return
+      const current = this.get(id)?.selected
+      if (this.grids.get(id) !== entry || read !== entry.read || this.place(id)?.key !== place.key
+        || this.generations.get(id) !== generation || !this.live(id) || current?.id !== selected.id
+        || (!selected.pending && !sameOperation(current, selected))) {
+        this.stopSkipped(id, selected.id)
+        return
+      }
     }
     const state = this.get(id)
     if (!state || !this.live(id) || state.confirm) return
     const target = this.stopTarget(id)
     if (!target) {
       const operation = place.kind === 'execution' ? place.executionId : state.selected?.id
-      if (operation !== undefined && !state.stopping.includes(operation)) this.patch(id, { notice: { tone: 'info', text: operationsText.notStoppable(operation) } })
+      if (operation !== undefined && !state.stopping.includes(operation))
+        this.options.notify?.({ severity: 'info', message: `${state.label} · ${operationsText.notStoppable(operation)}` })
       return
     }
     if (this.values['integrationServices.confirmStop']) this.patch(id, { confirm: target, notice: undefined })
@@ -1208,12 +1259,16 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.options.focus?.(id)
   }
 
+  private stopSkipped(id: string, operationId: number): void {
+    if (this.disposed) return
+    const label = this.get(id)?.label
+    this.options.notify?.({ severity: 'info', message: (label ? `${label} · ` : '') + operationsText.stopSkipped(operationId) })
+  }
+
   private sameStopTarget(id: string, target: StopTarget, reserved = false): boolean {
     const now = this.stopTarget(id, reserved)
     return !!now && now.placeKey === target.placeKey && now.connectionId === target.connectionId && now.generation === target.generation
-      && now.id === target.id && now.type === target.type && now.name === target.name
-      && now.expectedExecution?.folder === target.expectedExecution?.folder && now.expectedExecution?.project === target.expectedExecution?.project
-      && now.expectedExecution?.package === target.expectedExecution?.package
+      && sameOperation(now, target)
   }
 
   private stopsFor(id: string) {
@@ -1252,7 +1307,10 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
 
   private async stop(id: string, operation: StopTarget): Promise<void> {
     const state = this.get(id)
-    if (!state || !this.sameStopTarget(id, operation) || this.stopsFor(id).some(([, request]) => request.operationId === operation.id)) return
+    if (!state || !this.sameStopTarget(id, operation) || this.stopsFor(id).some(([, request]) => request.operationId === operation.id)) {
+      this.stopSkipped(id, operation.id)
+      return
+    }
     const { connectionId, generation, expectedExecution } = operation
     const targetId = this.options.targetIdOf?.(connectionId)
     const requestId = this.newId()
@@ -1262,6 +1320,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (this.disposed || !this.sameStopTarget(id, operation, true) || targetId !== this.options.targetIdOf?.(connectionId)) {
       this.stopRequests.delete(requestId)
       this.syncStops()
+      this.stopSkipped(id, operation.id)
       return
     }
     let result: ApiResult<SsisExecuteResult>
@@ -1342,7 +1401,10 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.handles.delete(id)
     this.fetchedFilters.delete(id)
     this.gridStates.delete(id)
+    this.indexOwner(closed)
+    this.runPackages.delete(id)
     this.publish({ documents: Object.fromEntries(Object.entries(this.getSnapshot().documents).filter(([key]) => key !== id)) })
+    if (!this.disposed && closed?.fixedExecutionId) this.namePeers(closed)
     this.publishContext()
     if (!this.disposed && closed?.connectionId && closed.fixedExecutionId) {
       for (const other of Object.values(this.getSnapshot().documents)) {
@@ -1377,12 +1439,22 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private patch(id: string, patch: Partial<SsisOperationsState>): void {
     const state = this.get(id)
     if (!state || this.disposed) return
+    // The confirmation is inline. A row or place can change while the question is visible.
+    const question = state.confirm
+    const changed = question && ('connectionId' in patch || this.shadowed(id)
+      || (patch.trail && currentPlace(patch.trail).key !== question.placeKey)
+      || ('selected' in patch && currentPlace(state.trail).kind === 'list' && !sameOperation(patch.selected, question)))
+    if (changed) patch = { ...patch, confirm: undefined }
     const next = { ...state, ...patch } as SsisOperationsState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
+    if (changed) this.stopSkipped(id, question.id)
   }
   private put(state: SsisOperationsState): void {
+    const previous = this.get(state.id)
+    this.indexOwner(previous, state)
     this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } })
+    if (!previous && state.fixedExecutionId) this.namePeers(state)
     this.publishContext()
   }
   private cancel(ids: readonly string[]): void {
@@ -1392,17 +1464,17 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   }
   private publishContext(): void {
     const byDocument: Record<string, SsisOperationsKeys> = {}
+    const current = this.contextStore.getSnapshot().byDocument
     for (const id of Object.keys(this.getSnapshot().documents)) {
       const place = this.place(id)?.kind ?? 'list'
       const livePlace = place === 'list' || place === 'execution'
-      byDocument[id] = {
+      const keys: SsisOperationsKeys = {
         stoppable: livePlace && this.stoppable(id), paused: this.paused(id), refreshable: this.placeRefreshable(id), pausable: livePlace && this.pausable(id),
         place, canGoBack: this.canGoBack(id), canGoForward: this.canGoForward(id)
       }
+      byDocument[id] = current[id] && (Object.keys(keys) as (keyof SsisOperationsKeys)[]).every(key => current[id][key] === keys[key]) ? current[id] : keys
     }
-    const current = this.contextStore.getSnapshot().byDocument
-    const same = Object.keys(byDocument).length === Object.keys(current).length
-      && Object.entries(byDocument).every(([id, keys]) => (Object.keys(keys) as (keyof SsisOperationsKeys)[]).every(key => current[id]?.[key] === keys[key]))
+    const same = Object.keys(byDocument).length === Object.keys(current).length && Object.keys(byDocument).every(id => current[id] === byDocument[id])
     if (!same) this.contextStore.set({ byDocument })
   }
 }

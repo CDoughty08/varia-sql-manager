@@ -216,7 +216,7 @@ describe('Integration Services Operations documents', () => {
     expect(stopNotice(operation, { ok: false, error: 'The backend restarted.', code: 'BACKEND_LOST' })).toEqual({ tone: 'error', text: 'Stop Operation failed: The backend restarted.', code: 'BACKEND_LOST' })
   })
   it('offers Stop Operation while the chosen row is read, and decides once its cells are there', async () => {
-    const { operations: service, context, api } = operations()
+    const { operations: service, context, api, notifications } = operations()
     const id = service.open('c1', 'operations')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
@@ -229,7 +229,8 @@ describe('Integration Services Operations documents', () => {
     release()
     await asked
     // Canceled: nothing to stop, said as information; nothing is asked or sent.
-    expect(service.get(id)).toMatchObject({ selected: { id: 105, status: 3 }, notice: { tone: 'info', text: operationsText.notStoppable(105) } })
+    expect(service.get(id)?.selected).toMatchObject({ id: 105, status: 3 })
+    expect(notifications.getSnapshot().visible.at(-1)?.message).toContain(operationsText.notStoppable(105))
     expect(service.get(id)?.confirm).toBeUndefined()
     expect(api.executeSsis).not.toHaveBeenCalled()
     expect(context.getState().ssisOperationStoppable).toBe(false)

@@ -162,6 +162,9 @@ internal static class SsisActionChecks
         check(wrong.Count == 0, "Stop Operation's preflight refuses an operation it cannot see, one that is not an execution or validation, one that has ended or is stopping, "
             + "and a created one nobody started (NOT_STARTED, which no retry helps), and leaves running and pending ones to the catalog: " + string.Join("; ", wrong));
 
+        check(service.Unstoppable(42, (200, 2), executionChanged: true) is
+            { Code: "NOT_FOUND", Message: "Operation 42 is no longer the execution you selected. Refresh and select it again." },
+            "a readable row at the wrong path identifies a changed execution without disclosing its new path");
         var expected = new SsisExpectedExecution("F", "P", "Daily.dtsx");
         check(SsisActionService.MatchesExecution(expected, 200, "F", "P", "Daily.dtsx")
             && !SsisActionService.MatchesExecution(expected, 301, "F", "P", "Daily.dtsx")

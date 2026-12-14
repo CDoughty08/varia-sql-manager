@@ -147,7 +147,13 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
     const current = this.get(key)
     if (!current || current.connectionId !== state.connectionId) return
     const model = result.ok ? result.value.model : undefined
-    if (model && (current.kind !== 'execution' || (model as SsisExecutionModel).overview.id === current.executionId)) {
+    if (model) {
+      if (current.kind === 'execution' && (model as SsisExecutionModel).overview.id !== current.executionId) {
+        // A contradictory identity invalidates the saved path even if the last good read was running.
+        const error = { code: 'BACKEND_ERROR', message: 'The catalog returned a different execution. Refresh to check the run.', retryable: true }
+        this.patch(key, { loading: false, model: undefined, loadedAt: undefined, gone: false, error })
+        return
+      }
       const filterMeta = current.kind === 'execution'
         ? { fetchedTypes: types ? [...types] : undefined, fetchedSource: source }
         : {}
