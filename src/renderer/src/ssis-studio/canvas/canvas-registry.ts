@@ -249,6 +249,7 @@ export interface SsisDataFlowSlotProps {
   readonly onRunPackage?: () => void
   readonly onStopExecution?: () => void
   readonly sessionStore?: PackageDesignerSessionStore
+  readonly overlayChip?: ReactNode
 }
 
 export type SsisDataFlowRenderer = (props: SsisDataFlowSlotProps) => ReactNode

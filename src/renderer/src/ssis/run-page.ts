@@ -217,6 +217,7 @@ export interface TimelineRow {
   readonly running: boolean
   readonly percentComplete?: number
   readonly runs: number
+  readonly executableGuid?: string
 }
 const instant = (iso?: string) => { const ms = iso ? Date.parse(iso) : NaN; return Number.isFinite(ms) ? ms : undefined }
 /** The task timeline over the run: from its start to the last end among its tasks, its own end (or server now while running) and the usual ends. */
@@ -242,6 +243,7 @@ export function timeline(model: Pick<SsisExecutionModel, 'overview' | 'tasks'>):
     const delta = !running && task.durationMs !== undefined && task.usualMs !== undefined ? Math.round((task.durationMs - task.usualMs) / 1000) : undefined
     return {
       path: task.path, name: task.name, depth, runs: task.runs, failed: task.failed, running,
+      ...task.executableGuid ? { executableGuid: task.executableGuid } : {},
       ...task.percentComplete !== undefined ? { percentComplete: task.percentComplete } : {},
       ...placed ? { left: at(start), width: Math.max(0, at(effectiveEnd ?? start) - at(start)) } : {},
       ...placed && task.usualMs !== undefined ? { usualEnd: at(start + task.usualMs) } : {},

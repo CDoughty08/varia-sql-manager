@@ -56,7 +56,7 @@ export interface ActivityContextState { readonly byDocument: Readonly<Record<str
 export interface SsisOperationsKeys {
   readonly stoppable: boolean; readonly paused: boolean; readonly refreshable: boolean; readonly pausable: boolean
   /** The Integration Services document's shown place, and whether Back and Forward have a step. */
-  readonly place: 'list' | 'package' | 'execution'; readonly canGoBack: boolean; readonly canGoForward: boolean
+  readonly place: 'list' | 'package' | 'execution' | 'compare'; readonly canGoBack: boolean; readonly canGoForward: boolean
 }
 export interface SsisOperationsContextState { readonly byDocument: Readonly<Record<string, SsisOperationsKeys>> }
 /** A Job History document's state for its commands: JobHistoryService publishes one per document. */

@@ -613,12 +613,18 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
 - The SSIS profile is read once per connection (role checks `LOCK_TIMEOUT 1000`). `result.error` codes:
   `CATALOG_MISSING`, `NO_DB_ACCESS`, `DATABASE_UNAVAILABLE`, `BLOCKED`, `TIMEOUT`, `PERMISSION_DENIED`, `NOT_FOUND`,
   `NOT_SUPPORTED` (before 2016, Linux), `CONNECTION_LOST`, `AUTH_KERBEROS`, `AUTH_UNSUPPORTED`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `SQL_ERROR`.
-- `ssis.execution { connectionId, requestId, executionId: 1 – 2^53 − 1, types?: message type codes [1..all, distinct], source?: task name ≤ 4,000 }`
+- `ssis.execution { connectionId, requestId, executionId: 1 – 2^53 − 1, types?: message type codes [1..all, distinct], source?: task name ≤ 4,000, summaryOnly?: boolean }`
   answers `{ model?, elapsedMs, error? }` on the same pool and prologue as `ssis.describe`: the execution's overview, its
   messages counted by type, the newest ≤ 5,000 of the chosen types and task (all when left out), each message and path
   ≤ 4,000 characters (a longer one ends in "…"; past the row bound or about 4,000,000 bytes, `truncated`), its tasks
-  (≤ 1,000), the parameter values it used (≤ 1,000, never a sensitive value), the package's runs up to this one (≤ 16)
-  and its next run. A missing (purged) execution is `NOT_FOUND`; the other codes are describe's.
+  (≤ 1,000, each carrying `executableGuid` ≤ 38 characters from `catalog.executables.executable_guid` when present), the
+  parameter values it used (≤ 1,000, never a sensitive value), the package's runs up to this one (≤ 30) and its next run,
+  earliest error, and Data Flow row counts (`catalog.execution_data_statistics`, ≤ 1,000). When `summaryOnly: true` (used
+  by Execution Compare and SSIS Studio deep links), `types` and `source` are forbidden (rejected by Zod and C# validation)
+  and the lean read cuts wire transfer size by omitting the ≤ 5,000 `event_messages` rows, the 30-run history, `newer`,
+  and usual-duration medians (returning empty `messages` and `runs` with `truncated: false`, while still aggregating
+  message counts, earliest error, and live PreExecute/PostExecute status). A missing (purged) execution is `NOT_FOUND`;
+  the other codes are describe's.
 - `ssis.packageRuns { connectionId, requestId, folder, project ≤ 128, package ≤ 260 }` answers `{ model?, elapsedMs, error? }`:
   one package's runs, newest first (≤ 1,000, then `truncated`), each with its error and warning counts; the codes are describe's.
 - **SSIS cancellation** is `varia:ssis-cancel`: an attention, answered `CANCELLED`.
