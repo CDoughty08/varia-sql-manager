@@ -150,7 +150,7 @@ export class AgentJobStarts extends SnapshotStore<number> {
       for (const receipt of this.receipts) {
         if (reviewable(receipt) || receipt.binding.current()) continue
         if (receipt.state === 'reserved') this.receipts.delete(receipt)
-        else this.requireCheck(receipt, canComplete(receipt))
+        else this.requireCheck(receipt, canComplete(receipt), receipt.state === 'watching')
       }
     })
   }
@@ -216,10 +216,12 @@ export class AgentJobStarts extends SnapshotStore<number> {
     this.options.notifications.dismissByKey?.(`agent-start-blocked:${jobKey(receipt.target, receipt.job.id)}`)
   }
 
-  private requireCheck(receipt: Receipt, accepted: boolean): void {
+  private requireCheck(receipt: Receipt, accepted: boolean, keepWatch = false): void {
     this.deadlines.delete(receipt)
+    // A disconnected watch can resume under its original key. Keep it reviewable in the meantime.
+    if (!keepWatch) this.followed.delete(receipt)
+    if (this.unresolved.has(receipt)) return
     receipt.state = accepted ? 'accepted' : 'review'
-    this.followed.delete(receipt)
     this.unresolved.add(receipt)
     this.changed()
   }
@@ -306,12 +308,21 @@ export class AgentJobStarts extends SnapshotStore<number> {
     const byKey = new Map(jobs.map(entry => [entry.key, entry]))
     for (const receipt of this.followed) {
       const entry = byKey.get(receipt.watch!)
-      if (entry) {
-        if (entry.job.before !== receipt.observedStart) receipt.before = Math.max(receipt.before, entry.job.before)
-        receipt.observedStart ??= entry.job.observedStart
+      if (!entry || entry.id !== receipt.job.id.toLowerCase()) {
+        this.requireCheck(receipt, true)
+        continue
       }
-      if (!entry || entry.phase.phase === 'unknown' || !receipt.binding.current()) this.requireCheck(receipt, true)
-      else if (entry.phase.phase === 'ended') {
+      const bound = entry.targetId
+        ? entry.targetId === receipt.target && this.options.connections.getSnapshot().some(item => item.id === entry.connectionId
+          && item.targetId === receipt.target && item.generation === entry.generation && isLiveConnection(item))
+        : receipt.binding.connectionId === entry.connectionId && receipt.binding.current()
+      if (!bound || entry.phase.phase === 'unknown') {
+        this.requireCheck(receipt, true, !!entry.interrupted)
+        continue
+      }
+      if (entry.job.before !== receipt.observedStart) receipt.before = Math.max(receipt.before, entry.job.before)
+      receipt.observedStart ??= entry.job.observedStart
+      if (entry.phase.phase === 'ended') {
         if (entry.job.seenRunning && entry.job.observedStart === entry.phase.lastRun && entry.phase.lastRun > receipt.before)
           this.release(receipt, entry.phase.lastRun)
         else {

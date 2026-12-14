@@ -542,10 +542,12 @@ describe("The status bar's running job", () => {
     agentJobs.watch('c1', { id: nightly, name: 'Nightly', lastRun: '' })
     const key = agentJobs.getSnapshot().jobs[0].key
     await agentJobs.stop(key)
-    expect(api.executeObjectAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'stopJob', connectionId: 'c1', target: { kind: 'agentJob', name: 'Nightly' }, agentIdentity: { jobId: nightly } }))
+    expect(api.executeObjectAction).not.toHaveBeenCalled()
     // Seen running first, so Agent stopping is mid-run.
-    handles().at(-1)!.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000, metrics: [1, 1, 3, 20261115140000, null, null, ...Array.from({ length: 12 }, () => null), 20261115140005] }] })
+    handles().at(-1)!.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000, metrics: [1, 1, 3, 20261115140000, null, null, ...Array.from({ length: 12 }, () => null), 20261115140001] }] })
     expect(agentJobs.getSnapshot().jobs[0].phase).toMatchObject({ phase: 'running', step: 1, steps: 3 })
+    await agentJobs.stop(key)
+    expect(api.executeObjectAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'stopJob', connectionId: 'c1', target: { kind: 'agentJob', name: 'Nightly' }, agentIdentity: { jobId: nightly } }))
     handles().at(-1)!.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.service', costMs: 1, effectiveIntervalMs: 10_000, status: [{ id: 'agentXps', value: 0 }, { id: 'serviceState', value: 1 }] }] })
     expect(agentJobs.getSnapshot().jobs[0].phase).toEqual({ phase: 'unknown', reason: 'agentStopped' })
     const watchedView = handles().at(-1)!
@@ -568,7 +570,7 @@ describe("The status bar's running job", () => {
     expect(handles().length).toBe(views + 1)
     expect(handles().at(-1)!.disposed).toBe(true)
     agentJobs.dismiss(key)
-    expect(agentJobs.getSnapshot()).toEqual({ jobs: [], agent: {} })
+    expect(agentJobs.getSnapshot()).toEqual({ jobs: [], agent: {}, overflow: [] })
   })
   it("dates the Start by the first sample's server clock, so a run that ended just before it is not taken for its outcome", () => {
     // The hand-over and the first sample at the same client time: the Start is the clock less a second for rounding.

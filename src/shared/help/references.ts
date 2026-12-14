@@ -15,6 +15,7 @@ export const lessonContexts: Record<LessonContext, { readonly title: string; rea
   resultsGrid: { title: 'In the results grid', values: { ...connectedQuery, activePanel: 'output', outputPaneVisible: true, outputGridFocus: true, resultsFocus: true, outputView: 'grid', hasResults: true, hasResultSets: true, multipleResults: true } },
   // A comparison's grid in that view, where the keys that move between its differences work.
   comparisonGrid: { title: "In a comparison's grid", values: { ...connectedQuery, activePanel: 'output', outputPaneVisible: true, outputGridFocus: true, resultsFocus: true, outputView: 'grid', hasResults: true, hasResultSets: true, multipleResults: true, resultsGridComparison: true } },
+  ssisOperationsGrid: { title: 'In the SSIS Operations list', values: { hasActiveDocument: true, activeDocumentIsSsisOperations: true, hasConnection: true, activeDocumentConnected: true, backendReady: true, activePanel: 'editor', liveGridFocus: true, ssisPlace: 'list' } },
   // An open SSIS Studio workspace with a package canvas active.
   ssisStudio: { title: 'In SSIS Studio', values: { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true, ssisCanvasFocus: true } },
   // A live Data Viewer grid inside SSIS Studio.

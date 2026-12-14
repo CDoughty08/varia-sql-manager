@@ -135,7 +135,7 @@ describe('Agent start receipts', () => {
     await starts.start(request())
     expect(send).toHaveBeenCalledOnce()
   })
-  it('keeps the first observed baseline while a displaced job moves through Completing to idle', async () => {
+  it('keeps the first observed baseline after dismissal while a job moves through Completing to idle', async () => {
     const { starts, send, status } = setup()
     await starts.start(request(), '2026-11-15 13:00:00')
     status.dismiss(status.getSnapshot().jobs[0].key)
@@ -346,6 +346,27 @@ describe('Agent start receipts', () => {
     await starts.start(request())
     expect(send).toHaveBeenCalledTimes(1)
     expect(action().label).toBe(terminal ? 'Check activity' : 'View activity')
+  })
+
+  it('releases an accepted start from its restored watch only on the original authenticated target', async () => {
+    const { starts, connections, status, tick, send } = setup(1)
+    await starts.start(request())
+    tick(1, [1, 1, 1, 20261115140000, 0, 20261115013000])
+    const key = status.getSnapshot().jobs[0].key
+    connections.set()
+    expect(starts.unresolvedCount).toBe(1)
+    connections.set(connection('other', 2))
+    expect(status.getSnapshot().jobs[0].phase.phase).toBe('unknown')
+    expect(starts.unresolvedCount).toBe(1)
+    connections.set(connection('t1', 3, 'c2'))
+    expect(status.getSnapshot().jobs[0]).toMatchObject({ key, connectionId: 'c2', phase: { phase: 'starting' } })
+    await starts.start(request('c2'))
+    expect(send).toHaveBeenCalledTimes(1)
+    tick(2, [4, null, 1, null, 1, 20261115140000])
+    expect(status.getSnapshot().jobs[0].phase.phase).toBe('ended')
+    expect(starts.unresolvedCount).toBe(0)
+    await starts.start(request('c2'))
+    expect(send).toHaveBeenCalledTimes(2)
   })
 
   it.each(['paused', 'dormant'] as const)('resumes a hidden %s watch and records its end', async state => {

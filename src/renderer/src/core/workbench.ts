@@ -759,7 +759,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const startup = bindStartupReconnect({ api, connections, documents, targets, backend, settings, ready: connectionReady })
   const connectionPruning = bindConnectionPruning({ registry: connectionTargets, documents, api, ready: connectionReady })
-  const agentJobs = new AgentJobStatusService({ api, live, connections })
+  const agentJobs = new AgentJobStatusService({ api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = createAgentJobStarts({ api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const dialogs = new ObjectDialogService({
@@ -856,9 +856,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const operations = new SsisOperationsService({
     api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
     notify: toast => { notifications.notify(toast) },
-    focus: id => focusLater(() => findInWindows(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)?.focus())
+    focus: id => focusLater(() => {
+      const grid = findInWindows(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)
+      if (grid?.getClientRects().length) grid.focus()
+      else findInWindows(`.ssis-monitor:has([data-ssis-operations="${CSS.escape(id)}"]) .ssis-preview-picker`)?.focus()
+    })
   })
-  const ssisWatched = new SsisWatchedService({ api, live, connections })
+  const ssisWatched = new SsisWatchedService({ api, live, connections, operations, notify: toast => { notifications.notify(toast) } })
   const ssisExecute = new SsisExecutePackageService({
     dismissNotice: key => notifications.dismissByKey(key),
     api, documents, files, connections, targetIdOf, targets, workspace,
@@ -870,9 +874,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     },
     notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
-    onOpenMonitor: (connectionId, executionId) => {
+    onOpenMonitor: (connectionId, executionId, fromNotification) => {
       if (!workspace.switchTo('sql')) throw new Error('Switch to the SQL workspace to view this execution.')
-      operations.openExecution(connectionId, executionId)
+      if (fromNotification) operations.openRunTab(connectionId, executionId)
+      else operations.openLaunched(connectionId, executionId)
       documents.focusActive()
     },
     focus: id => focusLater(() => {

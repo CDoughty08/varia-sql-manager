@@ -731,6 +731,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
         get: (id?: string) => (id === docId ? { id: docId, connectionId: connId } : undefined),
         connected: () => true,
         place: () => ({ kind: 'list', key: 'list-1' }),
+        actionPlace: () => ({ kind: 'list', key: 'list-1' }),
         executionSelected: () => execSelected,
         selectedExecution,
         stoppable: () => false,
@@ -759,8 +760,8 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
     disposable.dispose()
   })
 
-  it.each(['unchanged', 'closed', 'disconnected', 'place', 'handle', 'target', 'generation'])(
-    'binds Compare With on a fixed execution tab to its original page and server (%s)', async change => {
+  it.each(['unchanged', 'preview', 'changed preview', 'closed', 'disconnected', 'place', 'handle', 'target', 'generation'])(
+    'binds Compare With to the original tab or focused preview and server (%s)', async change => {
       const commands = new CommandService()
       const quickInput = new QuickInputService({ capture: () => undefined, restore: () => {} })
       const args = { tabId: 'run-tab', ssisExecutionId: 48213 }
@@ -775,7 +776,8 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
         operations: {
           get: (id?: string) => open && id === source.id ? source : undefined,
           connected: () => connected,
-          place: () => ({ kind: 'execution', key, executionId: source.fixedExecutionId }),
+          place: () => change.includes('preview') ? { kind: 'list', key: 'list-1' } : { kind: 'execution', key, executionId: source.fixedExecutionId },
+          actionPlace: () => ({ kind: 'execution', key, executionId: source.fixedExecutionId }),
           openCompare
         },
         ssisPlaces: { run: () => ({ model: { runs: [{ id: 48210, status: 7 }] } }) }
@@ -788,12 +790,12 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
         expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['48210'])
         if (change === 'closed') open = false
         if (change === 'disconnected') connected = false
-        if (change === 'place') key = 'run-2'
+        if (change === 'place' || change === 'changed preview') key = 'run-2'
         if (change === 'handle') source.connectionId = 'handle-2'
         if (change === 'target') connection.targetId = 'warehouse'
         if (change === 'generation') connection.generation++
         quickInput.accept(0)
-        if (change === 'unchanged') {
+        if (change === 'unchanged' || change === 'preview') {
           expect(openCompare).toHaveBeenCalledWith('handle-1', 48210, 48213)
           expect(focusActive).toHaveBeenCalledOnce()
         } else {
@@ -871,6 +873,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
           get: (id?: string) => (id === docId ? { id: docId, connectionId: connId } : undefined),
           connected: () => true,
           place: () => ({ kind: 'list', key: 'list-1' }),
+          actionPlace: () => ({ kind: 'list', key: 'list-1' }),
           executionSelected: () => true,
           selectedExecution: vi.fn(async () => ({ connectionId: connId, executionId: 48213, folder: 'Finance', project: 'DailyETL', package: 'LoadFacts.dtsx' })),
           openCompare,

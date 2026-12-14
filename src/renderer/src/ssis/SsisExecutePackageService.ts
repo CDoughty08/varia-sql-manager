@@ -137,7 +137,7 @@ export interface SsisExecutePackageServiceOptions extends CustomDocumentTargetOp
   readonly foreground?: (id: string) => boolean
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly onStarted?: (started: StartedExecution) => void
-  readonly onOpenMonitor?: (connectionId: string, executionId: number) => void
+  readonly onOpenMonitor?: (connectionId: string, executionId: number, fromNotification?: boolean) => void
   readonly notify?: (toast: ToastInput) => void
   readonly dismissNotice?: (key: string) => void
   readonly focus?: (id: string) => void
@@ -980,7 +980,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
           this.options.notify?.({ severity: 'warning', message: 'Reconnect to the original server and check Operations.' })
           return
         }
-        this.options.onOpenMonitor?.(connectionId, executionId)
+        this.options.onOpenMonitor?.(connectionId, executionId, true)
       } }]
     })
   }

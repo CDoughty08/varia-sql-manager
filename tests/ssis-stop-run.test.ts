@@ -4,6 +4,7 @@ import { ssisExecuteSchema } from '../src/shared/ssis/schema'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { deferred } from './fixtures/documents'
+import { showInSeparateGroups } from './fixtures/ssis-split'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const path = { folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }
@@ -16,6 +17,8 @@ afterEach(() => { for (const dispose of cleanups.splice(0)) dispose() })
 
 function setup(confirm = true) {
   const fixture = workbenchFixture({ settings: { 'integrationServices.confirmStop': confirm } })
+  fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
+  showInSeparateGroups(fixture)
   cleanups.push(() => fixture.dispose())
   fixture.api.push(readyBackend())
   fixture.connect(connectionInfo('source'))

@@ -560,13 +560,13 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const workspace = new WorkspaceService({ settings })
   const page = { hidden: () => false, workspaceHidden: workspace.sqlHidden.hidden, subscribe: workspace.sqlHidden.subscribe }
   const live = { ...fakeLive(), page, pageHidden: page.hidden, workspaceHidden: page.workspaceHidden }
+  const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const ssisPlaces = new SsisPlacesService({ api })
   const operations = new SsisOperationsService({
     api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
     notify: toast => { notifications.notify(toast) }
   })
-  const agentJobs = new AgentJobStatusService({ api, live, connections })
-  const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
+  const agentJobs = new AgentJobStatusService({ api, live, connections, notify: toast => { notifications.notify(toast) } })
   const starts = createAgentJobStarts({ api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const suspendSnapshots = new SuspendSnapshotService(api)
@@ -598,13 +598,17 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   }
   const agentOverview = new AgentOverviewService({ documents, panes, live, connections, targetIdOf, fixes: overviewFixes, focus: focusAgentOverview })
   const ssisExplorer = new SsisExplorerStatusService({ connections, live, settings, events, visibility: { get: () => panes.getSnapshot().explorer, subscribe: panes.subscribe } })
-  const ssisWatched = new SsisWatchedService({ api, live, connections })
+  const ssisWatched = new SsisWatchedService({ api, live, connections, operations, notify: toast => { notifications.notify(toast) } })
   const ssisExecute = new SsisExecutePackageService({
     dismissNotice: key => notifications.dismissByKey(key),
     api, documents, files, connections, targetIdOf, targets, workspace,
     notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
-    onOpenMonitor: (connectionId, executionId) => { workspace.switchTo('sql'); operations.openExecution(connectionId, executionId) }
+    onOpenMonitor: (connectionId, executionId, fromNotification) => {
+      if (!workspace.switchTo('sql')) throw new Error('Switch to the SQL workspace to view this execution.')
+      if (fromNotification) operations.openRunTab(connectionId, executionId)
+      else operations.openLaunched(connectionId, executionId)
+    }
   })
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())

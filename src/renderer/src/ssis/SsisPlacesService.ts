@@ -91,10 +91,10 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   compare(key: string | undefined): SsisCompareState | undefined { const state = this.get(key); return state?.kind === 'compare' ? state : undefined }
 
   /** A run page shown: read it unless its read is kept (Back to it) on this connection. */
-  showRun(key: string, connectionId: string, executionId: number, types: readonly number[] | undefined, source: string | undefined, generation?: number): void {
+  showRun(key: string, connectionId: string, executionId: number, types: readonly number[] | undefined, source: string | undefined, generation?: number, grids?: SsisRunState['grids']): void {
     const state = this.run(key)
     if (state && state.connectionId === connectionId && state.generation === generation && state.executionId === executionId) return
-    this.put({ kind: 'execution', key, connectionId, generation, executionId, loading: false, gone: false, grids: { messages: emptyGrid(), dataFlows: emptyGrid(), parameters: emptyGrid() } })
+    this.put({ kind: 'execution', key, connectionId, generation, executionId, loading: false, gone: false, grids: grids ?? { messages: emptyGrid(), dataFlows: emptyGrid(), parameters: emptyGrid() } })
     void this.read(key, types, source)
   }
   /** A package page shown: read it unless its read is kept on this connection (or `forceRefresh` is requested). */
@@ -112,8 +112,8 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   /** Finds an already-loaded finished execution model on this connection so compare can reuse it without re-reading. */
   private findLoadedExecution(connectionId: string, executionId: number, generation?: number): SsisExecutionModel | undefined {
     for (const place of Object.values(this.getSnapshot().places)) {
-      if (place.connectionId !== connectionId || place.generation !== generation || place.gone || !place.model) continue
-      if (place.kind === 'execution' && place.executionId === executionId && !executionRunning(place.model.overview.status)) {
+      if (place.connectionId !== connectionId || place.generation !== generation || place.gone || place.error || place.loading || !place.model) continue
+      if (place.kind === 'execution' && place.executionId === executionId && place.model.overview.id === executionId && !executionRunning(place.model.overview.status)) {
         return place.model
       }
       if (place.kind === 'compare') {

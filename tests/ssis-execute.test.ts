@@ -23,6 +23,7 @@ import type { LiveHandle, LiveSnapshot, LiveTable } from '../src/renderer/src/li
 import type { LiveTick } from '../src/shared/live/schema'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { showInSeparateGroups } from './fixtures/ssis-split'
 
 const param = (overrides: Partial<SsisParameter> & { readonly name: string }): SsisParameter => ({
   dataType: 'String',
@@ -631,7 +632,7 @@ describe('Execute Package single-use launch', () => {
     expect(fixture.workspace.switchTo('ssis')).toBe(true)
     fixture.notifications.getSnapshot().visible.at(-1)!.actions![0].run()
     expect(fixture.workspace.active).toBe('sql')
-    expect(documents.active?.kind).toBe('ssisOperations')
+    expect(documents.active?.kind).toBe('ssisExecution')
     const next = service.open(target)
     await vi.waitFor(() => expect(service.canExecute(next)).toBe(true))
     const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
@@ -728,7 +729,8 @@ describe('Execute Package single-use launch', () => {
     expect(notice).toMatchObject({ severity: 'warning', message: expect.stringContaining('#42') })
     expect(notice.actions?.[0].label).toBe('View run')
     notice.actions![0].run()
-    expect(fixture.documents.active?.kind).toBe('ssisOperations')
+    expect(fixture.documents.active?.kind).toBe('ssisExecution')
+    expect(fixture.operations.get(fixture.documents.active!.id)?.fixedExecutionId).toBe(42)
     fixture.dispose()
   })
 
@@ -799,6 +801,7 @@ describe('Execute Package single-use launch', () => {
 describe('SsisExecutePackageService & SsisWatchedService', () => {
   it('loads packageExecute, blocks Execute while required parameters are missing, executes, and notifies watcher + Operations', async () => {
     const fixture = workbenchFixture()
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     fixture.api.push(readyBackend())
     const conn = connectionInfo('srv-ssis')
     fixture.connect(conn)
@@ -839,6 +842,7 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
 
   it('surfaces WINDOWS_AUTH_REQUIRED cleanly without registering a watched run', async () => {
     const fixture = workbenchFixture()
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     fixture.api.push(readyBackend())
     const conn = connectionInfo('srv-sql-auth')
     fixture.connect(conn)
@@ -860,6 +864,7 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
 
   it('unblocks executing state if the connection drops while executeSsis is in flight and cleans stale references', async () => {
     const fixture = workbenchFixture()
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     fixture.api.push(readyBackend())
     const conn = connectionInfo('srv-drop')
     fixture.connect(conn)
@@ -892,6 +897,7 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
 
   it('preserves explicit prefill loggingLevel === 1 and reconciles stale customizedLoggingLevel', async () => {
     const fixture = workbenchFixture()
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     fixture.api.push(readyBackend())
     const conn = connectionInfo('srv-prefill')
     fixture.connect(conn)
@@ -941,6 +947,7 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
 
   it('cancels an in-flight Execute Package request via Stop without cancelling on tab close', async () => {
     const fixture = workbenchFixture()
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     fixture.api.push(readyBackend())
     const conn = connectionInfo('srv-stop-exec')
     fixture.connect(conn)
@@ -1077,8 +1084,9 @@ const liveConn = (server: string) => ({ ...connectionInfo(server), options: { se
 const dummyDesc = {} as LiveTable['descriptor']
 
 describe('Independent SSIS execution tabs', () => {
-  function setup() {
-    const f = workbenchFixture()
+  function setup(status = 2, pauseWhenHidden = true) {
+    const f = workbenchFixture({ settings: { 'liveData.pauseWhenHidden': pauseWhenHidden } })
+    f.panes.set({ ...f.panes.getSnapshot(), editor: true })
     f.api.push(readyBackend())
     const connection = connectionInfo('run-tabs')
     f.connect(connection)
@@ -1090,13 +1098,149 @@ describe('Independent SSIS execution tabs', () => {
     })
     f.api.executionSsis.mockImplementation(async ({ executionId }) => ({ ok: true, value: { elapsedMs: 1, model: {
       overview: {
-        id: executionId, folder: 'F', project: 'P', package: 'Load.dtsx', status: 2, started: '2026-05-01T10:00:00Z',
+        id: executionId, folder: 'F', project: 'P', package: 'Load.dtsx', status, started: '2026-05-01T10:00:00Z',
         now: '2026-05-01T10:00:01Z', executedAs: 'sa', caller: 'sa', use32bit: false
       },
       counts: [], messages: [], truncated: false, tasks: [], tasksTruncated: false, parameters: [], runs: [], dataFlows: []
     } } }))
     return { f, connection, streams, ops: f.operations }
   }
+
+  it.each([true, false])('retains models and live handles on 20 quick switches with pauseWhenHidden=%s', async paused => {
+    const { f, connection, ops, streams } = setup(2, paused)
+    const a = ops.openRunTab(connection.id, 81), b = ops.openRunTab(connection.id, 82)
+    await vi.waitFor(() => expect(streams.length).toBe(2))
+    for (let i = 0; i < 20; i++) {
+      const id = i % 2 ? b : a
+      f.documents.activate(id)
+      const read = f.ssisPlaces.run(ops.detailPlace(id)!.key)
+      expect(read?.model?.overview.id).toBe(i % 2 ? 82 : 81)
+      expect(read?.loading).toBe(false)
+    }
+    expect(f.api.executionSsis).toHaveBeenCalledTimes(2)
+    expect(streams).toHaveLength(2)
+    f.dispose()
+  })
+
+  it.runIf(process.env.VARIA_BENCH_SSIS_PREVIEW === '1')('measures stepping through full SSIS preview logs', async () => {
+    const { messagesTable } = await import('../src/renderer/src/ssis/run-page')
+    const { f, connection, ops } = setup(7)
+    const log = Array.from({ length: 5000 }, (_, index) => ({
+      id: index + 1, type: 70, time: '2026-05-01T10:00:00Z', message: String(index).padEnd(250, 'x')
+    }))
+    const normal = f.api.executionSsis.getMockImplementation()!
+    f.api.executionSsis.mockImplementation(async args => {
+      const reply = await normal(args)
+      if (!reply.ok || !reply.value.model) throw new Error('Expected a catalog model')
+      return { ok: true, value: { ...reply.value, model: { ...reply.value.model, messages: structuredClone(log) } } }
+    })
+    const id = ops.open(connection.id, 'executions')
+    const visit = async (execution: number) => {
+      const start = performance.now()
+      ops.preview(id, execution)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      const model = f.ssisPlaces.run(ops.detailPlace(id)!.key)?.model
+      if (!model || messagesTable(model.messages).rows.length !== log.length) throw new Error('Expected a full preview')
+      return performance.now() - start
+    }
+    await visit(80)
+    f.api.executionSsis.mockClear()
+    const cold: number[] = [], warm: number[] = []
+    for (let step = 0; step < 10; step++) {
+      cold.push(await visit(81 + step))
+      warm.push(await visit(80 + step))
+    }
+    const median = (times: number[]) => times.sort((a, b) => a - b).slice(4, 6).reduce((a, b) => a + b) / 2
+    console.log('Full preview, 20 visits, median milliseconds', { cold: median(cold), warm: median(warm), reads: f.api.executionSsis.mock.calls.length })
+    expect(f.api.executionSsis).toHaveBeenCalledTimes(10)
+    f.dispose()
+  })
+
+  it('keeps finished tabs on reveal and reuses only the three most recent completed previews', async () => {
+    const { f, connection, ops, streams } = setup(7)
+    const tab = ops.openRunTab(connection.id, 80)
+    const list = ops.openLaunched(connection.id, 81)
+    const select = async (id: number) => {
+      ops.preview(list, id)
+      await vi.waitFor(() => expect(f.ssisPlaces.run(ops.detailPlace(list)!.key)?.model?.overview.id).toBe(id))
+    }
+    await select(81)
+    f.documents.activate(tab)
+    f.documents.activate(list)
+    await select(82)
+    await select(81)
+    expect(f.api.executionSsis).toHaveBeenCalledTimes(3)
+    for (const id of [83, 84, 81, 82]) await select(id)
+    expect(f.api.executionSsis).toHaveBeenCalledTimes(6)
+    expect(streams).toHaveLength(0)
+    f.dispose()
+  })
+
+  it('follows four launches in one untouched preview, then protects manual inspection and preserves hidden detail', async () => {
+    const { f, connection, ops, streams } = setup()
+    const list = ops.openLaunched(connection.id, 81)
+    const trail = ops.get(list)?.trail
+    for (const execution of [82, 83, 84]) expect(ops.openLaunched(connection.id, execution)).toBe(list)
+    expect(ops.place(list)?.kind).toBe('list')
+    expect(ops.detailPlace(list)).toMatchObject({ executionId: 84 })
+    expect(ops.get(list)?.trail).toBe(trail)
+    await vi.waitFor(() => expect(streams.length).toBe(1))
+    ops.preview(list, 82)
+    ops.setRunView(list, 'details')
+    ops.preview(list, 81)
+    ops.preview(list, 82)
+    expect(ops.detailPlace(list)).toMatchObject({ executionId: 82, view: 'details' })
+    const key = ops.detailPlace(list)!.key
+    await vi.waitFor(() => expect(ops.executionHandle(list)).toBeDefined())
+    const fixed = ops.openLaunched(connection.id, 85)
+    expect(ops.get(fixed)?.fixedExecutionId).toBe(85)
+    expect(ops.executionHandle(list)).toBeDefined()
+    expect(f.ssisPlaces.run(key)?.model?.overview.id).toBe(82)
+    f.documents.activate(list)
+    await vi.waitFor(() => expect(ops.executionHandle(list)).toBeDefined())
+    expect(ops.detailPlace(list)).toMatchObject({ executionId: 82, key, view: 'details' })
+    expect(ops.get(list)?.trail).toBe(trail)
+    expect(f.api.executeSsis).not.toHaveBeenCalled()
+    f.dispose()
+  })
+
+  it('remembers a preview pause per execution, including after the document is hidden', async () => {
+    const { f, ops, connection } = setup()
+    const id = ops.openLaunched(connection.id, 81)
+    await vi.waitFor(() => expect(ops.executionHandle(id)).toBeDefined())
+    ops.focusPreview(id, true)
+    ops.togglePause(id)
+    ops.preview(id, 82)
+    await vi.waitFor(() => expect(ops.executionHandle(id)).toBeDefined())
+    expect(f.live.open).not.toHaveBeenLastCalledWith(expect.objectContaining({ paused: true }), expect.anything())
+    ops.preview(id, 81)
+    await vi.waitFor(() => expect(ops.executionHandle(id)).toBeDefined())
+    expect(f.live.open).toHaveBeenLastCalledWith(expect.objectContaining({ paused: true }), expect.anything())
+    f.documents.newQuery()
+    ops.openExecution(connection.id, 83)
+    await vi.waitFor(() => expect(ops.executionHandle(id)).toBeDefined())
+    expect(f.live.open).not.toHaveBeenLastCalledWith(expect.objectContaining({ paused: true }), expect.anything())
+    f.dispose()
+  })
+
+  it('protects filters and keeps the preview owner while another run is open beside it', async () => {
+    const { f, connection, ops } = setup()
+    showInSeparateGroups(f)
+    const list = ops.openLaunched(connection.id, 81)
+    ops.update(list, filters => ({ ...filters, statuses: [7] }))
+    await vi.waitFor(() => expect(ops.previewNote(list)).toBe('Outside current filters'))
+    const fixed = ops.openLaunched(connection.id, 82)
+    await vi.waitFor(() => expect(ops.executionHandle(fixed)).toBeDefined())
+    expect(ops.executionHandle(list)).toBeDefined()
+    expect(ops.handle(list)).toBeDefined()
+    expect(ops.get(list)?.filters.statuses).toEqual([7])
+    ops.focusPreview(list, true)
+    const owner = ops.openRunTab(connection.id, 81)
+    expect(ops.shadowed(list)).toBe(true)
+    expect(ops.executionHandle(list)).toBeUndefined()
+    expect(ops.executionHandle(owner)).toBeDefined()
+    f.dispose()
+  })
 
   it('keeps a terminal status when the final read fails before its task table arrives', async () => {
     const { f, connection, ops, streams } = setup()
@@ -1125,6 +1269,7 @@ describe('Independent SSIS execution tabs', () => {
   it('isolates fixed tabs by connection and execution, even before the first read returns', async () => {
     const { f, connection, ops, streams } = setup()
     const second = connectionInfo('run-tabs-other')
+    showInSeparateGroups(f)
     f.connect(second)
     const a = ops.openRunTab(connection.id, 81)
     const b = ops.openRunTab(connection.id, 82)
@@ -1368,6 +1513,7 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
 
   it('decodes ssis.execution.live Data Flows (7 columns with key at index 0), errors/warnings status, and settles cleanly', async () => {
     const fixture = workbenchFixture()
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     fixture.api.push(readyBackend())
     const conn = connectionInfo('srv-live-run')
     fixture.connect(conn)
@@ -1455,6 +1601,7 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
 
   it('refreshes static places when filters change during the live-execution settle handoff', async () => {
     const fixture = workbenchFixture()
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     fixture.api.push(readyBackend())
     const conn = connectionInfo('srv-settle-filter')
     fixture.connect(conn)
@@ -1496,6 +1643,7 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
 
   it('recovers when a ssis.execution live handle ends non-retryably and reopens cleanly on Refresh', async () => {
     const fixture = workbenchFixture()
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     fixture.api.push(readyBackend())
     const conn = connectionInfo('srv-live-end')
     fixture.connect(conn)
@@ -1516,6 +1664,7 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
       return h as unknown as LiveHandle
     })
 
+    showInSeparateGroups(fixture)
     const docId = fixture.operations.openExecution(conn.id, 99)
     await vi.waitFor(() => expect(liveHandles).toHaveLength(1))
     const h1 = liveHandles[0]!
@@ -1589,6 +1738,7 @@ describe('Live SSIS wire decoding (SsisWatchedService, SsisExplorerStatusService
     watched.dispose()
 
     const fixture = workbenchFixture()
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     fixture.api.push(readyBackend())
     const liveConnInfo = connectionInfo('srv-full-ops')
     fixture.connect(liveConnInfo)

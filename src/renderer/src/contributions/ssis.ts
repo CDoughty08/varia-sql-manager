@@ -292,8 +292,8 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
     commands.register('ssis.stopOperation', on(id => operations.requestStop(id), id => operations.stoppable(id))),
     commands.register('ssis.refreshOperations', on(id => operations.refreshPlace(id), id => operations.placeRefreshable(id))),
     commands.register('ssis.pauseOperations', on(id => operations.togglePause(id), id => operations.pausable(id))),
-    commands.register('ssis.copyOperations', on(id => operations.copy(id, settings.getSnapshot().values['queryResults.grid.copyColumnHeaders']))),
-    commands.register('ssis.copyOperationsWithHeaders', on(id => operations.copy(id, true))),
+    commands.register('ssis.copyOperations', on(id => operations.copy(id, settings.getSnapshot().values['queryResults.grid.copyColumnHeaders']), id => operations.listFocused(id))),
+    commands.register('ssis.copyOperationsWithHeaders', on(id => operations.copy(id, true), id => operations.listFocused(id))),
     // Open on an execution's row drills to its run page in place; Back and Forward walk the document's places.
     commands.register('ssis.openExecution', on(async id => {
       const execution = await operations.selectedExecution(id)
@@ -318,7 +318,9 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
       run: async args => {
         const docId = documentOf(args)
         if (args?.tabId && !docId) return
-        const place = docId ? operations.place(docId) : undefined
+        // Keep the row menu bound to its list. The preview toolbar and palette follow the focused run.
+        const sourcePlace = () => docId ? (args?.target ? operations.place(docId) : operations.actionPlace(docId)) : undefined
+        const place = sourcePlace()
         if (docId && (!place || !operations.connected(docId))) return
         const connectionId = docId ? operations.get(docId)?.connectionId : connectionFor(args)
         if (!connectionId || !connections.isLiveSqlServer(connectionId)) return
@@ -332,7 +334,7 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
           return live?.id === connectionId && live.targetId === sourceTargetId && live.generation === generation
             && connections.isLiveSqlServer(connectionId)
             && (!docId || (documentOf(args) === docId && operations.connected(docId)
-              && operations.get(docId)?.connectionId === connectionId && operations.place(docId)?.key === placeKey))
+              && operations.get(docId)?.connectionId === connectionId && sourcePlace()?.key === placeKey))
         }
 
         // Gather known runs and optional pre-selected target execution ID from context.
