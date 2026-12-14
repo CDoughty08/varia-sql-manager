@@ -1229,7 +1229,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 if (session.Tail is { } tail)
                 {
                     tail.Cancelled = true;
-                    bigQuery.CancelJob(connection, connection.Options.Project, tail.JobId, tail.Location, maybeUnborn: !tail.Created);
+                    bigQuery.CancelJob(connection, connection.Options.Project, tail.JobId, tail.Location, maybeUnborn: !tail.Created, reportSettled: tail.ReportSettled);
                     try
                     {
                         using var settleCts = token.CanBeCanceled

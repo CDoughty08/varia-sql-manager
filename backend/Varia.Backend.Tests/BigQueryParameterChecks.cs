@@ -267,6 +267,8 @@ internal static class BigQueryParameterChecks
         var disconnectWatcherPolled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelSeenForOpenResults = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelSeenForAdoptedExternal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelSeenForCloseNonReport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closeNonReportPolls = 0;
         fake.Hold = async (request, token) =>
         {
             if (holdAttachJobId is not null && request.Url.Contains("/queries/" + holdAttachJobId, StringComparison.Ordinal))
@@ -375,6 +377,11 @@ internal static class BigQueryParameterChecks
                 state = "RUNNING";
                 disconnectWatcherPolled.TrySetResult();
             }
+            else if (jobId == "close_non_report_tail_job")
+            {
+                if (Interlocked.Increment(ref closeNonReportPolls) == 1) state = "RUNNING";
+                bytesBilled = 62914560L;
+            }
             JsonObject queryConfig;
             if (jobId == "attached_console_job_1")
             {
@@ -455,6 +462,7 @@ internal static class BigQueryParameterChecks
             var jobId = segments[^2];
             if (jobId == "open_results_stop_job") cancelSeenForOpenResults.TrySetResult();
             if (jobId == "adopted_external_cancel_job") cancelSeenForAdoptedExternal.TrySetResult();
+            if (jobId == "close_non_report_tail_job") cancelSeenForCloseNonReport.TrySetResult();
             var isSlow = jobId == "slow_cancel_job_1";
             var reply = new JsonObject
             {
@@ -856,6 +864,15 @@ internal static class BigQueryParameterChecks
         await service.BigQuery.SettleAsync(nonReportSession, CancellationToken.None);
         check(settledCounts.GetValueOrDefault("non_report_tail_job") == 0,
             $"SettleAsync does not emit jobSettled for a non-reporting tail (count={settledCounts.GetValueOrDefault("non_report_tail_job")})");
+
+        // Closing a session with cancelJob: true while holding a non-reporting BigQueryTail cancels it without emitting jobSettled or spawning WatchDetachedJob.
+        var closeSessionId = Guid.NewGuid().ToString("D");
+        var closeSession = service.BigQuery.Session(closeSessionId, bqConn);
+        closeSession.Tail = new BigQueryTail("close_non_report_tail_job", "US", cancelled: false, created: true, reportSettled: false);
+        await service.BigQuery.CloseAsync(closeSessionId, transaction: null, abortOnRefusedCommit: false, token: CancellationToken.None, cancelJob: true);
+        await cancelSeenForCloseNonReport.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        check(service.BigQuery.DetachedWatcherCount == 0 && settledCounts.GetValueOrDefault("close_non_report_tail_job") == 0,
+            $"CloseAsync(cancelJob: true) on a non-reporting tail cancels without emitting jobSettled or spawning WatchDetachedJob (watchers={service.BigQuery.DetachedWatcherCount}, count={settledCounts.GetValueOrDefault("close_non_report_tail_job")})");
 
         // 16. Two consecutive reruns of a re-attached Console parameterized job (DATE '2026-1-5' and named-timezone TIMESTAMP) both succeed!
         var (conAttCode, conAttObj, conAttMsg) = await Dispatch("query.attach", new JsonObject
