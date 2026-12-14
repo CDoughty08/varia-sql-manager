@@ -1,8 +1,12 @@
 import { isSsisDocumentKind, ssisVerbs, ssisVerbSpecs } from '../../../shared/ssis/catalog.ts'
+import { durationText, isExecutionId, secondsBetween, statusLabel } from '../../../shared/ssis/execution.ts'
 import { operationsPresets, operationsPresetSpecs, type OperationsPreset } from '../../../shared/ssis/operations'
+import type { SsisPackageRun } from '../../../shared/ssis/schema.ts'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { explorerNodeOf, outputOf, type ExplorerMenuNode, type LiveRowAction } from '../menus/targets'
+import type { QuickPickItem } from '../quickinput/QuickInputService'
+import { ssisTime } from '../ssis/properties-view'
 
 /**
  * The SSIS Catalog's verbs (src/shared/ssis/catalog.ts): Properties on a folder, project, package or environment opens
@@ -16,7 +20,7 @@ import { explorerNodeOf, outputOf, type ExplorerMenuNode, type LiveRowAction } f
  * only connected one. A package's Executions and Last Execution open it at the package's runs or its newest run. The document's own
  * commands (Open, Back, Forward, Refresh, …) act on the document whose menu or header runs them (`tabId`), else the active one.
  */
-export function ssisContribution({ commands, explorer, ssisProperties, ssisCatalogProperties, ssisExecute, ssisExplorer, ssisPlaces, operations, documents, connections, settings }: Pick<Workbench, 'commands' | 'explorer' | 'ssisProperties' | 'ssisCatalogProperties' | 'ssisExecute' | 'ssisExplorer' | 'ssisPlaces' | 'operations' | 'documents' | 'connections' | 'settings'>): Disposable {
+export function ssisContribution({ commands, explorer, ssisProperties, ssisCatalogProperties, ssisExecute, ssisExplorer, ssisPlaces, operations, documents, connections, settings, quickInput }: Pick<Workbench, 'commands' | 'explorer' | 'ssisProperties' | 'ssisCatalogProperties' | 'ssisExecute' | 'ssisExplorer' | 'ssisPlaces' | 'operations' | 'documents' | 'connections' | 'settings' | 'quickInput'>): Disposable {
   const nodeOf = (args?: CommandArgs): ExplorerMenuNode | undefined => args?.target ? explorerNodeOf(args) : explorer.menuNode(explorer.getSnapshot().selected)
   const connectionFor = (args?: CommandArgs): string | undefined => {
     const node = explorerNodeOf(args)
@@ -297,6 +301,215 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
     }, id => operations.executionSelected(id))),
     commands.register('ssis.openRunTab', on(id => operations.openSelectedTab(id), id => operations.canOpenTab(id))),
     commands.register('ssis.openRunBeside', on(id => operations.openSelectedTab(id, true), id => operations.canOpenTab(id))),
+    commands.register('ssis.compareExecutions', {
+      when: args => {
+        const docId = documentOf(args)
+        if (docId) {
+          const op = operations.get(docId)
+          if (!op?.connectionId || !operations.connected(docId) || !connections.isLiveSqlServer(op.connectionId)) return false
+          // When invoked on the Operations list context menu, require a real execution row (not Validation/Deploy).
+          if (args?.target && operations.place(docId)?.kind === 'list') {
+            return operations.executionSelected(docId)
+          }
+          return true
+        }
+        return !args?.tabId && !!connectionFor(args)
+      },
+      run: async args => {
+        const docId = documentOf(args)
+        if (args?.tabId && !docId) return
+        const place = docId ? operations.place(docId) : undefined
+        if (docId && (!place || !operations.connected(docId))) return
+        const connectionId = docId ? operations.get(docId)?.connectionId : connectionFor(args)
+        if (!connectionId || !connections.isLiveSqlServer(connectionId)) return
+        const connection = connections.get(connectionId)
+        if (!connection || connection.id !== connectionId) return
+        // Execution IDs are local to a catalog. A reconnect can reuse the handle while either picker is open.
+        const { targetId: sourceTargetId, generation } = connection
+        const placeKey = place?.key
+        const sourceCurrent = () => {
+          const live = connections.get(connectionId)
+          return live?.id === connectionId && live.targetId === sourceTargetId && live.generation === generation
+            && connections.isLiveSqlServer(connectionId)
+            && (!docId || (documentOf(args) === docId && operations.connected(docId)
+              && operations.get(docId)?.connectionId === connectionId && operations.place(docId)?.key === placeKey))
+        }
+
+        // Gather known runs and optional pre-selected target execution ID from context.
+        let knownRuns: readonly SsisPackageRun[] = []
+        let loadRuns: ((signal: AbortSignal) => Promise<readonly SsisPackageRun[]>) | undefined
+        let fixedRightId: number | undefined
+        if (args?.ssisExecutionId !== undefined && isExecutionId(args.ssisExecutionId)) {
+          fixedRightId = args.ssisExecutionId
+        }
+        if (docId) {
+          if (place?.kind === 'execution') {
+            const runModel = ssisPlaces.run(place.key)?.model
+            if (runModel) knownRuns = runModel.runs
+            if (fixedRightId === undefined) fixedRightId = place.executionId
+          } else if (place?.kind === 'package') {
+            const pkgModel = ssisPlaces.package(place.key)?.model
+            if (pkgModel) knownRuns = pkgModel.runs
+          } else if (place?.kind === 'list') {
+            let selected: Awaited<ReturnType<typeof operations.selectedExecution>> | undefined
+            if (fixedRightId === undefined) {
+              if (args?.target) {
+                selected = await operations.selectedExecution(docId)
+                if (!selected) return
+                fixedRightId = selected.executionId
+              } else if (operations.executionSelected(docId)) {
+                selected = await operations.selectedExecution(docId)
+                if (!selected) return
+                fixedRightId = selected.executionId
+              }
+            } else if (operations.executionSelected(docId)) {
+              const maybe = await operations.selectedExecution(docId)
+              if (maybe && maybe.executionId === fixedRightId) selected = maybe
+            }
+            if (!sourceCurrent()) return
+            if (selected?.folder && selected.project && selected.package && typeof ssisPlaces.fetchPackageRuns === 'function') {
+              const { folder, project, package: pkg } = selected
+              loadRuns = signal => ssisPlaces.fetchPackageRuns(connectionId, folder, project, pkg, { signal, throwOnError: true })
+            }
+          }
+        }
+
+        const runItem = (run: SsisPackageRun): QuickPickItem => {
+          const dur = durationText(secondsBetween(run.started, run.ended))
+          return {
+            id: String(run.id),
+            label: `Execution #${run.id}`,
+            description: `${statusLabel(run.status)}${dur ? ` · ${dur}` : ''}${run.started ? ` · ${ssisTime(run.started)}` : ''}`,
+            icon: 'git-compare'
+          }
+        }
+
+        const parsePair = (text: string): readonly [number, number] | undefined => {
+          const nums = text.trim().match(/\d+/g)?.map(n => Number.parseInt(n, 10)).filter(isExecutionId)
+          return nums && nums.length === 2 && nums[0] !== nums[1] ? [nums[0]!, nums[1]!] : undefined
+        }
+
+        const pickSingleExecution = (
+          title: string,
+          placeholder: string,
+          excludeId: number | undefined,
+          onPicked: (pickedId: number, secondId?: number) => void
+        ) => {
+          let loadedItems: readonly QuickPickItem[] = loadRuns ? [] : knownRuns.filter(r => r.id !== excludeId).map(runItem)
+          let loading = Boolean(loadRuns)
+          let latestQuery = ''
+          let pickerOpen = true
+
+          const manualItemsFor = (raw: string): readonly QuickPickItem[] => {
+            const trimmed = raw.trim()
+            const pair = excludeId === undefined ? parsePair(trimmed) : undefined
+            if (pair) {
+              return [{ id: `pair:${pair[0]}:${pair[1]}`, label: `Compare Execution #${pair[0]} vs #${pair[1]}`, description: 'Baseline vs Target', icon: 'git-compare' }]
+            }
+            const parsed = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : NaN
+            if (isExecutionId(parsed) && parsed !== excludeId && !loadedItems.some(item => item.id === String(parsed))) {
+              return [{ id: String(parsed), label: `Execution #${parsed}`, description: 'Enter execution ID directly', icon: 'git-compare' }]
+            }
+            return []
+          }
+
+          const items: readonly QuickPickItem[] | ((signal: AbortSignal) => Promise<readonly QuickPickItem[]>) = loadRuns
+            ? async (signal: AbortSignal) => {
+                const clearBusy = () => {
+                  if (!loading) return
+                  loading = false
+                  if (pickerOpen && typeof quickInput.setAnswer === 'function') {
+                    quickInput.setAnswer({ items: manualItemsFor(latestQuery), busy: false })
+                  }
+                }
+                signal.addEventListener('abort', clearBusy, { once: true })
+                try {
+                  if (!sourceCurrent()) return []
+                  const runs = await loadRuns!(signal)
+                  if (signal.aborted || !pickerOpen || !sourceCurrent()) return []
+                  knownRuns = runs
+                  loadedItems = runs.filter(r => r.id !== excludeId).map(runItem)
+                  return loadedItems
+                } finally {
+                  signal.removeEventListener('abort', clearBusy)
+                  clearBusy()
+                }
+              }
+            : loadedItems
+
+          quickInput.show<QuickPickItem>({
+            ariaLabel: title,
+            title,
+            placeholder,
+            noun: 'executions',
+            sort: 'none',
+            matchOnDescription: true,
+            items,
+            onDidChangeValue: raw => {
+              latestQuery = raw
+              quickInput.setAnswer({ items: manualItemsFor(raw), ...(loading ? { busy: true } : {}) })
+            },
+            onDidHide: () => {
+              pickerOpen = false
+            },
+            onDidAccept: item => {
+              if (!sourceCurrent()) {
+                commands.reportWarning('The SSIS page or connection changed. Start the comparison again.')
+                return
+              }
+              if (item.id.startsWith('pair:')) {
+                const [, a, b] = item.id.split(':')
+                const leftId = Number.parseInt(a!, 10)
+                const rightId = Number.parseInt(b!, 10)
+                if (isExecutionId(leftId) && isExecutionId(rightId)) onPicked(leftId, rightId)
+                return
+              }
+              const pickedId = Number.parseInt(item.id, 10)
+              if (isExecutionId(pickedId)) onPicked(pickedId)
+            }
+          })
+          // Show busy immediately while package runs are fetched so menu clicks give instant feedback.
+          if (loading && pickerOpen && typeof quickInput.setAnswer === 'function') {
+            quickInput.setAnswer({ items: [], busy: true })
+          }
+        }
+
+        if (fixedRightId !== undefined) {
+          pickSingleExecution(
+            `Compare Execution #${fixedRightId} With…`,
+            `Pick a baseline execution or type an execution ID to compare against #${fixedRightId}`,
+            fixedRightId,
+            baselineId => {
+              operations.openCompare(connectionId, baselineId, fixedRightId!)
+              documents.focusActive()
+            }
+          )
+          return
+        }
+
+        pickSingleExecution(
+          'Compare SSISDB Executions — Step 1 of 2 (Baseline)',
+          'Pick baseline execution, or type two IDs (e.g. 48210 48213)',
+          undefined,
+          (baselineId, maybeTargetId) => {
+            if (maybeTargetId !== undefined) {
+              operations.openCompare(connectionId, baselineId, maybeTargetId)
+              documents.focusActive()
+              return
+            }
+            pickSingleExecution(
+              `Compare Execution #${baselineId} With… — Step 2 of 2 (Target)`,
+              `Pick target execution or type an execution ID to compare against #${baselineId}`,
+              baselineId,
+              targetId => {
+                operations.openCompare(connectionId, baselineId, targetId)
+                documents.focusActive()
+              }
+            )
+          }
+        )
+      }
+    }),
     commands.register('ssis.goBack', on(id => operations.step(id, -1), id => operations.canGoBack(id))),
     commands.register('ssis.goForward', on(id => operations.step(id, 1), id => operations.canGoForward(id))),
     commands.register('ssis.executePackage', {

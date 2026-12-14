@@ -294,13 +294,18 @@ export class SsisSearchAndLibrariesController {
     this.openSearchDock({ mode: 'references', query: symbolName, symbolKind, autoRun: true })
   }
 
-  navigateToSearchTarget(target: SsisSearchJumpTarget, match?: SsisSolutionSearchMatch): void {
+  navigateToSearchTarget(
+    target: SsisSearchJumpTarget,
+    match?: SsisSolutionSearchMatch,
+    options?: { readonly openTimeline?: boolean }
+  ): void {
     this.host.workspace?.switchTo('ssis')
     this.host.patch({
       pendingNavigationTarget: {
         seq: ++this.navigationSeq,
         target,
-        ...(match ? { match } : {})
+        ...(match ? { match } : {}),
+        ...(options?.openTimeline ? { openTimeline: true } : {})
       }
     })
   }

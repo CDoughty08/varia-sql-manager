@@ -247,7 +247,7 @@ internal static partial class SsisSql
             ("SELECT TOP (@take) m.event_message_id, m.message_time, m.message_type, m.message_source_type, m.message_source_name, m.package_name, m.event_name, "
                 + "LEFT(m.execution_path, @chars + 1), m.message_code, LEFT(m.message, @chars + 1) FROM [catalog].[event_messages] AS m "
                 + "WHERE m.operation_id = @execution_id AND (@source IS NULL OR m.message_source_name = @source) AND (" + filter + ") ORDER BY m.message_time DESC, m.event_message_id DESC;", true),
-            ("SELECT TOP (@take) LEFT(x.package_path, @chars + 1), LEFT(x.executable_name, @chars + 1), st.started, st.ended, st.duration, st.runs, st.failed FROM [catalog].[executables] AS x "
+            ("SELECT TOP (@take) LEFT(x.package_path, @chars + 1), LEFT(x.executable_name, @chars + 1), st.started, st.ended, st.duration, st.runs, st.failed, LEFT(x.executable_guid, 38) FROM [catalog].[executables] AS x "
                 + "OUTER APPLY (SELECT MIN(s.start_time) AS started, MAX(s.end_time) AS ended, SUM(CAST(s.execution_duration AS bigint)) AS duration, COUNT_BIG(s.statistics_id) AS runs, "
                 + "MAX(CASE WHEN s.execution_result = 1 THEN 1 ELSE 0 END) AS failed FROM [catalog].[executable_statistics] AS s WHERE s.execution_id = x.execution_id AND s.executable_id = x.executable_id) AS st "
                 + "WHERE x.execution_id = @execution_id ORDER BY CASE WHEN st.started IS NULL THEN 1 ELSE 0 END, st.started, x.executable_id;", true),
@@ -284,6 +284,39 @@ internal static partial class SsisSql
                 + "ORDER BY MIN(CASE WHEN m.message_type = 30 THEN m.message_time END), LEFT(m.package_path, @chars + 1);", true)
         ];
     }
+
+    /// <summary>Lean execution summary batch (ssis.execution with summaryOnly = true): overview, message counts by type,
+    /// executables (with executable_guid) and summed statistics, parameters (sensitive values never read), earliest error,
+    /// data flow statistics, and live PreExecute/PostExecute status. Omits TOP(5,001) event_messages, 30-run history and
+    /// usual-duration medians for low-cost Execution Compare and SSIS Studio deep-link reads.</summary>
+    public static (string Text, bool List)[] ExecutionSummary(SsisCatalog catalog) =>
+    [
+        (ExecutionOverview, false),
+        ("SELECT TOP (@take) m.message_type, COUNT_BIG(*) FROM [catalog].[event_messages] AS m WHERE m.operation_id = @execution_id GROUP BY m.message_type ORDER BY m.message_type;", true),
+        ("SELECT TOP (@take) LEFT(x.package_path, @chars + 1), LEFT(x.executable_name, @chars + 1), st.started, st.ended, st.duration, st.runs, st.failed, LEFT(x.executable_guid, 38) FROM [catalog].[executables] AS x "
+            + "OUTER APPLY (SELECT MIN(s.start_time) AS started, MAX(s.end_time) AS ended, SUM(CAST(s.execution_duration AS bigint)) AS duration, COUNT_BIG(s.statistics_id) AS runs, "
+            + "MAX(CASE WHEN s.execution_result = 1 THEN 1 ELSE 0 END) AS failed FROM [catalog].[executable_statistics] AS s WHERE s.execution_id = x.execution_id AND s.executable_id = x.executable_id) AS st "
+            + "WHERE x.execution_id = @execution_id ORDER BY CASE WHEN st.started IS NULL THEN 1 ELSE 0 END, st.started, x.executable_id;", true),
+        ("SELECT TOP (@take) p.object_type, p.parameter_name, p.parameter_data_type, CASE WHEN p.sensitive = 1 THEN NULL ELSE LEFT(CONVERT(nvarchar(4000), p.parameter_value), @chars + 1) END, "
+            + "p.sensitive, p.required, p.value_set, p.runtime_override FROM [catalog].[execution_parameter_values] AS p WHERE p.execution_id = @execution_id ORDER BY p.object_type, p.parameter_name;", true),
+        ("SELECT TOP (1) m.event_message_id, m.message_time, m.message_type, m.message_source_type, m.message_source_name, m.package_name, m.event_name, "
+            + "LEFT(m.execution_path, @chars + 1), m.message_code, LEFT(m.message, @chars + 1) FROM [catalog].[event_messages] AS m "
+            + "WHERE m.operation_id = @execution_id AND m.message_type IN (" + string.Join(", ", catalog.ErrorMessageTypes) + ") ORDER BY m.message_time ASC, m.event_message_id ASC;", false),
+        ("SELECT TOP (@take) LEFT(ds.task_name, @chars + 1), LEFT(ds.dataflow_path_name, @chars + 1), LEFT(ds.source_component_name, @chars + 1), "
+            + "LEFT(ds.destination_component_name, @chars + 1), SUM(CAST(ds.rows_sent AS bigint)), COUNT_BIG(*) "
+            + "FROM [catalog].[execution_data_statistics] AS ds WHERE ds.execution_id = @execution_id "
+            + "GROUP BY LEFT(ds.task_name, @chars + 1), LEFT(ds.dataflow_path_name, @chars + 1), LEFT(ds.source_component_name, @chars + 1), LEFT(ds.destination_component_name, @chars + 1) "
+            + "ORDER BY SUM(CAST(ds.rows_sent AS bigint)) DESC, LEFT(ds.task_name, @chars + 1);", true),
+        ("SELECT TOP (@take) LEFT(m.package_path, @chars + 1), MAX(LEFT(m.message_source_name, @chars + 1)), "
+            + "MIN(CASE WHEN m.message_type = 30 THEN m.message_time END), "
+            + "MAX(CASE WHEN m.message_type = 40 THEN m.message_time END), "
+            + "COUNT_BIG(CASE WHEN m.message_type = 30 THEN 1 END), "
+            + "COUNT_BIG(CASE WHEN m.message_type = 40 THEN 1 END), "
+            + "MAX(CASE WHEN m.message_type = 130 THEN 1 ELSE 0 END) "
+            + "FROM [catalog].[event_messages] AS m WHERE m.operation_id = @execution_id AND m.message_type IN (30, 40, 130) AND m.package_path IS NOT NULL "
+            + "GROUP BY LEFT(m.package_path, @chars + 1) "
+            + "ORDER BY MIN(CASE WHEN m.message_type = 30 THEN m.message_time END), LEFT(m.package_path, @chars + 1);", true)
+    ];
 
     /// <summary>The package step (ssis.packageRuns): one package's newest runs, each with its error and warning counts from
     /// catalog.operation_messages (the catalogue's types), and the server's clock.</summary>
@@ -392,6 +425,8 @@ internal static partial class SsisSql
                         yield return (view + " " + band + " " + features + " #" + index, statement.Text, statement.List);
         foreach (var (statement, index) in Execution(SsisCatalog.Current).Select((statement, index) => (statement, index)))
             yield return ("execution #" + index, statement.Text, statement.List);
+        foreach (var (statement, index) in ExecutionSummary(SsisCatalog.Current).Select((statement, index) => (statement, index)))
+            yield return ("executionSummary #" + index, statement.Text, statement.List);
         foreach (var (statement, index) in PackageRuns(SsisCatalog.Current).Select((statement, index) => (statement, index)))
             yield return ("packageRuns #" + index, statement.Text, statement.List);
     }
