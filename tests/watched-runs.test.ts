@@ -373,6 +373,11 @@ describe('The shared Watching chooser', () => {
     job(1)
     job(2)
     const target = f.agentJobs.getSnapshot().jobs[1]
+    const activity = f.jobActivity.open(target.connectionId)
+    f.jobActivity.toggleExpanded(activity, { id: target.id, name: target.name })
+    const previous = { job: target.id, instance: 42 }
+    f.jobActivity.inspectRun(activity, f.jobActivity.get(activity)!.expanded!, previous)
+    expect(f.jobActivity.get(activity)?.expanded?.run).toEqual(previous)
     const host = await render()
     await click(/^Watching 3/)
     await click(/^Operations$/)
@@ -381,6 +386,7 @@ describe('The shared Watching chooser', () => {
     await click(/^Watching 3/)
     await click(/^View job activity for Job 1 on east/)
     expect(f.jobActivity.get(f.documents.active?.id)?.expanded).toMatchObject({ id: target.id, name: target.name, current: true })
+    expect(f.jobActivity.get(activity)?.expanded?.run).toBeUndefined()
     await click(/^Watching 3/)
     await click(/^Dismiss Job 1 on east/)
     expect(document.activeElement).toBe(dialog())
