@@ -158,6 +158,7 @@ internal static class BqLayoutHelpers
     public static bool EndsWithProtectedSpan(BqFormatContext ctx, GoogleSqlToken? tok)
     {
         if (tok is null) return false;
+        if (ctx.IsSentinelToken(tok)) return true;
         if (ctx.IsImmediatelyFollowedByProtectedSpan(tok)) return true;
         if (ctx.IsProtectedSpanSentinel(tok.Text)) return true;
         for (var i = 0; i < tok.TrailingTrivia.Count; i++)
@@ -664,7 +665,7 @@ internal static class BqLayoutHelpers
     /// without inserting an internal line break.
     /// Runs in strict O(N) time with zero stack copying and ticks cancellation via <paramref name="ctx"/>.
     /// </summary>
-    public static bool HasInternalForcedBreak(Doc doc, BqFormatContext? ctx = null, bool allowInteriorSuffix = false)
+    public static bool HasInternalForcedBreak(Doc doc, BqFormatContext? ctx = null)
     {
         if (!doc.HasForcedBreak) return false;
         var sawTrailingSuffix = false;
@@ -680,21 +681,21 @@ internal static class BqLayoutHelpers
                 case EmptyDoc:
                     break;
                 case TrailingBlockCommentDoc:
-                    if (sawTrailingSuffix && !allowInteriorSuffix) return true;
+                    if (sawTrailingSuffix) return true;
                     break;
                 case TextDoc t:
                     if (t.IsLineComment || t.Value.Contains('\n')) return true;
-                    if (sawTrailingSuffix && (!allowInteriorSuffix ? !string.IsNullOrWhiteSpace(t.Value) : t.Value.StartsWith("/*", StringComparison.Ordinal)))
+                    if (sawTrailingSuffix && !string.IsNullOrWhiteSpace(t.Value) && t.Value is not ("," or ";"))
                         return true;
                     break;
                 case VerbatimDoc v:
                     if (v.Value.Contains('\n')) return true;
-                    if (sawTrailingSuffix && (!allowInteriorSuffix || v.Value.StartsWith("--", StringComparison.Ordinal) || v.Value.StartsWith('#')))
+                    if (sawTrailingSuffix)
                         return true;
                     break;
                 case LineDoc l:
                     if (l.Hard) return true;
-                    if (sawTrailingSuffix && !allowInteriorSuffix && !l.Soft) return true;
+                    if (sawTrailingSuffix && !l.Soft) return true;
                     break;
                 case LineSuffixDoc suf:
                     if (sawTrailingSuffix || suf.Value.Contains('\n'))
@@ -826,8 +827,7 @@ internal static class BqLayoutHelpers
         bool allowFill = true,
         bool excludeEndBlockComment = false,
         BqFormatContext? ctx = null,
-        int maxLength = int.MaxValue,
-        bool allowInteriorSuffix = false)
+        int maxLength = int.MaxValue)
     {
         trailingComment = null;
         trailingGap = 2;
@@ -874,7 +874,18 @@ internal static class BqLayoutHelpers
                     break;
                 case TextDoc t:
                     if (t.IsLineComment || t.Value.Contains('\n')) { flatText = ""; return false; }
-                    if (trailingComment is not null && (!allowInteriorSuffix ? !string.IsNullOrWhiteSpace(t.Value) : t.Value.StartsWith("/*", StringComparison.Ordinal))) { flatText = ""; return false; }
+                    if (trailingComment is not null)
+                    {
+                        if (string.IsNullOrWhiteSpace(t.Value)) break;
+                        if (t.Value is "," or ";")
+                        {
+                            sb.Append(t.Value);
+                            if (sb.Length > maxLength) { flatText = ""; return false; }
+                            break;
+                        }
+                        flatText = "";
+                        return false;
+                    }
                     if (!string.IsNullOrWhiteSpace(t.Value))
                     {
                         if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
@@ -883,35 +894,22 @@ internal static class BqLayoutHelpers
                     {
                         // H1: Buffer whitespace following pending block comments separately so flushing
                         // emits `a /* c */ + 1` (never `a  /* c */+ 1`) and discarding end blocks drops trailing spaces.
-                        if (trailingComment is null)
-                        {
-                            pendingWs ??= new StringBuilder(4);
-                            pendingWs.Append(t.Value);
-                        }
+                        pendingWs ??= new StringBuilder(4);
+                        pendingWs.Append(t.Value);
                         break;
                     }
                     sb.Append(t.Value);
                     if (sb.Length > maxLength) { flatText = ""; return false; }
                     break;
                 case TrailingBlockCommentDoc blk:
-                    if (trailingComment is not null)
-                    {
-                        if (!allowInteriorSuffix) { flatText = ""; return false; }
-                        // When a LineSuffixDoc is already pending, SqlFormatCore.Print keeps subsequent TrailingBlockCommentDoc inline as BlockText.
-                        if (sb.Length > 0) sb.Append(' ');
-                        sb.Append(blk.BlockText);
-                        if (sb.Length > maxLength) { flatText = ""; return false; }
-                        if (!string.Equals(blk.OriginalText, blk.BlockText, StringComparison.Ordinal))
-                            pendingBlockEdits?.Add(("normCommentSpace", blk.OriginalText, blk.BlockText));
-                        break;
-                    }
+                    if (trailingComment is not null) { flatText = ""; return false; }
                     if (pendingWs is { Length: > 0 }) pendingWs.Clear();
                     pendingBlocks ??= new List<TrailingBlockCommentDoc>(2);
                     pendingBlocks.Add(blk);
                     break;
                 case VerbatimDoc v:
                     if (v.Value.Contains('\n')) { flatText = ""; return false; }
-                    if (trailingComment is not null && (!allowInteriorSuffix || v.Value.StartsWith("--", StringComparison.Ordinal) || v.Value.StartsWith('#'))) { flatText = ""; return false; }
+                    if (trailingComment is not null) { flatText = ""; return false; }
                     if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
                     sb.Append(v.Value);
                     if (sb.Length > maxLength) { flatText = ""; return false; }
@@ -920,7 +918,7 @@ internal static class BqLayoutHelpers
                     if (l.Hard) { flatText = ""; return false; }
                     if (!l.Soft)
                     {
-                        if (trailingComment is not null && !allowInteriorSuffix) { flatText = ""; return false; }
+                        if (trailingComment is not null) { flatText = ""; return false; }
                         if (!FlushPendingBlocksToSb()) { flatText = ""; return false; }
                         sb.Append(' ');
                         if (sb.Length > maxLength) { flatText = ""; return false; }
@@ -1073,7 +1071,7 @@ internal static class BqLayoutHelpers
         for (var i = 0; i < items.Count; i++)
         {
             var isLastOpen = isOpenEnded && i == items.Count - 1;
-            var itemForced = isLastOpen ? HasInternalForcedBreak(items[i].Content, ctx, allowInteriorSuffix: true) : items[i].Content.HasForcedBreak;
+            var itemForced = isLastOpen ? HasInternalForcedBreak(items[i].Content, ctx) : items[i].Content.HasForcedBreak;
             if (itemForced) { anyForcedBreak = true; break; }
             if (preserveBlankLines && i > 0 && items[i].HasLeadingBlankLine) { anyForcedBreak = true; break; }
             if (items[i].SourceComma is { } sc && HasAnyComment(sc)) { anyForcedBreak = true; break; }
@@ -1125,7 +1123,7 @@ internal static class BqLayoutHelpers
                 {
                     if (isOpenEnded && i == items.Count - 1)
                     {
-                        if (!TryRenderDocFlatWithSuffix(items[i].Content, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: maxW - flatLen, allowInteriorSuffix: true))
+                        if (!TryRenderDocFlatWithSuffix(items[i].Content, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: maxW - flatLen))
                         {
                             canFlat = false;
                             break;

@@ -1693,18 +1693,18 @@ internal static class BigQueryFormatterChecks
                 && caseAllocRatio < 6.0,
                 $"PR987-SF9/SF13: Commented CASE arms scale linearly (n=500: {allocCaseN / 1024} KB, 4n=2000: {allocCase4N / 1024} KB, ratio={caseAllocRatio:F2} < 6.0)");
 
-            // End-to-end cancellation check on service.Format(...) during doc build / print
-            var bigCancelSql = BuildCommentedCaseSql(8000);
+            // End-to-end cancellation check on service.Format(...) during doc build / print (Nit #3: named args + mid-run cancellation)
+            var bigCancelSql = BuildCommentedCaseSql(12_000);
             var e2eCancelled = false;
             var swE2eCancel = System.Diagnostics.Stopwatch.StartNew();
             using (var e2eCts = new CancellationTokenSource())
             {
-                e2eCts.CancelAfter(TimeSpan.FromMilliseconds(15));
+                e2eCts.CancelAfter(TimeSpan.FromMilliseconds(5));
                 try
                 {
                     var e2eArgs = new FormatSqlArgs(
-                        Dialect: "bigquery",
                         Sql: bigCancelSql,
+                        Dialect: "bigquery",
                         Options: JsonSerializer.SerializeToElement(new { alignCaseThen = true, inlineShortCase = false }));
                     _ = service.Format(e2eArgs, e2eCts.Token);
                 }
@@ -1714,15 +1714,19 @@ internal static class BigQueryFormatterChecks
                 }
             }
             swE2eCancel.Stop();
-            // If machine finished 8k arms in < 15 ms, verify deterministic pre-cancelled & helper-level cancellation too
+            // Fallback on ultra-fast CPUs: use a larger script with 1 ms mid-run CancelAfter so cancellation still fires inside formatter execution
             if (!e2eCancelled)
             {
-                using var preCts = new CancellationTokenSource();
-                preCts.Cancel();
+                var largerCancelSql = BuildCommentedCaseSql(24_000);
+                using var retryCts = new CancellationTokenSource();
+                retryCts.CancelAfter(TimeSpan.FromMilliseconds(1));
                 try
                 {
-                    var preArgs = new FormatSqlArgs("bigquery", bigCancelSql);
-                    _ = service.Format(preArgs, preCts.Token);
+                    var retryArgs = new FormatSqlArgs(
+                        Sql: largerCancelSql,
+                        Dialect: "bigquery",
+                        Options: JsonSerializer.SerializeToElement(new { alignCaseThen = true, inlineShortCase = false }));
+                    _ = service.Format(retryArgs, retryCts.Token);
                 }
                 catch (OperationCanceledException)
                 {
@@ -2196,17 +2200,26 @@ internal static class BigQueryFormatterChecks
                 && joinAllocRatio < 6.0,
                 $"PR987-Adv3-H3: Layout-OFF flat JOIN chain scales linearly (n=500: {allocJoinN / 1024} KB, 4n=2000: {allocJoin4N / 1024} KB, ratio={joinAllocRatio:F2} < 6.0)");
 
-            // M1: Verifier resyncs realistic stacked whereAnchor='removeExisting' predicates (with trailing AND / 1 = 1 AND / multi-statement)
+            // M1: Verifier resyncs realistic stacked whereAnchor='removeExisting' predicates (with trailing AND / 1 = 1 AND / multi-statement / no source `;` for n >= 16)
             var m1True40 = "SELECT x FROM t WHERE " + string.Concat(Enumerable.Repeat("TRUE AND ", 40)) + "a = 1 AND b = 2;";
             var m1Eq20 = "SELECT x FROM t WHERE " + string.Concat(Enumerable.Repeat("1 = 1 AND ", 20)) + "a = 1;";
+            var m1Eq20NoSemi = "SELECT x FROM t WHERE " + string.Concat(Enumerable.Repeat("1 = 1 AND ", 20)) + "x = 1";
+            var m1Eq100NoSemi = "SELECT x FROM t WHERE " + string.Concat(Enumerable.Repeat("1 = 1 AND ", 100)) + "x = 1";
+            var m1Eq20FinalOpt = "SELECT x FROM t WHERE " + string.Concat(Enumerable.Repeat("1 = 1 AND ", 20)) + "x = 1;";
             var m1Multi = m1True40 + "\nSELECT y FROM u WHERE " + string.Concat(Enumerable.Repeat("TRUE AND ", 40)) + "c = 3 AND d = 4;";
             var m1Res1 = Fmt(m1True40, options: new { whereAnchor = "removeExisting" });
             var m1Res2 = Fmt(m1Eq20, options: new { whereAnchor = "removeExisting" });
             var m1Res3 = Fmt(m1Multi, options: new { whereAnchor = "removeExisting" });
+            var m1ResNoSemi20 = Fmt(m1Eq20NoSemi, options: new { whereAnchor = "removeExisting" });
+            var m1ResNoSemi100 = Fmt(m1Eq100NoSemi, options: new { whereAnchor = "removeExisting" });
+            var m1ResFinalOpt = Fmt(m1Eq20FinalOpt, options: new { whereAnchor = "removeExisting", semicolons = "finalOptional" });
             check(!m1Res1.Aborted && m1Res1.Report.Verified && m1Res1.Report.Idempotent && !m1Res1.FormattedSql.Contains("TRUE", StringComparison.Ordinal)
                 && !m1Res2.Aborted && m1Res2.Report.Verified && m1Res2.Report.Idempotent && !m1Res2.FormattedSql.Contains("1 = 1", StringComparison.Ordinal)
-                && !m1Res3.Aborted && m1Res3.Report.Verified && m1Res3.Report.Idempotent && !m1Res3.FormattedSql.Contains("TRUE", StringComparison.Ordinal),
-                $"PR987-Adv3-M1: Verifier resyncs 40x TRUE AND a=1 AND b=2, 20x 1=1 AND a=1, and multi-statement stacked anchors (r1={m1Res1.AbortReason}, r2={m1Res2.AbortReason}, r3={m1Res3.AbortReason})");
+                && !m1Res3.Aborted && m1Res3.Report.Verified && m1Res3.Report.Idempotent && !m1Res3.FormattedSql.Contains("TRUE", StringComparison.Ordinal)
+                && !m1ResNoSemi20.Aborted && m1ResNoSemi20.Report.Verified && m1ResNoSemi20.Report.Idempotent && m1ResNoSemi20.FormattedSql.Contains("WHERE x = 1;", StringComparison.Ordinal)
+                && !m1ResNoSemi100.Aborted && m1ResNoSemi100.Report.Verified && m1ResNoSemi100.Report.Idempotent && m1ResNoSemi100.FormattedSql.Contains("WHERE x = 1;", StringComparison.Ordinal)
+                && !m1ResFinalOpt.Aborted && m1ResFinalOpt.Report.Verified && m1ResFinalOpt.Report.Idempotent && m1ResFinalOpt.FormattedSql.Contains("WHERE x = 1", StringComparison.Ordinal) && !m1ResFinalOpt.FormattedSql.Contains(';'),
+                $"PR987-Adv3-M1: Verifier resyncs stacked whereAnchor=removeExisting with and without source ';' (r1={m1Res1.AbortReason}, r2={m1Res2.AbortReason}, r3={m1Res3.AbortReason}, ns20={m1ResNoSemi20.AbortReason}, ns100={m1ResNoSemi100.AbortReason}, fopt={m1ResFinalOpt.AbortReason})");
 
             // M2: UPDATE SET ... FROM ... & Pipe `|> CROSS JOIN` / `|> AS` range-var tracking under bqBackticks='always' (Layout ON & OFF)
             const string m2UpdSql = "UPDATE ds.t SET x = (SELECT SUM(v) FROM u.items) FROM ds.u WHERE t.id = u.id;";
@@ -2263,6 +2276,200 @@ internal static class BigQueryFormatterChecks
                 && dupMeta.FindTable("ds", "uniq") is { Name: "uniq" }
                 && dupMeta.FindUniqueTableInDefaultSchema("uniq") is { Name: "uniq" },
                 "PR987-Adv3-L3: SqlFormatCatalogMetadata marks duplicate (schema, name) ambiguous");
+        }
+
+        // 28. PR #987 Round 3 Review Regressions (MF1: range trailing whitespace, MF2: template sentinels in alias/comma position,
+        //     SF1: river header + comment-insertion fuzz across every token gap × {block, line} × all built-in profiles,
+        //     SF2: canonical dbt {{ config(...) }} preamble goldens, SF3: AND-in-OR trailing line comment drift & comment ordering)
+        {
+            // R3-MF1: BigQuery range formatting preserves mid-line trailing horizontal whitespace (verification ON & OFF)
+            foreach (var verifyOn in new[] { true, false })
+            {
+                var beh = new { verifyFormattingOutput = verifyOn, insertFinalNewline = false };
+                var r1 = Fmt("select 1; select 2;", behavior: beh, range: new FormatSqlRange(1, 1, 1, 11));
+                var r2 = Fmt("select a from t where b = 1;", behavior: beh, range: new FormatSqlRange(1, 1, 1, 17));
+                var r3 = Fmt("select a,b from t; -- note", behavior: beh, range: new FormatSqlRange(1, 1, 1, 20));
+                var r4 = Fmt("select a from t where x = 1 or y = 2 and z = 3;", behavior: beh, range: new FormatSqlRange(1, 1, 1, 36));
+                var r5 = Fmt("select a, b from t;", behavior: beh, range: new FormatSqlRange(1, 1, 1, 13));
+                check(!r1.Aborted && r1.Report.Verified && r1.FormattedSql == "SELECT 1; select 2;"
+                    && !r2.Aborted && r2.Report.Verified && r2.FormattedSql.EndsWith("t where b = 1;", StringComparison.Ordinal) && !r2.FormattedSql.Contains("twhere", StringComparison.Ordinal)
+                    && !r3.Aborted && r3.Report.Verified && r3.FormattedSql.EndsWith("FROM t; -- note", StringComparison.Ordinal)
+                    && !r4.Aborted && r4.Report.Verified && r4.FormattedSql.Contains("y = 2 and z = 3;", StringComparison.Ordinal) && !r4.FormattedSql.Contains("y =2", StringComparison.Ordinal)
+                    && !r5.Aborted && r5.Report.Verified && r5.FormattedSql.EndsWith("b from t;", StringComparison.Ordinal) && !r5.FormattedSql.Contains("bfrom", StringComparison.Ordinal),
+                    $"PR987-R3-MF1 (verify={verifyOn}): Mid-line range preserves trailing whitespace (r1={r1.FormattedSql} | r2={r2.FormattedSql} abort2={r2.AbortReason} | r3={r3.FormattedSql} | r4={r4.FormattedSql} | r5={r5.FormattedSql})");
+            }
+
+            // R3-MF2: Template sentinels in alias position never get `AS` or trailing `,` inserted (varia-calm & bigquery-standard)
+            var bqStdProfileOpts = new
+            {
+                indentSize = 2,
+                bqTrailingComma = "add",
+                bqTypeAliases = "canonical",
+                bqHashComments = "toDash",
+                bqPipeIndent = true,
+                semicolons = "finalOptional",
+                tableAliasAs = "always"
+            };
+            var mf2Inputs = new[]
+            {
+                "select a {{ extra_cols() }} from t",
+                "select a from t {{ limit_clause() }}",
+                "select 1\n{{ config(materialized='view') }}"
+            };
+            foreach (var (profileName, opts) in new (string, object?)[] { ("varia-calm", null), ("bigquery-standard", bqStdProfileOpts) })
+            {
+                foreach (var sql in mf2Inputs)
+                {
+                    var res = Fmt(sql, options: opts);
+                    check(!res.Aborted && res.Report.Verified && res.Report.Idempotent
+                        && !res.FormattedSql.Contains("AS {{", StringComparison.OrdinalIgnoreCase)
+                        && !res.FormattedSql.Contains("}},", StringComparison.Ordinal)
+                        && !res.FormattedSql.Contains(';'),
+                        $"PR987-R3-MF2 ({profileName}): Template sentinel never gets AS or trailing comma (in={sql.Replace("\n", "\\n")} -> out={res.FormattedSql.Replace("\n", "\\n")}, abort={res.AbortReason})");
+                }
+            }
+
+            // R3-SF2: Canonical dbt model shape `{{ config(materialized='table') }}` formats cleanly under varia-calm & bigquery-standard
+            const string dbtSimple = "{{ config(materialized='table') }}\nselect a, b from {{ ref('orders') }}";
+            const string dbtBlank = "{{ config(materialized='table') }}\n\nselect a, b from {{ ref('orders') }}";
+            const string dbtWith = "{{ config(materialized='table') }}\nwith cte as (select a, b from {{ ref('orders') }})\nselect a, b from cte";
+            const string dbtMulti = "{{ config(materialized='table') }}\nselect a, b from {{ ref('orders') }};\nselect c from {{ ref('users') }}";
+
+            var dbtSimpleCalm = Fmt(dbtSimple);
+            var dbtSimpleStd = Fmt(dbtSimple, options: bqStdProfileOpts);
+            var dbtBlankCalm = Fmt(dbtBlank);
+            var dbtBlankStd = Fmt(dbtBlank, options: bqStdProfileOpts);
+            var dbtWithCalm = Fmt(dbtWith);
+            var dbtWithStd = Fmt(dbtWith, options: bqStdProfileOpts);
+            var dbtMultiCalm = Fmt(dbtMulti);
+            var dbtMultiStd = Fmt(dbtMulti, options: bqStdProfileOpts);
+
+            check(!dbtSimpleCalm.Aborted && dbtSimpleCalm.Report.Verified && dbtSimpleCalm.Report.Idempotent && dbtSimpleCalm.Report.SkippedSpans.Count == 0
+                && dbtSimpleCalm.FormattedSql == "{{ config(materialized='table') }}\nSELECT\n    a,\n    b\nFROM {{ ref('orders') }}"
+                && !dbtSimpleStd.Aborted && dbtSimpleStd.Report.Verified && dbtSimpleStd.Report.Idempotent && dbtSimpleStd.Report.SkippedSpans.Count == 0
+                && dbtSimpleStd.FormattedSql == "{{ config(materialized='table') }}\nSELECT\n  a,\n  b,\nFROM {{ ref('orders') }}"
+                && !dbtBlankCalm.Aborted && dbtBlankCalm.Report.Verified && dbtBlankCalm.Report.Idempotent && dbtBlankCalm.Report.SkippedSpans.Count == 0
+                && dbtBlankCalm.FormattedSql == "{{ config(materialized='table') }}\n\nSELECT\n    a,\n    b\nFROM {{ ref('orders') }}"
+                && !dbtBlankStd.Aborted && dbtBlankStd.Report.Verified && dbtBlankStd.Report.Idempotent && dbtBlankStd.Report.SkippedSpans.Count == 0
+                && dbtBlankStd.FormattedSql == "{{ config(materialized='table') }}\n\nSELECT\n  a,\n  b,\nFROM {{ ref('orders') }}"
+                && !dbtWithCalm.Aborted && dbtWithCalm.Report.Verified && dbtWithCalm.Report.Idempotent && dbtWithCalm.Report.SkippedSpans.Count == 0
+                && dbtWithCalm.FormattedSql.StartsWith("{{ config(materialized='table') }}\nWITH cte AS (", StringComparison.Ordinal)
+                && !dbtWithStd.Aborted && dbtWithStd.Report.Verified && dbtWithStd.Report.Idempotent && dbtWithStd.Report.SkippedSpans.Count == 0
+                && dbtWithStd.FormattedSql.StartsWith("{{ config(materialized='table') }}\nWITH cte AS (", StringComparison.Ordinal)
+                && !dbtMultiCalm.Aborted && dbtMultiCalm.Report.Verified && dbtMultiCalm.Report.Idempotent && dbtMultiCalm.Report.SkippedSpans.Count == 0
+                && dbtMultiCalm.FormattedSql == "{{ config(materialized='table') }}\nSELECT\n    a,\n    b\nFROM {{ ref('orders') }};\n\nSELECT\n    c\nFROM {{ ref('users') }}"
+                && !dbtMultiStd.Aborted && dbtMultiStd.Report.Verified && dbtMultiStd.Report.Idempotent && dbtMultiStd.Report.SkippedSpans.Count == 0
+                && dbtMultiStd.FormattedSql == "{{ config(materialized='table') }}\nSELECT\n  a,\n  b,\nFROM {{ ref('orders') }};\n\nSELECT\n  c,\nFROM {{ ref('users') }}",
+                $"PR987-R3-SF2: Canonical dbt {{ config(...) }} models format cleanly under varia-calm & bigquery-standard (simpleCalm=\n{dbtSimpleCalm.FormattedSql}\n| simpleStd=\n{dbtSimpleStd.FormattedSql}\n| multiCalm=\n{dbtMultiCalm.FormattedSql})");
+
+            // R3-SF3: Trailing line comment in AND chain inside OR stays on its predicate and never reorders comments
+            var sf3Drift = Fmt("select a from t where a = 1 -- about a\n and b = 2\n or c = 3");
+            var sf3Order = Fmt("select a from t where a = 1 -- one\n and b = 2 /* two */\n or c = 3");
+            var idxAboutA = sf3Drift.FormattedSql.IndexOf("-- about a", StringComparison.Ordinal);
+            var idxAndB = sf3Drift.FormattedSql.IndexOf("AND b = 2", StringComparison.Ordinal);
+            var idxOne = sf3Order.FormattedSql.IndexOf("-- one", StringComparison.Ordinal);
+            var idxTwo = sf3Order.FormattedSql.IndexOf("/* two */", StringComparison.Ordinal);
+            check(!sf3Drift.Aborted && sf3Drift.Report.Verified && sf3Drift.Report.Idempotent
+                && idxAboutA > 0 && idxAndB > idxAboutA
+                && !sf3Order.Aborted && sf3Order.Report.Verified && sf3Order.Report.Idempotent
+                && idxOne > 0 && idxTwo > idxOne,
+                $"PR987-R3-SF3: Trailing line comment stays on a = 1 before AND b = 2 and never reorders comments (drift=\n{sf3Drift.FormattedSql}\n| order=\n{sf3Order.FormattedSql})");
+
+            // R3-SF1a: River SELECT DISTINCT AS STRUCT header comments (line & block) stay idempotent and keep FROM aligned (never col 29)
+            var riverProfileOpts = new
+            {
+                clauseAlign = "river",
+                commaPos = "leading",
+                alignAs = true,
+                alignOnEquals = true,
+                alignCaseThen = true
+            };
+            var sf1River1 = Fmt("select distinct -- c\n as struct a, b from t", options: riverProfileOpts);
+            var sf1River2 = Fmt("select distinct as -- c\n struct a, b from t", options: riverProfileOpts);
+            var sf1RiverBlk = Fmt("select distinct /* c */ as struct a, b from t", options: riverProfileOpts);
+            var blkFromLine = sf1RiverBlk.FormattedSql.Split('\n').FirstOrDefault(l => l.Contains("FROM t", StringComparison.Ordinal)) ?? "";
+            var blkFromCol = blkFromLine.IndexOf("FROM", StringComparison.Ordinal);
+            check(!sf1River1.Aborted && sf1River1.Report.Verified && sf1River1.Report.Idempotent
+                && !sf1River2.Aborted && sf1River2.Report.Verified && sf1River2.Report.Idempotent
+                && !sf1RiverBlk.Aborted && sf1RiverBlk.Report.Verified && sf1RiverBlk.Report.Idempotent
+                && blkFromCol is >= 0 and <= 6,
+                $"PR987-R3-SF1a: River SELECT DISTINCT AS STRUCT comments idempotent and FROM stays aligned at col {blkFromCol} (r1={sf1River1.AbortReason}, r2={sf1River2.AbortReason}, blk=\n{sf1RiverBlk.FormattedSql})");
+
+            // R3-SF1b: Deterministic comment-insertion fuzz sweep: EVERY token gap × {block, line} × ALL 6 built-in profiles
+            var fuzzProfiles = new (string Name, object? Options, object? Classes)[]
+            {
+                ("varia-calm", null, null),
+                ("strict-sql-server", new { tableAliasAs = "always", joinOuter = "explicit" }, null),
+                ("river", riverProfileOpts, null),
+                ("compact", new
+                {
+                    maxLineWidth = 120,
+                    indentSize = 2,
+                    colLayout = "inlineIfFits",
+                    cteColLayout = "inlineIfFits",
+                    nlAfterSelect = false,
+                    blankBetweenStatements = 0,
+                    blankBetweenCtes = 0,
+                    andBreakPolicy = "inlineIfFits",
+                    orBreakPolicy = "inlineIfFits",
+                    updateSetLayout = "inlineIfFits",
+                    bqPipeLayout = "inlineIfFits"
+                }, null),
+                ("casing-only", null, new { layout = false, casing = true, normalize = false, rewrite = false }),
+                ("bigquery-standard", bqStdProfileOpts, null)
+            };
+            var fuzzCorpus = new[]
+            {
+                "select a from t order by a desc limit 10",
+                "select a from t join u on t.id = u.id",
+                "from t |> aggregate count(*) as n group by b",
+                "select a from t qualify row_number() over (partition by b order by c desc) = 1",
+                "update t set b = a + 1 where id = 2",
+                "create table ds.t (a int64, b string)",
+                "select distinct as struct a, b from t",
+                "with c as (select a as x, b as y from t where a = 1 and b = 2) select x from c",
+                "insert into ds.t (a, b) values (1, 2), (3, 4)",
+                "merge ds.t as t using ds.s as s on t.id = s.id when matched then update set a = s.a when not matched then insert (id, a) values (s.id, s.a)",
+                "select case when a = 1 then 'x' else 'z' end as tier from t where a in (1, 2, 3)",
+                "select * except (secret) replace (a + 1 as a) from ds.t left outer join ds.u using (id) group by a having count(*) > 1",
+                "declare x array<struct<a int64, b string>> default []; set x = [struct(1, 'a')];",
+                "begin if x > 0 then select 1; else select 2; end if; end;",
+                "select a, b from t where a = 1 and b = 2 or c = 3",
+                "select a from t where c not like 'a%'"
+            };
+            var fuzzRuns = 0;
+            var fuzzFailures = new List<string>();
+            foreach (var baseSql in fuzzCorpus)
+            {
+                var toks = SqlFormatLexer.Tokenize(baseSql, SqlFormatDialect.BigQuery);
+                var sigOffsets = new List<int>();
+                for (var tIdx = 0; tIdx < toks.Count; tIdx++)
+                {
+                    if (!toks[tIdx].IsTrivia && !toks[tIdx].IsComment)
+                        sigOffsets.Add(toks[tIdx].Start + toks[tIdx].Length);
+                }
+                // Insert comment in every gap between consecutive significant tokens (excluding splitting `t.id`? Include all gaps!)
+                for (var g = 0; g < sigOffsets.Count - 1; g++)
+                {
+                    var insertAt = sigOffsets[g];
+                    foreach (var (cmtKind, cmtText) in new[] { ("block", " /* c */ "), ("line", " -- c\n ") })
+                    {
+                        var mutated = baseSql.Insert(insertAt, cmtText);
+                        foreach (var (profName, profOpts, profClasses) in fuzzProfiles)
+                        {
+                            fuzzRuns++;
+                            var res = Fmt(mutated, options: profOpts, enabledClasses: profClasses);
+                            if (res.Aborted || !res.Report.Verified || !res.Report.Idempotent)
+                            {
+                                if (fuzzFailures.Count < 8)
+                                    fuzzFailures.Add($"[{profName}/{cmtKind}] {mutated.Replace("\n", "\\n")} -> {res.AbortReason}");
+                            }
+                        }
+                    }
+                }
+            }
+            check(fuzzFailures.Count == 0 && fuzzRuns > 1000,
+                $"PR987-R3-SF1b: Comment-insertion fuzz sweep ({fuzzRuns} runs across every token gap × block/line × all 6 built-in profiles) has ZERO aborts (failures={fuzzFailures.Count}: {string.Join(" | ", fuzzFailures)})");
         }
 
         await Task.CompletedTask;

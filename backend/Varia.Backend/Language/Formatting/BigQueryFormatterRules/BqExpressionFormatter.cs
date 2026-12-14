@@ -452,10 +452,22 @@ internal static class BqExpressionFormatter
                         var op = cur.Operators[0];
                         if (op.Kind == GoogleSqlTokenKind.Word)
                         {
-                            parts.Add(Doc.Text(" "));
-                            parts.Add(BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)));
-                            parts.Add(Doc.Text(" "));
-                            parts.Add(rightDoc);
+                            if ((op.IsKeyword("AND") || op.IsKeyword("OR"))
+                                && BqLayoutHelpers.HasTrailingCommentFollowedByNewline(prevLast))
+                            {
+                                parts.Add(Doc.Indent(Doc.Concat(
+                                    Doc.HardLine,
+                                    BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)),
+                                    Doc.Text(" "),
+                                    rightDoc)));
+                            }
+                            else
+                            {
+                                parts.Add(Doc.Text(" "));
+                                parts.Add(BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)));
+                                parts.Add(Doc.Text(" "));
+                                parts.Add(rightDoc);
+                            }
                         }
                         else
                         {
@@ -1597,7 +1609,7 @@ internal static class BqExpressionFormatter
             var s = segments[i];
             var isLastOpen = !isInsideParens && i == segments.Count - 1;
             var opForced = isLastOpen
-                ? BqLayoutHelpers.HasInternalForcedBreak(s.OperandDoc, ctx, allowInteriorSuffix: true)
+                ? BqLayoutHelpers.HasInternalForcedBreak(s.OperandDoc, ctx)
                 : s.OperandDoc.HasForcedBreak;
             if (opForced || (s.LeadingOp is not null && BqLayoutHelpers.HasAnyComment(s.LeadingOp)))
             {
@@ -1749,7 +1761,7 @@ internal static class BqExpressionFormatter
             if (i > 0) len += 5;
             if (allowTrailingSuffix && i == segments.Count - 1)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: maxW - len, allowInteriorSuffix: true))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(segments[i].OperandDoc, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: maxW - len))
                     return false;
                 len += flatLast.Length;
             }

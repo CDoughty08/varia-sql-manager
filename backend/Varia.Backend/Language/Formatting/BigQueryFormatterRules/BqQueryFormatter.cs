@@ -362,7 +362,10 @@ internal static class BqQueryFormatter
         }
 
         var exprItem = (GoogleSqlExpressionSelectItem)item;
-        var itemExprCtx = exprCtx with { IsUnaliasedSelectOutput = exprItem.IsUnaliasedOutput };
+        var isSentinelImplicitAlias = exprItem.Alias is not null
+            && exprItem.Alias.AsKeyword is null
+            && ctx.IsSentinelToken(exprItem.Alias.Alias);
+        var itemExprCtx = exprCtx with { IsUnaliasedSelectOutput = exprItem.IsUnaliasedOutput || isSentinelImplicitAlias };
         var exprDoc = BqExpressionFormatter.FormatExpression(ctx, exprItem.Expression, itemExprCtx);
 
         if (exprItem.Alias is null)
@@ -384,8 +387,8 @@ internal static class BqQueryFormatter
         return new BuiltSelectItem(
             fullDoc,
             exprDoc,
-            aliasSep,
-            aliasDoc,
+            isSentinelImplicitAlias ? null : aliasSep,
+            isSentinelImplicitAlias ? null : aliasDoc,
             BqLayoutHelpers.FirstToken(exprItem.Expression),
             exprItem.Alias.Alias,
             exprItem.TrailingComma,
@@ -402,6 +405,10 @@ internal static class BqQueryFormatter
         var mode = ctx.CanNormalize(ruleName)
             ? (isColumnAlias ? ctx.Options.ColAliasAs : ctx.Options.TableAliasAs)
             : "preserve";
+
+        // Never treat a masked template sentinel (`{{ ... }}` / `${ ... }`) as an alias for `AS` insertion/omission!
+        if (ctx.IsSentinelToken(alias.Alias))
+            mode = "preserve";
 
         var aliasText = BqTokenRules.FormatIdentifierToken(ctx, alias.Alias, allowIdentCase: false);
         var aliasDoc = BqLayoutHelpers.EmitToken(ctx, alias.Alias, aliasText);
@@ -576,14 +583,7 @@ internal static class BqQueryFormatter
     private static bool HasInternalCommentWithNewline(GoogleSqlSelectExpression sel)
     {
         var first = sel.SelectKeyword;
-        GoogleSqlNode? finalClause = sel.LimitClause
-            ?? (GoogleSqlNode?)sel.OrderByClause
-            ?? (GoogleSqlNode?)sel.GroupByClause
-            ?? (GoogleSqlNode?)sel.WhereClause
-            ?? (GoogleSqlNode?)sel.FromClause
-            ?? (sel.Items.Count > 0 ? sel.Items[^1] : null);
-        var finalClauseStart = finalClause?.Span.Start ?? int.MaxValue;
-        var finalClauseLineCommentCount = 0;
+        var last = BqLayoutHelpers.LastToken(sel);
 
         foreach (var tok in sel.DescendantTokens())
         {
@@ -597,7 +597,7 @@ internal static class BqQueryFormatter
                         return true;
                 }
             }
-            var inFinalClause = tok.Start >= finalClauseStart;
+            var isLastToken = ReferenceEquals(tok, last);
             for (var i = 0; i < tok.TrailingTrivia.Count; i++)
             {
                 var tr = tok.TrailingTrivia[i];
@@ -605,10 +605,9 @@ internal static class BqQueryFormatter
                     return true;
                 if (tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment)
                 {
-                    // C1 / R8-H1 / SF6: A single trailing line comment inside the final clause of `sel`
-                    // (e.g. `WHERE c NOT -- y\n LIKE 'a%'` or trailing end-of-statement comment) flushes
-                    // via LineSuffix to the end of the line (past `;`) in BOTH inline and multi-line layouts!
-                    if (!inFinalClause || ++finalClauseLineCommentCount > 1 || BqLayoutHelpers.HasCommentAfter(tok.TrailingTrivia, i + 1))
+                    // Only a single trailing line comment on the very last token of `sel` stays on one line
+                    // (across `;` migration); any interior line comment forces an internal line break.
+                    if (!isLastToken || BqLayoutHelpers.HasCommentAfter(tok.TrailingTrivia, i + 1))
                         return true;
                 }
             }
@@ -669,7 +668,7 @@ internal static class BqQueryFormatter
         for (var i = 0; i < builtItems.Count; i++)
         {
             var isLastOpen = noFollowingClauses && i == builtItems.Count - 1;
-            if (isLastOpen ? BqLayoutHelpers.HasInternalForcedBreak(builtItems[i].FullDoc, ctx, allowInteriorSuffix: true) : builtItems[i].FullDoc.HasForcedBreak)
+            if (isLastOpen ? BqLayoutHelpers.HasInternalForcedBreak(builtItems[i].FullDoc, ctx) : builtItems[i].FullDoc.HasForcedBreak)
                 return false;
             if (builtItems[i].TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc)) return false;
             flatParts.Add(builtItems[i].FullDoc);
@@ -695,7 +694,7 @@ internal static class BqQueryFormatter
         var headerAndItems = Doc.Concat(flatParts);
         if (noFollowingClauses)
         {
-            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(headerAndItems, out var headFlat, out _, out _, allowConvertEndBlock: ctx.PrintConfig.AllowEofLineComment, excludeEndBlockComment: true, ctx: ctx, maxLength: limit, allowInteriorSuffix: true))
+            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(headerAndItems, out var headFlat, out _, out _, allowConvertEndBlock: ctx.PrintConfig.AllowEofLineComment, excludeEndBlockComment: true, ctx: ctx, maxLength: limit))
                 return false;
             // H1: Exclude trailing line/block-comment width so Pass 1 (before `;`) and Pass 2 (after `;` migration) compute identical widths!
             if (headFlat.Length > limit) return false;
@@ -740,7 +739,7 @@ internal static class BqQueryFormatter
         if (limDoc is not null) { inlineParts.Add(Doc.Text(" ")); inlineParts.Add(limDoc); }
 
         var candidate = Doc.Concat(inlineParts);
-        if (BqLayoutHelpers.TryRenderDocFlatWithSuffix(candidate, out var fullFlat, out _, out _, allowConvertEndBlock: ctx.PrintConfig.AllowEofLineComment, excludeEndBlockComment: true, ctx: ctx, maxLength: limit, allowInteriorSuffix: true))
+        if (BqLayoutHelpers.TryRenderDocFlatWithSuffix(candidate, out var fullFlat, out _, out _, allowConvertEndBlock: ctx.PrintConfig.AllowEofLineComment, excludeEndBlockComment: true, ctx: ctx, maxLength: limit))
         {
             if (fullFlat.Length <= limit)
             {
@@ -796,7 +795,7 @@ internal static class BqQueryFormatter
         if (colLayout == "preserve" && builtItems.Count > 0 && builtItems[0].FirstToken is { } firstColTok)
             nlAfterSelect = BqLayoutHelpers.HasNewlineBetween(headerEndTok, firstColTok);
         var listDoc = FormatSelectItemList(ctx, sel, builtItems, colLayout, isRiver: false, nlAfterSelect: nlAfterSelect);
-        var listBreaks = BqLayoutHelpers.HasInternalForcedBreak(listDoc, ctx, allowInteriorSuffix: true);
+        var listBreaks = BqLayoutHelpers.HasInternalForcedBreak(listDoc, ctx);
         var headerHasTrailingComment = BqLayoutHelpers.HasTrailingComment(headerEndTok);
         var firstItemHasStandaloneLeadingComment = builtItems.Count > 0 && BqLayoutHelpers.HasStandaloneLeadingComment(builtItems[0].FirstToken);
 
@@ -957,11 +956,11 @@ internal static class BqQueryFormatter
                     || (sel.DistinctOrAll is not null && BqLayoutHelpers.HasTrailingComment(sel.DistinctOrAll)));
             var asHasTrailNl = sel.AsModifier is not null && BqLayoutHelpers.HasTrailingCommentFollowedByNewline(sel.AsModifier.TargetKeyword);
 
-            if (BqLayoutHelpers.HasTrailingComment(sel.SelectKeyword))
+            if (BqLayoutHelpers.HasTrailingComment(sel.SelectKeyword) || distinctHasLead || asHasLeadOrInterior)
             {
                 overflowModDoc = modDoc;
             }
-            else if (!distinctHasLead && !asHasLeadOrInterior && (asHasTrailNl || (distinctHasTrailNl && sel.AsModifier is null)))
+            else if (asHasTrailNl || (distinctHasTrailNl && sel.AsModifier is null))
             {
                 var labelParts = new List<string>(4) { selectKwText };
                 if (sel.DistinctOrAll is not null)
@@ -1104,7 +1103,7 @@ internal static class BqQueryFormatter
             {
                 if (i == builtItems.Count - 1)
                 {
-                    if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(builtItems[i].FullDoc, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: ctx.EffectiveMaxLineWidth - len, allowInteriorSuffix: true))
+                    if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(builtItems[i].FullDoc, out var flatLast, out _, out _, excludeEndBlockComment: true, ctx: ctx, maxLength: ctx.EffectiveMaxLineWidth - len))
                     {
                         widthOverflow = true;
                         break;
@@ -1128,7 +1127,7 @@ internal static class BqQueryFormatter
         for (var i = 0; i < builtItems.Count; i++)
         {
             var itemForced = i == builtItems.Count - 1
-                ? BqLayoutHelpers.HasInternalForcedBreak(builtItems[i].FullDoc, ctx, allowInteriorSuffix: true)
+                ? BqLayoutHelpers.HasInternalForcedBreak(builtItems[i].FullDoc, ctx)
                 : builtItems[i].FullDoc.HasForcedBreak;
             if (itemForced || builtItems[i].HasLeadingBlankLine)
             {
@@ -2504,6 +2503,7 @@ internal static class BqQueryFormatter
                 {
                     var grpDoc = FormatGroupByClause(ctx, grpClause, ectx, isRiver: false);
                     var shouldBreakGroup = BqLayoutHelpers.HasInternalForcedBreak(grpDoc) || aggItems.Count > 1
+                        || (aggItems.Count > 0 && BqLayoutHelpers.HasTrailingCommentFollowedByNewline(BqLayoutHelpers.LastToken(aggItems[^1])))
                         || (aggItems.Count > 0 && BqLayoutHelpers.LastToken(aggItems[^1]) is { } al && BqLayoutHelpers.HasNewlineBetween(al, grpClause.GroupKeyword));
                     if (shouldBreakGroup)
                         parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, grpDoc)));

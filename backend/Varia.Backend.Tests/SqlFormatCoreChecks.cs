@@ -1617,6 +1617,21 @@ internal static class SqlFormatCoreChecks
             "SELECT range < 5, a > > 2 FROM t;",
             SqlFormatDialect.BigQuery,
             bqAllClasses);
+        var badShiftTable = SqlFormatVerifier.Verify(
+            "SELECT table < 5, a >> 2 FROM t;",
+            "SELECT table < 5, a > > 2 FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var badShiftTableNoSpace = SqlFormatVerifier.Verify(
+            "SELECT table<5, a >> 2 FROM t;",
+            "SELECT table<5, a > > 2 FROM t;",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
+        var validTvfTableReturn = SqlFormatVerifier.Verify(
+            "CREATE TABLE FUNCTION ds.f() RETURNS TABLE<a INT64, b ARRAY<INT64>> AS SELECT 1, [2];",
+            "CREATE TABLE FUNCTION ds.f() RETURNS TABLE<a INT64, b ARRAY<INT64> > AS SELECT 1, [2];",
+            SqlFormatDialect.BigQuery,
+            bqAllClasses);
         var validNestedGeneric = SqlFormatVerifier.Verify(
             "SELECT CAST(x AS ARRAY<STRUCT<a NUMERIC(10, 2), b ARRAY<INT64>>>) FROM t;",
             "SELECT CAST(x AS ARRAY<STRUCT<a NUMERIC(10, 2), b ARRAY<INT64> >>) FROM t;",
@@ -1633,8 +1648,9 @@ internal static class SqlFormatCoreChecks
             SqlFormatDialect.BigQuery,
             bqAllClasses);
         check(!badShiftMember.Verified && !badShiftParen.Verified && !badShiftComma.Verified
+            && !badShiftTable.Verified && !badShiftTableNoSpace.Verified && validTvfTableReturn.Verified
             && validNestedGeneric.Verified && validDeclareGeneric.Verified && validDeclareGenericCollapse.Verified,
-            $"PR987 Nit #1 / H4: BigQuery verifier rejects `>>` -> `> >` after `r.range < 5`, `(range < 5)`, and `range < 5,` while accepting nested `ARRAY<STRUCT<a NUMERIC(10, 2), ...>>` at parenDepth 0 and >0 (mem={badShiftMember.Verified}, paren={badShiftParen.Verified}, comma={badShiftComma.Verified}, gen={validNestedGeneric.Verified}, decl={validDeclareGeneric.Verified}, collapse={validDeclareGenericCollapse.Verified})");
+            $"PR987 Nit #1 / H4: BigQuery verifier rejects `>>` -> `> >` after `r.range < 5`, `(range < 5)`, `range < 5,`, and `table < 5,` while accepting `RETURNS TABLE<...>` and nested `ARRAY<STRUCT<a NUMERIC(10, 2), ...>>` (mem={badShiftMember.Verified}, paren={badShiftParen.Verified}, comma={badShiftComma.Verified}, tbl={badShiftTable.Verified}, tblNs={badShiftTableNoSpace.Verified}, tvf={validTvfTableReturn.Verified}, gen={validNestedGeneric.Verified}, decl={validDeclareGeneric.Verified}, collapse={validDeclareGenericCollapse.Verified})");
     }
 
     private sealed class RogueDialectFormatter(SqlFormatDialect dialect, Func<string, string> transform) : ISqlDialectFormatter

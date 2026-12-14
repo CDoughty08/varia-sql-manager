@@ -167,6 +167,13 @@ internal sealed class SqlFormatService
                 declaredEdits: run.DeclaredEdits,
                 formatAgain: firstFull =>
                 {
+                    // Deterministic fast path: when pass 1 output is byte-identical to input, re-running
+                    // the pure formatter on the exact same text is guaranteed to return the exact same output.
+                    if (string.Equals(args.Sql, firstFull, StringComparison.Ordinal))
+                    {
+                        return new SecondPassOutcome(firstFull, Aborted: false);
+                    }
+
                     if (!isRange)
                     {
                         var second = RunSinglePass(
@@ -341,6 +348,9 @@ internal sealed class SqlFormatService
         {
             string trailingSliceIndent = "";
             var trailingSliceLineBreaks = isRange && classes.Layout ? CountTrailingLineBreaks(slice, out trailingSliceIndent) : 0;
+            var trailingSliceHorizontalWs = isRange && classes.Layout && trailingSliceLineBreaks == 0 && !allowTrimEndOfSlice
+                ? ExtractTrailingHorizontalWhitespace(slice)
+                : "";
             var startsAtStatementBoundary = !isRange
                 || !boundary.StartsAfterCode
                 || boundary.LeadingPrevSig is { Kind: SqlTokenKind.Punctuation, Text: ";" };
@@ -368,7 +378,8 @@ internal sealed class SqlFormatService
                 RangeReachesDocumentEnd: reachesDocumentEnd,
                 RangeEndsAtClauseOrStatementBoundary: endsAtClauseOrStatementBoundary,
                 MaxOutputCharacters: MaxOutputCharacters,
-                DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels);
+                DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels,
+                TrailingSliceHorizontalWhitespace: trailingSliceHorizontalWs);
 
             var astResult = astFormatter.Format(
                 mask.MaskedSql,
@@ -1631,8 +1642,8 @@ internal sealed class SqlFormatService
         }
     }
 
-    private static bool IsInlineIdentifierSentinel(string kind) =>
-        kind is "VAR" or "DFE" or "JE";
+    private static bool IsInlineIdentifierSentinel(SentinelEntry entry) =>
+        entry.Kind is "VAR" or "DFE" or "JE" && !entry.Token.StartsWith("/*", StringComparison.Ordinal);
 
     private static SqlFormatToken? NextSignificantTokenWithSentinels(
         List<SqlFormatToken> tokens,
@@ -1651,7 +1662,7 @@ internal sealed class SqlFormatService
                 var entry = entries[entryIdx++];
                 while (k + 1 < tokens.Count && tokens[k + 1].Start < entry.OriginalEnd)
                     k++;
-                if (IsInlineIdentifierSentinel(entry.Kind) && t.Start == entry.OriginalStart)
+                if (IsInlineIdentifierSentinel(entry) && t.Start == entry.OriginalStart)
                 {
                     return new SqlFormatToken(
                         SqlTokenKind.Word,
@@ -1870,7 +1881,7 @@ internal sealed class SqlFormatService
                         if (i > 0) leadingPrevPrevRaw = fullTokens[i - 1];
                     }
 
-                    if (IsInlineIdentifierSentinel(entry.Kind))
+                    if (IsInlineIdentifierSentinel(entry))
                     {
                         var continuesGluedIdent = !startsAtSentinelBoundary || entry.OriginalStart == lastIdentEnd;
                         if (!continuesGluedIdent)
@@ -1908,7 +1919,7 @@ internal sealed class SqlFormatService
                         lastIdentEnd = -1;
                         lastIdentWasInlineSentinel = false;
                         leadingAtLineStart = false;
-                        if (entry.Kind is "CMD" or "DFB" or "JC" or "JB")
+                        if (entry.Kind is "CMD" or "DFB" or "JC" or "JB" or "JE")
                             startsAfterCode = true;
                     }
                     continue;
@@ -2011,7 +2022,7 @@ internal sealed class SqlFormatService
                     var entry = entries[entryIdx++];
                     while (i + 1 < fullTokens.Count && fullTokens[i + 1].Start < entry.OriginalEnd)
                         i++;
-                    if (IsInlineIdentifierSentinel(entry.Kind))
+                    if (IsInlineIdentifierSentinel(entry))
                     {
                         trailingNextSig = new SqlFormatToken(
                             SqlTokenKind.Word,
@@ -2022,7 +2033,7 @@ internal sealed class SqlFormatService
                             1);
                         break;
                     }
-                    if (entry.Kind is "OFF" or "SKIP" or "JB" or "JC" or "DFB")
+                    if (entry.Kind is "OFF" or "SKIP" or "JB" or "JC" or "DFB" or "JE")
                     {
                         suffixHasProtectedSpan = true;
                     }
@@ -2099,6 +2110,13 @@ internal sealed class SqlFormatService
             EntirelyInsideProtectedToken: false,
             EnclosingSkippedSpans: [],
             Boundary: boundary);
+    }
+
+    private static string ExtractTrailingHorizontalWhitespace(string text)
+    {
+        var i = text.Length;
+        while (i > 0 && text[i - 1] is ' ' or '\t') i--;
+        return i < text.Length ? text[i..] : "";
     }
 
     private static int CountTrailingLineBreaks(string text, out string trailingHorizontalWhitespace)

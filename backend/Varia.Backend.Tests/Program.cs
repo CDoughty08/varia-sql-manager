@@ -89,6 +89,11 @@ if (args is [XlsxExportBench.Argument, ..])
     await XlsxExportBench.RunAsync(args);
     return;
 }
+if (args is [BigQueryFormatBench.Argument, ..])
+{
+    BigQueryFormatBench.Run(args);
+    return;
+}
 // The pivot benchmark, run by hand (docs/pivot-performance-findings.md): measures only, no checks.
 if (args is [PivotBench.Argument, ..])
 {

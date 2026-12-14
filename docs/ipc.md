@@ -3174,6 +3174,11 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   over `sys.messages` with one SELECT. Its `--room-pool-bench` mode (`RoomPoolBench.cs`) reads 200 random 128-row tiles
   of a scattered view of 400,000 packed W1 rows and reports the memory a tile allocates and the full collections
   (`node.roomPool.*`; about 0.2 MB and none with the room pool, 23 to 33 MB and one every tile or two without it).
+- **The BigQuery formatter** (`tests/bench/bigquery-format.bench.ts`) runs the .NET test program's `--bigquery-format-bench`
+  mode (`backend/Varia.Backend.Tests/BigQueryFormatBench.cs`) with full verification and 2nd-pass idempotence near the
+  1,000,000-character cap: ~960K chars with 120,000 `!=` → `<>` normalize edits plus an inserted `;`
+  (`node.bqFormat.denseNormalize1MMs`), and ~977K chars wrapped in 100-deep nested `COALESCE(...)` calls
+  (`node.bqFormat.deepNesting1MMs` and `node.bqFormat.deepNesting1MAllocatedMb`).
 - **The e2e run** reads every row through `window.__variaResults` in the built app (four windows in flight), watching the
   UI thread for long tasks and frame gaps, measures main event-loop p99 delay during a ~64 MiB Copy (`ResultsJobHost.copy`
   decode, join, and clipboard write; report only), and times 500 live ticks of `debug.synthetic` through `ResultClient.live`;
@@ -3243,6 +3248,9 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | Plan cached layout lookup: 10,000 operators, p95 | ≤ 5 ms | ≤ 50 ms | 0.92 – 1.08 ms (Windows, 24 CPUs) | not measured |
 | Plan comparison: two 10,000-operator inputs, unique/ambiguous, worst p95 (worker transport excluded) | ≤ 200 ms | ≤ 2,000 ms | 27–167 ms (Windows, 24 CPUs, varying concurrent load) | not measured |
 | Chart draw: 7,200 samples × 6 series bucketed and stroked at 1,600 px | ≥ 1,000 ops/s | ≥ 100 ops/s | 770 – 780 ops/s (Windows, 24 CPUs) | not measured |
+| BigQuery formatter: ~960K chars, 120,000 `!=` → `<>` + 1 inserted `;`, full verify + 2nd pass, median of 3 | ≤ 2,500 ms | ≤ 6,000 ms | 1,661 ms (already-formatted re-run: 728 ms; Windows, 24 CPUs) | not measured |
+| BigQuery formatter: ~977K chars, 100-deep nested `COALESCE` calls, full verify + 2nd pass, median of 3 | ≤ 2,500 ms | ≤ 6,000 ms | 1,707 ms (Windows, 24 CPUs) | not measured |
+| BigQuery formatter: managed memory allocated by that 100-deep nested ~977K-char format, median of 3 | ≤ 2,000 MB | ≤ 3,500 MB | 1,509 MB (Windows, 24 CPUs) | not measured |
 | Renderer invoke → backend → renderer, p50 / p99 | ≤ 1 / 5 ms | p50 ≤ 5 ms | 0.4 / 1.2 – 1.6 ms | 0.4 / 2 ms |
 | Live tick round trip in the app, acknowledgement → next tick at the page, p50 / p99 | ≤ 2 / 10 ms | p50 ≤ 10 ms | 0.7 / 2.8 – 4 ms (Windows, 24 CPUs) | not measured |
 | W1, 500,000 rows into the worker and UI windows | ≥ 500,000 rows/s, ≥ 100 MB/s | ≥ 100,000 rows/s, ≥ 20 MB/s | 240,000 – 303,000 rows/s, 52 – 66 MB/s | 200,000 rows/s, 44 MB/s |

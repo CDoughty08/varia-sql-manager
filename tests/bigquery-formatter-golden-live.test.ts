@@ -423,4 +423,96 @@ describe('BigQuery / GoogleSQL formatter golden suite (QOL-07c)', () => {
       reason: 'unsupportedDialect'
     })
   })
+
+  it('guards PR #987 Round 3 regressions over live IPC (mid-line range trailing whitespace, template sentinel aliases/commas, canonical dbt config() goldens, AND-in-OR comment drift, river header comments)', async () => {
+    // 1. Mid-line range formatting preserves trailing horizontal whitespace (verify ON & OFF)
+    for (const verify of [true, false]) {
+      const r1 = await formatBigQuery('select 1; select 2;', {
+        behavior: { verifyFormattingOutput: verify },
+        range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 11 }
+      })
+      expect(r1.aborted).toBe(false)
+      expect(r1.formattedSql).toBe('SELECT 1; select 2;')
+
+      const r2 = await formatBigQuery('select a from t where b = 1;', {
+        behavior: { verifyFormattingOutput: verify },
+        range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 17 }
+      })
+      expect(r2.aborted).toBe(false)
+      expect(r2.formattedSql).toMatch(/FROM t where b = 1;$/)
+
+      const r5 = await formatBigQuery('select a, b from t;', {
+        behavior: { verifyFormattingOutput: verify },
+        range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 13 }
+      })
+      expect(r5.aborted).toBe(false)
+      expect(r5.formattedSql).not.toContain('bfrom')
+    }
+
+    // 2. Template sentinels in alias position never get AS or trailing comma inserted
+    const sentinelInputs = [
+      'select a {{ extra_cols() }} from t',
+      'select a from t {{ limit_clause() }}',
+      "select 1\n{{ config(materialized='view') }}"
+    ]
+    for (const profileId of ['varia-calm', 'bigquery-standard'] as const) {
+      for (const sql of sentinelInputs) {
+        const res = await formatBigQuery(sql, { profileId })
+        expect(res.aborted, `${profileId}: ${sql}`).toBe(false)
+        expect(res.report.verified).toBe(true)
+        expect(res.report.idempotent).toBe(true)
+        expect(res.formattedSql).not.toMatch(/\bAS\s+\{\{/i)
+        expect(res.formattedSql).not.toContain('}},')
+      }
+    }
+
+    // 3. Canonical dbt model shape `{{ config(materialized='table') }}` goldens under varia-calm & bigquery-standard
+    const dbtSimple = "{{ config(materialized='table') }}\nselect a, b from {{ ref('orders') }}"
+    const dbtCalm = await formatBigQuery(dbtSimple, { profileId: 'varia-calm' })
+    expect(dbtCalm.aborted).toBe(false)
+    expect(dbtCalm.report.skippedSpans).toHaveLength(0)
+    expect(dbtCalm.formattedSql).toBe("{{ config(materialized='table') }}\nSELECT\n    a,\n    b\nFROM {{ ref('orders') }}")
+
+    const dbtStd = await formatBigQuery(dbtSimple, { profileId: 'bigquery-standard' })
+    expect(dbtStd.aborted).toBe(false)
+    expect(dbtStd.report.skippedSpans).toHaveLength(0)
+    expect(dbtStd.formattedSql).toBe("{{ config(materialized='table') }}\nSELECT\n  a,\n  b,\nFROM {{ ref('orders') }}")
+
+    const dbtWith = "{{ config(materialized='table') }}\n\nwith cte as (select a, b from {{ ref('orders') }})\nselect a, b from cte"
+    for (const profileId of ['varia-calm', 'bigquery-standard'] as const) {
+      const res = await formatBigQuery(dbtWith, { profileId })
+      expect(res.aborted).toBe(false)
+      expect(res.report.verified).toBe(true)
+      expect(res.report.idempotent).toBe(true)
+      expect(res.report.skippedSpans).toHaveLength(0)
+      expect(res.formattedSql.startsWith("{{ config(materialized='table') }}\n\nWITH cte AS (")).toBe(true)
+    }
+
+    // 4. Trailing line comment in AND chain inside OR stays on `a = 1` and never reorders comments
+    const driftRes = await formatBigQuery('select a from t where a = 1 -- about a\n and b = 2\n or c = 3')
+    expect(driftRes.aborted).toBe(false)
+    expect(driftRes.report.verified).toBe(true)
+    expect(driftRes.report.idempotent).toBe(true)
+    expect(driftRes.formattedSql.indexOf('-- about a')).toBeLessThan(driftRes.formattedSql.indexOf('AND b = 2'))
+
+    const orderRes = await formatBigQuery('select a from t where a = 1 -- one\n and b = 2 /* two */\n or c = 3')
+    expect(orderRes.aborted).toBe(false)
+    expect(orderRes.report.verified).toBe(true)
+    expect(orderRes.report.idempotent).toBe(true)
+    expect(orderRes.formattedSql.indexOf('-- one')).toBeLessThan(orderRes.formattedSql.indexOf('/* two */'))
+
+    // 5. River SELECT DISTINCT AS STRUCT header comments stay idempotent and keep FROM aligned
+    for (const sql of [
+      'select distinct -- c\n as struct a, b from t',
+      'select distinct as -- c\n struct a, b from t',
+      'select distinct /* c */ as struct a, b from t'
+    ]) {
+      const res = await formatBigQuery(sql, { profileId: 'river' })
+      expect(res.aborted, sql).toBe(false)
+      expect(res.report.verified).toBe(true)
+      expect(res.report.idempotent).toBe(true)
+      const fromLine = res.formattedSql.split('\n').find(l => l.includes('FROM t')) ?? ''
+      expect(fromLine.indexOf('FROM')).toBeLessThanOrEqual(6)
+    }
+  })
 })
