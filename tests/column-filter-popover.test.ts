@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { DistinctValue, ResultsDistinctReadResult, ResultsDistinctTickResult } from '../src/shared/contracts'
+import { dismissOutput } from '../src/renderer/src/contributions/output-focus'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { ColumnFilterPopover, resultsFilterSource } from '../src/renderer/src/results/ColumnFilterPopover'
@@ -28,7 +29,7 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function fixture(o: { hold?: boolean; anchor?: DOMRect; size?: { width: number; height: number }; onResized?(size: { width: number; height: number }): void } = {}) {
+function fixture(o: { owner?: HTMLElement; hold?: boolean; anchor?: DOMRect; size?: { width: number; height: number }; onResized?(size: { width: number; height: number }): void } = {}) {
   const ticks = new Array<boolean>(distinct).fill(true)
   const reads: Read[] = [], tickRequests: Tick[] = []
   let hold = o.hold ?? false
@@ -51,7 +52,8 @@ function fixture(o: { hold?: boolean; anchor?: DOMRect; size?: { width: number; 
   const results = { columnValues: vi.fn(async () => list), applyColumnFilter: vi.fn(() => true), sortOf: () => undefined }
   const workbench = { results, gestures: gesturesFor('win32') } as unknown as Workbench
   const grid = document.createElement('div')
-  document.body.appendChild(grid)
+  const parent = o.owner ?? document.body
+  parent.appendChild(grid)
   const onClose = vi.fn()
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -85,6 +87,18 @@ function fixture(o: { hold?: boolean; anchor?: DOMRect; size?: { width: number; 
 const rect = (left: number, top: number, width: number, height: number) => new DOMRect(left, top, width, height)
 
 describe('column filter popover', () => {
+  it('closes a query filter with its output, without refocusing the hidden grid', async () => {
+    const owner = document.body.appendChild(document.createElement('section'))
+    owner.dataset.outputOwner = 't'
+    const view = fixture({ owner })
+    await view.settle()
+    expect(view.dialog().dataset.outputOwner).toBe('t')
+    act(() => dismissOutput(document.body))
+    expect(view.onClose).not.toHaveBeenCalled()
+    act(() => dismissOutput(owner))
+    expect(view.onClose).toHaveBeenCalledWith(false)
+  })
+
   it('opens beside its column, not over it, at its remembered size', async () => {
     // happy-dom's window is 1024 × 768: a column from 100 to 200 has room on its right.
     const right = fixture({ anchor: rect(100, 50, 100, 600), size: { width: 400, height: 0 } })

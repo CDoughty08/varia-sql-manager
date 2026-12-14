@@ -1,5 +1,4 @@
-import type { GenericLayoutLoad } from '../shared/dock-layout-schema'
-import { emptyLayoutState, layoutFile, maxLayoutFileBytes, maxLayoutStateBytes, parseLayoutFile, parseLayoutState, type LayoutLoad, type LayoutState, type WorkspaceLayout } from '../shared/layouts'
+import { maxLayoutFileBytes, maxLayoutStateBytes, type GenericLayoutLoad } from '../shared/dock-layout-schema'
 import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
 import { profilePathsRefused } from './sandbox-guard'
 
@@ -18,29 +17,16 @@ export interface LayoutStoreOptions<TLayout, TState> {
   readonly pathsRefused?: boolean
 }
 
-const defaultSqlOptions: LayoutStoreOptions<WorkspaceLayout, LayoutState> = {
-  emptyState: emptyLayoutState,
-  parseState: parseLayoutState,
-  parseFile: parseLayoutFile,
-  formatFile: layoutFile,
-  maxFileBytes: maxLayoutFileBytes,
-  maxStateBytes: maxLayoutStateBytes,
-  invalidStateWarning: 'Saved layout preferences were invalid. The original file was preserved; the default workspace has been restored.',
-  invalidFileError: 'Invalid or unsupported Varia layout file.'
-}
-
 /** Only the app-owned preferences path and paths granted by native dialogs are used. */
-export class LayoutStore<TLayout = WorkspaceLayout, TState = LayoutState> {
+export class LayoutStore<TLayout, TState> {
   private writes: Promise<void> = Promise.resolve()
-  private readonly options: LayoutStoreOptions<TLayout, TState>
   private readonly maxFileBytes: number
   private readonly maxStateBytes: number
   private readonly invalidStateWarning: string
   private readonly invalidFileError: string
   private readonly refused: boolean
 
-  constructor(private path: string, options?: LayoutStoreOptions<TLayout, TState>) {
-    this.options = options ?? (defaultSqlOptions as unknown as LayoutStoreOptions<TLayout, TState>)
+  constructor(private path: string, private readonly options: LayoutStoreOptions<TLayout, TState>) {
     this.maxFileBytes = this.options.maxFileBytes ?? maxLayoutFileBytes
     this.maxStateBytes = this.options.maxStateBytes ?? maxLayoutStateBytes
     this.invalidStateWarning = this.options.invalidStateWarning ?? 'Saved layout preferences were invalid. The original file was preserved; the default workspace has been restored.'
@@ -82,5 +68,3 @@ export class LayoutStore<TLayout = WorkspaceLayout, TState = LayoutState> {
     await writeJsonAtomic(path, this.options.formatFile(layout), this.maxFileBytes, 'Layout file exceeds its size limit.')
   }
 }
-
-export type { LayoutLoad, LayoutState }

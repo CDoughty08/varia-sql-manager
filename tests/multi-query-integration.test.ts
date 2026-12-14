@@ -15,7 +15,7 @@ import { costOptOut } from '../src/renderer/src/services/bigquery-cost'
 import { ResultsService, summaryEntryKey } from '../src/renderer/src/results/ResultsService'
 import { CompareService } from '../src/renderer/src/results/CompareService'
 import { ResultsSearchService } from '../src/renderer/src/results/search'
-import { PaneService } from '../src/renderer/src/services/panes'
+import { QueryOutputService } from '../src/renderer/src/services/query-output'
 import { MenuTargetService } from '../src/renderer/src/menus/targets'
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
 import { queryContribution } from '../src/renderer/src/contributions/query'
@@ -231,8 +231,6 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     const commands = new CommandService({ state: () => wb.context.getState() })
     const settings = new MutableSettings({ 'queryResults.grid.layout': 'tabs' })
     const client = fakeResultClient()
-    const panes = new PaneService()
-    panes.set({ explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false })
     const results = new ResultsService({ client, api: wb.api, events: wb.events, documents: wb.documents, frame: fn => fn() })
     const compare = new CompareService(results)
     const resultsSearch = new ResultsSearchService({ results })
@@ -255,8 +253,12 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
       results
     )
 
-    const outContrib = outputContribution({ commands, results, queries, menuTargets, documents: wb.documents, settings: settings as never, resultsSearch, panes }, { writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined })) })
-    const cmpContrib = compareContribution({ commands, compare, results, documents: wb.documents, menuTargets, panes })
+    const output = new QueryOutputService()
+    const unbind = output.bind({ documents: wb.documents, events: wb.events, results, queries, navigate: id => wb.documents.activate(id) })
+    const unmount = output.mount(doc.id, new EventTarget() as Document)
+    output.show(doc.id)
+    const outContrib = outputContribution({ commands, results, queries, menuTargets, documents: wb.documents, settings: settings as never, resultsSearch, output }, { writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined })) })
+    const cmpContrib = compareContribution({ commands, compare, results, documents: wb.documents, menuTargets, output, queries })
     const msgContrib = messagesContribution({ commands, documents: wb.documents, queries, results })
 
     // 1. Pure-DDL multi-server run (0 result sets, hasMultiSummary === true): output.closeResults enabled, output.closeResult disabled on Summary
@@ -322,6 +324,8 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     expect(wb.documents.get(doc.id)?.activePane).toBe('secondary')
 
     outContrib.dispose()
+    unmount()
+    unbind()
     cmpContrib.dispose()
     msgContrib.dispose()
     compare.dispose()
@@ -544,8 +548,6 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     const commands = new CommandService({ state: () => wb.context.getState() })
     const settings = new MutableSettings({ 'queryResults.grid.layout': 'tabs' })
     const client = fakeResultClient()
-    const panes = new PaneService()
-    panes.set({ explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false })
     const results = new ResultsService({ client, api: wb.api, events: wb.events, documents: wb.documents, frame: fn => fn() })
     const compare = new CompareService(results)
     const resultsSearch = new ResultsSearchService({ results })
@@ -568,8 +570,12 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
       results
     )
 
-    const outContrib = outputContribution({ commands, results, queries, menuTargets, documents: wb.documents, settings: settings as never, resultsSearch, panes }, { writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined })) })
-    const cmpContrib = compareContribution({ commands, compare, results, documents: wb.documents, menuTargets, panes })
+    const output = new QueryOutputService()
+    const unbind = output.bind({ documents: wb.documents, events: wb.events, results, queries, navigate: id => wb.documents.activate(id) })
+    const unmount = output.mount(doc.id, new EventTarget() as Document)
+    output.show(doc.id)
+    const outContrib = outputContribution({ commands, results, queries, menuTargets, documents: wb.documents, settings: settings as never, resultsSearch, output }, { writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined })) })
+    const cmpContrib = compareContribution({ commands, compare, results, documents: wb.documents, menuTargets, output, queries })
 
     const q1 = uuid(601)
     const sqlDesc: ResultDescriptor = descriptor(1, { index: 0, targetKey: 'sql1', statementSlot: 0 })
@@ -624,6 +630,8 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     sub.dispose()
 
     outContrib.dispose()
+    unmount()
+    unbind()
     cmpContrib.dispose()
     compare.dispose()
     results.dispose()
@@ -918,7 +926,6 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     const queries = new QueryService(wb.documents, wb.api, id => wb.connections.get(id), wb.events, results)
     const resultsSearch = new ResultsSearchService({ results })
     const focusSpy = vi.spyOn(resultsSearch, 'focus')
-    const panes = new PaneService()
     const menuTargets = new MenuTargetService()
     const commands = new CommandService({ state: () => wb.context.getState() })
     const settings = {
@@ -927,8 +934,10 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
       choose: vi.fn(async () => true),
       toggle: vi.fn(async () => true)
     }
+    const output = new QueryOutputService()
+    const unbind = output.bind({ documents: wb.documents, events: wb.events, results, queries, navigate: id => wb.documents.activate(id) })
     const outContrib = outputContribution(
-      { commands, results, queries, menuTargets, documents: wb.documents, settings: settings as unknown as typeof wb.settings, resultsSearch, panes },
+      { commands, results, queries, menuTargets, documents: wb.documents, settings: settings as unknown as typeof wb.settings, resultsSearch, output },
       wb.api
     )
 
@@ -964,7 +973,7 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     results.focusEntry(doc.id, sqlKey)
     expect(commands.isEnabled('output.find', { tabId: doc.id })).toBe(true)
     await commands.execute('output.find', { tabId: doc.id }, 'toolbar')
-    expect(focusSpy).toHaveBeenCalledWith(doc.id)
+    expect(focusSpy).toHaveBeenCalledWith(doc.id, expect.any(Function))
 
     // In Stacked layout, Summary is a collapsible band above grids, so output.find stays enabled even if activeSummary was true,
     // AND R6 #7: 1-set multi-server run is steppable in Tabs (Summary + Server 1) but NOT in Stacked (only 1 grid).
@@ -986,6 +995,7 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     expect(wb.documents.languageContext(model, id => wb.connections.isLive(id))?.connectionId).toBe(sql2.info.id)
 
     outContrib.dispose()
+    unbind()
     results.dispose()
     queries.dispose()
     wb.dispose()
@@ -1021,7 +1031,6 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     const saveAsSpy = vi.spyOn(results, 'saveAs').mockResolvedValue(undefined)
     const queries = new QueryService(wb.documents, wb.api, id => wb.connections.get(id), wb.events, results)
     const resultsSearch = new ResultsSearchService({ results })
-    const panes = new PaneService()
     const menuTargets = new MenuTargetService()
     const commands = new CommandService({ state: () => wb.context.getState() })
     const settings = {
@@ -1030,8 +1039,10 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
       choose: vi.fn(async () => true),
       toggle: vi.fn(async () => true)
     }
+    const output = new QueryOutputService()
+    const unbind = output.bind({ documents: wb.documents, events: wb.events, results, queries, navigate: id => wb.documents.activate(id) })
     const outContrib = outputContribution(
-      { commands, results, queries, menuTargets, documents: wb.documents, settings: settings as unknown as typeof wb.settings, resultsSearch, panes },
+      { commands, results, queries, menuTargets, documents: wb.documents, settings: settings as unknown as typeof wb.settings, resultsSearch, output },
       wb.api
     )
 
@@ -1078,6 +1089,7 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     expect(saveAsSpy).toHaveBeenCalledWith(doc.id, firstKey, 'R7Save')
 
     outContrib.dispose()
+    unbind()
     results.dispose()
     queries.dispose()
     wb.dispose()
@@ -1268,7 +1280,7 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
         documents: wb.documents,
         settings: wb.settings,
         resultsSearch: wb.resultsSearch,
-        panes: wb.panes
+        output: wb.output
       },
       wb.api
     )

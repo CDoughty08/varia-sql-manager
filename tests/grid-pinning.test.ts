@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { Window as HappyWindow } from 'happy-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -19,9 +20,11 @@ import { describeSelection, hasOverlappingCopyBlocks, hasTransposedOverlappingCo
 import { remapSelection } from '../src/renderer/src/grid/swap'
 import { buildSelectionPlan } from '../src/renderer/src/results/selection-stats-math'
 import type { ResultHandle, RowWindow, WindowOptions, WindowShape } from '../src/renderer/src/results/ResultClient'
-import { carriedState, hiddenMatchText, type GridViewState } from '../src/renderer/src/results/ResultsService'
+import { carriedState, hiddenMatchText, setKey, type GridViewState } from '../src/renderer/src/results/ResultsService'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { dismissOutput } from '../src/renderer/src/contributions/output-focus'
+import { windows } from '../src/renderer/src/core/windows'
 import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
 import { descriptor as resultDescriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
@@ -459,6 +462,84 @@ describe('GridView DOM-pooled column pinning and navigation', () => {
 })
 
 describe('ColumnPickerPopover and toolbar command routing', () => {
+  async function pickerFixture() {
+    const f = workbenchFixture()
+    cleanup.add(f.dispose)
+    const columns = [makeColumn('Alpha'), makeColumn('Beta')]
+    const run = async (id: number) => {
+      const query = f.documents.create('Query.sql', 'SELECT 1', 'master').id
+      f.results.begin(query, 'run-' + id)
+      await f.results.finish(query, 'run-' + id, { summary: summaryOf([resultDescriptor(id, { index: 0, columns })]) })
+      return query
+    }
+    const mount = async (tabId: string, doc = document) => {
+      const owner = doc.body.appendChild(doc.createElement('section'))
+      owner.dataset.outputOwner = tabId
+      const root = createRoot(owner)
+      cleanup.add(() => act(() => root.unmount()))
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(ResultsToolbar, { tabId }) }))
+      })
+      return owner
+    }
+    const a = await run(1), b = await run(2)
+    const set = f.results.getSnapshot()[a].sets[0]
+    const pivot = (id: number) => f.results.addSet(a, resultDescriptor(id, { index: 0, kind: 'pivot', columns }), 'Pivot', [setKey(set.descriptor)])!
+    return { ...f, a, b, mount, pivot }
+  }
+
+  it('opens, edits and dismisses Columns only in the addressed query window, even with the Columns button folded', async () => {
+    const { a, b, mount, commands, results } = await pickerFixture()
+    const popout = new HappyWindow() as unknown as Window
+    const registration = windows.add(popout, { popoutKind: 'editor' })
+    cleanup.add(() => { registration.dispose(); popout.close() })
+    const main = await mount(b), child = await mount(a, popout.document)
+    child.querySelector('.results-toolbar')!.setAttribute('data-fold', 'view')
+    const picker = () => popout.document.querySelector('.column-picker-popover')
+    await act(async () => { await commands.execute('output.columnPicker', { tabId: a }, 'menu') })
+    expect(picker()?.getAttribute('data-output-owner')).toBe(a)
+    expect(popout.document.activeElement).toBe(picker()!.querySelector('input'))
+    expect(document.querySelector('.column-picker-popover')).toBeNull()
+    const pin = picker()!.querySelector<HTMLButtonElement>('[aria-label="Pin Beta"]')!
+    act(() => { pin.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); pin.click() })
+    expect(results.columnLayout(a, results.getSnapshot()[a].sets[0].key).pinned).toEqual([1])
+    expect(results.columnLayout(b, results.getSnapshot()[b].sets[0].key).pinned).toEqual([])
+    act(() => dismissOutput(main))
+    expect(picker()).not.toBeNull()
+    act(() => picker()!.querySelector<HTMLButtonElement>('.column-picker-close')!.click())
+    expect(popout.document.activeElement).toBe(child.querySelector('.results-more'))
+    await act(async () => { await commands.execute('output.columnPicker', { tabId: a }, 'menu') })
+    expect(picker()).not.toBeNull()
+    act(() => dismissOutput(child))
+    expect(picker()).toBeNull()
+  })
+
+  it('drops a delayed picker after new user input, and a replaced Pivot before or after the toolbar mounts', async () => {
+    const { a, commands, mount, pivot, results } = await pickerFixture()
+    const key = pivot(3)
+    const open = () => {
+      const outputEntry = { key, result: results.currentEntry(a, key)!.handle.key }
+      return commands.execute('output.columnPicker', { tabId: a, outputEntry }, 'palette')
+    }
+    expect(await open()).toBe(true)
+    expect(pivot(4)).toBe(key)
+    await mount(a)
+    expect(document.querySelector('.column-picker-popover')).toBeNull()
+    await act(async () => {
+      expect(await open()).toBe(true)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
+    })
+    expect(document.querySelector('.column-picker-popover')).toBeNull()
+    await act(async () => { expect(await open()).toBe(true) })
+    const pin = document.querySelector<HTMLButtonElement>('.column-picker-popover [aria-label="Pin Beta"]')!
+    act(() => {
+      expect(pivot(5)).toBe(key)
+      pin.click()
+    })
+    expect(results.columnLayout(a, key).pinned).toEqual([])
+    expect(document.querySelector('.column-picker-popover')).toBeNull()
+  })
+
   it('filters by name and SQL type, toggles visibility with last-column guard, pins, reorders, jumps, and restores focus on Escape', async () => {
     const columns: ResultColumn[] = [
       makeColumn('OrderId', 'int'),

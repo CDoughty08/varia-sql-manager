@@ -497,6 +497,8 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   const pendingFocus = useRef<{ readonly closed: EntryKey; readonly next: EntryKey } | undefined>(undefined)
   const close = useCallback((key: EntryKey) => {
     const stack = stackRef.current, list = sets
+    const rendered = list.find(entry => entry.key === key)
+    if (!rendered || results.currentEntry(tabId, key)?.handle !== rendered.handle) return
     const gone = new Set(results.closing(tabId, key).map(entry => entry.key))
     const places = list.flatMap((entry, place) => gone.has(entry.key) ? [place] : [])
     const slot = slots.get(key), table = slot?.group !== undefined && slot.view !== 'table' && slot.view !== 'plan' ? list.find(entry => entry.ordinal === slot.group) : undefined
@@ -592,27 +594,34 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     stackReveal.current = key
   }, [])
   const [revealTick, setRevealTick] = useState(0)
-  const revealAsked = useRef<EntryKey | undefined>(undefined), commandFocus = useRef<EntryKey | undefined>(undefined)
+  type Reveal = ReturnType<typeof stackReveals.takeRequest>
+  const revealAsked = useRef<Reveal>(undefined), commandFocus = useRef<Reveal>(undefined)
   useEffect(() => {
-    const take = () => { const key = stackReveals.take(tabId); if (key !== undefined) { revealAsked.current = key; setRevealTick(tick => tick + 1) } }
+    const take = () => {
+      const request = stackReveals.takeRequest(tabId)
+      if (request) { revealAsked.current = request; setRevealTick(tick => tick + 1) }
+    }
     take()
     const requests = stackReveals.subscribe(requested => { if (requested === tabId) take() })
     return () => requests.dispose()
   }, [tabId])
   useLayoutEffect(() => {
-    const key = revealAsked.current
+    const request = revealAsked.current
     revealAsked.current = undefined
-    if (key === undefined || !tab.sets.some(entry => entry.key === key)) return
+    if (!request || request.current?.() === false || !tab.sets.some(entry => entry.key === request.key)) return
+    const { key } = request
     if (!sets.some(entry => entry.key === key) && effectiveStmt !== 'all') setSelectedStmt('all')
     if (collapsedEntries.has(key)) toggle(key)
     setFocused(key)
     stackReveal.current = key
     const stack = stackRef.current, active = stack?.ownerDocument.activeElement
-    commandFocus.current = stack && active && stack.contains(active) ? key : undefined
+    commandFocus.current = stack && active && stack.contains(active) ? request : undefined
   }, [revealTick])
   useLayoutEffect(() => {
-    const key = commandFocus.current, stack = stackRef.current
-    if (key === undefined || !stack) return
+    const request = commandFocus.current, stack = stackRef.current
+    if (!request || !stack) return
+    if (!visible || request.current?.() === false) { commandFocus.current = undefined; return }
+    const { key } = request
     const active = stack.ownerDocument.activeElement
     if (!tab.sets.some(entry => entry.key === key) || (active && active !== stack.ownerDocument.body && !stack.contains(active))) { commandFocus.current = undefined; return }
     const grid = stack.querySelector<HTMLElement>(`[data-result-entry="${CSS.escape(key)}"]`)

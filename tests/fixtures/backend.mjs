@@ -3060,7 +3060,10 @@ async function workbench(id, method, params, credit) {
       return respond(id, { database: params.context.database ?? 'master', schema: 'dbo', name: 'Orders', kind: 'table',
         range: { start: { line: params.position.line, character: start }, end: { line: params.position.line, character: word.index + word[0].length } } })
     }
-    case 'plans.estimate': return respond(id, { plans: [{ xml: fixturePlanXml, batchNumber: 1, iteration: 1 }], database: params.database })
+    case 'plans.estimate': {
+      const xml = await controlled('estimate-notice', true) ? fixturePlanXml + '<!-- estimate-notice -->' : fixturePlanXml
+      return respond(id, { plans: [{ xml, batchNumber: 1, iteration: 1 }], database: params.database })
+    }
     case 'query.parse': {
       const startLine = params.startLine ?? 1
       const lines = params.sql.split(/\r\n|\r|\n/)
@@ -3093,6 +3096,9 @@ async function workbench(id, method, params, credit) {
     case 'plans.parse': {
       const xml = gunzipSync(Buffer.from(params.xml, 'base64'), { maxOutputLength: 32 * 1024 * 1024 }).toString('utf8')
       if (xml.includes('<unavailable-plan')) return fail(id, 'INVALID_PARAMS', 'The plan XML could not be graphed.')
+      if (xml.includes('<!-- estimate-notice -->')) return respond(id, { ...fixturePlan, notices: [
+        "Some plan text, properties or diagnostic details were shortened to stay within the viewer's budgets. The XML source is unchanged."
+      ] })
       if (xml.includes('<!-- large-outline -->')) return respond(id, { ...fixturePlan, statements: [{ ...fixturePlan.statements[0],
         nodes: Array.from({ length: 101 }, (_, index) => ({ ...fixturePlan.statements[0].nodes[index ? 1 : 0], id: 'outline' + index, nodeId: String(index), parentId: index ? 'outline0' : null }))
       }] })

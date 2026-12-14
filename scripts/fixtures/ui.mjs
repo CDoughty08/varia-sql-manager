@@ -5,6 +5,7 @@
 // tests/smoke-selectors.test.ts keeps Varia's class names out of the suites and checks that each one here still exists
 // in the renderer.
 import { expect } from '@playwright/test'
+import { underXvfb } from './xvfb.mjs'
 
 const sqlScope = ':is([data-workspace="sql"], .popout-window:not([data-workspace="ssis-popout"]))'
 const ssisScope = ':is([data-workspace="ssis"], [data-workspace="ssis-popout"])'
@@ -36,7 +37,7 @@ export const part = {
   backendBanner: '.backend-banner',
   themeNotice: '.theme-notice',
   workbench: '.workbench',
-  /** A workbench panel's content (Object Explorer, the Query editor, an output panel), `data-pane` its id, and the Dockview
+  /** A workbench panel's content (Object Explorer, the Query editor), `data-pane` its id, and the Dockview
    *  panel slot it is placed in; until placed it waits in a hidden holder. */
   dockPane: '.dock-pane',
   dockSlot: '.dock-slot',
@@ -71,7 +72,6 @@ export const part = {
   tabIcon: '.tab-icon',
   // Query output
   outputPanel: 'section[data-output-panel]',
-  outputSash: `${sqlScope} .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash:not(.dv-disabled, .editor-groups-root *)`,
   /** Include CSS-hidden and detached-from-drawer Monaco instances, excluding only the Messages viewer. */
   nonMessageEditors: '.monaco-editor[role="code"]:not([data-messages-editor] *)',
   previewEditor: '.cell-preview-panel .monaco-editor[role="code"]',
@@ -83,12 +83,10 @@ export const part = {
   resultsSearch: '.results-search',
   outputToolbar: '.output-toolbar',
   outputStatus: '.output-status',
-  jobProgress: '.job-strip:not(.job-notice)',
+  jobProgress: '.job-strip:has(> .job-done)',
   jobNotice: '.job-notice',
   /** How the last operation over a whole result ended when it did not finish (Sort cancelled. …), beside the toolbar's strip. */
   operationNotice: '.op-notice',
-  /** The result operations' polite live region in the toolbar (start, end and why a click was refused). */
-  operationAnnouncer: '.output-toolbar [aria-live="polite"][data-announced]',
   outputEmpty: '.output-empty',
   // The states kit's empty view (src/renderer/src/kit/EmptyState.tsx) and the surfaces that place one.
   emptyState: '.empty-state',
@@ -332,6 +330,7 @@ export const gridPart = {
   headPin: '.rg-head-pin',
   corner: '.rg-corner',
   columnHeader: '.rg-ch',
+  columnName: '.rg-cn',
   /** The SQL type after a header's name, drawn only (screen readers read it in the tooltip). */
   columnType: '.rg-ct',
   selectedColumnHeader: '.rg-ch.sel',
@@ -638,7 +637,7 @@ export const editorText = page => editorViewLines(page).innerText()
  * down and right, then put back) or `tag.class scrolled to top,left`. None expected (docs/architecture.md, "A dock shell
  * and the editor's slot clip"). Monaco's own boxes are left out: it turns such a scroll into its own.
  */
-export const editorScrollableAncestors = page => page.locator(`${part.editorPane} .monaco-editor`).first().evaluate(editor => {
+export const editorScrollableAncestors = scope => editorSurface(scope).evaluateAll(editors => editors.flatMap(editor => {
   const found = []
   for (let element = editor.parentElement; element; element = element.parentElement) {
     const top = element.scrollTop, left = element.scrollLeft
@@ -651,7 +650,7 @@ export const editorScrollableAncestors = page => page.locator(`${part.editorPane
     else if (moved >= 1) found.push(`${name} by ${moved}`)
   }
   return found
-})
+}))
 /**
  * The shown editors (a query's, a plan's XML) whose Monaco view is not the size of the slot it sits in, each as
  * `editor WxH in slot WxH` (none expected); with no editor shown to measure, it says so. A view taller than its slot
@@ -715,11 +714,8 @@ export const editorWordPoint = (scope, word) => editorSurface(scope).evaluateAll
 
 // Panes: the dock's panels, each with a tab in its group's header
 
-const paneTitles = { explorer: 'Object Explorer', editor: 'Query editor', results: 'Results', messages: 'Messages', plan: 'Execution plan', statistics: 'Client Statistics' }
-/** The panel menu's names for the panels, in its Tab with items. */
-const paneMenuTitles = { explorer: 'Object Explorer', editor: 'Query Editor', results: 'Results', messages: 'Messages', plan: 'Execution Plan' }
-/** The output panels, which share one group by default, its toolbar tabbing between them. */
-export const outputPaneIds = ['results', 'messages', 'plan']
+const paneTitles = { explorer: 'Object Explorer', editor: 'Query editor' }
+const paneMenuTitles = { explorer: 'Object Explorer', editor: 'Query Editor' }
 const paneMoves = { left: 'Dock Left', right: 'Dock Right', top: 'Dock Top', bottom: 'Dock Bottom', close: 'Close', window: 'Move into New Window', main: 'Move Back into Main Window' }
 export const pane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="sql"]`)
 export const paneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="sql"]`)
@@ -783,6 +779,39 @@ export async function dockPopoutBack(page) {
 export const queryPopoutDockButton = page => page.getByRole('button', { name: 'Move window back into main window', exact: true })
 export const queryPopoutDragHandle = page => page.locator(part.queryPopoutDragHandle)
 export const editorAreaRoot = page => page.locator(part.editorGroupsRoot)
+/** Native input stays with the previous Electron window after a DOM-only focus change. */
+export async function focusQueryWindow(application, page) {
+  await page.bringToFront()
+  const target = await application.browserWindow(page)
+  try {
+    await target.evaluate(window => { if (!window.isVisible()) window.show(); window.focus(); window.webContents.focus() })
+    await expect.poll(() => target.evaluate(window => window.isFocused() && window.webContents.isFocused())).toBe(true)
+  } finally { await target.dispose() }
+}
+/** Test native minimize/restore on a desktop or hide/show on a bare X server with no window manager. */
+export async function withHiddenWindow(application, page, check) {
+  const handle = await application.browserWindow(page), bare = underXvfb()
+  const hidden = () => handle.evaluate((win, bare) => bare ? !win.isVisible() : win.isMinimized(), bare)
+  try {
+    await handle.evaluate((win, bare) => bare ? win.hide() : win.minimize(), bare)
+    await expect.poll(hidden).toBe(true)
+    await check(hidden)
+  } finally {
+    try {
+      await handle.evaluate((win, bare) => bare ? win.show() : win.restore(), bare)
+      await expect.poll(hidden).toBe(false)
+    } finally { await handle.dispose() }
+  }
+}
+/** Move a query and its output through its own tab menu. */
+export async function moveQueryToWindow(application, tab) {
+  const page = tab.page(), documentId = await documentTabId(tab)
+  await tab.click({ button: 'right' })
+  const [child] = await Promise.all([application.waitForEvent('window', { timeout: 30000 }),
+    openMenus(page).getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()])
+  await expect(editorGroupForDocument(child, { id: documentId })).toBeVisible()
+  return child
+}
 /** Docks a query popout window's tabs back into the main window and waits for its OS window to close. */
 export async function dockQueryPopoutBack(page) {
   const closed = page.isClosed() ? Promise.resolve() : page.waitForEvent('close', { timeout: 30000 })
@@ -794,25 +823,27 @@ export async function dockQueryPopoutBack(page) {
 
 // Query output
 
-// Dockview names its active group's region after the panel too, so a panel's own region is its section.
-/** One panel, shown or not. Use the document's tab ID to wait for the shared dock to show its output. */
-export const outputPanel = (scope, id, documentId) => {
-  const selector = part.outputPanel + (id === undefined ? '' : `[data-output-panel="${id}"]`) + (documentId === undefined ? '' : tabIdSelector(documentId))
-  // Callers can pass a panel itself to outputStatus, resultTabs, the sizing helpers, etc.
-  const panels = scope.locator(selector)
-  return typeof scope.page === 'function' ? panels.or(scope.and(scope.page().locator(selector))) : panels
+// With a window, follow the active editor group. Pass a group or an output locator for an independent sibling.
+const documentScope = scope => 'mainFrame' in scope ? activeQuerySurface(scope) : scope
+/** The shown output of one query. Capture documentTabId before switching focus or moving the document. */
+export const outputPane = (scope, { panel, documentId } = {}) => {
+  const selector = part.outputPanel + (panel === undefined ? '' : `[data-output-panel="${panel}"]`) + (documentId === undefined ? '' : tabIdSelector(documentId))
+  const host = documentId !== undefined && 'mainFrame' in scope ? editorGroupForDocument(scope, { id: documentId }) : documentScope(scope)
+  const output = host.getByRole('region', { name: /^Query output — / }).and(host.page().locator(selector))
+  // Helpers also accept the output itself, already narrowed to its document and window.
+  return output.or(matching(host, selector)).filter({ visible: true })
 }
-/** The visible panels in this window or dock. Narrow to a specific panel when several are visible. */
-export const outputPane = (scope, { panel, documentId } = {}) => outputPanel(scope, panel, documentId).filter({ visible: true })
-/** The tabs of the output panels showing, each panel's toolbar listing the output panels of its group. */
-export const outputViews = page => page.getByRole('tablist', { name: 'Query output views', exact: true })
-export const outputView = (page, name) => outputViews(page).getByRole('tab', named(name))
-/** The output's own live region, outside the dock, which announces how a run, a copy or a save ended. */
-export const outputAnnouncer = page => page.locator(part.outputAnnouncer)
-/** The strip above the output: the Results and Messages tabs, the status line and the copy and save strips. */
-export const outputToolbar = page => outputPane(page).locator(part.outputToolbar)
+export const outputSash = scope => outputPane(scope).locator('xpath=ancestor::*[contains(concat(" ",normalize-space(@class)," ")," dv-groupview ")][1]').getByRole('separator', { name: /^Resize output/i })
+export const outputPosition = scope => outputPane(scope).getByRole('button', { name: /^Toggle output position/i })
+export const hideOutput = scope => outputPane(scope).getByRole('button', { name: /^Hide output/i })
+export const showOutput = scope => queryBar(scope).getByRole('button', { name: /show output/i })
+export const outputViews = scope => outputPane(scope).getByRole('tablist', { name: /^Query output views/ })
+export const outputView = (scope, name) => outputViews(scope).getByRole('tab', named(name))
+/** The document's live region stays mounted when its output is hidden. */
+export const outputAnnouncer = scope => documentScope(scope).locator(part.outputAnnouncer)
+export const outputToolbar = scope => outputPane(scope).getByRole('toolbar', { name: /^Query output — / })
 /** The tools above a run's grids (White space, and the result tools that follow). */
-export const resultsToolbar = page => page.getByRole('toolbar', { name: 'Results tools', exact: true })
+export const resultsToolbar = page => outputPane(page).getByRole('toolbar', { name: 'Results tools', exact: true })
 /** A comparison's toolbar, above its grid in the grid's frame (sides, ⇄, Layout, Exact text and its live region). */
 export const comparisonTools = (page, name) => resultGrid(page, name).locator('xpath=..').getByRole('toolbar', { name: 'Comparison tools', exact: true })
 /** The results search box's visible count, and its live region, which says only the settled count. */
@@ -838,12 +869,12 @@ export const fitsAcross = locator => locator.evaluate(element => element.scrollW
 export const resultsSearchAnnouncer = page => resultsToolbar(page).getByRole('status')
 export const outputStatus = page => outputPane(page).locator(part.outputStatus)
 /** The column profile panel beside a run's grids, and one column's card in it. */
-export const columnProfile = page => page.getByRole('complementary', { name: 'Column profile', exact: true })
+export const columnProfile = page => outputPane(page).getByRole('complementary', { name: 'Column profile', exact: true })
 export const profileCard = (page, column) => columnProfile(page).getByRole('region', { name: column, exact: true })
 /** The cell preview panel beside a run's grids. */
-export const cellPreview = page => page.getByRole('complementary', { name: 'Cell preview', exact: true })
+export const cellPreview = page => outputPane(page).getByRole('complementary', { name: 'Cell preview', exact: true })
 /** The pivot builder beside the grids (PivotPanel): its source, row groups, column group and values, then Build Pivot. */
-export const pivotPanel = page => page.getByRole('complementary', { name: 'Pivot', exact: true })
+export const pivotPanel = page => outputPane(page).getByRole('complementary', { name: 'Pivot', exact: true })
 /** The builder's head facts: how many rows its source has ("100 rows", or "… as sorted and filtered"). */
 export const pivotFacts = page => pivotPanel(page).locator('.profile-facts')
 /** The builder's source: the name of the result whose group it belongs to ("Result 2"). It follows the focused grid;
@@ -851,13 +882,17 @@ export const pivotFacts = page => pivotPanel(page).locator('.profile-facts')
 export const pivotSource = page => pivotPanel(page).getByRole('group', { name: 'Pivot source', exact: true }).locator('.pivot-source')
 /** A profile card's figures, label to value ("NULLs" → "20 (20%)"). */
 export const profileFigures = card => card.locator('dl > div').evaluateAll(items => Object.fromEntries(items.map(item => [item.querySelector('dt').textContent, item.querySelector('dd').textContent])))
-export const jobProgress = page => outputPane(page).locator(part.jobProgress)
+export const outputProgress = scope => outputPane(scope).getByRole('group', { name: 'Output progress', exact: true })
+export async function openOutputProgress(scope) {
+  if (!await outputProgress(scope).isVisible()) await outputPane(scope).getByRole('button', { name: 'Output progress', exact: true }).click()
+  await expect(outputProgress(scope)).toBeVisible()
+}
+export const jobProgress = scope => outputProgress(scope).locator(part.jobProgress)
 export const jobNotice = page => outputPane(page).locator(part.jobNotice)
 /** The toolbar's strip for an operation over a whole result, by its progress bar ("Sorting Result 1"), its Cancel and its notice. */
-export const operationProgress = (page, name) => outputPane(page).getByRole('progressbar', { name, exact: true })
-export const operationCancel = (page, name) => outputPane(page).getByRole('button', { name, exact: true })
+export const operationProgress = (page, name) => outputProgress(page).getByRole('progressbar', { name, exact: true })
+export const operationCancel = (page, name) => outputProgress(page).getByRole('button', { name, exact: true })
 export const operationNotice = page => outputPane(page).locator(part.operationNotice)
-export const operationAnnouncer = page => outputPane(page).locator(part.operationAnnouncer)
 export const outputEmpty = page => outputPane(page).locator(part.outputEmpty)
 /** A surface's empty view, matched only when it is the states kit's (so a hand-made one fails), and its parts. */
 export const emptyState = surface => matching(surface, part.emptyState)
@@ -870,7 +905,7 @@ export const emptyStateDetail = view => view.locator(part.emptyStateDetail)
 export const primaryAction = view => view.locator(part.primaryAction)
 export const explorerFault = page => page.locator(part.explorerFault)
 export const copyOutcome = view => view.locator(part.inlineErrorStatus)
-export const messages = page => page.getByRole('log', { name: 'Messages', exact: true })
+export const messages = scope => outputPane(scope).getByRole('log', { name: /^Messages — / })
 /** Each visible message and tail line in Monaco (or DOM fallback); an error's differs in its colour. */
 export const messageLines = page => messages(page).locator('.view-line, pre')
 export const errorMessages = page => messages(page).locator(part.errorMessage)
@@ -910,7 +945,7 @@ export const namedResultGridSelector = (name, number) => {
   return `${gridPart.root}[aria-label^="${text}"]`
 }
 /** A results grid by the name the query gave its result (Tabs or Stacked alike), and by its number when two share it. */
-export const namedResultGrid = (scope, name, number) => scope.locator(namedResultGridSelector(name, number))
+export const namedResultGrid = (scope, name, number) => documentScope(scope).locator(namedResultGridSelector(name, number))
 /** Whether a result tab's or a caption's name (the tab or the Collapse button) is cut short by its ellipsis. */
 export const nameCut = button => button.locator(part.resultName).evaluate(name => name.scrollWidth > name.clientWidth + 1)
 /** Whether a caption's contents fit it (a long name gives way rather than pushing its facts and buttons out), and whether
@@ -936,13 +971,25 @@ const resultViews = ['table', 'pivot', 'plan']
  */
 export const resultGrid = (scope, name = 'Result 1', view) => {
   if (typeof name !== 'string') throw new Error(`resultGrid takes a result's name ("Result 2"), not ${JSON.stringify(name)}.`)
+  scope = documentScope(scope)
   if (view !== undefined) return scope.locator(resultGridSelector(name, view))
   if (/^Result \d+$/.test(name)) return scope.locator(resultGridSelector(name))
   // The caption is looked for inside each stack item, so its locator starts at the page, not at `scope`.
   const page = typeof scope.page === 'function' ? scope.page() : scope
   return scope.locator(part.resultItem).filter({ has: page.getByRole('button', { name, exact: true }) }).locator(gridPart.root)
 }
-export const anyResultGrid = page => page.locator(gridPart.root)
+export const anyResultGrid = page => documentScope(page).locator(gridPart.root)
+/** The hidden grid retains its dimensions, but neither it nor an explicitly visible sort button may receive a pointer. */
+export const inactiveGridState = grid => grid.evaluate((node, sortButton) => {
+  const layer = node.closest('[inert]'), doc = node.ownerDocument
+  const box = node.getBoundingClientRect()
+  const hit = [node, ...node.querySelectorAll(sortButton)].some(target => {
+    const rect = target.getBoundingClientRect()
+    if (!rect.width || !rect.height) return false
+    return layer?.contains(doc.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+  })
+  return { retainsSize: box.width > 0 && box.height > 0, inert: !!layer?.inert, opacity: layer && doc.defaultView.getComputedStyle(layer).opacity, hit }
+}, gridPart.sortButton)
 /** The entry key a result's grid shows: a slot keeps it when its result is replaced (a Pivot built again). */
 export const resultEntryKey = grid => grid.getAttribute('data-result-entry')
 /** The stored result a grid shows (its backend result id), as results.visibility names it. */
@@ -966,7 +1013,7 @@ export const resultClose = (page, name = 'Result 1') => outputPane(page).getByRo
  *  a button that opens and closes it. */
 export const messagesStrip = page => outputPane(page).getByRole('button', { name: /^Messages, [\d,]+ messages?, / })
 /** The Execution plan view's unified graph and its accessible operator outline. */
-export const planViewer = page => page.getByRole('region', { name: 'Execution plan viewer', exact: true })
+export const planViewer = page => documentScope(page).getByRole('region', { name: 'Execution plan viewer', exact: true })
 export const planCanvas = page => planViewer(page).getByRole('region', { name: 'Query plan canvas', exact: true })
 /** The stack's splitters, each named by the result above it ("Resize Result 2", "Resize Open orders"). */
 export const resultSplitters = page => outputPane(page).getByRole('separator', { name: /^Resize / })
@@ -1331,8 +1378,8 @@ export const explorerMultiBar = page => page.getByRole('region', { name: 'Multi-
 export const multiTargetTrigger = scope => queryBar(scope).getByRole('group', { name: 'Targets', exact: true }).getByRole('button')
 export const multiTargetPopover = page => page.getByRole('dialog', { name: /^(?:Query|Cross-Engine) Targets$/ })
 export const multiExecuteDialog = page => page.getByRole('dialog', { name: /^Execute across / })
-export const multiRunSummary = page => page.getByRole('region', { name: 'Multi-server execution summary', exact: true })
-export const messagesFilterBar = page => page.getByRole('region', { name: 'Filter messages by server', exact: true })
+export const multiRunSummary = page => outputPane(page).getByRole('region', { name: 'Multi-server execution summary', exact: true })
+export const messagesFilterBar = page => outputPane(page).getByRole('region', { name: 'Filter messages by server', exact: true })
 export const crossEngineBar = page => page.getByRole('toolbar', { name: 'Cross-Engine editor layout', exact: true })
 export const crossEnginePane = (page, dialect) => page.locator(`${part.crossEnginePane}[data-cross-dialect="${dialect}"]`)
 export const crossEngineGuardStrip = scope => scope.locator(part.crossEngineGuardStrip)

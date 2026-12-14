@@ -65,7 +65,9 @@ export type WorkbenchEvent =
   | { type: 'documents.changed' }
   | { type: 'documents.activated'; tabId: string }
   | { type: 'documents.closed'; tabId: string }
-  | { type: 'query.started'; tabId: string; queryId: string }
+  | { type: 'query.started'; tabId: string; queryId: string; passive?: boolean }
+  | { type: 'query.note'; tabId: string; direct: boolean }
+  | { type: 'query.estimateFinished'; tabId: string; requestId: string }
   | { type: 'query.estimateStarted'; tabId: string }
   | { type: 'query.outputSelected'; tabId: string; view: OutputViewName }
   | { type: 'query.finished'; tabId: string; queryId: string; summary?: QueryResult; error?: string }

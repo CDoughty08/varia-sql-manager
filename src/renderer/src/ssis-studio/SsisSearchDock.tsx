@@ -366,6 +366,7 @@ export default function SsisSearchDock({
       <div className="ssis-search-input-wrap">
         <input
           ref={inputRef}
+          data-pane-focus
           type="text"
           className="ui-field ssis-search-input"
           value={query}

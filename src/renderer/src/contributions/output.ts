@@ -3,14 +3,16 @@ import { documentProvider } from '../documents'
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { beginCopy } from '../grid/copy-generation'
 import { messagesEditorOf } from '../results/messages-editor-registry'
-import { outputPaneIds } from '../../../shared/layouts'
+import { isQueryDocument } from '../documents'
+import { dismissOutput, focusGuard, focusOutput, focusedOutputOwner } from './output-focus'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { resolveBlocks } from '../grid/selection'
 import type { LiveOutput, OutputTarget } from '../menus/targets'
 import { hasMultiSummary, isSummaryActive, summaryEntryKey, targetOfEntry, type ResultSetEntry, type SelectionFilter } from '../results/ResultsService'
-import { requestFrame, windows } from '../core/windows'
-import { commandView, currentGrid, outputRun, toolGrid } from './output-target'
+import { pendingFocusedWindow } from '../core/focus'
+import { windows } from '../core/windows'
+import { captureTool, commandView, currentGrid, outputRun, toolGrid } from './output-target'
 import { jumpResult, pickerRequests, stackReveals, stepResult, stepView } from '../grid/result-picker'
 import { columnPickerRequests } from '../grid/ColumnPickerPopover'
 import { focusHeld } from '../core/modal'
@@ -20,17 +22,17 @@ import { cellPreviewRequests, previewSource } from '../results/cell-preview'
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 
 /** Closing a running job must not reopen hidden output on its way out. Keep the finish itself synchronous. */
-export function revealFinishedOutput({ queries, results, documents }: Pick<Workbench, 'queries' | 'results' | 'documents'>, tabId: string, queryId: string, reveal: () => void): void {
+export function revealFinishedOutput({ queries, results, documents }: Pick<Workbench, 'queries' | 'results' | 'documents'>, tabId: string, queryId: string, reveal: () => void, choiceRevision?: () => number): void {
   const current = () => {
     const tab = results.getSnapshot()[tabId]
-    return tabId === documents.getSnapshot().activeId && tab?.queryId === queryId && tab.status !== 'closed'
+    return !!documents.get(tabId) && tab?.queryId === queryId && tab.status !== 'closed'
   }
   if (!current()) return
   const closing = queries.pendingResultClose(queryId)
   if (!closing) { reveal(); return }
-  const input = windows.inputRevision, version = queries.executionVersion(tabId), view = results.getSnapshot()[tabId].view
+  const choice = choiceRevision?.(), version = queries.executionVersion(tabId)
   void closing.then(closed => {
-    if (!closed && current() && version === queries.executionVersion(tabId) && input === windows.inputRevision && view === results.getSnapshot()[tabId].view) reveal()
+    if (!closed && current() && version === queries.executionVersion(tabId) && choice === choiceRevision?.()) reveal()
   })
 }
 
@@ -49,7 +51,7 @@ const baseName = (name: string) => name.replace(/\.[^.]*$/, '') || 'Results'
  * view's grid (view `live`) is the same grid with a live source, and a local grid (LocalGrid: a Peek list, a Properties
  * table) the same grid over rows the renderer holds: the commands either takes act through its `LiveOutput`.
  */
-export function outputContribution({ commands, results, queries, menuTargets, documents, settings, resultsSearch, panes }: Pick<Workbench, 'commands' | 'results' | 'queries' | 'menuTargets' | 'documents' | 'settings' | 'resultsSearch' | 'panes'>, api: Pick<VariaApi, 'writeClipboardText'>): Disposable {
+export function outputContribution({ commands, results, queries, menuTargets, documents, settings, resultsSearch, output, editorGroups }: Pick<Workbench, 'commands' | 'results' | 'queries' | 'menuTargets' | 'documents' | 'settings' | 'resultsSearch' | 'output'> & Partial<Pick<Workbench, 'editorGroups'>>, api: Pick<VariaApi, 'writeClipboardText'>): Disposable {
   // The setting changes once main has saved it, so a second toggle meanwhile toggles the layout still being saved: two quick
   // presses cancel out, as SettingsService.toggle's do.
   let layoutTarget: 'stacked' | 'tabs' | undefined
@@ -61,9 +63,21 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   const showWhitespace = (mode: 'spaces' | 'all') =>
     settings.choose('queryResults.grid.whitespace', settings.getSnapshot().values['queryResults.grid.whitespace'] === mode ? 'none' : mode)
   const sources = { results, documents, menuTargets }
+  const focusHost = { results, documents, queries, output, editorGroups }
+  const focusResults = (tabId: string) => {
+    const current = focusGuard(focusHost, tabId)
+    return () => current() && output.get(tabId).shown && output.get(tabId).view === 'results'
+  }
+  const captureView = (args?: CommandArgs) => {
+    const target = commandView(menuTargets, args)
+    return target ? { ...args, target } : args
+  }
   const targetOf = (args?: CommandArgs) => {
     const view = commandView(menuTargets, args)
-    return view?.queryId !== undefined && results.getSnapshot()[view.tabId]?.queryId !== view.queryId ? undefined : view
+    if (!view || view.view === 'live') return view
+    const run = results.getSnapshot()[view.tabId]
+    if (args?.outputQueryId !== undefined && args.outputQueryId !== run?.queryId) return undefined
+    return view.queryId !== undefined && run?.queryId !== view.queryId ? undefined : view
   }
   const tabDialectOf = (tabId: string | undefined): SqlDialect => {
     const doc = tabId ? documents.get(tabId) : undefined
@@ -145,6 +159,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   }
   const liveSort = (args?: CommandArgs) => { const at = liveColumn(args); return at && at.live.sortable && at.live.canSort(at.column) ? at : undefined }
   const sortCommand = (direction: 'ascending' | 'descending', add: boolean) => ({
+    capture: captureView,
     when: (args?: CommandArgs) => !!sortTarget(args) || !!liveSort(args),
     run: (args?: CommandArgs) => {
       const at = sortTarget(args), live = liveSort(args)
@@ -154,10 +169,12 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   })
   /** A filter by the grid's selection: the menu's grid, else the focused one. */
   const selectionFilter = (kind: SelectionFilter) => ({
+    capture: captureView,
     when: (args?: CommandArgs) => { const shown = grid(targetOf(args)); return !!shown && results.canFilterSelection(shown.tabId, shown.key, kind) },
     run: (args?: CommandArgs) => { const shown = grid(targetOf(args)); if (shown) results.filterSelection(shown.tabId, shown.key, kind) }
   })
   const duplicatesFilter = (allColumns: boolean) => ({
+    capture: captureView,
     when: (args?: CommandArgs) => { const shown = grid(targetOf(args)); return !!shown && results.canFilterDuplicates(shown.tabId, shown.key, allColumns) },
     run: (args?: CommandArgs) => { const shown = grid(targetOf(args)); if (shown) results.filterDuplicates(shown.tabId, shown.key, allColumns) }
   })
@@ -190,11 +207,27 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   const tabs = () => settings.getSnapshot().values['queryResults.grid.layout'] === 'tabs'
   const navigationRun = (args?: CommandArgs) => {
     const view = commandView(menuTargets, args)
-    return view?.bare ? outputRun(sources, { tabId: documents.getSnapshot().activeId }) : outputRun(sources, args, view)
+    return view?.bare && !args?.target ? outputRun(sources, { tabId: documents.getSnapshot().activeId }) : outputRun(sources, args, view)
   }
   const resultState = (run: ReturnType<typeof outputRun>) => ({
     hasResults: !!run && !!results.context.getSnapshot()[run.tabId], hasResultSets: hasResultSets(run?.tabId)
   })
+  const capture = (args?: CommandArgs, navigation = false) => {
+    const focused = commandView(menuTargets, args)
+    const target = navigation && focused?.bare && !args?.target ? undefined : focused
+    if (target?.view === 'live') return { ...args, target }
+    if (args?.target && !target || !target && args?.tabId === undefined && (args?.outputQueryId !== undefined || args?.outputEntry !== undefined)) return args
+    const tabId = args?.tabId ?? target?.tabId ?? focusedOutputOwner() ?? documents.getSnapshot().activeId
+    const outputQueryId = args?.outputQueryId ?? results.getSnapshot()[tabId]?.queryId
+    return { ...args, tabId, ...target && (args?.target || target.view === 'grid') ? { target } : {}, outputQueryId }
+  }
+  const navigation = {
+    capture: (args?: CommandArgs) => capture(args, true),
+    unavailable: (args?: CommandArgs) => {
+      const tabId = capture(args, true)?.tabId
+      return !tabId || !isQueryDocument(documents.get(tabId)) ? 'Open a query first.' : undefined
+    }
+  }
   const navigationState = (args?: CommandArgs) => resultState(navigationRun(args))
   const resultsRun = (args?: CommandArgs, onlyTabs = false) => {
     const run = navigationRun(args)
@@ -204,34 +237,26 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     return !tab.bare && tab.status !== 'closed' && runnable && (!onlyTabs || tabs()) ? { tabId, tab } : undefined
   }
   const tabsRun = (args?: CommandArgs) => resultsRun(args, true)
-  /** Shows the Results view and its panel without moving the focus: in a popout, its tab; with every output panel closed
-   *  (Ctrl+R), the output panels Ctrl+R hid, back as they were, with Results' tab selected; otherwise the dock's reveal,
-   *  which opens it again when closed, shows its hidden group, ends another group's maximize and selects its tab. */
   const showResults = (tabId: string, queryId: string) => {
-    // The dock follows the active document. Activate the named owner before asking its toolbar or picker to mount.
-    if (documents.getSnapshot().activeId !== tabId) documents.activate(tabId)
-    const current = () => documents.getSnapshot().activeId === tabId && results.getSnapshot()[tabId]?.queryId === queryId
-    if (!current()) return false
-    results.setView(tabId, 'results')
-    if (!current()) return false
-    if (!panes.getSnapshot().results) {
-      if (panes.location('results') === 'window') panes.select('results')
-      else if (outputPaneIds.every(id => panes.location(id) === 'closed')) { void commands.execute('view.toggleResultsPane', undefined, 'toolbar'); panes.select('results') }
-      else void commands.execute('window.results', undefined, 'toolbar')
-    }
-    return current()
+    const current = () => !!documents.get(tabId) && results.getSnapshot()[tabId]?.queryId === queryId
+    return current() && output.reveal(tabId, 'results', current) && current()
   }
-  /** Selects the view `pick` names, showing the Results view if Messages or another output panel had its place; Stacked
+  /** Selects the view `pick` names, revealing the owning query's Results; Stacked
    *  scrolls it into view (and the focus with it, from a grid), Tabs shows it. The view commands are Tabs' only: Stacked
    *  shows a Table and its Pivot together. */
   const selectResult = (pick: (tab: NonNullable<ReturnType<typeof resultsRun>>['tab']) => string | undefined, onlyTabs = false) => ({
-    targetState: navigationState,
+    ...navigation, targetState: navigationState,
     when: (args?: CommandArgs) => { const run = resultsRun(args, onlyTabs); return !!run && pick(run.tab) !== undefined },
     run: (args?: CommandArgs) => {
       const run = resultsRun(args, onlyTabs), key = run && pick(run.tab)
-      if (!run || key === undefined || !showResults(run.tabId, run.tab.queryId)) return
+      if (!run || key === undefined) return
+      const entry = key === summaryEntryKey ? undefined : results.currentEntry(run.tabId, key)
+      if (!showResults(run.tabId, run.tab.queryId) || (entry ? results.currentEntry(run.tabId, key)?.handle !== entry.handle : key !== summaryEntryKey)) return
       results.focusEntry(run.tabId, key)
-      if (!tabs()) stackReveals.request(run.tabId, key)
+      if (!tabs()) {
+        const current = focusResults(run.tabId)
+        stackReveals.request(run.tabId, key, undefined, () => current() && (!entry || results.currentEntry(run.tabId, key)?.handle === entry.handle))
+      }
     }
   })
   /** Peek and Properties have no Results search box. Live grids provide their own Find. */
@@ -241,6 +266,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   }
   /** F3 in a grid moves its active cell to the match as well; from the search box or the editor it only scrolls. */
   const findStep = (direction: 1 | -1) => ({
+    capture, unavailable: navigation.unavailable,
     targetState: (args?: CommandArgs) => resultState(searchRun(args)),
     when: (args?: CommandArgs) => !!searchRun(args),
     run: (args?: CommandArgs) => {
@@ -283,28 +309,24 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     return totalColumns > 0 ? { ...target, totalColumns } : undefined
   }
   const columnLayoutTarget = (args?: CommandArgs) => {
-    const at = sortTarget(args)
-    if (at) {
-      const tab = results.getSnapshot()[at.tabId]
-      if (!tab || tab.bare || tab.status === 'closed' || results.orientation(at.tabId, at.key).transposed) return undefined
-      const totalColumns = visibleColumnCount(at.set.descriptor)
-      return at.column < totalColumns ? { ...at, totalColumns } : undefined
-    }
-    const g = columnLayoutGrid(args)
-    if (!g) return undefined
-    const activeCol = results.selection(g.tabId, g.key)?.active.column
-    if (activeCol === undefined || !Number.isInteger(activeCol) || activeCol < 0 || activeCol >= g.totalColumns) return undefined
-    return { tabId: g.tabId, key: g.key, set: g.set, column: activeCol, totalColumns: g.totalColumns }
+    const grid = columnLayoutGrid(args)
+    if (!grid) return undefined
+    // A stale or out-of-bounds header must never fall through to a different active column.
+    const column = grid.column ?? results.selection(grid.tabId, grid.key)?.active.column
+    return column !== undefined && Number.isInteger(column) && column >= 0 && column < grid.totalColumns
+      && !isHiddenColumn(grid.set.descriptor.columns[column]) ? { ...grid, column } : undefined
   }
+  const captureColumns = (args?: CommandArgs) => captureTool(sources, args, 'first')
   const registrations = [
     commands.register('output.find', {
-      unavailable: args => liveOf(args) ? undefined : searchRun(args) ? 'Select a result grid first.' : noResults,
+      capture,
+      unavailable: args => liveOf(args) ? undefined : searchRun(args) ? 'Select a result grid first.' : navigation.unavailable(args) ?? noResults,
       when: args => { const live = liveOf(args); return live ? live.canFind() : canSearchTab(searchRun(args)) },
       run: args => {
         const live = liveOf(args)
         if (live) { live.find(); return }
         const run = searchRun(args)
-        if (run && canSearchTab(run) && run.tab.sets.length && showResults(run.tabId, run.tab.queryId)) resultsSearch.focus(run.tabId)
+        if (run && canSearchTab(run) && run.tab.sets.length && showResults(run.tabId, run.tab.queryId)) resultsSearch.focus(run.tabId, focusResults(run.tabId))
       }
     }),
     commands.register('output.findNext', findStep(1)),
@@ -314,10 +336,12 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     commands.register('output.thenSortAscending', sortCommand('ascending', true)),
     commands.register('output.thenSortDescending', sortCommand('descending', true)),
     commands.register('output.clearSort', {
+      capture: captureView,
       when: args => { const shown = grid(targetOf(args)), live = liveOf(args); return live ? live.sortable && live.sorted() : !!shown && !!results.sortOf(shown.tabId, shown.key)?.keys.length },
       run: args => { const shown = grid(targetOf(args)), live = liveOf(args); if (live) { if (live.sortable) live.clearSort() } else if (shown) results.clearSort(shown.tabId, shown.key) }
     }),
     commands.register('output.filterColumnValues', {
+      capture: captureView,
       when: args => { const at = sortTarget(args), live = liveColumn(args); return live ? live.live.canFilter(live.column) : !!at && results.canFilterColumn(at.tabId, at.key, at.column) },
       run: args => { const at = sortTarget(args), live = liveColumn(args); if (live) { if (live.live.canFilter(live.column)) live.live.filterColumn(live.column) } else if (at) results.filterColumn(at.tabId, at.key, at.column) }
     }),
@@ -328,16 +352,19 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     commands.register('output.filterDuplicates', duplicatesFilter(false)),
     commands.register('output.filterDuplicateRows', duplicatesFilter(true)),
     commands.register('output.keepSelectedRows', {
+      capture: captureView,
       when: args => { const shown = grid(targetOf(args)); return !!shown && results.canKeepSelectedRows(shown.tabId, shown.key) },
       run: args => { const shown = grid(targetOf(args)); if (shown) results.keepSelectedRows(shown.tabId, shown.key) }
     }),
     commands.register('output.clearFilters', {
+      capture: captureView,
       when: args => { const shown = grid(targetOf(args)), live = liveOf(args); return live ? live.filtered() : !!shown && !!results.sortOf(shown.tabId, shown.key)?.filters.length },
       run: args => { const shown = grid(targetOf(args)), live = liveOf(args); if (live) live.clearFilters(); else if (shown) results.clearFilters(shown.tabId, shown.key) }
     }),
     commands.register('output.sortTextByChars', { run: args => showSortText('chars', args) }),
     commands.register('output.sortTextByBytes', { run: args => showSortText('bytes', args) }),
     commands.register('output.copy', {
+      capture: captureView,
       when: args => { const target = targetOf(args), live = liveOf(args); return live ? live.hasSelection() : !!selected(target) || (target?.view !== 'grid' && !!target?.selectedText) },
       run: async args => {
         const target = targetOf(args), cells = selected(target), live = liveOf(args)
@@ -355,6 +382,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.copyWithHeaders', {
+      capture: captureView,
       when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
       run: async args => {
         const live = liveOf(args)
@@ -365,6 +393,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.copyRaw', {
+      capture: captureView,
       when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
       run: async args => {
         const live = liveOf(args)
@@ -379,6 +408,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       ['output.copyAsCsv', 'csv', true],
       ['output.copyAsJson', 'json', false]
     ] as const).map(([id, format, useHeadersSetting]) => commands.register(id, {
+      capture: captureView,
       when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
       run: async args => {
         const live = liveOf(args), headers = useHeadersSetting ? settings.get('queryResults.grid.copyColumnHeaders') : false
@@ -392,6 +422,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       ['output.copyAsSqlIn', false],
       ['output.copyAsSqlInDistinct', true]
     ] as const).map(([id, distinct]) => commands.register(id, {
+      capture: captureView,
       when: args => { const live = liveOf(args); return (live ? live.hasSelection() : !!selected(targetOf(args))) && !singleColumnUnavailable(args) },
       unavailable: singleColumnUnavailable,
       run: async args => {
@@ -413,6 +444,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     })),
     commands.register('output.copyAsSqlInsert', {
+      capture: captureView,
       when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
       run: async args => {
         const target = targetOf(args), live = liveOf(args)
@@ -427,6 +459,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.copyAsMarkdown', {
+      capture: captureView,
       when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
       run: async args => {
         const live = liveOf(args)
@@ -437,6 +470,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.copyColumnName', {
+      capture: captureView,
       when: args => { const live = liveColumn(args); return live ? live.live.columnName(live.column) !== undefined : !!sortTarget(args) },
       run: async args => {
         const at = sortTarget(args), live = liveColumn(args), name = live?.live.columnName(live.column)
@@ -446,6 +480,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.fitColumn', {
+      capture: captureView,
       when: args => {
         const drawn = drawnFit(args), at = sortTarget(args), live = liveColumn(args)
         return live ? live.live.hasRows() : drawn ? results.canFitDrawn(drawn.tabId, drawn.key, drawn.row) : !!at && results.canFitColumn(at.tabId, at.key, at.column)
@@ -458,16 +493,25 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.columnPicker', {
+      capture: captureColumns,
       when: args => !!columnLayoutGrid(args),
       run: args => {
         const target = columnLayoutGrid(args)
         if (!target) return
-        const queryId = results.getSnapshot()[target.tabId]?.queryId
-        if (!queryId || !showResults(target.tabId, queryId)) return
-        columnPickerRequests.request(target.tabId, target.key, args?.anchor instanceof HTMLElement ? args.anchor : undefined)
+        const { tabId, key, set } = target
+        const queryId = results.getSnapshot()[tabId]?.queryId
+        // The same entry key can acquire a different Pivot or comparison while its toolbar is mounting.
+        const current = () => results.getSnapshot()[tabId]?.queryId === queryId && currentGrid(results, tabId, key)?.set.handle === set.handle
+          && !results.orientation(tabId, key).transposed
+        if (!queryId || !showResults(tabId, queryId) || !current()) return
+        const canFocus = focusResults(tabId)
+        if (!canFocus()) return
+        output.raise(tabId)
+        columnPickerRequests.request({ tabId, entry: key, current, canFocus })
       }
     }),
     commands.register('output.pinColumn', {
+      capture: captureColumns,
       when: args => !!columnLayoutTarget(args),
       run: args => {
         const at = columnLayoutTarget(args)
@@ -477,6 +521,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.pinColumnsUpToHere', {
+      capture: captureColumns,
       when: args => !!columnLayoutTarget(args),
       run: args => {
         const at = columnLayoutTarget(args)
@@ -486,6 +531,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.unpinAllColumns', {
+      capture: captureColumns,
       when: args => {
         const target = columnLayoutGrid(args)
         return !!target && results.columnLayout(target.tabId, target.key).pinned.length > 0
@@ -496,6 +542,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.hideColumn', {
+      capture: captureColumns,
       when: args => {
         const at = columnLayoutTarget(args)
         if (!at) return false
@@ -510,6 +557,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.showAllColumns', {
+      capture: captureColumns,
       when: args => {
         const target = columnLayoutGrid(args)
         return !!target && results.columnLayout(target.tabId, target.key).hidden.length > 0
@@ -520,6 +568,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.saveResultsAs', {
+      capture: args => captureTool(sources, args, 'first'),
       unavailable: args => { const target = saveTarget(args); return 'reason' in target ? target.reason : undefined },
       when: args => !('reason' in saveTarget(args)),
       run: async args => {
@@ -532,6 +581,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.exportAllExcel', {
+      capture,
       unavailable: args => { const target = exportAllExcelTarget(args); return 'reason' in target ? target.reason : undefined },
       when: args => !('reason' in exportAllExcelTarget(args)),
       run: async args => {
@@ -543,6 +593,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.previewCell', {
+      capture: captureView,
       when: args => !!previewCell(args),
       run: async args => {
         const preview = previewCell(args)
@@ -552,6 +603,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.openValue', {
+      capture: captureView,
       when: args => !!valueCell(args),
       run: async args => {
         const cell = valueCell(args)
@@ -563,6 +615,11 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.closeResult', {
+      capture: args => {
+        const captured = capture(args), target = closeEntry(captured)
+        return target ? { ...captured, outputEntry: { key: target.key, result: target.handle.key } } : captured
+      },
+      unavailable: navigation.unavailable,
       when: args => !!closeEntry(args),
       run: args => {
         const target = closeEntry(args)
@@ -570,15 +627,16 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         // The grid unmounts: the focus goes to the grid the service gives it to, else to the Results tab, which stays.
         // Only when the focus is in a grid that closes; elsewhere it stays where it is.
         const closing = new Set(results.closing(target.tabId, target.key).map(entry => entry.key))
-        const from = windows.activeElement()?.closest('[data-result-grid]')
-        const own = from?.getAttribute('data-tab-id') === target.tabId && closing.has(from.getAttribute('data-result-entry') ?? '') ? from.closest('.output-panel') : undefined
-        own?.querySelector<HTMLElement>('[role="tab"][data-output-tab="results"]')?.focus({ preventScroll: true })
+        const active = pendingFocusedWindow()?.document.activeElement ?? windows.activeElement()
+        const from = active?.closest('[data-result-grid]')
+        const own = from?.getAttribute('data-tab-id') === target.tabId && closing.has(from.getAttribute('data-result-entry') ?? '')
         if (results.currentEntry(target.tabId, target.key)?.handle !== target.handle || !results.removeEntry(target.tabId, target.key) || !own) return
         const next = results.getSnapshot()[target.tabId]?.focused
-        if (next !== undefined) own.querySelector<HTMLElement>(`[data-result-grid][data-result-entry="${next}"]`)?.focus({ preventScroll: true })
+        focusOutput(focusHost, target.tabId, next === undefined ? 'tab' : { entry: next })
       }
     }),
     commands.register('output.closeResults', {
+      capture, unavailable: navigation.unavailable,
       when: args => !!closeTab(args),
       run: async args => {
         const target = closeTab(args)
@@ -591,36 +649,17 @@ export function outputContribution({ commands, results, queries, menuTargets, do
           return tab?.queryId === queryId && tab.status !== 'running' && tab.status !== 'closed' && !!documents.get(tabId)
         }
         if (!current()) return
-        // The grid and its tools unmount. Leave focus on the surviving Results tab in their own window; closing another
-        // query's contextual results leaves focus in the current query alone.
-        const active = windows.activeElement(), panel = active?.closest('.output-panel')
-        const ownPanel = panel?.getAttribute('data-tab-id') === tabId && revision === windows.inputRevision && !focusHeld() ? panel : undefined
-        const before = ownPanel?.querySelector<HTMLElement>('[role="tab"][data-output-tab="results"]')
-        before?.focus({ preventScroll: true })
+        const inside = focusedOutputOwner() === tabId && revision === windows.inputRevision && !focusHeld()
+        if (inside) dismissOutput(output.root(tabId))
         if (!current()) return
         results.closeResults(tabId)
         if (results.getSnapshot()[tabId]?.queryId !== queryId) return
         queries.selectEstimateView(tabId, 'results')
-        if (ownPanel && ownPanel.getAttribute('data-output-panel') !== 'results') {
-          const doc = ownPanel.ownerDocument
-          let moved = false
-          const input = () => { moved = true }, events = ['pointerdown', 'focusin'] as const
-          for (const event of events) doc.addEventListener(event, input, true)
-          panes.select('results')
-          // Messages' copy of the Results tab leaves when its panel switches. Focus the surviving tab after that render,
-          // provided the same output still owns focus; a later editor, menu, dialog or execution takes precedence.
-          requestFrame(() => {
-            for (const event of events) doc.removeEventListener(event, input, true)
-            const focused = doc.activeElement, run = results.getSnapshot()[tabId]
-            if (moved || revision !== windows.inputRevision || focusHeld() || windows.activeDocument() !== doc || !run || run.queryId !== queryId || run.status !== 'closed'
-              || focused && focused !== doc.body && focused !== before && focused !== active) return
-            const target = doc.querySelector<HTMLElement>(`[data-tab-id="${tabId}"][data-output-panel="results"] [data-output-tab="results"]`)
-            if (target?.closest('[data-tab-id]')?.getAttribute('data-tab-id') === tabId && target.checkVisibility()) target.focus({ preventScroll: true })
-          })
-        }
+        if (inside && output.get(tabId).shown) focusOutput(focusHost, tabId, 'tab')
       }
     }),
     commands.register('output.selectAll', {
+      capture: captureView,
       when: args => {
         const target = targetOf(args)
         if (target?.view === 'live') return !!target.live?.hasRows()
@@ -665,13 +704,13 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     commands.register('output.nextResultView', selectResult(tab => stepView(tab, 1), true)),
     commands.register('output.previousResultView', selectResult(tab => stepView(tab, -1), true)),
     commands.register('output.goToResult', {
-      targetState: navigationState,
+      ...navigation, targetState: navigationState,
       when: args => !!tabsRun(args),
       run: args => {
         const run = tabsRun(args)
         if (!run) return
         // The picker is in the Results view's tab row; a layout drawn once the view shows takes the request then.
-        if (showResults(run.tabId, run.tab.queryId)) pickerRequests.request(run.tabId)
+        if (showResults(run.tabId, run.tab.queryId)) pickerRequests.request(run.tabId, undefined, focusResults(run.tabId))
       }
     }),
     commands.register('output.toggleRowSize', { run: () => settings.toggle('queryResults.grid.rowSize') })

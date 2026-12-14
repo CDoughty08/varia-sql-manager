@@ -108,7 +108,7 @@ interface TabState {
   announcePending?: string
   focus: number
   /** A focus asked for that no search box has taken yet. */
-  focusPending?: boolean
+  focusPending?: () => boolean
   published?: TabSearch
 }
 
@@ -188,10 +188,10 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
   clear(tabId: string): void { if (this.tabs.get(tabId)?.text) this.setText(tabId, '', true) }
 
   /** Find in Results (Ctrl+F in a grid): the tab's search box takes the focus. */
-  focus(tabId: string): void {
+  focus(tabId: string, current: () => boolean = () => true): void {
     const tab = this.state(tabId)
     tab.focus++
-    tab.focusPending = true
+    tab.focusPending = current
     this.publishTab(tabId, tab)
   }
   /** Whether the tab's search box should take the focus now: once per focus asked for, so a box shown again later (a run
@@ -199,8 +199,9 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
   takeFocus(tabId: string): boolean {
     const tab = this.tabs.get(tabId)
     if (!tab?.focusPending) return false
-    tab.focusPending = false
-    return true
+    const current = tab.focusPending
+    tab.focusPending = undefined
+    return current()
   }
 
   dispose(): void {

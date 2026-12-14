@@ -21,6 +21,9 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
 - View › Reload Window keeps the same tabs a close would (all eligible text tabs with restore on, only pinned ones with
   it off), using the text as the page unloads, edits made during a pending reload included. Queries reopen disconnected
   before eligible targets reconnect.
+- Queries reopen with output hidden. Showing it again uses your last [output position and sizes](editor-groups.md#in-the-editor).
+  The session keeps no output preferences, results or Plan History document. Restoring a query never reopens a
+  closed Query editor panel or takes the foreground from Object Explorer.
 - If the renderer crashes while reopening tabs (at startup or after Reload Window), Reload in the crash dialog retries
   the same checkpoint, unsaved text included.
 

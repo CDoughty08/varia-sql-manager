@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path'
 import electronPath from 'electron'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
 import { codePageName, legacyCodePage } from '../src/main/text-encoding.ts'
-import { activeDocument, backendReady, banner as bannerOf, caretStatus, connectDialogWindow, documentTabs, encodingStatus, inputModeStatus, lineEndingStatus, outputStatus, part, queryBarButton, queryFact, queryFacts, queryStatus, readOnlyMark, readOnlyStatus, documentTab, selectOpenDocument, statusBar, submitConnect, toolbarButton, unsavedMark, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocument, backendReady, banner as bannerOf, caretStatus, connectDialogWindow, documentTabs, encodingStatus, inputModeStatus, lineEndingStatus, outputPane, outputStatus, part, queryBarButton, queryFact, queryFacts, queryStatus, readOnlyMark, readOnlyStatus, documentTab, selectOpenDocument, statusBar, submitConnect, toolbarButton, unsavedMark, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'files-profile-'))
@@ -322,6 +322,10 @@ try {
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.statusBar.queryWindow': true }))).toMatchObject({ ok: true })
   await expect(queryBar()).toHaveAttribute('data-location', 'bottom')
   expect(await order()).toEqual(['editor groups', 'bar'])
+  await expect.poll(async () => {
+    const bounds = await outputPane(page).boundingBox()
+    return (await queryBar().boundingBox()).y - bounds.y - bounds.height
+  }).toBeGreaterThanOrEqual(-1)
   await expect(queryBar().locator(part.queryStatusText)).toHaveText('Query executed successfully.')
   // The results head's icon for the same outcome.
   await expect(queryBar().locator(part.queryState).locator('[data-icon="pass"]')).toHaveCount(1)
