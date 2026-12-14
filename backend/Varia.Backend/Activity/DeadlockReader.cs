@@ -11,10 +11,11 @@ using Varia.Backend.Live;
 namespace Varia.Backend.Activity;
 
 /// <summary>Implements <c>deadlocks.list</c> and <c>deadlocks.get</c> over SQL Server's <c>system_health</c>
-/// Extended Events session (server-side <c>ring_buffer</c> <c>.nodes()</c> shredding with 4 MB truncation salvage +
-/// newest-first bounded single-rollover <c>.xel</c> read with <c>OPTION (MAXDOP 1)</c>). Cleanly gates off Azure SQL
-/// Database (<c>EngineEdition == 5</c>) with guidance pointing to <c>master.sys.event_log</c> / database-scoped
-/// Extended Events. Never logs SQL or object names.</summary>
+/// Extended Events session (materializing <c>ring_buffer</c> once into <c>@doc xml</c> before server-side
+/// <c>.nodes()</c> shredding with truncation detection and salvage + newest-first bounded single-rollover <c>.xel</c>
+/// read with its own linked time budget and <c>OPTION (MAXDOP 1)</c>). Cleanly gates off Azure SQL Database
+/// (<c>EngineEdition == 5</c>) with guidance pointing to <c>master.sys.event_log</c> / database-scoped Extended
+/// Events. Never logs SQL or object names.</summary>
 internal sealed class DeadlockReader
 {
     public const int DefaultLimit = 25;
@@ -22,6 +23,7 @@ internal sealed class DeadlockReader
     public const int MaxCacheEntriesPerConnection = 50;
     public const long MaxCacheBytesPerConnection = 8L * 1024 * 1024;
     public const long MaxListReadChars = 16L * 1024 * 1024;
+    public const int XelBudgetReserveMs = 2_000;
     public const int SingleOffsetMaxRows = 16;
     public const string AzureSqlDbNote =
         "Server-level system_health Extended Events are not available on Azure SQL Database. Inspect deadlocks using master.sys.event_log (WHERE event_type = 'deadlock') or a database-scoped Extended Events session, or open a saved .xdl file.";
@@ -101,7 +103,7 @@ internal sealed class DeadlockReader
             return await live.RunGatedAsync(args.ConnectionId, ListBudgetMs, inside =>
             {
                 gated = true;
-                return ReadListAsync(args.ConnectionId, limit, permission, watch, inside);
+                return ReadListAsync(args.ConnectionId, limit, permission, watch, inside, token);
             }, budget.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!gated && budget.IsCancellationRequested && !token.IsCancellationRequested)
@@ -120,7 +122,8 @@ internal sealed class DeadlockReader
         int limit,
         string permission,
         Stopwatch watch,
-        CancellationToken token)
+        CancellationToken token,
+        CancellationToken callerToken)
     {
         var candidates = new List<CachedDeadlock>();
         var ringBufferTruncated = false;
@@ -157,8 +160,9 @@ internal sealed class DeadlockReader
                 }
             }
 
-            // 1. Read system_health ring_buffer first via server-side .nodes() shredding (fast, in-memory; detects both
-            // valid-XML truncated="1" output capping and invalid-XML NULL / error 9400 truncation).
+            // 1. Read system_health ring_buffer first by materializing target_data once into @doc xml before server-side
+            // .nodes() shredding (avoids per-row XML re-casting/re-shredding; detects both valid-XML truncated="1" output
+            // capping and invalid-XML NULL / error 9400 truncation).
             try
             {
                 var ringRows = await QueryAsync(connection, DeadlockSql.RingBuffer,
@@ -237,60 +241,92 @@ internal sealed class DeadlockReader
             }
 
             // 2. If ring_buffer was truncated (output_truncated="1" or salvage) or returned fewer than limit entries,
-            // ALWAYS read the single latest rollover .xel file newest-first with its own guaranteed read budget so
-            // stale ring_buffer rows never block or starve newer .xel events.
+            // read the single latest rollover .xel file newest-first with its own guaranteed read budget and linked
+            // time budget (leaving headroom before ListBudgetMs and main's 20 s IPC deadline) so a slow .xel scan
+            // preserves already-parsed ring_buffer results instead of failing the refresh with TIMEOUT.
             if (ringBufferTruncated || candidates.Count < limit)
             {
-                try
+                using var xelBudgetCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var xelTimedOut = false;
+                if (usedRingBuffer)
                 {
-                    var targetRows = await QueryAsync(connection, DeadlockSql.EventFileTarget,
-                        new Dictionary<string, object?> { ["@max_chars"] = 65_536 }, 1, token).ConfigureAwait(false);
-                    var xelPath = targetRows.Count > 0 ? DeadlockXmlParser.ExtractEventFilePath(targetRows[0][0] as string) : null;
-                    if (!string.IsNullOrEmpty(xelPath))
+                    var reserveMs = Math.Min(XelBudgetReserveMs, Math.Max(100, ListBudgetMs / 3));
+                    var xelTimeoutMs = ListBudgetMs - watch.ElapsedMilliseconds - reserveMs;
+                    if (xelTimeoutMs <= 0)
+                        xelTimedOut = true;
+                    else
+                        xelBudgetCts.CancelAfter((int)Math.Min(int.MaxValue, xelTimeoutMs));
+                }
+
+                if (xelTimedOut)
+                {
+                    truncatedList = true;
+                    note ??= "The system_health event_file target could not be read within the time budget; showing ring_buffer results.";
+                }
+                else
+                {
+                    var xelToken = xelBudgetCts.Token;
+                    try
                     {
-                        hasEventFileTarget = true;
-                        var xelBudgetCap = Math.Max(halfBudget, ListReadCharBudget - ringBudget.CharsRead);
-                        xelBudget = new ReadCharBudget(xelBudgetCap);
-                        var xelRows = await QueryAsync(connection, DeadlockSql.XelFileList,
-                            new Dictionary<string, object?>
-                            {
-                                ["@row_cap"] = limit + 1,
-                                ["@max_chars"] = DeadlockXmlParser.MaxXmlChars,
-                                ["@xel_file"] = xelPath,
-                                ["@initial_file"] = DBNull.Value,
-                                ["@initial_offset"] = DBNull.Value
-                            }, limit + 1, token, xelBudget).ConfigureAwait(false);
-                        if (xelRows.Count > 0 || !xelBudget.Exceeded)
-                            usedXel = true;
-                        if (xelRows.Count > limit) truncatedList = true;
-                        foreach (var row in xelRows.Take(limit))
+                        var targetRows = await QueryAsync(connection, DeadlockSql.EventFileTarget,
+                            new Dictionary<string, object?> { ["@max_chars"] = 65_536 }, 1, xelToken).ConfigureAwait(false);
+                        var xelPath = targetRows.Count > 0 ? DeadlockXmlParser.ExtractEventFilePath(targetRows[0][0] as string) : null;
+                        if (!string.IsNullOrEmpty(xelPath))
                         {
-                            var fileName = row[0] as string;
-                            var fileOffset = row[1] is long l ? l : row[1] is int iv ? (long?)iv : null;
-                            var eventXml = row[2] as string;
-                            if (DeadlockXmlParser.ExtractDeadlockFromEventXml(eventXml) is { } extracted)
-                                AddParsedCandidates(candidates, [extracted], "xel", fileName, fileOffset);
+                            hasEventFileTarget = true;
+                            var xelBudgetCap = Math.Max(halfBudget, ListReadCharBudget - ringBudget.CharsRead);
+                            xelBudget = new ReadCharBudget(xelBudgetCap);
+                            var xelRows = await QueryAsync(connection, DeadlockSql.XelFileList,
+                                new Dictionary<string, object?>
+                                {
+                                    ["@row_cap"] = limit + 1,
+                                    ["@max_chars"] = DeadlockXmlParser.MaxXmlChars,
+                                    ["@xel_file"] = xelPath,
+                                    ["@initial_file"] = DBNull.Value,
+                                    ["@initial_offset"] = DBNull.Value
+                                }, limit + 1, xelToken, xelBudget).ConfigureAwait(false);
+                            if (xelRows.Count > 0 || !xelBudget.Exceeded)
+                                usedXel = true;
+                            if (xelRows.Count > limit) truncatedList = true;
+                            foreach (var row in xelRows.Take(limit))
+                            {
+                                var fileName = row[0] as string;
+                                var fileOffset = row[1] is long l ? l : row[1] is int iv ? (long?)iv : null;
+                                var eventXml = row[2] as string;
+                                if (DeadlockXmlParser.ExtractDeadlockFromEventXml(eventXml) is { } extracted)
+                                    AddParsedCandidates(candidates, [extracted], "xel", fileName, fileOffset);
+                            }
                         }
                     }
-                }
-                catch (SqlException error) when (IsPermissionError(error))
-                {
-                    if (!usedRingBuffer)
+                    catch (SqlException error) when (IsPermissionError(error))
                     {
-                        return new DeadlocksListResult("permissionDenied", [], watch.ElapsedMilliseconds,
-                            Note: $"Viewing system_health deadlocks requires {permission}.",
-                            Error: ActivityErrors.From(error, permission));
+                        if (!usedRingBuffer)
+                        {
+                            return new DeadlocksListResult("permissionDenied", [], watch.ElapsedMilliseconds,
+                                Note: $"Viewing system_health deadlocks requires {permission}.",
+                                Error: ActivityErrors.From(error, permission));
+                        }
+                        truncatedList = true;
+                        note = $"The system_health event_file target could not be read ({permission} required); showing ring_buffer results only.";
                     }
-                    note = $"The system_health event_file target could not be read ({permission} required); showing ring_buffer results only.";
-                }
-                catch (SqlException) when (usedRingBuffer && !token.IsCancellationRequested)
-                {
-                    // Ring buffer already succeeded; tolerate inaccessible .xel path (e.g., restricted filesystem / MI).
-                    note ??= "The system_health event_file target could not be read; showing ring_buffer results.";
-                }
-                catch (SqlException error) when (!token.IsCancellationRequested)
-                {
-                    return new DeadlocksListResult("error", [], watch.ElapsedMilliseconds, Error: ActivityErrors.From(error, permission));
+                    catch (Exception error) when (usedRingBuffer && !callerToken.IsCancellationRequested
+                        && (xelBudgetCts.IsCancellationRequested || error is SqlException { Number: -2 })
+                        && error is OperationCanceledException or SqlException or InvalidOperationException)
+                    {
+                        // Ring buffer already succeeded; preserve its entries instead of failing with TIMEOUT.
+                        truncatedList = true;
+                        note ??= "The system_health event_file target could not be read within the time budget; showing ring_buffer results.";
+                    }
+                    catch (SqlException) when (usedRingBuffer && !callerToken.IsCancellationRequested)
+                    {
+                        // Ring buffer already succeeded; tolerate inaccessible .xel path (e.g., restricted filesystem / MI).
+                        truncatedList = true;
+                        note ??= "The system_health event_file target could not be read; showing ring_buffer results.";
+                    }
+                    catch (SqlException error) when (!token.IsCancellationRequested)
+                    {
+                        return new DeadlocksListResult("error", [], watch.ElapsedMilliseconds, Error: ActivityErrors.From(error, permission));
+                    }
                 }
             }
         }
@@ -729,6 +765,10 @@ internal sealed class DeadlockReader
         return rows;
     }
 
+    /// <summary>Stops reading additional rows once a source crosses its character share (always accepting row 0 so
+    /// one large event still surfaces). Because each row is read via <see cref="SqlDataReader.GetValue"/> before
+    /// <see cref="TryAccept"/> drops an over-budget row, peak allocation is bounded to roughly 16 Mi chars plus up to
+    /// one in-flight row (at most 4 Mi chars) per source.</summary>
     private sealed class ReadCharBudget(long maxChars)
     {
         private int rowsAccepted;

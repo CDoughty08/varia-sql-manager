@@ -19,7 +19,8 @@ namespace Varia.Backend.Tests;
 /// salvage &amp; error 9400 fallback, Azure SQL DB (EngineEdition 5) gate, newest-first bounded latest .xel rollover read,
 /// shared-offset hash disambiguation (H1), schema-bounded numeric parsing (H4), linear ReDoS-safe salvage &amp; depth/element
 /// guards (M1), xml_report-only + multi-chunk CDATA extraction (M2), SqlException/disconnect cache guards (M3),
-/// CROSS APPLY single TRY_CAST + canonical deduplication (M4), and SqlService dispatch wiring.</summary>
+/// materialized local <c>@doc xml</c> shredding + canonical deduplication + bounded .xel time-budget fallback, and
+/// SqlService dispatch wiring.</summary>
 internal static class DeadlockChecks
 {
     public const string Argument = "--deadlock-checks";
@@ -104,31 +105,54 @@ internal static class DeadlockChecks
             && DeadlockSql.All.All(stmt => DeadlockSql.Lint(stmt).Count == 0),
             "all five DeadlockSql templates pass strict read-only, MAXDOP 1, LOCK_TIMEOUT, and TRY_CAST lint");
 
-        // Server-side .nodes() shredding, single CROSS APPLY TRY_CAST, output_truncated detection, newest-first XelFileList, and TOP (16) XelFileSingle
-        check(DeadlockSql.RingBuffer.Text.Contains("CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml))) AS x(doc)", StringComparison.Ordinal)
-            && DeadlockSql.RingBuffer.Text.Contains("OUTER APPLY x.doc.nodes('/RingBufferTarget/event[@name=\"xml_deadlock_report\"]') AS e(node)", StringComparison.Ordinal)
+        // Materialized @doc xml local variable before .nodes() shredding, output_truncated detection, newest-first XelFileList, and TOP (16) XelFileSingle
+        check(DeadlockSql.RingBuffer.Text.Contains("DECLARE @raw nvarchar(max), @doc xml", StringComparison.Ordinal)
+            && DeadlockSql.RingBuffer.Text.Contains("SET @doc = TRY_CAST(@raw AS xml);", StringComparison.Ordinal)
+            && DeadlockSql.RingBuffer.Text.Contains("OUTER APPLY @doc.nodes('/RingBufferTarget/event[@name=\"xml_deadlock_report\"]') AS e(node)", StringComparison.Ordinal)
+            && DeadlockSql.RingBuffer.Text.Contains("WHERE @found = 1", StringComparison.Ordinal)
             && DeadlockSql.RingBuffer.Text.Contains("LEFT(CONVERT(nvarchar(max), e.node.query('.')), @max_chars) AS event_xml", StringComparison.Ordinal)
             && DeadlockSql.RingBuffer.Text.Contains("ORDER BY e.node.value('(@timestamp)[1]', 'nvarchar(64)') DESC", StringComparison.Ordinal)
-            && DeadlockSql.RingBuffer.Text.Contains("CASE WHEN x.doc IS NULL THEN LEFT(t.target_data, @max_chars) END", StringComparison.Ordinal)
-            && DeadlockSql.RingBuffer.Text.Contains("CONVERT(bit, ISNULL(x.doc.value('(/RingBufferTarget/@truncated)[1]', 'int'), 0)) AS output_truncated", StringComparison.Ordinal)
+            && DeadlockSql.RingBuffer.Text.Contains("SET @raw = CASE WHEN @doc IS NULL THEN LEFT(@raw, @max_chars) END;", StringComparison.Ordinal)
+            && DeadlockSql.RingBuffer.Text.Contains("SET @output_truncated = CONVERT(bit, ISNULL(@doc.value('(/RingBufferTarget/@truncated)[1]', 'int'), 0));", StringComparison.Ordinal)
             && DeadlockSql.RingBuffer.Columns.SequenceEqual(["event_xml", "was_truncated", "raw_target_data", "output_truncated"])
             && DeadlockSql.XelFileList.Text.Contains("ORDER BY f.file_offset DESC", StringComparison.Ordinal)
             && DeadlockSql.XelFileSingle.Text.Contains("SELECT TOP (16)", StringComparison.Ordinal),
-            "DeadlockSql uses server-side .nodes() shredding with single CROSS APPLY TRY_CAST, output_truncated detection, newest-first XelFileList, and TOP (16) XelFileSingle");
+            "DeadlockSql materializes @doc xml once before .nodes() shredding, detects output_truncated, orders XelFileList newest-first, and caps XelFileSingle at TOP (16)");
 
         // Negative lint checks
-        var badRawCast = DeadlockSql.RingBuffer with { Text = DeadlockSql.RingBuffer.Text.Replace("TRY_CAST(t.target_data AS xml)", "CAST(t.target_data AS xml)", StringComparison.Ordinal) };
+        var badRawCast = DeadlockSql.RingBuffer with { Text = DeadlockSql.RingBuffer.Text.Replace("TRY_CAST(@raw AS xml)", "CAST(@raw AS xml)", StringComparison.Ordinal) };
+        var badInlineApplyCast = DeadlockSql.RingBuffer with
+        {
+            Text = DeadlockSql.Prologue
+                + "SELECT TOP (@row_cap) LEFT(CONVERT(nvarchar(max), e.node.query('.')), @max_chars) AS event_xml\n"
+                + "FROM sys.dm_xe_sessions AS s\n"
+                + "JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address\n"
+                + "CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml))) AS x(doc)\n"
+                + "OUTER APPLY x.doc.nodes('/RingBufferTarget/event[@name=\"xml_deadlock_report\"]') AS e(node)\n"
+                + "OPTION (MAXDOP 1);"
+        };
+        var badInlineCastNodes = DeadlockSql.RingBuffer with
+        {
+            Text = DeadlockSql.Prologue
+                + "DECLARE @raw nvarchar(max);\n"
+                + "SELECT TOP (@row_cap) LEFT(CONVERT(nvarchar(max), e.node.query('.')), @max_chars) AS event_xml\n"
+                + "FROM (VALUES (1)) AS v(one)\n"
+                + "OUTER APPLY (TRY_CAST(@raw AS xml)).nodes('/RingBufferTarget/event[@name=\"xml_deadlock_report\"]') AS e(node)\n"
+                + "OPTION (MAXDOP 1);"
+        };
         var badWildcard = DeadlockSql.XelFileList with { Text = DeadlockSql.XelFileList.Text.Replace("@xel_file", "N'system_health*.xel'", StringComparison.Ordinal) };
         var badNoMaxdop = DeadlockSql.XelFileList with { Text = DeadlockSql.XelFileList.Text.Replace("OPTION (MAXDOP 1);", ";", StringComparison.Ordinal) };
         var badDml = DeadlockSql.EventFileTarget with { Text = DeadlockSql.EventFileTarget.Text + "\n-- DROP TABLE x\nDROP TABLE x;" };
         var bad2017Col = DeadlockSql.XelFileList with { Text = DeadlockSql.XelFileList.Text.Replace("f.file_offset", "f.timestamp_utc", StringComparison.Ordinal) };
 
         check(DeadlockSql.Lint(badRawCast).Any(p => p.Contains("TRY_CAST", StringComparison.Ordinal))
+            && DeadlockSql.Lint(badInlineApplyCast).Any(p => p.Contains(".nodes()", StringComparison.Ordinal))
+            && DeadlockSql.Lint(badInlineCastNodes).Any(p => p.Contains(".nodes()", StringComparison.Ordinal))
             && DeadlockSql.Lint(badWildcard).Any(p => p.Contains("*.xel", StringComparison.Ordinal))
             && DeadlockSql.Lint(badNoMaxdop).Any(p => p.Contains("MAXDOP 1", StringComparison.Ordinal))
             && DeadlockSql.Lint(badDml).Any(p => p.Contains("DML/DDL", StringComparison.Ordinal))
             && DeadlockSql.Lint(bad2017Col).Any(p => p.Contains("timestamp_utc", StringComparison.Ordinal)),
-            "DeadlockSql.Lint rejects raw CAST AS xml, wildcard *.xel scans, missing MAXDOP 1, DML/DDL, and SQL 2017+ timestamp_utc");
+            "DeadlockSql.Lint rejects raw CAST AS xml, inline TRY_CAST + .nodes(), wildcard *.xel scans, missing MAXDOP 1, DML/DDL, and SQL 2017+ timestamp_utc");
     }
 
     private static void XmlParserAndXxeChecks(Action<bool, string> check)
@@ -807,6 +831,66 @@ internal static class DeadlockChecks
         check(ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd_dl")
             && !ScratchDatabase.Sweepable("VariaScratch_20261018120000_0123abcd_dlx"),
             "Deadlocks live scratch database suffix (_dl) matches ScratchDatabase.Sweepable");
+
+        // 15. Slow .xel read hitting its linked time budget preserves already-parsed ring_buffer results, sets
+        // Truncated=true, and notes the time-budget fallback instead of failing with TIMEOUT.
+        var savedBudget = reader.ListBudgetMs;
+        try
+        {
+            reader.ListBudgetMs = 300;
+            reader.TestReadAsync = async (stmt, _, ct) =>
+            {
+                if (stmt.Id == "ringBuffer")
+                    return [new object?[] { event1, false, null, true }];
+                if (stmt.Id == "eventFileTarget")
+                    return [new object?[] { """<EventFileTarget><File name="C:\SQL\Log\system_health_0_1337.xel"/></EventFileTarget>""" }];
+                if (stmt.Id == "xelFileList")
+                {
+                    await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+                }
+                return [];
+            };
+            var xelTimedOutList = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 25), CancellationToken.None).ConfigureAwait(false);
+            check(xelTimedOutList.State == "ok"
+                && xelTimedOutList.Entries.Count == 1
+                && xelTimedOutList.Entries[0].VictimSpid == 54
+                && xelTimedOutList.SourceUsed == "ring_buffer"
+                && xelTimedOutList.RingBufferTruncated == true
+                && xelTimedOutList.Truncated == true
+                && xelTimedOutList.Note is not null
+                && xelTimedOutList.Note.Contains("time budget", StringComparison.OrdinalIgnoreCase)
+                && xelTimedOutList.Note.Contains("showing ring_buffer results", StringComparison.OrdinalIgnoreCase),
+                "Slow .xel read cancelled by its linked time budget returns state=ok with ring_buffer entries, Truncated=true, and a time-budget note");
+
+            // 15b. Explicit caller cancellation during .xel read is never swallowed.
+            reader.ListBudgetMs = 15_000;
+            var xelStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            reader.TestReadAsync = async (stmt, _, ct) =>
+            {
+                if (stmt.Id == "ringBuffer")
+                    return [new object?[] { event1, false, null, true }];
+                if (stmt.Id == "eventFileTarget")
+                    return [new object?[] { """<EventFileTarget><File name="C:\SQL\Log\system_health_0_1337.xel"/></EventFileTarget>""" }];
+                if (stmt.Id == "xelFileList")
+                {
+                    xelStarted.TrySetResult();
+                    await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+                }
+                return [];
+            };
+            using var callerCts = new CancellationTokenSource();
+            var listTask = reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 25), callerCts.Token);
+            await xelStarted.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            callerCts.Cancel();
+            var callerCancelled = false;
+            try { await listTask.ConfigureAwait(false); }
+            catch (OperationCanceledException) { callerCancelled = true; }
+            check(callerCancelled, "Explicit caller cancellation during .xel phase propagates OperationCanceledException without being swallowed");
+        }
+        finally
+        {
+            reader.ListBudgetMs = savedBudget;
+        }
     }
 
     /// <summary>Live SQL Server checks for QOL-17 (deadlocks.list / deadlocks.get): runs deadlocks.list on the live
@@ -849,14 +933,17 @@ internal static class DeadlockChecks
                 await activityHost.OpenAsync(probeConn, CancellationToken.None).ConfigureAwait(false);
                 await using var probeCmd = probeConn.CreateCommand();
                 probeCmd.CommandText = DeadlockSql.Prologue
-                    + "SELECT TOP (1)\n"
-                    + "       CONVERT(bit, CASE WHEN x.doc IS NULL AND t.target_data IS NOT NULL THEN 1 ELSE 0 END) AS was_truncated,\n"
-                    + "       CONVERT(bit, ISNULL(x.doc.value('(/RingBufferTarget/@truncated)[1]', 'int'), 0)) AS output_truncated\n"
+                    + "DECLARE @raw nvarchar(max), @doc xml, @found bit = 0;\n"
+                    + "SELECT TOP (1) @raw = t.target_data, @found = 1\n"
                     + "FROM sys.dm_xe_sessions AS s\n"
                     + "JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address\n"
-                    + "CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml))) AS x(doc)\n"
                     + "WHERE s.name = N'system_health'\n"
                     + "  AND t.target_name = N'ring_buffer'\n"
+                    + "OPTION (MAXDOP 1);\n"
+                    + "SET @doc = TRY_CAST(@raw AS xml);\n"
+                    + "SELECT CONVERT(bit, CASE WHEN @doc IS NULL AND @raw IS NOT NULL THEN 1 ELSE 0 END) AS was_truncated,\n"
+                    + "       CONVERT(bit, ISNULL(@doc.value('(/RingBufferTarget/@truncated)[1]', 'int'), 0)) AS output_truncated\n"
+                    + "WHERE @found = 1\n"
                     + "OPTION (MAXDOP 1);";
                 await using var probeReader = await probeCmd.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
                 if (await probeReader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
@@ -944,9 +1031,6 @@ internal static class DeadlockChecks
                 await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
             }
 
-            var lockedA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var lockedB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
             async Task<int> RunSideAsync(string connStr, string firstTable, string secondTable, TaskCompletionSource ownReady, Task peerReady)
             {
                 await using var conn = new SqlConnection(connStr);
@@ -981,28 +1065,51 @@ internal static class DeadlockChecks
                 }
             }
 
-            var taskA = RunSideAsync(dbConnStrA, "DL_A", "DL_B", lockedA, lockedB.Task);
-            var taskB = RunSideAsync(dbConnStrB, "DL_B", "DL_A", lockedB, lockedA.Task);
-            var outcomes = await Task.WhenAll(taskA, taskB).ConfigureAwait(false);
-            check(outcomes.Contains(1205), $"Deadlocks live: provoked scratch deadlock returned SQL 1205 (outcomes: {string.Join(", ", outcomes)})");
+            // Provoke 10+ deterministic 2-session deadlocks so RingBuffer shredding is exercised with >= 10 matching
+            // events (catches per-row TRY_CAST/.nodes() regressions that stay hidden with 0-1 deadlocks).
+            const int targetDeadlocks = 10;
+            const int maxAttempts = 14;
+            var provokedCount = 0;
+            var provokeWatch = Stopwatch.StartNew();
+            for (var attempt = 0; attempt < maxAttempts && provokedCount < targetDeadlocks; attempt++)
+            {
+                var lockedA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var lockedB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var taskA = RunSideAsync(dbConnStrA, "DL_A", "DL_B", lockedA, lockedB.Task);
+                var taskB = RunSideAsync(dbConnStrB, "DL_B", "DL_A", lockedB, lockedA.Task);
+                var outcomes = await Task.WhenAll(taskA, taskB).ConfigureAwait(false);
+                if (outcomes.Contains(1205)) provokedCount++;
+            }
+            Console.WriteLine($"Deadlocks live: provoked {provokedCount}/{targetDeadlocks} scratch deadlocks in {provokeWatch.ElapsedMilliseconds} ms");
+            check(provokedCount >= targetDeadlocks, $"Deadlocks live: provoked {provokedCount} scratch deadlocks (expected >= {targetDeadlocks} SQL 1205 outcomes)");
 
-            // Poll deadlocks.list with early exit until XE delivers our provoked deadlock (identified by appMarker or dbName).
+            bool MatchesScratch(DeadlockListEntryDto e) =>
+                (e.VictimApp?.Contains(appMarker, StringComparison.OrdinalIgnoreCase) ?? false)
+                || string.Equals(e.Database, dbName, StringComparison.OrdinalIgnoreCase)
+                || e.Summary.Contains(dbName, StringComparison.OrdinalIgnoreCase);
+
+            // Poll deadlocks.list with early exit until XE delivers all 10 provoked deadlocks.
             // Allow up to 60 s to accommodate system_health's asynchronous buffer dispatch on quiet CI containers.
-            DeadlockListEntryDto? matchedEntry = null;
+            List<DeadlockListEntryDto> matchedEntries = [];
             DeadlocksListResult? afterList = null;
             var pollWatch = Stopwatch.StartNew();
             while (pollWatch.Elapsed < TimeSpan.FromSeconds(60))
             {
                 afterList = await Call<DeadlocksListResult>("deadlocks.list", new DeadlocksListArgs(Guid.NewGuid().ToString(), info.Id, 25)).ConfigureAwait(false);
-                matchedEntry = afterList.Entries.FirstOrDefault(e =>
-                    (e.VictimApp?.Contains(appMarker, StringComparison.OrdinalIgnoreCase) ?? false)
-                    || string.Equals(e.Database, dbName, StringComparison.OrdinalIgnoreCase)
-                    || e.Summary.Contains(dbName, StringComparison.OrdinalIgnoreCase));
-                if (matchedEntry is not null) break;
+                matchedEntries = afterList.Entries.Where(MatchesScratch).ToList();
+                if (matchedEntries.Count >= targetDeadlocks) break;
                 await Task.Delay(500).ConfigureAwait(false);
             }
-            Console.WriteLine($"Deadlocks live: after provocation deadlocks.list state={afterList?.State} entries={afterList?.Entries.Count ?? 0} source={afterList?.SourceUsed ?? "none"} elapsed={afterList?.ElapsedMs ?? -1} ms (found in {pollWatch.ElapsedMilliseconds} ms)");
-            check(matchedEntry is not null, "Deadlocks live: provoked deadlock appeared in deadlocks.list from system_health");
+
+            // Take a clean timed deadlocks.list measurement with >= 10 real deadlocks present and assert it stays well under ListBudgetMs (15 s).
+            var timedList = await Call<DeadlocksListResult>("deadlocks.list", new DeadlocksListArgs(Guid.NewGuid().ToString(), info.Id, 25)).ConfigureAwait(false);
+            var timedMatched = timedList.Entries.Where(MatchesScratch).ToList();
+            var matchedEntry = timedMatched.FirstOrDefault() ?? matchedEntries.FirstOrDefault();
+            Console.WriteLine($"Deadlocks live (10+ deadlocks): state={timedList.State} entries={timedList.Entries.Count} matched={timedMatched.Count} source={timedList.SourceUsed ?? "none"} truncated={timedList.Truncated ?? false} rbTruncated={timedList.RingBufferTruncated ?? false} elapsed={timedList.ElapsedMs} ms (arrived in {pollWatch.ElapsedMilliseconds} ms)");
+            check(matchedEntries.Count >= targetDeadlocks && timedList.State == "ok",
+                $"Deadlocks live: {matchedEntries.Count}/{targetDeadlocks} provoked deadlocks appeared in deadlocks.list from system_health");
+            check(timedList.ElapsedMs < 10_000,
+                $"Deadlocks live: deadlocks.list with {timedMatched.Count} deadlocks completed in {timedList.ElapsedMs} ms (< 10000 ms, well under 15 s ListBudgetMs)");
 
             if (matchedEntry is not null)
             {

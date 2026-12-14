@@ -12,12 +12,13 @@ internal sealed record DeadlockStatement(
     IReadOnlyList<DeadlockParameter> Parameters);
 
 /// <summary>Constant, parameterized read-only SQL for <c>deadlocks.list</c> and <c>deadlocks.get</c>.
-/// Reads SQL Server's built-in <c>system_health</c> Extended Events session from <c>ring_buffer</c> (using
-/// <c>CROSS APPLY (VALUES (TRY_CAST(... AS xml)))</c> + server-side
-/// <c>OUTER APPLY x.doc.nodes('/RingBufferTarget/event[@name="xml_deadlock_report"]')</c> shredding so normal reads
-/// transfer only deadlock payloads while 4 MB XML truncation falls back to bounded raw-text salvage) and from the
-/// single latest rollover <c>.xel</c> file via <c>sys.fn_xe_file_target_read_file</c> ordered newest-first with
-/// bounded row/character caps, <c>LOCK_TIMEOUT</c>, <c>DEADLOCK_PRIORITY LOW</c>, and <c>OPTION (MAXDOP 1)</c>.</summary>
+/// Reads SQL Server's built-in <c>system_health</c> Extended Events session from <c>ring_buffer</c> (materializing
+/// <c>t.target_data</c> once into a local <c>@doc xml</c> variable via <c>TRY_CAST</c> before server-side
+/// <c>OUTER APPLY @doc.nodes('/RingBufferTarget/event[@name="xml_deadlock_report"]')</c> shredding so SQL Server
+/// never re-casts or re-shreds the 4 MB XML per row, while invalid-XML truncation falls back to bounded raw-text
+/// salvage) and from the single latest rollover <c>.xel</c> file via <c>sys.fn_xe_file_target_read_file</c> ordered
+/// newest-first with bounded row/character caps, <c>LOCK_TIMEOUT</c>, <c>DEADLOCK_PRIORITY LOW</c>, and
+/// <c>OPTION (MAXDOP 1)</c>.</summary>
 internal static partial class DeadlockSql
 {
     public const string ListMethod = "deadlocks.list";
@@ -30,26 +31,37 @@ internal static partial class DeadlockSql
     private static DeadlockParameter BigInt(string name) => new(name, SqlDbType.BigInt);
     private static DeadlockParameter NVarChar(string name, int size) => new(name, SqlDbType.NVarChar, size);
 
-    /// <summary>Shreds <c>xml_deadlock_report</c> events from <c>system_health</c>'s <c>ring_buffer</c> target on the
-    /// server via <c>TRY_CAST</c> + <c>OUTER APPLY x.doc.nodes(...)</c>, ordered newest-first up to <c>@row_cap</c>.
-    /// Preserves a single row when 0 deadlocks exist or when invalid-XML truncation makes <c>TRY_CAST</c> return NULL
+    /// <summary>Materializes <c>system_health</c>'s <c>ring_buffer</c> XML once into a local <c>@doc xml</c> variable
+    /// via <c>TRY_CAST</c> and shreds <c>xml_deadlock_report</c> events via <c>OUTER APPLY @doc.nodes(...)</c>, ordered
+    /// newest-first up to <c>@row_cap</c>. Returns 0 rows when <c>system_health</c> has no <c>ring_buffer</c> target,
+    /// preserves a single row when 0 deadlocks exist or when invalid-XML truncation makes <c>TRY_CAST</c> return NULL
     /// (<c>was_truncated = 1</c> with bounded <c>raw_target_data</c> for linear salvage), and reports
     /// <c>output_truncated = 1</c> when SQL Server returns valid XML marked <c>truncated="1"</c> (which omits the
     /// newest ring-buffer events).</summary>
     public static readonly DeadlockStatement RingBuffer = new(
         "ringBuffer",
         Prologue
-        + "SELECT TOP (@row_cap)\n"
-        + "       LEFT(CONVERT(nvarchar(max), e.node.query('.')), @max_chars) AS event_xml,\n"
-        + "       CONVERT(bit, CASE WHEN x.doc IS NULL AND t.target_data IS NOT NULL THEN 1 ELSE 0 END) AS was_truncated,\n"
-        + "       CASE WHEN x.doc IS NULL THEN LEFT(t.target_data, @max_chars) END AS raw_target_data,\n"
-        + "       CONVERT(bit, ISNULL(x.doc.value('(/RingBufferTarget/@truncated)[1]', 'int'), 0)) AS output_truncated\n"
+        + "DECLARE @raw nvarchar(max), @doc xml, @found bit = 0, @was_truncated bit = 0, @output_truncated bit = 0;\n"
+        + "SELECT TOP (1)\n"
+        + "       @raw = t.target_data,\n"
+        + "       @found = 1\n"
         + "FROM sys.dm_xe_sessions AS s\n"
         + "JOIN sys.dm_xe_session_targets AS t ON t.event_session_address = s.address\n"
-        + "CROSS APPLY (VALUES (TRY_CAST(t.target_data AS xml))) AS x(doc)\n"
-        + "OUTER APPLY x.doc.nodes('/RingBufferTarget/event[@name=\"xml_deadlock_report\"]') AS e(node)\n"
         + "WHERE s.name = N'system_health'\n"
         + "  AND t.target_name = N'ring_buffer'\n"
+        + "OPTION (MAXDOP 1);\n"
+        + "SET @doc = TRY_CAST(@raw AS xml);\n"
+        + "SET @was_truncated = CONVERT(bit, CASE WHEN @doc IS NULL AND @raw IS NOT NULL THEN 1 ELSE 0 END);\n"
+        + "SET @raw = CASE WHEN @doc IS NULL THEN LEFT(@raw, @max_chars) END;\n"
+        + "SET @output_truncated = CONVERT(bit, ISNULL(@doc.value('(/RingBufferTarget/@truncated)[1]', 'int'), 0));\n"
+        + "SELECT TOP (@row_cap)\n"
+        + "       LEFT(CONVERT(nvarchar(max), e.node.query('.')), @max_chars) AS event_xml,\n"
+        + "       @was_truncated AS was_truncated,\n"
+        + "       @raw AS raw_target_data,\n"
+        + "       @output_truncated AS output_truncated\n"
+        + "FROM (VALUES (1)) AS v(one)\n"
+        + "OUTER APPLY @doc.nodes('/RingBufferTarget/event[@name=\"xml_deadlock_report\"]') AS e(node)\n"
+        + "WHERE @found = 1\n"
         + "ORDER BY e.node.value('(@timestamp)[1]', 'nvarchar(64)') DESC\n"
         + "OPTION (MAXDOP 1);",
         ["event_xml", "was_truncated", "raw_target_data", "output_truncated"],
@@ -127,13 +139,29 @@ internal static partial class DeadlockSql
     [GeneratedRegex(@"(?<!TRY_)CAST\s*\([^)]*\bAS\s+xml\b", RegexOptions.IgnoreCase)]
     private static partial Regex UnsafeXmlCast();
 
+    [GeneratedRegex(@"\bTRY_CAST\s*\([^)]*\bAS\s+xml\b[^;]*\.nodes\s*\(", RegexOptions.IgnoreCase)]
+    private static partial Regex InlineXmlCastNodes();
+
+    [GeneratedRegex(@"\bAPPLY\s*\(\s*VALUES\s*\([^)]*\bTRY_CAST\s*\([^)]*\bAS\s+xml\b", RegexOptions.IgnoreCase)]
+    private static partial Regex InlineApplyXmlCast();
+
+    [GeneratedRegex(@"(?<receiver>(?:@[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*|\)))\s*\.nodes\s*\(", RegexOptions.IgnoreCase)]
+    private static partial Regex NodesReceiver();
+
+    [GeneratedRegex(@"\bDECLARE\s+([^;]+);", RegexOptions.IgnoreCase)]
+    private static partial Regex DeclareBlock();
+
+    [GeneratedRegex(@"(@[A-Za-z_][A-Za-z0-9_]*)\s+(?:xml|bit|int|bigint|smallint|tinyint|nvarchar|varchar|nchar|char|varbinary)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex DeclaredLocalVariable();
+
     [GeneratedRegex(@"@[A-Za-z_][A-Za-z0-9_]*")]
     private static partial Regex ParameterUsage();
 
     [GeneratedRegex(@"N?'(?:''|[^'])*'")]
     private static partial Regex SqlStringLiteral();
 
-    /// <summary>Offline lint enforcing constant read-only safety, MAXDOP 1, LOCK_TIMEOUT, TRY_CAST safety, and no wildcard .xel literals.</summary>
+    /// <summary>Offline lint enforcing constant read-only safety, MAXDOP 1, LOCK_TIMEOUT, TRY_CAST safety, materialized
+    /// local XML variables before <c>.nodes()</c>, and no wildcard <c>.xel</c> literals.</summary>
     public static List<string> Lint(DeadlockStatement statement)
     {
         var problems = new List<string>();
@@ -154,10 +182,34 @@ internal static partial class DeadlockSql
 
         var declared = statement.Parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
         var textWithoutStrings = SqlStringLiteral().Replace(statement.Text, "''");
+
+        var localVars = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match block in DeclareBlock().Matches(textWithoutStrings))
+        {
+            foreach (Match local in DeclaredLocalVariable().Matches(block.Groups[1].Value))
+                localVars.Add(local.Groups[1].Value);
+        }
+
+        if (InlineXmlCastNodes().IsMatch(textWithoutStrings) || InlineApplyXmlCast().IsMatch(textWithoutStrings))
+            problems.Add($"{statement.Id}: must materialize TRY_CAST(... AS xml) into a local @var before calling .nodes().");
+        foreach (Match nodesMatch in NodesReceiver().Matches(textWithoutStrings))
+        {
+            var receiver = nodesMatch.Groups["receiver"].Value;
+            if (!localVars.Contains(receiver))
+                problems.Add($"{statement.Id}: .nodes() must shred a locally declared @xml variable, not inline expression '{receiver}'.");
+        }
+
+        foreach (var local in localVars)
+        {
+            if (declared.Contains(local))
+                problems.Add($"{statement.Id}: local variable {local} shadows declared parameter.");
+        }
+
         var used = ParameterUsage().Matches(textWithoutStrings).Select(m => m.Value).ToHashSet(StringComparer.Ordinal);
         foreach (var name in used)
         {
-            if (!declared.Contains(name)) problems.Add($"{statement.Id}: undeclared parameter {name}.");
+            if (!declared.Contains(name) && !localVars.Contains(name))
+                problems.Add($"{statement.Id}: undeclared parameter {name}.");
         }
         foreach (var name in declared)
         {

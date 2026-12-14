@@ -2,6 +2,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Application } from 'pixi.js'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -768,6 +769,7 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
     expect(edges).toHaveLength(deadlockLimits.maxEdges)
 
     const graph = { victimIds: ['proc0'], processes, resources, edges, notices: [] }
+    const initSpy = vi.spyOn(Application.prototype, 'init').mockImplementation(() => new Promise(() => {}))
     const fixture = workbenchFixture()
     const container = document.createElement('div')
     document.body.append(container)
@@ -785,8 +787,88 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
       const renderMs = performance.now() - t0
       const rows = container.querySelectorAll('.deadlock-matrix tbody tr')
       expect(rows).toHaveLength(deadlockLimits.maxEdges)
-      console.log(`Lock Matrix React render (happy-dom, 2,048 rows): ${renderMs.toFixed(1)} ms`)
+
+      // Wheel zoom updates only ZoomButton via its external store subscriber (zero DeadlockViewer/LockMatrix render).
+      const host = container.querySelector<HTMLDivElement>('.deadlock-canvas-host')!
+      const zoomBtn = container.querySelector<HTMLButtonElement>('.deadlock-zoom-btn')!
+      const tZoom = performance.now()
+      await act(async () => {
+        host.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, clientX: 100, clientY: 100, bubbles: true }))
+      })
+      const zoomMs = performance.now() - tZoom
+      expect(zoomBtn.textContent).toBe('112%')
+
+      // Selecting another node updates only the affected memoized chips and Lock Matrix row attributes.
+      const nodeChips = container.querySelectorAll<HTMLButtonElement>('[role="option"]')
+      expect(nodeChips).toHaveLength(deadlockLimits.maxProcesses + deadlockLimits.maxResources)
+      const tSelect = performance.now()
+      await act(async () => { nodeChips[1].click() })
+      const selectMs = performance.now() - tSelect
+      expect(nodeChips[1].getAttribute('aria-selected')).toBe('true')
+      expect(container.querySelectorAll('.deadlock-matrix tbody tr[data-selected]').length).toBeGreaterThan(0)
+      console.log(`Lock Matrix React render (happy-dom, 2,048 rows): initial=${renderMs.toFixed(1)} ms, wheelZoom=${zoomMs.toFixed(1)} ms, selection=${selectMs.toFixed(1)} ms`)
     } finally {
+      initSpy.mockRestore()
+      await act(async () => { root.unmount() })
+      container.remove()
+      fixture.dispose()
+    }
+  })
+
+  it('updates the zoom indicator through its subscriber on wheel zoom and reset without tearing down LockMatrix', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const parsed = parseDeadlockXml(sampleDeadlockXml)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+
+    // Keep PixiCanvasHost from failing WebGL init in happy-dom so DeadlockCanvas stays mounted for wheel/zoom events.
+    const initSpy = vi.spyOn(Application.prototype, 'init').mockImplementation(() => new Promise(() => {}))
+    const origSetCamera = DeadlockCanvas.prototype.setCamera
+    let cameraCalls = 0
+    const setCameraSpy = vi.spyOn(DeadlockCanvas.prototype, 'setCamera').mockImplementation(function (this: DeadlockCanvas, cam) {
+      cameraCalls++
+      origSetCamera.call(this, cam)
+    })
+
+    const fixture = workbenchFixture()
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: fixture as unknown as Workbench,
+          children: createElement(DeadlockViewer, { graph: parsed.graph })
+        }))
+      })
+      const matrixTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Lock Matrix'))!
+      await act(async () => { matrixTab.click() })
+      const matrixEl = container.querySelector('.deadlock-matrix')!
+      expect(matrixEl).not.toBeNull()
+
+      const zoomBtn = container.querySelector<HTMLButtonElement>('.deadlock-zoom-btn')!
+      expect(zoomBtn.textContent).toBe('100%')
+
+      const host = container.querySelector<HTMLDivElement>('.deadlock-canvas-host')
+      expect(host).not.toBeNull()
+      await act(async () => {
+        host!.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, clientX: 100, clientY: 100, bubbles: true }))
+      })
+      expect(cameraCalls).toBe(1)
+      expect(zoomBtn.textContent).toBe('112%')
+
+      await act(async () => {
+        host!.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, clientX: 100, clientY: 100, bubbles: true }))
+      })
+      expect(cameraCalls).toBe(2)
+      expect(zoomBtn.textContent).toBe('125%')
+
+      await act(async () => { zoomBtn.click() })
+      expect(zoomBtn.textContent).toBe('100%')
+      expect(container.querySelector('.deadlock-matrix')).toBe(matrixEl)
+    } finally {
+      setCameraSpy.mockRestore()
+      initSpy.mockRestore()
       await act(async () => { root.unmount() })
       container.remove()
       fixture.dispose()

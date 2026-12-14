@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
 import { formatDeadlockSummary, resourceKindLabel } from '../../../shared/deadlocks/parser'
 import type { DeadlockGraph, DeadlockProcess, DeadlockResource } from '../../../shared/deadlocks/schema'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
@@ -29,6 +29,36 @@ function formatProcessTitle(proc: DeadlockProcess): string {
   return proc.spid !== undefined ? `SPID ${proc.spid}` : proc.id
 }
 
+class ZoomStore {
+  private scale = 1
+  private readonly listeners = new Set<() => void>()
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+  readonly getSnapshot = () => this.scale
+  set(scale: number): void {
+    if (this.scale === scale) return
+    this.scale = scale
+    for (const listener of this.listeners) listener()
+  }
+}
+
+const ZoomButton = memo(function ZoomButton({
+  store,
+  disabled,
+  onReset
+}: {
+  readonly store: ZoomStore
+  readonly disabled: boolean
+  readonly onReset: () => void
+}) {
+  const scale = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  return <button type="button" className="deadlock-zoom-btn" aria-label="Reset zoom to 100%" title="Reset zoom to 100%" disabled={disabled} onClick={onReset}>
+    {formatZoom(scale)}
+  </button>
+})
+
 export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpenXml, onSaveXdl }: DeadlockViewerProps) {
   const workbench = useOptionalWorkbench()
   const themeService = workbench?.theme
@@ -52,7 +82,6 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
 
   const [selectedId, setSelectedId] = useState<string>(defaultSelected)
   const [inspectorTab, setInspectorTab] = useState<'details' | 'matrix'>('details')
-  const [zoom, setZoom] = useState<number>(1)
   const [webglFailed, setWebglFailed] = useState(false)
   const [noticesOpen, setNoticesOpen] = useState(false)
   const isEmpty = graph.processes.length === 0 && graph.resources.length === 0
@@ -65,6 +94,10 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
       return defaultSelected
     })
   }, [graph, defaultSelected])
+
+  const zoomStoreRef = useRef<ZoomStore | null>(null)
+  if (!zoomStoreRef.current) zoomStoreRef.current = new ZoomStore()
+  const zoomStore = zoomStoreRef.current
 
   const canvasHostRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<DeadlockCanvas | null>(null)
@@ -91,7 +124,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
       colors: themeColorsRef.current,
       selectedId: canvasSelectedRef.current,
       select: id => setSelectedId(id),
-      cameraChanged: cam => setZoom(cam.scale),
+      cameraChanged: cam => zoomStore.set(cam.scale),
       failed: () => setWebglFailed(true)
     })
     canvasRef.current = canvas
@@ -101,7 +134,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
       if (canvasRef.current === canvas) canvasRef.current = null
       mountedGraphRef.current = null
     }
-  }, [webglFailed, isEmpty])
+  }, [webglFailed, isEmpty, zoomStore])
 
   useEffect(() => {
     if (!canvasRef.current || mountedGraphRef.current === graph) return
@@ -126,13 +159,23 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
     canvasRef.current?.select(id, true)
   }, [])
 
+  const registerOptionRef = useCallback((id: string, el: HTMLButtonElement | null) => {
+    if (el) optionRefs.current.set(id, el)
+    else optionRefs.current.delete(id)
+  }, [])
+
+  const handleZoomOut = useCallback(() => { canvasRef.current?.zoom(1 / 1.2) }, [])
+  const handleZoomReset = useCallback(() => { canvasRef.current?.actualSize() }, [])
+  const handleZoomIn = useCallback(() => { canvasRef.current?.zoom(1.2) }, [])
+  const handleFit = useCallback(() => { canvasRef.current?.fit() }, [])
+
   const selectableIds = useMemo(
     () => [...graph.processes.map(p => p.id), ...graph.resources.map(r => r.id)],
     [graph.processes, graph.resources]
   )
   const handleNodeListKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
     if (!selectableIds.length) return
-    const index = selectableIds.indexOf(selectedId)
+    const index = selectableIds.indexOf(canvasSelectedRef.current)
     let next: number | undefined
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1 + selectableIds.length) % selectableIds.length
     else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + selectableIds.length) % selectableIds.length
@@ -143,7 +186,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
     const nextId = selectableIds[next]
     selectAndReveal(nextId)
     optionRefs.current.get(nextId)?.focus()
-  }, [selectableIds, selectedId, selectAndReveal])
+  }, [selectableIds, selectAndReveal])
 
   const copyText = useCallback(async (text: string, label: string) => {
     try {
@@ -154,6 +197,10 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
       workbench?.notifications.notify({ severity: 'warning', message: `Could not copy ${label.toLowerCase()}.` })
     }
   }, [workbench])
+
+  const handleCopySql = useCallback((sql: string) => {
+    void copyText(sql, 'SQL input buffer')
+  }, [copyText])
 
   const handleCopySummary = useCallback(() => {
     void copyText(formatDeadlockSummary(graph, timestampUtc), 'Deadlock graph summary')
@@ -175,16 +222,14 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   return <div className="deadlock-viewer" data-deadlock-viewer="">
     <div className="deadlock-toolbar" role="toolbar" aria-label="Deadlock graph controls">
       <div className="deadlock-toolbar-group">
-        <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={webglFailed} onClick={() => canvasRef.current?.zoom(1 / 1.2)}>
+        <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={webglFailed} onClick={handleZoomOut}>
           <Icon name="zoom-out" />
         </button>
-        <button type="button" className="deadlock-zoom-btn" aria-label="Reset zoom to 100%" title="Reset zoom to 100%" disabled={webglFailed} onClick={() => canvasRef.current?.actualSize()}>
-          {formatZoom(zoom)}
-        </button>
-        <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={webglFailed} onClick={() => canvasRef.current?.zoom(1.2)}>
+        <ZoomButton store={zoomStore} disabled={webglFailed} onReset={handleZoomReset} />
+        <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={webglFailed} onClick={handleZoomIn}>
           <Icon name="zoom-in" />
         </button>
-        <button type="button" className="deadlock-tool-btn" title="Fit graph to view" disabled={webglFailed} onClick={() => canvasRef.current?.fit()}>
+        <button type="button" className="deadlock-tool-btn" title="Fit graph to view" disabled={webglFailed} onClick={handleFit}>
           <Icon name="screen-full" /><span>Fit</span>
         </button>
       </div>
@@ -230,76 +275,22 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
 
     <div className="deadlock-workspace">
       <div className="deadlock-canvas-pane">
-        <div className="deadlock-node-strip" role="listbox" aria-label="Deadlock graph nodes" onKeyDown={handleNodeListKeyDown}>
-          {graph.processes.map((proc, index) => {
-            const active = selectedId ? selectedId === proc.id : index === 0
-            return <button
-              key={proc.id}
-              ref={el => { if (el) optionRefs.current.set(proc.id, el); else optionRefs.current.delete(proc.id) }}
-              type="button"
-              role="option"
-              tabIndex={active ? 0 : -1}
-              aria-selected={selectedId === proc.id}
-              className="deadlock-node-chip"
-              data-kind="process"
-              data-victim={proc.isVictim ? '' : undefined}
-              onClick={() => selectAndReveal(proc.id)}>
-              <span className="deadlock-node-chip-label">{formatProcessTitle(proc)}</span>
-              {proc.isVictim && <span className="deadlock-victim-tag">VICTIM</span>}
-            </button>
-          })}
-          {graph.resources.map((res, index) => {
-            const active = selectedId ? selectedId === res.id : graph.processes.length === 0 && index === 0
-            return <button
-              key={res.id}
-              ref={el => { if (el) optionRefs.current.set(res.id, el); else optionRefs.current.delete(res.id) }}
-              type="button"
-              role="option"
-              tabIndex={active ? 0 : -1}
-              aria-selected={selectedId === res.id}
-              className="deadlock-node-chip"
-              data-kind="resource"
-              onClick={() => selectAndReveal(res.id)}>
-              <span className="deadlock-node-chip-label">{res.displayName}</span>
-            </button>
-          })}
-        </div>
+        <DeadlockNodeStrip
+          processes={graph.processes}
+          resources={graph.resources}
+          selectedId={selectedId}
+          onSelect={selectAndReveal}
+          onKeyDown={handleNodeListKeyDown}
+          registerRef={registerOptionRef}
+        />
 
         {webglFailed ? (
-          <div className="deadlock-fallback" role="region" aria-label="Deadlock graph fallback view">
-            <div className="deadlock-fallback-grid">
-              {graph.processes.map(proc => (
-                <button
-                  key={proc.id}
-                  type="button"
-                  className="deadlock-fallback-card"
-                  data-selected={selectedId === proc.id ? '' : undefined}
-                  data-victim={proc.isVictim ? '' : undefined}
-                  onClick={() => setSelectedId(proc.id)}>
-                  <div className="deadlock-fallback-head">
-                    <strong>{formatProcessTitle(proc)}</strong>
-                    <StatusPill tone={proc.isVictim ? 'critical' : 'info'} size="small" icon={null} label={proc.isVictim ? 'VICTIM' : 'SURVIVOR'} />
-                  </div>
-                  <div className="deadlock-fallback-meta">{[proc.loginName, proc.hostName, proc.clientApp].filter(Boolean).join(' · ')}</div>
-                </button>
-              ))}
-              {graph.resources.map(res => (
-                <button
-                  key={res.id}
-                  type="button"
-                  className="deadlock-fallback-card"
-                  data-kind="resource"
-                  data-selected={selectedId === res.id ? '' : undefined}
-                  onClick={() => setSelectedId(res.id)}>
-                  <div className="deadlock-fallback-head">
-                    <strong>{res.displayName}</strong>
-                    <StatusPill tone="neutral" size="small" icon={null} label={resourceKindLabel(res.kind, res.rawKind)} />
-                  </div>
-                  {res.detail && <div className="deadlock-fallback-meta">{res.detail}</div>}
-                </button>
-              ))}
-            </div>
-          </div>
+          <DeadlockFallbackGrid
+            processes={graph.processes}
+            resources={graph.resources}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+          />
         ) : (
           <div className="deadlock-canvas-host" ref={canvasHostRef} data-deadlock-canvas="" aria-label="Deadlock graph canvas" />
         )}
@@ -328,7 +319,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
                 graph={graph}
                 resById={resById}
                 onSelectResource={selectAndReveal}
-                onCopySql={sql => void copyText(sql, 'SQL input buffer')}
+                onCopySql={handleCopySql}
               />
             ) : selectedResource ? (
               <ResourceInspector
@@ -515,7 +506,221 @@ function ResourceInspector({
   </div>
 }
 
-function LockMatrix({
+const NodeChip = memo(function NodeChip({
+  id,
+  label,
+  kind,
+  isVictim,
+  selected,
+  active,
+  onSelect,
+  registerRef
+}: {
+  readonly id: string
+  readonly label: string
+  readonly kind: 'process' | 'resource'
+  readonly isVictim?: boolean
+  readonly selected: boolean
+  readonly active: boolean
+  readonly onSelect: (id: string) => void
+  readonly registerRef: (id: string, el: HTMLButtonElement | null) => void
+}) {
+  const handleClick = useCallback(() => onSelect(id), [onSelect, id])
+  const setRef = useCallback((el: HTMLButtonElement | null) => registerRef(id, el), [registerRef, id])
+  return <button
+    ref={setRef}
+    type="button"
+    role="option"
+    tabIndex={active ? 0 : -1}
+    aria-selected={selected}
+    className="deadlock-node-chip"
+    data-kind={kind}
+    data-victim={isVictim ? '' : undefined}
+    onClick={handleClick}>
+    <span className="deadlock-node-chip-label">{label}</span>
+    {isVictim && <span className="deadlock-victim-tag">VICTIM</span>}
+  </button>
+})
+
+const DeadlockNodeStrip = memo(function DeadlockNodeStrip({
+  processes,
+  resources,
+  selectedId,
+  onSelect,
+  onKeyDown,
+  registerRef
+}: {
+  readonly processes: readonly DeadlockProcess[]
+  readonly resources: readonly DeadlockResource[]
+  readonly selectedId: string
+  readonly onSelect: (id: string) => void
+  readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void
+  readonly registerRef: (id: string, el: HTMLButtonElement | null) => void
+}) {
+  return <div className="deadlock-node-strip" role="listbox" aria-label="Deadlock graph nodes" onKeyDown={onKeyDown}>
+    {processes.map((proc, index) => (
+      <NodeChip
+        key={proc.id}
+        id={proc.id}
+        label={formatProcessTitle(proc)}
+        kind="process"
+        isVictim={proc.isVictim}
+        selected={selectedId === proc.id}
+        active={selectedId ? selectedId === proc.id : index === 0}
+        onSelect={onSelect}
+        registerRef={registerRef}
+      />
+    ))}
+    {resources.map((res, index) => (
+      <NodeChip
+        key={res.id}
+        id={res.id}
+        label={res.displayName}
+        kind="resource"
+        selected={selectedId === res.id}
+        active={selectedId ? selectedId === res.id : processes.length === 0 && index === 0}
+        onSelect={onSelect}
+        registerRef={registerRef}
+      />
+    ))}
+  </div>
+})
+
+const FallbackProcessCard = memo(function FallbackProcessCard({
+  proc,
+  selected,
+  onSelect
+}: {
+  readonly proc: DeadlockProcess
+  readonly selected: boolean
+  readonly onSelect: (id: string) => void
+}) {
+  const handleClick = useCallback(() => onSelect(proc.id), [onSelect, proc.id])
+  return <button
+    type="button"
+    className="deadlock-fallback-card"
+    data-selected={selected ? '' : undefined}
+    data-victim={proc.isVictim ? '' : undefined}
+    onClick={handleClick}>
+    <div className="deadlock-fallback-head">
+      <strong>{formatProcessTitle(proc)}</strong>
+      <StatusPill tone={proc.isVictim ? 'critical' : 'info'} size="small" icon={null} label={proc.isVictim ? 'VICTIM' : 'SURVIVOR'} />
+    </div>
+    <div className="deadlock-fallback-meta">{[proc.loginName, proc.hostName, proc.clientApp].filter(Boolean).join(' · ')}</div>
+  </button>
+})
+
+const FallbackResourceCard = memo(function FallbackResourceCard({
+  res,
+  selected,
+  onSelect
+}: {
+  readonly res: DeadlockResource
+  readonly selected: boolean
+  readonly onSelect: (id: string) => void
+}) {
+  const handleClick = useCallback(() => onSelect(res.id), [onSelect, res.id])
+  return <button
+    type="button"
+    className="deadlock-fallback-card"
+    data-kind="resource"
+    data-selected={selected ? '' : undefined}
+    onClick={handleClick}>
+    <div className="deadlock-fallback-head">
+      <strong>{res.displayName}</strong>
+      <StatusPill tone="neutral" size="small" icon={null} label={resourceKindLabel(res.kind, res.rawKind)} />
+    </div>
+    {res.detail && <div className="deadlock-fallback-meta">{res.detail}</div>}
+  </button>
+})
+
+const DeadlockFallbackGrid = memo(function DeadlockFallbackGrid({
+  processes,
+  resources,
+  selectedId,
+  onSelect
+}: {
+  readonly processes: readonly DeadlockProcess[]
+  readonly resources: readonly DeadlockResource[]
+  readonly selectedId: string
+  readonly onSelect: (id: string) => void
+}) {
+  return <div className="deadlock-fallback" role="region" aria-label="Deadlock graph fallback view">
+    <div className="deadlock-fallback-grid">
+      {processes.map(proc => (
+        <FallbackProcessCard key={proc.id} proc={proc} selected={selectedId === proc.id} onSelect={onSelect} />
+      ))}
+      {resources.map(res => (
+        <FallbackResourceCard key={res.id} res={res} selected={selectedId === res.id} onSelect={onSelect} />
+      ))}
+    </div>
+  </div>
+})
+
+interface LockMatrixRowModel {
+  readonly id: string
+  readonly kind: 'owner' | 'waiter'
+  readonly mode: string
+  readonly processId: string
+  readonly resourceId: string
+  readonly procTitle: string
+  readonly procIsVictim: boolean
+  readonly resName: string
+}
+
+const LockMatrixRow = memo(function LockMatrixRow({
+  row,
+  onSelect
+}: {
+  readonly row: LockMatrixRowModel
+  readonly onSelect: (id: string) => void
+}) {
+  const selectProcess = useCallback(() => onSelect(row.processId), [onSelect, row.processId])
+  const selectProcessBtn = useCallback((e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    onSelect(row.processId)
+  }, [onSelect, row.processId])
+  const selectResourceBtn = useCallback((e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation()
+    onSelect(row.resourceId)
+  }, [onSelect, row.resourceId])
+
+  return <tr onClick={selectProcess}>
+    <td>
+      <button type="button" className="deadlock-matrix-link" onClick={selectProcessBtn}>
+        {row.procTitle}
+        {row.procIsVictim && <span className="deadlock-victim-tag">VICTIM</span>}
+      </button>
+    </td>
+    <td>
+      <StatusPill tone={row.kind === 'waiter' ? 'warning' : 'info'} size="small" icon={null} label={row.kind === 'waiter' ? 'Waiter' : 'Owner'} />
+    </td>
+    <td className="deadlock-mode-cell">{row.mode}</td>
+    <td>
+      <button type="button" className="deadlock-matrix-link" onClick={selectResourceBtn}>
+        {row.resName}
+      </button>
+    </td>
+  </tr>
+})
+
+const LockMatrixBody = memo(function LockMatrixBody({
+  rows,
+  onSelect,
+  tbodyRef
+}: {
+  readonly rows: readonly LockMatrixRowModel[]
+  readonly onSelect: (id: string) => void
+  readonly tbodyRef: RefObject<HTMLTableSectionElement | null>
+}) {
+  return <tbody ref={tbodyRef}>
+    {rows.map(row => (
+      <LockMatrixRow key={row.id} row={row} onSelect={onSelect} />
+    ))}
+  </tbody>
+})
+
+const LockMatrix = memo(function LockMatrix({
   graph,
   procById,
   resById,
@@ -528,7 +733,52 @@ function LockMatrix({
   readonly selectedId: string
   readonly onSelect: (id: string) => void
 }) {
-  if (graph.edges.length === 0) {
+  const tbodyRef = useRef<HTMLTableSectionElement | null>(null)
+  const activeIndicesRef = useRef<readonly number[]>([])
+
+  const { rows, rowsByNodeId } = useMemo(() => {
+    const built: LockMatrixRowModel[] = []
+    const byNode = new Map<string, number[]>()
+    const addIndex = (nodeId: string, index: number) => {
+      const list = byNode.get(nodeId)
+      if (list) list.push(index)
+      else byNode.set(nodeId, [index])
+    }
+    for (let i = 0; i < graph.edges.length; i++) {
+      const edge = graph.edges[i]
+      const proc = procById.get(edge.processId)
+      const res = resById.get(edge.resourceId)
+      built.push({
+        id: edge.id,
+        kind: edge.kind,
+        mode: edge.mode,
+        processId: edge.processId,
+        resourceId: edge.resourceId,
+        procTitle: proc ? formatProcessTitle(proc) : edge.processId,
+        procIsVictim: proc?.isVictim ?? false,
+        resName: res?.displayName ?? edge.resourceId
+      })
+      addIndex(edge.processId, i)
+      if (edge.resourceId !== edge.processId) addIndex(edge.resourceId, i)
+    }
+    return { rows: built, rowsByNodeId: byNode }
+  }, [graph.edges, procById, resById])
+
+  useLayoutEffect(() => {
+    const tbody = tbodyRef.current
+    if (!tbody) return
+    const children = tbody.children
+    for (const idx of activeIndicesRef.current) {
+      children[idx]?.removeAttribute('data-selected')
+    }
+    const next = selectedId ? (rowsByNodeId.get(selectedId) ?? []) : []
+    for (const idx of next) {
+      children[idx]?.setAttribute('data-selected', '')
+    }
+    activeIndicesRef.current = next
+  }, [rows, rowsByNodeId, selectedId])
+
+  if (rows.length === 0) {
     return <EmptyState icon="lock" title="No lock edges" detail="No owner or waiter lock relationships were recorded in this deadlock graph." />
   }
   return <div className="deadlock-matrix-wrap">
@@ -541,30 +791,7 @@ function LockMatrix({
           <th>Resource</th>
         </tr>
       </thead>
-      <tbody>
-        {graph.edges.map(edge => {
-          const proc = procById.get(edge.processId)
-          const res = resById.get(edge.resourceId)
-          const active = selectedId === edge.processId || selectedId === edge.resourceId
-          return <tr key={edge.id} data-selected={active ? '' : undefined} onClick={() => onSelect(edge.processId)}>
-            <td>
-              <button type="button" className="deadlock-matrix-link" onClick={e => { e.stopPropagation(); onSelect(edge.processId) }}>
-                {proc ? formatProcessTitle(proc) : edge.processId}
-                {proc?.isVictim && <span className="deadlock-victim-tag">VICTIM</span>}
-              </button>
-            </td>
-            <td>
-              <StatusPill tone={edge.kind === 'waiter' ? 'warning' : 'info'} size="small" icon={null} label={edge.kind === 'waiter' ? 'Waiter' : 'Owner'} />
-            </td>
-            <td className="deadlock-mode-cell">{edge.mode}</td>
-            <td>
-              <button type="button" className="deadlock-matrix-link" onClick={e => { e.stopPropagation(); onSelect(edge.resourceId) }}>
-                {res?.displayName ?? edge.resourceId}
-              </button>
-            </td>
-          </tr>
-        })}
-      </tbody>
+      <LockMatrixBody rows={rows} onSelect={onSelect} tbodyRef={tbodyRef} />
     </table>
   </div>
-}
+})

@@ -378,6 +378,101 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     container.remove()
     fixture.dispose()
   })
+
+  it('uses info tone when a filled ring_buffer is cleanly supplemented by .xel and warning tone only when coverage is lost', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture()
+    const connId = '55555555-5555-4555-8555-555555555555'
+    fixture.connect(connectionInfo(connId))
+
+    const responses: DeadlocksListResult[] = [
+      // 1. ring_buffer truncated="1" cleanly supplemented from .xel with no cap/error -> info tone ("Ring Buffer Supplemented")
+      {
+        state: 'ok',
+        entries: [sampleEntry],
+        sourceUsed: 'both',
+        ringBufferTruncated: true,
+        note: 'The system_health ring_buffer hit SQL Server\'s output cap (truncated="1"), omitting its newest events; results were supplemented from the latest .xel rollover file.',
+        elapsedMs: 12
+      },
+      // 2. ring_buffer truncated="1" with .xel unavailable/timed out (ring_buffer only) -> warning tone ("Ring Buffer Truncated")
+      {
+        state: 'ok',
+        entries: [sampleEntry],
+        sourceUsed: 'ring_buffer',
+        ringBufferTruncated: true,
+        truncated: true,
+        note: 'The system_health ring_buffer hit SQL Server\'s output cap (truncated="1"), so the newest ring_buffer events were left out. The system_health event_file target could not be read within the time budget; showing ring_buffer results.',
+        elapsedMs: 13000
+      },
+      // 3. ring_buffer truncated="1" supplemented from .xel, but hit a cap (truncated: true) -> warning tone ("Ring Buffer Truncated")
+      {
+        state: 'ok',
+        entries: [sampleEntry],
+        sourceUsed: 'both',
+        ringBufferTruncated: true,
+        truncated: true,
+        note: 'The system_health ring_buffer hit SQL Server\'s output cap (truncated="1"), omitting its newest events; results were supplemented from the latest .xel rollover file. Stopped reading additional deadlock events after reaching the 16 Mi-character per-refresh read budget.',
+        elapsedMs: 25
+      },
+      // 4. non-truncated ring_buffer, but .xel timed out (ring_buffer only + truncated) -> warning tone ("Partial Results")
+      {
+        state: 'ok',
+        entries: [sampleEntry],
+        sourceUsed: 'ring_buffer',
+        truncated: true,
+        note: 'The system_health event_file target could not be read within the time budget; showing ring_buffer results.',
+        elapsedMs: 13000
+      }
+    ]
+    let idx = 0
+    vi.spyOn(fixture.api, 'deadlocksList').mockImplementation(async () => ({ ok: true, value: responses[idx++] }))
+    vi.spyOn(fixture.api, 'deadlocksGet').mockResolvedValue({
+      ok: true,
+      value: {
+        state: 'present',
+        deadlockId: sampleEntry.id,
+        timestampUtc: sampleEntry.timestampUtc,
+        source: 'ring_buffer',
+        xml: sampleDeadlockXml,
+        xmlBytes: sampleDeadlockXml.length,
+        elapsedMs: 1
+      }
+    })
+
+    const tabId = fixture.deadlocks.open(connId)
+    await flushMicrotasks()
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(RecentDeadlocksDocument, { documentId: tabId })
+      }))
+    })
+
+    const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Deadlock collection note"]')!
+    expect(chip().dataset.tone).toBe('info')
+    expect(chip().textContent).toContain('Ring Buffer Supplemented')
+
+    await act(async () => { await fixture.deadlocks.refresh(tabId) })
+    expect(chip().dataset.tone).toBe('warning')
+    expect(chip().textContent).toContain('Ring Buffer Truncated')
+
+    await act(async () => { await fixture.deadlocks.refresh(tabId) })
+    expect(chip().dataset.tone).toBe('warning')
+    expect(chip().textContent).toContain('Ring Buffer Truncated')
+
+    await act(async () => { await fixture.deadlocks.refresh(tabId) })
+    expect(chip().dataset.tone).toBe('warning')
+    expect(chip().textContent).toContain('Partial Results')
+
+    await act(async () => { root.unmount() })
+    container.remove()
+    fixture.dispose()
+  })
 })
 
 describe('DeadlockReader error codes align with liveErrorCodes', () => {

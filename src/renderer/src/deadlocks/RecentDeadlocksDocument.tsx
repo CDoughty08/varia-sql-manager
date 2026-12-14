@@ -75,21 +75,37 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
 
   if (!state) return null
 
-  const listState = state.listResult?.state
+  const listResult = state.listResult
+  const listState = listResult?.state
   const major = connection?.productVersion ? Number.parseInt(connection.productVersion, 10) : undefined
   const permission = serverStatePermission(Number.isFinite(major) ? major : undefined, connection?.engineEdition)
 
+  // Show warning tone only when coverage was actually lost (capped/truncated, .xel failed/timed out, or
+  // ring_buffer only). A filled ring_buffer cleanly supplemented from .xel uses info tone.
+  const coverageLost = Boolean(
+    listResult && (
+      listResult.truncated
+      || listResult.sourceUsed === 'ring_buffer'
+      || (listResult.ringBufferTruncated && listResult.sourceUsed !== 'both')
+    )
+  )
+  const noteTone = coverageLost ? 'warning' : 'info'
+  const noteIcon = coverageLost ? 'warning' : 'info'
+  const noteLabel = listResult?.ringBufferTruncated
+    ? coverageLost ? 'Ring Buffer Truncated' : 'Ring Buffer Supplemented'
+    : coverageLost ? 'Partial Results' : 'Note'
+
   const headerTools = <>
-    {state.listResult?.note && (listState === 'ok' || listState === 'empty') && (
+    {listResult?.note && (listState === 'ok' || listState === 'empty') && (
       <StateChipPopover
         open={noteOpen}
         onOpenChange={setNoteOpen}
-        tone={state.listResult.ringBufferTruncated ? 'warning' : 'info'}
+        tone={noteTone}
         placement="below"
         triggerAriaLabel="Deadlock collection note"
-        triggerContent={<><Icon name={state.listResult.ringBufferTruncated ? 'warning' : 'info'} /><span>{state.listResult.ringBufferTruncated ? 'Ring Buffer Truncated' : 'Note'}</span></>}
+        triggerContent={<><Icon name={noteIcon} /><span>{noteLabel}</span></>}
         popoverAriaLabel="Deadlock collection details">
-        <p className="deadlock-popover-text">{state.listResult.note}</p>
+        <p className="deadlock-popover-text">{listResult.note}</p>
       </StateChipPopover>
     )}
     <button type="button" className="deadlock-tool-btn" disabled={state.loading} onClick={() => void deadlocks.refresh(documentId)}>

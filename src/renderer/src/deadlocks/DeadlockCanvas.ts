@@ -544,8 +544,10 @@ export class DeadlockCanvas {
   private onWheel = (event: WheelEvent) => {
     event.preventDefault()
     const rect = this.options.root.getBoundingClientRect()
+    const x = Number.isFinite(event.clientX) ? event.clientX - rect.left : this.width / 2
+    const y = Number.isFinite(event.clientY) ? event.clientY - rect.top : this.height / 2
     const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
-    this.setCamera(zoomAt(this.camera, event.clientX - rect.left, event.clientY - rect.top, factor))
+    this.setCamera(zoomAt(this.camera, x, y, factor))
   }
 
   private onPointerDown = (event: PointerEvent) => {
