@@ -1587,7 +1587,7 @@ internal sealed record DeadlockGraphDto(List<string> VictimIds, List<DeadlockPro
 internal sealed record DeadlockListEntryDto(string Id, string TimestampUtc, string Source, int ProcessCount, int ResourceCount, string Summary,
     int? VictimSpid = null, string? VictimLogin = null, string? VictimApp = null, string? Database = null, string? FileName = null, long? FileOffset = null);
 internal sealed record DeadlocksListResult(string State, List<DeadlockListEntryDto> Entries, long ElapsedMs, string? SourceUsed = null,
-    bool? Truncated = null, bool? RingBufferTruncated = null, string? Note = null, ActivityError? Error = null);
+    bool? Truncated = null, bool? RingBufferTruncated = null, bool? CoverageLost = null, string? Note = null, ActivityError? Error = null);
 internal sealed record DeadlocksGetResult(string State, string DeadlockId, long ElapsedMs, string? TimestampUtc = null, string? Source = null,
     string? Xml = null, long? XmlBytes = null, DeadlockGraphDto? Graph = null, string? Note = null, ActivityError? Error = null);
 

@@ -290,6 +290,8 @@ describe('.xdl file wiring, recovery, and RPC contracts', () => {
     expect(deadlocksGetRequestSchema.safeParse({ requestId: reqId, connectionId: connId, deadlockId: 'xel:8192:abcd' }).success).toBe(true)
     expect(deadlocksGetRequestSchema.safeParse({ requestId: reqId, connectionId: connId, deadlockId: 'bad\nid' }).success).toBe(false)
     expect(deadlocksListResultSchema.safeParse({ state: 'unsupported', entries: [], note: 'Azure SQL DB', elapsedMs: 1 }).success).toBe(true)
+    expect(deadlocksListResultSchema.safeParse({ state: 'ok', entries: [], sourceUsed: 'both', truncated: true, ringBufferTruncated: true, coverageLost: false, elapsedMs: 5 }).success).toBe(true)
+    expect(deadlocksListResultSchema.safeParse({ state: 'ok', entries: [], sourceUsed: 'ring_buffer', truncated: true, ringBufferTruncated: true, coverageLost: true, elapsedMs: 5 }).success).toBe(true)
     expect(deadlocksGetResultSchema.safeParse({ state: 'notFound', deadlockId: 'rb:123', elapsedMs: 1 }).success).toBe(true)
   })
 })

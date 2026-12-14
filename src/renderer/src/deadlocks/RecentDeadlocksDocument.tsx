@@ -80,12 +80,12 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
   const major = connection?.productVersion ? Number.parseInt(connection.productVersion, 10) : undefined
   const permission = serverStatePermission(Number.isFinite(major) ? major : undefined, connection?.engineEdition)
 
-  // Show warning tone only when coverage was actually lost (capped/truncated, .xel failed/timed out, or
-  // ring_buffer only). A filled ring_buffer cleanly supplemented from .xel uses info tone.
+  // Show warning tone only when actual deadlock coverage was lost (backend coverageLost: .xel failed/timed out/
+  // unavailable on a truncated ring_buffer, or read/cache budget cap hit — never merely > limit pagination or a
+  // healthy non-truncated ring_buffer).
   const coverageLost = Boolean(
     listResult && (
-      listResult.truncated
-      || listResult.sourceUsed === 'ring_buffer'
+      listResult.coverageLost
       || (listResult.ringBufferTruncated && listResult.sourceUsed !== 'both')
     )
   )

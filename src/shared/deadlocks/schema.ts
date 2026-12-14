@@ -147,6 +147,7 @@ export interface DeadlocksListResult {
   readonly sourceUsed?: DeadlockListSourceUsed
   readonly truncated?: boolean
   readonly ringBufferTruncated?: boolean
+  readonly coverageLost?: boolean
   readonly note?: string
   readonly elapsedMs: number
   readonly error?: ActivityError
@@ -281,6 +282,7 @@ export const deadlocksListResultSchema = z.object({
   sourceUsed: z.enum(deadlockListSourcesUsed).optional(),
   truncated: z.boolean().optional(),
   ringBufferTruncated: z.boolean().optional(),
+  coverageLost: z.boolean().optional(),
   note: z.string().max(2_048).optional(),
   elapsedMs: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   error: activityErrorSchema.optional()

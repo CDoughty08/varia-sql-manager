@@ -734,7 +734,6 @@ const LockMatrix = memo(function LockMatrix({
   readonly onSelect: (id: string) => void
 }) {
   const tbodyRef = useRef<HTMLTableSectionElement | null>(null)
-  const activeIndicesRef = useRef<readonly number[]>([])
 
   const { rows, rowsByNodeId } = useMemo(() => {
     const built: LockMatrixRowModel[] = []
@@ -766,16 +765,23 @@ const LockMatrix = memo(function LockMatrix({
 
   useLayoutEffect(() => {
     const tbody = tbodyRef.current
-    if (!tbody) return
+    if (!tbody || !selectedId) return
+    const indices = rowsByNodeId.get(selectedId)
+    if (!indices || indices.length === 0) return
+    const applied: Element[] = []
     const children = tbody.children
-    for (const idx of activeIndicesRef.current) {
-      children[idx]?.removeAttribute('data-selected')
+    for (const idx of indices) {
+      const rowEl = children[idx]
+      if (rowEl) {
+        rowEl.setAttribute('data-selected', '')
+        applied.push(rowEl)
+      }
     }
-    const next = selectedId ? (rowsByNodeId.get(selectedId) ?? []) : []
-    for (const idx of next) {
-      children[idx]?.setAttribute('data-selected', '')
+    return () => {
+      for (const rowEl of applied) {
+        rowEl.removeAttribute('data-selected')
+      }
     }
-    activeIndicesRef.current = next
   }, [rows, rowsByNodeId, selectedId])
 
   if (rows.length === 0) {

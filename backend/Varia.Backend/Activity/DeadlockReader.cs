@@ -132,6 +132,7 @@ internal sealed class DeadlockReader
         var usedXel = false;
         var hasEventFileTarget = false;
         var truncatedList = false;
+        var xelFailed = false;
         // Split the 16 Mi-char per-refresh read budget so ring_buffer takes at most half (8 Mi chars, already 2x
         // the 8 MiB UTF-16 cache limit) while .xel is guaranteed at least 8 Mi chars (and up to the full 16 Mi chars
         // when ring_buffer is small) with its own row-0 floor so stale ring_buffer rows never starve newer .xel rows.
@@ -258,8 +259,10 @@ internal sealed class DeadlockReader
                         xelBudgetCts.CancelAfter((int)Math.Min(int.MaxValue, xelTimeoutMs));
                 }
 
+                callerToken.ThrowIfCancellationRequested();
                 if (xelTimedOut)
                 {
+                    xelFailed = true;
                     truncatedList = true;
                     note ??= "The system_health event_file target could not be read within the time budget; showing ring_buffer results.";
                 }
@@ -306,6 +309,7 @@ internal sealed class DeadlockReader
                                 Note: $"Viewing system_health deadlocks requires {permission}.",
                                 Error: ActivityErrors.From(error, permission));
                         }
+                        xelFailed = true;
                         truncatedList = true;
                         note = $"The system_health event_file target could not be read ({permission} required); showing ring_buffer results only.";
                     }
@@ -314,12 +318,14 @@ internal sealed class DeadlockReader
                         && error is OperationCanceledException or SqlException or InvalidOperationException)
                     {
                         // Ring buffer already succeeded; preserve its entries instead of failing with TIMEOUT.
+                        xelFailed = true;
                         truncatedList = true;
                         note ??= "The system_health event_file target could not be read within the time budget; showing ring_buffer results.";
                     }
                     catch (SqlException) when (usedRingBuffer && !callerToken.IsCancellationRequested)
                     {
                         // Ring buffer already succeeded; tolerate inaccessible .xel path (e.g., restricted filesystem / MI).
+                        xelFailed = true;
                         truncatedList = true;
                         note ??= "The system_health event_file target could not be read; showing ring_buffer results.";
                     }
@@ -449,6 +455,11 @@ internal sealed class DeadlockReader
             note = note is null ? budgetNote : $"{note} {budgetNote}";
         }
 
+        var coverageLost = xelFailed
+            || (ringBufferTruncated && !usedXel)
+            || readBudgetExceeded
+            || rbBudgetExhausted;
+
         var entries = kept.Select(c => c.Entry).ToList();
         return new DeadlocksListResult(
             State: entries.Count > 0 ? "ok" : "empty",
@@ -457,6 +468,7 @@ internal sealed class DeadlockReader
             SourceUsed: sourceUsed,
             Truncated: truncatedList ? true : null,
             RingBufferTruncated: ringBufferTruncated ? true : null,
+            CoverageLost: coverageLost ? true : null,
             Note: note);
     }
 

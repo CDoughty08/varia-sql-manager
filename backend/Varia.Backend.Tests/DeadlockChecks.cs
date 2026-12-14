@@ -632,8 +632,8 @@ internal static class DeadlockChecks
             return Task.FromResult(new List<object?[]>());
         };
         var emptyRing = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 5), CancellationToken.None).ConfigureAwait(false);
-        check(emptyRing.State == "empty" && emptyRing.SourceUsed == "ring_buffer" && emptyRing.RingBufferTruncated is null,
-            "DeadlockReader handles OUTER APPLY 0-deadlock ring_buffer placeholder row cleanly as state=empty");
+        check(emptyRing.State == "empty" && emptyRing.SourceUsed == "ring_buffer" && emptyRing.RingBufferTruncated is null && emptyRing.CoverageLost is null,
+            "DeadlockReader handles OUTER APPLY 0-deadlock ring_buffer placeholder row cleanly as state=empty with CoverageLost=null");
 
         // 10b. OUTER APPLY 0-deadlock placeholder row with output_truncated = 1 ([null, false, null, true]):
         // must set RingBufferTruncated=true, run XelFileList, and surface an accurate empty-state note when .xel is unavailable.
@@ -661,6 +661,7 @@ internal static class DeadlockChecks
         var placeholderNoXel = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 5), CancellationToken.None).ConfigureAwait(false);
         check(placeholderWithXel.State == "ok"
             && placeholderWithXel.RingBufferTruncated == true
+            && placeholderWithXel.CoverageLost is null
             && placeholderWithXel.SourceUsed == "both"
             && queriesSeen.Contains("xelFileList")
             && placeholderWithXel.Entries.Count == 1
@@ -668,10 +669,11 @@ internal static class DeadlockChecks
             && placeholderNoXel.State == "empty"
             && placeholderNoXel.SourceUsed == "ring_buffer"
             && placeholderNoXel.RingBufferTruncated == true
+            && placeholderNoXel.CoverageLost == true
             && placeholderNoXel.Note is not null
             && placeholderNoXel.Note.Contains("truncated=\"1\"", StringComparison.Ordinal)
             && placeholderNoXel.Note.Contains("newest ring_buffer events were left out", StringComparison.OrdinalIgnoreCase),
-            "OUTER APPLY 0-deadlock placeholder row with output_truncated=1 sets RingBufferTruncated, runs XelFileList, and shows accurate note when .xel is unavailable");
+            "OUTER APPLY 0-deadlock placeholder row with output_truncated=1 sets RingBufferTruncated, runs XelFileList, clears CoverageLost when supplemented, and sets CoverageLost when .xel is unavailable");
 
         // 11. Must fix 1: Valid-XML ring_buffer with output_truncated = 1 (truncated="1") ALWAYS runs XelFileList even when
         // 26+ older deadlock rows already exist in ring_buffer; newest .xel deadlock sorts first and RingBufferTruncated == true.
@@ -703,6 +705,7 @@ internal static class DeadlockChecks
             && outputTruncatedList.RingBufferTruncated == true
             && outputTruncatedList.SourceUsed == "both"
             && outputTruncatedList.Truncated == true
+            && outputTruncatedList.CoverageLost is null
             && queriesSeen.Contains("xelFileList")
             && outputTruncatedList.Entries.Count == 25
             && outputTruncatedList.Entries[0].VictimSpid == 702
@@ -711,7 +714,7 @@ internal static class DeadlockChecks
             && outputTruncatedList.Note is not null
             && outputTruncatedList.Note.Contains("truncated=\"1\"", StringComparison.Ordinal)
             && outputTruncatedList.Note.Contains(".xel", StringComparison.OrdinalIgnoreCase),
-            "output_truncated=1 (valid-XML truncated=\"1\") sets RingBufferTruncated, always runs XelFileList even with 26+ ring rows, sorts newest .xel first, and shows truncation note");
+            "output_truncated=1 cleanly supplemented by .xel sets Truncated=true for >limit pagination while keeping CoverageLost=null");
 
         // 11b. When output_truncated = 1 and the .xel read fails, the note clearly says the newest ring_buffer events were left out.
         reader.TestReadAsync = (stmt, _, _) =>
@@ -727,10 +730,11 @@ internal static class DeadlockChecks
         var outputTruncatedNoXel = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 25), CancellationToken.None).ConfigureAwait(false);
         check(outputTruncatedNoXel.State == "ok"
             && outputTruncatedNoXel.RingBufferTruncated == true
+            && outputTruncatedNoXel.CoverageLost == true
             && outputTruncatedNoXel.SourceUsed == "ring_buffer"
             && outputTruncatedNoXel.Note is not null
             && outputTruncatedNoXel.Note.Contains("newest ring_buffer events were left out", StringComparison.OrdinalIgnoreCase),
-            "output_truncated=1 with inaccessible .xel sets RingBufferTruncated and clearly notes that the newest ring_buffer events were left out");
+            "output_truncated=1 with inaccessible .xel sets RingBufferTruncated and CoverageLost=true and clearly notes that the newest ring_buffer events were left out");
 
         // 12. Honest UTF-16 8 MiB cache budget: uncacheable rb: entries are omitted monotonically in order (never skipping
         // a newer large rb: entry to include an older tiny rb: entry), truncated=true and a budget note are set, and every
@@ -760,9 +764,10 @@ internal static class DeadlockChecks
             && budgetedList.Entries.Count == 2
             && budgetedList.Entries.All(e => e.VictimSpid != 299)
             && budgetedList.Truncated == true
+            && budgetedList.CoverageLost == true
             && budgetedList.Note is not null && budgetedList.Note.Contains("8 MiB", StringComparison.Ordinal)
             && allBudgetedPresent,
-            "ConnectionDeadlockCache counts UTF-16 memory against 8 MiB, omits older rb: entries monotonically without skipping newer large ones, and serves every listed rb: entry");
+            "ConnectionDeadlockCache counts UTF-16 memory against 8 MiB, sets CoverageLost=true, omits older rb: entries monotonically, and serves every listed rb: entry");
 
         // 13. Hardening: cumulative 16 Mi-character per-refresh read budget stops reading additional rows, marks truncated=true, and adds a note.
         var largeXelPad = new string('B', 3_600_000); // ~3.6M chars per row => 4 rows (~14.4M) accepted, 5th (~18M > 16 Mi) stops reading
@@ -782,10 +787,11 @@ internal static class DeadlockChecks
         var readBudgeted = await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 10), CancellationToken.None).ConfigureAwait(false);
         check(readBudgeted.State == "ok"
             && readBudgeted.Truncated == true
+            && readBudgeted.CoverageLost == true
             && readBudgeted.Entries.Count == 4
             && readBudgeted.Note is not null
             && readBudgeted.Note.Contains("16 Mi-character", StringComparison.Ordinal),
-            "DeadlockReader stops reading rows past the 16 Mi-character per-refresh read budget, sets truncated=true, and explains in Note");
+            "DeadlockReader stops reading rows past the 16 Mi-character per-refresh read budget, sets truncated=true and CoverageLost=true, and explains in Note");
 
         // 13b. High-severity isolation: stale ring_buffer rows with output_truncated=1 totaling >= 18M chars MUST NOT
         // block or starve XelFileList; XelFileList still runs with its own guaranteed budget and newer .xel rows sort first.
@@ -815,6 +821,7 @@ internal static class DeadlockChecks
         check(nonStarved.State == "ok"
             && nonStarved.RingBufferTruncated == true
             && nonStarved.Truncated == true
+            && nonStarved.CoverageLost == true
             && nonStarved.SourceUsed == "both"
             && queriesSeen.Contains("xelFileList")
             && nonStarved.Entries.Count >= 2
@@ -857,10 +864,11 @@ internal static class DeadlockChecks
                 && xelTimedOutList.SourceUsed == "ring_buffer"
                 && xelTimedOutList.RingBufferTruncated == true
                 && xelTimedOutList.Truncated == true
+                && xelTimedOutList.CoverageLost == true
                 && xelTimedOutList.Note is not null
                 && xelTimedOutList.Note.Contains("time budget", StringComparison.OrdinalIgnoreCase)
                 && xelTimedOutList.Note.Contains("showing ring_buffer results", StringComparison.OrdinalIgnoreCase),
-                "Slow .xel read cancelled by its linked time budget returns state=ok with ring_buffer entries, Truncated=true, and a time-budget note");
+                "Slow .xel read cancelled by its linked time budget returns state=ok with ring_buffer entries, Truncated=true, CoverageLost=true, and a time-budget note");
 
             // 15b. Explicit caller cancellation during .xel read is never swallowed.
             reader.ListBudgetMs = 15_000;
@@ -886,6 +894,24 @@ internal static class DeadlockChecks
             try { await listTask.ConfigureAwait(false); }
             catch (OperationCanceledException) { callerCancelled = true; }
             check(callerCancelled, "Explicit caller cancellation during .xel phase propagates OperationCanceledException without being swallowed");
+
+            // 15c. Explicit caller cancellation right after RingBuffer finishes (even when remaining .xel budget <= 0) is never swallowed as xelTimedOut.
+            reader.ListBudgetMs = 150;
+            using var postRingCts = new CancellationTokenSource();
+            reader.TestReadAsync = async (stmt, _, _) =>
+            {
+                if (stmt.Id == "ringBuffer")
+                {
+                    await Task.Delay(120).ConfigureAwait(false);
+                    postRingCts.Cancel();
+                    return [new object?[] { event1, false, null, true }];
+                }
+                return [];
+            };
+            var postRingCancelled = false;
+            try { await reader.ListAsync(new DeadlocksListArgs(Guid.NewGuid().ToString(), connId, 25), postRingCts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { postRingCancelled = true; }
+            check(postRingCancelled, "Explicit caller cancellation after RingBuffer completes propagates OperationCanceledException even when .xel remaining budget <= 0");
         }
         finally
         {
@@ -1033,35 +1059,46 @@ internal static class DeadlockChecks
 
             async Task<int> RunSideAsync(string connStr, string firstTable, string secondTable, TaskCompletionSource ownReady, Task peerReady)
             {
-                await using var conn = new SqlConnection(connStr);
-                await actionHost.OpenAsync(conn, CancellationToken.None).ConfigureAwait(false);
-                await using var tx = (SqlTransaction)await conn.BeginTransactionAsync().ConfigureAwait(false);
                 try
                 {
-                    await using (var c1 = conn.CreateCommand())
+                    await using var conn = new SqlConnection(connStr);
+                    await actionHost.OpenAsync(conn, CancellationToken.None).ConfigureAwait(false);
+                    await using var tx = (SqlTransaction)await conn.BeginTransactionAsync().ConfigureAwait(false);
+                    try
                     {
-                        c1.Transaction = tx;
-                        c1.CommandTimeout = 15;
-                        c1.CommandText = $"UPDATE dbo.{firstTable} SET val = val + 1 WHERE id = 1;";
-                        await c1.ExecuteNonQueryAsync().ConfigureAwait(false);
+                        await using (var c1 = conn.CreateCommand())
+                        {
+                            c1.Transaction = tx;
+                            c1.CommandTimeout = 15;
+                            c1.CommandText = $"UPDATE dbo.{firstTable} SET val = val + 1 WHERE id = 1;";
+                            await c1.ExecuteNonQueryAsync().ConfigureAwait(false);
+                        }
+                        ownReady.TrySetResult();
+                        await peerReady.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                        await using (var c2 = conn.CreateCommand())
+                        {
+                            c2.Transaction = tx;
+                            c2.CommandTimeout = 15;
+                            c2.CommandText = $"UPDATE dbo.{secondTable} SET val = val + 1 WHERE id = 1;";
+                            await c2.ExecuteNonQueryAsync().ConfigureAwait(false);
+                        }
+                        await tx.CommitAsync().ConfigureAwait(false);
+                        return 0;
                     }
-                    ownReady.TrySetResult();
-                    await peerReady.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                    await using (var c2 = conn.CreateCommand())
+                    catch (SqlException ex)
                     {
-                        c2.Transaction = tx;
-                        c2.CommandTimeout = 15;
-                        c2.CommandText = $"UPDATE dbo.{secondTable} SET val = val + 1 WHERE id = 1;";
-                        await c2.ExecuteNonQueryAsync().ConfigureAwait(false);
+                        try { await tx.RollbackAsync().ConfigureAwait(false); } catch { /* Victim transaction already rolled back. */ }
+                        return ex.Number;
                     }
-                    await tx.CommitAsync().ConfigureAwait(false);
-                    return 0;
+                    catch (TimeoutException)
+                    {
+                        try { await tx.RollbackAsync().ConfigureAwait(false); } catch { /* Best-effort rollback on peer sync timeout. */ }
+                        return -2;
+                    }
                 }
-                catch (SqlException ex)
+                finally
                 {
                     ownReady.TrySetResult();
-                    try { await tx.RollbackAsync().ConfigureAwait(false); } catch { /* Victim transaction already rolled back. */ }
-                    return ex.Number;
                 }
             }
 
