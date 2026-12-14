@@ -812,7 +812,7 @@ export const formatSqlRequestSchema = z.object({
   dialect: z.enum(['sqlserver', 'bigquery']).optional(),
   connectionId: z.uuid().optional(),
   database: z.string().min(1).max(1024).refine(
-    value => value.trim().length > 0 && !/[\p{Cc}\p{Cf}]/u.test(value),
+    value => value.trim().length > 0 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value),
     'Database or dataset name cannot be blank or contain control characters.'
   ).optional(),
   range: formatSqlRangeSchema.optional(),

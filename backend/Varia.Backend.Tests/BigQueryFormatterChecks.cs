@@ -2843,6 +2843,60 @@ internal static class BigQueryFormatterChecks
                 && bqAsOff.Report.ChangedTokensByClass.Normalize == 3
                 && bqAsOff.FormattedSql == expectedBqAsOff,
                 $"QOL-08 R2 H2: BigQuery Layout-OFF Normalize AS Aliases preserves every space/newline byte-for-byte (got:\n{bqAsOff.FormattedSql})");
+
+            // QOL-08 R3 C1: BigQuery Layout-OFF qualifyColumns + autoGenAliases=initials must NOT emit phantom aliases
+            var bqR3c1 = Fmt(
+                "SELECT order_id FROM sales.orders",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, autoGenAliases = "initials" },
+                enabledClasses: new { layout = false, casing = false, normalize = false, rewrite = true },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true },
+                metadata: bqCatalog);
+            check(!bqR3c1.Aborted && bqR3c1.Report.Verified && bqR3c1.Report.Idempotent
+                && bqR3c1.FormattedSql == "SELECT orders.order_id FROM sales.orders"
+                && bqR3c1.Report.InactiveRules.Any(r => r.Rule == "autoGenAliases" && r.Reason == "requiresLayout"),
+                $"QOL-08 R3 C1: BigQuery Layout-OFF qualifyColumns ignores autoGenAliases (no phantom alias) and reports requiresLayout (got: {bqR3c1.FormattedSql})");
+
+            // QOL-08 R3 H1: BigQuery Layout-OFF omit AS with >=2 spaces on both sides does not abort
+            var bqR3h1 = Fmt(
+                "SELECT order_id   AS   oid FROM sales.orders   AS   o",
+                options: new { colAliasAs = "omit", tableAliasAs = "omit", bqBackticks = "preserve", bqStringQuotes = "preserve", bqHashComments = "preserve", bqTypeAliases = "preserve", inequalityOp = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+                enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true },
+                metadata: bqCatalog);
+            check(!bqR3h1.Aborted && bqR3h1.Report.Verified && bqR3h1.Report.Idempotent
+                && bqR3h1.Report.ChangedTokensByClass.Layout == 0
+                && bqR3h1.FormattedSql == "SELECT order_id   oid FROM sales.orders   o",
+                $"QOL-08 R3 H1: BigQuery Layout-OFF omit AS collapses trailing space run cleanly (got: {bqR3h1.AbortReason ?? bqR3h1.FormattedSql})");
+
+            // QOL-08 R3 H2: BigQuery Layout-OFF omit AS + commentStyle=line with block comment before newline stays idempotent
+            var bqR3h2 = Fmt(
+                "SELECT a AS /* note */\n  x FROM t",
+                options: new { colAliasAs = "omit", commentStyle = "line", bqBackticks = "preserve", bqStringQuotes = "preserve", bqHashComments = "preserve", bqTypeAliases = "preserve", inequalityOp = "preserve", normCommentSpace = false },
+                enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true });
+            check(!bqR3h2.Aborted && bqR3h2.Report.Verified && bqR3h2.Report.Idempotent
+                && bqR3h2.FormattedSql == "SELECT a -- note\n  x FROM t",
+                $"QOL-08 R3 H2: BigQuery Layout-OFF omit AS + commentStyle=line converts block comment before newline idempotently (got: {bqR3h2.AbortReason ?? bqR3h2.FormattedSql})");
+
+            // QOL-08 R3 M3: Template sentinel in FROM is never duplicated as qualifier, and MERGE USING subquery alias gets AS
+            var bqR3m3Sentinel = Fmt(
+                "SELECT id FROM {{ ref('orders') }}",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false },
+                enabledClasses: new { layout = false, casing = false, normalize = false, rewrite = true },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true },
+                metadata: bqCatalog);
+            check(!bqR3m3Sentinel.Aborted && !bqR3m3Sentinel.Changed
+                && bqR3m3Sentinel.FormattedSql == "SELECT id FROM {{ ref('orders') }}",
+                $"QOL-08 R3 M3: BigQuery Layout-OFF never duplicates template sentinel as qualifier (got: {bqR3m3Sentinel.FormattedSql})");
+
+            var bqR3m3Merge = Fmt(
+                "MERGE sales.orders o USING (SELECT 1) s ON o.order_id = 1 WHEN MATCHED THEN DELETE",
+                options: new { tableAliasAs = "always", bqBackticks = "preserve", bqStringQuotes = "preserve", bqHashComments = "preserve", bqTypeAliases = "preserve", inequalityOp = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+                enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true });
+            check(!bqR3m3Merge.Aborted && bqR3m3Merge.Report.Verified && bqR3m3Merge.Report.Idempotent
+                && bqR3m3Merge.FormattedSql == "MERGE sales.orders AS o USING (SELECT 1) AS s ON o.order_id = 1 WHEN MATCHED THEN DELETE",
+                $"QOL-08 R3 M3: BigQuery Layout-OFF MERGE USING subquery alias receives AS (got: {bqR3m3Merge.AbortReason ?? bqR3m3Merge.FormattedSql})");
         }
 
         await Task.CompletedTask;

@@ -858,21 +858,69 @@ internal sealed class SqlFormatService
                             HadParseErrors: hadParseErrors,
                             ExtraInactiveRules: extraInactive);
                     }
-                    conflicts.AddRange(inPlaceAst.Conflicts);
-                    if (inPlaceAst.InactiveRules is { Count: > 0 })
-                        extraInactive.AddRange(inPlaceAst.InactiveRules);
-                    if (boundary.LineOffset > 0)
+                    if (inPlaceAst.HadParseErrors && behavior.ParseFailurePolicy == "casingOnly")
                     {
+                        conflicts.Clear();
                         foreach (var span in inPlaceAst.SkippedSpans)
-                            skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
+                        {
+                            if (span.Kind == "parseError")
+                            {
+                                skippedSpans.Add(boundary.LineOffset > 0
+                                    ? span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset }
+                                    : span);
+                            }
+                        }
+                        if (!skippedSpans.Any(s => s.Kind == "parseError"))
+                        {
+                            var startLine = boundary.LineOffset + 1;
+                            var endLine = Math.Max(startLine, boundary.SliceEndLine > 0 ? boundary.SliceEndLine : startLine + CountNewlines(slice));
+                            skippedSpans.Add(new FormatSqlSkippedSpan(
+                                "parseError",
+                                startLine,
+                                endLine,
+                                inPlaceAst.ParseErrorMessage ?? "SQL parse error; fell back to casing-only formatting."));
+                        }
+
+                        // Roll back normalize/rewrite token edits so Layout-OFF `casingOnly` matches Layout-ON cleanly.
+                        declaredEdits.Clear();
+                        var fallbackClasses = classes with { Layout = false, Normalize = false, Rewrite = false };
+                        var fallbackPass = ApplyProtectedTokenPass(
+                            mask.MaskedSql,
+                            mask.Prefix,
+                            dialect,
+                            options,
+                            fallbackClasses,
+                            effectiveDisabledRules,
+                            applyLineHygiene: false,
+                            forcedLineEnding: null,
+                            defaultLineEnding: defaultLineEnding,
+                            trimTrailing: false,
+                            allowTrimEndOfSlice: allowTrimEndOfSlice,
+                            insertFinalNewline: false,
+                            boundary,
+                            cancellationToken);
+                        formattedMasked = fallbackPass.Text;
+                        declaredEdits.AddRange(fallbackPass.DeclaredEdits);
+                        casingCount = fallbackPass.CasingChanges;
                     }
                     else
                     {
-                        skippedSpans.AddRange(inPlaceAst.SkippedSpans);
+                        conflicts.AddRange(inPlaceAst.Conflicts);
+                        if (inPlaceAst.InactiveRules is { Count: > 0 })
+                            extraInactive.AddRange(inPlaceAst.InactiveRules);
+                        if (boundary.LineOffset > 0)
+                        {
+                            foreach (var span in inPlaceAst.SkippedSpans)
+                                skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
+                        }
+                        else
+                        {
+                            skippedSpans.AddRange(inPlaceAst.SkippedSpans);
+                        }
+                        ambiguous.AddRange(inPlaceAst.AmbiguousColumns);
+                        declaredEdits.AddRange(inPlaceAst.DeclaredEdits);
+                        formattedMasked = inPlaceAst.FormattedSql;
                     }
-                    ambiguous.AddRange(inPlaceAst.AmbiguousColumns);
-                    declaredEdits.AddRange(inPlaceAst.DeclaredEdits);
-                    formattedMasked = inPlaceAst.FormattedSql;
                 }
             }
         }

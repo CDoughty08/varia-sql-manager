@@ -332,21 +332,27 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             if (aliasAsOmitTokens.TryGetValue(tok.Start, out var omitRule))
             {
                 ctx.RecordEdit("normalize", omitRule, tok.Text, null);
-                // Drop one trailing horizontal space (if present) so `t AS o` becomes `t o` cleanly.
-                var skipNextSpace = true;
+                // H1/H2: When horizontal whitespace precedes `AS`, drop the entire immediately-following horizontal
+                // whitespace run (so `a   AS   x` -> `a   x` cleanly); otherwise drop 1 space. Pass the full remaining
+                // trivia list to EmitTriviaLayoutOff so block-comment-before-newline conversion stays idempotent.
+                var hasPrecedingSpace = sb.Length > 0 && sb[^1] is ' ' or '\t';
+                var remainingTrivia = new List<GoogleSqlTrivia>(tok.TrailingTrivia.Count);
+                var trimmingLeadingWs = true;
                 for (var tIdx = 0; tIdx < tok.TrailingTrivia.Count; tIdx++)
                 {
                     var tr = tok.TrailingTrivia[tIdx];
-                    if (skipNextSpace && tr.Kind == GoogleSqlTriviaKind.Whitespace && tr.Text.Length > 0)
+                    if (trimmingLeadingWs && tr.Kind == GoogleSqlTriviaKind.Whitespace && tr.Text.Length > 0)
                     {
-                        skipNextSpace = false;
-                        if (tr.Text.Length > 1) sb.Append(tr.Text[1..]);
+                        if (hasPrecedingSpace) continue;
+                        trimmingLeadingWs = false;
+                        if (tr.Text.Length > 1)
+                            remainingTrivia.Add(tr with { Text = tr.Text[1..] });
                         continue;
                     }
-                    skipNextSpace = false;
-                    if (!BqLayoutHelpers.IsCommentTrivia(tr)) sb.Append(tr.Text);
-                    else EmitTriviaLayoutOff(ctx, [tr], sb, isTrailing: true, isLastBeforeEof: isLastBeforeEof, isEofLeading: false);
+                    trimmingLeadingWs = false;
+                    remainingTrivia.Add(tr);
                 }
+                EmitTriviaLayoutOff(ctx, remainingTrivia, sb, isTrailing: true, isLastBeforeEof: isLastBeforeEof, isEofLeading: false);
                 continue;
             }
 
@@ -644,9 +650,16 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         continue;
                     }
                 }
-                else if (tblAsMode != "preserve" && node is GoogleSqlTableReference dmlTr)
+                else if (tblAsMode != "preserve")
                 {
-                    RecordAliasEdit(dmlTr.Alias, tblAsMode, "tableAliasAs");
+                    if (node is GoogleSqlTableExpression dmlTableExpr)
+                        WalkTableExprForAliases(dmlTableExpr);
+                    else if (node is GoogleSqlMergeStatement mergeStmt)
+                        RecordAliasEdit(mergeStmt.TargetAlias, tblAsMode, "tableAliasAs");
+                    else if (node is GoogleSqlUpdateStatement updateStmt)
+                        RecordAliasEdit(updateStmt.Alias, tblAsMode, "tableAliasAs");
+                    else if (node is GoogleSqlDeleteStatement deleteStmt)
+                        RecordAliasEdit(deleteStmt.Alias, tblAsMode, "tableAliasAs");
                 }
 
                 buf.Clear();

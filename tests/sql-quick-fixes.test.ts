@@ -491,6 +491,15 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     const bqTrunc = await expandStarAtOffset('SELECT * FROM sales.bq_trunc', 7, { dialect: 'bigquery', defaults: { project: 'my-proj', dataset: 'sales' }, lookup })
     expect(bqTrunc.status).toBe('truncated')
     expect(bqTrunc.message).toMatch(/incomplete or truncated/i)
+
+    // R3 L2: When one joined table is loading and another is truncated, status and message both report truncated.
+    const mixedTruncLoad = await expandStarAtOffset(
+      'SELECT * FROM dbo.UndetailedTable a JOIN dbo.CutTable b ON a.Id = b.Id',
+      7,
+      { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup }
+    )
+    expect(mixedTruncLoad.status).toBe('truncated')
+    expect(mixedTruncLoad.message).toMatch(/incomplete or truncated/i)
   })
 
   it('H2: handles semicolon-less T-SQL scripts and BEGIN...END / IF...ELSE blocks with CASE...END inside', async () => {

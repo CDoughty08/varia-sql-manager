@@ -317,7 +317,7 @@ internal static class BqRewriteRules
             }
         }
 
-        var autoGenMode = ctx.CanRewrite("autoGenAliases") ? ctx.Options.AutoGenAliases : "preserve";
+        var autoGenMode = ctx.Classes.Layout && ctx.CanRewrite("autoGenAliases") ? ctx.Options.AutoGenAliases : "preserve";
         HashSet<string>? unsafeToAliasLeaves = null;
         if (autoGenMode is "initials" or "firstLetter")
             unsafeToAliasLeaves = CollectUnsafeAutoGenAliasLeaves(select, tableNodes);
@@ -337,18 +337,21 @@ internal static class BqRewriteRules
         {
             if (node is GoogleSqlTableReference tr)
             {
-                var leaf = ExtractTableLeafName(tr.Name);
+                var hasSentinel = ContainsSentinel(ctx, tr.Name);
+                var leaf = hasSentinel ? null : ExtractTableLeafName(tr.Name);
                 var existing = tr.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(tr.Alias.Alias.Text) : null;
-                var isCte = tr.Name.Segments.Count == 1 && leaf is not null && ctx.ActiveCteColumns.ContainsKey(leaf);
-                HashSet<string>? knownCols = isCte && leaf is not null
-                    ? ctx.ActiveCteColumns[leaf]
-                    : ResolveCatalogColumns(ctx.Metadata, tr.Name);
+                var isCte = !hasSentinel && tr.Name.Segments.Count == 1 && leaf is not null && ctx.ActiveCteColumns.ContainsKey(leaf);
+                HashSet<string>? knownCols = hasSentinel
+                    ? null
+                    : (isCte && leaf is not null
+                        ? ctx.ActiveCteColumns[leaf]
+                        : ResolveCatalogColumns(ctx.Metadata, tr.Name));
 
                 string? generated = null;
                 if (existing is null
                     && autoGenMode is "initials" or "firstLetter"
                     && leaf is not null
-                    && !ContainsSentinel(ctx, tr.Name)
+                    && !hasSentinel
                     && (unsafeToAliasLeaves is null || !unsafeToAliasLeaves.Contains(leaf)))
                 {
                     generated = GenerateSafeAlias(leaf, autoGenMode, usedAliases);

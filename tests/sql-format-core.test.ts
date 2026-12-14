@@ -300,6 +300,8 @@ describe('SQL formatting canonical schema & profiles (QOL-07a1)', () => {
     expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'a'.repeat(1025) }).success).toBe(false)
     expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'Bad\0Db' }).success).toBe(false)
     expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'Bad\nDb' }).success).toBe(false)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'Bad\uD800Db' }).success).toBe(false)
+    expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'Bad\uDC00Db' }).success).toBe(false)
     expect(formatSqlRequestSchema.safeParse({ sql: 'SELECT 1', database: 'Bad\uDB40\uDC01Db' }).success).toBe(false)
   })
 })

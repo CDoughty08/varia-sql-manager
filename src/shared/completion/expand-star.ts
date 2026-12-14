@@ -1852,7 +1852,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
 
   if (unresolved.length > 0) {
     return {
-      status: anyLoading ? 'indexUnavailable' : anyTruncated ? 'truncated' : 'unresolvedSource',
+      status: anyTruncated ? 'truncated' : anyLoading ? 'indexUnavailable' : 'unresolvedSource',
       target,
       columnCount: 0,
       maxColumns,

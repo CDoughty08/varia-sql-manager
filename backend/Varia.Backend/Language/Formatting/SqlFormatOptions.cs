@@ -771,6 +771,12 @@ internal static class SqlFormatOptionsParser
                 AddLayout("havingAnchor", options.HavingAnchor != "preserve" && !havingUnsupported);
                 if (options.Dialect == SqlFormatDialect.BigQuery)
                     AddLayout("qualifyAnchor", options.QualifyAnchor != "preserve");
+                if (hasMetadata)
+                {
+                    AddLayout("autoGenAliases", options.AutoGenAliases != "preserve");
+                    if (hasDefaultSchema)
+                        AddLayout("qualifyDefaultSchema", options.QualifyDefaultSchema != "preserve");
+                }
             }
         }
 

@@ -213,11 +213,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 continue;
             }
 
+            var inPlaceOptions = options with { AutoGenAliases = "preserve", QualifyDefaultSchema = "preserve" };
             var qiTimeline = BuildQuotedIdentifierTimeline(fragment, currentQiState, sqlCmdIncludeSentinels: null, out var nextQiState);
             var tokenStreamList = fragment.ScriptTokenStream ?? [];
-            var casing = new TsqlCasingRules(options, enabledClasses, disabledRules, tokenStreamList, fragment);
+            var casing = new TsqlCasingRules(inPlaceOptions, enabledClasses, disabledRules, tokenStreamList, fragment);
             var identifiers = new TsqlIdentifierRules(
-                options,
+                inPlaceOptions,
                 enabledClasses,
                 disabledRules,
                 sentinelPrefix,
@@ -226,20 +227,21 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 declaredEdits,
                 tokenStreamList,
                 tokIdx => ResolveQuotedIdentifierStateAt(qiTimeline, currentQiState, tokIdx));
-            var scopeRules = new TsqlScopeAndRewriteRules(options, enabledClasses, disabledRules, metadata, fragment);
+            var scopeRules = new TsqlScopeAndRewriteRules(inPlaceOptions, enabledClasses, disabledRules, metadata, fragment);
             if (catalogInvalidatedByUse) scopeRules.SuppressMetadata();
 
             var visitor = new TsqlInPlaceEditVisitor(
                 tokenStreamList,
                 sentinelPrefix,
-                options,
+                inPlaceOptions,
                 enabledClasses,
                 disabledRules,
                 metadata,
                 casing,
                 identifiers,
                 scopeRules,
-                catalogInvalidatedByUse);
+                catalogInvalidatedByUse,
+                cancellationToken);
             if (fragment is TSqlScript script)
             {
                 foreach (var batch in script.Batches)
@@ -297,15 +299,26 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             currentLine += segLines;
         }
 
+        var addedQualifyInactive = false;
+        void AddQualifyInactive()
+        {
+            if (addedQualifyInactive) return;
+            addedQualifyInactive = true;
+            extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+        }
+
         if (qualifyColumnsPartialMetadata)
         {
-            extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+            AddQualifyInactive();
             conflicts.Add(new FormatSqlConflict("qualifyColumns", "Some tables lacked complete column metadata; unqualified columns in those queries were left unchanged."));
         }
-        if (externalCatalogReferenceSeen && options.QualifyColumns == "qualify" && !disabledRules.Contains("qualifyColumns"))
-            extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
-        if (nonDefaultModuleCatalogUnresolved && options.QualifyColumns == "qualify" && !disabledRules.Contains("qualifyColumns"))
-            extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+        if ((catalogInvalidatedByUse || externalCatalogReferenceSeen || nonDefaultModuleCatalogUnresolved)
+            && enabledClasses.Rewrite
+            && options.QualifyColumns == "qualify"
+            && !disabledRules.Contains("qualifyColumns"))
+        {
+            AddQualifyInactive();
+        }
 
         return new DialectFormatOutput(
             output.ToString(),
@@ -330,6 +343,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         private readonly TsqlCasingRules casing;
         private readonly TsqlIdentifierRules identifiers;
         private readonly TsqlScopeAndRewriteRules scopeRules;
+        private readonly CancellationToken cancellationToken;
         private readonly string colAsMode;
         private readonly string tblAsMode;
 
@@ -338,6 +352,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         private readonly Stack<HashSet<string>> selectAliasStack = new();
         private int suppressQualifyDepth;
         private int inOrderByDepth;
+        private int workCounter;
 
         public List<InPlaceEdit> Edits { get; } = [];
 
@@ -351,7 +366,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             TsqlCasingRules casing,
             TsqlIdentifierRules identifiers,
             TsqlScopeAndRewriteRules scopeRules,
-            bool catalogInvalidatedByUse)
+            bool catalogInvalidatedByUse,
+            CancellationToken cancellationToken)
         {
             _ = metadata;
             _ = catalogInvalidatedByUse;
@@ -363,6 +379,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             this.casing = casing;
             this.identifiers = identifiers;
             this.scopeRules = scopeRules;
+            this.cancellationToken = cancellationToken;
             colAsMode = classes.Normalize && !disabledRules.Contains("colAliasAs") && options.ColAliasStyle != "equalsLeft"
                 ? options.ColAliasAs
                 : "preserve";
@@ -490,8 +507,169 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             finally { scopeStack.Pop(); }
         }
 
+        private void Tick()
+        {
+            if ((++workCounter & 255) == 0)
+                cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        public override void Visit(TSqlFragment node) => Tick();
+
+        private void VisitModuleBody(string? moduleSchema, TSqlFragment node)
+        {
+            Tick();
+            var prev = scopeRules.PushEnclosingModuleSchema(moduleSchema);
+            try { node.AcceptChildren(this); }
+            finally { scopeRules.PopEnclosingModuleSchema(prev); }
+        }
+
+        public override void ExplicitVisit(CreateProcedureStatement node) => VisitModuleBody(node.ProcedureReference?.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(AlterProcedureStatement node) => VisitModuleBody(node.ProcedureReference?.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateOrAlterProcedureStatement node) => VisitModuleBody(node.ProcedureReference?.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateFunctionStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(AlterFunctionStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateOrAlterFunctionStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateViewStatement node) => VisitModuleBody(node.SchemaObjectName?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(AlterViewStatement node) => VisitModuleBody(node.SchemaObjectName?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateOrAlterViewStatement node) => VisitModuleBody(node.SchemaObjectName?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateTriggerStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value ?? node.TriggerObject?.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(AlterTriggerStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value ?? node.TriggerObject?.Name?.SchemaIdentifier?.Value, node);
+        public override void ExplicitVisit(CreateOrAlterTriggerStatement node) => VisitModuleBody(node.Name?.SchemaIdentifier?.Value ?? node.TriggerObject?.Name?.SchemaIdentifier?.Value, node);
+
+        // M1: Iterative explicit-stack overrides for deep left/right-recursive spines (no StackOverflowException on long chains!)
+        public override void ExplicitVisit(BooleanBinaryExpression node)
+        {
+            var stack = new Stack<BooleanExpression>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                Tick();
+                var cur = stack.Pop();
+                if (cur is BooleanBinaryExpression bin)
+                {
+                    if (bin.SecondExpression is not null) stack.Push(bin.SecondExpression);
+                    if (bin.FirstExpression is not null) stack.Push(bin.FirstExpression);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(BinaryExpression node)
+        {
+            var stack = new Stack<ScalarExpression>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                Tick();
+                var cur = stack.Pop();
+                if (cur is BinaryExpression bin)
+                {
+                    if (bin.SecondExpression is not null) stack.Push(bin.SecondExpression);
+                    if (bin.FirstExpression is not null) stack.Push(bin.FirstExpression);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(BinaryQueryExpression node)
+        {
+            var stack = new Stack<QueryExpression>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                Tick();
+                var cur = stack.Pop();
+                if (cur is BinaryQueryExpression bin)
+                {
+                    if (bin.OrderByClause is not null) bin.OrderByClause.Accept(this);
+                    if (bin.OffsetClause is not null) bin.OffsetClause.Accept(this);
+                    if (bin.ForClause is not null) bin.ForClause.Accept(this);
+                    if (bin.SecondQueryExpression is not null) stack.Push(bin.SecondQueryExpression);
+                    if (bin.FirstQueryExpression is not null) stack.Push(bin.FirstQueryExpression);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(QualifiedJoin node)
+        {
+            var stack = new Stack<TableReference>();
+            var conditions = new List<BooleanExpression>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                Tick();
+                var cur = stack.Pop();
+                if (cur is QualifiedJoin qj)
+                {
+                    if (qj.SearchCondition is not null) conditions.Add(qj.SearchCondition);
+                    if (qj.SecondTableReference is not null) stack.Push(qj.SecondTableReference);
+                    if (qj.FirstTableReference is not null) stack.Push(qj.FirstTableReference);
+                }
+                else if (cur is UnqualifiedJoin uj)
+                {
+                    if (uj.SecondTableReference is not null) stack.Push(uj.SecondTableReference);
+                    if (uj.FirstTableReference is not null) stack.Push(uj.FirstTableReference);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+            foreach (var cond in conditions) cond.Accept(this);
+        }
+
+        public override void ExplicitVisit(UnqualifiedJoin node)
+        {
+            var stack = new Stack<TableReference>();
+            stack.Push(node);
+            while (stack.Count > 0)
+            {
+                Tick();
+                var cur = stack.Pop();
+                if (cur is UnqualifiedJoin uj)
+                {
+                    if (uj.SecondTableReference is not null) stack.Push(uj.SecondTableReference);
+                    if (uj.FirstTableReference is not null) stack.Push(uj.FirstTableReference);
+                }
+                else
+                {
+                    cur.Accept(this);
+                }
+            }
+        }
+
+        public override void ExplicitVisit(SchemaObjectFunctionTableReference node)
+        {
+            Tick();
+            Visit((TableReferenceWithAlias)node);
+            if (TsqlScopeAndRewriteRules.IsLegacyTableHintCall(node))
+            {
+                suppressQualifyDepth++;
+                try
+                {
+                    foreach (var p in node.Parameters) p.Accept(this);
+                }
+                finally { suppressQualifyDepth--; }
+            }
+            else
+            {
+                foreach (var p in node.Parameters) p.Accept(this);
+            }
+        }
+
         public override void ExplicitVisit(QuerySpecification node)
         {
+            Tick();
             var scope = scopeRules.BuildScope(node.FromClause?.TableReferences, CurrentCtes, CurrentScope);
             var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var elem in node.SelectElements)
@@ -503,6 +681,8 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 }
             }
 
+            var prevOrderByDepth = inOrderByDepth;
+            inOrderByDepth = 0;
             scopeStack.Push(scope);
             selectAliasStack.Push(aliases);
             try
@@ -525,6 +705,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             }
             finally
             {
+                inOrderByDepth = prevOrderByDepth;
                 selectAliasStack.Pop();
                 scopeStack.Pop();
             }
@@ -621,12 +802,27 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             {
                 var asTok = tokens[asTokenIdx];
                 var deleteLen = asTok.Text.Length;
+                // H1: When horizontal whitespace precedes `AS`, delete the entire immediately-following horizontal
+                // whitespace run (stopping before any newline/comment/token) so `a   AS   x` -> `a   x` cleanly.
+                var hasPrecedingSpace = asTokenIdx > 0
+                    && tokens[asTokenIdx - 1].TokenType == TSqlTokenType.WhiteSpace
+                    && tokens[asTokenIdx - 1].Text.Length > 0
+                    && tokens[asTokenIdx - 1].Text[^1] is ' ' or '\t';
                 if (asTokenIdx + 1 < tokens.Count
                     && tokens[asTokenIdx + 1].TokenType == TSqlTokenType.WhiteSpace
-                    && tokens[asTokenIdx + 1].Text.Length > 0
-                    && tokens[asTokenIdx + 1].Text[0] is ' ' or '\t')
+                    && tokens[asTokenIdx + 1].Text.Length > 0)
                 {
-                    deleteLen += 1;
+                    var ws = tokens[asTokenIdx + 1].Text;
+                    if (hasPrecedingSpace)
+                    {
+                        var horizLen = 0;
+                        while (horizLen < ws.Length && ws[horizLen] is ' ' or '\t') horizLen++;
+                        deleteLen += horizLen;
+                    }
+                    else if (ws[0] is ' ' or '\t')
+                    {
+                        deleteLen += 1;
+                    }
                 }
                 Edits.Add(new InPlaceEdit(
                     StartOffset: asTok.Offset,

@@ -2002,6 +2002,113 @@ internal static class TsqlFormatterChecks
                 CancellationToken.None);
             check(!tsqlCteNoLeak.Aborted && !tsqlCteNoLeak.Changed && tsqlCteNoLeak.FormattedSql == cteWithSql,
                 $"QOL-08 R2 H2: T-SQL Layout-OFF Normalize AS Aliases never leaks semicolonWith onto WITH cte (got:\n{tsqlCteNoLeak.FormattedSql})");
+
+            // QOL-08 R3 C1: Layout-OFF qualifyColumns + autoGenAliases=initials must NOT emit phantom aliases and reports autoGenAliases:requiresLayout
+            var r3c1 = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "SELECT ArchiveOrderId FROM dbo.ArchiveOrders",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false, autoGenAliases = "initials" }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3c1.Aborted && r3c1.Report.Verified && r3c1.Report.Idempotent
+                && r3c1.FormattedSql == "SELECT ArchiveOrders.ArchiveOrderId FROM dbo.ArchiveOrders"
+                && r3c1.Report.InactiveRules.Any(r => r.Rule == "autoGenAliases" && r.Reason == "requiresLayout"),
+                $"QOL-08 R3 C1: T-SQL Layout-OFF qualifyColumns ignores autoGenAliases (no phantom alias) and reports requiresLayout (got: {r3c1.FormattedSql})");
+
+            // QOL-08 R3 H1: Layout-OFF colAliasAs/tableAliasAs: omit with >=2 spaces on both sides of AS does not abort
+            var r3h1 = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "SELECT ArchiveOrderId   AS   oid FROM dbo.ArchiveOrders   AS   o",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { colAliasAs = "omit", tableAliasAs = "omit", inequalityOp = "preserve", sqlBrackets = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3h1.Aborted && r3h1.Report.Verified && r3h1.Report.Idempotent
+                && r3h1.Report.ChangedTokensByClass.Layout == 0
+                && r3h1.FormattedSql == "SELECT ArchiveOrderId   oid FROM dbo.ArchiveOrders   o",
+                $"QOL-08 R3 H1: T-SQL Layout-OFF omit AS collapses trailing space run cleanly without abort (got: {r3h1.AbortReason ?? r3h1.FormattedSql})");
+
+            // QOL-08 R3 M1: Deep 1,500-conjunct AND chain under Layout-OFF qualifyColumns runs iteratively without stack overflow
+            var deepChain = "SELECT ArchiveOrderId FROM dbo.ArchiveOrders o WHERE " + string.Join(" AND ", Enumerable.Repeat("ArchiveOrderId > 0", 1500));
+            var r3m1 = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: deepChain,
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3m1.Aborted && r3m1.Report.Verified && r3m1.Report.ChangedTokensByClass.Rewrite == 1501,
+                $"QOL-08 R3 M1: T-SQL Layout-OFF iterative spine handles 1,500-conjunct AND chain cleanly (aborted={r3m1.Aborted}, rw={r3m1.Report.ChangedTokensByClass.Rewrite})");
+
+            // QOL-08 R3 M2: catalogInvalidatedByUse reports qualifyColumns:requiresMetadata and non-default module schema is respected
+            var r3m2Use = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "USE OtherDb;\nSELECT ArchiveOrderId FROM dbo.ArchiveOrders o;",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3m2Use.Aborted && !r3m2Use.Changed
+                && r3m2Use.Report.InactiveRules.Any(r => r.Rule == "qualifyColumns" && r.Reason == "requiresMetadata"),
+                $"QOL-08 R3 M2: Layout-OFF USE OtherDb reports qualifyColumns:requiresMetadata (got: {r3m2Use.FormattedSql})");
+
+            var r3m2Proc = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "CREATE PROCEDURE other_schema.P AS BEGIN SELECT ArchiveOrderId, CustomerName FROM ArchiveOrders JOIN ArchiveCustomers ON ArchiveOrders.ArchiveOrderId = ArchiveCustomers.CustomerName END",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3m2Proc.Aborted && !r3m2Proc.Changed
+                && r3m2Proc.Report.InactiveRules.Any(r => r.Rule == "qualifyColumns" && r.Reason == "requiresMetadata"),
+                $"QOL-08 R3 M2: Layout-OFF CREATE PROCEDURE in non-default schema pushes enclosing module schema (got: {r3m2Proc.FormattedSql})");
+
+            // QOL-08 R3 L1: Legacy (SNAPSHOT) hint inside FROM is NOT qualified under Layout-OFF
+            var r3l1 = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "SELECT ArchiveOrderId FROM dbo.ArchiveOrders (SNAPSHOT)",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3l1.Aborted && r3l1.Report.Verified && r3l1.Report.Idempotent
+                && r3l1.FormattedSql == "SELECT ArchiveOrders.ArchiveOrderId FROM dbo.ArchiveOrders (SNAPSHOT)",
+                $"QOL-08 R3 L1: Layout-OFF preserves legacy (SNAPSHOT) table hint without misqualifying it (got: {r3l1.FormattedSql})");
+
+            // QOL-08 R3 L3: Layout-OFF parseFailurePolicy=casingOnly rolls back normalize edits when AST parse fails
+            var r3l3 = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: "select a from t where x != 1; SELECT FROM WHERE ???;",
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = true, normalize = true, rewrite = false }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", inequalityOp = "<>" }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { parseFailurePolicy = "casingOnly", insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!r3l3.Aborted && r3l3.Report.Verified
+                && r3l3.FormattedSql.Contains("SELECT a FROM t WHERE x != 1;", StringComparison.Ordinal)
+                && r3l3.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
+                $"QOL-08 R3 L3: Layout-OFF casingOnly rolls back normalize edits on parse error (got: {r3l3.FormattedSql})");
         }
 
         // ── MF-8 (Inline #8): forceBeginEnd: removeRedundant dangling ELSE guard across nested WHILE/IF ──
