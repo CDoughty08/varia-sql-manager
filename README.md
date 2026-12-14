@@ -33,7 +33,7 @@ database management tools in one app, with SSMS's features and keys and a modern
   alert, operator, proxy and credential opens as a document tab with its steps, schedules, notifications and history, and
   saves in one transaction that refuses to overwrite someone else's change; the Log File Viewer, shared schedules, Create
   Job Like This and Create several, Script As, and Start, Stop and Restart of the Agent service from a Windows client.
-  Object Explorer, Job Properties and both Job Activity Monitors share duplicate-start protection in each window
+  Object Explorer, Job Properties and both Job Activity Monitors share duplicate-start protection for the same connection target in a window
   ([SQL Server Agent](docs/sql-server-agent.md)).
 - **Workbench**: VS Code-style command palette (F1), editor groups, popout windows, hot exit that restores tabs and
   connections, a main window that reopens where you left it (safely back on screen if a monitor is gone), remappable keyboard shortcuts and mouse gestures, Dark, Light or System themes, customizable.

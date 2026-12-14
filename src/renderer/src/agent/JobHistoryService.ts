@@ -50,6 +50,7 @@ export interface JobHistoryState {
 export interface JobHistorySnapshot { readonly documents: Readonly<Record<string, JobHistoryState>> }
 
 export interface JobHistoryServiceOptions {
+  readonly completions?: (connectionId: string) => import('./AgentJobStarts').CompletedJob | undefined
   readonly api: Partial<Pick<VariaApi, 'agentHistoryMessage' | 'writeClipboardText'>>
   readonly live?: Pick<LiveService, 'open'>
   /** The document's connection while it is usable, else undefined. */
@@ -109,7 +110,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.put(id, fresh(job))
     const handle = live.open({ connectionId, source: agentHistorySource, args: jobHistoryArgs(job), probes: [{ probe: agentHistoryProbe, intervalMs: historySpec.intervalMs.default }] }, owner)
     const ticks = handle.onTick(({ tick }) => {
-      if (tick.samples.some(sample => sample.probe === agentHistoryProbe)) void this.read(id).catch(onUnexpectedError)
+      const sample = tick.samples.find(item => item.probe === agentHistoryProbe)
+      if (sample) void this.read(id, !sample.resorted).catch(onUnexpectedError)
     })
     this.views.set(id, { jobId: job, handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
   }
@@ -246,9 +248,11 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   }
 
   /** After each sample: the runs, the selected run's rows and the usual durations; then the selection follows the newest run unless pinned. */
-  private async read(id: string): Promise<void> {
+  private async read(id: string, fresh: boolean): Promise<void> {
     const handle = this.views.get(id)?.handle
     if (!handle) return
+    const connectionId = this.options.connectionOf(id)
+    const completed = fresh && connectionId && this.options.completions?.(connectionId)
     const read = (this.reads.get(id) ?? 0) + 1
     this.reads.set(id, read)
     const [runTable, stepTable, usualTable] = [handle.table(agentHistoryProbe, 0), handle.table(agentHistoryProbe, 1), handle.table(agentHistoryProbe, 3)]
@@ -265,6 +269,12 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const state = this.get(id)
     if (this.reads.get(id) !== read || !state || this.disposed) return
     const runs = runCells.rows.map(cell => runOf(cell)).filter((run): run is JobHistoryRun => !!run)
+    if (completed) {
+      const active = runs.some(run => run.key.job === state.jobId && runIsInProgress(run))
+      const latest = runs.find(run => run.key.job === state.jobId)
+      // A retry, an orphaned step and history while Agent XPs are off cannot prove completion.
+      if (latest && terminalOutcomes.has(latest.outcome)) completed(state.jobId, latest.started, active)
+    }
     // After a change of filter: under Failed, a run that did not fail is from a sample taken before, so it is dropped. Under All, the
     // sparkline waits for a sample with a run that did not fail, or the second one, since only failed runs may be a sample from before.
     let sparkReady = !state.failedOnly
@@ -342,6 +352,7 @@ async function cells(table: LiveTable | undefined, index: number, limit: number)
 }
 // The live tables give success no tone (src/shared/live/catalog.ts liveTones), so a Succeeded run or step gets it here, for its glyph and pill.
 const succeededLabel = runStatuses.find(status => status.code === 1)!.label
+const terminalOutcomes = new Set(runStatuses.filter(status => [0, 1, 3].includes(status.code)).map(status => status.label))
 const toneOf = (tone: string, outcome: string) => tone || (outcome === succeededLabel ? 'success' : '')
 function runOf(cell: (column: string) => string): JobHistoryRun | undefined {
   const key = parseHistoryRunKey(cell('runKey'))

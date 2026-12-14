@@ -65,6 +65,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
   /** Agent's last read state per connection, kept across views (services is cleared when a view reopens). */
   private readonly lastKnown = new Map<string, AgentAvailability>()
   private readonly stopConnections: () => void
+  private readonly clocks = new Set<(connectionId: string, stamp: number) => void>()
   private disposed = false
 
   constructor(private readonly options: AgentJobStatusServiceOptions) {
@@ -74,6 +75,12 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     this.now = options.now ?? (() => performance.now())
     // A closed or lost connection ends its jobs' following: their outcome is unknown from here.
     this.stopConnections = options.connections.subscribe(() => { try { this.connectionsChanged() } catch (failure) { onUnexpectedError(failure) } })
+  }
+
+  /** The server clock in a watched sample also dates starts that lost their slot before the first tick. */
+  onClock(listener: (connectionId: string, stamp: number) => void): () => void {
+    this.clocks.add(listener)
+    return () => { this.clocks.delete(listener) }
   }
 
   /** A job Job Activity Monitor started: followed from its last run before the start (a run counts only above it). */
@@ -189,8 +196,10 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
         jobs = jobs.map(item => item.key === key ? { ...item, phase: next.phase, job: next.job } : item)
         changed = true
       })
+      // Update the baseline from any active sample before comparing earlier list reads with this clock.
+      if (changed) this.publish({ ...this.getSnapshot(), jobs })
+      if (serverNow !== undefined) for (const listener of this.clocks) listener(connectionId, serverNow)
       if (!changed) return
-      this.publish({ ...this.getSnapshot(), jobs })
       // A job that ended frees its slot.
       if (slots.some(key => { const entry = jobs.find(item => item.key === key); return !entry || !active(entry) })) queueMicrotask(() => this.follow(connectionId))
     })
@@ -201,8 +210,8 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
       // frame publishes the connecting stream, even when Agent is healthy and ticks are already arriving.
       if (snapshot.status === 'connecting') return
       const stopped = snapshot.status === 'ended' || snapshot.status === 'lost'
-      const noWatch = !waiting && (snapshot.status === 'dormant' || snapshot.status === 'paused'
-        || watched?.state === 'unavailable' || watched?.state === 'paused' || watched?.error?.terminal)
+      // A hidden window or a view waiting for a slot resumes automatically, including a dormant handle.
+      const noWatch = !waiting && (watched?.state === 'unavailable' || watched?.error?.terminal)
       if (ended || (!stopped && !noWatch)) return
       queueMicrotask(() => this.viewEnded(connectionId, handle))
     }
@@ -257,6 +266,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     for (const view of this.views.values()) view.stop()
     this.views.clear()
     this.stopConnections()
+    this.clocks.clear()
     this.clearListeners()
   }
 }

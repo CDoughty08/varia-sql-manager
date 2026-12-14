@@ -452,8 +452,8 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
     if (fleetBulkUnavailable(targetRows, !!snap.bulk?.running, verb)) return
     const plan = groupFleetSelection(targetRows)
     const orderedRows = plan.groups.flatMap(group => group.jobs)
-    const owns = this.ownerOf(orderedRows)
-    if (!owns()) {
+    const owners = new Map(plan.groups.map(group => [group.connectionId, this.ownerOf(group.jobs)]))
+    if ([...owners.values()].some(owns => !owns())) {
       for (const row of orderedRows) onSettled?.(row, 'skipped')
       return
     }
@@ -472,13 +472,15 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
     }))) ?? noStarts : undefined
     const batch: BulkOwner = {
       starts, cancelled: false,
-      current: () => this.batch === batch && owns(),
+      // Losing one server must not discard a reply from another or cancel its waiting jobs.
+      current: () => this.batch === batch && !this.disposed && this.getSnapshot().documentId === snap.documentId
+        && [...owners.values()].some(owns => owns()),
       invalidate: () => {
         if (this.batch !== batch) return
         this.batch = undefined
         starts?.cancel()
         const current = this.getSnapshot()
-        if (current.documentId === snap.documentId) this.publish({ ...current, bulk: { verb, lines: endBulk(lines), running: false, stopping: false } })
+        if (current.documentId === snap.documentId) this.publish({ ...current, bulk: { verb, lines: endBulk(lines, verb), running: false, stopping: false } })
       }
     }
     this.batch = batch
@@ -521,14 +523,15 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
           }
           break
         }
-        if (!this.isConnectionLive(row.connectionId)) {
+        const owns = owners.get(row.connectionId)!
+        if (!owns()) {
           // Never sent to SQL Server: mark skipped (not lost-in-flight) so unsent jobs are never recorded as disabled.
-          lines[index] = { ...lines[index]!, state: 'skipped', message: 'The connection closed.' }
+          lines[index] = { ...lines[index]!, state: 'skipped', message: 'The connection changed.' }
           onSettled?.(row, 'skipped')
           continue
         }
         const alreadyDisabled = checkAlreadyDisabled && await checkAlreadyDisabled(row)
-        if (!batch.current() || batch.cancelled) {
+        if (!batch.current() || batch.cancelled || !owns()) {
           lines[index] = { ...lines[index]!, state: 'skipped', message: jobActivityText.skipped }
           onSettled?.(row, 'skipped')
           continue
@@ -540,7 +543,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
         }
         lines[index] = { ...lines[index]!, state: 'running' }
         publishRun(true, false)
-        if (!batch.current() || batch.cancelled) {
+        if (!batch.current() || batch.cancelled || !owns()) {
           lines[index] = { ...lines[index]!, state: 'skipped', message: jobActivityText.skipped }
           onSettled?.(row, 'skipped')
           continue
@@ -571,6 +574,11 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
           outcome = bulkLine(verb, undefined, failure)
           settledStatus = 'failed'
         }
+        // Closing the monitor must still let Suspend record confirmed disables that were in flight.
+        if (!owns() && batch.current() && outcome.state !== 'done') {
+          settledStatus = 'uncertain'
+          outcome = { state: 'unconfirmed', message: 'The connection changed. Check the job state.' }
+        }
         lines[index] = { ...lines[index]!, ...outcome }
         onSettled?.(row, settledStatus)
       }
@@ -579,7 +587,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
       starts?.cancel()
       if (batch.current()) {
         publishRun(false)
-        for (const connectionId of touchedConnections) if (batch.current()) this.slots.get(connectionId)?.handle.refresh()
+        for (const connectionId of touchedConnections) if (batch.current() && owners.get(connectionId)?.()) this.slots.get(connectionId)?.handle.refresh()
         if (this.batch === batch) this.batch = undefined
       } else batch.invalidate()
     }
@@ -946,8 +954,9 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
         if (this.slots.get(connection.id) !== slot || this.disposed) return
         let serviceChanged = false
         let listSampled = false
+        let fresh = false
         for (const sample of tick.samples) {
-          if (sample.probe === agentJobsProbe) listSampled = true
+          if (sample.probe === agentJobsProbe) { listSampled = true; fresh = !sample.resorted }
           if (sample.probe === agentServiceProbe && sample.status) {
             const val = (id: string) => {
               const entry = sample.status!.find(item => item.id === id)
@@ -969,7 +978,7 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
             }
           }
         }
-        if (listSampled) void this.readSlotTable(slot)
+        if (listSampled) void this.readSlotTable(slot, fresh)
         else if (serviceChanged) this.rebuild()
       })
 
@@ -1039,14 +1048,16 @@ export class FleetJobActivityService extends SnapshotStore<FleetJobActivityState
     return { rows, truncated: !!table.descriptor.truncated }
   }
 
-  private async readSlotTable(slot: ServerSlot): Promise<void> {
+  private async readSlotTable(slot: ServerSlot, fresh = false): Promise<void> {
     const table = slot.handle.table(agentJobsProbe, 0)
     if (!table) return
     const seq = ++slot.readSeq
+    const completed = fresh && this.options.starts?.completions(slot.connectionId)
     const version = `${table.descriptor.generation}:${table.descriptor.resultId}:${table.revision ?? 0}`
     try {
       const result = await this.readTableRows(slot)
       if (!result || this.slots.get(slot.connectionId) !== slot || slot.readSeq !== seq || this.disposed) return
+      if (completed) for (const row of result.rows) if (row.status) completed(row.jobId, row.lastRun ?? '', row.status !== 'Idle')
       const stats = countRowStats(result.rows)
       slot.rows = result.rows
       slot.runningCount = stats.runningCount

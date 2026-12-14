@@ -582,19 +582,26 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   scoped to its original handle and generation. **Start requested** means Agent accepted the request.
   **View activity** opens the job’s History in Job Properties by job ID, without changing monitor selections or filters.
   **View current run** is offered for an already running job.
-  A definite refusal or an observed run followed by its completion releases the reservation. A lost reply, a fast
-  run seen only in history, a missed outcome, a closed connection or a dismissed or displaced watch requires review.
-  Choose **Check activity**, inspect the server, then choose **I checked activity** to allow a new request.
+  A definite refusal releases the reservation. After Agent accepts a request, a completed run in either monitor,
+  Job Properties, History or the status bar releases it when the run started at or after the server-dated request
+  and after the previous run. This also works for fast jobs and jobs outside the status bar’s watch limit.
+  An active row can still show the previous run. If the watch ended before it read the server time, use
+  **View activity** to get a fresh reading in Job Properties.
+  **Review starts** lists unresolved requests by connection target, including lost replies and accepted starts
+  whose watch ended without a result. Check activity before choosing **Acknowledge** for one job or
+  **Acknowledge all for this server** for the selected target. When that target clears, select another to continue.
+  A lost reply always needs acknowledgment.
   No action automatically resends the earlier request. Closing a tab or reconnecting keeps the guard, including when
   main authenticates equivalent targets. After a window restart, check the server before repeating a request.
   A batch reserves space for its new requests before dispatch, up to `fleetLimits.maxGridRows` unresolved starts.
   Each result stays in the original monitor independently of the live watch limit. The monitors distinguish requested,
-  already running, failed, unconfirmed and unsent starts. Closing the monitor or replacing a reviewed connection
-  cancels the remainder. A request already sent to Agent may still run.
+  already running, failed, unconfirmed and unsent starts. Closing the monitor cancels the remainder. Replacing a
+  connection skips that server’s remaining jobs while other servers continue. A request already sent to Agent may still run.
 - **Status bar.** Accepted job starts are followed in the status bar ("Nightly: running step 1
   of 3", then its outcome and start in server time) with Stop and Dismiss, and +N for more; at most `watchedJobs` per
   connection are followed, and as many ended items are kept (the oldest goes). Each connection has one view of `agent.jobs.watched` and `agent.jobs.service` with
-  `whileHidden: 'statusOnly'`, so the job's end is seen while the window is hidden; a run counts only when its start is
+  `whileHidden: 'statusOnly'`. Hidden watches beyond the live service’s limit resume when the window is shown.
+  A run counts only when its start is
   later than the job's last run before the start (the list's, or the one a sample reads while the job runs) and not
   before the Start itself, dated in server time by the watched probe's clock (unless the job was seen running since, as
   Start is refused while a job runs). Agent

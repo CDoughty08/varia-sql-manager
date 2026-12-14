@@ -301,6 +301,21 @@ describe('the job document', () => {
     expect(jobDocuments.get(id)).toMatchObject({ target: { kind: 'agentJob', name: 'Copy of Nightly load' }, notice: jobDocumentText.created })
     expect(api.describeObject.mock.calls.at(-1)?.[0]).toMatchObject({ target: { kind: 'agentJob', name: 'Copy of Nightly load' } })
   })
+  it.each(['loading', 'loadFailed'] as const)('reuses and pins an Explorer tab while its first read is %s', async phase => {
+    const { api, documents, jobDocuments } = opened()
+    const job = record()
+    if (phase === 'loadFailed') api.describeObject.mockResolvedValueOnce({ ok: false, error: 'Unavailable' })
+    const id = jobDocuments.openJob('c1', job.name)
+    if (phase === 'loadFailed') await settled()
+    expect(jobDocuments.get(id)?.phase).toBe(phase)
+    documents.newQuery()
+    expect(jobDocuments.viewJob('c1', { id: job.jobId, name: job.name })).toBe(id)
+    expect(documents.active?.id).toBe(id)
+    expect(Object.keys(jobDocuments.getSnapshot().documents)).toHaveLength(1)
+    expect(jobDocuments.viewJob('c1', { id: crypto.randomUUID(), name: job.name })).not.toBe(id)
+    await settled()
+  })
+
   it('pins the job before activating a reused tab whose delayed reload returns a same-name replacement', async () => {
     const { api, documents, jobDocuments } = opened()
     const job = record()
@@ -388,6 +403,25 @@ describe('the job document', () => {
     await jobDocuments.start(id)
     expect(executes()).toHaveLength(1)
     expect(executes()[0]).toMatchObject({ stepName: 'Extract' })
+  })
+  it('learns the prior run from an active header before releasing on an idle sample of the new run', async () => {
+    const { jobDocuments, starts, live } = opened()
+    const id = jobDocuments.openJob('c1', 'Nightly load')
+    await settled()
+    const handle = (live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-job:' + id)!
+    await jobDocuments.start(id)
+    const previous = 20261120140000, current = previous + 1
+    const tick = (seq: number, status: number, lastRun: number) => handle.deliver({
+      type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000,
+        metrics: [status, 1, 2, status === 4 ? null : current, 1, lastRun, ...Array(12).fill(null), current] }]
+    })
+    starts.completions('c1')!(record().jobId, previous)
+    tick(1, 1, previous)
+    expect(starts.completions('c1')).toBeDefined()
+    tick(2, 7, current)
+    expect(starts.completions('c1')).toBeDefined()
+    tick(3, 4, current)
+    expect(starts.completions('c1')).toBeUndefined()
   })
   it('follows the job live in its header, and starts it (at a step) and stops it with its identity', async () => {
     const { jobDocuments, executes, live, connections } = opened()

@@ -2180,7 +2180,6 @@ try {
   const startNotice = toasts(page).filter({ hasText: 'Nightly on server-a — Start requested' })
   await expect(toastMessage(startNotice)).toHaveText('Nightly on server-a — Start requested')
   await expect(startNotice.getByRole('button', { name: 'View activity', exact: true })).toBeVisible()
-  await startNotice.getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   await chooseExplorerMenuItem(page, jobPath, 'Stop Job')
   await expect(toastMessage(toasts(page).last())).toHaveText('Asked SQL Server Agent to stop the job Nightly.')
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'stopJob', agentIdentity: { jobId: 'a1b2c3d4-0000-4000-8000-000000000001' } })

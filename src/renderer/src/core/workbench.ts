@@ -393,6 +393,7 @@ export interface Workbench extends Disposable {
   readonly agentOverview: AgentOverviewService
   /** The status bar's running Agent jobs this window started, followed while hidden (AG-3). */
   readonly agentJobs: AgentJobStatusService
+  readonly starts: AgentJobStarts
   readonly jobDocuments: JobDocumentService
   /** The alert and operator documents and the Operators and notifications grid (AG-7). */
   readonly alertDocuments: AlertDocumentService
@@ -1294,6 +1295,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     logViewer,
     agentOverview,
     agentJobs,
+    starts,
     jobDocuments,
     alertDocuments,
     operatorDocuments,
