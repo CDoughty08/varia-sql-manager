@@ -117,6 +117,7 @@ import { explorerCancelParamsSchema } from '../shared/explorer/schema.ts'
 import { scriptCancelSchema } from '../shared/scripting/schema.ts'
 import { actionCancelSchema } from '../shared/actions/schema.ts'
 import { ssisCancelSchema } from '../shared/ssis/schema.ts'
+import { ssisLaunch } from './ssis-launch'
 import { activityCancelSchema } from '../shared/activity/schema.ts'
 import { queryStoreCancelSchema } from '../shared/query-store/schema.ts'
 import { bigQueryWindowedProfileCancelSchema } from '../shared/bigquery/windowed-profile'
@@ -2095,6 +2096,7 @@ app.whenReady().then(async () => {
     if (!trusted(event)) {
       return { ok: false, error: 'Untrusted IPC sender.' }
     }
+    const launch = ssisLaunch(method, params)
     try {
       const validated = validateRequest(method, params)
       assertOpenForMethod(method)
@@ -2224,6 +2226,7 @@ app.whenReady().then(async () => {
       const progress = method === 'actions.execute' ? actionProgressRelay((validated as RpcMethods['actions.execute']['params']).requestId, event.sender) : undefined
       // An object index build's progress goes back only to the window that started it (varia:explorer-index-progress).
       const indexing = method === 'explorer.index' ? indexProgressRelay((validated as RpcMethods['explorer.index']['params']).requestId, event.sender) : undefined
+      const onSent = launch?.track(load?.sent) ?? load?.sent
       let result: unknown
       let outcome: Settled
       try {
@@ -2232,7 +2235,7 @@ app.whenReady().then(async () => {
           if (method === 'actions.execute') bindingMutation = connectionOpen?.beginBindingMutation(validated as RpcMethods['actions.execute']['params'])
           const mutationGeneration = bindingMutation ? backend.readyGeneration : undefined
           result = await backend.request(method as RpcMethod, prepared.params as never, { ...effectiveQueryId !== undefined ? { onEvent: (queryEvent: import('../shared/contracts').QueryEvent) => { jobs?.event(queryEvent); results.queryEvent(effectiveQueryId, queryEvent) } }
-            : load ? { onSent: load.sent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: mutationGeneration } : named ? { generation: named.generation } : ownedBigQueryResult ? { generation: ownedBigQueryResult.generation } : baselineReq ? { generation: baselineReq.generation } : {} }).catch(error => {
+            : load ? { onSent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: mutationGeneration } : named ? { generation: named.generation } : ownedBigQueryResult ? { generation: ownedBigQueryResult.generation } : baselineReq ? { generation: baselineReq.generation } : {} }).catch(error => {
             if (bindingMutation && error instanceof BackendError && error.code === 'RESULT_UNAVAILABLE') throw new BackendError('BACKEND_UNAVAILABLE', 'The SQL backend is not running.')
             throw error
           })
@@ -2250,6 +2253,7 @@ app.whenReady().then(async () => {
         }
         outcome = { ok: true, value: result }
       } catch (error) {
+        if (launch) throw error
         if (bindingMutation) { const ticket = bindingMutation; bindingMutation = undefined; await connectionOpen?.finishBindingMutation(ticket).catch(() => {}) }
         outcome = { ok: false, error }
       }
@@ -2268,7 +2272,10 @@ app.whenReady().then(async () => {
       }
       return { ok: true, value: result }
       } finally { if (bindingMutation) await connectionOpen?.finishBindingMutation(bindingMutation).catch(() => {}); prepared.release?.() }
-    } catch (error) { return failure(error, 'Backend request failed.') }
+    } catch (error) {
+      const refusal = launch?.refusal(error)
+      return refusal ? { ok: true, value: refusal } : failure(error, 'Backend request failed.')
+    }
   })
   handle('varia:explorer-cancel', value => ({ cancelled: explorerRequests.cancel(explorerCancelParamsSchema.parse(value).requestIds) }))
   // Copy and Save Results As: the renderer names a result it owns; the backend formats the text, main writes the

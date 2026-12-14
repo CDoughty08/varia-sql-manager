@@ -71,6 +71,7 @@ const limitNotes: Readonly<Record<keyof typeof ssisLimits, string>> = {
   propertyPath: 'Maximum UTF-16 code units in an Execute Package property override path',
   executionDataFlows: 'Maximum data flow component rows read from `catalog.execution_data_statistics` for one run',
   watchedExecutions: 'Maximum active SSIS executions watched by the status bar at once per connection',
+  pendingStarts: 'Maximum pending and unconfirmed package start receipts per window',
   explorerPackages: 'Maximum package status rows returned by the Object Explorer live status probe',
   cloneVariables: 'Maximum variables copied in a single Clone Environment request'
 }
@@ -199,10 +200,13 @@ export function renderSsisDocs(): string {
         spec.windowsAuthOnBox ? 'Windows authentication only' : 'Any authentication']
     })),
     '',
-    'Stop Operation\'s preflight reads the operation from `catalog.operations`: one this login cannot see, or that no longer exists,',
-    `answers \`NOT_FOUND\`; one that is not an execution or validation (types ${stoppableOperationTypes.map(code).join(', ')}), \`NOT_SUPPORTED\`; one that has`,
-    'ended or is already stopping, `ALREADY_FINAL`; an execution that was created and never started (it never runs), `NOT_STARTED`. Otherwise',
-    'it calls `catalog.stop_operation`, which records a stop operation (type 202) of its own and makes the operation Stopping (8) until',
+    'Stop Operation reads `catalog.operations`. When `expectedExecution` is supplied, the preflight joins `catalog.executions`',
+    'and requires type 200 and an exact ordinal match in C# on folder, project and package. Missing, unreadable and',
+    'mismatched executions return `NOT_FOUND`. A path mismatch asks the user to refresh and select the execution again.',
+    `Only executions and validations (types ${stoppableOperationTypes.map(code).join(', ')}) can be stopped. Unsupported types and unrecognized`,
+    'statuses return `NOT_SUPPORTED`. Ended or stopping operations return `ALREADY_FINAL`. A created execution that nobody',
+    'started returns `NOT_STARTED`. Only Running (2) and Pending (5) reach `catalog.stop_operation`, which records',
+    'a stop operation (type 202) of its own and makes the operation Stopping (8) until',
     'the package ends (Canceled, 3). When the catalog refuses because the operation is not running (27124) or already stopping (27126),',
     'the operation is read again: `ALREADY_FINAL` if it ended or is stopping, `NOT_RUNNING` (retry once it runs) if it is pending, and',
     'the catalog\'s own refusal if that second look fails. A lost connection before the stop is sent says nothing changed; after, that',

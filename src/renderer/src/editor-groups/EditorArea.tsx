@@ -11,6 +11,7 @@ import AlertDocument from '../agent/AlertDocument'
 import CredentialDocument from '../agent/CredentialDocument'
 import FleetJobActivity from '../agent/FleetJobActivity'
 import JobActivityMonitor from '../agent/JobActivityMonitor'
+import AgentRun from '../agent/AgentRun'
 import JobDiffDocument from '../agent/JobDiffDocument'
 import JobDocument from '../agent/JobDocument'
 import LogFileViewer from '../agent/LogFileViewer'
@@ -151,9 +152,10 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     {kind === 'bigQueryPlan' && <BigQueryPlanDocument documentId={id} />}
     {kind === 'releaseNotes' && <ReleaseNotes documentId={id} />}
     {kind === 'help' && <HelpDocument documentId={id} />}
-    {kind === 'ssisOperations' && <SsisOperations documentId={id} />}
+    {(kind === 'ssisOperations' || kind === 'ssisExecution') && <SsisOperations documentId={id} />}
     {kind === 'ssisExecutePackage' && <SsisExecutePackage documentId={id} />}
     {kind === 'agentJobActivity' && <JobActivityMonitor documentId={id} />}
+    {kind === 'agentRun' && <AgentRun documentId={id} />}
     {kind === 'agentFleetJobActivity' && <FleetJobActivity documentId={id} />}
     {kind === 'agentJob' && <JobDocument documentId={id} />}
     {kind === 'agentJobDiff' && <JobDiffDocument documentId={id} />}

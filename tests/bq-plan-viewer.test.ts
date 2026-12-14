@@ -777,6 +777,7 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
           focusedEntry: () => opts.emptySets ? undefined : entry,
           drawnViewOf: () => derivedHandle,
           connectionForResult: connLookupSpy,
+          panelRequests: { subscribe: () => () => {} },
           context: { getSnapshot: () => ({}) }
         } as never,
         output: {} as never, queries: {} as never, settings: { get: () => ({}) } as never,

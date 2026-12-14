@@ -221,6 +221,21 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     const outputQueryId = args?.outputQueryId ?? results.getSnapshot()[tabId]?.queryId
     return { ...args, tabId, ...target && (args?.target || target.view === 'grid') ? { target } : {}, outputQueryId }
   }
+  // Saving a setting can outlive another command or a move to a different query window.
+  let panelIntent = 0
+  const togglePanel = (panel: 'profile' | 'preview') => ({
+    capture: (args?: CommandArgs) => capture(args, true),
+    run: async (args?: CommandArgs) => {
+      const run = navigationRun(args)
+      const key = panel === 'profile' ? 'queryResults.grid.columnProfile' : 'queryResults.grid.cellPreview'
+      const intent = ++panelIntent, revision = windows.inputRevision
+      await settings.toggle(key)
+      // toggle() accounts for earlier saves still in flight. Only its final enabled state opens a panel.
+      if (run && intent === panelIntent && revision === windows.inputRevision && !focusHeld() && settings.getSnapshot().values[key]) {
+        results.panelRequests.emit({ tabId: run.tabId, queryId: run.tab.queryId, panel })
+      }
+    }
+  })
   const navigation = {
     capture: (args?: CommandArgs) => capture(args, true),
     unavailable: (args?: CommandArgs) => {
@@ -318,6 +333,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   }
   const captureColumns = (args?: CommandArgs) => captureTool(sources, args, 'first')
   const registrations = [
+    results.panelRequests.subscribe(() => { panelIntent++ }),
     commands.register('output.find', {
       capture,
       unavailable: args => liveOf(args) ? undefined : searchRun(args) ? 'Select a result grid first.' : navigation.unavailable(args) ?? noResults,
@@ -685,12 +701,12 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     // Saved, or applied for this session when the save fails (SettingsService.choose); a choice already on turns the marks off.
     commands.register('output.showSpaces', { run: () => showWhitespace('spaces') }),
     commands.register('output.showAllWhitespace', { run: () => showWhitespace('all') }),
-    commands.register('output.toggleCellPreview', { run: () => settings.toggle('queryResults.grid.cellPreview') }),
+    commands.register('output.toggleCellPreview', togglePanel('preview')),
     commands.register('output.closeCellPreview', { run: () => settings.choose('queryResults.grid.cellPreview', false) }),
     commands.register('output.toggleCellPreviewLeft', { run: () => settings.choose('queryResults.grid.cellPreviewPosition', settings.getSnapshot().values['queryResults.grid.cellPreviewPosition'] === 'left' ? 'right' : 'left') }),
     commands.register('output.moveCellPreviewLeft', { run: () => settings.choose('queryResults.grid.cellPreviewPosition', 'left') }),
     commands.register('output.moveCellPreviewRight', { run: () => settings.choose('queryResults.grid.cellPreviewPosition', 'right') }),
-    commands.register('output.toggleColumnProfile', { run: () => settings.toggle('queryResults.grid.columnProfile') }),
+    commands.register('output.toggleColumnProfile', togglePanel('profile')),
     commands.register('output.toggleProfileSelectedColumns', { run: () => settings.toggle('queryResults.grid.columnProfileSelectedOnly') }),
     commands.register('output.closeColumnProfile', { run: () => settings.choose('queryResults.grid.columnProfile', false) }),
     commands.register('output.toggleProfileLeft', { run: () => settings.choose('queryResults.grid.columnProfilePosition', settings.getSnapshot().values['queryResults.grid.columnProfilePosition'] === 'left' ? 'right' : 'left') }),

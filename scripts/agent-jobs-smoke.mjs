@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, statusBar, statusChips, submitConnect, toolbarButton, waitingChips } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, closeDocumentButton, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, statusBar, statusChips, submitConnect, toolbarButton, waitingChips } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -138,6 +138,45 @@ try {
   await expect.poll(async () => (await rows()).map(row => row.name)).toEqual(['Nightly', 'Backup', 'Purge'])
   console.log('Filters passed: a KPI tile narrows the list and Clear filters restores it.')
 
+  step = 'inspect a running job beside the monitor'
+  const running = resolve(control, 'agent-backup-running'), next = resolve(control, 'agent-backup-next')
+  await writeFile(running, '')
+  await jobCell('Backup').click()
+  await bulkBar().getByRole('button', { name: 'Last run', exact: true }).click()
+  const previousBackup = frame().getByRole('region', { name: 'Last run of Backup', exact: true })
+  await expect(previousBackup).toContainText('#5')
+  await previousBackup.getByRole('button', { name: 'Current run', exact: true }).click()
+  const currentBackup = frame().getByRole('region', { name: 'Current run of Backup', exact: true })
+  await expect(currentBackup).toContainText('Copied the original backup.')
+  await currentBackup.getByRole('button', { name: 'Open beside', exact: true }).click()
+  const fixedBackup = documentFrame(page, 'Backup')
+  await expect(fixedBackup).toContainText('Run #17')
+  await expect(liveGrid(fixedBackup, 'Run steps').locator(gridPart.cell, { hasText: /^Copy files$/ })).toBeVisible()
+  await expect(fixedBackup.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  await expect(currentBackup.getByRole('button', { name: 'Focus run', exact: true })).toBeVisible()
+  const backupId = 'a1b2c3d4-0000-4000-8000-000000000002'
+  expect((await calls('live.subscribe')).filter(call => call.source === 'agent.history' && call.args?.fixed).at(-1))
+    .toMatchObject({ args: { jobs: [backupId], run: { job: backupId, instance: 17 } } })
+  await writeFile(next, '')
+  await fixedBackup.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(fixedBackup).toContainText('Run #18')
+  await expect(liveGrid(fixedBackup, 'Run steps').locator(gridPart.cell, { hasText: /^Job outcome$/ })).toBeVisible()
+  await expect(fixedBackup.getByRole('region', { name: 'Step 1 message' })).toContainText('Copied the original backup.')
+  await expect(fixedBackup).not.toContainText('Copied the next backup.')
+  await expect(fixedBackup.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0)
+  await currentBackup.getByRole('button', { name: 'View current run', exact: true }).click()
+  await expect(currentBackup).toContainText('Copied the next backup.')
+  await expect(fixedBackup).toContainText('Copied the original backup.')
+  await page.screenshot({ path: 'artifacts/agent-runs-beside.png' })
+  await closeDocumentButton(page, 'Backup · 2026-11-16 01:00:00 · #18 - server-a').click()
+  await currentBackup.getByRole('button', { name: 'Hide run details', exact: true }).click()
+  await rm(next)
+  await rm(running)
+  await jobCell('Backup').click()
+  await page.keyboard.press('F5')
+  await expect.poll(async () => (await rows()).find(row => row.name === 'Backup')?.status).toBe('Idle')
+  console.log('The current step promoted to its outcome beside a newer run without losing its selection.')
+
   step = 'start'
   // Two jobs selected: Start sends one request per job and lists each one's result.
   await jobCell('Nightly').click()
@@ -151,16 +190,22 @@ try {
   expect(starts.map(call => ({ name: call.target.name, kind: call.target.kind, jobId: call.agentIdentity.jobId }))).toEqual([
     { name: 'Nightly', kind: 'agentJob', jobId: 'a1b2c3d4-0000-4000-8000-000000000001' }, { name: 'Backup', kind: 'agentJob', jobId: 'a1b2c3d4-0000-4000-8000-000000000002' }
   ])
-  // The status bar follows the newest started job (one more behind it) until it ends; the list shows both running meanwhile or after.
-  const item = statusBar(page).getByRole('status').filter({ has: page.getByRole('button', { name: 'Dismiss Backup', exact: true }) })
-  await expect(item).toBeVisible()
-  await expect(item).toContainText('+1')
+  // Both watches stay addressable while their phases change, including jobs that already finished.
+  const watching = statusBar(page).getByRole('button', { name: /^Watching [0-2](?: · |$)/ })
+  await watching.click()
+  const item = page.getByRole('dialog', { name: 'Watched runs', exact: true })
+  await expect(item.getByRole('button', { name: /^View job activity for Backup on / })).toBeVisible()
+  await expect(item.getByRole('button', { name: /^View job activity for Nightly on / })).toBeVisible()
   await page.screenshot({ path: 'artifacts/agent-jobs-started.png' })
   await expect(item).toContainText('Backup: Succeeded', { timeout: 45000 })
   expect((await calls('live.subscribe')).some(call => call.source === 'agent.jobs' && call.args?.watch?.length === 2 && call.probes.some(probe => probe.probe === 'agent.jobs.watched'))).toBe(true)
   await expect.poll(async () => (await rows()).find(row => row.name === 'Nightly')?.outcome, { timeout: 30000 }).toBe('Succeeded')
-  await item.getByRole('button', { name: 'Dismiss Backup', exact: true }).click()
-  await expect(statusBar(page).getByRole('button', { name: 'Dismiss Backup', exact: true })).toHaveCount(0)
+  await item.getByRole('button', { name: /^Dismiss Backup on / }).click()
+  await expect(item.getByRole('button', { name: /^Dismiss Backup on / })).toHaveCount(0)
+  await expect(item.getByRole('button', { name: /^Dismiss Nightly on / })).toBeVisible()
+  await expect(watching).toHaveAccessibleName(/^Watching 0 · Nightly: Succeeded/, { timeout: 45000 })
+  await watching.click()
+  await expect(item).toHaveCount(0)
   await frame().getByRole('region', { name: 'Start Jobs', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
   await expect(results).toHaveCount(0)
   console.log('Start passed: Start sends one request per selected job, lists each result, and the status bar follows the job to its outcome.')
@@ -337,7 +382,7 @@ try {
   await chooseJamMoreAction(page, frame(), 'View history')
   await expect(documentTab(page, 'Log File Viewer - server-a')).toHaveAttribute('aria-selected', 'true')
   await expect.poll(runs).toEqual(['Nightly Failed', 'Nightly Succeeded'])
-  expect((await calls('live.subscribe')).find(call => call.source === 'agent.history')).toMatchObject({ args: { jobs: [nightlyId], days: 7 }, probes: [{ probe: 'agent.history.list' }] })
+  expect((await calls('live.subscribe')).filter(call => call.source === 'agent.history').at(-1)).toMatchObject({ args: { jobs: [nightlyId], days: 7 }, probes: [{ probe: 'agent.history.list' }] })
   const sources = viewer().getByRole('region', { name: 'Select logs', exact: true })
   await expect(sources.getByRole('checkbox', { name: 'Nightly', exact: true })).toBeChecked()
   await sources.getByRole('checkbox', { name: 'All jobs', exact: true }).check()

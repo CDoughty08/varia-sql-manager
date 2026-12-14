@@ -467,12 +467,15 @@ describe('Execute Package UI & service preset workflow', () => {
     // Dismissing optional sensitive override unlocks it.
     fixture.ssisExecute.dismissPendingPresetSecret(docId, '20:cm.warehousedb.password')
     expect(fixture.ssisExecute.get(docId)!.pendingPresetSecrets).toEqual([])
-    // Re-applying then opening with prefill resets pendingPresetSecrets cleanly.
+    // A Re-run request cannot replace a preset or bypass its missing-secret guard.
     fixture.ssisExecute.applyPreset(docId, stalePreset.id)
     expect(fixture.ssisExecute.get(docId)!.pendingPresetSecrets).toHaveLength(1)
     fixture.ssisExecute.open({ connectionId: 'c1', folder: model.folder, project: model.project, package: model.name }, { use32bit: true })
-    expect(fixture.ssisExecute.get(docId)!.pendingPresetSecrets).toEqual([])
-    expect(fixture.ssisExecute.get(docId)!.activePresetId).toBeUndefined()
+    expect(fixture.ssisExecute.get(docId)!.pendingPresetSecrets).toEqual(['20:cm.warehousedb.password'])
+    expect(fixture.ssisExecute.get(docId)!.activePresetId).toBe(stalePreset.id)
+    expect(fixture.ssisExecute.canExecute(docId)).toBe(false)
+    expect(fixture.notifications.getSnapshot().visible.at(-1)?.message).toContain('already has edits')
+    fixture.notifications.clear()
 
     // Failed preset saves (empty name and IPC error) both emit visible error toasts via NotificationService.
     expect(await fixture.ssisExecute.savePreset(docId, '   ')).toBe(false)

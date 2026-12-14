@@ -1,0 +1,99 @@
+import { useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
+import { windows } from '../core/windows'
+import Icon from '../Icon'
+import type { PanelRequest } from './ResultsService'
+import { cellPreviewRequests } from './cell-preview'
+
+const panels = [
+  { id: 'profile', name: 'Column Profile', icon: 'graph' },
+  { id: 'preview', name: 'Cell Preview', icon: 'eye' },
+  { id: 'pivot', name: 'Pivot', icon: 'pivot' }
+] as const
+type Panel = typeof panels[number]['id']
+
+// Close can remove both the dialog and its trigger. A resize can remove the whole rail.
+// Wait for the commit and leave any focus chosen by another control alone.
+function restorePanelFocus(node: HTMLElement | null) {
+  if (!node) return
+  return () => {
+    const doc = node.ownerDocument, host = node.closest('[data-output-panel]')
+    if (!host || !node.contains(doc.activeElement)) return
+    queueMicrotask(() => {
+      if (!host.isConnected || doc.activeElement !== doc.body || host.getAttribute('data-output-panel') !== 'results') return
+      const target = host.querySelector<HTMLElement>('.results-panel-buttons > button')
+        ?? host.querySelector<HTMLElement>('.output-views [aria-selected="true"]')
+      target?.focus()
+    })
+  }
+}
+
+/** One local overlay per narrow Results view. Folding unmounts the panel, releasing its reads
+ * and editor. Preferences, the Pivot draft and any pinned cell belong to longer-lived services. */
+export default function FoldedPanels({ tabId, request, ...content }: { tabId: string; request?: PanelRequest } & Record<Panel, ReactElement | null>) {
+  const [selected, select] = useState<Panel>()
+  const rail = useRef<HTMLDivElement>(null)
+  const id = useId()
+  const current = panels.find(panel => panel.id === selected && content[panel.id])
+  const preview = !!content.preview
+
+  useLayoutEffect(() => {
+    if (request) select(request.panel)
+  }, [request])
+
+  // Observe without consuming. The preview itself takes the buffered target when it mounts.
+  useLayoutEffect(() => {
+    if (!preview) return
+    if (cellPreviewRequests.pending(tabId)) select('preview')
+    return cellPreviewRequests.subscribe(request => { if (request.tabId === tabId) select('preview') })
+  }, [preview, tabId])
+  useLayoutEffect(() => {
+    if (!current) {
+      if (selected) select(undefined)
+      return
+    }
+    const box = rail.current?.querySelector<HTMLElement>('[role="dialog"]')
+    if (!box) return
+    const doc = box.ownerDocument
+    const close = () => select(undefined)
+    const outside = (event: Event) => {
+      const owner = rail.current
+      if (!owner || event.composedPath().includes(owner)) return
+      // Grid interaction chooses the column being profiled. Keep the dialog up for both pointer and focus.
+      if (current.id === 'profile' && host?.contains((event.target as Element | null)?.closest?.('[data-result-grid]') ?? null)) return
+      // Our context menu is portaled to the document. Keep its target mounted for Escape.
+      if (owner.querySelector('[data-menu-target]') && (event.target as Element | null)?.closest?.('.menu-layer')) return
+      close()
+    }
+    const host = box.closest('[data-output-panel]')
+    host?.addEventListener('varia-dismiss-output', close)
+    doc.addEventListener('pointerdown', outside, true)
+    doc.addEventListener('focusin', outside, true)
+    const adoption = windows.onDidAdopt(() => { if (box.ownerDocument !== doc) close() })
+    box.focus({ preventScroll: true })
+    return () => {
+      adoption.dispose()
+      host?.removeEventListener('varia-dismiss-output', close)
+      doc.removeEventListener('pointerdown', outside, true)
+      doc.removeEventListener('focusin', outside, true)
+    }
+  }, [current, selected])
+
+  return <div className="results-folded" ref={rail} onKeyDown={event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || !current) return
+    event.preventDefault()
+    event.stopPropagation()
+    rail.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')?.focus()
+    select(undefined)
+  }}>
+    <div className="results-panel-buttons" role="group" aria-label="Result panels">
+      {panels.map(panel => content[panel.id] && <button type="button" className="icon-button" key={panel.id} ref={restorePanelFocus}
+        title={panel.name} aria-label={'Show ' + panel.name} aria-expanded={panel === current}
+        aria-controls={panel === current ? id : undefined} onClick={() => select(panel === current ? undefined : panel.id)}>
+        <Icon name={panel.icon} />
+      </button>)}
+    </div>
+    {current && <div className="results-panel-overlay" role="dialog" aria-label={current.name} tabIndex={-1} id={id} ref={restorePanelFocus}>
+      {content[current.id]}
+    </div>}
+  </div>
+}

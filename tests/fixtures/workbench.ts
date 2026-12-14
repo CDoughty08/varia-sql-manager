@@ -116,6 +116,7 @@ import { documentOwner, mainWindowPage } from '../../src/renderer/src/live/LiveS
 import { fakeLiveViews } from './live-views'
 import { SsisOperationsService } from '../../src/renderer/src/ssis/SsisOperationsService'
 import { JobActivityService } from '../../src/renderer/src/agent/JobActivityService'
+import { AgentRunService } from '../../src/renderer/src/agent/AgentRunService'
 import { FleetJobActivityService } from '../../src/renderer/src/agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../../src/renderer/src/agent/SuspendSnapshotService'
 import { upsertSnapshot, type SuspendSnapshot } from '../../src/shared/agent/suspend-snapshot'
@@ -124,6 +125,7 @@ import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } fro
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../../src/renderer/src/agent/job-categories'
 import { AgentJobStatusService } from '../../src/renderer/src/agent/AgentJobStatusService'
+import { createAgentJobStarts } from '../../src/renderer/src/agent/AgentJobStarts'
 import { JobDocumentService } from '../../src/renderer/src/agent/JobDocumentService'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec } from '../../src/renderer/src/agent/AlertOperatorDocumentService'
 import { agentContribution } from '../../src/renderer/src/contributions/agent'
@@ -524,7 +526,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const scripting = new ScriptingService({ api, documents, files, connections, options: scriptingOptions, focusEditor, schedule: callback => callback(), ...(options.timers ? { timers: options.timers } : {}) })
   // As the workbench wires it: Database Properties documents follow a database a dialog took offline or brought online, or deleted.
   const dialogs = new ObjectDialogService({
-    api, connections, explorer, documents, files, focusEditor,
+    api, get starts() { return starts }, connections, explorer, documents, files, focusEditor,
     databaseState: (connectionId, database, offline) => properties.databaseStateChanged(connectionId, database, offline),
     databaseGone: gone => databaseGone(gone), tabNames: ids => queries.tabNames(ids)
   })
@@ -559,13 +561,24 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const workspace = new WorkspaceService({ settings })
   const page = { hidden: () => false, workspaceHidden: workspace.sqlHidden.hidden, subscribe: workspace.sqlHidden.subscribe }
   const live = { ...fakeLive(), page, pageHidden: page.hidden, workspaceHidden: page.workspaceHidden }
+  const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const ssisPlaces = new SsisPlacesService({ api })
-  const operations = new SsisOperationsService({ api, documents, panes, live, places: ssisPlaces, connections, settings, targetIdOf })
-  const agentJobs = new AgentJobStatusService({ api, live, connections })
+  const operations = new SsisOperationsService({
+    api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
+    notify: toast => { notifications.notify(toast) }
+  })
+  const agentJobs = new AgentJobStatusService({ api, live, connections, notify: toast => { notifications.notify(toast) } })
+  const starts = createAgentJobStarts({ api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
+  const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const suspendSnapshots = new SuspendSnapshotService(api)
-  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt), categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
-  const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt) })
-  const jobDocuments = new JobDocumentService({ api, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }, ...(options.timers ? { timers: options.timers } : {}) })
+  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
+  const agentRuns = new AgentRunService({
+    api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
+    notify: toast => { notifications.notify(toast) },
+    viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
+  })
+  const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, starts, notifications })
+  const jobDocuments = new JobDocumentService({ api, starts, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }, ...(options.timers ? { timers: options.timers } : {}) })
   const agentObjectOptions = { api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
   const alertDocuments = new AlertOperatorDocumentService(alertSpec, agentObjectOptions)
   const operatorDocuments = new AlertOperatorDocumentService(operatorSpec, agentObjectOptions)
@@ -586,16 +599,20 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   }
   const agentOverview = new AgentOverviewService({ documents, panes, live, connections, targetIdOf, fixes: overviewFixes, focus: focusAgentOverview })
   const ssisExplorer = new SsisExplorerStatusService({ connections, live, settings, events, visibility: { get: () => panes.getSnapshot().explorer, subscribe: panes.subscribe } })
-  const ssisWatched = new SsisWatchedService({ api, live, connections })
+  const ssisWatched = new SsisWatchedService({ api, live, connections, operations, notify: toast => { notifications.notify(toast) } })
   const ssisExecute = new SsisExecutePackageService({
-    api, documents, files, connections, targetIdOf,
+    dismissNotice: key => notifications.dismissByKey(key),
+    api, documents, files, connections, targetIdOf, targets, workspace,
     notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
-    onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }
+    onOpenMonitor: (connectionId, executionId, fromNotification) => {
+      if (!workspace.switchTo('sql')) throw new Error('Switch to the SQL workspace to view this execution.')
+      if (fromNotification) operations.openRunTab(connectionId, executionId)
+      else operations.openLaunched(connectionId, executionId)
+    }
   })
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())
-  const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const deadlocks = new DeadlockService(documents, connections, api, notifications)
   const safetyPrompts = new SafetyPromptService()
   const ssisStudio = new SsisStudioService(api, workspace)
@@ -794,11 +811,13 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     jobHistory,
     bigQueryPlans,
     jobActivity,
+    agentRuns,
     fleetJobActivity,
     suspendSnapshots,
     logViewer,
     agentOverview,
     agentJobs,
+    starts,
     jobDocuments,
     alertDocuments,
     operatorDocuments,
@@ -925,11 +944,14 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisDbBridge.dispose()
     jobHistory.dispose()
     bigQueryPlans.dispose()
+    agentRuns.dispose()
     jobActivity.dispose()
     fleetJobActivity.dispose()
     suspendSnapshots.dispose()
     logViewer.dispose()
     agentOverview.dispose()
+    stopStartMigration()
+    starts.dispose()
     agentJobs.dispose()
     objectSearch.dispose()
     objectDiff.dispose()
@@ -1033,6 +1055,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     jobHistory,
     bigQueryPlans,
     jobActivity,
+    agentRuns,
     fleetJobActivity,
     suspendSnapshots,
     jobDocuments,
@@ -1049,6 +1072,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     overviewFixes,
     agentOverview,
     agentJobs,
+    starts,
     objectSearch,
     objectDiff,
     jobDiff,

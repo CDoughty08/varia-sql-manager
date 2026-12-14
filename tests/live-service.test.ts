@@ -15,6 +15,10 @@ import { liveLabel } from '../src/renderer/src/kit/format'
 import type { LivePatch, LiveStream, ResultHandle } from '../src/renderer/src/results/ResultClient'
 import type { ResultKey } from '../src/renderer/src/results/worker-protocol'
 import { ActivityMonitorService, type ActivityMonitorServiceOptions } from '../src/renderer/src/activity/ActivityMonitorService'
+import { AgentJobStatusService } from '../src/renderer/src/agent/AgentJobStatusService'
+import { SnapshotStore } from '../src/renderer/src/core/store'
+import { SsisWatchedService } from '../src/renderer/src/ssis/SsisWatchedService'
+import type { LiveConnection } from '../src/renderer/src/services/connections'
 
 // LiveService against a fake ResultClient: each stream records what the service sent, and the test plays the backend's
 // side (events, update answers, the end). As the real ones do, the backend refuses an update NOT_FOUND until it has
@@ -159,6 +163,34 @@ beforeEach(() => {
 afterEach(() => { service?.dispose(); vi.useRealTimers() })
 
 describe('LiveService', () => {
+  it('keeps both Agent watches while connecting before the first animation frame and follows Backup to completion', async () => {
+    const queued: (() => void)[] = []
+    service = new LiveService({ client, settings: settingsStore(), page, schedule: callback => { queued.push(callback) } })
+    const connections = new SnapshotStore<readonly LiveConnection[]>([{ id: connectionId, generation: 1, server: 'SQL01' } as LiveConnection])
+    const status = new AgentJobStatusService({ api: { executeObjectAction: vi.fn() }, live: service, connections })
+    try {
+      const nightly = 'aaaaaaaa-1111-4111-8111-111111111111', backup = 'bbbbbbbb-1111-4111-8111-111111111111'
+      const lastRun = '2026-10-21 01:00:00'
+      status.watch(connectionId, { id: nightly, name: 'Nightly', lastRun })
+      await settle()
+      status.watch(connectionId, { id: backup, name: 'Backup', lastRun })
+      await settle()
+      const stream = client.last
+      expect(stream.params.args).toEqual({ watch: [backup, nightly] })
+      expect(stream.cancelled).toBe(false)
+      deliver(stream, opened(stream))
+      queued.splice(0).forEach(callback => callback())
+      const started = 20261022100000, prior = 20261021010000
+      const sample = (values: (number | null)[]) => deliver(stream, {
+        type: 'live.tick', seq: ++seq, sampledAt: Date.now(), samples: [{ probe: 'agent.jobs.watched', costMs: 1,
+          effectiveIntervalMs: 2000, metrics: [...values, ...values, null, null, null, null, null, null, started] }]
+      })
+      sample([1, 1, 2, started, 1, prior])
+      expect(status.getSnapshot().jobs.map(entry => entry.phase.phase)).toEqual(['running', 'running'])
+      sample([4, null, 2, null, 1, started])
+      expect(status.getSnapshot().jobs[0]).toMatchObject({ name: 'Backup', phase: { phase: 'ended', outcome: 1, lastRun: started } })
+    } finally { status.dispose() }
+  })
   it('subscribes with each probe\'s catalogue interval, applies every frame before acknowledging it, and keeps history', async () => {
     makeService()
     const view = owner()
@@ -1042,6 +1074,56 @@ describe('LiveService', () => {
     expect(client.released).toEqual([[{ generation: 1, resultId: third.resultId }, { generation: 1, resultId: second.resultId }]])
   })
 
+  it('restores Agent and SSIS watches paused beyond the hidden status-only cap and records both outcomes', async () => {
+    makeService()
+    const servers = Array.from({ length: liveServiceLimits.statusOnly + 2 }, (_, index) => ({
+      id: crypto.randomUUID(), targetId: crypto.randomUUID(), generation: 1, server: `server-${index}`
+    })) as LiveConnection[]
+    const connections = { getSnapshot: () => servers, subscribe: () => () => {} }
+    const agent = new AgentJobStatusService({ connections, live: service, api: { executeObjectAction: vi.fn() } })
+    const ssis = new SsisWatchedService({ connections, live: service, api: { executeSsis: vi.fn() } })
+    const sample = (stream: FakeStream, done: boolean) => {
+      const isAgent = stream.params.source === 'agent.jobs'
+      const probe = isAgent ? 'agent.jobs.watched' : 'ssis.watched.runs'
+      const metrics = isAgent ? (done ? [4, null, 1, null, 1, 20261115120000] : [1, 1, 1, 20261115120000, null, null])
+        : [done ? 7 : 2, 1, 1, 1, 0, 0]
+      deliver(stream, { ...tick(stream), samples: [{ probe, metrics, costMs: 1, effectiveIntervalMs: 5000 }] })
+    }
+    try {
+      for (const [index, server] of servers.entries()) {
+        if (index % 2 === 0) agent.watch(server.id, { id: crypto.randomUUID(), name: 'Nightly', lastRun: '' })
+        else ssis.watch({ connectionId: server.id, server: server.server, label: server.server, executionId: index + 1,
+          folder: 'EDW', project: 'Nightly', package: 'Load.dtsx' })
+        const stream = client.streams.at(-1)!
+        deliver(stream, opened(stream))
+        sample(stream, false)
+      }
+      page.set(true)
+      vi.advanceTimersByTime(2500)
+      await settle()
+      expect(service.statusOnly).toBe(liveServiceLimits.statusOnly)
+      const paused = client.streams.slice(liveServiceLimits.statusOnly)
+      expect(paused).toHaveLength(2)
+      for (const stream of paused) {
+        expect(stream.updates.at(-1)).toMatchObject({ paused: true })
+        expect(stream.cancelled).toBe(false)
+      }
+      expect(agent.getSnapshot().jobs.every(item => item.phase.phase === 'running')).toBe(true)
+      expect(ssis.getSnapshot().runs.every(item => item.phase === 'running')).toBe(true)
+      page.set(false)
+      await settle()
+      for (const stream of paused) {
+        expect(stream.updates.at(-1)).toMatchObject({ paused: false })
+        sample(stream, true)
+      }
+      expect(agent.getSnapshot().jobs[0].phase.phase).toBe('ended')
+      expect(ssis.getSnapshot().runs[0].phase).toBe('ended')
+    } finally {
+      agent.dispose()
+      ssis.dispose()
+    }
+  })
+
   it('frees a status-only slot when its view ends, is lost or closes, and hands it to a hidden view waiting for one', async () => {
     const source: LiveSourceSpec = { ...liveSources['debug.synthetic'], hidden: 'statusOnly' }
     const catalog: LiveCatalog = { sources: { 'debug.synthetic': source }, probes: liveProbes as Record<string, LiveProbeSpec> }
@@ -1100,6 +1182,41 @@ describe('LiveService', () => {
     handle.setUserPaused(true)
     vi.advanceTimersByTime(60_000)
     expect(handle.getSnapshot().probes['debug.synthetic.status'].state).toBe('paused')
+  })
+
+  it.each(['generation change', 'loss and reattachment'])('restarts a generation-aware owner on the same connection ID after %s', async change => {
+    makeService()
+    const view = owner({ connectionId })
+    let generation = 1
+    const handle = service.open(spec(['debug.synthetic.table']), { ...view.value, connectionGeneration: () => generation })
+    const original = client.last
+    deliver(original, opened(original))
+    const ticked = vi.fn()
+    handle.onTick(ticked)
+    const filters = { view: 'running', filter: { text: 'nightly' }, sort: [{ column: 'value', descending: true }] }
+    handle.setProbe('debug.synthetic.table', filters)
+    handle.setArgs({ scope: 'mine' })
+    handle.setUserPaused(true)
+    await settle()
+    client.holdCancel = true
+    if (change === 'generation change') generation++
+    else view.move(undefined)
+    view.move(connectionId)
+    expect(original.cancelled).toBe(true)
+    expect(client.streams).toHaveLength(1)
+    original.end({ ok: true, value: { ended: 'cancelled', ticks: 0, elapsedMs: 0 } })
+    await settle()
+    view.move(connectionId)
+    expect(client.streams).toHaveLength(2)
+    const replacement = client.last
+    expect(replacement.params).toMatchObject({ connectionId, args: { scope: 'mine' }, probes: [{ ...filters, paused: true }] })
+    deliver(replacement, opened(replacement))
+    handle.setUserPaused(false)
+    await settle()
+    deliver(original, tick(original, { table: descriptor() }))
+    expect(ticked).not.toHaveBeenCalled()
+    deliver(replacement, tick(replacement, { table: descriptor() }))
+    expect(ticked).toHaveBeenCalledOnce()
   })
 
   it('reports a lost backend, keeps history, and follows a Reconnect to the new connection', async () => {

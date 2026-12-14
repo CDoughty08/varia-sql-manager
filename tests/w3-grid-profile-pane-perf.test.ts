@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-import { act, createElement, StrictMode } from 'react'
+import { act, createElement, Profiler, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { GridView, type GridViewOptions } from '../src/renderer/src/grid/GridView'
@@ -28,6 +29,8 @@ import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 vi.mock('../src/renderer/src/editor-groups/EditorArea', () => ({
   EditorAreaPane: () => null
 }))
+// A folded Preview mounts Monaco. The integration smoke exercises that editor.
+vi.mock('../src/renderer/src/results/CellPreviewPanel', () => ({ default: () => createElement('aside') }))
 vi.mock('../src/renderer/src/EditorStatus', () => ({ default: () => null }))
 vi.mock('../src/renderer/src/QueryStatusBar', () => ({ default: () => null }))
 vi.mock('../src/renderer/src/explorer/ExplorerTree', () => ({ default: () => null }))
@@ -538,6 +541,154 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(f.results.viewState(tab.id).profiled?.entry).toBe(replacement.key)
     act(() => { f.results.removeEntry(tab.id, replacement.key) })
     expect(f.results.viewState(tab.id).profiled).toBeUndefined()
+  })
+
+  function outputFixture(width: number, count = 1) {
+    const original = globalThis.ResizeObserver
+    let resize: () => void
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(element: Element) {
+        if (element.classList.contains('output-content')) resize = () => this.callback([], this as unknown as ResizeObserver)
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    cleanups.push(() => { globalThis.ResizeObserver = original })
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('output-content') ? width : 0
+    })
+
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const tab = f.documents.create('resize.sql', 'SELECT 1', 'master')
+    f.documents.activate(tab.id)
+    f.results.begin(tab.id, 'resize')
+    void f.results.finish(tab.id, 'resize', { summary: summaryOf(Array.from({ length: count }, (_, i) => descriptor(i + 1, { index: i }))) })
+    cleanups.push(f.output.mount(tab.id, document))
+    f.output.show(tab.id, 'results')
+    const emptyRetained = { entries: [] }, emptyPlans = {}
+    const wb = {
+      ...f,
+      profilePeek: { subscribe: () => () => {}, getSnapshot: () => undefined, pointer: () => {}, leave: () => {} },
+      retainedPlans: { subscribe: () => () => {}, getSnapshot: () => emptyRetained },
+      queryPlans: { subscribe: () => () => {}, getSnapshot: () => emptyPlans }
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => { root.unmount(); host.remove() }))
+    const rendered = vi.fn()
+    act(() => root.render(createElement(Profiler, { id: 'output', onRender: rendered }, createElement(WorkbenchProvider, {
+      workbench: wb as unknown as Workbench,
+      children: createElement(OutputPane, { tabId: tab.id, name: tab.name, cross: false, axis: 'below', activate: () => {} })
+    }))))
+    return {
+      host, rendered, f, tab,
+      setWidth(next: number) { act(() => { width = next; resize() }) },
+      async command(id: 'output.pivot' | 'output.toggleColumnProfile' | 'output.toggleCellPreview') {
+        await act(async () => { await f.commands.execute(id, { tabId: tab.id, outputQueryId: 'resize' }, 'toolbar') })
+      }
+    }
+  }
+
+  it('OutputPane skips width-only renders until a panel crosses the fold', async () => {
+    const { host, command, setWidth, rendered } = outputFixture(1200, 42)
+    for (const pivot of [false, true]) {
+      if (pivot) {
+        await command('output.pivot')
+        expect(host.querySelector('.pivot-panel')).not.toBeNull()
+      }
+      rendered.mockClear()
+      for (let i = 0; i < 100; i++) setWidth(900 + i)
+      expect(rendered).not.toHaveBeenCalled()
+    }
+    setWidth(439)
+    expect(host.querySelector('.results-folded')).not.toBeNull()
+    rendered.mockClear()
+    setWidth(400)
+    expect(rendered).not.toHaveBeenCalled()
+    setWidth(440)
+    expect(host.querySelector('.results-folded')).toBeNull()
+    expect(host.querySelector('.pivot-panel')).not.toBeNull()
+  })
+
+  it('OutputPane shows the requested folded panel, including repeat Pivot and grid interaction in Profile', async () => {
+    const { host, command, setWidth } = outputFixture(600)
+    const dialog = () => host.querySelector('[role="dialog"]')?.getAttribute('aria-label')
+    await command('output.toggleColumnProfile')
+    expect(host.querySelector('.column-profile')).not.toBeNull()
+    expect(dialog()).toBeUndefined()
+    await command('output.pivot')
+    expect(dialog()).toBe('Pivot')
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Show Pivot"]')!.click())
+    expect(dialog()).toBeUndefined()
+    setWidth(400)
+    await command('output.pivot')
+    expect(dialog()).toBe('Pivot')
+    await command('output.toggleCellPreview')
+    expect(dialog()).toBe('Cell Preview')
+    await command('output.toggleColumnProfile')
+    await command('output.toggleColumnProfile')
+    expect(dialog()).toBe('Column Profile')
+    setWidth(600)
+    const grid = host.querySelector<HTMLElement>('[data-result-grid]')!
+    act(() => {
+      grid.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      grid.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    })
+    expect(dialog()).toBe('Column Profile')
+    const peer = document.createElement('div')
+    peer.dataset.resultGrid = ''
+    host.append(peer)
+    act(() => { peer.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(dialog()).toBeUndefined()
+    setWidth(1200)
+    setWidth(400)
+    expect(dialog()).toBeUndefined()
+  })
+
+  it('OutputPane respects the last quick toggle and drops a delayed open after newer input or Pivot', async () => {
+    const { host, f, tab } = outputFixture(340)
+    const dialog = () => host.querySelector('[role="dialog"]')?.getAttribute('aria-label')
+    const toggle = () => f.commands.execute('output.toggleColumnProfile', { tabId: tab.id }, 'toolbar')
+    const update = f.settings.update.bind(f.settings)
+    const pause = () => {
+      let release!: () => void
+      const ready = new Promise<void>(resolve => { release = resolve })
+      vi.spyOn(f.settings, 'update').mockImplementation(async patch => {
+        await ready
+        return update(patch)
+      })
+      return release
+    }
+    await act(async () => { await f.settings.choose('queryResults.grid.columnProfile', true) })
+    const resume = pause()
+    await act(async () => {
+      const off = toggle(), on = toggle()
+      resume()
+      await Promise.all([off, on])
+    })
+    expect(dialog()).toBe('Column Profile')
+    await act(async () => { await toggle() })
+    const revision = vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(1)
+    const later = pause()
+    await act(async () => {
+      const opening = toggle()
+      revision.mockReturnValue(2)
+      later()
+      await opening
+    })
+    expect(dialog()).toBeUndefined()
+    await act(async () => { await toggle() })
+    const last = pause()
+    await act(async () => {
+      const opening = toggle()
+      f.pivot.open(tab.id)
+      last()
+      await opening
+    })
+    expect(dialog()).toBe('Pivot')
   })
 
   it('M30 OutputPane: 1 s elapsed ticker runs inside RunSummaryView without re-rendering OutputPane root while running', async () => {
