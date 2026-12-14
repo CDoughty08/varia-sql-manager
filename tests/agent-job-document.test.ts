@@ -357,7 +357,7 @@ describe('the job document', () => {
     expect(jobDocuments.get(id)?.error).toBeUndefined()
   })
   it('guards one-step Object Explorer starts during a saved-step launch and preserves the dirty job document', async () => {
-    const { jobDocuments, dialogs, documents, api, executes, notifications } = opened()
+    const { jobDocuments, jobActivity, dialogs, documents, api, executes, notifications } = opened()
     const job = record()
     const id = jobDocuments.openJob('c1', job.name)
     await settled()
@@ -385,8 +385,10 @@ describe('the job document', () => {
     expect(executes()).toHaveLength(1)
     dialogs.close()
     notifications.getSnapshot().visible.find(toast => toast.actions?.[0].label === 'View activity')!.actions![0].run()
-    expect(documents.active?.id).toBe(id)
-    expect(jobDocuments.get(id)?.frame.section).toBe('history')
+    expect(documents.active?.kind).toBe('agentJobActivity')
+    expect(jobActivity.get(documents.active!.id)?.expanded).toMatchObject({ id: job.jobId.toLowerCase(), current: true })
+    expect(jobDocuments.get(id)?.draft?.description).toBe('Unsaved description')
+    expect(documents.get(id)?.dirty).toBe(true)
     expect(executes()).toHaveLength(1)
   })
   it('closes a successful one-step chooser and guards Job Properties while activity is delayed', async () => {

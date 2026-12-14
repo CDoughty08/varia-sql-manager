@@ -116,6 +116,7 @@ import { documentOwner, mainWindowPage } from '../../src/renderer/src/live/LiveS
 import { fakeLiveViews } from './live-views'
 import { SsisOperationsService } from '../../src/renderer/src/ssis/SsisOperationsService'
 import { JobActivityService } from '../../src/renderer/src/agent/JobActivityService'
+import { AgentRunService } from '../../src/renderer/src/agent/AgentRunService'
 import { FleetJobActivityService } from '../../src/renderer/src/agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../../src/renderer/src/agent/SuspendSnapshotService'
 import { upsertSnapshot, type SuspendSnapshot } from '../../src/shared/agent/suspend-snapshot'
@@ -124,7 +125,7 @@ import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } fro
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../../src/renderer/src/agent/job-categories'
 import { AgentJobStatusService } from '../../src/renderer/src/agent/AgentJobStatusService'
-import { AgentJobStarts } from '../../src/renderer/src/agent/AgentJobStarts'
+import { createAgentJobStarts } from '../../src/renderer/src/agent/AgentJobStarts'
 import { JobDocumentService } from '../../src/renderer/src/agent/JobDocumentService'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec } from '../../src/renderer/src/agent/AlertOperatorDocumentService'
 import { agentContribution } from '../../src/renderer/src/contributions/agent'
@@ -566,11 +567,15 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
-  const starts = new AgentJobStarts({ api, status: agentJobs, connections, notifications, workspace,
-    view: (connectionId, job) => jobDocuments.viewJob(connectionId, job) === documents.active?.id })
+  const starts = createAgentJobStarts({ api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const suspendSnapshots = new SuspendSnapshotService(api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
+  const agentRuns = new AgentRunService({
+    api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
+    notify: toast => { notifications.notify(toast) },
+    viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
+  })
   const fleetJobActivity = new FleetJobActivityService({ api, documents, panes, live, connections, settings, suspendSnapshots, starts, notifications })
   const jobDocuments = new JobDocumentService({ api, starts, documents, files, connections, live, targetIdOf, openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) }, openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId) }, ...(options.timers ? { timers: options.timers } : {}) })
   const agentObjectOptions = { api, documents, files, connections, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) }
@@ -799,6 +804,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     operations,
     jobHistory,
     jobActivity,
+    agentRuns,
     fleetJobActivity,
     suspendSnapshots,
     logViewer,
@@ -930,6 +936,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisPlaces.dispose()
     ssisDbBridge.dispose()
     jobHistory.dispose()
+    agentRuns.dispose()
     jobActivity.dispose()
     fleetJobActivity.dispose()
     suspendSnapshots.dispose()
@@ -1039,6 +1046,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     operations,
     jobHistory,
     jobActivity,
+    agentRuns,
     fleetJobActivity,
     suspendSnapshots,
     jobDocuments,

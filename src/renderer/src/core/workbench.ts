@@ -158,11 +158,12 @@ import { SsisExecutePackageService } from '../ssis/SsisExecutePackageService'
 import { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
 import { SsisWatchedService } from '../ssis/SsisWatchedService'
 import { JobActivityService } from '../agent/JobActivityService'
+import { AgentRunService } from '../agent/AgentRunService'
 import { FleetJobActivityService } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
-import { AgentJobStarts } from '../agent/AgentJobStarts'
+import { createAgentJobStarts, type AgentJobStarts } from '../agent/AgentJobStarts'
 import { JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
@@ -396,6 +397,7 @@ export interface Workbench extends Disposable {
   readonly jobHistory: JobHistoryService
   /** SQL Server Agent's Job Activity Monitors (AG-3): one per connection, each a live view of its jobs. */
   readonly jobActivity: JobActivityService
+  readonly agentRuns: AgentRunService
   /** Multi-Server / Fleet SQL Server Agent Job Activity Monitor (QOL-19). */
   readonly fleetJobActivity: FleetJobActivityService
   /** Persisted Maintenance "Suspend & Restore" Snapshots for SQL Server Agent jobs (QOL-19). */
@@ -758,10 +760,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const startup = bindStartupReconnect({ api, connections, documents, targets, backend, settings, ready: connectionReady })
   const connectionPruning = bindConnectionPruning({ registry: connectionTargets, documents, api, ready: connectionReady })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
-  const starts = new AgentJobStarts({
-    api, status: agentJobs, connections, notifications, workspace,
-    view: (connectionId, job) => jobDocuments.viewJob(connectionId, job) === documents.active?.id
-  })
+  const starts = createAgentJobStarts({ api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const dialogs = new ObjectDialogService({
     api, starts, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
@@ -926,6 +925,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     starts,
     focus: id => focusLater(() => findInWindows(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
+  })
+  const agentRuns = new AgentRunService({
+    api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
+    focus: id => focusLater(() => findInWindows(`[data-agent-run="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    notify: toast => { notifications.notify(toast) },
+    viewActivity: (connectionId, jobId, jobName) => jobActivity.viewRunActivity(connectionId, jobId, jobName)
   })
   const fleetJobActivity = new FleetJobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, settings, suspendSnapshots, notifications,
@@ -1340,6 +1345,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisWatched,
     jobHistory,
     jobActivity,
+    agentRuns,
     fleetJobActivity,
     suspendSnapshots,
     logViewer,
@@ -1435,6 +1441,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisDbBridge.dispose()
       ssisWatched.dispose()
       jobHistory.dispose()
+      agentRuns.dispose()
       jobActivity.dispose()
       fleetJobActivity.dispose()
       suspendSnapshots.dispose()

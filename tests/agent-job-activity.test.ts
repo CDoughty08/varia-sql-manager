@@ -101,6 +101,7 @@ describe("agent.jobs' shared rules", () => {
       // The backend's column filter rules: something named, and an excluding filter only with values and without (Non-blanks).
       { filters: [{ column: 'status' }] }, { filters: [{ column: 'status', exclude: true, blanks: true }] }, { filters: [{ column: 'status', values: ['Idle'], exclude: true, nonBlanks: true }] }]) expect(schema.safeParse(refused).success, JSON.stringify(refused)).toBe(false)
     expect(jobActivityArgs({ columnFilters: [] })).toEqual({})
+    expect(jobActivityArgs({ expanded: { id: nightly, name: 'Nightly', current: true }, columnFilters: [] })).toEqual({})
     expect(jobActivityArgs({ expanded: { id: nightly, name: 'Nightly' }, columnFilters: [{ column: 'category', values: ['ETL'] }, { column: 'status' }] }))
       .toEqual({ expand: nightly, filters: [{ column: 'category', values: ['ETL'] }] })
     expect(jobActivityArgs({ columnFilters: [{ column: 'status', exclude: true, blanks: true }, { column: 'category', values: ['ETL'], exclude: true, blanks: true }] }))
@@ -239,6 +240,8 @@ describe('Job Activity Monitor', () => {
     handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 0, effectiveIntervalMs: 5000, resorted: true, tables: [] }] })
     expect(jobActivity.get(id)?.lastRunPending).toBe(true)
     handle().deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] })
+    expect(jobActivity.get(id)?.lastRunPending).toBe(true)
+    handle().deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, tables: [{ table: 1, descriptor: {} as never, revision: 1 }] }] })
     expect(jobActivity.get(id)?.lastRunPending).toBe(false)
     // The list failing whole (Agent XPs off) reads no last run: no longer reading.
     jobActivity.toggleExpanded(id, { id: backup, name: 'Backup' })
@@ -774,6 +777,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
   })
   it('renders 4 KPI tiles without duplicate View chips, a single grouped toolbar with portal menus, and a split Last Run drawer', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
@@ -831,7 +835,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     // and Open Job / Log File Viewer open directly on state.expanded.
     await act(async () => { grid.select([row(nightly, 'Nightly')]); await settled() })
     const cutMessage = 'X'.repeat(agentLimits.gridMessageChars - 1) + '…'
-    const fullMessage = 'Full untruncated SQL Agent step failure message.'
+    const fullMessage = cutMessage.slice(0, -1) + 'Full untruncated SQL Agent step failure message.'
     fixture.api.agentHistoryMessage.mockResolvedValue({ ok: true, value: { message: fullMessage, elapsedMs: 1 } })
     const lastRunTable = {
       handle: {
@@ -854,7 +858,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     handle.tables.set('agent.jobs.list:1', lastRunTable as never)
     await act(async () => {
       lastRunTrigger.click()
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 1, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 1, 0, 0, 0], tables: [{ table: 1, revision: 1 }] }] } as never)
       await settled()
     })
     const lastRunSection = host.querySelector('section.agent-last-run')!
@@ -920,6 +924,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
 
   it('clears LastRunDrawer rows and preview on a direct expanded job switch while lastRunPending is true', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
+    fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
@@ -949,7 +954,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     })) as never)
     await act(async () => {
       fixture.jobActivity.toggleExpanded(id, { id: nightly, name: 'Nightly' })
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0], tables: [{ table: 1, revision: 1 }] }] } as never)
       await settled()
     })
     expect(host.querySelector('[role="region"][aria-label="Step message preview"]')!.textContent).toContain('Nightly step 1 message.')
@@ -959,14 +964,17 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const backupWindowPromise = new Promise(resolve => { resolveBackupWindow = resolve })
     await act(async () => {
       fixture.jobActivity.toggleExpanded(id, { id: backup, name: 'Backup' })
+      // A metrics-only update leaves Nightly's cached table in the handle.
+      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
       await settled()
     })
     expect(fixture.jobActivity.get(id)?.lastRunPending).toBe(true)
+    expect(host.querySelector('section.agent-last-run')!.textContent).not.toContain('Nightly step 1 message.')
     expect(host.querySelector('section.agent-last-run')!.textContent).toContain('Reading the last run…')
 
     handle.tables.set('agent.jobs.list:1', makeLastRunTable(2, () => backupWindowPromise) as never)
     await act(async () => {
-      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0], tables: [{ table: 1, revision: 2 }] }] } as never)
       await settled()
     })
     const previewBeforeResolve = host.querySelector('[role="region"][aria-label="Step message preview"]')!

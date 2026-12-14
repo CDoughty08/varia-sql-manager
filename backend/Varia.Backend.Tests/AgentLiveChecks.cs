@@ -75,6 +75,7 @@ internal static class AgentLiveChecks
         object? None(AgentStatement statement, AgentParameter parameter) => parameter.Name == "@log" ? 0 : null;
         await ReadsAsync(check, connection, reader, profile, None);
         await CapAsync(check, connection, None);
+        await AgentHistoryLiveChecks.MeasureFixedAsync(check, service, info, json, Sql);
 
         if (Environment.GetEnvironmentVariable("VARIA_TEST_SQL_SCRATCH") != "1")
         {

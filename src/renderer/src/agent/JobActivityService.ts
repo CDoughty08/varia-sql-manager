@@ -11,6 +11,8 @@ import type { AgentSchedulesModel } from '../../../shared/actions/agent-schedule
 import { agentBulkText, attachPlan, ownerPlan, ownerUnavailable, type BulkJobPlan } from '../../../shared/agent/bulk'
 import { categoryPlan, categoryUnavailable, jobCategoriesDescribe, jobCategoryText, type AgentJobCategory } from '../../../shared/agent/categories'
 import { agentLimits } from '../../../shared/agent/catalog'
+import { agentHistoryProbe, agentHistorySource, type HistoryRunKey } from '../../../shared/agent/history'
+import { sameRun } from '../../../shared/agent/job-history'
 import { environmentPreset } from '../../../shared/environments'
 import { agentSeesAllJobs, type AgentProfileState } from '../../../shared/agent/profile'
 import {
@@ -120,9 +122,21 @@ export interface ScheduleForm extends BulkFormBase { readonly verb: 'attachSched
 export interface CategoryForm extends BulkFormBase { readonly verb: 'changeCategory'; readonly category: string; readonly categories?: readonly AgentJobCategory[] }
 export type BulkForm = OwnerForm | ScheduleForm | CategoryForm
 
+/** Only identity survives hiding the drawer. An inspected run never follows a different occurrence. */
+export interface ExpandedJob {
+  readonly id: string
+  readonly name: string
+  readonly current?: boolean
+  readonly revision?: number
+  readonly run?: HistoryRunKey
+  readonly step?: number
+}
+
 export interface JobActivityState {
   readonly id: string
   readonly connectionId?: string
+  /** The drawer's live binding. A reconnect can reuse the previous connection ID. */
+  readonly connectionGeneration?: number
   /** Durable server target identity preserved across disconnects so offline Maintenance Suspend snapshots remain inspectable/dismissible. */
   readonly targetId: string
   /** Optional connection-target UUID preserved for matching legacy targetId-keyed snapshots. */
@@ -134,9 +148,9 @@ export interface JobActivityState {
   readonly view: AgentJobView
   readonly text: string
   readonly columnFilters: readonly AgentJobColumnFilter[]
-  /** The job whose last run shows below the grid (the rethink's chevron), by id, with its name for the panel's title. */
-  readonly expanded?: { readonly id: string; readonly name: string }
-  /** The expanded job changed and no list sample has come since: the last run table is still another job's (or none). */
+  /** The job inspected below the grid, independent of the bulk selection. */
+  readonly expanded?: ExpandedJob
+  /** The expanded job or its connection changed. Wait for a fresh last-run table before using the retained rows. */
   readonly lastRunPending?: boolean
   readonly selected: readonly SelectedJob[]
   /** The selection holds more jobs than most bulk verbs take (agentLimits.startJobs); only Change category (bulkCap) takes them all. */
@@ -163,7 +177,7 @@ export interface JobActivityServiceOptions extends CustomDocumentTargetOptions {
   readonly explorer?: Pick<ExplorerService, 'agentMenuNode'>
   /** The long-run registry: a start, stop or restart of Agent ending on a monitor's connection reads it again at once (AG-10). */
   readonly longRuns?: AgentLongRunSource
-  readonly api: Pick<VariaApi, 'executeObjectAction' | 'describeObject'> & Partial<Pick<VariaApi, 'agentHistoryMessage' | 'writeClipboardText' | 'agentProfile'>>
+  readonly api: Pick<VariaApi, 'executeObjectAction' | 'describeObject'> & Partial<Pick<VariaApi, 'agentHistoryMessage' | 'cancelObjectActions' | 'writeClipboardText' | 'agentProfile'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe'>
   readonly panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>
   readonly groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>
@@ -195,7 +209,7 @@ export function jobActivityArgs(state: Pick<JobActivityState, 'expanded' | 'colu
   const filters = state.columnFilters.filter(filter => (filter.values?.length || filter.blanks || filter.nonBlanks) && !(filter.exclude && (!filter.values?.length || filter.nonBlanks))).map(filter => ({
     ...filter, ...filter.values ? { values: filter.values.slice(0, agentJobFilterLimits.values).map(value => value.slice(0, agentJobFilterLimits.chars)) } : {}
   }))
-  return { ...state.expanded ? { expand: state.expanded.id } : {}, ...filters.length ? { filters } : {} }
+  return { ...state.expanded && !state.expanded.current ? { expand: state.expanded.id } : {}, ...filters.length ? { filters } : {} }
 }
 /** How many filters Clear filters clears: the view chip, the filter box and each column's. */
 export const activeFilters = (state: Pick<JobActivityState, 'view' | 'text' | 'columnFilters'>): number => (state.view === 'all' ? 0 : 1) + (state.text.trim() ? 1 : 0) + state.columnFilters.length
@@ -253,6 +267,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
   private readonly watches = new Map<string, () => void>()
+  private readonly drawerAnnouncements = new Map<string, string>()
   private readonly listSampleSeq = new Map<string, number>()
   private readonly listFilteredPending = new Map<string, boolean>()
   private readonly listFilteredRequiredSeq = new Map<string, number>()
@@ -336,7 +351,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const document = this.options.documents.openCustom('agentJobActivity', jobActivityTabName(label), connection.id, 'msdb')
     this.targetBindings.bind(document.id, connection.id)
     const state: JobActivityState = {
-      id: document.id, connectionId: connection.id, targetId: durableServerTargetId(connection), ...connection.targetId ? { connectionTargetId: connection.targetId } : {}, server: connection.server, label, linux: !!connection.linux, view: 'all', text: '', columnFilters: [], selected: [], overCap: false, facets: {}
+      id: document.id, connectionId: connection.id, connectionGeneration: connection.generation, targetId: durableServerTargetId(connection), ...connection.targetId ? { connectionTargetId: connection.targetId } : {}, server: connection.server, label, linux: !!connection.linux, view: 'all', text: '', columnFilters: [], selected: [], overCap: false, facets: {}
     }
     this.put(state)
     this.subscribeLive(state)
@@ -350,7 +365,15 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const handle = this.options.live.open({
       connectionId: state.connectionId!, source: agentJobsSource, args: jobActivityArgs(state),
       probes: [{ probe: agentJobsProbe, intervalMs: liveProbes[agentJobsProbe].intervalMs.default }, { probe: agentServiceProbe, intervalMs: liveProbes[agentServiceProbe].intervalMs.default }]
-    }, { ...owner, connectionId: () => this.live(state.id) ? this.options.documents.get(state.id)?.connectionId : undefined })
+    }, {
+      ...owner,
+      connectionId: () => this.live(state.id) ? this.options.documents.get(state.id)?.connectionId : undefined,
+      connectionGeneration: () => this.get(state.id)?.connectionGeneration,
+      subscribe: listener => {
+        const stopOwner = owner.subscribe(listener), stopConnections = this.options.connections.subscribe(listener)
+        return () => { stopOwner(); stopConnections() }
+      }
+    })
     this.handles.set(state.id, handle)
     // Capture the eligible requests with the sample, even when an older read is still in flight.
     let version: string | undefined, reading = false
@@ -371,7 +394,12 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       for (const sample of tick.samples) {
         if (sample.probe === agentJobsProbe) {
           // A real read only: a resorted sample re-sends the rows held from before the expand change.
-          if (!sample.resorted && this.get(state.id)?.lastRunPending) patch = { ...patch, lastRunPending: false }
+          const argsState = handle.argsState?.(agentJobsProbe)
+          if (!sample.resorted && this.get(state.id)?.lastRunPending && this.live(state.id) && (!argsState || argsState.appliedSeq === argsState.seq)
+            && sample.tables?.some(table => table.table === 1)
+            && !tick.errors?.some(error => error.probe === agentJobsProbe && (!error.tables || error.tables.includes(1)))) {
+            patch = { ...patch, lastRunPending: false }
+          }
           if (sample.metrics) patch = { ...patch, counts: [...sample.metrics] }
           const list = sample.tables?.find(table => table.table === 0)
           const facets = list?.facets
@@ -391,7 +419,6 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
               if (queued) void readLatest()
             }
           }
-          const argsState = handle.argsState?.(agentJobsProbe)
           const requiredPendingSeq = this.listFilteredRequiredSeq.get(state.id) ?? 0
           const argsAppliedForPending = argsState === undefined || argsState.appliedSeq >= requiredPendingSeq
           if (currentState && activeFilters(currentState) === 0 && !sample.resorted && argsAppliedForPending) {
@@ -457,6 +484,14 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       const connectionId = this.options.documents.get(state.id)?.connectionId
       const batch = this.batches.get(state.id)
       if (batch && !batch.current()) batch.invalidate()
+      const connectionGeneration = this.liveConnection(state.id, connectionId)?.generation
+      if (connectionId === state.connectionId && connectionGeneration === state.connectionGeneration) continue
+      // Keep the inspected identity, but never its snapshot or message across loss, even if React batches the reconnect.
+      const drawer = {
+        connectionGeneration,
+        expanded: state.expanded && { ...state.expanded, revision: (state.expanded.revision ?? 0) + 1 },
+        lastRunPending: !!jobActivityArgs(state).expand
+      }
       if (connectionId !== state.connectionId) {
         const connection = connectionId ? this.options.connections.getSnapshot().find(item => item.id === connectionId) : undefined
         // Preserve durable targetId across disconnects so offline snapshots stay accessible.
@@ -466,11 +501,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
           connectionId, targetId,
           ...(connection?.targetId ? { connectionTargetId: connection.targetId } : {}),
           ...(connection ? { server: connection.server } : {}),
-          profile: undefined, selected: [], overCap: false, form: undefined
+          profile: undefined, selected: [], overCap: false, form: undefined, ...drawer
         })
         if (!connectionId) this.cancelUnfilteredWaiters(state.id)
         else void this.ensureProfile(state.id)
-      }
+      } else this.patch(state.id, drawer)
     }
   }
 
@@ -558,6 +593,48 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const requiredSeq = this.handles.get(id)?.argsState?.(agentJobsProbe).seq ?? 0
     this.listFilteredRequiredSeq.set(id, requiredSeq)
   }
+  /** An explicit activity link must not toggle an already visible job closed. */
+  viewRunActivity(connectionId: string, jobId: string, jobName: string): string {
+    const id = this.open(connectionId)
+    this.setState(id, { expanded: { id: jobId.toLowerCase(), name: jobName, current: true, revision: (this.get(id)?.expanded?.revision ?? 0) + 1 } })
+    return id
+  }
+
+  showRun(id: string, current: boolean): void {
+    const job = this.get(id)?.expanded
+    if (job) this.setState(id, { expanded: { id: job.id, name: job.name, current, revision: (job.revision ?? 0) + 1 } })
+  }
+
+  inspectRun(id: string, job: ExpandedJob, run: HistoryRunKey, step?: number): void {
+    if (this.get(id)?.expanded !== job || run.job !== job.id || (sameRun(job.run, run) && job.step === step)) return
+    this.patch(id, { expanded: { ...job, run, step } })
+  }
+
+  drawerOwner(id: string) {
+    return documentOwner(id, this.options.documents, this.options.panes, this.options.groups)
+  }
+
+  /** The drawer remounts on tab switches and connection renewal. Only a different inspected run or event can announce again. */
+  claimRunNotice(id: string, run: HistoryRunKey, event: 'finished' | 'newer'): string | undefined {
+    const state = this.get(id)
+    if (!state || !sameRun(state.expanded?.run, run)) return
+    const key = JSON.stringify(['agent.drawer', id, state.targetId, run.job, run.instance, event])
+    if (this.drawerAnnouncements.get(id) === key) return
+    this.drawerAnnouncements.set(id, key)
+    return key
+  }
+
+  /** Only a visible drawer can request history. The jobs list already supplies the latest finished run. */
+  openRunPreview(id: string, jobId: string, requested?: HistoryRunKey): LiveHandle | undefined {
+    const owner = this.drawerOwner(id), state = this.get(id)
+    if (!state?.connectionId || !this.live(id) || state.expanded?.id !== jobId || !owner.visible() || (requested && requested.job !== jobId)) return
+    return this.options.live.open({
+      connectionId: state.connectionId, source: agentHistorySource,
+      args: { jobs: [jobId], ...requested ? { run: requested, fixed: true } : { discover: true } },
+      probes: [{ probe: agentHistoryProbe, intervalMs: liveProbes[agentHistoryProbe].intervalMs.default }]
+    }, { ...owner, key: 'agent-run-preview:' + id, connectionId: () => this.live(id) && owner.connectionId?.() === state.connectionId ? state.connectionId : undefined })
+  }
+
   /** The chevron: show (or, for the job shown, hide) a job's last run below the grid. */
   toggleExpanded(id: string, job: { readonly id: string; readonly name: string } | undefined): void {
     const state = this.get(id)
@@ -570,8 +647,8 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const before = this.get(id)
     if (!before) return
     const next = { ...before, ...patch }
-    const changed = before.expanded?.id !== next.expanded?.id
-    this.patch(id, { ...'expanded' in patch && !patch.expanded ? { ...patch, expanded: undefined } : patch, ...changed ? { lastRunPending: !!next.expanded } : {} })
+    const changed = jobActivityArgs(before).expand !== jobActivityArgs(next).expand
+    this.patch(id, { ...'expanded' in patch && !patch.expanded ? { ...patch, expanded: undefined } : patch, ...changed ? { lastRunPending: !!jobActivityArgs(next).expand } : {} })
     if (JSON.stringify(jobActivityArgs(next)) === JSON.stringify(jobActivityArgs(before))) return
     const handle = this.handles.get(id)
     if (!handle) return
@@ -1355,14 +1432,16 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   refresh(id: string): void { if (this.live(id)) this.handles.get(id)?.refresh() }
 
   /** Reads the full untruncated message for a step row in the Last Run drawer when the grid preview was cut. */
-  async readLastRunMessage(connectionId: string, jobId: string, instanceId: number, filter?: { readonly stepId?: number; readonly runDate?: number }): Promise<string | undefined> {
-    if (!this.options.api.agentHistoryMessage) return undefined
-    const result = await this.options.api.agentHistoryMessage({
-      connectionId, requestId: this.newId(), jobId, instanceId,
-      ...filter?.stepId !== undefined ? { stepId: filter.stepId } : {},
-      ...filter?.runDate !== undefined ? { runDate: filter.runDate } : {}
-    })
-    return result.ok ? result.value.message : undefined
+  async readLastRunMessage(connectionId: string, jobId: string, instanceId: number,
+    filter: { readonly stepId: number; readonly runDate: number }, signal: AbortSignal): Promise<string | undefined> {
+    if (!this.options.api.agentHistoryMessage || signal.aborted) return undefined
+    const requestId = this.newId()
+    const cancel = () => { void this.options.api.cancelObjectActions?.([requestId]).catch(onUnexpectedError) }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const result = await this.options.api.agentHistoryMessage({ connectionId, requestId, jobId, instanceId, ...filter })
+      return !signal.aborted && result.ok && !result.value.error ? result.value.message : undefined
+    } finally { signal.removeEventListener('abort', cancel) }
   }
 
   /** Copies text to the clipboard via Varia's preload bridge. */
@@ -1376,10 +1455,11 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     return false
   }
 
-  private live(id: string): boolean {
-    const connectionId = this.get(id)?.connectionId
-    return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
+  private liveConnection(id: string, connectionId: string | undefined): LiveConnection | undefined {
+    if (!this.targetBindings.matchesConnection(id, connectionId)) return
+    return this.options.connections.getSnapshot().find(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
   }
+  private live(id: string): boolean { return !!this.liveConnection(id, this.get(id)?.connectionId) }
   isLive(id: string): boolean { return this.live(id) }
 
   // --- CustomDocumentProvider ------------------------------------------------------------------------------------------
@@ -1404,6 +1484,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.attachGrid(id, undefined)
     this.watches.get(id)?.()
     this.watches.delete(id)
+    this.drawerAnnouncements.delete(id)
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
     this.gridStates.delete(id)

@@ -9,8 +9,10 @@ import type { NotificationService } from '../core/notifications'
 import type { ExternalStore } from '../core/types'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
+import type { DocumentService } from '../services/documents'
 import type { WorkspaceService } from '../services/workspace'
 import { stampOf, type AgentJobStatusService } from './AgentJobStatusService'
+import type { JobActivityService } from './JobActivityService'
 
 type Connections = ExternalStore<readonly LiveConnection[]>
 /** A metrics-only tick, a resort or a table error can leave the previous job list or history readable. */
@@ -105,6 +107,15 @@ interface Options {
   readonly workspace: Pick<WorkspaceService, 'active' | 'switchTo'>
   readonly view: (connectionId: string, job: { readonly id: string; readonly name: string }) => boolean
   readonly capacity?: number
+}
+
+/** The monitor needs the launcher at construction, so resolve it only when a start action is followed. */
+export function createAgentJobStarts(options: Omit<Options, 'view'>, documents: Pick<DocumentService, 'active'>,
+  activity: () => Pick<JobActivityService, 'viewRunActivity'>): AgentJobStarts {
+  return new AgentJobStarts({
+    ...options,
+    view: (connectionId, job) => activity().viewRunActivity(connectionId, job.id, job.name) === documents.active?.id
+  })
 }
 
 /** One instance per workbench. No parameters, credentials, draft steps or action replies are retained here. */
@@ -233,7 +244,7 @@ export class AgentJobStarts extends SnapshotStore<number> {
         items: receipts.map(receipt => ({
           id: receipt.requestId!, name: receipt.job.name, jobId: receipt.job.id,
           status: receipt.state !== 'accepted' ? 'Start unconfirmed' : receipt.requested === undefined
-            ? 'Start accepted. View activity to check the server time.' : 'Start accepted, outcome unknown',
+            ? 'Start accepted. Choose View activity, then Open Job to read the server time.' : 'Start accepted, outcome unknown',
           view: () => this.view(receipt), acknowledge: () => acknowledge(receipt)
         })),
         acknowledge: () => receipts.forEach(acknowledge)

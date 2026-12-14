@@ -12,7 +12,7 @@ import {
 } from '../../../shared/agent/jobs'
 import type { IconId } from '../../../shared/icons'
 import { liveProbes, type LiveTone } from '../../../shared/live/catalog'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { gridTarget } from '../grid/anchor'
 import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
@@ -21,14 +21,21 @@ import InlineError from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import ResizableSplit from '../kit/ResizableSplit'
 import Tile, { tileName } from '../kit/Tile'
-import type { LiveGrid, LiveGridSnapshot } from '../live/LiveGrid'
+import { LocalGrid } from '../grid/LocalGrid'
+import { gridLimits } from '../grid/constants'
+import { isHiddenColumn } from '../grid/hidden-columns'
+import { select } from '../grid/selection'
+import type { GridViewState } from '../results/ResultsService'
+import type { LocalTableData } from '../../../shared/results/local-table'
+import { sameRun, type JobHistoryStep } from '../../../shared/agent/job-history'
+import { lastRunPreview, watchRunPreview, type DrawerPreview } from './AgentRunPreview'
 import { LiveGridPane, type LiveFilters } from '../live/LiveGridPane'
 import { useMenuTarget } from '../menus/useMenuTarget'
-import type { LiveHandle, LiveSnapshot, LiveTable } from '../live/LiveService'
+import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
 import { AgentBulkResults } from './AgentBulkResults'
-import { activeFilters, listProblems, pillNote, type JobActivityService } from './JobActivityService'
+import { activeFilters, listProblems, pillNote, type ExpandedJob, type JobActivityService } from './JobActivityService'
 import JobBulkForm from './JobBulkForms'
 import { SuspendJobsDialog, SuspendSnapshotChip } from './SuspendSnapshotChip'
 
@@ -36,27 +43,13 @@ declare const CloseWatcher: (new () => EventTarget & { destroy(): void }) | unde
 
 const listSpec = liveProbes[agentJobsProbe]
 const lastRunColumns = listSpec.tables![1]!.columns
-const lastRunColIndex = Object.fromEntries(lastRunColumns.map((column, index) => [column.id, index])) as Record<string, number>
+const noSteps: readonly JobHistoryStep[] = []
 const noSubscribe = () => () => {}
 const noLive: LiveSnapshot = { status: 'connecting', probes: {}, connectionId: '' }
 const noLiveSnapshot = () => noLive
-const emptyGridSnapshot: LiveGridSnapshot = { newRows: 0, following: true, lost: false }
-const noGridSnapshot = () => emptyGridSnapshot
 /** What a screen reader hears for a toned row. */
 const toneWords: Partial<Record<LiveTone, string>> = { error: 'last run failed', running: 'running', warning: 'between retries', muted: 'disabled' }
 const toneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
-
-interface LastRunRow {
-  readonly key: string
-  readonly instance: number
-  readonly stepId: string
-  readonly stepName: string
-  readonly outcome: string
-  readonly started: string
-  readonly duration: string
-  readonly message: string
-  readonly tone: string
-}
 
 interface JamMenuItem {
   readonly id: string
@@ -260,97 +253,120 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
   </span>
 }
 
-function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, errorCode, service, handle, onRefresh, onOpenJob, onOpenHistory, onHide }: {
+/** Mount only with a sample. A returning drawer resolves the selected instance in the fresh rows.
+ * Subsequent samples swap into this grid by row key, preserving selection and the user's sort. */
+function DrawerStepGrid({ label, rows, selected, onSelect }: {
+  readonly label: string
+  readonly rows: readonly JobHistoryStep[]
+  readonly selected?: number
+  readonly onSelect: (instance: number) => void
+}) {
+  const [state] = useState<GridViewState>(() => {
+    const row = rows.findIndex(step => step.instance === selected)
+    const topRow = Math.max(0, row - 1)
+    return {
+      topRow, virtualTop: topRow * gridLimits.rowHeight, scrollLeft: 0, sized: false,
+      selection: row < 0 ? undefined : select(undefined, { kind: 'cell', row, column: 0 }, { entry: 'local', extend: false, add: false })
+    }
+  })
+  const table = useMemo<LocalTableData>(() => ({
+    columns: lastRunColumns.map(column => ({
+      name: column.name, kind: column.dataType === 'int' ? 'number' : 'text', role: isHiddenColumn(column) ? 'tone' : undefined
+    })),
+    rows: rows.map(step => [String(step.instance), String(step.stepId), step.name, step.outcome, step.started, step.duration, step.message, step.tone])
+  }), [rows])
+  const rowKeys = useMemo(() => rows.map(row => String(row.instance)), [rows])
+  return <LocalGrid label={label} table={table} state={state} preset="page" rowKeys={rowKeys}
+    toneLabel={tone => tone === 'error' ? 'failed' : tone === 'running' ? 'in progress' : undefined}
+    onActiveRow={index => {
+      const row = index !== undefined ? rows[index] : undefined
+      if (row && row.instance !== selected) onSelect(row.instance)
+    }} />
+}
+
+function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, problem, waiting, errorCode, service, documentId, onRefresh, onOpenJob, onOpenHistory, onHide }: {
   readonly connectionId?: string
-  readonly expanded: { readonly id: string; readonly name: string }
+  readonly connectionGeneration?: number
+  readonly expanded: ExpandedJob
   readonly lastRun: LiveTable | undefined
   readonly problem?: string
   readonly waiting?: { readonly text: string; readonly failed: boolean }
   readonly errorCode?: string
   readonly service: JobActivityService
-  readonly handle: LiveHandle
+  readonly documentId: string
   readonly onRefresh: () => void
   readonly onOpenJob: () => void
   readonly onOpenHistory: () => void
   readonly onHide: () => void
 }) {
-  const [lastRunGrid, setLastRunGrid] = useState<LiveGrid | undefined>(undefined)
-  const gridSnap = useSyncExternalStore(lastRunGrid?.subscribe ?? noSubscribe, lastRunGrid?.getSnapshot ?? noGridSnapshot, lastRunGrid?.getSnapshot ?? noGridSnapshot)
-  const isWaiting = !!waiting
-  const [rowsState, setRowsState] = useState<{ readonly jobId: string; readonly rows: readonly LastRunRow[] }>({ jobId: expanded.id, rows: [] })
-  const [fullMessage, setFullMessage] = useState<{ readonly key: string; readonly text: string } | undefined>(undefined)
+  const { agentRuns, commands, notifications } = useWorkbench()
+  const [latest, setLatest] = useState<DrawerPreview>()
+  const [shown, setShown] = useState<DrawerPreview>()
+  const [candidate, setCandidate] = useState(expanded.run)
+  const [summaryStep, setSummaryStep] = useState<number>()
+  const releasePreview = useRef<(() => void) | undefined>(undefined)
+  const [retry, setRetry] = useState(0)
+  const [fullMessage, setFullMessage] = useState<{ readonly key: string; readonly text: string }>()
   const [copied, setCopied] = useState(false)
-
+  const current = !!expanded.current
+  const pinned = expanded.run
+  const job = expanded.id
+  const unread = !connectionId || !!waiting || !!problem
+  // Retain one inspected snapshot, even if another outcome arrives. Keep a moving summary clearly
+  // labelled until Agent supplies a usable outcome key.
   useEffect(() => {
-    setRowsState({ jobId: expanded.id, rows: [] })
-    setFullMessage(undefined)
-    setCopied(false)
-  }, [isWaiting, expanded.id])
-
-  const rows = !isWaiting && rowsState.jobId === expanded.id ? rowsState.rows : []
-
-  const tableKey = lastRun ? `${lastRun.descriptor.generation}:${lastRun.descriptor.resultId}:${lastRun.descriptor.rowsAvailable}` : ''
-  useEffect(() => {
+    if (current || unread || !lastRun) return
     let cancelled = false
-    if (isWaiting || !lastRun || lastRun.descriptor.rowsAvailable === 0) { setRowsState({ jobId: expanded.id, rows: [] }); return }
-    const count = Math.min(lastRun.descriptor.rowsAvailable, agentLimits.stepsPerJob * 4)
-    const cols = lastRunColumns.length
-    void lastRun.handle.getWindow(0, count, { colStart: 0, colEnd: cols, display: false }).then(window => {
+    void lastRunPreview(lastRun, job).then(next => {
       if (cancelled) return
-      const next: LastRunRow[] = []
-      for (let r = 0; r < window.count; r++) {
-        const cell = (col: string) => {
-          const idx = r * cols + lastRunColIndex[col]!
-          return (window.flags[idx] & 1) !== 0 ? '' : window.text[idx] ?? ''
-        }
-        const key = cell('runInstance')
-        const instance = Number(key)
-        next.push({
-          key,
-          instance: Number.isFinite(instance) ? instance : 0,
-          stepId: cell('runStep'),
-          stepName: cell('runStepName'),
-          outcome: cell('runOutcome'),
-          started: cell('runStarted'),
-          duration: cell('runDuration'),
-          message: cell('runMessage'),
-          tone: cell('runTone')
-        })
-      }
-      setRowsState({ jobId: expanded.id, rows: next })
-    }, () => { if (!cancelled) setRowsState({ jobId: expanded.id, rows: [] }) })
+      setLatest(next)
+      if (!candidate || sameRun(candidate, next.run)) setShown(previous => previous?.run ? previous : next)
+    }, () => { if (!cancelled) setLatest({ steps: [], error: 'The last run could not be read.' }) })
     return () => { cancelled = true }
-  }, [lastRun, tableKey, isWaiting, expanded.id])
+  }, [current, unread, lastRun, job, candidate])
 
-  const activeRow = useMemo(() => {
-    if (!rows.length) return undefined
-    if (gridSnap.activeKey !== undefined) {
-      const byKey = rows.find(row => row.key === gridSnap.activeKey)
-      if (byKey) return byKey
-    }
-    const activeIndex = gridSnap.selection?.active.row
-    if (activeIndex !== undefined && activeIndex >= 0 && activeIndex < rows.length) return rows[activeIndex]
-    return rows.find(row => (row.tone === 'error' || row.outcome === 'Failed') && row.stepId !== '0')
-      ?? rows.find(row => row.tone === 'error' || row.outcome === 'Failed')
-      ?? rows[0]
-  }, [rows, gridSnap.activeKey, gridSnap.selection])
-
-  const cacheKey = activeRow ? `${expanded.id}:${activeRow.key}` : ''
+  const run = shown?.run
+  const owner = useServiceSelector(agentRuns, () => {
+    if (!connectionId || (!current && waiting)) return undefined
+    const identity = run ?? pinned ?? candidate
+    return (identity && agentRuns.find(connectionId, identity)) ?? (candidate && agentRuns.find(connectionId, candidate))
+  })
+  const needsHistory = !owner && (current || (!!pinned && !!latest && !run && !sameRun(pinned, latest.run)))
   useEffect(() => {
-    if (!activeRow || !connectionId) { setFullMessage(undefined); return }
-    const cut = isHistoryMessageCut(activeRow.message)
-    if (!cut || activeRow.instance <= 0) { setFullMessage(undefined); return }
-    const parsedStep = activeRow.stepId.trim() === '' ? undefined : Number(activeRow.stepId)
-    const stepId = parsedStep !== undefined && Number.isInteger(parsedStep) && parsedStep >= 0 ? parsedStep : undefined
-    const runDate = parseHistoryRunDate(activeRow.started)
-    let cancelled = false
-    void service.readLastRunMessage(connectionId, expanded.id, activeRow.instance, { stepId, runDate }).then(text => {
-      if (!cancelled && text !== undefined) setFullMessage({ key: cacheKey, text })
-    }, () => {})
-    return () => { cancelled = true }
-  }, [activeRow, cacheKey, connectionId, expanded.id, service])
+    if (!needsHistory || !connectionId) return
+    const requested = service.get(documentId)?.expanded?.run ?? candidate
+    const history = service.openRunPreview(documentId, job, requested)
+    if (!history) { setShown({ steps: [], error: 'Connect to the server to read this run.' }); return }
+    setShown(previous => previous?.run && sameRun(previous.run, requested) ? previous : undefined)
+    const release = watchRunPreview(history, job, requested, setCandidate, setShown)
+    releasePreview.current = release
+    return () => { releasePreview.current = undefined; release() }
+  }, [needsHistory, documentId, service, job, candidate, connectionId, retry])
 
-  const previewText = activeRow ? (fullMessage?.key === cacheKey ? fullMessage.text : activeRow.message) : ''
+  // An explicit selection is an instance id. A sort, step retry or arriving outcome cannot change it.
+  const rows = shown?.steps ?? noSteps
+  const selectedStep = run ? expanded.step : summaryStep
+  const activeRow = selectedStep === undefined
+    ? rows.find(row => row.stepId > 0 && (row.tone === 'error' || row.outcome === 'Failed'))
+      ?? rows.find(row => row.tone === 'error' || row.outcome === 'Failed') ?? rows[0]
+    : rows.find(row => row.instance === selectedStep)
+  useLayoutEffect(() => {
+    if (run && !sameRun(pinned, run)) service.inspectRun(documentId, expanded, run, expanded.step ?? activeRow?.instance)
+  }, [service, documentId, expanded, pinned, run, activeRow?.instance])
+  const instance = activeRow?.instance, stepId = activeRow?.stepId, started = activeRow?.started, message = activeRow?.message
+  const cacheKey = JSON.stringify([connectionId, connectionGeneration, job, run?.instance, instance, stepId, started, message])
+  const cached = cacheKey === fullMessage?.key
+  useEffect(() => {
+    if (!instance || stepId === undefined || !started || !message || !connectionId || owner || cached || !isHistoryMessageCut(message)) return
+    const runDate = parseHistoryRunDate(started)
+    if (!runDate) return
+    const controller = new AbortController()
+    void service.readLastRunMessage(connectionId, job, instance, { stepId, runDate }, controller.signal).then(text => {
+      if (!controller.signal.aborted && text?.startsWith(message.slice(0, -1))) setFullMessage({ key: cacheKey, text })
+    }, () => {})
+    return () => controller.abort()
+  }, [instance, stepId, started, message, cacheKey, connectionId, job, service, owner, cached])
+  const previewText = activeRow ? (cached ? fullMessage.text : activeRow.message) : ''
   useEffect(() => { setCopied(false) }, [cacheKey, previewText])
   useEffect(() => {
     if (!copied) return
@@ -358,12 +374,68 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
     return () => window.clearTimeout(timer)
   }, [copied])
 
-  const stepTitle = !activeRow ? 'Step message' : activeRow.stepId === '0' ? (activeRow.stepName || '(Job outcome)') : `Step ${activeRow.stepId} · ${activeRow.stepName}`
+  const stepTitle = !activeRow ? 'Step message' : activeRow.stepId === 0 ? (activeRow.name || '(Job outcome)') : `Step ${activeRow.stepId} · ${activeRow.name}`
+  const moved = !current && !!pinned && !!latest && !sameRun(pinned, latest.run)
+  const label = current ? shown?.running === false ? 'Finished run' : 'Current run' : moved ? 'Inspected run' : 'Last run'
+  const error = shown?.error ?? (current ? undefined : problem ?? latest?.error ?? (waiting?.failed ? waiting.text : undefined))
+  const finished = current && shown?.running === false
+  const notice = [
+    moved && 'Showing the inspected run. The latest history has changed.',
+    finished && 'The inspected run has finished.',
+    !run && rows.length > 0 && 'Latest summary · A complete history row is required to open this run.',
+    shown?.truncated && "Only this run's newest steps are shown."
+  ].filter(Boolean).join(' ')
+  const newer = moved && !!latest?.run && latest.run.job === pinned.job && latest.run.instance > pinned.instance
+  useEffect(() => {
+    const event = finished ? 'finished' : newer ? 'newer' : undefined
+    const inspected = finished ? run : pinned
+    if (!event || !inspected) return
+    const key = service.claimRunNotice(documentId, inspected, event)
+    if (key) notifications.notify({ key, severity: 'info', message: `${expanded.name} · ${finished ? 'The inspected run has finished.' : 'Newer run available.'}` })
+  }, [documentId, service, expanded.name, finished, newer, run, pinned, notifications])
+  const missingStep = !!run && !!shown && selectedStep !== undefined && !activeRow
+  const note = !connectionId ? 'Reconnect to read job activity.'
+    : missingStep ? 'The selected step is no longer available. Choose Current run or Last run to inspect another step.'
+    : current ? shown?.note ?? (!shown ? 'Reading current activity…' : undefined)
+    : waiting?.text ?? (moved && !shown ? 'Reading the inspected run…' : undefined)
+  const refresh = () => {
+    if (needsHistory) setRetry(n => n + 1)
+    else onRefresh()
+  }
+  const cannotOpen = !connectionId || (!owner && (!run || !!error || !!note))
+  const sourceCurrent = () => {
+    const source = service.get(documentId)
+    return !!source && service.isLive(documentId) && source.connectionId === connectionId && source.connectionGeneration === connectionGeneration
+      && source.expanded?.id === job && source.expanded.revision === expanded.revision && (current || !source.lastRunPending)
+  }
+  const open = (beside: boolean) => {
+    const key = owner?.run ?? run
+    if (cannotOpen || !connectionId || !key || !sourceCurrent()) return
+    try {
+      releasePreview.current?.()
+      if (beside) agentRuns.openBeside(documentId, connectionId, key, expanded.name,
+        () => sourceCurrent() && sameRun(service.get(documentId)?.expanded?.run, key), instance)
+      else agentRuns.open(connectionId, key, expanded.name, instance)
+    } catch (failure) {
+      commands.reportError(failure instanceof Error ? failure.message : 'This run could not be opened.')
+      if (needsHistory && shown?.running) setRetry(n => n + 1)
+    }
+  }
 
-  return <section className="agent-last-run" aria-label={`Last run of ${expanded.name}`}>
+  return <section className="agent-last-run" aria-label={`${label} of ${expanded.name}`}>
     <div className="agent-last-run-head">
-      <strong>Last run: {expanded.name}</strong>
+      <div className="agent-run-switch" role="group" aria-label="Job run">
+        <button type="button" className="activity-tool" aria-pressed={current && shown?.running !== false} onClick={() => service.showRun(documentId, true)}>Current run</button>
+        <button type="button" className="activity-tool" aria-pressed={!current && !moved} onClick={() => service.showRun(documentId, false)}>Last run</button>
+      </div>
+      <strong title={`${expanded.name} · ${label}${run ? ' #' + run.instance : ''}`}>{expanded.name}{run && <span className="agent-mono"> · #{run.instance}</span>}</strong>
       <div className="agent-last-run-actions">
+        <button type="button" className="activity-tool" disabled={cannotOpen} onClick={() => void open(false)}>
+          <Icon name="go-to-file" />{owner ? 'Focus run' : 'Open in tab'}
+        </button>
+        {!owner && <button type="button" className="activity-tool" disabled={cannotOpen} onClick={() => void open(true)}>
+          <Icon name="split-horizontal" />Open beside
+        </button>}
         <button type="button" className="activity-tool" disabled={!connectionId} title={`Open ${expanded.name}`} onClick={onOpenJob}>
           <Icon name="go-to-file" />Open Job
         </button>
@@ -371,12 +443,17 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
           <Icon name="history" />Log File Viewer
         </button>
       </div>
-      <button type="button" aria-label="Hide the last run" title="Hide the last run" onClick={onHide}><Icon name="close" /></button>
+      <button type="button" aria-label={current ? 'Hide run details' : 'Hide the last run'} title="Hide run details" onClick={onHide}><Icon name="close" /></button>
     </div>
-    {problem ? <InlineError role="status" message={problem} code={errorCode} actions={[{ label: 'Retry', run: onRefresh }]} />
-      : waiting?.failed ? <InlineError role="status" message={waiting.text} code={errorCode} actions={[{ label: 'Retry', run: onRefresh }]} />
-      : waiting ? <p className="agent-last-run-empty" role="status">{waiting.text}</p>
-      : lastRun && lastRun.descriptor.rowsAvailable === 0 ? <p className="agent-last-run-empty">{lastRun.descriptor.truncated
+    <div className="agent-last-run-status">
+      <span role="status" title={notice || label}>{notice || label}</span>
+      {moved && <button type="button" className="link-button" onClick={() => service.showRun(documentId, false)}>View latest</button>}
+      {current && (run || owner || shown?.error) && <button type="button" className="link-button" onClick={() => service.showRun(documentId, true)}>View current run</button>}
+    </div>
+    {owner ? <p className="agent-last-run-empty" role="status">Run #{owner.run.instance} is open in its own tab.</p>
+      : error ? <InlineError role="status" message={error} code={!current ? errorCode : undefined} actions={[{ label: 'Retry', run: refresh }]} />
+      : note ? <p className="agent-last-run-empty" role="status">{note}</p>
+      : !current && shown && !rows.length ? <p className="agent-last-run-empty">{shown.truncated
         ? 'The newest history rows hold no finished run (the run in progress wrote them all), so the last run is not shown.'
         : 'This job has no finished run in its history.'}</p>
       : <ResizableSplit className="agent-last-run-split" storageKey="agent.jam.lastRunMessage" side="right" defaultWidth={440} minWidth={260} maxWidth={720} minOtherWidth={320}
@@ -392,10 +469,11 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
           <pre className="agent-last-run-message agent-mono">{previewText || 'No message recorded for this step.'}</pre>
         </div>}>
         <div className="agent-last-run-grid">
-          {lastRun?.descriptor.truncated && <p className="agent-last-run-empty" role="note">Only this run's newest steps are shown: the rest are past what one read keeps.</p>}
-          <LiveGridPane live={handle} probe={agentJobsProbe} table={1} label={`Last run of ${expanded.name}`}
-            toneLabel={tone => tone === 'error' ? 'failed' : tone === 'running' ? 'in progress' : undefined}
-            onGrid={setLastRunGrid} />
+          {rows.length > 0 && <DrawerStepGrid label={`${current ? 'Run steps' : label} of ${expanded.name}`} rows={rows} selected={instance}
+            onSelect={step => {
+              if (run) service.inspectRun(documentId, expanded, run, step)
+              else setSummaryStep(step)
+            }} />}
         </div>
       </ResizableSplit>}
   </section>
@@ -439,6 +517,9 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   // state: the monitor redraws when the button's enabled state or reason changes, not on every tree or status publish.
   const offered = service.startAgentOffered(documentId)
   useStartAgentButton(workbench, documentId, offered)
+  const drawerOwner = useMemo(() => service.drawerOwner(documentId), [service, documentId])
+  const drawerVisible = useSyncExternalStore(drawerOwner.subscribe, drawerOwner.visible, drawerOwner.visible)
+  const drawerConnection = useServiceSelector(workbench.connections, () => service.isLive(documentId) ? state?.connectionId : undefined)
   if (!state || !handle) return <EmptyState className="workspace-empty" icon="agent-activity" title={jobActivityTitle} detail="This document has closed." />
   const probe = live.probes[agentJobsProbe]
   const table = handle.table(agentJobsProbe, 0)
@@ -590,18 +671,20 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
             </>}
         </div>
         {override && <p className="agent-jobs-note" role="note">Status: {override}. The Status column shows msdb's last reading.</p>}
-        {state.expanded && <LastRunDrawer
-          connectionId={state.connectionId}
+        {drawerVisible && state.expanded && <LastRunDrawer
+          key={`${drawerConnection}:${state.connectionGeneration}:${state.expanded.id}:${state.expanded.revision ?? 0}`}
+          connectionId={drawerConnection}
+          connectionGeneration={state.connectionGeneration}
           expanded={state.expanded}
           lastRun={lastRun}
           problem={problems.lastRun}
           waiting={waiting}
           errorCode={probe?.error?.code}
           service={service}
-          handle={handle}
+          documentId={documentId}
           onRefresh={() => service.refresh(documentId)}
-          onOpenJob={() => { if (state.connectionId && state.expanded) workbench.jobDocuments.viewJob(state.connectionId, state.expanded, false) }}
-          onOpenHistory={() => { if (state.connectionId && state.expanded) workbench.logViewer.open(state.connectionId, { jobs: [state.expanded.id] }) }}
+          onOpenJob={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.jobDocuments.viewJob(drawerConnection, state.expanded, false) }}
+          onOpenHistory={() => { if (drawerConnection && state.expanded && service.isLive(documentId)) workbench.logViewer.open(drawerConnection, { jobs: [state.expanded.id] }) }}
           onHide={() => { service.toggleExpanded(documentId, undefined); service.focus(documentId) }}
         />}
       </>}

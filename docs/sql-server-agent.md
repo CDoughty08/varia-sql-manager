@@ -92,6 +92,20 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   shows the selected job's last run in a resizable split pane (`agent.jam.lastRunMessage`, persisted in localStorage) with the steps grid beside an inline step message preview (fetching full truncated messages via `agent.historyMessage`, with Copy, Open Job, and Log File Viewer shortcuts; `args.expand` reads the job outcome and step rows from the newest
   `lastRunRows` rows of `sp_help_jobhistory`; when that read stops inside the run, the panel says only its newest steps
   show, or that no finished run is among those rows; a job that left the list says so).
+  Switch between **Current run** and **Last run** in the same drawer. The drawer keeps the inspected run and selected step
+  through refresh and completion. Use **View current run** to follow a newer start. In Fleet, select one job and choose
+  **View run** to inspect its activity on the correct connection.
+
+  Once history identifies the run, **Open in tab** and **Open beside** are available from the drawer and Job Properties
+  History. A run tab is read-only. It keeps the selected step, ignores newer runs and never stops a job when closed.
+  When a job has no recorded history row yet, keep watching its activity. When the recorded row is unavailable or
+  history is incomplete, use the activity link to check the job. Hidden tabs release their detail data.
+  A long job history can still show complete recent runs. If the history limit cuts off older rows,
+  a previous outcome for that same job must separate the selected run from the cut. The oldest group
+  may be incomplete and cannot open as a verified run. **Current run** looks for the latest row of the selected
+  job. While following a run, each refresh reads up to 10,000 history rows for that job and returns the selected
+  run and its steps. The drawer releases the read when the run finishes, you hide the drawer or a tab takes over.
+
   Start, Stop, Enable and Disable act on the selected jobs (at most `startJobs`), one AG-2 request per job in turn with
   the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.
   **Stop** on the results for other actions sends no more. A login msdb
@@ -577,13 +591,14 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
 - **Start requests.** Object Explorer, Job Properties (including Start at step), Job Activity Monitor and Fleet use
   one window-local registry keyed by authenticated connection target and immutable job ID. A legacy connection is
   scoped to its original handle and generation. **Start requested** means Agent accepted the request.
-  **View activity** opens the job’s History in Job Properties by job ID, without changing monitor selections or filters.
+  **View activity** opens Current run in Job Activity Monitor by job ID, keeping the monitor selection and filters.
   **View current run** is offered for an already running job.
   A definite refusal releases the reservation. After Agent accepts a request, a completed run in either monitor,
   Job Properties, History or the status bar releases it when the run started at or after the server-dated request
   and after the previous run. This also works for fast jobs and jobs outside the status bar’s watch limit.
-  An active row can still show the previous run. If the watch ended before it read the server time, use
-  **View activity** to get a fresh reading in Job Properties.
+  An active row can still show the previous run. If the watch ended before it read the server time, choose
+  **View activity** in **Review starts**, then **Open Job** in the Current run drawer. Job Properties reads
+  the server time on its next status update.
   When a newer job takes a watch slot, the earlier job stays protected against duplicate starts. It appears
   in **Review starts** only if the connection changes or five minutes pass without evidence of activity or completion.
   **Review starts** groups these requests by connection target, along with lost replies and watches that ended

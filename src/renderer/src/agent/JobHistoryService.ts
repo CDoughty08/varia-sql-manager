@@ -557,13 +557,14 @@ function sameUsual(a: JobUsual | undefined, b: JobUsual | undefined): boolean {
 
 const fresh = (jobId: string): JobHistoryState => ({ jobId, failedOnly: false, window: 50, runs: [], more: false, spark: [], sparkMore: false, loaded: false, pinned: false, steps: [] })
 /** The first `limit` rows of a table as cell texts, with how many it has. */
-async function cells(table: LiveTable | undefined, index: number, limit: number): Promise<{ readonly rows: readonly ((column: string) => string)[]; readonly total: number; readonly incomplete?: boolean }> {
+export async function cells(table: LiveTable | undefined, index: number, limit: number): Promise<{ readonly rows: readonly ((column: string) => string)[]; readonly total: number; readonly incomplete?: boolean }> {
   if (!table) return { rows: [], total: 0 }
   const total = table.descriptor.rowsAvailable, count = Math.min(total, limit)
   const columns = historySpec.tables![index].columns.length
   const names = index === 0 ? runColumns : index === 1 ? stepColumns : usualColumns
   if (!count) return { total, rows: [] }
   const window = await table.handle.getWindow(0, count, { colStart: 0, colEnd: columns, display: false })
+  // The fixed-run reader needs to distinguish complete history from a partial or over-budget result window.
   const incomplete = window.count !== count || window.text.length !== count * columns || window.flags?.some(flag => (flag & ~1) !== 0)
   return { total, incomplete, rows: Array.from({ length: window.count }, (_, row) => (column: string) => window.text[row * columns + names[column]] ?? '') }
 }
@@ -571,20 +572,20 @@ async function cells(table: LiveTable | undefined, index: number, limit: number)
 const succeededLabel = runStatuses.find(status => status.code === 1)!.label
 const terminalOutcomes = new Set(runStatuses.filter(status => [0, 1, 3].includes(status.code)).map(status => status.label))
 const toneOf = (tone: string, outcome: string) => tone || (outcome === succeededLabel ? 'success' : '')
-function runOf(cell: (column: string) => string): JobHistoryRun | undefined {
+export function runOf(cell: (column: string) => string): JobHistoryRun | undefined {
   const key = parseHistoryRunKey(cell('runKey'))
   if (!key) return undefined
   const seconds = durationSeconds(cell('runDuration'))
   return { key, started: cell('runDate'), outcome: cell('runOutcome'), ...seconds !== undefined ? { seconds } : {}, duration: cell('runDuration'), message: cell('runMessage'), tone: toneOf(cell('runTone'), cell('runOutcome')) }
 }
-function stepOf(cell: (column: string) => string): JobHistoryStep {
+export function stepOf(cell: (column: string) => string): JobHistoryStep {
   const seconds = durationSeconds(cell('stepDuration'))
   return {
     instance: Number(cell('stepInstance')), stepId: Number(cell('stepId')), name: cell('stepName'), outcome: cell('stepOutcome'), started: cell('stepStarted'),
     ...seconds !== undefined ? { seconds } : {}, duration: cell('stepDuration'), retries: Number(cell('stepRetries')) || 0, message: cell('stepMessage'), tone: toneOf(cell('stepTone'), cell('stepOutcome'))
   }
 }
-function usualOf(rows: readonly ((column: string) => string)[]): JobUsual | undefined {
+export function usualOf(rows: readonly ((column: string) => string)[]): JobUsual | undefined {
   if (!rows.length) return undefined
   const bySteps: Record<number, number> = {}
   let runs = 0
