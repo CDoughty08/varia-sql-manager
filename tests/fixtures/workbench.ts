@@ -107,6 +107,8 @@ import { RestoreService } from '../../src/renderer/src/restore/RestoreService'
 import { ActionProgressService } from '../../src/renderer/src/actions/ActionProgressService'
 import { ActivityMonitorService } from '../../src/renderer/src/activity/ActivityMonitorService'
 import { activityContribution } from '../../src/renderer/src/contributions/activity'
+import { DeadlockService } from '../../src/renderer/src/deadlocks/DeadlockService'
+import { deadlocksContribution } from '../../src/renderer/src/contributions/deadlocks'
 import { searchContribution } from '../../src/renderer/src/contributions/search'
 import { documentOwner, mainWindowPage } from '../../src/renderer/src/live/LiveService'
 import { fakeLiveViews } from './live-views'
@@ -123,7 +125,7 @@ import { AgentOverviewService, focusAgentOverview, type AgentOverviewFixes } fro
 import { stepMenuProviders } from '../../src/renderer/src/agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../../src/renderer/src/agent/job-categories'
 import { AgentJobStatusService } from '../../src/renderer/src/agent/AgentJobStatusService'
-import { AgentJobStarts } from '../../src/renderer/src/agent/AgentJobStarts'
+import { createAgentJobStarts } from '../../src/renderer/src/agent/AgentJobStarts'
 import { JobDocumentService } from '../../src/renderer/src/agent/JobDocumentService'
 import { AlertOperatorDocumentService, alertSpec, operatorSpec, operatorsSpec } from '../../src/renderer/src/agent/AlertOperatorDocumentService'
 import { agentContribution } from '../../src/renderer/src/contributions/agent'
@@ -392,6 +394,8 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     activityKill: vi.fn<VariaApi['activityKill']>(async () => ({ ok: true, value: { results: [], elapsedMs: 1 } })),
     activitySessionPlan: vi.fn<VariaApi['activitySessionPlan']>(async params => ({ ok: true, value: { sessionId: params.sessionId, mode: params.mode, state: 'noRequest', elapsedMs: 1 } })),
     activityBufferPoolSnapshot: vi.fn<VariaApi['activityBufferPoolSnapshot']>(async () => ({ ok: true, value: { databases: [], totalCachedMb: 0, totalDirtyMb: 0, totalFreeSpaceMb: 0, totalPages: 0, truncated: false, elapsedMs: 1 } })),
+    deadlocksList: vi.fn<VariaApi['deadlocksList']>(async () => ({ ok: true, value: { state: 'empty', entries: [], elapsedMs: 1 } })),
+    deadlocksGet: vi.fn<VariaApi['deadlocksGet']>(async params => ({ ok: true, value: { state: 'notFound', deadlockId: params.deadlockId, elapsedMs: 1 } })),
     cancelActivity: vi.fn<VariaApi['cancelActivity']>(async requestIds => ({ ok: true, value: { cancelled: requestIds.length } })),
     revealSqlFile: vi.fn<VariaApi['revealSqlFile']>(async () => ({ ok: true, value: undefined })),
     tableColumns: vi.fn<VariaApi['tableColumns']>(async () => ({ ok: true, value: { columns: [{ name: 'Id', dataType: 'int' }, { name: 'CustomerName', dataType: 'nvarchar' }], truncated: false } })),
@@ -562,8 +566,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const launchCapacity = options.launchCapacity ?? new LaunchCapacity()
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
-  const starts = new AgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace,
-    view: (connectionId, job) => jobActivity.viewRunActivity(connectionId, job.id, job.name) === documents.active?.id })
+  const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const suspendSnapshots = new SuspendSnapshotService(api)
   const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
@@ -612,6 +615,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   })
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())
+  const deadlocks = new DeadlockService(documents, connections, api, notifications)
   const safetyPrompts = new SafetyPromptService()
   const ssisStudio = new SsisStudioService(api, workspace)
   const ssisDbBridge = new SsisDbStudioBridge({ ssisStudio, workspace, api })
@@ -801,6 +805,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     help,
     gestures,
     activity,
+    deadlocks,
     operations,
     jobHistory,
     jobActivity,
@@ -811,6 +816,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     logViewer,
     agentOverview,
     agentJobs,
+    starts,
     jobDocuments,
     alertDocuments,
     operatorDocuments,
@@ -858,6 +864,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     designerContribution(workbench),
     ssisContribution(workbench),
     activityContribution(workbench),
+    deadlocksContribution(workbench),
     agentContribution(workbench),
     jobCategoryContribution({ commands, explorer, jobActivity: workbench.jobActivity, quickInput: workbench.quickInput, categories: jobCategories }),
     bigQueryJobsContribution(workbench),
@@ -925,6 +932,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     ssisProperties.dispose()
     ssisCatalogProperties.dispose()
     activity.dispose()
+    deadlocks.dispose()
     properties.dispose()
     tableProperties.dispose()
     newDatabase.dispose()
@@ -1038,6 +1046,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     restore,
     actionProgress,
     activity,
+    deadlocks,
     liveViews,
     operations,
     jobHistory,
@@ -1046,7 +1055,6 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     agentRuns,
     fleetJobActivity,
     suspendSnapshots,
-    starts,
     jobDocuments,
     alertDocuments,
     operatorDocuments,
@@ -1061,6 +1069,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     overviewFixes,
     agentOverview,
     agentJobs,
+    starts,
     objectSearch,
     objectDiff,
     jobDiff,

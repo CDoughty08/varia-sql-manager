@@ -100,6 +100,9 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   History. A run tab is read-only. It keeps the selected step, ignores newer runs and never stops a job when closed.
   When a job has no recorded history row yet, keep watching its activity. When the recorded row is unavailable or
   history is incomplete, use the activity link to check the job. Hidden tabs release their detail data.
+  A long job history can still show complete recent runs. If the history limit cuts off older rows,
+  a previous outcome for that same job must separate the selected run from the cut. The oldest group
+  may be incomplete and cannot open as a verified run. Current run reads only the history it needs.
 
   Start, Stop, Enable and Disable act on the selected jobs (at most `startJobs`), one AG-2 request per job in turn with
   the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.
@@ -419,8 +422,12 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   A step whose complete message identifies a single SSIS Catalog execution offers **SSIS execution**. Choose the connected server
   that hosts the catalog, then **Inspect candidate** or **Inspect beside**. The same execution number can exist on different
   servers. Compare the package and time with the job step before relying on the messages. This read-only snapshot has no
-  Stop or Re-run actions. You can also inspect a step from the activity drawer or a run tab. For an ambiguous or shortened
-  execution reference, use **Look up in Operations** to select a server and check the [catalog manually](integration-services.md#the-integration-services-document).
+  Stop or Re-run actions. **Compare Executions** cannot use the candidate tab as its source because the server is
+  unverified. You can still start a comparison from a catalog’s menu in Object Explorer.
+  You can also inspect a step from the activity drawer or a run tab. For an ambiguous or shortened execution reference,
+  use **Look up in Operations**, select the server and choose **Open Operations** to check the
+  [catalog manually](integration-services.md#the-integration-services-document). The list keeps your filters.
+  Use **Back** to return to the previous Operations view.
 
   While the job runs, the section starts with the run view. It shows elapsed time from the run’s start and the server’s clock
   (the header's `agent.jobs.watched` probe; no elapsed time where the start is unreadable, never a guess) against the usual time as a
@@ -606,22 +613,31 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   scoped to its original handle and generation. **Start requested** means Agent accepted the request.
   **View activity** opens Current run in Job Activity Monitor by job ID, keeping the monitor selection and filters.
   **View current run** is offered for an already running job.
-  A definite refusal or an observed run followed by its completion releases the reservation. A lost reply, a fast
-  run seen only in history, a missed outcome, a closed connection or a dismissed or displaced watch requires review.
-  Choose **Check activity**, inspect the server, then choose **I checked activity** to allow a new request.
+  A definite refusal releases the reservation. After Agent accepts a request, a completed run in either monitor,
+  Job Properties, History or the status bar releases it when the run started at or after the server-dated request
+  and after the previous run. This also works for fast jobs and jobs outside the status bar’s watch limit.
+  An active row can still show the previous run. If the watch ended before it read the server time, choose
+  **View activity** in **Review starts**, then **Open Job** in the Current run drawer. Job Properties reads
+  the server time on its next status update.
+  **Review starts** lists unresolved requests by connection target, including lost replies and accepted starts
+  whose watch ended without a result. Check activity before choosing **Acknowledge** for one job or
+  **Acknowledge all for this server** for the selected target. When that target clears, select another to continue.
+  A lost reply always needs acknowledgment.
   No action automatically resends the earlier request. Closing a tab or reconnecting keeps the guard, including when
   main authenticates equivalent targets. After a window restart, check the server before repeating a request.
   A batch reserves space before dispatch. Agent and SSIS share `fleetLimits.maxGridRows` slots per window.
   Pending requests, unconfirmed starts and Agent starts still being followed take priority over displaced links.
   Each result stays in the original monitor independently of the live watch limit. The monitors distinguish requested,
-  already running, failed, unconfirmed and unsent starts. Closing the monitor or replacing a reviewed connection
-  cancels the remainder. A request already sent to Agent may still run.
+  already running, failed, unconfirmed and unsent starts. Closing the monitor cancels the remainder. Replacing a
+  connection skips that server’s remaining jobs while other servers continue. A request already sent to Agent may still run.
 - **Status bar.** Open **Watching** for jobs and SSIS executions grouped by connection. Choose a job name to
-  view job activity in Job Activity Monitor. **Stop** is available when the latest sample shows the job
-  running with the same start time. Agent applies Stop to the current job. **Dismiss** removes the watch
-  and leaves the job running. Each connection follows up to three active jobs. When a newer start
-  takes a slot, the older job stays available as a link without live progress. The menu keeps up to 100 such
-  links per workload within the shared limit. Reconnecting to the same target restores watches and links. Each connection has one
+  open **Current run** in Job Activity Monitor. **Stop** is available only when a fresh sample shows the same
+  job still running with the same start time. Agent stops the current job. **Dismiss** removes the watch and
+  leaves the job running. It does not acknowledge an unresolved start.
+  Each connection follows up to three active jobs (`watchedJobs`), showing the current step and then the outcome
+  and start in server time. When a newer start takes a slot, the older job can remain as a link without live progress.
+  The menu keeps up to 100 such links per workload within the shared limit. Reconnecting to the same target
+  restores watches and links. Stop waits for a fresh sample after reconnect. Each connection has one
   view of `agent.jobs.watched` and `agent.jobs.service` with `whileHidden: 'statusOnly'`. Watches beyond
   the hidden window’s status-only limit resume when the window returns. A run counts only when its start is
   later than the job's last run before the start (the list's, or the one a sample reads while the job runs) and not

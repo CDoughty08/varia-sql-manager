@@ -18,7 +18,7 @@ async function link(text = message, complete = true) {
   f.connect(connectionInfo('local'))
   f.connect(connectionInfo('remote'))
   const open = vi.spyOn(f.ssisCandidates, 'open').mockReturnValue('candidate')
-  const manual = vi.spyOn(f.operations, 'openMonitor').mockReturnValue('monitor')
+  const manual = vi.spyOn(f.operations, 'openMonitor')
   const stillSelected = vi.fn(() => true)
   const host = document.createElement('div')
   document.body.append(host)
@@ -60,6 +60,57 @@ describe('Investigate a job step in a connected SSIS catalog', () => {
     await click('Open Operations')
     expect(open).not.toHaveBeenCalled()
     expect(manual).toHaveBeenCalledWith('remote')
+  })
+
+  it('closes the lookup and leaves the preview and its pending Stop question in place', async () => {
+    const { f, click, choose } = await link('Execution ID: 41 or Execution ID: 42')
+    const id = f.operations.openMonitor('remote')
+    f.api.executionSsis.mockResolvedValue({ ok: true, value: { elapsedMs: 1, model: {
+      overview: { id: 22, status: 2, folder: 'Sales', project: 'Reports', package: 'Weekly.dtsx',
+        now: '2026-05-01T10:00:05Z', caller: 'etl', executedAs: 'etl', use32bit: false },
+      counts: [], messages: [], truncated: false, tasks: [], tasksTruncated: false, parameters: [], runs: [], dataFlows: []
+    } } })
+    f.operations.preview(id, 22)
+    f.operations.focusPreview(id, true)
+    await vi.waitFor(() => expect(f.operations.stoppable(id)).toBe(true))
+    await f.operations.requestStop(id)
+    const question = f.operations.get(id)?.confirm
+    expect(question?.id).toBe(22)
+    const report = vi.spyOn(f.commands, 'reportError')
+    await click('Look up in Operations')
+    await choose()
+    await click('Open Operations')
+    expect(report).toHaveBeenCalledWith(expect.stringContaining('Stop confirmation'))
+    expect(document.querySelector('[aria-label="Choose the SSIS catalog"]')).toBeNull()
+    expect(f.operations.get(id)?.confirm).toBe(question)
+    expect(f.operations.get(id)?.preview?.executionId).toBe(22)
+    expect(f.api.executeSsis).not.toHaveBeenCalled()
+  })
+
+  it('reveals the list even when a compact monitor already has a preview', async () => {
+    const { f, click, choose } = await link('Execution ID: 41 or Execution ID: 42')
+    const id = f.operations.openMonitor('remote')
+    f.operations.preview(id, 22)
+    expect(f.operations.get(id)?.preview?.executionId).toBe(22)
+    await click('Look up in Operations')
+    await choose()
+    await click('Open Operations')
+    expect(f.operations.get(id)?.preview).toBeUndefined()
+    expect(f.operations.place(id)?.kind).toBe('list')
+  })
+
+  it('opens the list for a manual lookup and preserves filters and the previous comparison in Back', async () => {
+    const { f, click, choose } = await link('Execution ID: 41 or Execution ID: 42')
+    const id = f.operations.openCompare('remote', 22, 23)
+    const filters = { ...f.operations.get(id)!.filters, folder: 'Nightly' }
+    f.operations.setFilters(id, filters)
+    await click('Look up in Operations')
+    await choose()
+    await click('Open Operations')
+    expect(f.operations.place(id)?.kind).toBe('list')
+    expect(f.operations.get(id)?.filters).toEqual(filters)
+    f.operations.step(id, -1)
+    expect(f.operations.place(id)).toMatchObject({ kind: 'compare', leftExecutionId: 22, rightExecutionId: 23 })
   })
 
   it('refuses a changed step and invalidates the server choice on reconnect', async () => {

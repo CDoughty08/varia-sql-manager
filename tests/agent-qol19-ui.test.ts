@@ -9,6 +9,7 @@ import FleetJobActivity from '../src/renderer/src/agent/FleetJobActivity'
 import { SuspendJobsDialog, SuspendSnapshotChip } from '../src/renderer/src/agent/SuspendSnapshotChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { StartJobPage } from '../src/renderer/src/dialogs/pages/AgentPages'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -76,6 +77,64 @@ function setInputValue(input: HTMLInputElement, value: string): void {
   descriptor?.set?.call(input, value)
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
+
+describe('Agent current run navigation', () => {
+  const name = 'Nightly load'
+  const jobId = '11111111-1111-1111-1111-111111111111'
+
+  it('opens the selected Fleet job on the second connection even when both servers list the same name', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, documents, fleetJobActivity, jobActivity, live } = fixture
+    api.push(readyBackend())
+    for (const server of ['first', 'second']) {
+      fixture.connections.add({ ...connectionInfo(server), server, displayName: server, engineEdition: 3 }, connectionOptions)
+    }
+    const documentId = fleetJobActivity.open()
+    for (const handle of live.handles) {
+      const id = handle.spec.connectionId === 'second' ? jobId : '22222222-2222-2222-2222-222222222222'
+      handle.set({ status: 'live' })
+      handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable([
+        [name, 'Yes', 'Running', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', id, '2025-01-01', '']
+      ]) as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    }
+    await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(2))
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    const second = fleetJobActivity.getSnapshot().rows.find(row => row.connectionId === 'second')!
+    await act(async () => { fleetJobActivity.setSelection([second]) })
+    const button = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'View run')!
+    expect(button.disabled).toBe(false)
+    await act(async () => { button.click() })
+    expect(documents.active).toMatchObject({ kind: 'agentJobActivity', connectionId: 'second' })
+    expect(jobActivity.get(documents.active!.id)).toMatchObject({ connectionId: 'second', expanded: { id: jobId, name, current: true } })
+    expect(api.executeObjectAction).not.toHaveBeenCalled()
+  })
+
+  it('closes the running-job chooser and opens its current run without requesting a start', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, dialogs, documents, jobActivity } = fixture
+    api.push(readyBackend())
+    fixture.connect(connectionInfo('server'))
+    api.describeObject.mockResolvedValueOnce({ ok: true, value: { elapsedMs: 1, agentJob: {
+      name, enabled: true, running: true, agentIdentity: { jobId }, steps: [{ id: 1, name: 'Load' }], stepsTruncated: false
+    } } })
+    dialogs.open('startJobAtStep', {
+      id: 1, lost: false, connectionId: 'server', kind: 'agentJob', label: name, ref: { type: 'object', object: { kind: 'agentJob', name } }
+    })
+    await vi.waitFor(() => expect(dialogs.current?.phase).toBe('ready'))
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench,
+      createElement(StartJobPage, { open: dialogs.current!, editable: true }))
+    const button = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'View current run')!
+    expect(button.disabled).toBe(false)
+    await act(async () => { button.click() })
+    expect(dialogs.current).toBeUndefined()
+    expect(documents.active).toMatchObject({ kind: 'agentJobActivity', connectionId: 'server' })
+    expect(jobActivity.get(documents.active!.id)?.expanded).toMatchObject({ id: jobId, name, current: true })
+    expect(api.executeObjectAction).not.toHaveBeenCalled()
+  })
+})
 
 describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJobActivity)', () => {
   it('SuspendJobsDialog sanitizes labels with multiple hidden/bidi characters, treats unknown enabled as disabled, and handles errors cleanly', async () => {

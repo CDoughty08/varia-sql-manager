@@ -104,7 +104,9 @@ export function watchRunPreview(handle: LiveHandle, job: string, requested: Hist
     if (args && args.appliedSeq !== args.seq) return
     const index = requested ? 1 : 2
     const runs = sampleTable(handle, tick, 0), other = sampleTable(handle, tick, index)
-    if (!runs || !other || runs.descriptor.truncated || other.descriptor.truncated) { fail(cut); return }
+    // Discovery needs only the newest key. The subsequent fixed read validates its lower boundary.
+    if (!runs || !other || other.descriptor.truncated
+      || (runs.descriptor.truncated && (requested || runs.descriptor.truncated !== 'rowLimit'))) { fail(cut); return }
     const valid = () => {
       if (ended || current !== seq) return false
       const active = handle.getSnapshot().subscriptionId, revision = handle.argsState?.(probe)

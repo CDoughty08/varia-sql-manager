@@ -63,6 +63,8 @@ import { RetainedPlansService } from '../plans/RetainedPlansService'
 import { PlanPreparationCache } from '../plans/preparation'
 import { ActivityMonitorService } from '../activity/ActivityMonitorService'
 import { activityContribution } from '../contributions/activity'
+import { DeadlockService } from '../deadlocks/DeadlockService'
+import { deadlocksContribution } from '../contributions/deadlocks'
 import { searchContribution } from '../contributions/search'
 import ResultsWorker from '../results/results.worker.ts?worker'
 import { GridStats } from '../grid/stats'
@@ -161,7 +163,7 @@ import { FleetJobActivityService } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
-import { AgentJobStarts } from '../agent/AgentJobStarts'
+import { createAgentJobStarts, type AgentJobStarts } from '../agent/AgentJobStarts'
 import { JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
@@ -377,6 +379,8 @@ export interface Workbench extends Disposable {
   readonly restore: RestoreService
   /** The Activity Monitors: one per connection, each a live view of its server. */
   readonly activity: ActivityMonitorService
+  /** Deadlock Graph Viewer tabs (QOL-17): live system_health recent deadlocks per connection. */
+  readonly deadlocks: DeadlockService
   /** Integration Services Operations (Active Operations, All Executions…): each connection's document, filters and Stop Operation. */
   readonly operations: SsisOperationsService
   /** The Integration Services document's package and run pages' reads, kept per history step. */
@@ -402,6 +406,7 @@ export interface Workbench extends Disposable {
   readonly agentOverview: AgentOverviewService
   /** The status bar's running Agent jobs this window started, followed while hidden (AG-3). */
   readonly agentJobs: AgentJobStatusService
+  readonly starts: AgentJobStarts
   readonly jobDocuments: JobDocumentService
   /** Cross-server SQL Server Agent Job Compare (QOL-20). */
   readonly jobDiff: JobDiffService
@@ -755,10 +760,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const connectionPruning = bindConnectionPruning({ registry: connectionTargets, documents, api, ready: connectionReady })
   const launchCapacity = new LaunchCapacity()
   const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
-  const starts = new AgentJobStarts({ launchCapacity,
-    api, status: agentJobs, connections, notifications, workspace,
-    view: (connectionId, job) => jobActivity.viewRunActivity(connectionId, job.id, job.name) === documents.active?.id
-  })
+  const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const dialogs = new ObjectDialogService({
     api, starts, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
@@ -921,6 +923,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const suspendSnapshots = new SuspendSnapshotService(api, {
     onWarning: message => notifications.notify({ severity: 'warning', key: 'agent.suspendSnapshots.warning', message })
   })
+  const deadlocks = new DeadlockService(documents, connections, api, notifications)
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots,
     starts,
@@ -1341,6 +1344,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     newDatabase,
     restore,
     activity,
+    deadlocks,
     operations,
     ssisPlaces,
     ssisExecute,
@@ -1355,6 +1359,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     logViewer,
     agentOverview,
     agentJobs,
+    starts,
     jobDocuments,
     jobDiff,
     alertDocuments,
@@ -1463,6 +1468,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       credentialDocuments.dispose()
       // Before the live views: each monitor disposes its own; then the client, while the port is still there.
       activity.dispose()
+      deadlocks.dispose()
       // Before the client: its views cancel their subscriptions while the port is still there.
       ssisTree.dispose()
       ssisExplorer.dispose()
@@ -1577,6 +1583,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     designerContribution(workbench),
     ssisContribution(workbench),
     activityContribution(workbench),
+    deadlocksContribution(workbench),
     agentContribution(workbench),
     jobCategoryContribution({ commands, explorer, jobActivity, quickInput, categories: jobCategories }),
     followCategories,

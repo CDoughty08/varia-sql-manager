@@ -983,6 +983,22 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
      `sys.dm_exec_query_statistics_xml`, `sys.dm_exec_query_plan` or `sys.dm_exec_text_query_plan`, streaming a single
      `CONVERT(nvarchar(max), ...)` sequentially in C# to stop past `sessionPlanMaxBytes` UTF-8 bytes.
   None of these actions logs session ids, logins, hosts or SQL.
+- **Deadlock Graph Viewer (`DeadlockSql`, docs/deadlock-viewer.md).** `deadlocks.list` and `deadlocks.get`
+  (`Activity/DeadlockReader.cs`) run constant, parameterized read-only SQL from `Activity/DeadlockSql.cs` on the
+  monitor's connection pool (`MonitorConnection`) under the live gates with `DeadlockSql.Prologue`
+  (`SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;`) and
+  `OPTION (MAXDOP 1);`. `RingBuffer` materializes `target_data` once into a local `@doc xml` variable via
+  `TRY_CAST(@raw AS xml)` before `OUTER APPLY @doc.nodes(...)` (so SQL Server never re-casts or re-shreds the 4 MB XML
+  per row), detecting both valid-XML `<RingBufferTarget truncated="1">` output capping (`output_truncated`) and
+  invalid-XML NULL/9400 truncation (falling back to bounded linear raw-text salvage). `XelFileList`/`XelFileSingle`
+  read only the single active rollover `.xel` file (never `*.xel` wildcards, never SQL 2017+ `timestamp_utc`) under a
+  linked `.xel` time budget (preserving `ring_buffer` results if the `.xel` scan times out under load), and each
+  `deadlocks.list` call enforces a 16 Mi-character per-refresh read budget (bounding peak allocation to ~16 Mi chars
+  plus up to one in-flight row of at most 4 Mi chars per source). Offline `DeadlockSql.Lint` (`DeadlockChecks`)
+  enforces read-only safety, prologue, `TRY_CAST`, materialized local XML variables before `.nodes()`, parameter
+  hygiene, and `OPTION (MAXDOP 1);`. Azure SQL Database (`EngineEdition == 5`) and SQL Server < 2016 are gated off
+  before opening a connection, and both C# (`DeadlockXmlParser`) and TS (`src/shared/deadlocks/parser.ts`) parsers
+  prohibit DTD/XXE and enforce shared caps.
 - **Actual-plan collector** (`ActualPlanSql`, docs/execution-plans.md) runs on the observer's own connection, never the
   query's. Its SQL is constant text per scope and version variant, rendered once; its event-session SQL is held to `ActualPlanSql.Lint` (a connection-id read in
   `ActualPlanCapture` is not):

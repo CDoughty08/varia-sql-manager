@@ -101,6 +101,7 @@ describe("agent.jobs' shared rules", () => {
       // The backend's column filter rules: something named, and an excluding filter only with values and without (Non-blanks).
       { filters: [{ column: 'status' }] }, { filters: [{ column: 'status', exclude: true, blanks: true }] }, { filters: [{ column: 'status', values: ['Idle'], exclude: true, nonBlanks: true }] }]) expect(schema.safeParse(refused).success, JSON.stringify(refused)).toBe(false)
     expect(jobActivityArgs({ columnFilters: [] })).toEqual({})
+    expect(jobActivityArgs({ expanded: { id: nightly, name: 'Nightly', current: true }, columnFilters: [] })).toEqual({})
     expect(jobActivityArgs({ expanded: { id: nightly, name: 'Nightly' }, columnFilters: [{ column: 'category', values: ['ETL'] }, { column: 'status' }] }))
       .toEqual({ expand: nightly, filters: [{ column: 'category', values: ['ETL'] }] })
     expect(jobActivityArgs({ columnFilters: [{ column: 'status', exclude: true, blanks: true }, { column: 'category', values: ['ETL'], exclude: true, blanks: true }] }))
@@ -239,6 +240,8 @@ describe('Job Activity Monitor', () => {
     handle().deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 0, effectiveIntervalMs: 5000, resorted: true, tables: [] }] })
     expect(jobActivity.get(id)?.lastRunPending).toBe(true)
     handle().deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] })
+    expect(jobActivity.get(id)?.lastRunPending).toBe(true)
+    handle().deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, tables: [{ table: 1, descriptor: {} as never, revision: 1 }] }] })
     expect(jobActivity.get(id)?.lastRunPending).toBe(false)
     // The list failing whole (Agent XPs off) reads no last run: no longer reading.
     jobActivity.toggleExpanded(id, { id: backup, name: 'Backup' })
@@ -344,6 +347,48 @@ describe('Job Activity Monitor', () => {
     expect(agentJobs.getSnapshot().jobs).toMatchObject([{ id: nightly, name: 'Nightly', job: { before: 20261115023000 }, phase: { phase: 'starting' } }])
     jobActivity.closeBulk(id)
     expect(jobActivity.get(id)?.bulk).toBeUndefined()
+  })
+  it('allows five successful starts again after a fresh list and clock, including the two displaced watches', async () => {
+    const { jobActivity, api, handle, handles, starts } = monitor()
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    const jobs = Array.from({ length: 5 }, (_, index) => ({ id: crypto.randomUUID(), name: `Job ${index}` }))
+    grid.select(jobs.map(job => row(job.id, job.name)))
+    api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await jobActivity.runBulk(id, 'startJob')
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(5)
+    expect(starts.unresolvedCount).toBe(2)
+    const finished = jobs.map(job => row(job.id, job.name, 'Idle', '2026-11-15 14:00:00'))
+    let sample = jobs.map(job => row(job.id, job.name, 'Executing', ''))
+    const getWindow = vi.fn(async (first: number, count: number, { colStart, colEnd }: { colStart: number; colEnd: number }) => ({
+      count, text: sample.slice(first, first + count).flatMap(cells => cells.slice(colStart, colEnd))
+    }))
+    handle().tables.set('agent.jobs.list:0', { descriptor: { rowsAvailable: 5 }, handle: { getWindow } } as never)
+    const list = (seq: number, resorted: boolean) => handle().deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [
+      { probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, tables: [{ table: 0, descriptor: {} as never, revision: seq }], ...resorted ? { resorted: true } : {} }
+    ] })
+    handle().deliver({ type: 'live.tick', seq: 0, sampledAt: 0, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000 }] })
+    list(1, true)
+    expect(getWindow).not.toHaveBeenCalled()
+    list(2, false)
+    await settled()
+    sample = jobs.map(job => row(job.id, job.name, 'Completing', '2026-11-15 14:00:00'))
+    list(3, false)
+    await settled()
+    sample = finished
+    list(4, false)
+    await settled()
+    expect(starts.unresolvedCount).toBe(2)
+    handles().filter(item => item.spec.probes.some(probe => probe.probe === 'agent.jobs.watched')).at(-1)!.deliver({
+      type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000,
+        metrics: [...Array(18).fill(null), 20261115140000] }]
+    })
+    expect(starts.unresolvedCount).toBe(0)
+    grid.select(finished)
+    await jobActivity.runBulk(id, 'startJob')
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(10)
+    expect(jobActivity.get(id)?.bulk?.lines.every(line => line.state === 'done')).toBe(true)
   })
   it.each(['error', 'missing'] as const)('refuses stale or incomplete selections when a replacement table read returns %s', async failure => {
     const { jobActivity, api } = monitor()
@@ -769,7 +814,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     handle.tables.set('agent.jobs.list:1', lastRunTable as never)
     await act(async () => {
       lastRunTrigger.click()
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 1, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 1, 0, 0, 0], tables: [{ table: 1, revision: 1 }] }] } as never)
       await settled()
     })
     const lastRunSection = host.querySelector('section.agent-last-run')!
@@ -865,7 +910,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     })) as never)
     await act(async () => {
       fixture.jobActivity.toggleExpanded(id, { id: nightly, name: 'Nightly' })
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0], tables: [{ table: 1, revision: 1 }] }] } as never)
       await settled()
     })
     expect(host.querySelector('[role="region"][aria-label="Step message preview"]')!.textContent).toContain('Nightly step 1 message.')
@@ -875,14 +920,17 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const backupWindowPromise = new Promise(resolve => { resolveBackupWindow = resolve })
     await act(async () => {
       fixture.jobActivity.toggleExpanded(id, { id: backup, name: 'Backup' })
+      // A metrics-only update leaves Nightly's cached table in the handle.
+      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
       await settled()
     })
     expect(fixture.jobActivity.get(id)?.lastRunPending).toBe(true)
+    expect(host.querySelector('section.agent-last-run')!.textContent).not.toContain('Nightly step 1 message.')
     expect(host.querySelector('section.agent-last-run')!.textContent).toContain('Reading the last run…')
 
     handle.tables.set('agent.jobs.list:1', makeLastRunTable(2, () => backupWindowPromise) as never)
     await act(async () => {
-      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: 2, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0] }] } as never)
+      handle.deliver({ type: 'live.tick', seq: 3, sampledAt: 3, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics: [0, 0, 0, 0, 0], tables: [{ table: 1, revision: 2 }] }] } as never)
       await settled()
     })
     const previewBeforeResolve = host.querySelector('[role="region"][aria-label="Step message preview"]')!

@@ -96,6 +96,22 @@ describe('Window-wide launch capacity', () => {
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Reconnect to c1.example') }))
   })
 
+  it('prefers an accepted Agent start awaiting review over an earlier unsent reservation', async () => {
+    const { f, form } = await ready(2)
+    const pending = f.starts.batch([job(1)])
+    f.api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await f.starts.batch([job(2)]).send(0, crypto.randomUUID())
+    f.agentJobs.dismiss(f.agentJobs.getSnapshot().jobs[0]!.key)
+    await f.ssisExecute.execute(form)
+    const action = f.notifications.getSnapshot().visible.at(-1)!.actions![0]
+    expect(action.label).toBe('Review starts')
+    action.run()
+    expect(f.jobActivity.get(f.documents.active!.id)?.expanded?.id).toBe(job(2).id)
+    expect(f.api.executeSsis).not.toHaveBeenCalled()
+    expect(f.api.executeObjectAction).toHaveBeenCalledOnce()
+    pending.cancel()
+  })
+
   it('reviews an Agent receipt from a blocked package form without resending either start', async () => {
     const { f, form } = await ready(1)
     f.api.executeObjectAction.mockResolvedValueOnce(lost)

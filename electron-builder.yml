@@ -28,6 +28,10 @@ fileAssociations:
     name: SQL Server Execution Plan
     mimeType: application/xml
     role: Viewer
+  - ext: xdl
+    name: SQL Server Deadlock Graph
+    mimeType: application/xml
+    role: Viewer
 win:
   icon: build/icon.ico
   # zip: the application as an archive, which an installed copy unpacks beside itself to update (docs/updates.md).

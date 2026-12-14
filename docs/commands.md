@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (670)
+## Commands (672)
 
 ### File
 
@@ -34,6 +34,7 @@ keys it uses are listed below.
 | Reopen Closed Query | `file.reopenClosed` | Ctrl+Shift+T | Ctrl+Shift+T | ⇧⌘T | `!documentBusy` | Query tab context menu › Reopen Closed Query; File › Reopen Closed Query |
 | Copy Full Path | `file.copyPath` | — | — | — | `hasActiveDocument` | Query tab context menu › Copy Full Path |
 | Open Containing Folder | `file.revealInFolder` | — | — | — | `hasActiveDocument` | Query tab context menu › Open Containing Folder (Windows, Linux only); Query tab context menu › Reveal in Finder (macOS only) |
+| Open Deadlock Graph… | `deadlocks.openFile` | — | — | — | `!documentBusy` | — |
 
 ### Edit
 
@@ -622,6 +623,7 @@ keys it uses are listed below.
 | Command | Id | Windows | Linux | macOS | Available when | Menus |
 | --- | --- | --- | --- | --- | --- | --- |
 | Activity Monitor | `activity.open` | — | — | ⌥⌘A | `backendReady && !documentBusy` | View › Activity Monitor; Object Explorer context menu › Activity Monitor |
+| View Recent Deadlocks… | `deadlocks.recent` | — | — | — | `backendReady && !documentBusy` | View › View Recent Deadlocks…; Object Explorer context menu › View Recent Deadlocks… |
 
 ### Activity Monitor
 
@@ -909,6 +911,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `1_layout` | **R**eset Layout | `layout.reset` | Always |
 | `2_monitor` | Activity **M**onitor | `activity.open` | Always |
 | `2_monitor` | I**n**tegration Services Operations | `ssis.allOperations` | Always |
+| `2_monitor` | View Recent Deadloc**k**s… | `deadlocks.recent` | Always |
 | `2_monitor` | Jo**b** Activity Monitor | `agent.jobActivity` | Always |
 | `2_monitor` | Flee**t** Job Activity Monitor | `agent.fleetJobActivity` | Always |
 | `3_theme` | T**h**eme › | Submenu: View › Theme | Always |
@@ -1105,6 +1108,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_query` | Remove from **E**xplorer | `bigquery.removeSessionProject` | `explorerNode == 'bqProject' && explorerBigQueryProjectRole == 'session' && !explorerServerLost` |
 | `1_query` | New **M**ulti-Server Query | `explorer.newMultiServerQuery` | `explorerNode == 'server' && !explorerServerLost && explorerMultiSelected` |
 | `1_query` | **N**ew Cross-Engine SELECT… | `explorer.newCrossEngineQuery` | `explorerNode == 'server' && !explorerServerLost` |
+| `1_query` | View Recent Dead**l**ocks… | `deadlocks.recent` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
 | `2_job` | S**t**art Job at Step… | `explorer.startJob` | `explorerActionStartJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Stop **J**ob | `explorer.stopJob` | `explorerActionStopJob != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_job` | Chan**g**e Category… | `explorer.changeJobCategory` | `explorerNode == 'agentJob' && !explorerServerLost && !explorerMultiSelected` |

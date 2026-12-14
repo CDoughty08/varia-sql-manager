@@ -398,7 +398,8 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     // Verify step breakdown rendered
     expect(host.textContent).toContain('Per-step duration breakdown')
     expect(host.querySelectorAll('.agent-step-track')).toHaveLength(3)
-    const details = [...host.querySelectorAll('button')].find(button => button.textContent === 'SSIS details')!
+    const details = host.querySelector<HTMLButtonElement>('[aria-label="SSIS execution 42001 details for step 3"]')!
+    expect(details.textContent).toContain('SSIS #42001')
     await act(async () => {
       details.click()
       await settled()

@@ -294,7 +294,19 @@ internal static class AgentHistoryChecks
         check(Owns(await Read(), "12", "12"), "an outcome-only run remains available by its own instance");
         cut = true;
         var truncated = await Read();
-        check(Missing(truncated) && truncated.Tables[0].More == 1 && Missing(reader.Recompute(Due())!), "a cut read gives no fixed identity");
+        check(Missing(truncated) && truncated.Tables[0].More == 1 && Missing(reader.Recompute(Due())!),
+            "an outcome on the oldest truncated boundary gives no fixed identity");
+        rows = [Row(Backup, 12, 1, 1, 9), Row(Backup, 13, 0, 1, 9), Row(Backup, 14, 1, 1, 9)];
+        check(Missing(await Read()), "a boundary step cannot promote when the beginning of the run was cut");
+        rows.Add(Row(Backup, 11, 0, 1, 8));
+        var complete = await Read();
+        check(Owns(complete, "13", "13", "12") && complete.Tables[0].More == 0 && complete.Tables[2].Rows.Count == 0,
+            "a previous outcome bounds a complete promoted run and fixed reads omit the job list");
+        reader.Apply(args with { Run = new(job, 14) });
+        check(Owns(await Read(), "14", "14") && Owns(reader.Recompute(Due())!, "14", "14"),
+            "the newest running job remains available when only its older history is truncated");
+        reader.Apply(args);
+        rows = [Row(Backup, 12, 0, 1, 9)];
         cut = false;
         rows.Add(Row(Backup, 12, 1, 1, 9));
         check(Missing(await Read()), "duplicate membership is ambiguous");

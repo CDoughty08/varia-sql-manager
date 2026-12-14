@@ -137,6 +137,24 @@ const stepRow = (instance: number, stepId: number, patch: Record<string, string>
   stepRetries: '0', stepMessage: 'ok', stepInstance: String(instance), stepJobId: job, stepTone: '', ...patch
 })
 
+function historyDelivery(current: () => FakeLiveHandle) {
+  let seq = 0
+  return async (tables: Record<number, LiveTable>, resorted = false) => {
+    const handle = current()
+    ++seq
+    const updates = Object.entries(tables).map(([key, value]) => {
+      const index = Number(key)
+      handle.tables.set(`agent.history.list:${index}`, { ...value, probe: 'agent.history.list', index, mode: 'snapshot', revision: seq })
+      return { table: index, descriptor: value.descriptor, revision: seq }
+    })
+    handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{
+      probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000,
+      ...updates.length ? { tables: updates } : {}, ...resorted ? { resorted: true as const } : {}
+    }] })
+    await settled()
+  }
+}
+
 function opened() {
   const fixture = workbenchFixture()
   cleanups.push(() => fixture.dispose())
@@ -144,12 +162,7 @@ function opened() {
   fixture.connect(connectionInfo('c1'))
   fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: model, elapsedMs: 1 } }))
   const history = () => (fixture.live.handles as FakeLiveHandle[]).find(handle => handle.spec.source === 'agent.history')
-  const deliver = async (tables: Record<number, LiveTable>) => {
-    const handle = history()!
-    for (const [index, value] of Object.entries(tables)) handle.tables.set(`agent.history.list:${index}`, value)
-    handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
-    await settled()
-  }
+  const deliver = historyDelivery(() => history()!)
   return { ...fixture, history, deliver }
 }
 
@@ -283,12 +296,13 @@ describe("the job document's watched state and History", () => {
 })
 
 describe("the History section's service on its own", () => {
-  function service() {
+  function service(completed = vi.fn()) {
     const live = fakeLive(), listeners = new Set<() => void>()
     let connection: string | undefined
     let generation = 1
     const api = { agentHistoryMessage: vi.fn(), writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined })) }
     const history = new JobHistoryService({
+      completions: () => completed,
       api, live, connectionOf: () => connection, generationOf: () => generation, visible: () => true, newId: () => 'r1',
       subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
     })
@@ -298,15 +312,64 @@ describe("the History section's service on its own", () => {
       generation = nextGeneration
       for (const listener of [...listeners]) listener()
     }
-    const deliver = async (tables: Record<number, LiveTable>) => {
-      const handle = live.handles.at(-1)!
-      for (const [index, value] of Object.entries(tables)) handle.tables.set(`agent.history.list:${index}`, value)
-      const updates = Object.keys(tables).map(index => ({ table: Number(index) }))
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: updates as never }] })
-      await settled()
-    }
+    const deliver = historyDelivery(() => live.handles.at(-1)!)
     return { history, live, api, connect, deliver, listeners }
   }
+  it('requires a new sample after expanding a cached history window', async () => {
+    const completed = vi.fn()
+    const { history, connect, live, deliver } = service(completed)
+    connect('c1')
+    history.attach('d1', job)
+    const rows = Array.from({ length: 80 }, (_, index) => runRow(80 - index, { runDate: '2026-11-21 02:30:00' }))
+    await deliver({ 0: table(0, rows) }, true)
+    expect(history.get('d1')?.runs).toHaveLength(50)
+    live.handles[0].applyArgs('agent.history.list')
+    history.setWindow('d1', 100)
+    await settled()
+    expect(history.get('d1')?.runs).toHaveLength(80)
+    expect(completed).not.toHaveBeenCalled()
+    await deliver({ 0: table(0, rows) })
+    expect(completed).toHaveBeenCalledExactlyOnceWith(job, '2026-11-21 02:30:00', false)
+  })
+  it('never confirms a start from filtered, transitioning, partial or retained history', async () => {
+    const completed = vi.fn()
+    const { history, connect, live, deliver } = service(completed)
+    connect('c1')
+    history.attach('d1', job)
+    const failed = table(0, [runRow(21, { runOutcome: 'Failed', runTone: 'error' })])
+    const pending = deliver({ 0: failed })
+    history.setFailedOnly('d1', true)
+    await pending
+    await deliver({ 0: failed })
+    const late = deliver({ 0: failed })
+    history.setFailedOnly('d1', false)
+    await late
+    live.handles[0].holdArgsApplied = true
+    await deliver({ 0: failed })
+    await deliver({ 0: failed })
+    live.handles[0].holdArgsApplied = false
+    await deliver({ 1: table(1, []) })
+    await deliver({})
+    await deliver({ 0: { ...failed, descriptor: { ...failed.descriptor, rowsAvailable: 2 } } })
+    await deliver({ 0: { ...failed, descriptor: { ...failed.descriptor, truncated: 'rowLimit' } } })
+    expect(completed).not.toHaveBeenCalled()
+    await deliver({ 0: failed })
+    expect(completed).toHaveBeenCalledExactlyOnceWith(job, '2026-11-21 02:30:00', false)
+  })
+  it('uses only explicit terminal outcomes from fresh history samples to confirm a start', async () => {
+    const completed = vi.fn()
+    const { history, connect, deliver } = service(completed)
+    connect('c1')
+    history.attach('d1', job)
+    for (const runOutcome of ['Unknown (no job outcome)', 'In progress or unknown (Agent XPs off)', 'Retry']) {
+      await deliver({ 0: table(0, [runRow(20, { runOutcome, runTone: 'warning' }), runRow(19)]), 1: table(1, []), 3: table(3, []) })
+    }
+    await deliver({ 0: table(0, [runRow(21)]) }, true)
+    expect(completed).not.toHaveBeenCalled()
+    await deliver({ 0: table(0, [runRow(21), runRow(19)]) })
+    expect(completed).toHaveBeenCalledOnce()
+    expect(completed).toHaveBeenCalledWith(job, '2026-11-21 02:30:00', false)
+  })
   it('opens the view of a section first shown while disconnected once the connection is back, and forgets it when closed', () => {
     const { history, live, connect, listeners } = service()
     history.attach('d1', job)
@@ -390,19 +453,24 @@ describe("the History section's service on its own", () => {
     expect(history.get('d1')?.message).toEqual({ instance: 18, state: 'ready', text: 'Short failure.' })
   })
   it.each(['reconnected', 'new generation'])('keeps cached rows unverified until a fresh step sample arrives (%s)', async change => {
-    const { history, connect, deliver } = service()
+    const completed = vi.fn()
+    const { history, connect, deliver } = service(completed)
     connect('c1')
     history.attach('d1', job)
-    const runs = table(0, Array.from({ length: 51 }, (_, index) => runRow(100 - index)))
+    const runs = table(0, Array.from({ length: 51 }, (_, index) => runRow(100 - index, { runDate: '2026-11-20 02:30:00' })))
     const steps = table(1, [stepRow(100, 0), stepRow(99, 1, { stepTone: 'error', stepMessage: 'Short failure.' })])
     await deliver({ 0: runs, 1: table(1, []), 3: table(3, []) })
     await deliver({ 1: steps })
     expect(history.get('d1')?.more).toBe(true)
     expect(history.hasCurrentRows('d1')).toBe(true)
+    completed.mockClear()
+    const pending = deliver({ 0: runs, 1: steps })
     if (change === 'reconnected') {
       connect(undefined)
       connect('c1')
     } else connect('c1', 2)
+    await pending
+    expect(completed).not.toHaveBeenCalled()
     history.setWindow('d1', 'all')
     await settled()
     expect(history.hasCurrentRows('d1')).toBe(false)
@@ -411,6 +479,7 @@ describe("the History section's service on its own", () => {
     expect(history.hasCurrentRows('d1')).toBe(false)
     expect(history.messageText('d1')).toBe('Short failure.')
     await deliver({ 0: runs, 1: steps, 3: table(3, []) })
+    expect(completed).toHaveBeenCalledExactlyOnceWith(job, '2026-11-20 02:30:00', false)
     expect(history.hasCurrentRows('d1')).toBe(true)
     expect(history.get('d1')?.runs).toHaveLength(51)
   })

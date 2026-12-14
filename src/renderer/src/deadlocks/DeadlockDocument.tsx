@@ -1,0 +1,119 @@
+import { useEffect, useMemo, useState } from 'react'
+import { parseDeadlockXml } from '../../../shared/deadlocks/parser'
+import { deadlockLimits } from '../../../shared/deadlocks/schema'
+import { useWorkbench } from '../core/WorkbenchContext'
+import InlineError from '../kit/InlineError'
+import DeadlockViewer from './DeadlockViewer'
+
+/**
+ * Document view for `.xdl` (and sniffed deadlock `.xml`) text tabs.
+ * Keeps the original Monaco text model for Save, AutoRecover, Hot Exit, and XML source editing.
+ */
+export default function DeadlockDocument({
+  documentId,
+  source,
+  onSource
+}: {
+  readonly documentId: string
+  readonly source: boolean
+  readonly onSource: (value: boolean) => void
+}) {
+  const { documents } = useWorkbench()
+  const model = documents.getModel(documentId)
+  const [version, setVersion] = useState<number>(() => model?.getVersionId() ?? 0)
+  const [deadlockIndex, setDeadlockIndex] = useState<number>(0)
+
+  useEffect(() => {
+    if (!model) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const subscription = model.onDidChangeContent(() => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        if (!documents.isFilling(documentId)) setVersion(model.getVersionId())
+      }, 150)
+    })
+    if (!documents.isFilling(documentId)) setVersion(model.getVersionId())
+    return () => {
+      clearTimeout(timer)
+      subscription.dispose()
+    }
+  }, [documents, documentId, model])
+
+  const tooLarge = useMemo(() => {
+    if (!model || documents.isFilling(documentId)) return false
+    return model.getValueLength() > deadlockLimits.xmlChars
+  }, [model, documents, documentId, version])
+
+  useEffect(() => {
+    if (tooLarge && !source) onSource(true)
+  }, [tooLarge, source, onSource])
+
+  const xmlText = useMemo(() => {
+    if (source || tooLarge || !model || documents.isFilling(documentId)) return ''
+    return model.getValue()
+  }, [source, tooLarge, model, documents, documentId, version])
+
+  const parsed = useMemo(() => {
+    if (source || tooLarge || !xmlText.trim()) return undefined
+    return parseDeadlockXml(xmlText, deadlockIndex)
+  }, [source, tooLarge, xmlText, deadlockIndex])
+
+  const deadlockCount = parsed?.ok ? (parsed.deadlockCount ?? 1) : 1
+  const activeDeadlockIndex = parsed?.ok ? (parsed.deadlockIndex ?? 0) : 0
+
+  useEffect(() => {
+    if (parsed?.ok && deadlockIndex >= deadlockCount) setDeadlockIndex(0)
+  }, [parsed, deadlockIndex, deadlockCount])
+
+  return <>
+    <div className="plan-document-tools" role="group" aria-label="Deadlock graph document views">
+      <button
+        type="button"
+        aria-pressed={!source && !tooLarge}
+        disabled={tooLarge || documents.isFilling(documentId)}
+        title={tooLarge ? 'Deadlock XML exceeds the 4 MiB graph viewer limit; showing XML source.' : undefined}
+        onClick={() => {
+          if (!documents.isFilling(documentId)) setVersion(model?.getVersionId() ?? 0)
+          onSource(false)
+        }}>
+        Graph
+      </button>
+      <button
+        type="button"
+        aria-pressed={source || tooLarge}
+        onClick={() => onSource(true)}>
+        XML source
+      </button>
+      {!source && !tooLarge && deadlockCount > 1 && (
+        <label className="deadlock-list-picker">
+          <span>Deadlock</span>
+          <select
+            aria-label="Select deadlock graph"
+            value={activeDeadlockIndex}
+            onChange={event => setDeadlockIndex(Number(event.target.value))}>
+            {Array.from({ length: deadlockCount }, (_, i) => (
+              <option key={i} value={i}>{`${i + 1} of ${deadlockCount}`}</option>
+            ))}
+          </select>
+        </label>
+      )}
+    </div>
+    {!source && !tooLarge && (
+      parsed?.ok ? (
+        <DeadlockViewer
+          graph={parsed.graph}
+          sourceLabel=".xdl file"
+          onOpenXml={() => onSource(true)}
+        />
+      ) : (
+        <div className="deadlock-viewer">
+          <InlineError
+            className="deadlock-parse-error"
+            message={parsed ? parsed.error : 'This document does not contain a deadlock graph yet.'}
+            actions={[{ label: 'View XML source', run: () => onSource(true) }]}
+          />
+        </div>
+      )
+    )}
+  </>
+}

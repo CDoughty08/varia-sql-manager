@@ -37,8 +37,14 @@ export default function SsisExecutionLink({ sourceId, message, complete, stillSe
       && isLiveConnection(item) && item.generation === target.generation && item.targetId === target.targetId)
     if (!valid()) { setError('The connection changed. Choose the server again.'); return }
     try {
-      if (execution === undefined) operations.openMonitor(target.id)
-      else ssisCandidates.open(sourceId, target.id, execution, beside, valid)
+      if (execution === undefined) {
+        const id = operations.openMonitor(target.id)
+        if (operations.get(id)?.confirm) commands.reportError('Finish the pending Stop confirmation before looking up an execution.')
+        else {
+          operations.closePreview(id)
+          if (operations.place(id)?.kind !== 'list') operations.go(id, { kind: 'list' })
+        }
+      } else ssisCandidates.open(sourceId, target.id, execution, beside, valid)
       setChoice('')
       setExpanded(false)
     } catch (failure) {
