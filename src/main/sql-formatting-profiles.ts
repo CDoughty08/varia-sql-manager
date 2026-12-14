@@ -299,7 +299,7 @@ export class SqlFormattingProfileStore {
     if (this.refused) throw new Error('Profile import is disabled in smoke profile mode.')
     const st = await lstat(filePath, { bigint: true })
     if (st.isSymbolicLink() || !st.isFile()) {
-      throw new Error('Selected path must be a regular file (symbolic links are rejected).')
+      throw new Error('Selected path must be a regular file (symlinks are rejected).')
     }
     const bytes = await readRegularFile(filePath, VARIA_FORMAT_CONFIG_MAX_BYTES, {
       followLinks: false,
