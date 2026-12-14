@@ -89,6 +89,11 @@ export interface QueryStoreDocumentState {
 
 export interface PlanComparisonTabState {
   readonly documentId: string
+  readonly connectionId: string
+  readonly database: string
+  readonly queryId: number
+  readonly leftPlanId: number
+  readonly rightPlanId: number
   readonly title: string
   readonly inputs: readonly [ComparisonInput, ComparisonInput]
   readonly bytes: number
@@ -108,7 +113,7 @@ export interface QueryStoreBackendApi {
 }
 
 export interface QueryStoreServiceDeps {
-  readonly documents: Pick<DocumentService, 'openCustom' | 'activate' | 'close' | 'newQuery' | 'focusActive' | 'registerProvider'>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'activate' | 'close' | 'newQuery' | 'focusActive' | 'registerProvider'> & Partial<Pick<DocumentService, 'get'>>
   readonly connections: Pick<ConnectionService, 'getSnapshot'> & Partial<Pick<ConnectionService, 'subscribe'>>
   readonly notifications?: Pick<NotificationService, 'notify'>
   readonly files?: Pick<FileService, 'saveCopy'>
@@ -954,6 +959,37 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     })
   }
 
+  private findOpenComparison(
+    connectionId: string,
+    database: string,
+    queryId: number,
+    leftPlanId: number,
+    rightPlanId: number
+  ): PlanComparisonTabState | undefined {
+    let pruned = false
+    let match: PlanComparisonTabState | undefined
+    for (const [id, existing] of [...this.comparisons.entries()]) {
+      if (this.deps.documents.get && !this.deps.documents.get(id)) {
+        this.comparisons.delete(id)
+        this.comparisonXmlBytes = Math.max(0, this.comparisonXmlBytes - existing.bytes)
+        pruned = true
+        continue
+      }
+      if (
+        !match
+        && existing.connectionId === connectionId
+        && existing.database === database
+        && existing.queryId === queryId
+        && existing.leftPlanId === leftPlanId
+        && existing.rightPlanId === rightPlanId
+      ) {
+        match = existing
+      }
+    }
+    if (pruned) this.emit()
+    return match
+  }
+
   /** 1-click Compare Plans… opening Varia's native Pixi PlanComparison document pre-loaded with both Query Store plans. */
   async comparePlans(documentId: string, leftPlanId?: number, rightPlanId?: number): Promise<string | undefined> {
     const doc = this.docs.get(documentId)
@@ -968,6 +1004,12 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const rightPlan = doc.detail.plans.find(p => p.planId === rightId)
     if (!leftPlan || !rightPlan) return undefined
 
+    const existingBeforeFetch = this.findOpenComparison(doc.connectionId, doc.database, doc.selectedQueryId, leftId, rightId)
+    if (existingBeforeFetch) {
+      this.deps.documents.activate(existingBeforeFetch.documentId)
+      return existingBeforeFetch.documentId
+    }
+
     const [leftRes, rightRes] = await Promise.all([
       this.fetchPlanXml(documentId, doc.selectedQueryId, leftId),
       this.fetchPlanXml(documentId, doc.selectedQueryId, rightId)
@@ -980,6 +1022,12 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     if ('error' in rightRes) {
       this.deps.notifications?.notify({ severity: 'error', key: 'queryStore.compare.failed', message: rightRes.error.message })
       return undefined
+    }
+
+    const existingAfterFetch = this.findOpenComparison(doc.connectionId, doc.database, doc.selectedQueryId, leftId, rightId)
+    if (existingAfterFetch) {
+      this.deps.documents.activate(existingAfterFetch.documentId)
+      return existingAfterFetch.documentId
     }
 
     const bytes = leftRes.bytes + rightRes.bytes
@@ -996,7 +1044,17 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const rightInput = buildComparisonInput(doc.database, doc.serverLabel, doc.selectedQueryId, rightPlan, rightRes.xml)
     const title = `Compare Plans · #${leftId} vs #${rightId}`
     const tab = this.deps.documents.openCustom('planComparison', title, doc.connectionId, doc.database)
-    this.comparisons.set(tab.id, { documentId: tab.id, title, inputs: [leftInput, rightInput], bytes })
+    this.comparisons.set(tab.id, {
+      documentId: tab.id,
+      connectionId: doc.connectionId,
+      database: doc.database,
+      queryId: doc.selectedQueryId,
+      leftPlanId: leftId,
+      rightPlanId: rightId,
+      title,
+      inputs: [leftInput, rightInput],
+      bytes
+    })
     this.comparisonXmlBytes += bytes
     this.evictPlanCacheToBudget()
     this.emit()

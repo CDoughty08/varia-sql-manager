@@ -1579,10 +1579,13 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     let seq = 0
     const notices: { severity: string; message: string; key?: string }[] = []
     const openedCustom: string[] = []
+    const openCustomSet = new Set<string>()
+    const activate = vi.fn()
     const service = new QueryStoreService({
       documents: {
-        openCustom: kind => { const id = `${kind}-${++seq}`; openedCustom.push(id); return { id } as never },
-        activate: vi.fn(),
+        openCustom: kind => { const id = `${kind}-${++seq}`; openedCustom.push(id); openCustomSet.add(id); return { id } as never },
+        activate,
+        get: id => openCustomSet.has(id) ? ({ id } as never) : undefined,
         close: vi.fn(),
         newQuery: vi.fn() as never,
         focusActive: vi.fn(),
@@ -1667,7 +1670,7 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     await act(async () => { root.unmount() })
     host.remove()
 
-    // Plan Comparison XMLs count against the global 64 MiB (here 1000-byte) budget and free bytes on tab close.
+    // Plan Comparison XMLs count against the global 64 MiB (here 1000-byte) budget, deduplicate existing pairs, and free bytes on tab close.
     service.seedDocument({
       ...service.getSnapshot().documents[docId],
       selectedQueryId: 42,
@@ -1677,11 +1680,13 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
         queryId: 42, objectId: 0, sqlText: 'SELECT 1',
         plans: [
           { planId: 1, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 5, metricValue: 10, avgDurationMs: 10, avgCpuMs: 4, avgLogicalReads: 12 },
-          { planId: 2, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 5, metricValue: 20, avgDurationMs: 20, avgCpuMs: 8, avgLogicalReads: 24 }
+          { planId: 2, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 5, metricValue: 20, avgDurationMs: 20, avgCpuMs: 8, avgLogicalReads: 24 },
+          { planId: 3, queryId: 42, isForcedPlan: false, forceFailureCount: 0, isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, executions: 5, metricValue: 30, avgDurationMs: 30, avgCpuMs: 12, avgLogicalReads: 36 }
         ],
         intervals: []
       }
     })
+    const closeCmp = (id: string) => { openCustomSet.delete(id); cmpClosed?.(id) }
     await service.loadPlanXml(docId, 42, 1)
     expect(service.cachedPlanXmlBytes).toBe(400)
     const cmpTabId = await service.comparePlans(docId, 1, 2)
@@ -1691,22 +1696,34 @@ describe('Query Store Round 3 adversarial regressions (M1, L1, L2)', () => {
     expect(service.cachedPlanXmlBytes).toBe(0)
     expect(service.retainedPlanXmlBytes).toBe(800)
 
-    // Opening a second comparison (800 + 800 = 1600 > 1000) is refused, notifies the user about the 64 MiB Showplan budget,
+    // Re-calling comparePlans(docId, 1, 2) activates the existing comparison tab without opening a duplicate, double-charging, or refusing.
+    const openedBeforeReuse = openedCustom.length
+    const activateCallsBeforeReuse = activate.mock.calls.length
+    const reusedCmpId = await service.comparePlans(docId, 1, 2)
+    expect(reusedCmpId).toBe(cmpTabId)
+    expect(openedCustom.length).toBe(openedBeforeReuse)
+    expect(activate.mock.calls.length).toBe(activateCallsBeforeReuse + 1)
+    expect(activate).toHaveBeenLastCalledWith(cmpTabId)
+    expect(service.retainedPlanXmlBytes).toBe(800)
+    expect(notices.some(n => n.key === 'queryStore.compare.budgetExceeded')).toBe(false)
+
+    // Opening a distinct pair (1 vs 3; 800 + 800 = 1600 > 1000) is refused, notifies the user about the 64 MiB Showplan budget,
     // does not open a second tab, and keeps retainedPlanXmlBytes <= 1000.
     const openedBeforeSecond = openedCustom.length
-    const refusedCmpId = await service.comparePlans(docId, 1, 2)
+    const refusedCmpId = await service.comparePlans(docId, 1, 3)
     expect(refusedCmpId).toBeUndefined()
     expect(openedCustom.length).toBe(openedBeforeSecond)
     expect(service.retainedPlanXmlBytes).toBe(800)
     expect(notices.some(n => n.severity === 'warning' && n.key === 'queryStore.compare.budgetExceeded' && n.message.includes('64 MiB'))).toBe(true)
 
-    // Closing the first comparison tab frees its bytes so a subsequent comparison succeeds again.
-    cmpClosed?.(cmpTabId!)
+    // Closing the (1, 2) comparison tab frees its bytes so comparing (1, 3) succeeds.
+    closeCmp(cmpTabId!)
     expect(service.retainedPlanXmlBytes).toBe(0)
-    const reopenedCmpId = await service.comparePlans(docId, 1, 2)
-    expect(reopenedCmpId).toBeDefined()
+    const distinctCmpId = await service.comparePlans(docId, 1, 3)
+    expect(distinctCmpId).toBeDefined()
+    expect(distinctCmpId).not.toBe(cmpTabId)
     expect(service.retainedPlanXmlBytes).toBe(800)
-    cmpClosed?.(reopenedCmpId!)
+    closeCmp(distinctCmpId!)
     expect(service.retainedPlanXmlBytes).toBe(0)
 
     service.dispose()
