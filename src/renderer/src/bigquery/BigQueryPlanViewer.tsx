@@ -15,7 +15,16 @@ import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { ChartView, type ChartSeries } from '../live/ChartView'
 import { BigQueryPlanCanvas, bigQueryPlanCanvasColors, type BigQueryPlanCanvasColors } from './BigQueryPlanCanvas'
+import {
+  bigQueryPlanCacheKey, bigQueryPlanCacheLimits, clearBigQueryPlanCache, clearBigQueryPlanCacheForConnection,
+  estimateBigQueryPlanBytes, getBigQueryPlanCacheBytes, getBigQueryPlanCacheCount, readBigQueryPlanCache, writeBigQueryPlanCache
+} from './BigQueryPlanCache'
 import { buildTimelineRing, layoutBigQueryPlan } from './BigQueryPlanLayout'
+
+export {
+  bigQueryPlanCacheLimits, clearBigQueryPlanCache, clearBigQueryPlanCacheForConnection,
+  estimateBigQueryPlanBytes, getBigQueryPlanCacheBytes, getBigQueryPlanCacheCount
+}
 
 export interface BigQueryPlanViewerProps {
   readonly connectionId?: string
@@ -30,36 +39,6 @@ export interface BigQueryPlanViewerProps {
 
 const fallbackColors: BigQueryPlanCanvasColors = bigQueryPlanCanvasColors(resolveBuiltin('dark').colors)
 const fallbackPalette = resolveBuiltin('dark').colors
-
-const MAX_PLAN_CACHE = 24
-const completedPlanCache = new Map<string, BigQueryJobPlan>()
-
-function planCacheKey(connectionId: string, jobId: string, location?: string, allUsers?: boolean): string {
-  return `${connectionId}|${jobId}|${location ?? ''}|${allUsers ? '1' : '0'}`
-}
-
-function readPlanCache(key: string): BigQueryJobPlan | undefined {
-  const hit = completedPlanCache.get(key)
-  if (!hit) return undefined
-  completedPlanCache.delete(key)
-  completedPlanCache.set(key, hit)
-  return hit
-}
-
-function writePlanCache(key: string, plan: BigQueryJobPlan): void {
-  if (plan.state && plan.state.toLowerCase() !== 'done') return
-  completedPlanCache.delete(key)
-  completedPlanCache.set(key, plan)
-  while (completedPlanCache.size > MAX_PLAN_CACHE) {
-    const oldest = completedPlanCache.keys().next().value
-    if (oldest !== undefined) completedPlanCache.delete(oldest)
-  }
-}
-
-/** Clears cached completed BigQuery query plans (used by tests). */
-export function clearBigQueryPlanCache(): void {
-  completedPlanCache.clear()
-}
 
 class ZoomStore {
   private scale = 1
@@ -264,7 +243,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   const rootKey = `${jobId}|${location ?? ''}`
   const [selectedChild, setSelectedChild] = useState<{ readonly rootKey: string; readonly jobId: string; readonly location?: string } | undefined>(undefined)
   const [parentScript, setParentScript] = useState<{ readonly rootKey: string; readonly plan: BigQueryJobPlan } | undefined>(undefined)
-  const initialCached = !initialPlan && connectionId ? readPlanCache(planCacheKey(connectionId, jobId, location, allUsers)) : undefined
+  const initialCached = !initialPlan && connectionId ? readBigQueryPlanCache(bigQueryPlanCacheKey(connectionId, jobId, location, allUsers)) : undefined
   const [plan, setPlan] = useState<BigQueryJobPlan | undefined>(initialPlan ?? initialCached)
   const [loading, setLoading] = useState(!initialPlan && !initialCached)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -300,9 +279,9 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       setError('Connect to BigQuery to load this job\'s execution plan.')
       return
     }
-    const cacheKey = planCacheKey(connectionId, activeJob.jobId, activeJob.location, allUsers)
+    const cacheKey = bigQueryPlanCacheKey(connectionId, activeJob.jobId, activeJob.location, allUsers)
     if (!forceReload) {
-      const cached = readPlanCache(cacheKey)
+      const cached = readBigQueryPlanCache(cacheKey)
       if (cached) {
         setPlan(cached)
         setLoading(false)
@@ -329,7 +308,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
         setError(res.error)
         return
       }
-      writePlanCache(cacheKey, res.value)
+      writeBigQueryPlanCache(cacheKey, connectionId, res.value)
       setPlan(res.value)
       if (activeJob.jobId === jobId && res.value.childJobs && res.value.childJobs.length > 0) {
         setParentScript({ rootKey, plan: res.value })
@@ -363,7 +342,9 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   if (!zoomStoreRef.current) zoomStoreRef.current = new ZoomStore()
   const zoomStore = zoomStoreRef.current
 
+  const viewerRootRef = useRef<HTMLDivElement>(null)
   const canvasHostRef = useRef<HTMLDivElement>(null)
+  const focusTargetOnReadyRef = useRef(false)
   const canvasRef = useRef<BigQueryPlanCanvas | null>(null)
   const layoutRef = useRef(layout)
   const colorsRef = useRef(canvasColors)
@@ -384,7 +365,14 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       selectedId: selectedRef.current,
       select: id => setSelectedStageId(id),
       cameraChanged: cam => zoomStore.set(cam.scale),
-      failed: () => setWebglFailed(true)
+      failed: () => {
+        const viewer = viewerRootRef.current
+        const active = viewer?.ownerDocument.activeElement
+        if (viewer && (active === viewer || active === root)) {
+          focusTargetOnReadyRef.current = true
+        }
+        setWebglFailed(true)
+      }
     })
     canvasRef.current = canvas
     return () => {
@@ -412,7 +400,23 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
 
   const childJobs = parentScriptPlan?.childJobs ?? activePlan?.childJobs ?? []
 
-  return <div className="bq-plan-viewer" data-testid="bq-plan-viewer">
+  // Hand focus from the focusable viewer container to the interactive canvas / script chooser / fallback card
+  // once the initial fetch settles (or falls back to the non-WebGL listbox) so keyboard navigation works immediately.
+  useEffect(() => {
+    if (loading || error) return
+    const root = viewerRootRef.current
+    if (!root) return
+    const active = root.ownerDocument.activeElement
+    if (active !== root && !focusTargetOnReadyRef.current) return
+    const target = canvasHostRef.current
+      ?? root.querySelector<HTMLElement>('.bq-plan-script-chooser button, .bq-plan-fallback-card')
+    if (target) {
+      focusTargetOnReadyRef.current = false
+      target.focus()
+    }
+  }, [loading, error, activeJob.jobId, webglFailed, stages.length, childJobs.length])
+
+  return <div ref={viewerRootRef} className="bq-plan-viewer" data-testid="bq-plan-viewer" tabIndex={-1}>
     <div className="bq-plan-toolbar" role="toolbar" aria-label="BigQuery query plan toolbar">
       <div className="bq-plan-summary">
         <span className="bq-plan-job-id" title={activeJob.jobId}>{activePlan?.statementType ?? 'QUERY'} · <code>{activeJob.jobId}</code></span>
@@ -509,7 +513,15 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
               })}
             </div>
           ) : (
-            <div className="bq-plan-canvas-host" ref={canvasHostRef} role="region" aria-label="BigQuery query plan stage DAG" tabIndex={0} onKeyDown={e => canvasRef.current?.handleKeyDown(e)} />
+            <div
+              className="bq-plan-canvas-host"
+              ref={canvasHostRef}
+              role="region"
+              aria-label="BigQuery query plan stage DAG"
+              aria-description="Arrow keys select stages; + and - zoom; 0 resets; F fits."
+              tabIndex={0}
+              onKeyDown={e => canvasRef.current?.handleKeyDown(e)}
+            />
           )}
           <div className="visually-hidden" role="status" aria-live="polite" data-testid="bq-plan-live-region">
             {selectedStage ? (() => {

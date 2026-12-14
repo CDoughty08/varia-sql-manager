@@ -719,6 +719,9 @@ Messages).
   Every billed path asks through these same prompts with the same threshold: Execute, Job History's Re-run, a windowed
   result's sort, filter, value list and sample, Script As › CREATE and the on-demand definitions of Peek and Properties,
   Compare With… for tables and external tables, and the Search Objects index's billed build (`BigQueryCostService.prompts`).
+  The one exception is opt-in push-down column profiling ([Windowed Push-Down Quick Profiling](#windowed-push-down-quick-profiling)),
+  where the panel's free dry-run estimate and explicit **Run Push-Down Profile** button serve as the approval instead of
+  the connection's Prompt-above threshold.
 
   One prompt shows at a time: another tab's waits its turn, so an answer always goes to the query it was shown for, and
   one that the answer before it made moot (Don't ask again) is not shown; the incomplete-estimate warning it was
@@ -1057,7 +1060,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 
 - **`bigquery.windowedProfile` (query lane, cancellable via `varia:bigquery-profile-cancel`):** Opening **Column profile** on a windowed BigQuery result (`residence === 'remote'`) replaces the in-memory `results.profile` scan with a two-step opt-in push-down flow over the full unexpired query destination table (disclosed when `MaxRows < TotalRows`):
   1. **Free `dryRun` estimate (`dryRun: true`, 30 s deadline):** Debounced by 350 ms and skips `tables.get` (missing/expired tables still map to `REMOTE_EXPIRED`). Reports estimated bytes processed (and cost when pricing is enabled), the column count (strictly capped at `limits.profile.maxColumns = 32`), and any complex columns whose stats are skipped.
-  2. **Explicit billed execution (`dryRun: false`, no metadata deadline; honors `timeoutSeconds`):** Runs only after the user explicitly clicks **Run Push-Down Profile** (the visible byte/cost estimate and explicit button act as opt-in cost approval; **Re-run** re-estimates first). The billed query is pinned to `approvedMaxBytesBilled` (dry-run estimate + 5%, minimum 10 MiB) and capped by the connection or query `MaximumBytesBilled` limit (`min(policyCap, approvedMaxBytesBilled)`). Quotes all identifiers via `BqNames`, runs `COUNTIF(col IS NULL)` only (skipping `MIN`, `MAX`, and `APPROX_COUNT_DISTINCT`) on non-orderable / non-hashable BigQuery types (`ARRAY`, `STRUCT`, `RECORD`, `JSON`, `GEOGRAPHY`), supports **Stop** and cancel-on-unmount, caches the paid result across pane switches and narrowing column selections, and records the completed job in **Today's Spend**.
+  2. **Explicit billed execution (`dryRun: false`, no metadata deadline; honors `timeoutSeconds`):** Runs only after the user explicitly clicks **Run Push-Down Profile** (the visible byte/cost estimate and explicit button act as opt-in cost approval; **Re-run** re-estimates first, so the connection's Prompt-above threshold does not apply). The billed query is pinned to `approvedMaxBytesBilled` (dry-run estimate + 5%, minimum 10 MiB) and capped by the connection or query `MaximumBytesBilled` limit (`min(policyCap, approvedMaxBytesBilled)`). Quotes all identifiers via `BqNames`, runs `COUNTIF(col IS NULL)` only (skipping `MIN`, `MAX`, and `APPROX_COUNT_DISTINCT`) on non-orderable / non-hashable BigQuery types (`ARRAY`, `STRUCT`, `RECORD`, `JSON`, `GEOGRAPHY`), supports **Stop** (and cancels automatically on result release, re-execute, or tab close), survives pane switches both while running and once finished (reporting errors or cancellations via notifications if the pane is hidden, and caching the paid result across pane switches and narrowing column selections), and records the completed job in **Today's Spend**.
 
 ## Errors
 

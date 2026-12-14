@@ -179,6 +179,8 @@ import { CredentialDocumentService } from '../agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../contributions/bigquery-jobs'
 import { JobHistoryService } from '../bigquery/JobHistoryService'
 import { BigQueryPlanService } from '../bigquery/BigQueryPlanService'
+import { clearBigQueryPlanCacheForConnection } from '../bigquery/BigQueryPlanCache'
+import { clearWindowedProfileCache, releaseWindowedProfiles } from '../bigquery/WindowedProfileCache'
 import { SaveToTableService } from '../bigquery/SaveToTableService'
 import { TimeTravelService } from '../bigquery/TimeTravelService'
 import { BigQueryParameterService } from '../bigquery/BigQueryParameterService'
@@ -703,8 +705,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   panes.bindOutput(output)
   const planPreparation = new PlanPreparationCache()
-  const planReleases = resultClient.onRelease(keys => planPreparation.release(keys))
-  const planGenerations = resultClient.onGeneration(() => planPreparation.clear())
+  const planReleases = resultClient.onRelease(keys => {
+    planPreparation.release(keys)
+    releaseWindowedProfiles(keys, api.cancelBigQueryWindowedProfile ? ids => api.cancelBigQueryWindowedProfile!(ids) : undefined)
+  })
+  const planGenerations = resultClient.onGeneration(() => {
+    planPreparation.clear()
+    clearWindowedProfileCache(api.cancelBigQueryWindowedProfile ? ids => api.cancelBigQueryWindowedProfile!(ids) : undefined)
+  })
   const planEvents = events.subscribe(event => {
     if (event.type === 'documents.closed') planPreparation.close(event.tabId)
     if (event.type === 'query.started') planPreparation.forgetScope(event.tabId)
@@ -921,9 +929,23 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     })
   })
   const bigQueryPlans = new BigQueryPlanService(documents, {
-    focus: id => focusLater(() => findInWindows(
-      `[data-bq-plan-tab="${CSS.escape(id)}"] .bq-plan-canvas-host, [data-bq-plan-tab="${CSS.escape(id)}"] .bq-plan-script-chooser button, [data-bq-plan-tab="${CSS.escape(id)}"] .bq-plan-fallback-card`
-    )?.focus())
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-bq-plan-tab="${CSS.escape(id)}"]`)
+      const target = root?.querySelector<HTMLElement>('.bq-plan-canvas-host, .bq-plan-script-chooser button, .bq-plan-fallback-card')
+        ?? root?.querySelector<HTMLElement>('.bq-plan-viewer')
+      target?.focus()
+    })
+  })
+  const liveBigQueryPlanConnections = new Set<string>(connections.liveBigQuery().map(c => c.id))
+  const stopBigQueryPlanCacheSync = connections.subscribe(() => {
+    const current = new Set(connections.liveBigQuery().map(c => c.id))
+    for (const id of [...liveBigQueryPlanConnections]) {
+      if (!current.has(id)) {
+        liveBigQueryPlanConnections.delete(id)
+        clearBigQueryPlanCacheForConnection(id)
+      }
+    }
+    for (const id of current) liveBigQueryPlanConnections.add(id)
   })
   const bigQuerySaveTable = new SaveToTableService({ api, notifications })
   const bigQueryTimeTravel = new TimeTravelService()
@@ -1490,6 +1512,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       planHistory.dispose()
       retainedPlans.dispose()
       planReleases.dispose(); planGenerations.dispose(); planEvents.dispose(); planPreparation.dispose()
+      stopBigQueryPlanCacheSync()
       queries.dispose()
       highlights.dispose()
       compare.dispose()

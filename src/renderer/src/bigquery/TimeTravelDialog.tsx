@@ -1,7 +1,7 @@
 // BigQuery Time Travel (`FOR SYSTEM_TIME AS OF`) Helper dialog (docs/bigquery.md): supports Query at Point in Time
 // (15 min ago, 1 hr ago, 24 hr ago, custom UTC within the time-travel window) and Restore / Clone at Time
-// (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). Refreshes `now` dynamically so leaving
-// the dialog open never freezes presets or masks an expired custom timestamp.
+// (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). Freezes each clicked preset timestamp
+// so the opened SQL matches the preview verbatim, while re-validating against the live clock on Open.
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import type { VariaApi } from '../../../shared/contracts'
 import {
@@ -37,6 +37,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
   const readNow = () => nowMs ?? Date.now()
   const [mode, setMode] = useState<TimeTravelMode>(request.initialMode)
   const [preset, setPreset] = useState<TimeTravelPresetId>('1h')
+  const [presetTimestampMs, setPresetTimestampMs] = useState<number>(() => readNow() - 60 * 60 * 1000)
   const [customUtc, setCustomUtc] = useState(() => formatUtcInput(readNow() - 60 * 60 * 1000))
   const [windowHours, setWindowHours] = useState(() => clampTimeTravelWindowHours(request.maxTimeTravelHours))
   const [submitError, setSubmitError] = useState<string | undefined>(undefined)
@@ -66,8 +67,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
 
   const evaluateAt = (now: number) => {
     if (preset !== 'custom') {
-      const found = timeTravelPresets.find(p => p.id === preset)!
-      return validateTimeTravelTimestamp(now - found.minutes * 60 * 1000, now, windowHours)
+      return validateTimeTravelTimestamp(presetTimestampMs, now, windowHours)
     }
     return validateTimeTravelTimestamp(customUtc, now, windowHours)
   }
@@ -93,8 +93,8 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
   const canSubmit = tsValidation.valid && !destError && sql.length > 0
 
   const handleOpen = () => {
-    // Re-evaluate against the live clock at click time so presets reflect the current time and aged-out custom
-    // timestamps are caught rather than generating invalid SQL.
+    // Re-validate the frozen preset or custom timestamp against the live clock at click time so aged-out
+    // timestamps are caught while guaranteeing the opened SQL matches the reviewed preview verbatim.
     const liveNow = readNow()
     const liveValidation = evaluateAt(liveNow)
     if (!liveValidation.valid || !liveValidation.timestampIso) {
@@ -143,7 +143,13 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
         <div className="bq-tt-presets" role="group" aria-label="Time travel presets">
           {timeTravelPresets.map(p => (
             <button key={p.id} type="button" className={'bq-tt-preset' + (preset === p.id ? ' active' : '')} aria-pressed={preset === p.id}
-              onClick={() => { setPreset(p.id); setCustomUtc(formatUtcInput(readNow() - p.minutes * 60 * 1000)); setSubmitError(undefined) }}>
+              onClick={() => {
+                const frozen = readNow() - p.minutes * 60 * 1000
+                setPreset(p.id)
+                setPresetTimestampMs(frozen)
+                setCustomUtc(formatUtcInput(frozen))
+                setSubmitError(undefined)
+              }}>
               {p.label}
             </button>
           ))}

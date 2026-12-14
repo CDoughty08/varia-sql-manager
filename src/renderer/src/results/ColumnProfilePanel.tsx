@@ -497,7 +497,9 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     </div>}
     {sizes && needProfile && <div className="profile-note">{sizes}</div>}
     {!held ? <div className="profile-note">{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</div>
-      : isRemoteBigQuery && entry && handle ? (paneVisible ? <WindowedProfileView
+      : isRemoteBigQuery && entry && handle ? (list.only && list.columns.length === 0
+        ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div>
+        : paneVisible ? <WindowedProfileView
           key={`${handle.key.generation}:${handle.key.resultId}`}
           connectionId={results.connectionForResult?.(tabId, entry.descriptor.resultId) ?? tabFallbackConnectionId}
           resultId={handle.key.resultId}

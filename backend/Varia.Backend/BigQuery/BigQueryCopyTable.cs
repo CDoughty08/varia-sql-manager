@@ -202,6 +202,12 @@ internal sealed partial class BigQueryService
             }
         };
 
+        if (remaining is not null && pollBudget - watch.Elapsed <= TimeSpan.Zero)
+        {
+            throw new RequestException("TIMEOUT",
+                "Not enough time remained in the request budget to start the BigQuery copy job. No copy job was created; try again.");
+        }
+
         Job settled;
         string? activeLocation = copyLocation;
         var insertedOk = false;
@@ -230,8 +236,7 @@ internal sealed partial class BigQueryService
             }
             if (!string.Equals(settled.Status?.State, "DONE", StringComparison.Ordinal))
             {
-                throw new RequestException("TIMEOUT",
-                    $"BigQuery copy job {copyJobId} did not finish before the wait budget elapsed. The copy job is still running and may complete in BigQuery — check Job History for job {copyJobId} before retrying.");
+                throw CopyPollTimeout(copyJobId);
             }
             if (BigQueryJobException.Of(settled) is { } failed)
                 throw failed;
@@ -239,7 +244,11 @@ internal sealed partial class BigQueryService
         catch (Exception error) when (error is not RequestException)
         {
             if (token.IsCancellationRequested && HasNestedCancellation(error))
+            {
+                if (isDeadlineCancel?.Invoke() == true && Volatile.Read(ref insertedOk))
+                    throw CopyPollTimeout(copyJobId);
                 throw new OperationCanceledException("The BigQuery copy job was cancelled.", error, token);
+            }
             throw MapCopyError(error, args.Destination, billingProject, copyJobId, Volatile.Read(ref insertedOk), token);
         }
 
@@ -255,6 +264,9 @@ internal sealed partial class BigQueryService
             bytesCopied,
             Math.Max(0, watch.ElapsedMilliseconds));
     }
+
+    static RequestException CopyPollTimeout(string copyJobId) => new("TIMEOUT",
+        $"BigQuery copy job {copyJobId} did not finish before the wait budget elapsed. The copy job is still running and may complete in BigQuery — check Job History for job {copyJobId} before retrying.");
 
     static Exception MapCopyError(
         Exception error,

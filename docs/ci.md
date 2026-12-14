@@ -72,7 +72,10 @@ the Measurements below with the new baseline.
   states, restart), the release reader (installed and history, section and scroll preservation, exact-version and
   unavailable, light and dark) and Getting Started (search, lazy routing and focus, fictional samples, live
   shortcut/gesture/settings changes, Options navigation, narrow layout under reduced motion, sample ordering under each
-  text-sort mode, focus and section restoration after a tab switch). Release-notes content checks use the publication
+  text-sort mode, focus and section restoration after a tab switch). `bigquery-jobs-smoke.mjs` shares its loopback REST
+  fake launch across Job History, View Query Plan, OutputPane Execution plan, Save Results to BigQuery Table, Windowed
+  Push-Down Profile (including pane switch mid-run) and Time Travel (~17 s locally; weighted 20 s in `smoke-shards.mjs`).
+  Release-notes content checks use the publication
   loader; curated release-body compilation runs in the existing tag-publication job with a script-free install.
 - **Downloads and hangs in packaging.** Smoke builds and packaging prepare Electron from its npm-pinned checksums,
   retrying transient download failures within three attempts and three minutes and seeding the shared archive cache so

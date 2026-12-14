@@ -96,13 +96,13 @@ internal static class BigQueryWindowedProfileSql
                 sb.Append(", APPROX_COUNT_DISTINCT(").Append(quoted).Append(") AS d_").Append(i);
                 if (field.Kind == BigQueryKind.Bytes)
                 {
-                    sb.Append(", TO_HEX(MIN(").Append(quoted).Append(")) AS lo_").Append(i);
-                    sb.Append(", TO_HEX(MAX(").Append(quoted).Append(")) AS hi_").Append(i);
+                    sb.Append(", SUBSTR(TO_HEX(MIN(").Append(quoted).Append(")), 1, 514) AS lo_").Append(i);
+                    sb.Append(", SUBSTR(TO_HEX(MAX(").Append(quoted).Append(")), 1, 514) AS hi_").Append(i);
                 }
                 else
                 {
-                    sb.Append(", CAST(MIN(").Append(quoted).Append(") AS STRING) AS lo_").Append(i);
-                    sb.Append(", CAST(MAX(").Append(quoted).Append(") AS STRING) AS hi_").Append(i);
+                    sb.Append(", SUBSTR(CAST(MIN(").Append(quoted).Append(") AS STRING), 1, 257) AS lo_").Append(i);
+                    sb.Append(", SUBSTR(CAST(MAX(").Append(quoted).Append(") AS STRING), 1, 257) AS hi_").Append(i);
                 }
             }
             else
@@ -135,6 +135,8 @@ internal sealed partial class BigQueryService
     {
         if (args.ConnectionId is not { Length: 36 } || !Guid.TryParseExact(args.ConnectionId, "D", out _))
             throw new RequestException("INVALID_PARAMS", "Invalid connection id.");
+        if (args.RequestId is not { Length: 36 } || !Guid.TryParseExact(args.RequestId, "D", out _))
+            throw new RequestException("INVALID_PARAMS", "Invalid request id.");
         if (args.ResultId == 0)
             throw new RequestException("INVALID_PARAMS", "Invalid result id.");
         if (args.Generation < 1)

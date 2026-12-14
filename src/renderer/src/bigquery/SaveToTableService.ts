@@ -44,7 +44,17 @@ export function formatCopySuccessMessage(saved: BigQueryCopyToTableResult): stri
   return `${action} BigQuery table ${destPath}${detailParts.length ? ` (${detailParts.join(', ')})` : ''} with a free copy job.`
 }
 
+function copyFlightKey(request: SaveToTableRequest, destination: BigQueryCopyDestination): string {
+  const source = request.resultId !== undefined && request.generation !== undefined
+    ? `r:${request.generation}:${request.resultId}`
+    : `j:${request.jobId ?? ''}:${request.location ?? ''}`
+  const dest = `${destination.project.trim().toLowerCase()}.${destination.dataset.trim()}.${destination.table.trim()}`
+  return `${request.connectionId}|${source}|${dest}`
+}
+
 export class SaveToTableService extends SnapshotStore<SaveToTableSnapshot> {
+  private readonly inFlight = new Set<string>()
+
   constructor(private readonly deps: SaveToTableServiceDeps = {}) {
     super({})
   }
@@ -79,14 +89,28 @@ export class SaveToTableService extends SnapshotStore<SaveToTableSnapshot> {
       notifications?.notify({ severity: 'error', message: msg })
       return { ok: false, error: msg }
     }
+    const normalizedDest: BigQueryCopyDestination = {
+      project: destination.project.trim(),
+      dataset: destination.dataset.trim(),
+      table: destination.table.trim()
+    }
+    const destPath = `${normalizedDest.project}.${normalizedDest.dataset}.${normalizedDest.table}`
+    const flightKey = copyFlightKey(request, normalizedDest)
+    if (this.inFlight.has(flightKey)) {
+      return {
+        ok: false,
+        error: `A copy to ${destPath} is still running; its outcome will appear in notifications.`
+      }
+    }
     const stillOpen = () => overrides?.isDialogOpen ? overrides.isDialogOpen() : this.getSnapshot().request === request
+    this.inFlight.add(flightKey)
     try {
       const res = await api.bigQueryCopyToTable({
         connectionId: request.connectionId,
         ...request.resultId !== undefined && request.generation !== undefined
           ? { resultId: request.resultId, generation: request.generation }
           : { jobId: request.jobId, ...request.location ? { location: request.location } : {} },
-        destination,
+        destination: normalizedDest,
         writeDisposition,
         ...request.readOnly !== undefined ? { readOnly: request.readOnly } : {}
       })
@@ -105,6 +129,8 @@ export class SaveToTableService extends SnapshotStore<SaveToTableSnapshot> {
         notifications?.notify({ severity: 'error', message: `Save to BigQuery table failed: ${message}` })
       }
       return { ok: false, error: message }
+    } finally {
+      this.inFlight.delete(flightKey)
     }
   }
 }

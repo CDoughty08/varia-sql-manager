@@ -2,8 +2,8 @@
 // Step 1 runs a debounced (350 ms), cancellable free dryRun estimate (`bigquery.windowedProfile`, dryRun: true) showing
 // bytes processed, estimated cost, the 32-column cap, and any complex columns restricted to NULL counts.
 // Step 2 executes the billed push-down aggregate query only after explicit user confirmation ("Run Push-Down Profile"),
-// pinned to `approvedMaxBytesBilled`, cancellable via Stop or unmount, cached outside the view across pane switches
-// and narrowing column selections, and recorded in Today's Spend.
+// pinned to `approvedMaxBytesBilled`, cancellable via Stop or result release/re-execute/tab close (never on pane hide),
+// cached outside the view across pane switches and narrowing column selections, and recorded in Today's Spend.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { VariaApi } from '../../../shared/contracts'
 import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
@@ -17,56 +17,19 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { formatCount, plural } from '../results/status'
 import type { SpendJobInput } from './BigQuerySpendService'
+import {
+  clearInFlightWindowedProfile, clearWindowedProfileCache, getInFlightWindowedProfile, hasInFlightWindowedProfile,
+  mountedWindowedProfileCount, readWindowedProfileCache, releaseWindowedProfiles, setInFlightWindowedProfile,
+  subscribeWindowedProfileInFlight, windowedProfileCacheKey, writeWindowedProfileCache,
+  type InFlightWindowedProfile, type WindowedProfileCacheEntry
+} from './WindowedProfileCache'
 
-export interface WindowedProfileCacheEntry {
-  readonly estimate?: { readonly columnsKey: string; readonly value: BigQueryWindowedProfileResult }
-  readonly result?: { readonly columns: readonly number[]; readonly value: BigQueryWindowedProfileResult }
-}
-
-const MAX_CACHE_ENTRIES = 32
-const profileCache = new Map<string, WindowedProfileCacheEntry>()
-const inFlightBilled = new Map<string, { requestId: string }>()
-const inFlightListeners = new Set<() => void>()
-
-function cacheKeyOf(generation: number, resultId: number): string {
-  return `${generation}:${resultId}`
-}
-
-function readCache(key: string): WindowedProfileCacheEntry | undefined {
-  const entry = profileCache.get(key)
-  if (!entry) return undefined
-  // Refresh LRU recency.
-  profileCache.delete(key)
-  profileCache.set(key, entry)
-  return entry
-}
-
-function writeCache(key: string, patch: Partial<WindowedProfileCacheEntry>): void {
-  const prev = profileCache.get(key) ?? {}
-  const next: WindowedProfileCacheEntry = { ...prev, ...patch }
-  profileCache.delete(key)
-  profileCache.set(key, next)
-  while (profileCache.size > MAX_CACHE_ENTRIES) {
-    const oldest = profileCache.keys().next().value
-    if (oldest !== undefined) profileCache.delete(oldest)
-  }
-}
+export { clearWindowedProfileCache, releaseWindowedProfiles, type WindowedProfileCacheEntry }
 
 function coversColumns(covered: readonly number[], requested: readonly number[]): boolean {
   if (requested.length === 0) return false
   const set = new Set(covered)
   return requested.every(c => set.has(c))
-}
-
-function notifyInFlight(): void {
-  for (const listener of inFlightListeners) listener()
-}
-
-/** Clears cached windowed profile estimates/results and in-flight tracking (for tests or reset). */
-export function clearWindowedProfileCache(): void {
-  profileCache.clear()
-  inFlightBilled.clear()
-  notifyInFlight()
 }
 
 export interface WindowedProfileViewProps {
@@ -113,13 +76,13 @@ export default function WindowedProfileView({
     return conn.options.provider === 'bigquery' ? conn.options.project : conn.server
   })()
 
-  const cacheKey = cacheKeyOf(generation, resultId)
+  const cacheKey = windowedProfileCacheKey(generation, resultId)
   const omittedPastCap = Math.max(0, columns.length - bigQueryWindowedProfileLimits.maxColumns)
   const cappedKey = columns.slice(0, bigQueryWindowedProfileLimits.maxColumns).join(',')
   const cappedColumns = useMemo(() => (cappedKey ? cappedKey.split(',').map(Number) : []), [cappedKey])
   const cardHintId = useId()
 
-  const cached = readCache(cacheKey)
+  const cached = readWindowedProfileCache(cacheKey)
   const initialCachedResult = cached?.result && coversColumns(cached.result.columns, cappedColumns)
     ? cached.result.value
     : undefined
@@ -130,9 +93,9 @@ export default function WindowedProfileView({
   const [estimate, setEstimate] = useState<BigQueryWindowedProfileResult | undefined>(initialEstimate ?? initialCachedEstimate)
   const [estimating, setEstimating] = useState(!initialEstimate && !initialResult && !initialCachedResult && !initialCachedEstimate && Boolean(connectionId && cappedColumns.length > 0))
   const [result, setResult] = useState<BigQueryWindowedProfileResult | undefined>(initialResult ?? initialCachedResult)
-  const [billedRunning, setBilledRunning] = useState(() => inFlightBilled.has(cacheKey))
+  const [billedRunning, setBilledRunning] = useState(() => hasInFlightWindowedProfile(cacheKey))
   const [stopping, setStopping] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
+  const [error, setError] = useState<string | undefined>(() => initialCachedResult ? undefined : cached?.error)
   const [reestimateTick, setReestimateTick] = useState(0)
 
   const mountedRef = useRef(true)
@@ -142,7 +105,6 @@ export default function WindowedProfileView({
   const dryRunSeqRef = useRef(0)
   const dryRunTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const activeDryRunIdRef = useRef<string | undefined>(undefined)
-  const activeRunIdRef = useRef<string | undefined>(undefined)
   const cardEls = useRef(new Map<number, HTMLElement>())
   const [focusedCol, setFocusedCol] = useState<number | undefined>(undefined)
 
@@ -150,29 +112,35 @@ export default function WindowedProfileView({
     mountedRef.current = true
     const syncInFlight = () => {
       if (!mountedRef.current) return
-      const active = inFlightBilled.has(cacheKey)
+      const active = hasInFlightWindowedProfile(cacheKey)
       setBilledRunning(active)
-      if (!active) setStopping(false)
+      if (!active) {
+        setStopping(false)
+        const latest = readWindowedProfileCache(cacheKey)
+        if (latest?.result && coversColumns(latest.result.columns, cappedColumnsRef.current)) {
+          setResult(latest.result.value)
+          setError(undefined)
+        } else if (latest?.error) {
+          setError(latest.error)
+        }
+      }
     }
-    inFlightListeners.add(syncInFlight)
+    const unsubscribe = subscribeWindowedProfileInFlight(cacheKey, syncInFlight)
     return () => {
       mountedRef.current = false
-      inFlightListeners.delete(syncInFlight)
+      unsubscribe()
       if (dryRunTimerRef.current !== undefined) {
         clearTimeout(dryRunTimerRef.current)
         dryRunTimerRef.current = undefined
       }
-      const cancelIds: string[] = []
+      // Cancel only pending free dry runs on unmount; an in-flight billed profile survives pane switches and
+      // is cancelled only on explicit Stop, result release/re-execute, or tab close.
       if (activeDryRunIdRef.current) {
-        cancelIds.push(activeDryRunIdRef.current)
+        const dryRunId = activeDryRunIdRef.current
         activeDryRunIdRef.current = undefined
-      }
-      if (activeRunIdRef.current) {
-        cancelIds.push(activeRunIdRef.current)
-        activeRunIdRef.current = undefined
-      }
-      if (cancelIds.length > 0 && api?.cancelBigQueryWindowedProfile) {
-        void api.cancelBigQueryWindowedProfile(cancelIds).catch(() => {})
+        if (api?.cancelBigQueryWindowedProfile) {
+          void api.cancelBigQueryWindowedProfile([dryRunId]).catch(() => {})
+        }
       }
     }
   }, [api, cacheKey])
@@ -200,7 +168,7 @@ export default function WindowedProfileView({
       return
     }
 
-    const latest = readCache(cacheKey)
+    const latest = readWindowedProfileCache(cacheKey)
     if (!forceReestimate && latest?.result && coversColumns(latest.result.columns, cappedColumns)) {
       setResult(latest.result.value)
       if (latest.estimate?.columnsKey === cappedKey) setEstimate(latest.estimate.value)
@@ -213,7 +181,7 @@ export default function WindowedProfileView({
       setResult(undefined)
       setEstimate(latest.estimate.value)
       setEstimating(false)
-      setError(undefined)
+      setError(latest.error)
       return
     }
 
@@ -246,7 +214,7 @@ export default function WindowedProfileView({
           setError(res.error)
           return
         }
-        writeCache(cacheKey, { estimate: { columnsKey: cappedKey, value: res.value } })
+        writeWindowedProfileCache(cacheKey, { estimate: { columnsKey: cappedKey, value: res.value } })
         setEstimate(res.value)
       }, (err: unknown) => {
         if (activeDryRunIdRef.current === requestId) activeDryRunIdRef.current = undefined
@@ -279,16 +247,20 @@ export default function WindowedProfileView({
   // Step 2: Explicit opt-in billed execution, pinned to the dry-run estimate's approvedMaxBytesBilled.
   // The panel's explicit "Run Push-Down Profile" click with the visible byte/cost estimate is the user's opt-in cost approval.
   const runProfile = useCallback(async () => {
-    if (!connectionId || !api?.bigQueryWindowedProfile || !estimate || cappedColumns.length === 0 || billedRunning || inFlightBilled.has(cacheKey)) return
+    if (!connectionId || !api?.bigQueryWindowedProfile || !estimate || cappedColumns.length === 0 || billedRunning || hasInFlightWindowedProfile(cacheKey)) return
     const runColumns = [...cappedColumns]
     const requestId = crypto.randomUUID()
     const approvedMaxBytesBilled = computeApprovedMaxBytesBilled(estimate.bytesProcessed)
-    activeRunIdRef.current = requestId
-    inFlightBilled.set(cacheKey, { requestId })
-    notifyInFlight()
+    const cancelFn = api.cancelBigQueryWindowedProfile
+      ? (ids: readonly string[]) => api.cancelBigQueryWindowedProfile!(ids)
+      : undefined
+    const flightEntry: InFlightWindowedProfile = { requestId, cancel: cancelFn }
+    setInFlightWindowedProfile(cacheKey, flightEntry)
+    writeWindowedProfileCache(cacheKey, { error: undefined })
     setBilledRunning(true)
     setStopping(false)
     setError(undefined)
+    let failureMessage: string | undefined
     try {
       const res = await api.bigQueryWindowedProfile({
         connectionId,
@@ -301,7 +273,9 @@ export default function WindowedProfileView({
         ...timeoutSeconds !== undefined ? { timeoutSeconds } : {}
       })
       if (res.ok && !res.value.dryRun) {
-        writeCache(cacheKey, { result: { columns: runColumns, value: res.value } })
+        if (!flightEntry.released) {
+          writeWindowedProfileCache(cacheKey, { result: { columns: runColumns, value: res.value }, error: undefined })
+        }
         if (res.value.jobId && resolvedProject) {
           const spendInput: SpendJobInput = {
             connectionId,
@@ -319,28 +293,36 @@ export default function WindowedProfileView({
         if (mountedRef.current && coversColumns(runColumns, cappedColumnsRef.current)) {
           setResult(res.value)
         }
-      } else if (!res.ok && mountedRef.current) {
-        setError(res.error)
+      } else if (!res.ok) {
+        failureMessage = res.error
       }
     } catch (err) {
-      if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : 'Push-down profile failed.')
-      }
+      failureMessage = err instanceof Error ? err.message : 'Push-down profile failed.'
     } finally {
-      if (activeRunIdRef.current === requestId) activeRunIdRef.current = undefined
-      if (inFlightBilled.get(cacheKey)?.requestId === requestId) {
-        inFlightBilled.delete(cacheKey)
-        notifyInFlight()
+      if (failureMessage !== undefined && !flightEntry.released) {
+        writeWindowedProfileCache(cacheKey, { error: failureMessage })
+        if (mountedRef.current) {
+          setError(failureMessage)
+        } else if (mountedWindowedProfileCount(cacheKey) === 0) {
+          const isCancelled = /cancel/i.test(failureMessage)
+          workbench?.notifications?.notify({
+            severity: isCancelled ? 'warning' : 'error',
+            message: isCancelled
+              ? `Push-down column profile cancelled: ${failureMessage}`
+              : `Push-down column profile failed: ${failureMessage}`
+          })
+        }
       }
+      clearInFlightWindowedProfile(cacheKey, requestId)
       if (mountedRef.current) {
         setBilledRunning(false)
         setStopping(false)
       }
     }
-  }, [api, billedRunning, cacheKey, cappedColumns, connectionId, estimate, generation, onBilledJob, resolvedProject, resultId, timeoutSeconds, workbench?.bigQuerySpend])
+  }, [api, billedRunning, cacheKey, cappedColumns, connectionId, estimate, generation, onBilledJob, resolvedProject, resultId, timeoutSeconds, workbench?.bigQuerySpend, workbench?.notifications])
 
   const stopProfile = useCallback(() => {
-    const requestId = activeRunIdRef.current ?? inFlightBilled.get(cacheKey)?.requestId
+    const requestId = getInFlightWindowedProfile(cacheKey)?.requestId
     if (!requestId || !api?.cancelBigQueryWindowedProfile) return
     setStopping(true)
     void api.cancelBigQueryWindowedProfile([requestId]).catch(() => {})
@@ -348,8 +330,8 @@ export default function WindowedProfileView({
 
   // Re-run always re-estimates first so the user sees the fresh cost/bytes bound before running a billed query.
   const handleRerun = useCallback(() => {
-    if (billedRunning || inFlightBilled.has(cacheKey)) return
-    writeCache(cacheKey, { result: undefined, estimate: undefined })
+    if (billedRunning || hasInFlightWindowedProfile(cacheKey)) return
+    writeWindowedProfileCache(cacheKey, { result: undefined, estimate: undefined, error: undefined })
     setResult(undefined)
     setEstimate(undefined)
     setError(undefined)
