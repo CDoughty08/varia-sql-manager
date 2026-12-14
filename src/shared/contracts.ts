@@ -1802,6 +1802,7 @@ export interface VariaApi {
   onBackendState(callback: (state: BackendState) => void): () => void
   /** The backend's explorer.index.changed events, validated by main; returns the unsubscribe. */
   onIndexChanged(callback: (event: IndexChangedEvent) => void): () => void
+  onBigQueryJobSettled?(callback: (job: BigQueryJobSummary) => void): () => void
   /** Ends the current backend generation and starts the next one; main asks first when servers are connected.
    *  Resolves to false when the user cancels. */
   restartBackend(): Promise<ApiResult<boolean>>

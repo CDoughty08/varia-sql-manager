@@ -25,6 +25,53 @@ internal sealed partial class BigQueryService
     private readonly List<FailedAbort> failedAborts = [];
     /// <summary>Test seam: failed aborts waiting for their retry.</summary>
     internal int FailedAbortCount { get { lock (failedGate) return failedAborts.Count; } }
+    /// <summary>Callback invoked when a cancelled, timed-out, or detached job reaches DONE so spend tracking receives its final billed bytes.</summary>
+    internal Action<BigQueryJobSummary>? JobSettled { get; set; }
+
+    internal void PublishJobSettled(string project, string? location, string jobId, Job job)
+    {
+        if (JobSettled is not { } notify) return;
+        try { notify(SqlService.JobSummary(project, location, jobId, job)); }
+        catch (Exception) { /* Best-effort spend notification. */ }
+    }
+
+    /// <summary>Polls a detached non-session job (Fresh each run) with backoff until DONE and emits <see cref="JobSettled"/>.</summary>
+    internal void WatchDetachedJob(BigQueryConnection connection, string project, string jobId, string? location)
+    {
+        if (JobSettled is null) return;
+        var lease = connection.Lease();
+        if (lease is null) return;
+        _ = Task.Run(async () =>
+        {
+            using (lease)
+            {
+                var wait = HeldPoll;
+                var since = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    while (!stopping.IsCancellationRequested)
+                    {
+                        try
+                        {
+                            var job = await GetJobAsync(connection, project, jobId, location, stopping.Token);
+                            Reached();
+                            if (job.Status?.State == "DONE")
+                            {
+                                PublishJobSettled(project, location, jobId, job);
+                                return;
+                            }
+                            wait = HeldPoll;
+                        }
+                        catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.NotFound) { return; }
+                        catch (Exception) when (!stopping.IsCancellationRequested) { wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, HeldPollMax.Ticks)); }
+                        if (since.Elapsed >= HeldGiveUp) return;
+                        await Task.Delay(wait, stopping.Token);
+                    }
+                }
+                catch (Exception) { /* Best-effort spend notification. */ }
+            }
+        });
+    }
 
     sealed record FailedAbort(BigQueryConnection Connection, IDisposable Lease, string SessionId, string? Location);
 
@@ -54,7 +101,7 @@ internal sealed partial class BigQueryService
                         {
                             var job = await GetJobAsync(connection, connection.Options.Project, tail.JobId, tail.Location, stopping.Token);
                             Reached();
-                            if (job.Status?.State == "DONE") { tail.Finished = true; break; }
+                            if (job.Status?.State == "DONE") { tail.Finished = true; PublishJobSettled(connection.Options.Project, tail.Location, tail.JobId, job); break; }
                             wait = HeldPoll;
                         }
                         catch (GoogleApiException error) when (!tail.Created && error.HttpStatusCode == HttpStatusCode.NotFound) { tail.Finished = true; break; }

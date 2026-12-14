@@ -1,8 +1,11 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
   BIGQUERY_PARAMETER_SCALAR_TYPES,
   bigQueryParameterLimits,
   bigQueryQueryParametersSchema,
+  MAX_JSON_PARAMETER_DEPTH,
   validateBigQueryParameter,
   validateBigQueryScalarValue,
   type BigQueryQueryParameter
@@ -14,13 +17,20 @@ import {
   parsePartitionColumn
 } from '../src/shared/googlesql/cost-hygiene'
 import { optionsAllow } from '../src/shared/ipc/methods'
+import { bigQueryJobSettledEventSchema, queryResultSchema } from '../src/shared/ipc/port-messages'
 import { requestSchemas } from '../src/main/validation'
 import type { IndexLookup } from '../src/shared/completion/model'
 import type { LanguageLookupAnswer, LanguageLookupObject, LanguageLookupPath } from '../src/shared/language-lookup'
+import { EventBus } from '../src/renderer/src/core/events'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import BigQueryCostChip from '../src/renderer/src/BigQueryCostChip'
+import ParameterPopover from '../src/renderer/src/bigquery/ParameterPopover'
 import { BigQuerySpendService, formatTodaySpendLabel } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import { BigQueryParameterService, positionalOffsetBefore } from '../src/renderer/src/bigquery/BigQueryParameterService'
 import { BigQueryCostHygieneService } from '../src/renderer/src/bigquery/BigQueryCostHygieneService'
 import { BigQueryCostService, costOptOut } from '../src/renderer/src/services/bigquery-cost'
+import { QueryService } from '../src/renderer/src/services/queries'
+import { RemoteViews } from '../src/renderer/src/results/remote-views'
 import { defaultSettings } from '../src/shared/settings/catalog'
 
 const MiB = 1024 * 1024
@@ -58,10 +68,9 @@ describe('BigQuery @param & ? query parameter extraction (Section 6.2)', () => {
     expect(res.positional).toEqual([])
   })
 
-  it('strictly ignores @@system_var, DECLARE variables, strings, comments, backticks, and legacy snapshot decorators', () => {
+  it('ignores @@system_var, strings, comments, backticks, and legacy snapshot decorators while keeping @param even with DECLARE', () => {
     const sql = `
-      DECLARE cutoff DATE DEFAULT CURRENT_DATE();
-      DECLARE a, b INT64;
+      DECLARE start_date DATE DEFAULT @start_date;
       -- @in_line_comment and ?
       # @in_hash_comment and ?
       /* @in_block_comment and ? */
@@ -72,20 +81,17 @@ describe('BigQuery @param & ? query parameter extraction (Section 6.2)', () => {
         "@in_double_string ?",
         '''@in_triple_string ?''',
         \`col@backtick?\`,
-        @cutoff,
-        @a,
-        @b,
+        start_date,
         @real_param
       FROM analytics.events@1700000000000
       JOIN analytics.events@-3600000 ON TRUE
       JOIN analytics.events@snapshot_v1 ON TRUE
       JOIN \`my-proj.analytics.events\`@yesterday ON TRUE
-      WHERE status = @status AND id = @real_param
+      WHERE d >= start_date AND status = @status AND id = @real_param
     `
     const res = extractGoogleSqlParameters(sql)
     expect(res.mode).toBe('named')
-    expect(res.declaredVariables).toEqual(expect.arrayContaining(['cutoff', 'a', 'b']))
-    expect(res.named.map(p => p.name)).toEqual(['real_param', 'status'])
+    expect(res.named.map(p => p.name)).toEqual(['start_date', 'real_param', 'status'])
     expect(res.positional).toEqual([])
   })
 
@@ -525,15 +531,17 @@ describe('Round 1 adversarial review regression tests', () => {
     expect(validateBigQueryScalarValue('FLOAT64', '-Infinity')).toBeUndefined()
   })
 
-  it('M4: only treats statement-initial DECLARE as script variable declarations', () => {
+  it('extracts @x even when DECLARE x exists because GoogleSQL script variables are referenced bare', () => {
     const res = extractGoogleSqlParameters('SELECT 1 AS declare FROM t WHERE x = @from')
-    expect(res.declaredVariables).toEqual([])
     expect(res.mode).toBe('named')
     expect(res.named.map(p => p.name)).toEqual(['from'])
 
+    const declareInit = extractGoogleSqlParameters('DECLARE start_date DATE DEFAULT @start_date; SELECT * FROM t WHERE d >= start_date;')
+    expect(declareInit.mode).toBe('named')
+    expect(declareInit.named.map(p => p.name)).toEqual(['start_date'])
+
     const inBegin = extractGoogleSqlParameters('BEGIN DECLARE x INT64; SELECT @x, @y; END')
-    expect(inBegin.declaredVariables).toEqual(['x'])
-    expect(inBegin.named.map(p => p.name)).toEqual(['y'])
+    expect(inBegin.named.map(p => p.name)).toEqual(['x', 'y'])
   })
 
   it('H1 & M1 & M4: maps Statement 2 positional ? to pos:1, clears bindings on connection switch/disconnect, and enforces renderer bounds', () => {
@@ -586,23 +594,23 @@ describe('Round 1 adversarial review regression tests', () => {
     expect(badName.ok).toBe(false)
     if (!badName.ok) expect(badName.error).toContain('128')
 
-    // M1: Switching connection from conn-dev -> conn-prod clears session-only bindings!
+    // M1: Switching connection from conn-dev -> conn-prod clears session-only bindings (back to unset -> blocks)!
     currentConn = 'conn-prod'
     for (const cb of docListeners) cb()
     const afterSwitch = params.buildForSql('tab-1', 'SELECT ? AS second_val;', { startLine: 2, startColumn: 1 })
-    expect(afterSwitch.ok).toBe(true)
-    if (afterSwitch.ok) {
-      expect(afterSwitch.parameters).toEqual([{ type: 'STRING', value: '' }])
+    expect(afterSwitch.ok).toBe(false)
+    if (!afterSwitch.ok) {
+      expect(afterSwitch.error).toBe('Positional parameter #2 has no value')
     }
 
-    // M1: Re-bind and disconnect (connectionId -> undefined) also clears bindings!
+    // M1: Re-bind and disconnect (connectionId -> undefined without target tracking) clears bindings (back to unset -> blocks)!
     params.updateBinding('tab-1', 'pos:0', { type: 'STRING', value: 'prod-secret' })
     currentConn = undefined
     for (const cb of docListeners) cb()
     const afterDisconnect = params.buildForSql('tab-1', 'SELECT ? AS first_val;', { startLine: 1, startColumn: 1 })
-    expect(afterDisconnect.ok).toBe(true)
-    if (afterDisconnect.ok) {
-      expect(afterDisconnect.parameters).toEqual([{ type: 'STRING', value: '' }])
+    expect(afterDisconnect.ok).toBe(false)
+    if (!afterDisconnect.ok) {
+      expect(afterDisconnect.error).toBe('Positional parameter #1 has no value')
     }
     params.dispose()
   })
@@ -853,6 +861,7 @@ describe('Round 1 adversarial review regression tests', () => {
       subscribe: () => () => {}
     }
     const prevParams = new BigQueryParameterService(prevDocs)
+    prevParams.updateBinding('tab-prev', 'named:a', { type: 'STRING', value: 'ok' })
     const conn = {
       id: 'conn-1',
       generation: 1,
@@ -882,5 +891,575 @@ describe('Round 1 adversarial review regression tests', () => {
     // 4. CASE WHEN flag THEN declare ELSE 0 END does not treat ELSE as a declared variable
     const extracted = extractGoogleSqlParameters('SELECT CASE WHEN flag THEN declare ELSE 0 END FROM t WHERE x = @else')
     expect(extracted.named.map(p => p.name)).toEqual(['else'])
+  })
+})
+
+describe('PR #1002 code review fixes, integration, accessibility & benchmarks', () => {
+  it('MF2: queryResultSchema accepts BigQuery job summary with parentJobId and bigQueryJobSettledEventSchema validates settled jobs', () => {
+    const parsed = queryResultSchema.safeParse({
+      resultSets: [],
+      discardedResultSets: 0,
+      messages: [],
+      recordsAffected: 0,
+      elapsedMs: 42,
+      status: 'completed',
+      completedBatches: 1,
+      totalBatches: 1,
+      database: 'analytics',
+      messagesTruncated: false,
+      job: {
+        project: 'my-proj',
+        jobId: 'child_job_1',
+        location: 'US',
+        statementType: 'SELECT',
+        bytesProcessed: 1024,
+        bytesBilled: 10485760,
+        parentJobId: 'script_1'
+      },
+      budget: { usedBytes: 0, globalBytes: 1024, queryBytes: 1024, seq: 1 },
+      completedAt: '2026-12-14T12:00:00Z'
+    })
+    expect(parsed.success).toBe(true)
+
+    const settled = bigQueryJobSettledEventSchema.safeParse({
+      type: 'bigquery.jobSettled',
+      job: {
+        project: 'my-proj',
+        jobId: 'cancelled_job_1',
+        location: 'US',
+        bytesBilled: 5 * GiB,
+        endedAt: Date.now()
+      }
+    })
+    expect(settled.success).toBe(true)
+  })
+
+  it('MF3 + SF8 + SF9 + Nit2: unset @email blocks Execute before queryExecute, bound params reach queryExecute once, and parameterized errors are redacted in Query History', async () => {
+    const events = new EventBus()
+    const sqlText = 'UPDATE ds.people SET email = @email WHERE id = 7'
+    const model = {
+      getValue: () => sqlText,
+      getValueLength: () => sqlText.length,
+      getVersionId: () => 1,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const doc = { id: 'tab-u', kind: 'sql' as const, name: 'Query1.sql', provider: 'bigquery' as const, connectionId: 'conn-bq', database: 'ds' }
+    const docService = {
+      get: (id: string) => (id === 'tab-u' ? doc : undefined),
+      getModel: (id: string) => (id === 'tab-u' ? model : undefined),
+      getSnapshot: () => ({ documents: [doc], activeId: 'tab-u', busy: false }),
+      subscribe: () => () => {},
+      getExecuteText: () => ({ sql: sqlText, startLine: 1, startColumn: 1 }),
+      revision: () => 1,
+      update: () => {},
+      revealLine: () => true
+    }
+    const params = new BigQueryParameterService(docService as never, { debounceMs: 0 })
+
+    // 1. Unset @email returns ok: false in BOTH buildState and buildForSql!
+    expect(params.stateFor('tab-u')?.hasErrors).toBe(true)
+    expect(params.stateFor('tab-u')?.rows[0].unset).toBe(true)
+    expect(params.stateFor('tab-u')?.rows[0].error).toBe('Parameter @email has no value')
+    expect(params.buildForSql('tab-u', sqlText)).toEqual({ ok: false, error: 'Parameter @email has no value' })
+
+    const executeMock = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        resultSets: [],
+        discardedResultSets: 0,
+        messages: [{ text: "Invalid STRING value: 'secret-user@corp.example'", kind: 'error' as const }],
+        recordsAffected: 0,
+        elapsedMs: 12,
+        status: 'failed' as const,
+        error: { code: 'SQL_ERROR', message: "Cast error for 'secret-user@corp.example'", batchNumber: 1, iteration: 1 },
+        completedBatches: 1,
+        totalBatches: 1,
+        database: 'ds',
+        messagesTruncated: false,
+        budget: { usedBytes: 0, globalBytes: 1024, queryBytes: 1024, seq: 1 },
+        completedAt: '2026-12-14T12:00:00Z'
+      }
+    }))
+    const blockedMock = vi.fn()
+    const recorded: Array<{ errorSummary?: string }> = []
+    const costGateMock = vi.fn(async (..._args: unknown[]) => true)
+    const resultsSink = {
+      begin: () => {},
+      finish: async () => {},
+      clear: () => {},
+      close: () => {}
+    }
+    const conn = { id: 'conn-bq', generation: 1, server: 'proj', displayName: 'proj', database: 'ds', serverVersion: 'BigQuery', providerId: 'bigquery' as const }
+    const queries = new QueryService(
+      docService as never,
+      { execute: executeMock as never, cancel: vi.fn() as never, confirmSessions: vi.fn() as never, querySessionState: vi.fn() as never },
+      id => (id === 'conn-bq' ? conn : undefined),
+      events,
+      resultsSink as never
+    )
+    const buildSpy = vi.fn((tabId: string, sql: string, slice?: unknown) => params.buildForSql(tabId, sql, slice as never))
+    queries.bigQueryParametersForSql = buildSpy
+    queries.onBigQueryParametersBlocked = blockedMock
+    queries.setCostGate(costGateMock)
+    queries.onQueryRecorded = rec => { recorded.push(rec) }
+
+    // Never-edited @email blocks via onBigQueryParametersBlocked and NEVER calls api.execute!
+    await queries.execute('tab-u')
+    expect(blockedMock).toHaveBeenCalledWith('tab-u', 'Parameter @email has no value')
+    expect(executeMock).not.toHaveBeenCalled()
+    expect(costGateMock).not.toHaveBeenCalled()
+
+    // Explicitly setting value allows Execute, builds payload ONCE before costGate, forwards to api.execute,
+    // and redacts raw BigQuery error message from Query History so parameter values never leak!
+    buildSpy.mockClear()
+    params.updateBinding('tab-u', 'named:email', { type: 'STRING', value: 'secret-user@corp.example' })
+    await queries.execute('tab-u')
+    expect(buildSpy).toHaveBeenCalledTimes(1)
+    expect(costGateMock).toHaveBeenCalledTimes(1)
+    expect(costGateMock.mock.calls[0]?.[6]).toEqual({
+      ok: true,
+      parameters: [{ name: 'email', type: 'STRING', value: 'secret-user@corp.example' }],
+      signature: JSON.stringify([{ name: 'email', type: 'STRING', value: 'secret-user@corp.example' }])
+    })
+    expect(executeMock).toHaveBeenCalledTimes(1)
+    expect((executeMock.mock.calls[0] as unknown as [{ parameters?: unknown }])[0].parameters).toEqual([
+      { name: 'email', type: 'STRING', value: 'secret-user@corp.example' }
+    ])
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0].errorSummary).toContain('SQL_ERROR')
+    expect(recorded[0].errorSummary).not.toContain('secret-user@corp.example')
+
+    // Explicit empty string '' and NULL both mark binding as set and validate cleanly!
+    params.clearTab('tab-u')
+    expect(params.buildForSql('tab-u', sqlText).ok).toBe(false)
+    params.updateBinding('tab-u', 'named:email', { value: '', set: true })
+    expect(params.buildForSql('tab-u', sqlText)).toEqual({
+      ok: true,
+      parameters: [{ name: 'email', type: 'STRING', value: '' }],
+      signature: JSON.stringify([{ name: 'email', type: 'STRING', value: '' }])
+    })
+    params.clearTab('tab-u')
+    params.updateBinding('tab-u', 'named:email', { isNull: true })
+    expect(params.buildForSql('tab-u', sqlText)).toEqual({
+      ok: true,
+      parameters: [{ name: 'email', type: 'STRING', isNull: true }],
+      signature: JSON.stringify([{ name: 'email', type: 'STRING', isNull: true }])
+    })
+
+    queries.dispose()
+    params.dispose()
+  })
+
+  it('MF4 + MF5: Spend counts cancelled settled jobs, multi-target jobs, remoteQuery reruns; dedups across connection handles; skips Job History Open Results', async () => {
+    const events = new EventBus()
+    const nowMs = new Date(2026, 11, 14, 16, 0, 0).getTime()
+    let settledCb: ((job: { project: string; jobId: string; location?: string; bytesBilled?: number; endedAt?: number; cacheHit?: boolean }) => void) | undefined
+    const spend = new BigQuerySpendService({
+      events,
+      onJobSettled: cb => { settledCb = cb as never; return () => { settledCb = undefined } },
+      now: () => nowMs,
+      enableTimers: false
+    })
+
+    // 1. Cancelled job stub on query.finished does NOT poison dedup with 0 B; subsequent bigquery.jobSettled records final bytesBilled!
+    events.emit({
+      type: 'query.finished',
+      tabId: 'tab-1',
+      queryId: 'q-cancel',
+      summary: {
+        resultSets: [], discardedResultSets: 0, messages: [], recordsAffected: 0, elapsedMs: 100,
+        status: 'cancelled', completedBatches: 0, totalBatches: 1, database: '', messagesTruncated: false,
+        budget: { usedBytes: 0, globalBytes: 1024, queryBytes: 1024, seq: 1, generation: 1 }, completedAt: '2026-12-14T16:00:00Z',
+        job: { project: 'proj-a', jobId: 'cancelled_1', location: 'US' }
+      }
+    })
+    expect(spend.getSnapshot().jobCount).toBe(0)
+    settledCb?.({ project: 'proj-a', jobId: 'cancelled_1', location: 'US', bytesBilled: 4 * GiB, endedAt: nowMs, cacheHit: false })
+    expect(spend.getSnapshot().jobCount).toBe(1)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(4 * GiB)
+
+    // 2. Multi-target query.finished records each BigQuery target's job!
+    events.emit({
+      type: 'query.finished',
+      tabId: 'tab-multi',
+      queryId: 'q-multi',
+      multiSummary: {
+        status: 'completed',
+        mode: 'fireAndForget',
+        targets: [
+          {
+            targetKey: 't1', provider: 'bigquery', label: 'BQ 1', status: 'succeeded',
+            batchesCompleted: 1, batchesTotal: 1, rowsAffected: 5, elapsedMs: 50, resultSetIds: [],
+            job: { project: 'proj-a', jobId: 'multi_j1', location: 'US', bytesBilled: 2 * GiB, endedAt: nowMs }
+          },
+          {
+            targetKey: 't2', provider: 'bigquery', label: 'BQ 2', status: 'succeeded',
+            batchesCompleted: 1, batchesTotal: 1, rowsAffected: 5, elapsedMs: 60, resultSetIds: [],
+            job: { project: 'proj-b', jobId: 'multi_j2', location: 'EU', bytesBilled: 3 * GiB, endedAt: nowMs }
+          }
+        ],
+        resultSets: [], discardedResultSets: 0, messages: [], messagesTruncated: false,
+        elapsedMs: 60, budget: { usedBytes: 0, globalBytes: 1024, queryBytes: 1024, seq: 1, generation: 1 }, completedAt: '2026-12-14T16:00:01Z'
+      }
+    })
+    expect(spend.getSnapshot().jobCount).toBe(3)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(9 * GiB)
+
+    // 3. results.remoteQuery rerun routes its job summary into spend via RemoteViews.onJobSummary!
+    const remoteViews = new RemoteViews({
+      api: {
+        remoteQuery: async () => ({
+          ok: true,
+          value: {
+            resultSets: [{ resultId: 9, generation: 1, index: 1, batchNumber: 1, iteration: 1, kind: 'rows', columns: [], rowsRead: 1, rowsStored: 1, rowsAvailable: 1, bytesStored: 64, state: 'complete', incomplete: false, truncatedCells: 0 }],
+            discardedResultSets: 0, messages: [], recordsAffected: 1, elapsedMs: 20, status: 'completed',
+            completedBatches: 1, totalBatches: 1, database: '', messagesTruncated: false,
+            budget: { usedBytes: 0, globalBytes: 1024, queryBytes: 1024, seq: 1, generation: 1 }, completedAt: '2026-12-14T16:00:02Z',
+            job: { project: 'proj-a', jobId: 'remote_rerun_1', location: 'US', statementType: 'SELECT', bytesBilled: 1 * GiB, endedAt: nowMs }
+          }
+        }),
+        cancel: async () => ({ ok: true, value: { cancelled: true } })
+      },
+      client: {
+        open: d => ({ key: { resultId: d.resultId, generation: d.generation }, close: async () => {} } as never),
+        onQueryEvent: () => ({ dispose: () => {} }),
+        applySummary: () => {}
+      },
+      estimate: async () => ({ bytesProcessed: 1 * GiB }),
+      onJobSummary: (_tabId, summary) => { spend.recordFromSummary(summary) }
+    })
+    await remoteViews.rerun('tab-1', { key: { resultId: 1, generation: 1 } } as never, new AbortController().signal)
+    expect(spend.getSnapshot().jobCount).toBe(4)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(10 * GiB)
+
+    // 4. MF5a: Same job under connection handle A then handle B counts ONCE!
+    expect(spend.recordJob({ connectionId: 'conn-A', project: 'proj-a', location: 'US', jobId: 'dedup_job', bytesBilled: 512 * MiB, completedAt: nowMs })).toBe(true)
+    expect(spend.recordJob({ connectionId: 'conn-B', project: 'proj-a', location: 'US', jobId: 'dedup_job', bytesBilled: 512 * MiB, completedAt: nowMs })).toBe(false)
+    expect(spend.getSnapshot().jobCount).toBe(5)
+
+    // 5. MF5b: Non-adopting query.attach (Job History > Open Results) does NOT increment Today's Spend!
+    events.emit({
+      type: 'query.finished',
+      tabId: 'tab-open-res',
+      queryId: 'q-open-res',
+      attach: { adopt: false, origin: 'jobHistory' },
+      summary: {
+        resultSets: [], discardedResultSets: 0, messages: [], recordsAffected: 0, elapsedMs: 5,
+        status: 'completed', completedBatches: 1, totalBatches: 1, database: '', messagesTruncated: false,
+        budget: { usedBytes: 0, globalBytes: 1024, queryBytes: 1024, seq: 1, generation: 1 }, completedAt: '2026-12-14T16:00:03Z',
+        job: { project: 'proj-a', jobId: 'historical_job_99', location: 'US', bytesBilled: 50 * GiB, endedAt: nowMs }
+      }
+    })
+    expect(spend.getSnapshot().jobCount).toBe(5)
+    expect(spend.getSnapshot().totalBytesBilled).toBe(10 * GiB + 512 * MiB)
+    spend.dispose()
+  })
+
+  it('SF4: preserves typed parameter bindings across reconnect / backend recovery to the same project, clears only on target/project change', () => {
+    let currentConn: string | undefined = 'conn-guid-1'
+    const connMap = new Map<string, { id: string; targetId?: string; server: string; options: { provider: 'bigquery'; project: string } }>([
+      ['conn-guid-1', { id: 'conn-guid-1', targetId: 'target-alpha', server: 'proj-a', options: { provider: 'bigquery', project: 'proj-a' } }],
+      ['conn-guid-2', { id: 'conn-guid-2', targetId: 'target-alpha', server: 'proj-a', options: { provider: 'bigquery', project: 'proj-a' } }],
+      ['conn-guid-3', { id: 'conn-guid-3', targetId: 'target-beta', server: 'proj-b', options: { provider: 'bigquery', project: 'proj-b' } }]
+    ])
+    const docListeners = new Set<() => void>()
+    const model = { getValue: () => 'SELECT @region', isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }
+    const docs = {
+      get: () => ({ id: 'tab-rec', kind: 'sql', provider: 'bigquery', connectionId: currentConn, database: 'analytics' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-rec', kind: 'sql', provider: 'bigquery', connectionId: currentConn, database: 'analytics' }] }) as never,
+      subscribe: (cb: () => void) => { docListeners.add(cb); return () => { docListeners.delete(cb) } }
+    }
+    const connections = {
+      get: (id: string) => connMap.get(id) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { connections, debounceMs: 0 })
+    params.updateBinding('tab-rec', 'named:region', { type: 'STRING', value: 'us-west1' })
+
+    // Reconnect / backend recovery changes connectionId GUID while keeping the same project/target -> KEEP bindings!
+    currentConn = 'conn-guid-2'
+    for (const cb of docListeners) cb()
+    expect(params.stateFor('tab-rec')?.rows[0].binding.value).toBe('us-west1')
+    expect(params.stateFor('tab-rec')?.rows[0].binding.set).toBe(true)
+
+    // Switching to a different project/target -> CLEAR bindings!
+    currentConn = 'conn-guid-3'
+    for (const cb of docListeners) cb()
+    expect(params.stateFor('tab-rec')?.rows[0].binding.set).toBe(false)
+    expect(params.stateFor('tab-rec')?.rows[0].binding.value).toBe('')
+    params.dispose()
+  })
+
+  it('SF5: handles MERGE ON/WHEN predicates and CTE/subquery outer WHERE predicates without false positives', async () => {
+    const lookup = makeLookup({
+      'proj.ds.events': {
+        object: {
+          name: 'events', kind: 'bqTable', detailed: true,
+          partitioning: 'DAY on event_date', requirePartitionFilter: true, bytes: 200 * MiB
+        },
+        columns: ['event_date', 'id', 'val']
+      },
+      'proj.ds.src': {
+        object: { name: 'src', kind: 'bqTable', detailed: true, bytes: 1 * MiB },
+        columns: ['event_date', 'id', 'val']
+      }
+    })
+
+    // 1. MERGE ... ON filtering partition column -> no unfiltered-partition hint!
+    const mergeOn = "MERGE ds.events t USING ds.src s ON t.event_date = '2026-01-01' AND t.id = s.id WHEN MATCHED THEN DELETE"
+    expect(await analyzeBigQueryCostHygiene(mergeOn, { project: 'proj', dataset: 'ds' }, lookup)).toEqual([])
+
+    // 2. MERGE ... WHEN MATCHED AND t.event_date = ... -> also recognized!
+    const mergeWhen = "MERGE ds.events t USING ds.src s ON t.id = s.id WHEN MATCHED AND t.event_date = '2026-01-01' THEN DELETE"
+    expect(await analyzeBigQueryCostHygiene(mergeWhen, { project: 'proj', dataset: 'ds' }, lookup)).toEqual([])
+
+    // 3. CTE with outer WHERE on event_date -> pushed down, no false positive!
+    const cteOuter = "WITH e AS (SELECT * FROM ds.events) SELECT * FROM e WHERE event_date = '2026-01-01'"
+    expect(await analyzeBigQueryCostHygiene(cteOuter, { project: 'proj', dataset: 'ds' }, lookup)).toEqual([])
+
+    // 4. Derived subquery with outer WHERE on qualified alias -> pushed down, no false positive!
+    const derivedOuter = "SELECT * FROM (SELECT * FROM ds.events) e WHERE e.event_date = '2026-01-01'"
+    expect(await analyzeBigQueryCostHygiene(derivedOuter, { project: 'proj', dataset: 'ds' }, lookup)).toEqual([])
+
+    // 5. CTE with outer WHERE on an aliased/different column -> softened advisory wording (not "BigQuery will reject")!
+    const cteRenamed = "WITH e AS (SELECT event_date AS dt, id FROM ds.events) SELECT * FROM e WHERE dt = '2026-01-01'"
+    const renamedHints = await analyzeBigQueryCostHygiene(cteRenamed, { project: 'proj', dataset: 'ds' }, lookup)
+    expect(renamedHints).toHaveLength(1)
+    expect(renamedHints[0].detail).not.toContain('BigQuery will reject')
+    expect(renamedHints[0].detail).toContain('outer WHERE')
+  })
+
+  it('SF6 + SF7: BigQueryCostChip preserves role="status" live region alongside separate hints button; ParameterPopover exposes accessible error count and aria-invalid/describedby', () => {
+    const estimateMap = new Map([['tab-1', { phase: 'estimate' as const, bytes: 100 * MiB }]])
+    const hygieneMap = new Map([['tab-1', [{
+      code: 'unfiltered-partition' as const, severity: 'info' as const,
+      message: 'Unfiltered partition', detail: 'Add WHERE', span: { start: 0, end: 5 }, tableName: 'ds.events'
+    }]]])
+    const costHtml = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench: {
+        bigQueryCost: {
+          subscribe: () => () => {},
+          getSnapshot: () => estimateMap,
+          asksAboveThreshold: () => true,
+          thresholdFor: () => 1
+        },
+        bigQueryCostHygiene: {
+          subscribe: () => () => {},
+          getSnapshot: () => hygieneMap
+        },
+        settings: {
+          subscribe: () => () => {},
+          getSnapshot: () => ({ values: defaultSettings })
+        }
+      } as never,
+      children: createElement(BigQueryCostChip, { tabId: 'tab-1' })
+    }))
+    // Estimate stays inside its own role="status" live region, and hints badge is a separate button!
+    expect(costHtml).toContain('role="status"')
+    expect(costHtml).toContain('aria-label="Estimate:')
+    expect(costHtml).toContain('<button')
+    expect(costHtml).toContain('aria-label="Cost hygiene: 1 hint"')
+
+    // ParameterPopover accessible name includes issue count when unset/invalid!
+    const model = { getValue: () => 'SELECT @a, @b', isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }
+    const docs = {
+      get: () => ({ id: 'tab-1', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-1', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+    const paramHtml = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench: { bigQueryParameters: params } as never,
+      children: createElement(ParameterPopover, { tabId: 'tab-1' })
+    }))
+    expect(paramHtml).toContain('aria-label="Parameters (2) (2 issues)"')
+    params.dispose()
+  })
+
+  it('SF8: BigQueryCostService forwards parameters to bigQueryDryRun in beforeExecute and Ctrl+Shift previewStatement', async () => {
+    const sql = 'SELECT @a;\nSELECT @b;'
+    const model = {
+      getValue: () => sql,
+      getVersionId: () => 1,
+      getLineCount: () => 2,
+      getLineMaxColumn: () => 20,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} })
+    }
+    const docs = {
+      get: () => ({ id: 'tab-1', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1', database: 'ds' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-1', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1', database: 'ds' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const params = new BigQueryParameterService(docs, { debounceMs: 0 })
+    params.updateBinding('tab-1', 'named:a', { type: 'INT64', value: '10' })
+    params.updateBinding('tab-1', 'named:b', { type: 'STRING', value: 'hi' })
+    const dryRunSpy = vi.fn(async () => ({ ok: true as const, value: { bytesProcessed: 2048 } }))
+    const conn = { id: 'conn-1', generation: 1, server: 'proj', providerId: 'bigquery', options: { provider: 'bigquery', project: 'proj', authentication: 'gcloud' } }
+    const cost = new BigQueryCostService({
+      api: { bigQueryDryRun: dryRunSpy as never },
+      documents: docs,
+      connections: { get: () => conn as never, isLive: () => true, subscribe: () => () => {} },
+      settings: { get: (k: keyof typeof defaultSettings) => k === 'queryExecution.bigQuery.costPrompt' ? false as never : defaultSettings[k], subscribe: () => () => {}, choose: async () => true } as never,
+      events: { subscribe: () => ({ dispose: () => {} }) },
+      monaco: { MarkerSeverity: { Error: 8 } as never, editor: { setModelMarkers: () => {} } as never },
+      ask: async () => ({ run: true }),
+      optOut: costOptOut({ loadConnectionLibrary: async () => ({ ok: true, value: [] }) as never, setBigQueryCostPrompt: async () => ({ ok: true, value: {} }) as never }),
+      parameters: params
+    })
+
+    // Ctrl+Shift statement preview for statement 2 forwards only @b
+    cost.previewStatement('tab-1', 'SELECT @b;', [{ effectiveStartLine: 1, sourceStartLine: 2, lineCount: 1 }], 1, 2)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(dryRunSpy).toHaveBeenCalledTimes(1)
+    expect((dryRunSpy.mock.calls[0] as unknown as [{ parameters?: unknown }])[0].parameters).toEqual([
+      { name: 'b', type: 'STRING', value: 'hi' }
+    ])
+
+    // Full execute forwards both @a and @b
+    await cost.beforeExecute('tab-1', sql)
+    expect(dryRunSpy).toHaveBeenCalledTimes(2)
+    expect((dryRunSpy.mock.calls[1] as unknown as [{ parameters?: unknown }])[0].parameters).toEqual([
+      { name: 'a', type: 'INT64', value: '10' },
+      { name: 'b', type: 'STRING', value: 'hi' }
+    ])
+    cost.dispose()
+    params.dispose()
+  })
+
+  it('Nit1: enforces JSON nesting depth cap of 64 matching C# MaxDepth = 64', () => {
+    const depth64 = '['.repeat(MAX_JSON_PARAMETER_DEPTH) + ']'.repeat(MAX_JSON_PARAMETER_DEPTH)
+    const depth65 = '['.repeat(MAX_JSON_PARAMETER_DEPTH + 1) + ']'.repeat(MAX_JSON_PARAMETER_DEPTH + 1)
+    expect(validateBigQueryScalarValue('JSON', depth64)).toBeUndefined()
+    expect(validateBigQueryScalarValue('JSON', depth65)).toContain('64')
+  })
+
+  it('Nit6: BigQueryCostHygieneService skips no-op republish and setModelMarkers when hints are unchanged', async () => {
+    const setMarkers = vi.fn()
+    const sql = 'SELECT id FROM analytics.events'
+    const model = {
+      uri: { toString: () => 'file:///tab-noop.sql' },
+      getValue: () => sql,
+      getVersionId: () => 1,
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => {} }),
+      getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 })
+    }
+    const conn = { id: 'conn-1', generation: 1, server: 'proj', providerId: 'bigquery', options: { provider: 'bigquery', project: 'proj' } }
+    const service = new BigQueryCostHygieneService({
+      api: {
+        languageLookup: async () => ({
+          ok: true,
+          value: {
+            index: 'ready',
+            answers: [{
+              state: 'ready',
+              path: ['proj', 'analytics', 'events'],
+              object: { name: 'events', kind: 'bqTable', detailed: true, partitioning: 'DAY on event_date', requirePartitionFilter: true, bytes: 200 * MiB },
+              items: [{ name: 'event_date', kind: 'bqColumn' }, { name: 'id', kind: 'bqColumn' }],
+              truncated: false
+            }]
+          }
+        })
+      },
+      documents: {
+        get: () => ({ id: 'tab-noop', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1', database: 'analytics' }) as never,
+        getModel: () => model as never,
+        getSnapshot: () => ({ documents: [{ id: 'tab-noop', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1', database: 'analytics' }] }) as never,
+        subscribe: () => () => {},
+        revealLine: () => true,
+        revision: () => 1
+      },
+      connections: { get: () => conn as never, isLive: () => true, subscribe: () => () => {} },
+      settings: { get: k => defaultSettings[k], subscribe: () => () => {} },
+      monaco: { MarkerSeverity: { Hint: 1, Info: 2, Warning: 4, Error: 8 } as never, editor: { setModelMarkers: setMarkers, getEditors: () => [] } as never } as never
+    })
+    const publishes = vi.fn()
+    service.subscribe(publishes)
+    await service.refreshTab('tab-noop')
+    expect(setMarkers).toHaveBeenCalledTimes(1)
+    expect(publishes).toHaveBeenCalledTimes(1)
+
+    // Re-running with identical hints triggers 0 extra setModelMarkers and 0 extra publishes!
+    await service.refreshTab('tab-noop')
+    expect(setMarkers).toHaveBeenCalledTimes(1)
+    expect(publishes).toHaveBeenCalledTimes(1)
+    service.dispose()
+  })
+
+  it('Perf1 & Perf2: debounces 50 rapid keystrokes to 1 extraction with 0 redundant publishes, caps live scan at 250K, and measures 250K & 1M char timings', () => {
+    // 1. Debounced keystroke churn test (50 rapid edits, shape unchanged -> 1 scheduled timer, 0 store publishes!)
+    let sql = 'SELECT @region FROM ds.t WHERE id = 1'
+    let onContent: (() => void) | undefined
+    const model = {
+      getValue: () => sql,
+      getValueLength: () => sql.length,
+      isDisposed: () => false,
+      onDidChangeContent: (cb: () => void) => { onContent = cb; return { dispose: () => { onContent = undefined } } }
+    }
+    const docs = {
+      get: () => ({ id: 'tab-perf', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => model as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-perf', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    let scheduledCount = 0
+    let lastCb: (() => void) | undefined
+    const params = new BigQueryParameterService(docs, {
+      debounceMs: 250,
+      schedule: cb => { scheduledCount++; lastCb = cb; return scheduledCount as unknown as ReturnType<typeof setTimeout> }
+    })
+    const publishSpy = vi.fn()
+    params.subscribe(publishSpy)
+
+    for (let i = 0; i < 50; i++) {
+      sql = `SELECT @region FROM ds.t WHERE id = ${i + 2}`
+      onContent?.()
+    }
+    expect(publishSpy).toHaveBeenCalledTimes(0)
+    lastCb?.()
+    // Parameter shape (@region) did NOT change across 50 edits -> 0 redundant publishes!
+    expect(publishSpy).toHaveBeenCalledTimes(0)
+
+    // Adding a new parameter @tenant DOES change shape -> exactly 1 publish after debounce!
+    sql = 'SELECT @region, @tenant FROM ds.t WHERE id = 99'
+    onContent?.()
+    lastCb?.()
+    expect(publishSpy).toHaveBeenCalledTimes(1)
+    expect(params.stateFor('tab-perf')?.count).toBe(2)
+
+    // 2. Live background extraction skips >250K docs while buildForSql still works synchronously on demand!
+    const over250k = 'SELECT @big_param, ' + '/* pad */ '.repeat(26_000) + '1'
+    expect(over250k.length).toBeGreaterThan(250_000)
+    sql = over250k
+    onContent?.()
+    lastCb?.()
+    expect(params.stateFor('tab-perf')?.count).toBe(0)
+    params.updateBinding('tab-perf', 'named:big_param', { type: 'STRING', value: 'ok' })
+    const onDemand = params.buildForSql('tab-perf', over250k)
+    expect(onDemand.ok).toBe(true)
+    params.dispose()
+
+    // 3. Benchmark timings at 250K and 1M chars
+    const chunk = "SELECT a, b, 'str', /* cmt */ 123 FROM ds.tbl WHERE x = @p1 AND y = @p2;\n"
+    const sql250k = chunk.repeat(Math.ceil(250_000 / chunk.length)).slice(0, 250_000)
+    const sql1m = chunk.repeat(Math.ceil(1_000_000 / chunk.length)).slice(0, 1_000_000)
+    // Warmup
+    extractGoogleSqlParameters(sql250k.slice(0, 10_000))
+    const t0 = performance.now()
+    const r250 = extractGoogleSqlParameters(sql250k)
+    const ms250 = performance.now() - t0
+    const t1 = performance.now()
+    const r1m = extractGoogleSqlParameters(sql1m)
+    const ms1m = performance.now() - t1
+    expect(r250.named.map(p => p.name)).toEqual(['p1', 'p2'])
+    expect(r1m.named.map(p => p.name)).toEqual(['p1', 'p2'])
+    console.info(`[BQ-Param-Bench] 250K chars: ${ms250.toFixed(2)} ms | 1M chars: ${ms1m.toFixed(2)} ms`)
+    expect(ms250).toBeLessThan(500)
+    expect(ms1m).toBeLessThan(2_000)
   })
 })

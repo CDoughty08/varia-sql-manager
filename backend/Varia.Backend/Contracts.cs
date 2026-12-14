@@ -1666,6 +1666,10 @@ internal sealed class RequestException(string code, string message, ErrorDetails
 /// percentage of the whole 0 – 99 that never goes back, absent while the phase has no total.</summary>
 internal sealed record OperationProgressEvent(string Type, string Phase, int? Percent);
 
+/// <summary>Global notification emitted once a cancelled, timed-out, or detached BigQuery job reaches DONE so the
+/// workbench spend counter records its actual final billed bytes.</summary>
+internal sealed record BigQueryJobSettledEvent(string Type, BigQuery.BigQueryJobSummary Job);
+
 // ============================================================================
 // SSIS Studio main-only backend RPC contracts (dedicated ssisStudio lane)
 // ============================================================================

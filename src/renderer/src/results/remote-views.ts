@@ -1,6 +1,6 @@
 import type { BigQueryDryRunResult } from '../../../shared/bigquery/dry-run'
 import type { RemoteDryRun, RemoteFilter, RemoteQueryKind, RemoteSortKey, SampleMethod } from '../../../shared/bigquery/remote-view'
-import type { MessageEntry, QueryEvent, ResultColumn, ResultDescriptor, ResolvedViewFilter, VariaApi, ViewFilter, ViewSortKey } from '../../../shared/contracts'
+import type { MessageEntry, QueryEvent, QueryResult, ResultColumn, ResultDescriptor, ResolvedViewFilter, VariaApi, ViewFilter, ViewSortKey } from '../../../shared/contracts'
 import { ResultError, type DistinctList, type ResultClient, type ResultHandle, type ResultView } from './ResultClient'
 
 /**
@@ -60,6 +60,8 @@ export interface RemoteViewDeps {
   readonly newId?: () => string
   /** The query's messages (its job, rows and cost), for the tab's Messages. */
   readonly messages?: (tabId: string, messages: readonly MessageEntry[]) => void
+  /** Invoked whenever a remote query (view/distinct/sample/rerun) returns a job summary so Today's Spend records it. */
+  readonly onJobSummary?: (tabId: string, summary: QueryResult) => void
 }
 
 export class RemoteViews {
@@ -122,6 +124,7 @@ export class RemoteViews {
       const answer = await this.deps.api.remoteQuery({ queryId, resultId, generation, ...kind, ...estimate.fallback ? { fallback: true } : {} })
       if (!answer.ok) throw new ResultError((answer.code ?? 'BACKEND_ERROR') as ResultError['code'], answer.error)
       const summary = answer.value
+      this.deps.onJobSummary?.(tabId, summary)
       // A stop's lines are information (the grid kept its view); only a failure's error opens Messages as an error.
       // Given up (newer work, the tab run again or closed): its lines are not this tab's now. A Stop's are (what was billed).
       if (summary.messages.length && (!signal.aborted || signal.reason === remoteStop)) this.deps.messages?.(tabId, summary.status === 'failed' ? summary.messages : summary.messages.map(message => message.kind === 'error' ? { ...message, kind: 'info' as const } : message))

@@ -424,7 +424,11 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             combiner: combiner,
             sqlValidator: readOnlyValidator,
             providerOf: LiveProvider);
-        if (publish is not null) memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+        if (publish is not null)
+        {
+            this.bigQuery.JobSettled = summary => publish(new BigQueryJobSettledEvent("bigquery.jobSettled", summary));
+            memoryTimer = new Timer(_ => { ReportMemory(); ReportIndexMemory(wait: false); IndexChanges.Tick(); this.store.Rooms.Trim(Environment.TickCount64); }, null, 1000, 1000);
+        }
     }
 
     /// <summary>The service as the backend process runs it. Test hooks, and the budget override VARIA_RESULT_BUDGET_BYTES,

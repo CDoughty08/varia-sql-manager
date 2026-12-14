@@ -52,9 +52,10 @@ internal sealed partial class SqlService
     }
 
     /// <summary>A rerun's statement from its job (jobs.get, free): the statement that made the result (a script child's alone),
-    /// and the default dataset it ran with when that was the billing project's. Only one SELECT runs again: a script's job, or
+    /// the default dataset it ran with when that was the billing project's, and any query parameters recovered from the job
+    /// when the window came from <c>query.attach</c> without local parameters. Only one SELECT runs again: a script's job, or
     /// any other statement, is refused before anything is billed.</summary>
-    private async Task<(string Sql, string? Dataset, bool Session)> StatementAsync(RemotePlan plan, CancellationToken token)
+    private async Task<(string Sql, string? Dataset, bool Session, string? ParameterMode, IList<QueryParameter>? Parameters, List<BigQueryQueryParameterDto>? ParameterDtos)> StatementAsync(RemotePlan plan, CancellationToken token)
     {
         var window = plan.Window;
         var job = await bigQuery.GetJobAsync(window.Connection, window.Project, window.JobId, window.Location, token);
@@ -73,7 +74,15 @@ internal sealed partial class SqlService
         if (query.DefaultDataset is { DatasetId: { Length: > 0 } externalDataset, ProjectId: { } externalProject } && externalProject != window.Project)
             throw new RequestException("INVALID_PARAMS", $"This result came from default dataset {externalProject}.{externalDataset} in another project, so it cannot run again in place. Open the job's SQL in a new tab and choose a dataset.");
         var own = query.DefaultDataset is { DatasetId: { } dataset, ProjectId: var project } && (project is null || project == window.Project) && BqNames.IsDataset(dataset) ? dataset : null;
-        return (query.Query, own ?? plan.Dataset, job.Statistics?.SessionInfo?.SessionId is { Length: > 0 });
+        string? recoveredMode = null;
+        IList<QueryParameter>? recoveredParams = null;
+        List<BigQueryQueryParameterDto>? recoveredDtos = null;
+        if (plan.Parameters.Count == 0 && (window.Args.Parameters is null or { Count: 0 }))
+        {
+            if (BigQueryParameters.FromJobQuery(query) is { } recovered)
+                (recoveredDtos, recoveredMode, recoveredParams) = recovered;
+        }
+        return (query.Query, own ?? plan.Dataset, job.Statistics?.SessionInfo?.SessionId is { Length: > 0 }, recoveredMode, recoveredParams, recoveredDtos);
     }
 
     /// <summary>

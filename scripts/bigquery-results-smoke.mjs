@@ -18,7 +18,7 @@ await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-results-profile-'))
 // Stacked, so each result is found by its caption; every result windowed, whatever its size.
 await writeFile(join(profile, 'settings.json'), JSON.stringify({ version: 1, values: { 'queryResults.grid.layout': 'stacked', 'queryResults.bigQuery.residence': 'windowed' } }))
-const fake = await startBigQueryRest({ rows: 60_000, sampleRows: 400 })
+const fake = await startBigQueryRest({ rows: 60_000, sampleRows: 400, bytesBilled: 10 * 1024 * 1024 })
 const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_TEST_BIGQUERY_ENDPOINT: fake.endpoint }
 delete env.ELECTRON_RUN_AS_NODE
 delete env.VARIA_TEST_BACKEND
@@ -236,6 +236,49 @@ try {
   await expect(outputEmpty(page)).toContainText('Results were closed to free memory.')
   await page.screenshot({ path: resolve('artifacts', 'bigquery-closed.png') })
   console.log('BigQuery results checks: Close Results before the first set cancels the job and leaves hidden output hidden.')
+
+  // QOL-23: Interactive @param popover (unset blocks Execute and opens popover; binding sends parameter) & Today's Spend chip.
+  const jobsBeforeParams = fake.inserted.length
+  await editorTextbox(page).focus()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText('SELECT @region, n, s FROM t')
+  const paramsChip = page.getByRole('button', { name: /^Parameters \(1\)/ })
+  await expect(paramsChip).toBeVisible({ timeout: 20000 })
+  await expect(paramsChip).toHaveAccessibleName('Parameters (1) (1 issue)')
+  // Execute while @region is unset MUST block before sending a job and automatically open the popover!
+  await page.keyboard.press('F5')
+  const paramsDialog = page.getByRole('dialog', { name: 'BigQuery Query Parameters', exact: true })
+  await expect(paramsDialog).toBeVisible({ timeout: 20000 })
+  expect(fake.inserted.length).toBe(jobsBeforeParams)
+  const regionInput = paramsDialog.getByLabel('Value for @region', { exact: true })
+  await expect(regionInput).toHaveAttribute('aria-invalid', 'true')
+  await regionInput.fill('us-east1')
+  await expect(regionInput).not.toHaveAttribute('aria-invalid', 'true')
+  await paramsDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(paramsDialog).toHaveCount(0)
+  await editorTextbox(page).focus()
+  await page.keyboard.press('F5')
+  await expect.poll(() => fake.inserted.length, { timeout: 30000 }).toBe(jobsBeforeParams + 1)
+  expect(fake.inserted.at(-1).parameters.map(p => [p.name, p.parameterValue.value])).toEqual([['region', 'us-east1']])
+  await expect(status()).toContainText(/^Completed · /, { timeout: 30000 })
+  console.log('BigQuery results checks: unset @param blocks Execute and opens popover; bound value sends typed parameter to BigQuery.')
+
+  // Today's Spend status-bar chip opens popover showing session scope, counted jobs, and Reset Today.
+  const spendChip = page.getByRole('button', { name: /^Today's BigQuery spend:/ })
+  await expect(spendChip).toBeVisible({ timeout: 20000 })
+  await spendChip.click()
+  const spendDialog = page.getByRole('dialog', { name: "Today's BigQuery Spend", exact: true })
+  await expect(spendDialog).toBeVisible({ timeout: 10000 })
+  await expect(spendDialog).toContainText('Since Varia started today')
+  await expect(spendDialog).toContainText('On-demand estimate')
+  const resetBtn = spendDialog.getByRole('button', { name: 'Reset Today', exact: true })
+  await expect(resetBtn).toBeEnabled()
+  await resetBtn.click()
+  await expect(resetBtn).toBeDisabled()
+  await spendDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(spendDialog).toHaveCount(0)
+  console.log("BigQuery results checks: Today's Spend chip opens session popover and resets cleanly.")
+
   expect(failures).toEqual([])
   expect(fake.unanswered.filter(path => !/\/datasets\/_anon_fake\/tables\//.test(path))).toEqual([])
   console.log('BigQuery results checks passed: paging, Copy and Save over a windowed result, Load Sample… of the first rows and at random, Re-run of an expired result in place, Load into memory and the automatic residence.')

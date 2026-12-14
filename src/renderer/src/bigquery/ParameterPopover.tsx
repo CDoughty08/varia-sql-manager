@@ -60,11 +60,18 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
     : state.extracted.mode === 'named'
       ? 'Named (@param)'
       : 'Positional (?)'
+  const errorRowCount = state.rows.filter(r => r.error).length
+  const issueCount = errorRowCount > 0 ? errorRowCount : (state.globalError ? 1 : 0)
   const chipLabel = `Parameters (${state.count})`
+  const triggerAriaLabel = mixed
+    ? `${chipLabel} (mixed mode error)`
+    : state.hasErrors
+      ? `${chipLabel} (${issueCount} ${issueCount === 1 ? 'issue' : 'issues'})`
+      : chipLabel
   const chipTitle = mixed
     ? state.extracted.error
     : state.hasErrors
-      ? `Query parameters have validation errors: ${state.error}`
+      ? `Query parameters need attention (${issueCount}): ${state.error}`
       : `${state.count} BigQuery query ${state.count === 1 ? 'parameter' : 'parameters'} (${modeLabel}). Session-only in memory.`
 
   const addArrayItem = (key: string, existing: readonly string[], valueToAdd: string) => {
@@ -84,7 +91,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
       autoFocusOnKeyboard
       triggerClassName="ui-button query-bar-action bigquery-params-chip"
       triggerTitle={chipTitle}
-      triggerAriaLabel={chipLabel}
+      triggerAriaLabel={triggerAriaLabel}
       triggerDataAttributes={{
         'data-tab-id': tabId,
         'data-bq-params-mode': state.extracted.mode,
@@ -121,10 +128,18 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
         {state.rows.map(row => {
           const { binding } = row
           const draft = draftArrayItem[row.key] ?? ''
+          const errorId = row.error ? `bq-param-err-${tabId}-${row.key.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined
+          const canSetEmpty = row.unset && !binding.isArray && !binding.isNull && (binding.type === 'STRING' || binding.type === 'BYTES')
           return (
-            <div key={row.key} className="bigquery-params-row" data-invalid={row.error ? '' : undefined}>
+            <div
+              key={row.key}
+              className="bigquery-params-row"
+              data-invalid={row.error ? '' : undefined}
+              data-unset={row.unset ? '' : undefined}
+            >
               <div className="bigquery-params-row-top">
                 <code className="bigquery-params-name">{row.label}</code>
+                {row.unset && <span className="bigquery-params-unset-badge">Unset</span>}
                 <select
                   className="ui-field bigquery-params-type"
                   aria-label={`Type for ${row.label}`}
@@ -174,6 +189,8 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
                             type="text"
                             className="ui-field bigquery-params-input"
                             aria-label={`${row.label} item ${idx + 1}`}
+                            aria-invalid={row.error ? true : undefined}
+                            aria-describedby={errorId}
                             value={item}
                             placeholder={placeholderForParameterType(binding.type)}
                             onChange={e => {
@@ -202,6 +219,8 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
                       type="text"
                       className="ui-field bigquery-params-input"
                       aria-label={`Add item to ${row.label}`}
+                      aria-invalid={row.error ? true : undefined}
+                      aria-describedby={errorId}
                       value={draft}
                       placeholder={`Add ${binding.type} item (${placeholderForParameterType(binding.type)})`}
                       onChange={e => setDraftArrayItem(prev => ({ ...prev, [row.key]: e.target.value }))}
@@ -226,24 +245,46 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
                 <select
                   className="ui-field bigquery-params-input"
                   aria-label={`Value for ${row.label}`}
-                  value={binding.value.trim().toLowerCase() === 'true' ? 'true' : 'false'}
-                  onChange={e => bigQueryParameters.updateBinding(tabId, row.key, { value: e.target.value })}
+                  aria-invalid={row.error ? true : undefined}
+                  aria-describedby={errorId}
+                  value={row.unset ? '' : (binding.value.trim().toLowerCase() === 'true' ? 'true' : 'false')}
+                  onChange={e => {
+                    if (e.target.value === 'true' || e.target.value === 'false') {
+                      bigQueryParameters.updateBinding(tabId, row.key, { value: e.target.value })
+                    }
+                  }}
                 >
+                  {row.unset && <option value="" disabled>Choose true or false…</option>}
                   <option value="true">true</option>
                   <option value="false">false</option>
                 </select>
               ) : (
-                <input
-                  type="text"
-                  className="ui-field bigquery-params-input"
-                  aria-label={`Value for ${row.label}`}
-                  value={binding.value}
-                  placeholder={placeholderForParameterType(binding.type)}
-                  onChange={e => bigQueryParameters.updateBinding(tabId, row.key, { value: e.target.value })}
-                />
+                <div className="bigquery-params-value-row">
+                  <input
+                    type="text"
+                    className="ui-field bigquery-params-input"
+                    aria-label={`Value for ${row.label}`}
+                    aria-invalid={row.error ? true : undefined}
+                    aria-describedby={errorId}
+                    value={binding.value}
+                    placeholder={row.unset ? `Required (${placeholderForParameterType(binding.type)})` : placeholderForParameterType(binding.type)}
+                    onChange={e => bigQueryParameters.updateBinding(tabId, row.key, { value: e.target.value })}
+                  />
+                  {canSetEmpty && (
+                    <button
+                      type="button"
+                      className="ui-button bigquery-params-set-empty"
+                      title={`Explicitly bind ${row.label} to an empty ${binding.type} value`}
+                      aria-label={`Set empty ${binding.type} for ${row.label}`}
+                      onClick={() => bigQueryParameters.updateBinding(tabId, row.key, { value: '', set: true })}
+                    >
+                      &apos;&apos;
+                    </button>
+                  )}
+                </div>
               )}
 
-              {row.error && <div className="bigquery-params-row-error">{row.error}</div>}
+              {row.error && <div id={errorId} className="bigquery-params-row-error">{row.error}</div>}
             </div>
           )
         })}

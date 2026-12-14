@@ -112,7 +112,7 @@ import type { LongRunState } from '../shared/long-runs.ts'
 import { isBigQueryOptions } from '../shared/connections'
 import { maxClipboardText, type ApiResult, type BigQueryConnectionOptions, type ConnectionOptions, type OpenedFiles, type OpenSqlFile, type OpenSsisLaunchFile, type ProviderConnectionOptions, type QueryEvent, type QueryMultiResult, type QueryResult, type RecoveredDocument, type ReloadAnswer, type RpcMethod, type RpcMethods } from '../shared/contracts'
 import { preparePlan } from './plan-request'
-import { memoryEventSchema, memoryReport } from '../shared/ipc/port-messages'
+import { bigQueryJobSettledEventSchema, memoryEventSchema, memoryReport } from '../shared/ipc/port-messages'
 import { explorerCancelParamsSchema } from '../shared/explorer/schema.ts'
 import { scriptCancelSchema } from '../shared/scripting/schema.ts'
 import { actionCancelSchema } from '../shared/actions/schema.ts'
@@ -1259,6 +1259,11 @@ app.whenReady().then(async () => {
     onGlobalEvent: (event, generation) => {
       // An edge, not a sample: its own channel to the main window, never the results port's keep-latest memory replay.
       if (forwardIndexChanged(event, generation, { state: () => backend.state, send: changed => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:index-changed', changed) } })) return
+      if (typeof event === 'object' && event !== null && (event as { type?: unknown }).type === 'bigquery.jobSettled') {
+        const settled = bigQueryJobSettledEventSchema.safeParse(event)
+        if (settled.success && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:bigquery-job-settled', settled.data.job)
+        return
+      }
       const memory = memoryEventSchema.safeParse(event)
       if (!memory.success) return
       const { feature, report } = memoryReport(memory.data, generation)

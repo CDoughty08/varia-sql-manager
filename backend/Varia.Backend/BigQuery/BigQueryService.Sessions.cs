@@ -557,7 +557,25 @@ internal sealed partial class BigQueryService
                     var giveUp = DateTime.UtcNow + UnbornCancelLimit;
                     while (true)
                     {
-                        try { await ReadAsync(t => request.ExecuteAsync(t), limit.Token); return; }
+                        try
+                        {
+                            var response = await ReadAsync(t => request.ExecuteAsync(t), limit.Token);
+                            if (JobSettled is not null)
+                            {
+                                if (response?.Job?.Status?.State == "DONE")
+                                {
+                                    PublishJobSettled(project, location, jobId, response.Job);
+                                }
+                                else
+                                {
+                                    using var settleLimit = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
+                                    settleLimit.CancelAfter(TimeSpan.FromSeconds(30));
+                                    var done = await WaitDoneAsync(connection, project, jobId, location, settleLimit.Token);
+                                    PublishJobSettled(project, location, jobId, done);
+                                }
+                            }
+                            return;
+                        }
                         catch (GoogleApiException error) when (maybeUnborn && error.HttpStatusCode == HttpStatusCode.NotFound && DateTime.UtcNow < giveUp) { await Task.Delay(UnbornCancelPoll, limit.Token); }
                     }
                 }
@@ -609,6 +627,7 @@ internal sealed partial class BigQueryService
             }
         }
         CaptureSession(session, job, tail.Location);
+        PublishJobSettled(project, tail.Location, tail.JobId, job);
         var sawCommit = false;
         var listingComplete = true;
         if (session.Id is not null)

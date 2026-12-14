@@ -33,9 +33,9 @@ export function databaseItems(databases: readonly DatabaseInfo[], datasets = fal
 export const noDefaultDataset = '<no default dataset>'
 
 export function queryContribution(
-  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, safetyPrompts, notifications, bigQueryCost, statementPreview }:
+  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, safetyPrompts, notifications, bigQueryCost, bigQueryParameters, bigQuerySpend, statementPreview }:
     Pick<Workbench, 'commands' | 'queries' | 'documents' | 'connections' | 'targets' | 'quickInput' | 'events' | 'backend'>
-    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'safetyPrompts' | 'notifications' | 'statementPreview'>>
+    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'safetyPrompts' | 'notifications' | 'statementPreview' | 'bigQueryParameters' | 'bigQuerySpend'>>
     & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings' | 'optOutForTab' | 'tabPrompt' | 'toggleTabPrompt'>> },
   api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun' | 'classifySafety' | 'resolveStatement'>>
 ): Disposable {
@@ -213,6 +213,19 @@ export function queryContribution(
         if (!tab || !isQueryDocument(tab) || tab.multiMode || !tab.connectionId) return
         const error = await queries.resetBigQueryDefaults(tab.id)
         if (error) queries.addSessionMessage(tab.id, `The session's default project and dataset were not reset: ${error}`, 'error', true)
+      }
+    }),
+    commands.register('bigquery.openParameters', {
+      when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) === 'bigquery' },
+      run: args => {
+        const tab = targetTab(args?.tabId)
+        if (!tab || !isQueryDocument(tab) || tab.multiMode || documentProvider(tab) !== 'bigquery') return
+        bigQueryParameters?.requestOpen(tab.id)
+      }
+    }),
+    commands.register('bigquery.resetTodaySpend', {
+      run: () => {
+        bigQuerySpend?.resetToday()
       }
     }),
     commands.register('query.includeClientStatistics', {

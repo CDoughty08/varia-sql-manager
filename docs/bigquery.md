@@ -733,33 +733,40 @@ Messages).
   job past it at no charge (`COST_CAP`, which names the cap, in bytes alone under Bytes only). Varia's own session jobs
   (`COMMIT TRANSACTION` and `ABORT_SESSION`) bill nothing but still carry a 10 MiB cap, BigQuery's minimum for a billed query,
   so the cap never stands in the way of a commit.
-- **Query parameters (`@param` and `?`).** When a BigQuery query contains undeclared `@named_param` references (ignoring
-  `@@system_var`, script `DECLARE` variables, strings, comments, backtick identifiers, and legacy `table@timestamp`
-  snapshot decorators) or positional `?` placeholders, a zero-shift **`Parameters (N)`** chip appears in `QueryBar` and
-  opens a `.state-chip-popover` (`ParameterPopover`) to bind BigQuery scalar types (`STRING`, `INT64`, `FLOAT64`,
-  `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `BYTES`, `JSON`), `ARRAY<T>` item lists, and
-  `NULL` toggles with live validation. Mixing `@param` (`NAMED`) and `?` (`POSITIONAL`) in the same query is explicitly
-  blocked in both the popover and backend (`BigQueryParameters.Build`) before any dry run or job is sent. Bound values
-  are strictly session-only in memory (`BigQueryParameterService`) and are never written to Hot Exit, AutoRecover, Query
-  History, or disk. Both `bigquery.dryRun` and `query.execute` carry the typed `parameters` payload into BigQuery's
-  `parameterMode` and `queryParameters` fields; SQL Server rejects `parameters` at both main (`optionsAllow`) and backend
-  (`UNSUPPORTED_PROVIDER`).
+- **Query parameters (`@param` and `?`).** When a BigQuery query contains `@named_param` references (ignoring
+  `@@system_var`, strings, comments, backtick identifiers, and legacy `table@timestamp` snapshot decorators; GoogleSQL
+  script `DECLARE` variables are referenced bare without `@`, so `@x` is always treated as a query parameter) or
+  positional `?` placeholders, a **`Parameters (N)`** chip appears in the query bar (or open it from the Command Palette
+  with **BigQuery: Open Query Parameters**). Use the popover to bind any of the 12 BigQuery scalar types (`STRING`,
+  `INT64`, `FLOAT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `BYTES`, `JSON`),
+  `ARRAY<T>` lists, an explicit empty string (`''`), or `NULL`. Auto-discovered parameters start **Unset** and must be
+  given a value (or `NULL`/empty string) before running; Execute opens the popover instead of running with unintended
+  empty values, and mixing `@param` and `?` in the same query is blocked before any dry run or job is sent. Bound values
+  stay strictly in memory for the current session—they survive reconnects to the same project, clear when switching to a
+  different project or closing the tab, and are never written to Hot Exit, AutoRecover, Query History (failed
+  parameterized runs also omit raw BigQuery error text from Query History), or disk. Both free dry-run estimates and
+  query execution send your typed parameters, and re-running a re-attached parameterized result preserves its original
+  parameters. SQL Server tabs reject BigQuery query parameters.
 - **Free cost-hygiene hints.** With **Tools › Options › Text Editor › GoogleSQL › Show free cost-hygiene hints**
-  (`textEditor.googleSql.costHygieneHints`, on by default), Varia inspects the query against the cached Search Objects
-  index (`language.lookup`, including persisted `requirePartitionFilter` metadata on `BigQueryFactSlot` via
-  `IndexUnitCodec`'s optional `Flag.FactExtraFlags` trailing byte array without changing legacy 61-byte units or
-  `sizeof(BigQueryFactSlot) == 64`, plus `partitioning`, `clustering`, column count, and table byte size) at 0 bytes
-  billed and surfaces calm Monaco `Hint`/`Info` markers plus a summary badge in `BigQueryCostChip`'s popover for:
-  1. **Unfiltered partitioned tables** (`requirePartitionFilter = true` or partitioned table `≥ 100 MiB` missing a filter
-     on its partition column, `_PARTITIONDATE`, `_PARTITIONTIME`, or `_TABLE_SUFFIX`),
+  (`textEditor.googleSql.costHygieneHints`, on by default), Varia checks your query against the cached Search Objects
+  table metadata (partitioning, `require_partition_filter`, clustering, column count, and table size) at 0 bytes billed.
+  Hints appear as editor markers and an adjacent summary badge beside the estimate chip for:
+  1. **Unfiltered partitioned tables** (tables that require a partition filter, or partitioned tables `≥ 100 MiB` missing
+     a filter on the partition column, `_PARTITIONDATE`, `_PARTITIONTIME`, or `_TABLE_SUFFIX` in `WHERE`, `JOIN ON`,
+     `MERGE ON`/`WHEN`, or an outer `WHERE` over a CTE/subquery),
   2. **`SELECT *` on wide tables** (`≥ 15` columns and `≥ 50 MiB`, skipping `STRUCT` wildcards and paired with a 1-click
-     **Expand `SELECT *`** Quick Fix reusing `src/shared/completion/expand-star.ts`), and
-  3. **Non-leading clustering column filters** (filtering `clusterCols[1..]` while omitting `clusterCols[0]`).
-- **Today's Spend Counter.** BigQuery query tabs show a zero-shift status-bar chip (`Today: 24.6 GiB · ~$0.15`, honoring
-  **Show cost as: Bytes only**) backed by `BigQuerySpendService`. It accumulates billed bytes across the current local day
-  strictly for completed top-level jobs where `parentJobId == null` (deduplicated by `(connectionId, jobId)` so
-  multi-statement `SCRIPT` jobs are never double-counted). Clicking the chip opens a `.state-chip-popover` showing recent
-  jobs, a **Reset Today** button, and the explicit note `"On-demand estimate; $0 on slot reservations"`.
+     **Expand `SELECT *`** action), and
+  3. **Non-leading clustering column filters** (filtering a secondary clustering column without filtering the first
+     clustering column).
+- **Today's Spend Counter.** BigQuery query tabs show a clickable status-bar chip (`Today: 24.6 GiB · ~$0.15`, honoring
+  **Show cost as: Bytes only**) tracking billed bytes and on-demand estimates **since Varia started today** (resets
+  automatically at local midnight and when Varia restarts; or use **Reset Today** in the popover / **BigQuery: Reset
+  Today's Spend** in the Command Palette). It counts top-level BigQuery jobs started in this session across single-tab
+  queries, multi-server BigQuery targets, remote grid sorts/filters/value lists/samples/reruns, and cancelled, timed-out,
+  or detached jobs once BigQuery reports their final billed bytes—deduplicated by BigQuery job identity (`project`,
+  `location`, `jobId`) and excluding script child jobs so multi-statement scripts are never double-counted. Historical
+  **Job History › Open Results** views and background metadata or index queries are not counted. The popover notes
+  `"On-demand estimate ($0 on slot reservations)"`.
 
 ## Object Explorer
 

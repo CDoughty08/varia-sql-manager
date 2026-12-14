@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (672)
+## Commands (674)
 
 ### File
 
@@ -723,6 +723,8 @@ keys it uses are listed below.
 | --- | --- | --- | --- | --- | --- | --- |
 | Toggle Session Mode | `query.toggleBigQuerySessionMode` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer && !documentBusy` | — |
 | Reset Session Default Project and Dataset | `query.resetBigQuerySessionDefaults` | — | — | — | `activeDocumentIsQuery && activeDocumentConnected && !activeDocumentIsMultiServer && !queryRunning` | — |
+| Open Query Parameters | `bigquery.openParameters` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer && !documentBusy` | — |
+| Reset Today's Spend | `bigquery.resetTodaySpend` | — | — | — | Always | — |
 | Job History | `bigquery.jobHistory` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Job History |
 | Open Results | `bigquery.openJobResults` | — | — | — | `activeDocumentIsJobHistory && jobHistoryCanOpenResults` | BigQuery Job History context menu › Open Results |
 | Re-attach | `bigquery.reattachJob` | — | — | — | `activeDocumentIsJobHistory && jobHistoryCanReattach` | BigQuery Job History context menu › Re-attach |
