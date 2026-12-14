@@ -195,7 +195,7 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
     model.pushEditOperations([], [expandEdit.textEdit])
     expect(model.getValue()).toBe('SELECT OrderId, Total FROM dbo.Orders o')
 
-    // 2. Normalize AS Aliases (with sub-statement selection inside SELECT list — verifies H4 + real T-SQL AST formatter!)
+    // 2. Normalize AS Aliases (with sub-statement selection inside SELECT list — verifies H4 + exact byte-for-byte Layout-OFF preservation!)
     const list2 = await service.provideCodeActions(
       model as never,
       { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 15 },
@@ -205,7 +205,36 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
     const normAction = list2.actions.find(a => a.command?.id === quickFixNormalizeAsCommand)!
     const normOutcome = await service.runNormalizeAs(normAction.command!.arguments![0] as never)
     expect(normOutcome).toBe('applied')
-    expect(model.getValue()).toContain('FROM dbo.Orders AS o')
+    expect(model.getValue()).toBe('SELECT OrderId, Total FROM dbo.Orders AS o')
+
+    // 2b. Custom multi-line indentation/spacing preserved byte-for-byte on T-SQL Normalize AS Aliases!
+    const customTsql = 'SELECT   OrderId   oid,\n    Total   amt\n      FROM   dbo.Orders   o'
+    model.setValueForTest(customTsql)
+    const list2b = await service.provideCodeActions(
+      model as never,
+      { startLineNumber: 1, startColumn: 10, endLineNumber: 1, endColumn: 10 },
+      {} as never,
+      dummyToken as never
+    )
+    const norm2b = list2b.actions.find(a => a.command?.id === quickFixNormalizeAsCommand)!
+    expect(await service.runNormalizeAs(norm2b.command!.arguments![0] as never)).toBe('applied')
+    expect(model.getValue()).toBe('SELECT   OrderId   AS oid,\n    Total   AS amt\n      FROM   dbo.Orders   AS o')
+
+    // 2c. R2 H2: `SELECT 1\nWITH cte AS (SELECT 1 AS a) SELECT a FROM cte` is NOT mutated by semicolonWith leak!
+    const cteWithSql = 'SELECT 1\nWITH cte AS (SELECT 1 AS a) SELECT a FROM cte'
+    model.setValueForTest(cteWithSql)
+    const list2c = await service.provideCodeActions(
+      model as never,
+      { startLineNumber: 2, startColumn: 5, endLineNumber: 2, endColumn: 5 },
+      {} as never,
+      dummyToken as never
+    )
+    const norm2c = list2c.actions.find(a => a.command?.id === quickFixNormalizeAsCommand)!
+    expect(await service.runNormalizeAs(norm2c.command!.arguments![0] as never)).toBe('unchanged')
+    expect(model.getValue()).toBe(cteWithSql)
+
+    // Restore single-line query for Qualify Unqualified Columns check
+    model.setValueForTest('SELECT OrderId, Total FROM dbo.Orders AS o')
 
     // 3. Qualify Unqualified Columns without a live DB catalog -> 0 rewrite edits -> MUST NOT clobber layout!
     const beforeQualify = model.getValue()
@@ -274,7 +303,7 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
     model.pushEditOperations([], [expandEdit.textEdit])
     expect(model.getValue()).toBe('SELECT id, total FROM sales.orders o')
 
-    // 2. Normalize AS Aliases with sub-statement selection (H4) -> adds `AS o` while preserving single-line layout!
+    // 2. Normalize AS Aliases with sub-statement selection (H4) -> adds `AS o` while preserving single-line layout byte-for-byte!
     const list2 = await service.provideCodeActions(
       model as never,
       { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 10 },
@@ -285,6 +314,22 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
     const normOutcome = await service.runNormalizeAs(normAction.command!.arguments![0] as never)
     expect(normOutcome).toBe('applied')
     expect(model.getValue()).toBe('SELECT id, total FROM sales.orders AS o')
+
+    // 2b. Custom multi-line indentation/spacing preserved byte-for-byte on BigQuery Normalize AS Aliases!
+    const customBq = 'SELECT   id   oid,\n    total   amt\n      FROM   sales.orders   o'
+    model.setValueForTest(customBq)
+    const list2b = await service.provideCodeActions(
+      model as never,
+      { startLineNumber: 1, startColumn: 10, endLineNumber: 1, endColumn: 10 },
+      {} as never,
+      dummyToken as never
+    )
+    const norm2b = list2b.actions.find(a => a.command?.id === quickFixNormalizeAsCommand)!
+    expect(await service.runNormalizeAs(norm2b.command!.arguments![0] as never)).toBe('applied')
+    expect(model.getValue()).toBe('SELECT   id   AS oid,\n    total   AS amt\n      FROM   sales.orders   AS o')
+
+    // Restore single-line query for Qualify check
+    model.setValueForTest('SELECT id, total FROM sales.orders AS o')
 
     // 3. Qualify Unqualified Columns without catalog metadata -> 0 rewrite edits -> leaves single-line SQL untouched!
     const beforeQualify = model.getValue()

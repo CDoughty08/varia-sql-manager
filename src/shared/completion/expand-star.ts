@@ -152,6 +152,7 @@ export type ExpandStarStatus =
   | 'disconnected'
   | 'indexUnavailable'
   | 'indexStale'
+  | 'truncated'
   | 'unresolvedSource'
   | 'structWildcard'
   | 'noColumns'
@@ -302,9 +303,29 @@ const FROM_CLAUSE_END = new Set([
 const TSQL_STMT_BOUNDARIES = new Set([
   'END', 'ELSE', 'IF', 'BEGIN', 'RETURN', 'DECLARE', 'EXEC', 'EXECUTE', 'PRINT',
   'UPDATE', 'DELETE', 'INSERT', 'MERGE', 'WITH', 'WHILE', 'CREATE', 'ALTER', 'DROP',
-  'TRY', 'CATCH', 'THROW', 'COMMIT', 'ROLLBACK', 'WAITFOR', 'RAISERROR', 'SET', 'USE',
+  'THROW', 'COMMIT', 'ROLLBACK', 'WAITFOR', 'RAISERROR', 'SET', 'USE',
   'BREAK', 'CONTINUE'
 ])
+
+const THROW_IDENT_FOLLOWERS = new Set([
+  'FROM', 'AS', 'ON', 'JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL', 'CROSS', 'WHERE', 'GROUP', 'ORDER', 'HAVING'
+])
+
+function isTsqlStmtBoundary(tokens: readonly NormToken[], idx: number, end: number): boolean {
+  const tok = tokens[idx]
+  if (tok.kind !== 'word' || !TSQL_STMT_BOUNDARIES.has(tok.upper)) return false
+  if (isWithTableHint(tokens, idx, end)) return false
+  // Never treat a token as a statement boundary when used as a qualified member or explicit alias (e.g. `dbo.Throw`, `AS Throw`).
+  if (idx > 0 && (isPunct(tokens[idx - 1], '.') || isWord(tokens[idx - 1], 'AS'))) return false
+  if (tok.upper === 'THROW') {
+    if (idx > 0 && isWord(tokens[idx - 1], 'FROM', 'JOIN')) return false
+    const next = idx + 1 < end ? tokens[idx + 1] : undefined
+    if (next && (isPunct(next, ',', '=', '.', ')') || (next.kind === 'word' && THROW_IDENT_FOLLOWERS.has(next.upper)))) {
+      return false
+    }
+  }
+  return true
+}
 
 const TSQL_TABLE_HINT_WORDS = new Set([
   'NOLOCK', 'READUNCOMMITTED', 'UPDLOCK', 'HOLDLOCK', 'ROWLOCK', 'TABLOCK', 'TABLOCKX',
@@ -366,7 +387,7 @@ function isSelectListEnd(tokens: readonly NormToken[], idx: number, end: number,
   const tok = tokens[idx]
   if (tok.kind !== 'word') return false
   if (SELECT_LIST_END.has(tok.upper)) return true
-  if (dialect === 'sqlserver' && (TSQL_STMT_BOUNDARIES.has(tok.upper) || tok.upper === 'SELECT')) return true
+  if (dialect === 'sqlserver' && (isTsqlStmtBoundary(tokens, idx, end) || tok.upper === 'SELECT')) return true
   return false
 }
 
@@ -377,7 +398,7 @@ function isFromClauseEnd(tokens: readonly NormToken[], idx: number, end: number,
   const tok = tokens[idx]
   if (tok.kind !== 'word') return false
   if (FROM_CLAUSE_END.has(tok.upper)) return true
-  if (dialect === 'sqlserver' && TSQL_STMT_BOUNDARIES.has(tok.upper) && !isWithTableHint(tokens, idx, end)) return true
+  if (dialect === 'sqlserver' && isTsqlStmtBoundary(tokens, idx, end)) return true
   return false
 }
 
@@ -389,7 +410,7 @@ function isBlockEnd(tokens: readonly NormToken[], idx: number, end: number, dial
   if (SET_OP_WORDS.has(tok.upper)) return true
   if (dialect === 'sqlserver') {
     if (tok.upper === 'SELECT') return true
-    if (TSQL_STMT_BOUNDARIES.has(tok.upper) && !isWithTableHint(tokens, idx, end)) return true
+    if (isTsqlStmtBoundary(tokens, idx, end)) return true
   }
   return false
 }
@@ -572,6 +593,9 @@ function skipTemporalExpr(tokens: readonly NormToken[], at: number, end: number,
       if (i < end && isPunct(tokens[i], '(')) {
         const close = match[i]
         i = close >= 0 && close < end ? close + 1 : end
+      } else if (i < end && tokens[i].kind === 'string') {
+        // Typed temporal literal (e.g. BigQuery `TIMESTAMP '2026-01-01 00:00:00 UTC'`, `DATETIME '...'`, `DATE '...'`).
+        i++
       }
       return true
     }
@@ -1828,7 +1852,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
 
   if (unresolved.length > 0) {
     return {
-      status: anyLoading ? 'indexUnavailable' : 'unresolvedSource',
+      status: anyLoading ? 'indexUnavailable' : anyTruncated ? 'truncated' : 'unresolvedSource',
       target,
       columnCount: 0,
       maxColumns,

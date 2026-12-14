@@ -473,14 +473,14 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     })
 
     const cut = await expandStarAtOffset('SELECT * FROM dbo.CutTable', 7, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
-    expect(cut.status).toBe('unresolvedSource')
+    expect(cut.status).toBe('truncated')
     expect(cut.message).toMatch(/incomplete or truncated/i)
 
     const undetailed = await expandStarAtOffset('SELECT * FROM dbo.UndetailedTable', 7, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
     expect(undetailed.status).toBe('indexUnavailable')
 
     const truncCols = await expandStarAtOffset('SELECT * FROM dbo.TruncatedCols', 7, { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
-    expect(truncCols.status).toBe('unresolvedSource')
+    expect(truncCols.status).toBe('truncated')
     expect(truncCols.message).toMatch(/incomplete or truncated/i)
 
     // SQL Server answer truncated after columns (on trailing keys/indexes) still has all columns and expands cleanly.
@@ -489,7 +489,7 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     expect(truncKeys.replacement).toBe('Id, Name')
 
     const bqTrunc = await expandStarAtOffset('SELECT * FROM sales.bq_trunc', 7, { dialect: 'bigquery', defaults: { project: 'my-proj', dataset: 'sales' }, lookup })
-    expect(bqTrunc.status).toBe('unresolvedSource')
+    expect(bqTrunc.status).toBe('truncated')
     expect(bqTrunc.message).toMatch(/incomplete or truncated/i)
   })
 
@@ -545,6 +545,39 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     const bqTempRes = await expandStarAtOffset(bqTemporal, bqTemporal.indexOf('*'), { dialect: 'bigquery', defaults: { project: 'my-proj', dataset: 'sales' }, lookup })
     expect(bqTempRes.status).toBe('ok')
     expect(bqTempRes.replacement).toBe('o.id, o.cid, c.cid, c.cname')
+
+    // R2 M3: BigQuery `FOR SYSTEM_TIME AS OF TIMESTAMP '...'` typed literal preserves trailing alias and JOINs.
+    const bqTypedLiteral = "SELECT * FROM sales.orders FOR SYSTEM_TIME AS OF TIMESTAMP '2026-01-01 00:00:00 UTC' o JOIN sales.customers c ON o.cid = c.cid"
+    const bqTypedRes = await expandStarAtOffset(bqTypedLiteral, bqTypedLiteral.indexOf('*'), { dialect: 'bigquery', defaults: { project: 'my-proj', dataset: 'sales' }, lookup })
+    expect(bqTypedRes.status).toBe('ok')
+    expect(bqTypedRes.replacement).toBe('o.id, o.cid, c.cid, c.cname')
+  })
+
+  it('R2 M4: does not misclassify Throw/Try/Catch identifiers as T-SQL statement boundaries', async () => {
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.Orders': makeAnswer(['AppData', 'dbo', 'Orders'], [sqlCol('OrderId'), sqlCol('Throw')]),
+      'AppData.dbo.Throw': makeAnswer(['AppData', 'dbo', 'Throw'], [sqlCol('ThrowId'), sqlCol('Try'), sqlCol('Catch')])
+    })
+
+    const colThrow = 'SELECT Throw, * FROM dbo.Orders'
+    const res1 = await expandStarAtOffset(colThrow, colThrow.indexOf('*'), { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(res1.status).toBe('ok')
+    expect(res1.replacement).toBe('OrderId, Throw')
+
+    const tblThrow = 'SELECT * FROM dbo.Throw'
+    const res2 = await expandStarAtOffset(tblThrow, tblThrow.indexOf('*'), { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(res2.status).toBe('ok')
+    expect(res2.replacement).toBe('ThrowId, Try, Catch')
+
+    const aliasThrow = 'SELECT Throw.* FROM dbo.Orders AS Throw'
+    const res3 = await expandStarAtOffset(aliasThrow, aliasThrow.indexOf('*'), { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(res3.status).toBe('ok')
+    expect(res3.replacement).toBe('Throw.OrderId, Throw.Throw')
+
+    const tryCatchCols = 'SELECT Try, Catch, * FROM dbo.Throw'
+    const res4 = await expandStarAtOffset(tryCatchCols, tryCatchCols.indexOf('*'), { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(res4.status).toBe('ok')
+    expect(res4.replacement).toBe('ThrowId, Try, Catch')
   })
 
   it('M1/M2/M3: handles BigQuery REPLACE comments, pipe syntax |>, and DDL-prefixed WITH CTEs', async () => {
@@ -1245,7 +1278,9 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(capturedParams[0]).toMatchObject({
       database: 'SalesDb',
       range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 40 },
-      options: { qualifyColumns: 'qualify', colLayout: 'preserve', clauseAlign: 'preserve', maxLineWidthMode: 'off' }
+      enabledClasses: { layout: false, casing: false, normalize: false, rewrite: true },
+      options: { qualifyColumns: 'qualify', qualifySingleTableExempt: false },
+      behavior: { insertFinalNewline: false, trimTrailingWhitespace: false }
     })
 
     const normOutcome = await setup.service.runNormalizeAs({ uri: setup.model.uri.toString(), version: 1, range: subSelection })
@@ -1255,9 +1290,55 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(capturedParams[1]).toMatchObject({
       database: 'SalesDb',
       range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 40 },
-      options: { tableAliasAs: 'always', colAliasAs: 'always', colLayout: 'preserve', clauseAlign: 'preserve' }
+      enabledClasses: { layout: false, casing: false, normalize: true, rewrite: false },
+      options: { tableAliasAs: 'always', colAliasAs: 'always' },
+      behavior: { insertFinalNewline: false, trimTrailingWhitespace: false }
     })
     setup.service.dispose()
+
+    // R2 L1: selecting leading indentation on an indented statement still expands cleanly to primaryRange.
+    const indentedCaptured: FormatSqlParams[] = []
+    const indentSetup = setupService({
+      text: 'BEGIN\n    SELECT OrderId FROM dbo.Orders o\nEND',
+      resolveStatement: async () => ({
+        ok: true,
+        value: {
+          dialect: 'sqlserver',
+          found: true,
+          primaryRange: { startLine: 2, startColumn: 5, endLine: 2, endColumn: 39 },
+          preambleRanges: [],
+          effectiveSql: 'SELECT OrderId FROM dbo.Orders o',
+          lineMap: [{ effectiveStartLine: 1, sourceStartLine: 2, lineCount: 1, sourceStartColumn: 5 }],
+          summary: 'Lines 2–2',
+          notes: []
+        }
+      }),
+      formatSql: async params => {
+        indentedCaptured.push(params)
+        return {
+          ok: true,
+          value: {
+            dialect: 'sqlserver',
+            formattedSql: params.sql,
+            changed: false,
+            wouldChange: false,
+            aborted: false,
+            report: {
+              verified: true, idempotent: true, changed: false, wouldChange: false, lintOnly: false, aborted: false,
+              linesOverWidth: 0, changedTokensByClass: { layout: 0, casing: 0, normalize: 0, rewrite: 0 },
+              inactiveRules: [], conflicts: [], skippedSpans: [], ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+            }
+          }
+        }
+      }
+    })
+    await indentSetup.service.runNormalizeAs({
+      uri: indentSetup.model.uri.toString(),
+      version: 1,
+      range: { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 19 }
+    })
+    expect(indentedCaptured[0]?.range).toEqual({ startLine: 2, startColumn: 5, endLine: 2, endColumn: 39 })
+    indentSetup.service.dispose()
   })
 
   it('M5/M6/L1/L3/L4: cleans up modelDisposables, guards async context races & non-query models, omits STRUCT.* advisory, caches star scans, and clears cache on evicted', async () => {
@@ -1390,5 +1471,60 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     listener({ connectionId: 'c1', generation: 2, reason: 'evicted', truncated: true, targets: [] })
     expect(clearSpy).toHaveBeenCalledWith('c1')
     sub.dispose()
+
+    // R2 L3: Editable Peek/Job-Step model does NOT attach a documentId to advisory Refresh IntelliSense button.
+    const jobStepModel = createFakeModel('SELECT * FROM dbo.Missing', 'sql', 'varia-sql://job-step/1')
+    registerSqlModel(jobStepModel, { documentId: 'job-step-1', connectionId: '11111111-1111-4111-8111-111111111111', database: 'AppData', editable: true })
+    const jobStepToasts: any[] = []
+    const jobStepService = new SqlQuickFixService({
+      monaco: {
+        languages: { registerCodeActionProvider: () => ({ dispose: () => {} }) },
+        editor: {
+          EditorOption: { readOnly: 94 },
+          getEditors: () => [],
+          getModels: () => [jobStepModel] as never,
+          registerCommand: () => ({ dispose: () => {} })
+        }
+      } as never,
+      api: {
+        languageLookup: vi.fn(async () => ({ ok: true as const, value: { index: 'ready' as const, answers: [{ state: 'absent' as const, path: ['AppData', 'dbo', 'Missing'], items: [], truncated: false }] } }))
+      } as never,
+      documents: { get: () => undefined, getModel: () => undefined, languageContext: () => undefined },
+      connections: {
+        get: (id: string) => ({ id, generation: 1, providerId: 'sqlserver', server: 'localhost', status: 'connected' } as never),
+        isLive: () => true,
+        subscribe: () => () => {}
+      },
+      notify: t => jobStepToasts.push(t),
+      refreshIntelliSense: vi.fn(async () => true)
+    })
+    const jobList = await jobStepService.provideCodeActions(
+      jobStepModel as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
+      {} as never,
+      token as never
+    )
+    jobStepService.runExpandStarAdvisory(jobList.actions[0].command!.arguments![0] as never)
+    expect(jobStepToasts[0]?.actions).toBeUndefined()
+    unregisterSqlModel(jobStepModel)
+    jobStepService.dispose()
+
+    // R2 L4: Truncated column list surfaces dedicated `(column list truncated)` title without rewriting to `indexStale`.
+    const truncSetup = setupService({
+      indexStatus: { state: 'ready', stale: 3 },
+      tables: {
+        'AppData.dbo.Orders': makeAnswer(['AppData', 'dbo', 'Orders'], [sqlCol('Id')], {
+          object: { name: 'Orders', kind: 'table', detailed: true, columnsCut: true }
+        })
+      }
+    })
+    const truncList = await truncSetup.service.provideCodeActions(
+      truncSetup.model as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
+      {} as never,
+      token as never
+    )
+    expect(truncList.actions[0].title).toBe('Expand SELECT * (column list truncated)')
+    truncSetup.service.dispose()
   })
 })

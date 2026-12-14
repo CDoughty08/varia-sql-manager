@@ -108,64 +108,8 @@ interface FormatStatementArgs {
 
 const lookupInFlightCap = 4
 
-/** Layout-preserving style overrides so targeted Quick Fixes do not reflow unrelated whitespace/linebreaks. */
-const preserveLayoutOverrides: SqlFormatStyleOverrides = {
-  maxLineWidthMode: 'off',
-  indentStyle: 'preserve',
-  shortStatementInline: 'preserve',
-  preserveSelectBlankLines: true,
-  clauseAlign: 'preserve',
-  alignAs: false,
-  alignEquals: false,
-  alignOnEquals: false,
-  alignDdl: false,
-  alignCaseThen: false,
-  alignTrailComments: false,
-  colLayout: 'preserve',
-  cteColLayout: 'preserve',
-  commaPos: 'preserve',
-  nlAfterSelect: false,
-  indentJoin: false,
-  nlBeforeOn: 'preserve',
-  shortOnInline: false,
-  onPredicateLayout: 'preserve',
-  applyLayout: 'preserve',
-  subqueryParenStyle: 'preserve',
-  boolPos: 'preserve',
-  andBreakPolicy: 'preserve',
-  orBreakPolicy: 'preserve',
-  parenOrLayout: 'preserve',
-  indentBool: false,
-  shortWhereInline: false,
-  opSpacing: 'preserve',
-  commaSpacing: 'preserve',
-  betweenInline: 'preserve',
-  inListLayout: 'preserve',
-  windowLayout: 'preserve',
-  groupOrderLayout: 'preserve',
-  inlineShortCase: false,
-  insertColLayout: 'preserve',
-  insertValuesLayout: 'preserve',
-  updateSetLayout: 'preserve',
-  ddlConstraintLayout: 'preserve',
-  mergeLayout: 'preserve',
-  parenSpace: 'preserve',
-  fnParenSpace: 'preserve',
-  kwBeforeParenSpace: 'preserve',
-  tsqlOptionClauseLayout: 'preserve',
-  tsqlProcParamAlign: false,
-  bqPipeLayout: 'preserve',
-  bqPipeIndent: false,
-  bqStructLayout: 'preserve',
-  bqDdlOptionsLayout: 'preserve',
-  bqExceptLayout: 'preserve',
-  bqUnnestOffsetLayout: 'preserve',
-  commentWrapAtWidth: false
-}
-
-/** Style overrides that qualify unqualified columns while preserving layout and other rewrite rules. */
+/** Style overrides that qualify unqualified columns in-place (Layout OFF preserves whitespace verbatim). */
 const qualifyColumnsOverrides: SqlFormatStyleOverrides = {
-  ...preserveLayoutOverrides,
   qualifyColumns: 'qualify',
   qualifySingleTableExempt: false,
   autoGenAliases: 'preserve',
@@ -176,9 +120,8 @@ const qualifyColumnsOverrides: SqlFormatStyleOverrides = {
   qualifyAnchor: 'preserve'
 }
 
-/** Style overrides that normalize only `AS` aliases while preserving layout and other normalization rules. */
+/** Style overrides that normalize only `AS` aliases in-place (Layout OFF preserves whitespace and `semicolonWith` verbatim). */
 const normalizeAsOverrides: SqlFormatStyleOverrides = {
-  ...preserveLayoutOverrides,
   tableAliasAs: 'always',
   colAliasAs: 'always',
   joinInner: 'preserve',
@@ -200,6 +143,39 @@ const normalizeAsOverrides: SqlFormatStyleOverrides = {
   bqTypeAliases: 'preserve',
   normCommentSpace: false,
   commentStyle: 'preserve'
+}
+
+function lineColToOffset(text: string, lineNumber: number, column: number): number {
+  let line = 1
+  let i = 0
+  while (line < lineNumber && i < text.length) {
+    if (text.charCodeAt(i) === 10) line++
+    i++
+  }
+  return Math.min(text.length, i + Math.max(0, column - 1))
+}
+
+function offsetToLineCol(text: string, offset: number): { readonly line: number; readonly column: number } {
+  const clamped = Math.max(0, Math.min(offset, text.length))
+  let line = 1
+  let lastNl = -1
+  for (let i = 0; i < clamped; i++) {
+    if (text.charCodeAt(i) === 10) { line++; lastNl = i }
+  }
+  return { line, column: clamped - lastNl }
+}
+
+/** Trims leading/trailing whitespace from a selection so selecting leading indent still matches the enclosing statement. */
+function trimSelectionWhitespace(sql: string, selection: PlainRange): PlainRange {
+  let startOff = lineColToOffset(sql, selection.startLineNumber, selection.startColumn)
+  let endOff = lineColToOffset(sql, selection.endLineNumber, selection.endColumn)
+  if (endOff < startOff) [startOff, endOff] = [endOff, startOff]
+  while (startOff < endOff && /\s/.test(sql[startOff])) startOff++
+  while (endOff > startOff && /\s/.test(sql[endOff - 1])) endOff--
+  if (startOff === endOff) return selection
+  const start = offsetToLineCol(sql, startOff)
+  const end = offsetToLineCol(sql, endOff)
+  return { startLineNumber: start.line, startColumn: start.column, endLineNumber: end.line, endColumn: end.column }
 }
 
 function compareLineCol(lineA: number, colA: number, lineB: number, colB: number): number {
@@ -243,6 +219,7 @@ function advisoryTitle(target: StarTarget, status: ExpandStarStatus): string {
   switch (status) {
     case 'disconnected': return `Expand ${subject} (connect to expand)`
     case 'indexStale': return `Expand ${subject} (index stale — refresh)`
+    case 'truncated': return `Expand ${subject} (column list truncated)`
     default: return `Expand ${subject} (columns not indexed)`
   }
 }
@@ -489,6 +466,7 @@ export class SqlQuickFixService implements Disposable {
         expanded.status === 'disconnected'
         || expanded.status === 'indexStale'
         || expanded.status === 'indexUnavailable'
+        || expanded.status === 'truncated'
         || expanded.status === 'unresolvedSource'
       ) {
         const advisoryStatus: ExpandStarStatus = expanded.status === 'unresolvedSource' && targetCtx.hasStaleUnits
@@ -502,7 +480,7 @@ export class SqlQuickFixService implements Disposable {
         const args: ExpandStarAdvisoryArgs = {
           message,
           documentId: targetCtx.documentId,
-          canRefresh: !!targetCtx.connectionId && expanded.status !== 'disconnected'
+          canRefresh: !!targetCtx.connectionId && expanded.status !== 'disconnected' && expanded.status !== 'truncated'
         }
         actions.push({
           title,
@@ -636,8 +614,9 @@ export class SqlQuickFixService implements Disposable {
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
       ...activeDatabase ? { database: activeDatabase } : {},
       ...formatRange ? { range: formatRange } : {},
-      enabledClasses: { layout: true, casing: false, normalize: false, rewrite: true },
+      enabledClasses: { layout: false, casing: false, normalize: false, rewrite: true },
       options: qualifyColumnsOverrides,
+      behavior: { insertFinalNewline: false, trimTrailingWhitespace: false },
       ...editorOpts
     }).catch(() => undefined)
 
@@ -697,8 +676,9 @@ export class SqlQuickFixService implements Disposable {
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
       ...activeDatabase ? { database: activeDatabase } : {},
       ...formatRange ? { range: formatRange } : {},
-      enabledClasses: { layout: true, casing: false, normalize: true, rewrite: false },
+      enabledClasses: { layout: false, casing: false, normalize: true, rewrite: false },
       options: normalizeAsOverrides,
+      behavior: { insertFinalNewline: false, trimTrailingWhitespace: false },
       ...editorOpts
     }).catch(() => undefined)
 
@@ -807,10 +787,11 @@ export class SqlQuickFixService implements Disposable {
   ): Promise<FormatSqlRange | undefined> {
     const nonEmpty = isRangeNonEmpty(selection)
     if (!this.deps.api.resolveStatement) return nonEmpty ? toFormatRange(selection) : undefined
+    const trimmed = nonEmpty ? trimSelectionWhitespace(sql, selection) : selection
     const resolved = await this.deps.api.resolveStatement({
       sql,
-      line: selection.startLineNumber,
-      column: selection.startColumn,
+      line: trimmed.startLineNumber,
+      column: trimmed.startColumn,
       dialect: targetCtx.dialect,
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
       includeBatchSetPreamble: false
@@ -821,9 +802,9 @@ export class SqlQuickFixService implements Disposable {
     const r = resolved.value.primaryRange
     const primary: FormatSqlRange = { startLine: r.startLine, startColumn: r.startColumn, endLine: r.endLine, endColumn: r.endColumn }
     if (!nonEmpty) return primary
-    // Expand sub-statement selections to the enclosing statement so AST qualification and AS normalization work cleanly.
-    const startsInside = compareLineCol(primary.startLine, primary.startColumn, selection.startLineNumber, selection.startColumn) <= 0
-    const endsInside = compareLineCol(selection.endLineNumber, selection.endColumn, primary.endLine, primary.endColumn) <= 0
+    // Expand sub-statement selections (even with leading/trailing whitespace) to the enclosing statement.
+    const startsInside = compareLineCol(primary.startLine, primary.startColumn, trimmed.startLineNumber, trimmed.startColumn) <= 0
+    const endsInside = compareLineCol(trimmed.endLineNumber, trimmed.endColumn, primary.endLine, primary.endColumn) <= 0
     if (startsInside && endsInside) return primary
     return toFormatRange(selection)
   }
@@ -867,8 +848,9 @@ export class SqlQuickFixService implements Disposable {
     const peek = peekModelContext(model)
     if (!langCtx && !peek?.editable) return undefined
 
-    const documentId = langCtx?.documentId ?? peek?.documentId
-    const doc = langCtx?.documentId ? this.deps.documents.get(langCtx.documentId) : undefined
+    // Only query document tabs support Refresh IntelliSense (editable Peek/Job-Step models have no document tab).
+    const documentId = langCtx?.documentId
+    const doc = documentId ? this.deps.documents.get(documentId) : undefined
     const rawConnectionId = langCtx?.connectionId
       ?? (doc && isQueryDocument(doc) && !doc.multiMode ? doc.connectionId : undefined)
       ?? peek?.connectionId

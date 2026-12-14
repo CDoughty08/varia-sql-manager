@@ -811,7 +811,10 @@ export const formatSqlRequestSchema = z.object({
   sql: z.string().max(1_000_000, 'SQL script is too large to format (maximum 1,000,000 characters).'),
   dialect: z.enum(['sqlserver', 'bigquery']).optional(),
   connectionId: z.uuid().optional(),
-  database: z.string().min(1).max(1024).refine(value => !/[\p{Cc}\p{Cf}]/u.test(value), 'Database or dataset name cannot contain control characters.').optional(),
+  database: z.string().min(1).max(1024).refine(
+    value => value.trim().length > 0 && !/[\p{Cc}\p{Cf}]/u.test(value),
+    'Database or dataset name cannot be blank or contain control characters.'
+  ).optional(),
   range: formatSqlRangeSchema.optional(),
   enabledClasses: enabledStyleClassesSchema.optional(),
   options: sqlFormatStyleOverridesSchema.optional(),

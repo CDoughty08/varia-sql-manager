@@ -813,6 +813,68 @@ internal sealed class SqlFormatService
             formattedMasked = tokenPass.Text;
             declaredEdits.AddRange(tokenPass.DeclaredEdits);
             casingCount = tokenPass.CasingChanges;
+
+            // T-SQL Layout-OFF targeted AST in-place pass: applies `colAliasAs`, `tableAliasAs`, and `qualifyColumns`
+            // directly on original token offsets without modifying any whitespace, indentation, linebreaks, or `semicolonWith`.
+            if (astFormatter is TsqlFormatter tsqlFmt && !classes.Layout)
+            {
+                var needsInPlaceTsqlAst =
+                    (classes.Normalize && (
+                        (options.ColAliasAs != "preserve" && options.ColAliasStyle != "equalsLeft" && !effectiveDisabledRules.Contains("colAliasAs"))
+                        || (options.TableAliasAs != "preserve" && !effectiveDisabledRules.Contains("tableAliasAs"))))
+                    || (classes.Rewrite && options.QualifyColumns == "qualify" && !effectiveDisabledRules.Contains("qualifyColumns"));
+                if (needsInPlaceTsqlAst)
+                {
+                    var initialCatalogInvalidatedByUse = catalog is not null
+                        && !string.IsNullOrEmpty(boundary.InitialUseDatabase)
+                        && !string.Equals(boundary.InitialUseDatabase, catalog.DatabaseName, StringComparison.OrdinalIgnoreCase);
+                    var inPlaceAst = tsqlFmt.ApplyInPlaceAstEdits(
+                        formattedMasked,
+                        mask.Prefix,
+                        options,
+                        classes,
+                        behavior,
+                        effectiveDisabledRules,
+                        catalog,
+                        boundary.InitialQuotedIdentifiers,
+                        initialCatalogInvalidatedByUse,
+                        cancellationToken);
+                    hadParseErrors = hadParseErrors || inPlaceAst.HadParseErrors || inPlaceAst.SkippedSpans.Any(s => s.Kind == "parseError");
+                    if (inPlaceAst.Aborted)
+                    {
+                        return new SinglePassOutput(
+                            slice,
+                            Aborted: true,
+                            AbortReason: inPlaceAst.AbortReason ?? "Formatting aborted.",
+                            declaredEdits,
+                            0,
+                            conflicts,
+                            skippedSpans,
+                            ambiguous,
+                            mask.DirectivesSeen,
+                            mask.ProfileOverrideDirective,
+                            mask.ProtectedSpans,
+                            mask.Entries.Count,
+                            HadParseErrors: hadParseErrors,
+                            ExtraInactiveRules: extraInactive);
+                    }
+                    conflicts.AddRange(inPlaceAst.Conflicts);
+                    if (inPlaceAst.InactiveRules is { Count: > 0 })
+                        extraInactive.AddRange(inPlaceAst.InactiveRules);
+                    if (boundary.LineOffset > 0)
+                    {
+                        foreach (var span in inPlaceAst.SkippedSpans)
+                            skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
+                    }
+                    else
+                    {
+                        skippedSpans.AddRange(inPlaceAst.SkippedSpans);
+                    }
+                    ambiguous.AddRange(inPlaceAst.AmbiguousColumns);
+                    declaredEdits.AddRange(inPlaceAst.DeclaredEdits);
+                    formattedMasked = inPlaceAst.FormattedSql;
+                }
+            }
         }
 
         var restored = SqlFormatSentinels.Restore(formattedMasked, mask, cancellationToken);

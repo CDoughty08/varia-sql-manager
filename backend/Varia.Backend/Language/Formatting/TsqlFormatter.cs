@@ -90,6 +90,553 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             cancellationToken);
     }
 
+    /// <summary>
+    /// Targeted Layout-OFF AST in-place pass for T-SQL: applies <c>colAliasAs</c>, <c>tableAliasAs</c>,
+    /// and <c>qualifyColumns</c> directly at original token offsets without mutating any whitespace,
+    /// indentation, linebreaks, comments, or <c>semicolonWith</c>.
+    /// </summary>
+    internal DialectFormatOutput ApplyInPlaceAstEdits(
+        string maskedSql,
+        string sentinelPrefix,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses enabledClasses,
+        FormatBehaviorOptions behavior,
+        IReadOnlySet<string> disabledRules,
+        SqlFormatCatalogMetadata? metadata,
+        QuotedIdentifierState initialQuotedIdentifiers,
+        bool initialCatalogInvalidatedByUse,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(maskedSql))
+            return new DialectFormatOutput(maskedSql, [], [], [], [], HadParseErrors: false);
+
+        return TsqlScopeReader.RunOnFormatThread(
+            () => ApplyInPlaceAstEditsCore(
+                maskedSql,
+                sentinelPrefix,
+                options,
+                enabledClasses,
+                behavior,
+                disabledRules,
+                metadata,
+                initialQuotedIdentifiers,
+                initialCatalogInvalidatedByUse,
+                cancellationToken),
+            cancellationToken);
+    }
+
+    private static DialectFormatOutput ApplyInPlaceAstEditsCore(
+        string maskedSql,
+        string sentinelPrefix,
+        SqlFormatResolvedOptions options,
+        FormatEnabledClasses enabledClasses,
+        FormatBehaviorOptions behavior,
+        IReadOnlySet<string> disabledRules,
+        SqlFormatCatalogMetadata? metadata,
+        QuotedIdentifierState initialQuotedIdentifiers,
+        bool initialCatalogInvalidatedByUse,
+        CancellationToken cancellationToken)
+    {
+        var declaredEdits = new List<DeclaredTokenEdit>();
+        var conflicts = new List<FormatSqlConflict>();
+        var skippedSpans = new List<FormatSqlSkippedSpan>();
+        var ambiguous = new List<string>();
+        var ambiguousSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var extraInactive = new List<FormatSqlInactiveRule>();
+        var qualifyColumnsPartialMetadata = false;
+        var externalCatalogReferenceSeen = false;
+        var nonDefaultModuleCatalogUnresolved = false;
+        var catalogInvalidatedByUse = initialCatalogInvalidatedByUse;
+        var hadParseErrors = false;
+        string? firstParseError = null;
+
+        var segments = SplitBatchesOnGo(maskedSql, cancellationToken);
+        var output = new StringBuilder(maskedSql.Length + 64);
+        var currentQiState = initialQuotedIdentifiers;
+        var parsers = new ParserPair();
+        var currentLine = 1;
+
+        foreach (var seg in segments)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var segLines = CountNewlines(seg.Text);
+            if (seg.IsGoLine || string.IsNullOrWhiteSpace(seg.Text))
+            {
+                output.Append(seg.Text);
+                currentLine += segLines;
+                continue;
+            }
+
+            var batchText = seg.Text;
+            var depthError = CheckNestingDepth(batchText, currentLine, cancellationToken);
+            if (depthError is not null)
+            {
+                hadParseErrors = true;
+                firstParseError ??= depthError;
+                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", currentLine, currentLine + segLines, depthError));
+                currentQiState = ScanQuotedIdentifierStateFromText(batchText, currentQiState, sqlCmdIncludeSentinels: null, cancellationToken);
+                if (behavior.ParseFailurePolicy == "abort")
+                    return new DialectFormatOutput(maskedSql, [], conflicts, skippedSpans, ambiguous, HadParseErrors: true, ParseErrorMessage: depthError, Aborted: true, AbortReason: depthError);
+                output.Append(batchText);
+                currentLine += segLines;
+                continue;
+            }
+
+            var parser = parsers.Get(currentQiState != QuotedIdentifierState.Off);
+            TSqlFragment fragment;
+            IList<ParseError> errors;
+            using (var reader = new StringReader(batchText))
+            {
+                fragment = parser.Parse(reader, out errors);
+            }
+
+            if (errors.Count > 0)
+            {
+                hadParseErrors = true;
+                var err = errors[0];
+                var absLine = currentLine + Math.Max(0, err.Line - 1);
+                var errMsg = FormatParseErrorMessage(absLine, err.Column, err.Message);
+                firstParseError ??= errMsg;
+                skippedSpans.Add(new FormatSqlSkippedSpan("parseError", currentLine, currentLine + segLines, errMsg));
+                currentQiState = ScanQuotedIdentifierStateFromText(batchText, currentQiState, sqlCmdIncludeSentinels: null, cancellationToken);
+                if (metadata is not null && !catalogInvalidatedByUse)
+                {
+                    var skippedDb = ScanLastUseDatabaseFromText(batchText, cancellationToken);
+                    if (!string.IsNullOrEmpty(skippedDb) && !string.Equals(skippedDb, metadata.DatabaseName, StringComparison.OrdinalIgnoreCase))
+                        catalogInvalidatedByUse = true;
+                }
+                if (behavior.ParseFailurePolicy == "abort")
+                    return new DialectFormatOutput(maskedSql, [], conflicts, skippedSpans, ambiguous, HadParseErrors: true, ParseErrorMessage: errMsg, Aborted: true, AbortReason: errMsg);
+                output.Append(batchText);
+                currentLine += segLines;
+                continue;
+            }
+
+            var qiTimeline = BuildQuotedIdentifierTimeline(fragment, currentQiState, sqlCmdIncludeSentinels: null, out var nextQiState);
+            var tokenStreamList = fragment.ScriptTokenStream ?? [];
+            var casing = new TsqlCasingRules(options, enabledClasses, disabledRules, tokenStreamList, fragment);
+            var identifiers = new TsqlIdentifierRules(
+                options,
+                enabledClasses,
+                disabledRules,
+                sentinelPrefix,
+                metadata,
+                casing,
+                declaredEdits,
+                tokenStreamList,
+                tokIdx => ResolveQuotedIdentifierStateAt(qiTimeline, currentQiState, tokIdx));
+            var scopeRules = new TsqlScopeAndRewriteRules(options, enabledClasses, disabledRules, metadata, fragment);
+            if (catalogInvalidatedByUse) scopeRules.SuppressMetadata();
+
+            var visitor = new TsqlInPlaceEditVisitor(
+                tokenStreamList,
+                sentinelPrefix,
+                options,
+                enabledClasses,
+                disabledRules,
+                metadata,
+                casing,
+                identifiers,
+                scopeRules,
+                catalogInvalidatedByUse);
+            if (fragment is TSqlScript script)
+            {
+                foreach (var batch in script.Batches)
+                {
+                    foreach (var stmt in batch.Statements)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (stmt is UseStatement useStmt && metadata is not null && !string.IsNullOrEmpty(useStmt.DatabaseName?.Value))
+                        {
+                            if (!string.Equals(useStmt.DatabaseName.Value, metadata.DatabaseName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                catalogInvalidatedByUse = true;
+                                scopeRules.SuppressMetadata();
+                            }
+                            continue;
+                        }
+                        stmt.Accept(visitor);
+                    }
+                }
+            }
+            else
+            {
+                fragment.Accept(visitor);
+            }
+
+            if (visitor.Edits.Count == 0)
+            {
+                output.Append(batchText);
+            }
+            else
+            {
+                // Apply edits from end to start so character offsets stay exact and untouched bytes remain verbatim.
+                var edits = visitor.Edits;
+                edits.Sort((a, b) => b.StartOffset.CompareTo(a.StartOffset));
+                var sb = new StringBuilder(batchText);
+                var lastAppliedOffset = int.MaxValue;
+                foreach (var edit in edits)
+                {
+                    if (edit.StartOffset < 0 || edit.StartOffset + edit.DeleteLength > sb.Length) continue;
+                    if (edit.StartOffset + edit.DeleteLength > lastAppliedOffset) continue;
+                    if (edit.DeleteLength > 0) sb.Remove(edit.StartOffset, edit.DeleteLength);
+                    if (edit.InsertText.Length > 0) sb.Insert(edit.StartOffset, edit.InsertText);
+                    lastAppliedOffset = edit.StartOffset;
+                    declaredEdits.Add(edit.DeclaredEdit);
+                }
+                output.Append(sb);
+            }
+
+            foreach (var amb in scopeRules.AmbiguousColumns)
+                if (ambiguousSeen.Add(amb)) ambiguous.Add(amb);
+            qualifyColumnsPartialMetadata |= scopeRules.QualifyColumnsPartialMetadata;
+            externalCatalogReferenceSeen |= scopeRules.ExternalCatalogReferenceSeen;
+            nonDefaultModuleCatalogUnresolved |= scopeRules.NonDefaultModuleCatalogUnresolved;
+            currentQiState = nextQiState;
+            currentLine += segLines;
+        }
+
+        if (qualifyColumnsPartialMetadata)
+        {
+            extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+            conflicts.Add(new FormatSqlConflict("qualifyColumns", "Some tables lacked complete column metadata; unqualified columns in those queries were left unchanged."));
+        }
+        if (externalCatalogReferenceSeen && options.QualifyColumns == "qualify" && !disabledRules.Contains("qualifyColumns"))
+            extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+        if (nonDefaultModuleCatalogUnresolved && options.QualifyColumns == "qualify" && !disabledRules.Contains("qualifyColumns"))
+            extraInactive.Add(new FormatSqlInactiveRule("qualifyColumns", "requiresMetadata"));
+
+        return new DialectFormatOutput(
+            output.ToString(),
+            declaredEdits,
+            conflicts,
+            skippedSpans,
+            ambiguous,
+            HadParseErrors: hadParseErrors,
+            ParseErrorMessage: firstParseError,
+            InactiveRules: extraInactive);
+    }
+
+    private sealed class TsqlInPlaceEditVisitor : TSqlFragmentVisitor
+    {
+        public readonly record struct InPlaceEdit(int StartOffset, int DeleteLength, string InsertText, DeclaredTokenEdit DeclaredEdit);
+
+        private readonly IList<TSqlParserToken> tokens;
+        private readonly string sentinelPrefix;
+        private readonly SqlFormatResolvedOptions options;
+        private readonly FormatEnabledClasses classes;
+        private readonly IReadOnlySet<string> disabledRules;
+        private readonly TsqlCasingRules casing;
+        private readonly TsqlIdentifierRules identifiers;
+        private readonly TsqlScopeAndRewriteRules scopeRules;
+        private readonly string colAsMode;
+        private readonly string tblAsMode;
+
+        private readonly Stack<Dictionary<string, TsqlCteColumnSet>?> cteStack = new();
+        private readonly Stack<TsqlQueryScope?> scopeStack = new();
+        private readonly Stack<HashSet<string>> selectAliasStack = new();
+        private int suppressQualifyDepth;
+        private int inOrderByDepth;
+
+        public List<InPlaceEdit> Edits { get; } = [];
+
+        public TsqlInPlaceEditVisitor(
+            IList<TSqlParserToken> tokens,
+            string sentinelPrefix,
+            SqlFormatResolvedOptions options,
+            FormatEnabledClasses classes,
+            IReadOnlySet<string> disabledRules,
+            SqlFormatCatalogMetadata? metadata,
+            TsqlCasingRules casing,
+            TsqlIdentifierRules identifiers,
+            TsqlScopeAndRewriteRules scopeRules,
+            bool catalogInvalidatedByUse)
+        {
+            _ = metadata;
+            _ = catalogInvalidatedByUse;
+            this.tokens = tokens;
+            this.sentinelPrefix = sentinelPrefix;
+            this.options = options;
+            this.classes = classes;
+            this.disabledRules = disabledRules;
+            this.casing = casing;
+            this.identifiers = identifiers;
+            this.scopeRules = scopeRules;
+            colAsMode = classes.Normalize && !disabledRules.Contains("colAliasAs") && options.ColAliasStyle != "equalsLeft"
+                ? options.ColAliasAs
+                : "preserve";
+            tblAsMode = classes.Normalize && !disabledRules.Contains("tableAliasAs")
+                ? options.TableAliasAs
+                : "preserve";
+        }
+
+        private bool IsSentinel(string? text) =>
+            !string.IsNullOrEmpty(sentinelPrefix) && !string.IsNullOrEmpty(text) && text.Contains(sentinelPrefix, StringComparison.Ordinal);
+
+        private Dictionary<string, TsqlCteColumnSet>? CurrentCtes => cteStack.Count > 0 ? cteStack.Peek() : null;
+        private TsqlQueryScope? CurrentScope => scopeStack.Count > 0 ? scopeStack.Peek() : null;
+
+        private void VisitWithCtes(WithCtesAndXmlNamespaces? withClause, Action visitBody)
+        {
+            if (withClause is null)
+            {
+                visitBody();
+                return;
+            }
+            var map = scopeRules.BuildCteColumnMap(withClause, CurrentScope);
+            if (CurrentCtes is { Count: > 0 } outerCtes)
+            {
+                foreach (var kv in outerCtes) map.TryAdd(kv.Key, kv.Value);
+            }
+            withClause.AcceptChildren(this);
+            cteStack.Push(map);
+            try { visitBody(); }
+            finally { cteStack.Pop(); }
+        }
+
+        public override void ExplicitVisit(SelectStatement node) =>
+            VisitWithCtes(node.WithCtesAndXmlNamespaces, () =>
+            {
+                node.QueryExpression?.Accept(this);
+                node.ComputeClauses?.ToList().ForEach(c => c.Accept(this));
+                node.Into?.Accept(this);
+                node.On?.Accept(this);
+            });
+
+        public override void ExplicitVisit(InsertStatement node) =>
+            VisitWithCtes(node.WithCtesAndXmlNamespaces, () => node.InsertSpecification?.Accept(this));
+
+        public override void ExplicitVisit(InsertSpecification node)
+        {
+            suppressQualifyDepth++;
+            try
+            {
+                node.Target?.Accept(this);
+                foreach (var c in node.Columns) c.Accept(this);
+                node.OutputClause?.Accept(this);
+                node.OutputIntoClause?.Accept(this);
+            }
+            finally { suppressQualifyDepth--; }
+            node.InsertSource?.Accept(this);
+        }
+
+        public override void ExplicitVisit(UpdateStatement node) =>
+            VisitWithCtes(node.WithCtesAndXmlNamespaces, () => node.UpdateSpecification?.Accept(this));
+
+        public override void ExplicitVisit(UpdateSpecification node)
+        {
+            var namedTarget = node.Target as NamedTableReference;
+            var scope = scopeRules.BuildScope(
+                node.FromClause?.TableReferences,
+                CurrentCtes,
+                CurrentScope,
+                dmlTarget: namedTarget,
+                dmlTargetAlias: namedTarget?.Alias?.Value);
+            scopeStack.Push(scope);
+            try
+            {
+                node.TopRowFilter?.Accept(this);
+                node.Target?.Accept(this);
+                foreach (var setClause in node.SetClauses) setClause.Accept(this);
+                node.FromClause?.Accept(this);
+                node.WhereClause?.Accept(this);
+                suppressQualifyDepth++;
+                try
+                {
+                    node.OutputClause?.Accept(this);
+                    node.OutputIntoClause?.Accept(this);
+                }
+                finally { suppressQualifyDepth--; }
+            }
+            finally { scopeStack.Pop(); }
+        }
+
+        public override void ExplicitVisit(AssignmentSetClause node)
+        {
+            suppressQualifyDepth++;
+            try { node.Column?.Accept(this); }
+            finally { suppressQualifyDepth--; }
+            node.NewValue?.Accept(this);
+        }
+
+        public override void ExplicitVisit(DeleteStatement node) =>
+            VisitWithCtes(node.WithCtesAndXmlNamespaces, () => node.DeleteSpecification?.Accept(this));
+
+        public override void ExplicitVisit(DeleteSpecification node)
+        {
+            var namedTarget = node.Target as NamedTableReference;
+            var scope = scopeRules.BuildScope(
+                node.FromClause?.TableReferences,
+                CurrentCtes,
+                CurrentScope,
+                dmlTarget: namedTarget,
+                dmlTargetAlias: namedTarget?.Alias?.Value);
+            scopeStack.Push(scope);
+            try
+            {
+                node.TopRowFilter?.Accept(this);
+                node.Target?.Accept(this);
+                node.FromClause?.Accept(this);
+                node.WhereClause?.Accept(this);
+                suppressQualifyDepth++;
+                try
+                {
+                    node.OutputClause?.Accept(this);
+                    node.OutputIntoClause?.Accept(this);
+                }
+                finally { suppressQualifyDepth--; }
+            }
+            finally { scopeStack.Pop(); }
+        }
+
+        public override void ExplicitVisit(QuerySpecification node)
+        {
+            var scope = scopeRules.BuildScope(node.FromClause?.TableReferences, CurrentCtes, CurrentScope);
+            var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var elem in node.SelectElements)
+            {
+                if (elem is SelectScalarExpression { ColumnName: { } colName })
+                {
+                    var aliasVal = colName.Identifier?.Value ?? colName.Value;
+                    if (!string.IsNullOrEmpty(aliasVal)) aliases.Add(aliasVal);
+                }
+            }
+
+            scopeStack.Push(scope);
+            selectAliasStack.Push(aliases);
+            try
+            {
+                node.TopRowFilter?.Accept(this);
+                foreach (var elem in node.SelectElements) elem.Accept(this);
+                node.FromClause?.Accept(this);
+                node.WhereClause?.Accept(this);
+                node.GroupByClause?.Accept(this);
+                node.HavingClause?.Accept(this);
+                node.WindowClause?.Accept(this);
+                if (node.OrderByClause is not null)
+                {
+                    inOrderByDepth++;
+                    try { node.OrderByClause.Accept(this); }
+                    finally { inOrderByDepth--; }
+                }
+                node.OffsetClause?.Accept(this);
+                node.ForClause?.Accept(this);
+            }
+            finally
+            {
+                selectAliasStack.Pop();
+                scopeStack.Pop();
+            }
+        }
+
+        public override void ExplicitVisit(SelectScalarExpression node)
+        {
+            node.Expression?.Accept(this);
+            if (colAsMode != "preserve"
+                && node.ColumnName is { } colName
+                && node.Expression is { } expr
+                && colName.FirstTokenIndex >= 0
+                && colName.FirstTokenIndex < tokens.Count
+                && expr.LastTokenIndex >= 0
+                && colName.FirstTokenIndex > expr.LastTokenIndex
+                && !IsSentinel(tokens[colName.FirstTokenIndex].Text))
+            {
+                var asIdx = FindAsTokenIndex(expr.LastTokenIndex + 1, colName.FirstTokenIndex - 1);
+                RecordAsEdit(colAsMode, "colAliasAs", colName.FirstTokenIndex, asIdx);
+            }
+        }
+
+        public override void Visit(TableReferenceWithAlias node)
+        {
+            if (tblAsMode != "preserve"
+                && node.Alias is { } alias
+                && alias.FirstTokenIndex >= 0
+                && alias.FirstTokenIndex < tokens.Count
+                && !IsSentinel(tokens[alias.FirstTokenIndex].Text))
+            {
+                var asIdx = FindPrecedingAsTokenIndex(alias.FirstTokenIndex - 1);
+                RecordAsEdit(tblAsMode, "tableAliasAs", alias.FirstTokenIndex, asIdx);
+            }
+        }
+
+        public override void ExplicitVisit(ColumnReferenceExpression node)
+        {
+            if (suppressQualifyDepth > 0 || !scopeRules.CanQualifyColumns || CurrentScope is null) return;
+            if (node.ColumnType != ColumnType.Regular) return;
+            if (node.MultiPartIdentifier is not { Identifiers.Count: 1 } mpi) return;
+
+            var ident = mpi.Identifiers[0];
+            if (ident.FirstTokenIndex < 0 || ident.FirstTokenIndex >= tokens.Count) return;
+            var tok = tokens[ident.FirstTokenIndex];
+            if (IsSentinel(tok.Text)) return;
+            if (inOrderByDepth > 0 && selectAliasStack.Count > 0 && selectAliasStack.Peek().Contains(ident.Value)) return;
+
+            var (insertQual, _, _, _) = scopeRules.ResolveColumn(node, CurrentScope);
+            if (string.IsNullOrEmpty(insertQual)) return;
+
+            var qualFormatted = identifiers.FormatInsertedIdentifier(insertQual, TsqlIdentifierRole.Alias);
+            Edits.Add(new InPlaceEdit(
+                StartOffset: tok.Offset,
+                DeleteLength: 0,
+                InsertText: qualFormatted + ".",
+                DeclaredEdit: new DeclaredTokenEdit("rewrite", "qualifyColumns", null, qualFormatted + ".")));
+        }
+
+        private int FindAsTokenIndex(int startIdx, int endIdx)
+        {
+            var hi = Math.Min(endIdx, tokens.Count - 1);
+            for (var i = Math.Max(0, startIdx); i <= hi; i++)
+            {
+                if (tokens[i].TokenType == TSqlTokenType.As) return i;
+            }
+            return -1;
+        }
+
+        private int FindPrecedingAsTokenIndex(int startIdx)
+        {
+            for (var i = Math.Min(startIdx, tokens.Count - 1); i >= 0; i--)
+            {
+                var tt = tokens[i].TokenType;
+                if (tt is TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment)
+                    continue;
+                return tt == TSqlTokenType.As ? i : -1;
+            }
+            return -1;
+        }
+
+        private void RecordAsEdit(string mode, string ruleName, int aliasFirstTokenIdx, int asTokenIdx)
+        {
+            if (mode == "always" && asTokenIdx < 0)
+            {
+                var asKw = casing.AsKeyword("AS", isInserted: true);
+                var aliasTok = tokens[aliasFirstTokenIdx];
+                Edits.Add(new InPlaceEdit(
+                    StartOffset: aliasTok.Offset,
+                    DeleteLength: 0,
+                    InsertText: asKw + " ",
+                    DeclaredEdit: new DeclaredTokenEdit("normalize", ruleName, null, asKw)));
+            }
+            else if (mode == "omit" && asTokenIdx >= 0)
+            {
+                var asTok = tokens[asTokenIdx];
+                var deleteLen = asTok.Text.Length;
+                if (asTokenIdx + 1 < tokens.Count
+                    && tokens[asTokenIdx + 1].TokenType == TSqlTokenType.WhiteSpace
+                    && tokens[asTokenIdx + 1].Text.Length > 0
+                    && tokens[asTokenIdx + 1].Text[0] is ' ' or '\t')
+                {
+                    deleteLen += 1;
+                }
+                Edits.Add(new InPlaceEdit(
+                    StartOffset: asTok.Offset,
+                    DeleteLength: deleteLen,
+                    InsertText: "",
+                    DeclaredEdit: new DeclaredTokenEdit("normalize", ruleName, asTok.Text, null)));
+            }
+        }
+    }
+
     private static DialectFormatOutput FormatCore(
         string maskedSql,
         string sentinelPrefix,

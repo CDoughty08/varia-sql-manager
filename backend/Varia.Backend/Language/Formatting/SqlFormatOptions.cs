@@ -745,11 +745,15 @@ internal static class SqlFormatOptionsParser
             AddLayout("trailCommentGap", options.TrailCommentGap != 2);
             AddLayout("commentWrapAtWidth", options.CommentWrapAtWidth);
 
-            // Structural Normalize / Rewrite rules that require the AST layout pass (skipped by Layout-OFF in-place mode)
+            // Structural Normalize / Rewrite rules that require the AST layout pass (skipped by Layout-OFF in-place mode).
+            // Both TsqlFormatter and BigQueryFormatter support `colAliasAs` and `tableAliasAs` in-place under Layout-OFF.
             if (classes.Normalize)
             {
-                AddLayout("colAliasAs", options.ColAliasAs != "preserve" && !(options.Dialect == SqlFormatDialect.Tsql && options.ColAliasStyle == "equalsLeft"));
-                AddLayout("tableAliasAs", options.TableAliasAs != "preserve");
+                if (!hasDialectAstFormatter)
+                {
+                    AddLayout("colAliasAs", options.ColAliasAs != "preserve" && !(options.Dialect == SqlFormatDialect.Tsql && options.ColAliasStyle == "equalsLeft"));
+                    AddLayout("tableAliasAs", options.TableAliasAs != "preserve");
+                }
                 AddLayout("joinInner", options.JoinInner != "preserve");
                 AddLayout("joinOuter", options.JoinOuter != "preserve");
                 AddLayout("explicitAsc", options.ExplicitAsc != "preserve");

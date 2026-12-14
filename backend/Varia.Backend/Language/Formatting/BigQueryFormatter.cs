@@ -251,6 +251,18 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         var tableNameNodes = new Dictionary<int, (GoogleSqlNameNode Node, bool IsCteRef, bool IsCorrelatedPath)>();
         CollectLayoutOffMetadata(ctx, script, protectedIdentTokens, noVarRefTokens, preserveExactTokens, builtInCallableTokens, unparsedFirstTokens, tableNameNodes);
 
+        var qualifyPrefixes = new Dictionary<int, string>();
+        var aliasAsInsertBefore = new Dictionary<int, (string Rule, string AsText)>();
+        var aliasAsOmitTokens = new Dictionary<int, string>();
+        var needsAstInPlaceEdits =
+            (ctx.CanRewrite("qualifyColumns") && ctx.Options.QualifyColumns == "qualify")
+            || (ctx.CanNormalize("colAliasAs") && ctx.Options.ColAliasAs != "preserve")
+            || (ctx.CanNormalize("tableAliasAs") && ctx.Options.TableAliasAs != "preserve");
+        if (needsAstInPlaceEdits)
+        {
+            CollectLayoutOffAstEdits(ctx, script, qualifyPrefixes, aliasAsInsertBefore, aliasAsOmitTokens);
+        }
+
         var allTokens = new List<GoogleSqlToken>();
         foreach (var t in script.DescendantTokens())
             allTokens.Add(t);
@@ -314,6 +326,41 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     skipUntilOffset = lastTok.End;
                     continue;
                 }
+            }
+
+            // Omitted `AS` keyword under `colAliasAs: omit` / `tableAliasAs: omit` in Layout-OFF mode.
+            if (aliasAsOmitTokens.TryGetValue(tok.Start, out var omitRule))
+            {
+                ctx.RecordEdit("normalize", omitRule, tok.Text, null);
+                // Drop one trailing horizontal space (if present) so `t AS o` becomes `t o` cleanly.
+                var skipNextSpace = true;
+                for (var tIdx = 0; tIdx < tok.TrailingTrivia.Count; tIdx++)
+                {
+                    var tr = tok.TrailingTrivia[tIdx];
+                    if (skipNextSpace && tr.Kind == GoogleSqlTriviaKind.Whitespace && tr.Text.Length > 0)
+                    {
+                        skipNextSpace = false;
+                        if (tr.Text.Length > 1) sb.Append(tr.Text[1..]);
+                        continue;
+                    }
+                    skipNextSpace = false;
+                    if (!BqLayoutHelpers.IsCommentTrivia(tr)) sb.Append(tr.Text);
+                    else EmitTriviaLayoutOff(ctx, [tr], sb, isTrailing: true, isLastBeforeEof: isLastBeforeEof, isEofLeading: false);
+                }
+                continue;
+            }
+
+            // Inserted `AS ` keyword before implicit alias under `colAliasAs: always` / `tableAliasAs: always`.
+            if (aliasAsInsertBefore.TryGetValue(tok.Start, out var insInfo))
+            {
+                ctx.RecordEdit("normalize", insInfo.Rule, null, insInfo.AsText);
+                sb.Append(insInfo.AsText).Append(' ');
+            }
+            // Inserted `qualifier.` before bare column identifier under `qualifyColumns: qualify`.
+            else if (qualifyPrefixes.TryGetValue(tok.Start, out var qualPrefix))
+            {
+                ctx.RecordEdit("rewrite", "qualifyColumns", null, qualPrefix + ".");
+                sb.Append(qualPrefix).Append('.');
             }
 
             // Format single token by its AST role (never touching unparsed tokens or opaque JS UDF bodies!)
@@ -411,6 +458,218 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             var canConvertToLine = (j < trivia.Count && trivia[j].Kind == GoogleSqlTriviaKind.NewLine) || atSafeEof;
 
             sb.Append(BqTokenRules.FormatComment(ctx, tr, canConvertToLine));
+        }
+    }
+
+    private enum LayoutOffWorkKind : byte { VisitNode, BeginCteFrame, RegisterCte, EndCteFrame }
+
+    private readonly record struct LayoutOffWorkItem(
+        LayoutOffWorkKind Kind,
+        GoogleSqlNode? Node = null,
+        BqQueryScope? Scope = null,
+        bool AllowQualify = true,
+        GoogleSqlCteDefinition? Cte = null);
+
+    private static void CollectLayoutOffAstEdits(
+        BqFormatContext ctx,
+        GoogleSqlScript script,
+        Dictionary<int, string> qualifyPrefixes,
+        Dictionary<int, (string Rule, string AsText)> aliasAsInsertBefore,
+        Dictionary<int, string> aliasAsOmitTokens)
+    {
+        var doQualify = ctx.CanRewrite("qualifyColumns") && ctx.Options.QualifyColumns == "qualify";
+        var colAsMode = ctx.CanNormalize("colAliasAs") ? ctx.Options.ColAliasAs : "preserve";
+        var tblAsMode = ctx.CanNormalize("tableAliasAs") ? ctx.Options.TableAliasAs : "preserve";
+        var buf = new List<object>(16);
+
+        void RecordAliasEdit(GoogleSqlAliasClause? alias, string mode, string rule)
+        {
+            if (alias is null || mode == "preserve" || ctx.IsSentinelToken(alias.Alias)) return;
+            if (mode == "always" && alias.AsKeyword is null)
+            {
+                aliasAsInsertBefore.TryAdd(alias.Alias.Start, (rule, BqTokenRules.FormatInsertedKeyword(ctx, "AS")));
+            }
+            else if (mode == "omit" && alias.AsKeyword is not null)
+            {
+                aliasAsOmitTokens.TryAdd(alias.AsKeyword.Start, rule);
+            }
+        }
+
+        void WalkTableExprForAliases(GoogleSqlTableExpression expr)
+        {
+            var tStack = new Stack<GoogleSqlTableExpression>();
+            tStack.Push(expr);
+            while (tStack.Count > 0)
+            {
+                ctx.Tick();
+                var cur = tStack.Pop();
+                switch (cur)
+                {
+                    case GoogleSqlJoinTableExpression join:
+                        tStack.Push(join.Right);
+                        tStack.Push(join.Left);
+                        break;
+                    case GoogleSqlParenthesizedTableExpression par:
+                        RecordAliasEdit(par.Alias, tblAsMode, "tableAliasAs");
+                        tStack.Push(par.Inner);
+                        break;
+                    case GoogleSqlTableReference tr:
+                        RecordAliasEdit(tr.Alias, tblAsMode, "tableAliasAs");
+                        break;
+                    case GoogleSqlSubqueryTableExpression sub:
+                        RecordAliasEdit(sub.Alias, tblAsMode, "tableAliasAs");
+                        break;
+                    case GoogleSqlUnnestTableExpression un:
+                        RecordAliasEdit(un.Alias, tblAsMode, "tableAliasAs");
+                        break;
+                    case GoogleSqlTableFunctionExpression tvf:
+                        RecordAliasEdit(tvf.Alias, tblAsMode, "tableAliasAs");
+                        break;
+                }
+            }
+        }
+
+        var stack = new Stack<LayoutOffWorkItem>();
+        var savedCteFrames = new Stack<List<(string Name, bool Existed, HashSet<string>? Prev)>>();
+
+        for (var s = script.Statements.Count - 1; s >= 0; s--)
+            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, script.Statements[s]));
+
+        try
+        {
+            while (stack.Count > 0)
+            {
+                ctx.Tick();
+                var item = stack.Pop();
+
+                if (item.Kind == LayoutOffWorkKind.BeginCteFrame)
+                {
+                    savedCteFrames.Push([]);
+                    continue;
+                }
+                if (item.Kind == LayoutOffWorkKind.RegisterCte && item.Cte is { } regCte)
+                {
+                    var cteName = BqTokenRules.UnquoteBacktickSingle(regCte.Name.Text);
+                    var existed = ctx.ActiveCteColumns.TryGetValue(cteName, out var prev);
+                    if (savedCteFrames.Count > 0)
+                        savedCteFrames.Peek().Add((cteName, existed, prev));
+                    ctx.ActiveCteColumns[cteName] = BqRewriteRules.ExtractQueryOutputColumns(regCte.Query);
+                    continue;
+                }
+                if (item.Kind == LayoutOffWorkKind.EndCteFrame)
+                {
+                    if (savedCteFrames.Count > 0)
+                    {
+                        var frame = savedCteFrames.Pop();
+                        for (var f = frame.Count - 1; f >= 0; f--)
+                        {
+                            var (name, existed, prev) = frame[f];
+                            if (existed) ctx.ActiveCteColumns[name] = prev;
+                            else ctx.ActiveCteColumns.Remove(name);
+                        }
+                    }
+                    continue;
+                }
+
+                var node = item.Node;
+                if (node is null or GoogleSqlUnparsedStatement) continue;
+
+                if (node is GoogleSqlWithQueryExpression withQ)
+                {
+                    stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.EndCteFrame));
+                    stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, withQ.Body, Scope: null, AllowQualify: true));
+                    for (var c = withQ.WithClause.Ctes.Count - 1; c >= 0; c--)
+                    {
+                        var cte = withQ.WithClause.Ctes[c];
+                        stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.RegisterCte, Cte: cte));
+                        stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, cte.Query, Scope: null, AllowQualify: true));
+                    }
+                    stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.BeginCteFrame));
+                    continue;
+                }
+
+                if (node is GoogleSqlSelectExpression sel)
+                {
+                    if (colAsMode != "preserve")
+                    {
+                        foreach (var selItem in sel.Items)
+                        {
+                            if (selItem is GoogleSqlExpressionSelectItem exprItem)
+                                RecordAliasEdit(exprItem.Alias, colAsMode, "colAliasAs");
+                        }
+                    }
+                    if (tblAsMode != "preserve" && sel.FromClause is not null)
+                        WalkTableExprForAliases(sel.FromClause.Source);
+
+                    var nextScope = doQualify ? BqRewriteRules.BuildSelectScope(ctx, sel) : null;
+                    buf.Clear();
+                    sel.CollectChildren(buf);
+                    for (var i = buf.Count - 1; i >= 0; i--)
+                    {
+                        if (buf[i] is GoogleSqlNode child)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, child, nextScope, AllowQualify: true));
+                    }
+                    continue;
+                }
+
+                var activeScope = item.Scope;
+                if (activeScope is not null)
+                {
+                    if (node is GoogleSqlQueryExpression)
+                    {
+                        activeScope = null;
+                    }
+                    else if (node is GoogleSqlIdentifierExpression idExpr)
+                    {
+                        var tok = idExpr.Identifier;
+                        if (item.AllowQualify
+                            && tok.Role == GoogleSqlTokenRole.ColumnIdentifier
+                            && !ctx.IsSentinelToken(tok)
+                            && !ctx.DeclaredVariables.ContainsKey(tok.Text))
+                        {
+                            var qualifier = activeScope.ResolveColumnQualifier(ctx, tok.Text);
+                            if (!string.IsNullOrEmpty(qualifier))
+                                qualifyPrefixes.TryAdd(tok.Start, qualifier);
+                        }
+                        continue;
+                    }
+                    else if (node is GoogleSqlMemberAccessExpression mem)
+                    {
+                        // Matches BqExpressionFormatter: table qualifier or struct root on LHS of `a.b` is never bare-qualified.
+                        stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, mem.Target, activeScope, AllowQualify: false));
+                        continue;
+                    }
+                    else if (node is GoogleSqlTypeNode or GoogleSqlAliasClause or GoogleSqlTableReference)
+                    {
+                        continue;
+                    }
+                }
+                else if (tblAsMode != "preserve" && node is GoogleSqlTableReference dmlTr)
+                {
+                    RecordAliasEdit(dmlTr.Alias, tblAsMode, "tableAliasAs");
+                }
+
+                buf.Clear();
+                node.CollectChildren(buf);
+                for (var i = buf.Count - 1; i >= 0; i--)
+                {
+                    if (buf[i] is GoogleSqlNode child)
+                        stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, child, activeScope, item.AllowQualify));
+                }
+            }
+        }
+        finally
+        {
+            while (savedCteFrames.Count > 0)
+            {
+                var frame = savedCteFrames.Pop();
+                for (var f = frame.Count - 1; f >= 0; f--)
+                {
+                    var (name, existed, prev) = frame[f];
+                    if (existed) ctx.ActiveCteColumns[name] = prev;
+                    else ctx.ActiveCteColumns.Remove(name);
+                }
+            }
         }
     }
 

@@ -545,11 +545,12 @@ try {
   await qf.getByText('Qualify Unqualified Columns', { exact: true }).click()
   await expect(qf).toBeHidden()
   await expect.poll(async () => (await languageCalls('language.formatSql')).some(c => c.params?.options?.qualifyColumns === 'qualify' && c.params?.database === 'sales')).toBe(true)
+  const resolveBefore = (await languageCalls('language.resolveStatement')).length
   await page.keyboard.press(`${mod}+Period`)
   await expect(qf).toBeVisible()
   await qf.getByText('Format Statement at Caret', { exact: true }).click()
   await expect(qf).toBeHidden()
-  await expect.poll(async () => (await languageCalls('language.resolveStatement')).length).toBeGreaterThan(0)
+  await expect.poll(async () => (await languageCalls('language.resolveStatement')).length).toBeGreaterThan(resolveBefore)
   // Ctrl+Shift+R refreshes BigQuery IntelliSense via scoped explorer.index without SQL Server's language.refresh or an error banner.
   const indexBefore = (await calls()).filter(call => call.method === 'explorer.index').length
   const refreshBefore = (await languageCalls('language.refresh')).length

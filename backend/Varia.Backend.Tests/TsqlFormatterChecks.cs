@@ -1938,20 +1938,70 @@ internal static class TsqlFormatterChecks
                 && overrideRes.FormattedSql.Contains("c.CustomerName", StringComparison.Ordinal),
                 $"QOL-08 C1: FormatSqlArgs.Database qualifies against tab's active non-home DB ArchiveDb (got: {overrideRes.AbortReason ?? overrideRes.FormattedSql})");
 
-            // QOL-08 C1 security boundary: reject control chars or >1024-char Database values with INVALID_PARAMS
-            var badCtrl = false;
-            try
+            // QOL-08 C1/R2-M1 security boundary: reject empty, whitespace-only, control, lone surrogate, supplementary format, and >1024-char Database values
+            var invalidDbs = new[] { "", "   ", "Bad\0Db", "Bad\nDb", "\uD800", "\uDB40\uDC01", new string('a', 1025) };
+            var allRejected = true;
+            foreach (var badDb in invalidDbs)
             {
-                _ = liveSvc.FormatSql(new FormatSqlArgs(Sql: "SELECT 1;", Dialect: Providers.SqlServer, ConnectionId: connId, Database: "Bad\0Db"), CancellationToken.None);
+                var caught = false;
+                try
+                {
+                    _ = liveSvc.FormatSql(new FormatSqlArgs(Sql: "SELECT 1;", Dialect: Providers.SqlServer, ConnectionId: connId, Database: badDb), CancellationToken.None);
+                }
+                catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { caught = true; }
+                allRejected &= caught;
             }
-            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { badCtrl = true; }
-            var badLen = false;
-            try
-            {
-                _ = liveSvc.FormatSql(new FormatSqlArgs(Sql: "SELECT 1;", Dialect: Providers.SqlServer, ConnectionId: connId, Database: new string('a', 1025)), CancellationToken.None);
-            }
-            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { badLen = true; }
-            check(badCtrl && badLen, "QOL-08 C1: FormatSqlArgs.Database rejects NUL/control chars and >1024-char values with INVALID_PARAMS");
+            check(allRejected, "QOL-08 R2 M1: FormatSqlArgs.Database rejects empty, blank, NUL/control, lone surrogate, supplementary format (U+E0001), and >1024-char values with INVALID_PARAMS");
+
+            // QOL-08 R2 H2: T-SQL Layout-OFF in-place AST qualification and AS normalization preserve custom spaces/newlines verbatim without semicolonWith leak
+            const string customTsql = "SELECT   ArchiveOrderId,  CustomerName   cname\n    FROM   dbo.ArchiveOrders   o\n    JOIN   dbo.ArchiveCustomers   c   ON   o.ArchiveOrderId = c.CustomerName";
+            var tsqlQualOff = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: customTsql,
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = false, rewrite = true }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { qualifyColumns = "qualify", qualifySingleTableExempt = false }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            const string expectedTsqlQualOff = "SELECT   o.ArchiveOrderId,  c.CustomerName   cname\n    FROM   dbo.ArchiveOrders   o\n    JOIN   dbo.ArchiveCustomers   c   ON   o.ArchiveOrderId = c.CustomerName";
+            check(!tsqlQualOff.Aborted && tsqlQualOff.Report.Verified && tsqlQualOff.Report.Idempotent
+                && tsqlQualOff.Report.ChangedTokensByClass.Layout == 0
+                && tsqlQualOff.Report.ChangedTokensByClass.Rewrite == 2
+                && tsqlQualOff.FormattedSql == expectedTsqlQualOff,
+                $"QOL-08 R2 H2: T-SQL Layout-OFF qualifyColumns preserves every space/newline byte-for-byte (got:\n{tsqlQualOff.FormattedSql})");
+
+            var tsqlAsOff = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: customTsql,
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", inequalityOp = "preserve", sqlBrackets = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            const string expectedTsqlAsOff = "SELECT   ArchiveOrderId,  CustomerName   AS cname\n    FROM   dbo.ArchiveOrders   AS o\n    JOIN   dbo.ArchiveCustomers   AS c   ON   o.ArchiveOrderId = c.CustomerName";
+            check(!tsqlAsOff.Aborted && tsqlAsOff.Report.Verified && tsqlAsOff.Report.Idempotent
+                && tsqlAsOff.Report.ChangedTokensByClass.Layout == 0
+                && tsqlAsOff.Report.ChangedTokensByClass.Normalize == 3
+                && tsqlAsOff.FormattedSql == expectedTsqlAsOff,
+                $"QOL-08 R2 H2: T-SQL Layout-OFF Normalize AS Aliases preserves every space/newline byte-for-byte (got:\n{tsqlAsOff.FormattedSql})");
+
+            const string cteWithSql = "SELECT 1\nWITH cte AS (SELECT 1 AS a) SELECT a FROM cte";
+            var tsqlCteNoLeak = liveSvc.FormatSql(
+                new FormatSqlArgs(
+                    Sql: cteWithSql,
+                    Dialect: Providers.SqlServer,
+                    ConnectionId: connId,
+                    Database: "ArchiveDb",
+                    EnabledClasses: JsonSerializer.SerializeToElement(new { layout = false, casing = false, normalize = true, rewrite = false }, WireJson),
+                    Options: JsonSerializer.SerializeToElement(new { tableAliasAs = "always", colAliasAs = "always", inequalityOp = "preserve", sqlBrackets = "preserve", normCommentSpace = false, commentStyle = "preserve" }, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true }, WireJson)),
+                CancellationToken.None);
+            check(!tsqlCteNoLeak.Aborted && !tsqlCteNoLeak.Changed && tsqlCteNoLeak.FormattedSql == cteWithSql,
+                $"QOL-08 R2 H2: T-SQL Layout-OFF Normalize AS Aliases never leaks semicolonWith onto WITH cte (got:\n{tsqlCteNoLeak.FormattedSql})");
         }
 
         // ── MF-8 (Inline #8): forceBeginEnd: removeRedundant dangling ELSE guard across nested WHILE/IF ──

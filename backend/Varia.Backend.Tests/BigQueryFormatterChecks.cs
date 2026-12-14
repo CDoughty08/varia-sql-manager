@@ -2013,9 +2013,11 @@ internal static class BigQueryFormatterChecks
                 enabledClasses: new { layout = false, casing = true, normalize = true, rewrite = true });
             var sf7Inactive = sf7Off.Report.InactiveRules.Where(r => r.Reason == "requiresLayout").Select(r => r.Rule).ToHashSet(StringComparer.Ordinal);
             check(!sf7Off.Aborted && sf7Off.Report.Verified
+                && sf7Off.FormattedSql == "SELECT a, b FROM t AS x JOIN u ON TRUE ORDER BY a"
+                && sf7Off.Report.ChangedTokensByClass.Layout == 0
+                && !sf7Inactive.Contains("tableAliasAs")
+                && !sf7Inactive.Contains("colAliasAs")
                 && sf7Inactive.Contains("explicitAsc")
-                && sf7Inactive.Contains("tableAliasAs")
-                && sf7Inactive.Contains("colAliasAs")
                 && sf7Inactive.Contains("joinInner")
                 && sf7Inactive.Contains("joinOuter")
                 && sf7Inactive.Contains("bqTrailingComma")
@@ -2023,7 +2025,7 @@ internal static class BigQueryFormatterChecks
                 && sf7Inactive.Contains("whereAnchor")
                 && sf7Inactive.Contains("havingAnchor")
                 && sf7Inactive.Contains("qualifyAnchor"),
-                $"PR987-R2-SF7: Layout-OFF reports skipped structural Normalize/Rewrite rules as requiresLayout (got: {string.Join(", ", sf7Inactive)})");
+                $"PR987-R2-SF7: Layout-OFF applies alias AS in-place with Layout=0 and reports remaining structural Normalize/Rewrite rules as requiresLayout (got: {sf7Off.FormattedSql} | inactive: {string.Join(", ", sf7Inactive)})");
 
             // SF8 (#24): commentWrapAtWidth is honestly reported as unsupportedDialect when enabled on BigQuery AST formatter
             var sf8Res = Fmt("SELECT a FROM t; -- this is a very long trailing comment exceeding forty characters",
@@ -2783,6 +2785,64 @@ internal static class BigQueryFormatterChecks
                 && singleUnaliased.FormattedSql.Contains("orders.order_id", StringComparison.Ordinal)
                 && singleUnaliased.FormattedSql.Contains("orders.amount", StringComparison.Ordinal),
                 $"QOL-08 C1: BigQuery qualifyColumns qualifies single-table 1-part default-dataset table cleanly (got:\n{singleUnaliased.FormattedSql})");
+
+            // QOL-08 R2 H1/M2: empty held index returns null, zero LRU pollution, default dataset visited first, external hydrated project included
+            var emptyReady = new BigQueryLookup("my-proj", [], [], null, [], building: false, built: true, budget);
+            check(SqlService.BuildBigQueryFormatCatalog(emptyReady, "my-proj", "sales", CancellationToken.None) is null,
+                "QOL-08 R2 M2: BuildBigQueryFormatCatalog returns null when no catalog tables are held");
+
+            var extTbl = new IndexedObject("bqTable", "bqTables", "public_ds", "shared_dim");
+            var extCol = new IndexedObject("bqColumn", "bqColumns", "public_ds", "dim_id", ParentKind: "bqTable", ParentSchema: "public_ds", ParentName: "shared_dim", ParentFolder: "bqTables");
+            var extDs = new DatabaseIndex("ext-proj", ObjectTable.Of([extTbl, extCol]), 0, 0, 0) { Dataset = "public_ds" };
+            var alphaTbl = new IndexedObject("bqTable", "bqTables", "aaa_ds", "other");
+            var alphaCol = new IndexedObject("bqColumn", "bqColumns", "aaa_ds", "other_id", ParentKind: "bqTable", ParentSchema: "aaa_ds", ParentName: "other", ParentFolder: "bqTables");
+            var alphaDs = new DatabaseIndex("my-proj", ObjectTable.Of([alphaTbl, alphaCol]), 0, 0, 0) { Dataset = "aaa_ds" };
+            var usedTouches = 0;
+            var priLookup = new BigQueryLookup(
+                "my-proj",
+                [],
+                [alphaDs, dsIndex, extDs],
+                null,
+                [],
+                building: false,
+                built: true,
+                budget,
+                externalHydratedProjects: ["ext-proj"],
+                onUsed: _ => usedTouches++);
+            var priCatalog = SqlService.BuildBigQueryFormatCatalog(priLookup, "my-proj", "sales", CancellationToken.None);
+            check(priCatalog is not null
+                && usedTouches == 0
+                && priCatalog.Tables[0].Schema == "my-proj.sales"
+                && priCatalog.FindTable("ext-proj.public_ds", "shared_dim") is { ColumnsComplete: true, Columns: ["dim_id"] },
+                $"QOL-08 R2 H1/M2: BuildBigQueryFormatCatalog visits default dataset first, includes externalHydrated projects, and causes 0 LRU touches (touches={usedTouches}, first={priCatalog?.Tables.FirstOrDefault()?.Schema})");
+
+            // QOL-08 R2 H2: Layout-OFF preserves custom indentation/spaces verbatim for qualifyColumns and alias AS normalization
+            const string customBqSql = "SELECT   order_id,  customer_name   cname\n    FROM   `my-proj.sales.orders`   o\n    JOIN   sales.customers   c   ON   o.order_id = c.tier";
+            var bqQualOff = Fmt(
+                customBqSql,
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false },
+                enabledClasses: new { layout = false, casing = false, normalize = false, rewrite = true },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true },
+                metadata: bqCatalog);
+            const string expectedBqQualOff = "SELECT   o.order_id,  c.customer_name   cname\n    FROM   `my-proj.sales.orders`   o\n    JOIN   sales.customers   c   ON   o.order_id = c.tier";
+            check(!bqQualOff.Aborted && bqQualOff.Report.Verified && bqQualOff.Report.Idempotent
+                && bqQualOff.Report.ChangedTokensByClass.Layout == 0
+                && bqQualOff.Report.ChangedTokensByClass.Rewrite == 2
+                && bqQualOff.FormattedSql == expectedBqQualOff,
+                $"QOL-08 R2 H2: BigQuery Layout-OFF qualifyColumns preserves every space/newline byte-for-byte (got:\n{bqQualOff.FormattedSql})");
+
+            var bqAsOff = Fmt(
+                customBqSql,
+                options: new { tableAliasAs = "always", colAliasAs = "always", bqBackticks = "preserve", bqStringQuotes = "preserve", bqHashComments = "preserve", bqTypeAliases = "preserve", inequalityOp = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+                enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = false },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true },
+                metadata: bqCatalog);
+            const string expectedBqAsOff = "SELECT   order_id,  customer_name   AS cname\n    FROM   `my-proj.sales.orders`   AS o\n    JOIN   sales.customers   AS c   ON   o.order_id = c.tier";
+            check(!bqAsOff.Aborted && bqAsOff.Report.Verified && bqAsOff.Report.Idempotent
+                && bqAsOff.Report.ChangedTokensByClass.Layout == 0
+                && bqAsOff.Report.ChangedTokensByClass.Normalize == 3
+                && bqAsOff.FormattedSql == expectedBqAsOff,
+                $"QOL-08 R2 H2: BigQuery Layout-OFF Normalize AS Aliases preserves every space/newline byte-for-byte (got:\n{bqAsOff.FormattedSql})");
         }
 
         await Task.CompletedTask;
