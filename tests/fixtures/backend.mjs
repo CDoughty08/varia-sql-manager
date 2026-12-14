@@ -1878,7 +1878,7 @@ function sendLive(live, value) {
   live.available -= body.length
   process.stdout.write(encodeFrame(FrameKind.EVENT, live.id, 0, body))
 }
-// agent-flow-runs moves a run a step per watched sample, so it samples every 2.5 s: long enough to see each step, short for CI.
+// The flow test permits one step at a time. Sample often enough for each change to appear on the recording.
 const periodOf = (live, probe) => probe.probe === 'ssis.catalogProbe' || probe.probe === 'agent.treeProbe' ? 200 : probe.probe === 'agent.jobs.watched' && flowRunsOn() ? 2500 : live.args.tickMs ?? probe.intervalMs
 function wakeLive(live) {
   clearTimeout(live.timer)
@@ -2488,8 +2488,8 @@ function agentHistorySample(live, probe) {
 }
 // Steps › Flow's run overlays (scripts/agent-flow-run-smoke.mjs): while the control file agent-flow-runs exists, Nightly has four steps
 // whose actions branch (1 ✓ next ✗ quit failure; 2 ✓ next ✗ go to 1; 3 ✓ quit success ✗ go to 4; 4 quits reporting failure), its newest
-// run failed after a loop (1 retried then ✓, 2 ✗, 1 ✓, 2 ✓, 3 ✗, 4 ✓) and an older one succeeded. Start Job runs flowScript, a step a
-// watched sample (every 2.5 s, periodOf), on a clock of its own (each step's seconds, the current one 4 s in) so a recording shows real-looking times quickly;
+// run failed after a loop (1 retried then ✓, 2 ✗, 1 ✓, 2 ✓, 3 ✗, 4 ✓) and an older one succeeded. Start Job runs flowScript.
+// A document sample advances only after the test observes the current pass. The fixture's clock is 4 s into each step.
 // History lists the run In progress with the rows of its finished steps, and the run lands as Succeeded when the last step ends.
 const flowRunsOn = () => !!controlDirectory && existsSync(join(controlDirectory, 'agent-flow-runs'))
 let flowRunsReady = false
@@ -2533,7 +2533,7 @@ function flowStart(job, run) {
   agentHistory.unshift(run.history)
 }
 function flowAdvance(id, run) {
-  if (run.samples++ === 0) return
+  if (!run.stopped && !existsSync(join(controlDirectory, `agent-flow-complete-${run.flow.at}`))) return
   const flow = run.flow, [stepId, outcome, seconds] = flowScript[flow.at]
   run.history.steps.push({ instance: run.history.instance - 19 + run.history.steps.length, id: stepId, name: flowStepNames[stepId - 1], outcome, started: flowClock(flow.stepStart), seconds,
     message: outcome === 0 ? `Executed as user: sa. ${flowStepNames[stepId - 1]} failed: Lock request time out period exceeded. The step failed.` : 'Executed as user: sa. The step succeeded.' })
