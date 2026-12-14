@@ -29,12 +29,23 @@ when updates pause and resume. Switching tabs does not reload the full message l
 
 A foreground start with monitoring enabled uses an untouched All Executions preview. If you have selected
 another run, adjusted the view or paused it, the new run opens in a separate tab. The status bar's **Watching**
-menu shows starts followed by this window, grouped by connection and workload. It tracks up to three active
-SSIS executions and three Agent jobs per connection. After a newer start takes a slot, the older link stays
+menu groups starts by connection and workload. The count includes only active watches. An execution with
+**Status unknown** stays available to inspect. Each connection follows up to three active SSIS executions
+and three Agent jobs. After a newer start takes a slot, the older link stays
 available for manual inspection. Choose the package name to open the exact execution or **Stop** to request
 that it stop. **Watching** and **Operations** both honor **Ask before Stop Operation** and share any
 pending stop request for that execution. Closing a view or choosing **Dismiss** leaves the execution running. Watches paused while
 the window is hidden resume when it returns. Reconnect to the same connection target to resume after a disconnect.
+
+SSIS and Agent share `fleetLimits.maxGridRows` slots per window. Pending and unconfirmed requests and Agent
+starts still being followed take priority over displaced links. A confirmed SSIS start releases its slot immediately.
+If **Check execution** verifies a failed run, its receipt keeps a slot until you choose **Edit values**.
+When the window runs out of slots, use **Review starts** to check either workload.
+
+When an Agent step mentions an execution, choose the connected server that hosts the catalog. **Inspect beside**
+shows a read-only snapshot alongside the step. Compare the package and time before relying on the messages.
+The execution number alone cannot identify the server. Use **Look up in Operations** for an ambiguous reference.
+Each tab keeps one message snapshot and its grid settings while you switch tabs. **Refresh** reads the catalog again.
 
 ## Execute Package
 
@@ -129,7 +140,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
   a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
 - **A run** (Open on an operation, the package node's **Last Execution** — or **Current Live Execution** while the package is
-  running — a SQL Server Agent job's SSIS execution link, or opening the execution from **Watching** in the status bar): one screen, combining
+  running — or opening an execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
   duration (with the package's usual time), error and warning counts, caller and environment, with Older run and Newer run.
   While an execution is open (Created, Running, Pending or Stopping), the run page subscribes to `ssis.execution`
@@ -1053,6 +1064,5 @@ Environment reference types: `R` Relative, `A` Absolute. Parameter value types: 
 | `propertyPath` | 1,024 | Maximum UTF-16 code units in an Execute Package property override path |
 | `executionDataFlows` | 1,000 | Maximum data flow component rows read from `catalog.execution_data_statistics` for one run |
 | `watchedExecutions` | 3 | Maximum active SSIS executions watched by the status bar at once per connection |
-| `pendingStarts` | 10,000 | Maximum pending and unconfirmed package start receipts per window |
 | `explorerPackages` | 2,000 | Maximum package status rows returned by the Object Explorer live status probe |
 | `cloneVariables` | 512 | Maximum variables copied in a single Clone Environment request |

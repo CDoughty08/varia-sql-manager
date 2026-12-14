@@ -403,13 +403,37 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   index, so a schedule changed since it was read is `STALE` on the Schedules field and nothing commits. A new job has nothing to
   compare: its attached schedules are read again and take the new versions, keeping your edits, and the next Save names them.
 - **History** (AG-6d & QOL-20; `src/shared/agent/job-history.ts` for the rules, `JobHistoryService` and `JobHistory.tsx` in the renderer). The job
-  document's History tab renders Run History analytics matching Integration Services' `RunHistory` visual language above a persisted resizable splitter (`agent.job.history`):
-  - **KPI tiles:** Success Rate %, Failures (with last failure date), Median Duration, P90 Duration, Trend Delta (recent vs baseline window of succeeded runs, warning when >10% slower), and Succeeded Streak, handling 0/1 runs, retry/canceled outcomes, in-progress runs, unknown/Agent-XPs-off runs (excluded from finished rate and streak), and `00:00:00` durations cleanly.
-  - **Duration bar chart (`ChartView`):** Drawn strictly through `ChartView` (`variant: 'bars'`, `<canvas>` using theme `charts.*` tokens and dense pixel-column reduction, with a single DOM focus/tooltip proxy) for outcome-colored duration bars (`Succeeded`, `Failed`, `Retry`, `Canceled`, `Running`, `Unknown`), a dashed Median line, shaded IQR (P25–P75) band, hover/focus tooltip card, keyboard navigation (`ArrowLeft`/`ArrowRight`/`Home`/`End`/`Enter`/`Escape`), window selector (`20 / 50 / 100 / All` up to 1,000 runs, bounding reads to `max(window, 50)` rows per sample, skipping re-rendering on unchanged live ticks, structurally sharing unchanged run rows, and paging the runs rail at 200 rows initially with **Show more** while keeping KPIs and the chart on all runs), and click-to-select run. While the `Failed` filter is active, the analytics header shows the timestamp of the last `All` sample the KPIs and chart reflect (and flags when a newer failure appears in the filtered list).
-  - **Per-step duration breakdown & details:** Beside the runs list (with `All | Failed` filter), the selected run shows its start in server time, duration against the usual time, invoker, outcome message, and a visual **Per-step duration breakdown** (proportional outcome-colored bars with dashed usual-duration markers, deltas vs usual, slowest-step summary, retries, and SSIS execution links). The run's last failed step opens with its whole message (`agent.historyMessage` where the grid's copy was cut), with Copy, **Edit step** (the step of that name as the job is now) and **Start at step**. A step
-  whose message names an SSIS Catalog execution ("Execution ID: 48213", which a failed catalog step writes) has an **SSIS execution**
-  link that opens that run's page in the server's Integration Services document ([Integration Services](integration-services.md#the-integration-services-document)):
-  where it failed, its task timeline and its catalog messages, where the real error usually is. While the job runs, the section starts with the run view: the elapsed time from the run's start and the server's clock
+  document’s History tab shows run analytics above a resizable split pane. Varia remembers the divider position (`agent.job.history`).
+  - **KPI tiles** show the success rate, failures and last failure date, median duration, P90 duration, trend and current success streak.
+    The trend compares recent successful runs with a baseline of earlier successes and warns when the recent runs are more than 10% slower.
+    Running and unknown outcomes, including when Agent XPs is off, do not count toward the finished rate or streak.
+  - **Duration bar chart** uses `ChartView` (`variant: 'bars'`) with theme `charts.*` colors for Succeeded, Failed, Retry, Canceled,
+    Running and Unknown. The dashed line marks the median and the shaded band covers the middle 50% of durations (P25–P75).
+    Click a bar to select a run or use the arrow keys, Home, End, Enter and Escape. Hover or focus a bar to see details.
+    The canvas groups dense bars by pixel column and uses one focus and tooltip element.
+    Choose 20, 50, 100 or All (up to 1,000 runs). Each sample reads at most `max(window, 50)` rows and reuses unchanged runs,
+    skipping rendering on unchanged samples. The list shows up to 200 runs initially. **Show more** expands the list without
+    changing the chart or tiles. Under **Failed**, the header shows when **All** was last sampled for the chart and tiles
+    and flags any newer failure in the list.
+  - **Per-step duration breakdown** appears beside the runs list (**All** or **Failed**). Select a run to see its start in
+    server time, duration against the usual time, invoker and outcome message. Each step has a bar colored by outcome,
+    a dashed marker for its usual duration, a difference from that duration and a retry count. The summary identifies the slowest step.
+    The last failed step opens with its full message (`agent.historyMessage` retrieves text cut in the grid), **Copy**,
+    **Edit step** (the step of that name as the job is now) and **Start at step**.
+
+  A step whose complete message identifies a single SSIS Catalog execution offers **SSIS execution**.
+  After a disconnect, Job History hides the server link in the message and disables the step table’s **SSIS #** buttons
+  until fresh rows arrive. Choose the connected server
+  that hosts the catalog, then **Inspect candidate** or **Inspect beside**. The same execution number can exist on different
+  servers. Compare the package and time with the job step before relying on the messages. This read-only snapshot has no
+  Stop or Re-run actions. **Compare Executions** cannot use the candidate tab as its source because the server is
+  unverified. You can still start a comparison from a catalog’s menu in Object Explorer.
+  You can also inspect a step from the activity drawer or a run tab. For an ambiguous or shortened execution reference,
+  use **Look up in Operations**, select the server and choose **Open Operations** to check the
+  [catalog manually](integration-services.md#the-integration-services-document). The list keeps your filters.
+  Use **Back** to return to the previous Operations view.
+
+  While the job runs, the section starts with the run view. It shows elapsed time from the run’s start and the server’s clock
   (the header's `agent.jobs.watched` probe; no elapsed time where the start is unreadable, never a guess) against the usual time as a
   bar, each step's state (finished steps as their rows say, the step Agent reports as current Executing or Between retries, the rest
   Waiting; with this run not selected under All, or its rows not read yet, the others show — rather than a guess) with this run's and
@@ -607,19 +631,23 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   A lost reply always needs acknowledgment.
   No action automatically resends the earlier request. Closing a tab or reconnecting keeps the guard, including when
   main authenticates equivalent targets. After a window restart, check the server before repeating a request.
-  A batch reserves space for its new requests before dispatch, up to `fleetLimits.maxGridRows` unresolved starts.
+  A batch reserves space before dispatch. Agent and SSIS share `fleetLimits.maxGridRows` slots per window.
+  Pending requests, unconfirmed starts and Agent starts still being followed take priority over displaced links.
+  A verified failed SSIS run also keeps a slot until you choose **Edit values** on its start screen.
   Each result stays in the original monitor independently of the live watch limit. The monitors distinguish requested,
   already running, failed, unconfirmed and unsent starts. If a selected server reconnects or changes environment
   during Fleet confirmation, Varia warns you and sends nothing. Review the selection before trying again.
   Closing the monitor cancels the remainder. Replacing a
   connection skips that server’s remaining jobs while other servers continue. A request already sent to Agent may still run.
-- **Status bar.** Open **Watching** for jobs and SSIS executions grouped by connection. Choose a job name to
-  view job activity in Job Activity Monitor. **Stop** is available when the latest sample shows the job
-  running with the same start time. Agent applies Stop to the current job. **Dismiss** removes the watch
-  and leaves the job running. Dismissing a watch does not clear an outstanding start request.
-  Each connection follows up to three active jobs and keeps recent outcomes. When a newer start
-  takes a slot, the older job stays available as a link without live progress. The menu keeps up to 100 such
-  links per workload. Reconnecting to the same target restores watches and links. Each connection has one
+- **Status bar.** Open **Watching** for jobs and SSIS executions grouped by connection. The count shows
+  active watches. Completed jobs can still appear with their outcome below the job name. Choose a job name to
+  open **Current run** in Job Activity Monitor. **Stop** is available only when a fresh sample shows the same
+  job still running with the same start time. Agent stops the current job. **Dismiss** removes the watch and
+  leaves the job running. It does not acknowledge an unresolved start.
+  Each connection follows up to three active jobs (`watchedJobs`), showing the current step and then the outcome
+  and start in server time. When a newer start takes a slot, the older job can remain as a link without live progress.
+  The menu keeps up to 100 such links per workload within the shared limit. Reconnecting to the same target
+  restores watches and links. Stop waits for a fresh sample after reconnect. Each connection has one
   view of `agent.jobs.watched` and `agent.jobs.service` with `whileHidden: 'statusOnly'`. Watches beyond
   the hidden window’s status-only limit resume when the window returns. A run counts only when its start is
   later than the job's last run before the start (the list's, or the one a sample reads while the job runs) and not
@@ -748,7 +776,6 @@ docs/agent-plan.md (AG-10 to AG-16) or to its Later row.
 | Gap | Where it goes |
 | --- | --- |
 | Job-state chips on job nodes, and reloading the Agent node when Agent XPs flips | AG-12 |
-| An SSIS execution messages view for the job history's SSIS link (a query window today) | AG-13 |
 | Schedules timeline; schedule occurrences across midnight and for every N months; an Agent live suite for schedules | AG-14 |
 | Activity Monitor sessions that link to the job they run | AG-16 |
 | Manage Job Categories; multi-server targets (MSX/TSX); Script Action to Job; output file and table log viewers; Database Mail in the Log File Viewer; Agent Properties' Advanced, Alert System, Job System and Connection pages and the fail-safe operator; the operator's History page; Error Logs' Configure; WMI alert editing; Copy to another server; New Job templates; Elastic Jobs | Later |

@@ -53,6 +53,11 @@ describe("the job document's History rules", () => {
     expect(runSummary(run(1))).toBe('Succeeded')
     const ssis = 'Executed as user: NT SERVICE\\SQLSERVERAGENT. Package execution on IS Server failed. Execution ID: 48213, Execution Status:4.  To view the details…'
     expect(ssisExecutionId(ssis)).toBe(48213)
+    for (const unrelated of [
+      'Arbitrary output. Execution ID: 48213',
+      ssis + ' Execution ID: 48213', ssis + ' Execution ID: 1',
+      ...['1.2', '-1', '2e3', '0', '9007199254740992', '1abc', '0003'].map(id => ssis.replace('48213', id))
+    ]) expect(ssisExecutionId(unrelated)).toBeUndefined()
     expect(ssisExecutionId('Execution ID: 0')).toBeUndefined()
     expect(ssisExecutionId('The step succeeded.')).toBeUndefined()
   })
@@ -132,6 +137,24 @@ const stepRow = (instance: number, stepId: number, patch: Record<string, string>
   stepRetries: '0', stepMessage: 'ok', stepInstance: String(instance), stepJobId: job, stepTone: '', ...patch
 })
 
+function historyDelivery(current: () => FakeLiveHandle) {
+  let seq = 0
+  return async (tables: Record<number, LiveTable>, resorted = false) => {
+    const handle = current()
+    ++seq
+    const updates = Object.entries(tables).map(([key, value]) => {
+      const index = Number(key)
+      handle.tables.set(`agent.history.list:${index}`, { ...value, probe: 'agent.history.list', index, mode: 'snapshot', revision: seq })
+      return { table: index, descriptor: value.descriptor, revision: seq }
+    })
+    handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{
+      probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000,
+      ...updates.length ? { tables: updates } : {}, ...resorted ? { resorted: true as const } : {}
+    }] })
+    await settled()
+  }
+}
+
 function opened() {
   const fixture = workbenchFixture()
   cleanups.push(() => fixture.dispose())
@@ -139,12 +162,7 @@ function opened() {
   fixture.connect(connectionInfo('c1'))
   fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: model, elapsedMs: 1 } }))
   const history = () => (fixture.live.handles as FakeLiveHandle[]).find(handle => handle.spec.source === 'agent.history')
-  const deliver = async (tables: Record<number, LiveTable>) => {
-    const handle = history()!
-    for (const [index, value] of Object.entries(tables)) handle.tables.set(`agent.history.list:${index}`, value)
-    handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
-    await settled()
-  }
+  const deliver = historyDelivery(() => history()!)
   return { ...fixture, history, deliver }
 }
 
@@ -197,8 +215,8 @@ describe("the job document's History section", () => {
     expect(api.agentHistoryMessage).not.toHaveBeenCalled()
     expect(jobDocuments.history.messageText(id)).toBe('ok')
   })
-  it('keeps a picked run, sends the Failed filter, and opens an SSIS execution in a query window', async () => {
-    const { jobDocuments, history, deliver, documents, operations } = opened()
+  it('keeps a picked run and sends the Failed filter without opening Operations', async () => {
+    const { jobDocuments, history, deliver, documents } = opened()
     const id = jobDocuments.openJob('c1', 'Nightly load')
     await settled()
     jobDocuments.openHistory(id)
@@ -224,10 +242,7 @@ describe("the job document's History section", () => {
     await deliver({ 0: table(0, [runRow(18, { runOutcome: 'Failed', runTone: 'error' })]) })
     expect(jobDocuments.history.get(id)).toMatchObject({ selected: { instance: 18 }, pinned: false })
     expect(jobDocuments.history.get(id)?.spark.map(item => item.key.instance)).toEqual([21, 20, 19])
-    // The step's SSIS execution link opens its run page in the connection's Integration Services document, not a query window.
-    jobDocuments.history.openSsisExecution(id, 48213)
-    expect(documents.active).toMatchObject({ connectionId: 'c1', kind: 'ssisOperations', database: 'SSISDB' })
-    expect(operations.place(documents.active!.id)).toMatchObject({ kind: 'execution', executionId: 48213 })
+    expect(documents.active?.id).toBe(id)
   })
   it('says why the history cannot be read, and closes its view with the document', async () => {
     const { jobDocuments, history, documents } = opened()
@@ -284,21 +299,20 @@ describe("the History section's service on its own", () => {
   function service(completed = vi.fn()) {
     const live = fakeLive(), listeners = new Set<() => void>()
     let connection: string | undefined
+    let generation = 1
     const api = { agentHistoryMessage: vi.fn(), writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined })) }
     const history = new JobHistoryService({
       completions: () => completed,
-      api, live, connectionOf: () => connection, visible: () => true, newId: () => 'r1',
+      api, live, connectionOf: () => connection, generationOf: () => generation, visible: () => true, newId: () => 'r1',
       subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
     })
     cleanups.push(() => history.dispose())
-    const connect = (id: string | undefined) => { connection = id; for (const listener of [...listeners]) listener() }
-    const deliver = async (tables: Record<number, LiveTable>, resorted = false) => {
-      const handle = live.handles.at(-1)!
-      for (const [index, value] of Object.entries(tables)) handle.tables.set(`agent.history.list:${index}`, value)
-      const updated = Object.keys(tables).map(index => ({ table: Number(index) }))
-      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: updated as never, ...resorted ? { resorted: true as const } : {} }] })
-      await settled()
+    const connect = (id: string | undefined, nextGeneration = generation) => {
+      connection = id
+      generation = nextGeneration
+      for (const listener of [...listeners]) listener()
     }
+    const deliver = historyDelivery(() => live.handles.at(-1)!)
     return { history, live, api, connect, deliver, listeners }
   }
   it('requires a new sample after expanding a cached history window', async () => {
@@ -335,11 +349,9 @@ describe("the History section's service on its own", () => {
     await deliver({ 0: failed })
     live.handles[0].holdArgsApplied = false
     await deliver({ 1: table(1, []) })
-    live.handles[0].deliver({ type: 'live.tick', seq: 8, sampledAt: 8, samples: [
-      { probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000 }
-    ] })
-    await settled()
+    await deliver({})
     await deliver({ 0: { ...failed, descriptor: { ...failed.descriptor, rowsAvailable: 2 } } })
+    await deliver({ 0: { ...failed, descriptor: { ...failed.descriptor, truncated: 'rowLimit' } } })
     expect(completed).not.toHaveBeenCalled()
     await deliver({ 0: failed })
     expect(completed).toHaveBeenCalledExactlyOnceWith(job, '2026-11-21 02:30:00', false)
@@ -394,6 +406,122 @@ describe("the History section's service on its own", () => {
     expect(history.get('d1')).toMatchObject({ step: 17, message: { instance: 17, state: 'failed' } })
     expect(history.messageText('d1')).toBe(cut)
     expect(api.agentHistoryMessage).not.toHaveBeenCalled()
+  })
+  it('replaces ready and pending messages atomically when a history instance changes', async () => {
+    const { history, connect, deliver, api } = service()
+    connect('c1')
+    history.attach('d1', job)
+    await deliver({ 0: table(0, [runRow(20)]), 1: table(1, []), 3: table(3, []) })
+    const row = (stepMessage: string, stepStarted = '2026-11-20 02:30:00') =>
+      deliver({ 1: table(1, [stepRow(20, 0), stepRow(18, 1, { stepMessage, stepStarted, stepTone: 'error', stepOutcome: 'Failed' })]) })
+    const snapshots: string[] = []
+    const stop = history.subscribe(() => { snapshots.push(history.messageText('d1') ?? '') })
+    const hint = 'Package execution on IS Server failed. Execution ID: 12, Execution Status:4.'
+    await row(hint)
+    await history.copyMessage('d1')
+    snapshots.length = 0
+    let reply!: () => void
+    const prefix = 'x'.repeat(agentLimits.gridMessageChars - 1)
+    api.agentHistoryMessage.mockImplementationOnce(() => new Promise(resolve => {
+      reply = () => resolve({ ok: true, value: { message: prefix + hint } })
+    }))
+    await row(prefix + '…')
+    expect(history.get('d1')?.message?.state).toBe('reading')
+    expect(history.get('d1')?.notice).toBeUndefined()
+    api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message: prefix + ' Changed' } })
+    await row(prefix + '…', '2026-11-21 02:30:00')
+    reply()
+    await settled()
+    expect(history.messageText('d1')).toBe(prefix + ' Changed')
+    expect(snapshots.some(text => text.includes(hint))).toBe(false)
+    await row(prefix + '…', '')
+    expect(history.get('d1')?.message?.state).toBe('failed')
+    expect(api.agentHistoryMessage).toHaveBeenCalledTimes(2)
+    api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message: prefix + hint, error: { message: 'denied' } } })
+    await row(prefix + '…')
+    expect(history.get('d1')?.message?.state).toBe('failed')
+    stop()
+  })
+  it('reads an SSIS reference beyond a grid cut just before a surrogate pair', async () => {
+    const { history, api, connect, deliver } = service()
+    connect('c1')
+    history.attach('d1', job)
+    const prefix = 'x'.repeat(agentLimits.gridMessageChars - 2)
+    const message = prefix + '😀 Package execution on IS Server failed. Execution ID: 42, Execution Status:4.'
+    api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message } })
+    await deliver({ 0: table(0, [runRow(20)]), 1: table(1, []), 3: table(3, []) })
+    await deliver({ 1: table(1, [stepRow(20, 0), stepRow(18, 1, { stepTone: 'error', stepMessage: prefix + '…' })]) })
+    expect(history.get('d1')?.message).toMatchObject({ state: 'ready', text: message })
+    expect(ssisExecutionId(history.messageText('d1') ?? '')).toBe(42)
+  })
+  it('keeps a complete message readable while disconnect invalidates its source', async () => {
+    const { history, connect, deliver } = service()
+    connect('c1')
+    history.attach('d1', job)
+    await deliver({ 0: table(0, [runRow(20)]), 1: table(1, []), 3: table(3, []) })
+    await deliver({ 1: table(1, [stepRow(20, 0), stepRow(18, 1, { stepTone: 'error', stepMessage: 'Short failure.' })]) })
+    connect(undefined)
+    expect(history.hasCurrentRows('d1')).toBe(false)
+    expect(history.get('d1')?.message).toEqual({ instance: 18, state: 'ready', text: 'Short failure.' })
+  })
+  it.each(['reconnected', 'new generation'])('keeps cached rows unverified until a fresh step sample arrives (%s)', async change => {
+    const completed = vi.fn()
+    const { history, connect, deliver, live } = service(completed)
+    connect('c1')
+    history.attach('d1', job)
+    const owner = live.handles[0]!.owner
+    expect(owner.connectionGeneration?.()).toBe(1)
+    const runs = table(0, Array.from({ length: 51 }, (_, index) => runRow(100 - index, { runDate: '2026-11-20 02:30:00' })))
+    const steps = table(1, [stepRow(100, 0), stepRow(99, 1, { stepTone: 'error', stepMessage: 'Short failure.' })])
+    await deliver({ 0: runs, 1: table(1, []), 3: table(3, []) })
+    await deliver({ 1: steps })
+    expect(history.get('d1')?.more).toBe(true)
+    expect(history.hasCurrentRows('d1')).toBe(true)
+    completed.mockClear()
+    const pending = deliver({ 0: runs, 1: steps })
+    if (change === 'reconnected') {
+      connect(undefined)
+      expect(owner.connectionGeneration?.()).toBeUndefined()
+      connect('c1')
+    } else connect('c1', 2)
+    expect(owner.connectionGeneration?.()).toBe(change === 'reconnected' ? 1 : 2)
+    await pending
+    expect(completed).not.toHaveBeenCalled()
+    history.setWindow('d1', 'all')
+    await settled()
+    expect(history.hasCurrentRows('d1')).toBe(false)
+    await deliver({ 0: runs })
+    await deliver({})
+    await deliver({ 1: steps }, true)
+    expect(history.hasCurrentRows('d1')).toBe(false)
+    expect(history.messageText('d1')).toBe('Short failure.')
+    await deliver({ 0: runs, 1: steps, 3: table(3, []) })
+    expect(completed).toHaveBeenCalledExactlyOnceWith(job, '2026-11-20 02:30:00', false)
+    expect(history.hasCurrentRows('d1')).toBe(true)
+    expect(history.get('d1')?.runs).toHaveLength(51)
+  })
+  it('invalidates a pending message on disconnect and retries only from a new sample', async () => {
+    const { history, connect, deliver, api } = service()
+    connect('c1')
+    history.attach('d1', job)
+    await deliver({ 0: table(0, [runRow(20)]), 1: table(1, []), 3: table(3, []) })
+    const prefix = 'x'.repeat(agentLimits.gridMessageChars - 1)
+    const sample = { 1: table(1, [stepRow(20, 0), stepRow(18, 1, { stepTone: 'error', stepMessage: prefix + '…' })]) }
+    let reply!: () => void
+    api.agentHistoryMessage.mockImplementationOnce(() => new Promise(resolve => {
+      reply = () => resolve({ ok: true, value: { message: prefix + ' old' } })
+    }))
+    await deliver(sample)
+    connect(undefined)
+    reply()
+    await settled()
+    expect(history.get('d1')?.message?.state).toBe('failed')
+    connect('c2')
+    expect(history.hasCurrentRows('d1')).toBe(false)
+    api.agentHistoryMessage.mockResolvedValueOnce({ ok: true, value: { message: prefix + ' new' } })
+    await deliver(sample)
+    expect(history.hasCurrentRows('d1')).toBe(true)
+    expect(history.messageText('d1')).toBe(prefix + ' new')
   })
   it('reads no sample taken with the filter before as one taken with the new filter', async () => {
     const { history, connect, deliver } = service()
@@ -455,6 +583,9 @@ describe("the History section's service on its own", () => {
     expect(history.get('d1')?.steps).toHaveLength(200)
     await deliver({ 1: table(1, many.slice(0, 3)) })
     expect(history.get('d1')?.stepsCut).toBe(false)
+    const partial = table(1, many.slice(0, 3))
+    await deliver({ 1: { ...partial, descriptor: { ...partial.descriptor, truncated: 'rowLimit' } } })
+    expect(history.get('d1')?.stepsCut).toBe(true)
   })
   it('says a Copy is done only under the message it copied', async () => {
     const { history, connect, deliver, api } = service()

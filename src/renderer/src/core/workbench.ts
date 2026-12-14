@@ -158,6 +158,8 @@ import { SsisExecutePackageService } from '../ssis/SsisExecutePackageService'
 import { SsisExplorerStatusService } from '../ssis/SsisExplorerStatusService'
 import { SsisWatchedService } from '../ssis/SsisWatchedService'
 import { JobActivityService } from '../agent/JobActivityService'
+import { SsisCandidateService } from '../agent/SsisCandidateService'
+import { LaunchCapacity } from '../services/launch-capacity'
 import { AgentRunService } from '../agent/AgentRunService'
 import { FleetJobActivityService } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
@@ -397,6 +399,7 @@ export interface Workbench extends Disposable {
   readonly jobHistory: JobHistoryService
   /** SQL Server Agent's Job Activity Monitors (AG-3): one per connection, each a live view of its jobs. */
   readonly jobActivity: JobActivityService
+  readonly ssisCandidates: SsisCandidateService
   readonly agentRuns: AgentRunService
   /** Multi-Server / Fleet SQL Server Agent Job Activity Monitor (QOL-19). */
   readonly fleetJobActivity: FleetJobActivityService
@@ -759,8 +762,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const startup = bindStartupReconnect({ api, connections, documents, targets, backend, settings, ready: connectionReady })
   const connectionPruning = bindConnectionPruning({ registry: connectionTargets, documents, api, ready: connectionReady })
-  const agentJobs = new AgentJobStatusService({ api, live, connections, notify: toast => { notifications.notify(toast) } })
-  const starts = createAgentJobStarts({ api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
+  const launchCapacity = new LaunchCapacity()
+  const agentJobs = new AgentJobStatusService({ launchCapacity, api, live, connections, notify: toast => { notifications.notify(toast) } })
+  const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const dialogs = new ObjectDialogService({
     api, starts, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
@@ -862,10 +866,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       else findInWindows(`.ssis-monitor:has([data-ssis-operations="${CSS.escape(id)}"]) .ssis-preview-picker`)?.focus()
     })
   })
-  const ssisWatched = new SsisWatchedService({ api, live, connections, operations, notify: toast => { notifications.notify(toast) } })
+  const ssisWatched = new SsisWatchedService({ launchCapacity, api, live, connections, operations, notify: toast => { notifications.notify(toast) } })
   const ssisExecute = new SsisExecutePackageService({
     dismissNotice: key => notifications.dismissByKey(key),
-    api, documents, files, connections, targetIdOf, targets, workspace,
+    launchCapacity, api, documents, files, connections, targetIdOf, targets, workspace,
     foreground: id => {
       const root = findInWindows(`[data-ssis-execute="${CSS.escape(id)}"]`)
       const doc = root?.ownerDocument
@@ -895,7 +899,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const jobDocuments = new JobDocumentService({
     api, starts, documents, files, connections, live, targetIdOf,
     openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) },
-    openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
     focus: id => focusLater(() => {
       const root = findInWindows(`[data-agent-job="${CSS.escape(id)}"]`)
       ;(root?.querySelector<HTMLElement>('[data-agent-job-focus]') ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
@@ -930,6 +933,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     starts,
     focus: id => focusLater(() => findInWindows(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
+  })
+  const ssisCandidates = new SsisCandidateService({
+    api, documents, panes, groups: editorGroups, connections, targetIdOf,
+    notify: toast => { notifications.notify(toast) },
+    focus: id => focusLater(() => findInWindows(`[data-ssis-candidate="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
   const agentRuns = new AgentRunService({
     api, documents, connections, targetIdOf, live, panes, groups: editorGroups,
@@ -1350,6 +1358,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisWatched,
     jobHistory,
     jobActivity,
+    ssisCandidates,
     agentRuns,
     fleetJobActivity,
     suspendSnapshots,
@@ -1446,6 +1455,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisDbBridge.dispose()
       ssisWatched.dispose()
       jobHistory.dispose()
+      ssisCandidates.dispose()
       agentRuns.dispose()
       jobActivity.dispose()
       fleetJobActivity.dispose()

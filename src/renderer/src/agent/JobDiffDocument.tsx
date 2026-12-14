@@ -60,7 +60,7 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
   const workbench = useWorkbench()
   const slotRef = useRef<HTMLDivElement>(null)
   const diffRef = useRef<editor.IStandaloneDiffEditor | undefined>(undefined)
-  const modelsRef = useRef<{ readonly original: editor.ITextModel; readonly modified: editor.ITextModel } | undefined>(undefined)
+  const modelsRef = useRef<ReturnType<typeof ownDiffEditor> | undefined>(undefined)
   const langRef = useRef<string | undefined>(undefined)
   const latestRef = useRef({
     leftText: step.leftCommand,
@@ -154,12 +154,7 @@ function StepCommandDiffViewport({ step, sideBySide, ignoreWhitespace, version }
     const current = modelsRef.current
     if (!current || !workbench.monaco) return
     try {
-      if (!current.original.isDisposed() && current.original.getValue() !== step.leftCommand) {
-        current.original.setValue(step.leftCommand)
-      }
-      if (!current.modified.isDisposed() && current.modified.getValue() !== step.rightCommand) {
-        current.modified.setValue(step.rightCommand)
-      }
+      current.replaceContents(step.leftCommand, step.rightCommand)
       if (workbench.monaco.editor.setModelLanguage && langRef.current !== step.monacoLanguage) {
         if (!current.original.isDisposed()) workbench.monaco.editor.setModelLanguage(current.original, step.monacoLanguage)
         if (!current.modified.isDisposed()) workbench.monaco.editor.setModelLanguage(current.modified, step.monacoLanguage)

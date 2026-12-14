@@ -133,6 +133,11 @@ internal static class AgentJobsChecks
             "the expanded job's last run is the step rows after the previous job outcome row, then its own outcome row; messages are cut to gridMessageChars: " + string.Join(" | ", lastRun.Select(row => string.Join(",", row))));
         var cap = LiveCatalog.Current.Probes[AgentJobsReader.ListProbe].Tables[1].RowCap;
         var history = AgentSql.LastRunHistory;
+        var prefix = new string('x', (int)AgentCatalog.Current.Limit("gridMessageChars") - 2);
+        var (unicodeRows, _) = reader.LastRun(new AgentResult(history.Columns, [
+            HistoryRow(history, 1, 1, "Load", 0, 20261115, 23000, 1, prefix + "😀 Package execution on IS Server failed. Execution ID: 42, Execution Status:4."),
+            HistoryRow(history, 2, 0, "(Job outcome)", 0, 20261115, 23000, 1, "The job failed.")], false));
+        check(unicodeRows[0].Cells[6].Text == prefix + "…", "Last run preserves a verifiable message prefix when an emoji straddles the grid limit");
         List<object?[]> many = [.. Enumerable.Range(1, cap + 10).Select(at => HistoryRow(history, at, 1 + at % 50, "Loop", 1, 20261115, 23000, 0, "ok")), HistoryRow(history, cap + 11, 0, "(Job outcome)", 1, 20261115, 23000, 5, "The job succeeded.")];
         var (cappedRows, cappedMore) = reader.LastRun(new AgentResult(history.Columns, many, false));
         var capped = cappedRows.Select(Texts).ToList();

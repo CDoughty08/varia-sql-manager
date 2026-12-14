@@ -23,7 +23,7 @@ function OptOut({ label, scopes, checked, scope, onChecked, onScope }: {
 }) {
   const noteId = useId()
   const described = scopes ? { 'aria-describedby': noteId } : {}
-  const box = <label className="checkbox-label"><input type="checkbox" checked={checked} onChange={event => onChecked(event.target.checked)} {...described} /> {label}</label>
+  const box = <label className="checkbox-label"><input type="checkbox" checked={checked} onChange={event => onChecked(event.target.checked)} {...described} /> <span>{label}</span></label>
   if (!scopes) return box
   return <>
     <div className="bigquery-cost-opt-out">

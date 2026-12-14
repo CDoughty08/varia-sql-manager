@@ -1,3 +1,4 @@
+import SsisExecutionLink from './SsisExecutionLink'
 import { useMemo } from 'react'
 import { isHistoryMessageCut } from '../../../shared/agent/history'
 import { durationText, failedStep, invokedBy } from '../../../shared/agent/job-history'
@@ -20,6 +21,8 @@ interface DetailProps {
   readonly message?: JobHistoryMessage
   readonly grid: GridViewState
   readonly onSelect?: (instance: number) => void
+  readonly sourceId?: string
+  readonly stillSelected?: (opened?: boolean) => boolean
   readonly onCopy?: () => void
 }
 
@@ -29,7 +32,7 @@ const columns: LocalTableData['columns'] = [
 ]
 
 /** Both the activity preview and a fixed tab show the Agent rows actually recorded for this run. */
-export function AgentRunDetail({ detail, selected, message, grid, onSelect, onCopy }: DetailProps) {
+export function AgentRunDetail({ detail, selected, message, grid, onSelect, onCopy, sourceId, stillSelected }: DetailProps) {
   const { steps, usual } = detail
   const table = useMemo<LocalTableData>(() => ({
     columns,
@@ -56,6 +59,9 @@ export function AgentRunDetail({ detail, selected, message, grid, onSelect, onCo
       </div>
       {current?.state === 'reading' && <span className="field-note" role="status">Reading the full message…</span>}
       {(current?.state === 'failed' || (!current && isHistoryMessageCut(chosen.message))) && <span className="field-note" role="status">Only the start of the message is available.</span>}
+      {!!chosen.stepId && sourceId && stillSelected && <SsisExecutionLink key={chosen.instance} sourceId={sourceId}
+        message={current?.text ?? chosen.message} complete={current?.state !== 'reading' && current?.state !== 'failed'}
+        stillSelected={stillSelected} />}
       <pre className="agent-job-history-message-text">{current?.text ?? chosen.message}</pre>
     </section>}
   </div>
@@ -91,7 +97,16 @@ export default function AgentRun({ documentId: id }: { readonly documentId: stri
   const disabled = phase === 'disconnected' || phase === 'duplicate'
   const paused = phase === 'paused'
   const body = detail
-    ? <AgentRunDetail detail={detail} selected={state.selected} message={state.message} grid={state.grid}
+    ? <AgentRunDetail sourceId={disabled || phase === 'loading' ? undefined : id} stillSelected={opened => {
+        const current = agentRuns.get(id)
+        if (!current || current.connectionId !== state.connectionId || current.selected !== state.selected
+          || current.run.instance !== state.run.instance || current.run.job !== state.run.job) return false
+        // Activating the candidate releases the source's heavy rows before the split is placed.
+        if (opened && !current.detail && (current.status === 'hidden' || current.status === 'paused' || current.status === 'loading')) return true
+        return !!current.detail && current.status !== 'disconnected' && current.status !== 'loading'
+          && current.message === state.message && current.detail.steps.find(step => step.instance === current.selected)?.message
+            === detail.steps.find(step => step.instance === state.selected)?.message
+      }} detail={detail} selected={state.selected} message={state.message} grid={state.grid}
         onSelect={instance => agentRuns.selectStep(id, instance)} onCopy={() => void agentRuns.copyMessage(id)} />
     : phase === 'duplicate'
       ? <EmptyState title="This run is already open" actions={[{ label: 'Focus run', primary: true, run: () => agentRuns.focusRun(id) }]} />

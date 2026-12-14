@@ -101,7 +101,7 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
   const workbench = useWorkbench()
   const slotRef = useRef<HTMLDivElement>(null)
   const diffRef = useRef<editor.IStandaloneDiffEditor | undefined>(undefined)
-  const modelsRef = useRef<{ readonly original: editor.ITextModel; readonly modified: editor.ITextModel } | undefined>(undefined)
+  const modelsRef = useRef<ReturnType<typeof ownDiffEditor> | undefined>(undefined)
   const langsRef = useRef<{ left: string; right: string } | undefined>(undefined)
   const onDiffSummaryRef = useRef(onDiffSummary)
   onDiffSummaryRef.current = onDiffSummary
@@ -215,12 +215,7 @@ function MonacoDiffViewport({ view, onDiffSummary }: { readonly view: ObjectDiff
     const current = modelsRef.current
     if (!current || !workbench.monaco) return
     try {
-      if (!current.original.isDisposed() && current.original.getValue() !== view.left.text) {
-        current.original.setValue(view.left.text)
-      }
-      if (!current.modified.isDisposed() && current.modified.getValue() !== view.right.text) {
-        current.modified.setValue(view.right.text)
-      }
+      current.replaceContents(view.left.text, view.right.text)
       const prevLangs = langsRef.current
       if (workbench.monaco.editor.setModelLanguage) {
         if (!current.original.isDisposed() && prevLangs?.left !== leftLang) {

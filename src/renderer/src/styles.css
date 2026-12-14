@@ -491,7 +491,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .dependencies-dialog { width: min(720px, calc(100vw - 40px)); }
 .dependencies-body { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .dependencies-choice { display: flex; flex-direction: column; gap: var(--varia-space-1); border: 0; margin: 0; padding: 0; }
-.dependencies-choice .checkbox-label { display: flex; align-items: center; gap: var(--varia-space-2); }
 .dependencies-tree { height: min(320px, 45vh); overflow: auto; border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); padding: var(--varia-space-0) 0; }
 .dependencies-tree:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .dependencies-row { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; height: var(--varia-row); padding-inline-end: var(--varia-space-2); white-space: nowrap; cursor: default; }
@@ -2903,7 +2902,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .property-input-action > button:where(:not(.ui-button)) { display: inline-flex; align-items: center; padding: 4px 8px; border: 1px solid var(--varia-button-border); }
 .property-input-action input[type="color"] { width: 36px; padding: 2px; flex-shrink: 0; cursor: pointer; }
 .property-input-action input[type="color"]:where(:not(.ui-field)) { height: 28px; }
-.property-row .checkbox-label { display: flex; align-items: center; gap: 8px; }
 .advanced-action { display: flex; justify-content: flex-end; }
 .property-section { border: 0; border-top: 1px solid var(--varia-dialog-separatorBackground); padding: 9px 0 0; margin: 12px 0 0; min-width: 0; }
 .property-section legend { padding: 0 7px 0 0; color: var(--varia-settings-headerForeground); font-size: var(--varia-size-xs); }
@@ -2915,7 +2913,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-unit-label { flex: 0 0 84px; width: 84px; color: var(--varia-descriptionForeground); }
 .bq-source-path { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); overflow-wrap: anywhere; }
 .dialog-heading h2 { font-weight: 600; font-size: var(--varia-size-lg); margin: 0 0 22px; }
-.checkbox-label input { width: 16px; height: 16px; margin: 0; accent-color: var(--varia-button-background); }
+.checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-2); }
+.checkbox-label input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--varia-button-background); }
+/* Center capitals and digits against the control. Restore the line height with equal space above and below. */
+.checkbox-label > :is(span, bdi) { text-box: trim-both cap alphabetic; padding-block: calc((1lh - 1cap) / 2); }
 .field-note { font-size: var(--varia-size-xs); line-height: 1.6; color: var(--varia-descriptionForeground); margin: 0; }
 .connect-error { font-size: var(--varia-size-sm); line-height: 1.6; color: var(--varia-inputValidation-errorForeground); background: var(--varia-inputValidation-errorBackground); padding: 10px; border-radius: var(--varia-radius-sm); overflow-wrap: anywhere; }
 /* A failed connect: the error with its fix and Copy details, then SQL Server's facts; next to Connect, at the form's end. */
@@ -3123,7 +3124,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-dialog-warnings > li.is-refusal { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
 .object-dialog-warnings > li.is-note { background: transparent; color: var(--varia-descriptionForeground); }
 .object-dialog-options { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 0; padding: 0; border: 0; }
-.object-dialog-options .checkbox-label { display: flex; align-items: center; gap: 8px; }
 .object-dialog-delete .field-note { margin-top: 10px; }
 /* Unlock Login (D4d): the lock-out state as sentences, then How to unlock. */
 .unlock-login-state { margin: 4px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; user-select: text; }
@@ -3147,7 +3147,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* New Login (D2a): SSMS's General, Server Roles and Status pages; the SQL Server authentication block indents under its radio. */
 .new-login-page { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; }
 .new-login-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
-.new-login-page .checkbox-label { display: flex; align-items: center; gap: 8px; }
 .new-login-page fieldset:disabled .checkbox-label, .new-login-page .checkbox-label:has(input:disabled) { opacity: .6; }
 .new-login-auth { display: flex; flex-direction: column; gap: 6px; padding-left: 188px; }
 .new-login-sql { display: flex; flex-direction: column; gap: 6px; padding-left: 20px; }
@@ -3236,7 +3235,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .securables-panel { display: flex; flex-direction: column; gap: 6px; min-height: 120px; }
 .securables-effective { margin: 0; padding: 6px 10px; max-height: 200px; overflow: auto; list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); }
 .securables-choices, .securables-types { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
-.securables-choices .checkbox-label, .securables-types .checkbox-label { display: flex; align-items: center; gap: 8px; }
 .object-dialog-blocked { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
 /* Attach Databases: two grids with editable cells; a row is selected when anything in it has focus. */
 .attach-database { display: flex; flex-direction: column; gap: var(--varia-space-1); min-width: 0; }
@@ -3295,7 +3293,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-dialog-files-caption { padding: 10px 0 4px; }
 .object-dialog-grid td.object-dialog-cell-path { white-space: normal; overflow-wrap: anywhere; }
 .object-dialog-note-body { display: flex; flex-direction: column; gap: 6px; }
-.object-dialog-note-body .checkbox-label { display: flex; align-items: center; gap: 8px; }
 .object-dialog-cell-count { text-align: right; font-variant-numeric: tabular-nums; }
 .object-dialog-cell-check { text-align: center; }
 .object-dialog-cell-check > input { margin: 0; }
@@ -3319,7 +3316,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .object-dialog-kept { color: var(--varia-descriptionForeground); }
 /* Create Catalog (S9a): SSMS's options and password, then what the server gets, step by step. */
 .create-catalog-dialog .property-section { display: flex; flex-direction: column; gap: 6px; }
-.create-catalog-dialog .checkbox-label { display: flex; align-items: center; gap: 8px; }
 .create-catalog-dialog fieldset:disabled .checkbox-label, .create-catalog-dialog fieldset:disabled .field-note { opacity: .6; }
 .create-catalog-caption { font-size: var(--varia-size-xs); color: var(--varia-settings-headerForeground); }
 /* StepList (kit/StepList.tsx): a run's steps, each with its icon, text, meta, and a progress bar under a running step. */
@@ -3386,7 +3382,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .load-sample-dialog .field-note[data-tone="warning"] { color: var(--varia-warningForeground); }
 .bigquery-cost-sentence { margin: 0; }
 .bigquery-cost-opt-out { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; }
-.bigquery-cost-opt-out > .checkbox-label { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); }
+.bigquery-cost-opt-out > .checkbox-label { flex: none; }
 .bigquery-cost-opt-out > select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .bigquery-cost-opt-out > select:disabled { color: var(--varia-disabledForeground); }
 @media (forced-colors: active) { .bigquery-cost-opt-out > select:disabled { color: GrayText; } }
@@ -3678,7 +3674,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-filter-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-filter-field input { width: 14ch; padding: var(--varia-space-0) var(--varia-space-2); }
 .ssis-filter-field select { padding: var(--varia-space-0) var(--varia-space-1); }
-.ssis-filter-prefix { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
+.ssis-filter-prefix { gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
 .ssis-filter-clear { display: inline-flex; align-items: center; gap: var(--varia-space-1); border-color: var(--varia-button-border); }
 .ssis-operations-grid { position: relative; display: flex; flex: 1; min-height: 160px; border: 1px solid var(--varia-panel-border); }
 /* Under the column headers, so an empty window still names its columns. */
@@ -3720,7 +3716,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-jobs .ssis-filter-field input.bq-jobs-field-medium { width: 20ch; }
 .bq-jobs .ssis-filter-field input.bq-jobs-field-wide { width: 28ch; }
 /* Started from Varia: the filter labels' size, colour and baseline beside them. */
-.bq-jobs .ssis-filter-fields > .checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs .ssis-filter-fields > .checkbox-label { gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .bq-jobs .ssis-filter-fields > .checkbox-label input { width: 14px; height: 14px; }
 .bq-jobs .ssis-filter-field input[type="datetime-local"] { width: auto; }
 .bq-jobs-pinned { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
@@ -3747,11 +3743,15 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-last-run-empty { margin: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .agent-bulk { border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
 .agent-bulk-lines { max-height: 160px; margin: 0; padding: 0 var(--varia-space-2) var(--varia-space-1); overflow: auto; list-style: none; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.agent-bulk-lines > li { display: flex; gap: var(--varia-space-2); }
-.agent-bulk-name { min-width: 16ch; }
+.agent-bulk-lines > li { display: flex; align-items: center; gap: var(--varia-space-2); }
+.agent-bulk-lines > li:has(> button) { padding-block: var(--varia-space-0); flex-wrap: wrap; }
+.agent-bulk-lines > li > button { flex: none; }
+.agent-bulk-name { min-width: 16ch; overflow-wrap: anywhere; }
 .agent-bulk-state { min-width: 8ch; color: var(--varia-descriptionForeground); }
 .agent-bulk-lines > li[data-state="failed"] .agent-bulk-state { color: var(--varia-errorForeground); }
 .agent-bulk-message { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-bulk-lines > li[data-state="unconfirmed"] { flex-wrap: wrap; }
+.agent-bulk-lines > li[data-state="unconfirmed"] .agent-bulk-message { flex-basis: 30ch; white-space: normal; overflow-wrap: anywhere; }
 .agent-job-status, .agent-stopped-status { display: flex; align-items: center; gap: var(--varia-space-1); margin-left: var(--varia-space-2); white-space: nowrap; min-width: 0; }
 .agent-job-status::before, .agent-stopped-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-1); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 .agent-job-status .codicon, .agent-stopped-status .codicon { font-size: var(--varia-glyph-sm); }
@@ -4002,7 +4002,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-references-panel h3 { margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
 .ssis-references-field { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: var(--varia-space-2); align-items: start; }
 .ssis-references-field > label, .ssis-references-label { padding-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
-.ssis-references-field > label.checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-foreground); }
+.ssis-references-field > label.checkbox-label { color: var(--varia-foreground); }
 .ssis-references-picker { display: flex; flex-direction: column; min-width: 0; max-width: 44em; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); }
 .ssis-references-picker > input { border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; }
 .ssis-references-options { max-height: calc(var(--varia-row) * 9); overflow: auto; padding-bottom: var(--varia-space-1); }
@@ -4174,7 +4174,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .restore-sets > .object-dialog-grid { width: max-content; min-width: 100%; }
 .object-dialog-grid tr[data-problem] td { color: var(--varia-descriptionForeground); }
 .restore-plan-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-3); margin-top: var(--varia-space-2); }
-.restore-plan-row > .checkbox-label { display: flex; align-items: center; gap: var(--varia-space-2); }
 .restore-plan-row > .field-note { flex: 1; min-width: 0; margin: 0; }
 /* Restore to: a read-only value drawn as a field, one line at the control's height, ending in an ellipsis (its title holds it all). */
 .property-value.restore-to { flex: 1; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px dashed var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: calc(var(--varia-control) - 2px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
@@ -4184,18 +4183,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .restore-files-table > .object-dialog-grid { width: 100%; }
 .restore-files-table > .object-dialog-grid td:last-child { width: 45%; }
 .restore-files-table > .object-dialog-grid td:last-child > .property-input { width: 100%; }
-.restore-files > .checkbox-label, .restore-options > .checkbox-label { display: flex; align-items: center; gap: var(--varia-space-2); margin: var(--varia-space-1) 0; }
+.restore-files > .checkbox-label, .restore-options > .checkbox-label { margin: var(--varia-space-1) 0; }
 .restore-media { display: flex; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .connection-modal .restore-media > select { flex: 1; min-width: 0; height: auto; min-height: calc(8 * var(--varia-row)); }
 .restore-media-buttons { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .connection-modal.sub-dialog.restore-timeline { width: min(560px, calc(100vw - 48px)); }
 .restore-timeline-mode { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: 0 0 var(--varia-space-2); padding: 0; border: 0; }
 .restore-timeline-mode > legend { margin-bottom: var(--varia-space-1); padding: 0; font-size: var(--varia-size-xs); }
-.restore-timeline-mode .checkbox-label { display: flex; align-items: center; gap: var(--varia-space-2); }
 .restore-recovery { display: flex; flex-direction: column; gap: var(--varia-space-1); margin: var(--varia-space-2) 0; padding: 0; border: 0; min-width: 0; }
 .restore-recovery > legend { padding: 0; }
-.restore-recovery .checkbox-label { display: flex; align-items: flex-start; gap: var(--varia-space-2); overflow-wrap: anywhere; }
-.restore-recovery .checkbox-label > input { flex: none; margin-top: 2px; }
+.restore-recovery .checkbox-label { align-items: flex-start; overflow-wrap: anywhere; }
+.restore-recovery .checkbox-label > input { margin-top: var(--varia-space-0); }
 /* The options' labels and the grid's title take the fields' body size (they would inherit the page's 16 px). */
 .restore-grid-title, .restore-files > .checkbox-label, .restore-options > .checkbox-label, .restore-plan-row > .checkbox-label, .restore-recovery .checkbox-label { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
 /* A greyed option looks greyed; the note under it says why. */
@@ -5152,6 +5150,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @media (forced-colors: active) {
   .agent-job-history-progress > i { background: Highlight; forced-color-adjust: none; }
   .agent-job-history .link-button { color: LinkText; }
+  .agent-job-history-steps tr[aria-selected="true"] .link-button { color: HighlightText; outline-color: HighlightText; }
 }
 @media (max-width: 720px) { .agent-job-history-body { grid-template-columns: 1fr; } }
 /* Create Job Like This (AG-6e): the copy banner, Changes from source and Compare with source. */
@@ -5689,7 +5688,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-cmp-section-title { margin: 0; font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-foreground); }
 .ssis-cmp-section-count { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-cmp-section-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); }
-.ssis-cmp-toggle { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
+.ssis-cmp-toggle { gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
 .ssis-cmp-table-wrap { overflow-x: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
 .ssis-cmp-table { width: 100%; border-collapse: collapse; font-size: var(--varia-size-sm); }
 .ssis-cmp-table th { text-align: left; padding: var(--varia-space-1) var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); background: var(--varia-editorWidget-background); border-bottom: 1px solid var(--varia-panel-border); white-space: nowrap; }
@@ -5736,8 +5735,20 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-studio-link-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-top: var(--varia-space-3); }
 
 /* Execute Package document tab */
+.ssis-exec-launch { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--varia-space-1) var(--varia-space-2); width: fit-content; margin: var(--varia-space-2); padding: var(--varia-space-2); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
+.ssis-exec-launch > [data-icon] { align-self: center; color: var(--varia-focusBorder); }
+.ssis-exec-launch > [data-icon="warning"], .ssis-exec-launch > [role="alert"] { color: var(--varia-warningForeground); }
+.ssis-exec-launch > [data-icon="pass"] { color: var(--varia-successForeground); }
+.ssis-exec-launch > [data-launch-status] { font-weight: 600; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
+/* While the inert title holds keyboard focus, frame the whole message instead of boxing in the words. */
+.ssis-exec-launch > [data-launch-status]:focus-visible { outline: none; }
+.ssis-exec-launch:has(> [data-launch-status]:focus-visible) { outline: 1px solid var(--varia-focusBorder); }
+.ssis-exec-launch > p { grid-column: 2; margin: 0; max-width: 76ch; user-select: text; }
+.ssis-exec-launch-detail { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-exec-launch-actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--varia-space-2); margin-top: var(--varia-space-2); }
+.ssis-exec-launch-actions > button { white-space: normal; overflow-wrap: anywhere; }
 .ssis-exec-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); overflow: hidden; }
-.ssis-exec-quickbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-3); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-sm); }
+.ssis-exec-quickbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-4); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-sm); }
 .ssis-exec-env { min-width: 200px; max-width: 340px; }
 .ssis-exec-tabs { align-self: flex-start; }
 .ssis-exec-tab-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
@@ -5786,6 +5797,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-env-step-status { color: var(--varia-descriptionForeground); }
 .ssis-env-step-msg { color: var(--varia-errorForeground); }
 .ssis-env-radios { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.ssis-env-radios > .checkbox-label { min-height: var(--varia-row); overflow-wrap: anywhere; }
 .ssis-folder-actions { margin-top: var(--varia-space-3); }
 
 @media (forced-colors: active) {
@@ -6070,8 +6082,7 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .multi-exec-mode-desc { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .multi-exec-mode-caveat { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .multi-exec-options { display: flex; flex-direction: column; gap: var(--varia-space-2); padding-top: var(--varia-space-1); }
-.multi-exec-options .checkbox-label { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-sm); color: var(--varia-foreground); cursor: pointer; }
-.multi-exec-options .checkbox-label input[type="checkbox"] { margin: 0; flex: none; accent-color: var(--varia-button-background); }
+.multi-exec-options .checkbox-label { font-size: var(--varia-size-sm); color: var(--varia-foreground); cursor: pointer; }
 .multi-exec-cost { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); }
 .multi-exec-cost-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--varia-space-2); }
 .multi-exec-cost-summary { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
@@ -6384,9 +6395,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-history-fill .agent-job-history-detail-meta { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; font-size: var(--varia-size-sm); }
 .agent-job-history-fill .agent-job-history-outcome { margin: 0; font-size: var(--varia-size-sm); color: var(--varia-foreground); }
 .agent-job-history-fill .agent-job-history-outcome[data-tone="error"] { color: var(--varia-errorForeground); }
-.agent-job-history-fill .agent-job-history-message { flex: 1; min-height: 80px; display: flex; flex-direction: column; overflow: hidden; }
+.agent-job-history-fill .agent-job-history-message { flex: 1; min-height: 80px; display: flex; flex-direction: column; overflow: auto; }
+.agent-job-history-fill .agent-job-history-message > .agent-ssis-link { flex: none; }
 .agent-job-history-fill .agent-job-history-message-head { flex: none; padding: var(--varia-space-1) var(--varia-space-3); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
-.agent-job-history-fill .agent-job-history-message-text { flex: 1; min-height: 64px; max-height: none; margin: 0; padding: var(--varia-space-2) var(--varia-space-3); border: 0; border-radius: 0; background: var(--varia-input-background); color: var(--varia-input-foreground); overflow: auto; }
+.agent-job-history-fill .agent-job-history-message-text { flex: 1; min-height: 2.5em; max-height: none; margin: 0; padding: var(--varia-space-2) var(--varia-space-3); border: 0; border-radius: 0; background: var(--varia-input-background); color: var(--varia-input-foreground); overflow: auto; }
 
 /* Create several full-height fill layout (removes 50vh trap & outer scroll). */
 .document-frame[data-agent-several] > .agent-several { flex: 1; min-height: 0; overflow: hidden; }
@@ -6816,7 +6828,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-retention-table td[data-tone="warning"] { color: var(--varia-warningForeground); }
 .agent-retention-table td[data-tone="success"] { color: var(--varia-successForeground); }
 .agent-properties .ratio-bar { margin: 0; }
+.agent-start-job { padding-top: var(--varia-space-2); }
 .agent-start-steps { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.agent-start-steps > .checkbox-label { min-height: var(--varia-row); overflow-wrap: anywhere; }
 
 @media (forced-colors: active) {
   .agent-operators-head[aria-pressed="true"], .agent-operators-cell[data-set], .agent-alert-method[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }

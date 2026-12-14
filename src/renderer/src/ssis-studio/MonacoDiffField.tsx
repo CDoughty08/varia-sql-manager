@@ -91,8 +91,7 @@ export default function MonacoDiffField({
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const diffEditorRef = useRef<Monaco.editor.IStandaloneDiffEditor | null>(null)
-  const originalModelRef = useRef<Monaco.editor.ITextModel | null>(null)
-  const modifiedModelRef = useRef<Monaco.editor.ITextModel | null>(null)
+  const modelsRef = useRef<ReturnType<typeof ownDiffEditor> | null>(null)
   const latestOriginalRef = useRef(original)
   latestOriginalRef.current = original
   const latestModifiedRef = useRef(modified)
@@ -138,8 +137,7 @@ export default function MonacoDiffField({
       () => monacoApi.editor.createModel(latestOriginalRef.current, latestLangRef.current, origUri),
       () => monacoApi.editor.createModel(latestModifiedRef.current, latestLangRef.current, modUri)
     )
-    originalModelRef.current = models.original
-    modifiedModelRef.current = models.modified
+    modelsRef.current = models
     diffEditorRef.current = diffEditor
 
     const unsubscribeOptions = editorOptionsService?.subscribe
@@ -165,29 +163,18 @@ export default function MonacoDiffField({
       resizeObserver.dispose()
       models.dispose()
       diffEditorRef.current = null
-      originalModelRef.current = null
-      modifiedModelRef.current = null
+      modelsRef.current = null
     }
   }, [monacoApi, editorOptionsService])
 
   useEffect(() => {
-    const model = originalModelRef.current
-    if (model && !model.isDisposed?.() && model.getValue() !== original) {
-      model.setValue(original)
-    }
-  }, [original])
-
-  useEffect(() => {
-    const model = modifiedModelRef.current
-    if (model && !model.isDisposed?.() && model.getValue() !== modified) {
-      model.setValue(modified)
-    }
-  }, [modified])
+    modelsRef.current?.replaceContents(original, modified)
+  }, [original, modified])
 
   useEffect(() => {
     if (!monacoApi?.editor?.setModelLanguage) return
-    const orig = originalModelRef.current
-    const mod = modifiedModelRef.current
+    const orig = modelsRef.current?.original
+    const mod = modelsRef.current?.modified
     if (orig && !orig.isDisposed?.()) monacoApi.editor.setModelLanguage(orig, activeLanguage)
     if (mod && !mod.isDisposed?.()) monacoApi.editor.setModelLanguage(mod, activeLanguage)
   }, [monacoApi, activeLanguage])

@@ -76,9 +76,9 @@ export default function DeleteObjectPage({ open, editable }: PageProps) {
     </section>}
     {database && model && draft && <fieldset className="object-dialog-options" disabled={!editable}>
       <label className="checkbox-label"><input type="checkbox" checked={draft.deleteHistory && !model.isSnapshot} disabled={!!model.isSnapshot}
-        onChange={event => dialogs.updateDraft({ deleteHistory: event.target.checked })} />Delete backup and restore history information for databases</label>
+        onChange={event => dialogs.updateDraft({ deleteHistory: event.target.checked })} /><span>Delete backup and restore history information for databases</span></label>
       <label className="checkbox-label"><input type="checkbox" checked={draft.closeConnections && closable} disabled={!closable} aria-describedby={closeDescription(model, rollback)}
-        onChange={event => dialogs.updateDraft({ closeConnections: event.target.checked })} />Close existing connections</label>
+        onChange={event => dialogs.updateDraft({ closeConnections: event.target.checked })} /><span>Close existing connections</span></label>
       {model.closeConnectionsNote && <p className="field-note" id="delete-object-close-note">{model.closeConnectionsNote}</p>}
       {rollback && <p className="field-note" id="delete-object-rollback-note">{rollback}</p>}
     </fieldset>}
@@ -127,7 +127,7 @@ function LoginMappings({ model, draft, editable }: { readonly model: DeleteTarge
     {(users.length > 0 || notChecked > 0) && <p className="field-note">{loginDeleteText.orphanNote}</p>}
     <fieldset className="object-dialog-options" disabled={!editable}>
       <label className="checkbox-label"><input type="checkbox" checked={draft.dropMappedUsers && droppable} disabled={!droppable} aria-describedby="delete-object-drop-note"
-        onChange={event => dialogs.updateDraft({ dropMappedUsers: event.target.checked })} />{loginDeleteText.dropOption}</label>
+        onChange={event => dialogs.updateDraft({ dropMappedUsers: event.target.checked })} /><span>{loginDeleteText.dropOption}</span></label>
       <p className="field-note" id="delete-object-drop-note">{note ?? loginDeleteText.dropHint}</p>
     </fieldset>
   </>

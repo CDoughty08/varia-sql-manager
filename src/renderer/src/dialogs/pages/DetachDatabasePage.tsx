@@ -83,7 +83,7 @@ export default function DetachDatabasePage({ open, editable }: PageProps) {
       <Icon name="warning" /><div className="object-dialog-note-body">
         <span>This database is {detachStateWords(model.state)}. SQL Server may restrict access to the files of a database detached in this state, and attaching it
           again can then fail. Bring it online first if you will attach it again.</span>
-        <label className="checkbox-label"><input type="checkbox" checked={draft.detachOffline} disabled={!editable || gone} onChange={event => choose({ detachOffline: event.target.checked })} />{detachConfirmLabel(model.state)}</label>
+        <label className="checkbox-label"><input type="checkbox" checked={draft.detachOffline} disabled={!editable || gone} onChange={event => choose({ detachOffline: event.target.checked })} /><span>{detachConfirmLabel(model.state)}</span></label>
       </div>
     </div>}
     {model && files.length > 0 && <>

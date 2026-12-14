@@ -381,7 +381,7 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
             LiveCell.Of((long)row.Instance), LiveCell.Of((long)row.Step), LiveCell.Of(row.Step == 0 ? "(Job outcome)" : row.Name),
             LiveCell.Of(Label(catalog.RunStatuses, row.Status) ?? row.Status.ToString(CultureInfo.InvariantCulture)), Time(row.Started),
             DecodeDuration(row.Duration) is { } seconds ? new LiveCell(seconds, Duration(seconds)) : LiveCell.Null,
-            LiveCell.Of(row.Message is { } message && message.Length > maxChars ? message[..(maxChars - 1)] + "…" : row.Message),
+            LiveCell.Of(AgentHistoryReader.Cut(row.Message, maxChars)),
             catalog.RunStatusTones.TryGetValue(row.Status, out var tone) ? LiveCell.Of(tone) : LiveCell.Null
         ]))], more);
     }

@@ -1158,6 +1158,26 @@ export const objectDialogTabs = dialog => dialog.getByRole('tablist', { name: 'S
 export const objectDialogPage = dialog => dialog.locator(part.objectDialogPage)
 /** A masked password input by its label (New Login's Password and Confirm password): password inputs have no textbox role. */
 export const passwordField = (scope, label) => scope.locator('input[type="password"]').and(scope.getByLabel(label, { exact: true }))
+
+// A centered line box can still paint the letters too low. Measure one capital height above the text baseline.
+export async function expectChoiceAlignment(choice) {
+  const { gap, offset } = await choice.evaluate(input => {
+    const caption = input.nextElementSibling
+    if (!caption) throw new Error('Missing choice caption')
+    const capital = input.ownerDocument.createElement('span')
+    capital.style.cssText = 'display:inline-block; vertical-align:baseline; width:0; height:1cap'
+    caption.prepend(capital)
+    try {
+      const text = capital.getBoundingClientRect()
+      const box = input.getBoundingClientRect()
+      return { gap: text.left - box.right, offset: Math.abs(text.top + text.height / 2 - box.top - box.height / 2) }
+    } finally {
+      capital.remove()
+    }
+  })
+  expect(gap, 'space between the control and its caption').toBeGreaterThanOrEqual(4)
+  expect(offset, 'control and capital letters share a vertical center').toBeLessThanOrEqual(0.5)
+}
 /**
  * For layout checks: puts a Steps panel of `count` done steps, marked up as StepsPanel draws one, above the dialog's page
  * (no modal dialog has steps yet), and returns a function that removes it. Remove it before the dialog renders again.

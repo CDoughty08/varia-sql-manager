@@ -14,6 +14,7 @@ import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveHandle, LiveService } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { watchIdentity, watchOverflowLimit, type WatchIdentity } from '../services/watch-overflow'
+import type { LaunchCapacity } from '../services/launch-capacity'
 import type { StartedExecution } from './SsisExecutePackageService'
 import { stopNotice, type SsisOperationsService } from './SsisOperationsService'
 
@@ -48,9 +49,11 @@ export interface SsisWatchedSnapshot {
   /** Newest first. */
   readonly runs: readonly WatchedSsisEntry[]
   readonly overflow: readonly (WatchIdentity & Pick<WatchedSsisEntry, 'label' | 'executionId' | 'folder' | 'project' | 'package'>)[]
+  readonly overflowTruncated?: boolean
 }
 
 export interface SsisWatchedServiceOptions {
+  readonly launchCapacity?: LaunchCapacity
   readonly api: Pick<VariaApi, 'executeSsis'>
   readonly live: Pick<LiveService, 'open'>
   readonly connections: ExternalStore<readonly LiveConnection[]>
@@ -67,14 +70,19 @@ const metricsPerSlot = 6
 
 export function watchedSsisText(entry: WatchedSsisEntry): string {
   const pkg = entry.package.replace(/\.dtsx$/i, '')
+  return `SSIS: ${pkg} · ${watchedSsisStatusText(entry)}`
+}
+
+export function watchedSsisStatusText(entry: WatchedSsisEntry): string {
   const state = entry.phase === 'unknown' ? 'Status unknown' : statusLabel(entry.status || 2)
   const progress = entry.tasksTotal > 0 && entry.phase === 'running' ? ` (${entry.tasksDone}/${entry.tasksTotal})` : ''
   const elapsed = entry.elapsedSec > 0 ? ` · ${durationText(entry.elapsedSec)}` : ''
-  return `SSIS: ${pkg} · ${state}${progress}${elapsed}`
+  return `${state}${progress}${elapsed}`
 }
 
 export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> implements Disposable {
   private readonly newId: () => string
+  private readonly overflow?: ReturnType<LaunchCapacity['overflow']>
   private readonly views = new Map<string, { readonly handle: LiveHandle; readonly slots: readonly string[]; readonly generation?: number; readonly stop: () => void }>()
   /** A failed stream retries only on a new binding. An observed disconnect can resume in place. */
   private readonly interruptedKeys = new Map<string, 'stream' | 'connection'>()
@@ -83,6 +91,14 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
 
   constructor(private readonly options: SsisWatchedServiceOptions) {
     super({ runs: [], overflow: [] })
+    this.overflow = options.launchCapacity?.overflow({
+      size: () => this.getSnapshot().overflow.length,
+      keepNewest: limit => {
+        const snapshot = this.getSnapshot()
+        this.publish({ ...snapshot, overflow: snapshot.overflow.slice(0, limit),
+          overflowTruncated: snapshot.runs.length || limit ? true : undefined })
+      }
+    })
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.stopConnections = options.connections.subscribe(() => {
       try { this.connectionsChanged() } catch (error) { onUnexpectedError(error) }
@@ -143,20 +159,21 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
       displaced.push({ ...watchIdentity(entry), label: entry.label, executionId: entry.executionId, folder: entry.folder, project: entry.project, package: entry.package })
       return false
     })
-    this.publish({ runs: kept, overflow: [...displaced, ...overflow].slice(0, watchOverflowLimit) })
+    const limit = Math.min(watchOverflowLimit, this.overflow?.available() ?? watchOverflowLimit)
+    const links = [...displaced, ...overflow]
+    this.publish({ runs: kept, overflow: links.slice(0, limit), overflowTruncated: this.getSnapshot().overflowTruncated || links.length > limit })
   }
 
   dismiss(key: string): void {
     if (this.disposed) return
-    const entry = this.getSnapshot().runs.find(item => item.key === key)
     const snapshot = this.getSnapshot()
-    if (!entry) {
-      if (snapshot.overflow.some(item => item.key === key)) this.publish({ ...snapshot, overflow: snapshot.overflow.filter(item => item.key !== key) })
-      return
-    }
+    const entry = snapshot.runs.find(item => item.key === key)
+    const overflow = entry ? snapshot.overflow : snapshot.overflow.filter(item => item.key !== key)
+    if (!entry && overflow.length === snapshot.overflow.length) return
+    const runs = entry ? snapshot.runs.filter(item => item.key !== key) : snapshot.runs
     this.interruptedKeys.delete(key)
-    this.publish({ ...snapshot, runs: snapshot.runs.filter(item => item.key !== key) })
-    this.follow(entry.connectionId)
+    this.publish({ runs, overflow, overflowTruncated: runs.length || overflow.length ? snapshot.overflowTruncated : undefined })
+    if (entry) this.follow(entry.connectionId)
   }
 
   async stop(key: string, shown?: WatchIdentity): Promise<void> {
@@ -383,6 +400,7 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.overflow?.dispose()
     this.stopConnections()
     this.interruptedKeys.clear()
     for (const view of this.views.values()) view.stop()

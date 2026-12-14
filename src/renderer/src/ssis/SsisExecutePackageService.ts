@@ -2,6 +2,7 @@
 // managers, environment references, logging/Scale Out options and property overrides as a non-modal tab with a docked
 // T-SQL ScriptDrawer. Executing runs catalog.create_execution, sets parameter/property overrides, calls
 // catalog.start_execution, registers the new execution with the status bar watcher, and jumps into Operations' live run page.
+import { LaunchCapacity, type LaunchReview } from '../services/launch-capacity'
 import type { FileService } from '../services/files'
 import type { TargetService } from '../services/targets'
 import type { WorkspaceService } from '../services/workspace'
@@ -128,12 +129,13 @@ export interface StartedExecution {
 }
 
 export interface SsisExecutePackageServiceOptions extends CustomDocumentTargetOptions {
+  readonly launchCapacity?: LaunchCapacity
+  readonly workspace: Pick<WorkspaceService, 'switchTo' | 'active'>
   readonly api: Pick<VariaApi, 'describeSsis' | 'executionSsis' | 'executeSsis' | 'cancelSsis' | 'writeClipboardText'>
     & Partial<Pick<VariaApi, 'listSsisExecutePresets' | 'saveSsisExecutePreset' | 'deleteSsisExecutePreset'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'subscribe'> & DeliverScriptDeps['documents']
   readonly files: DeliverScriptDeps['files'] & Pick<FileService, 'windowClosing' | 'close'>
   readonly targets: Pick<TargetService, 'onCoalesced'>
-  readonly workspace: Pick<WorkspaceService, 'switchTo'>
   readonly foreground?: (id: string) => boolean
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly onStarted?: (started: StartedExecution) => void
@@ -218,6 +220,7 @@ export function buildExecuteAction(state: SsisExecutePackageState): SsisExecuteP
 
 interface Launch extends ExecutePackageTarget {
   readonly requestId: string
+  readonly serverLabel: string
   readonly generation: number
   readonly openLiveMonitor: boolean
   targetId?: string
@@ -242,6 +245,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
   private readonly readRequests = new Map<string, string>()
   // Receipts outlive a closed form. Never retain the draft, action or error text here.
   private readonly launches = new Map<string, Launch>()
+  private readonly capacity: LaunchCapacity
   private readonly revisions = new Map<string, number>()
   private readonly execRequests = new Map<string, string>()
   private readonly pendingEnvironments = new Map<string, { readonly folder?: string; readonly environment: string }>()
@@ -255,8 +259,10 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.now = options.now ?? Date.now
     this.registration = options.documents.registerProvider(this)
+    this.capacity = options.launchCapacity ?? new LaunchCapacity()
     const guard = (action: () => void) => () => { try { action() } catch (failure) { onUnexpectedError(failure) } }
     this.unsubscribe = [
+      this.capacity.register({ size: () => this.launches.size, review: () => this.reviewPending() }),
       options.targets.onCoalesced((from, to) => {
         for (const launch of this.launches.values()) if (launch.targetId === from) launch.targetId = to
         this.publish({ ...this.getSnapshot() })
@@ -711,17 +717,36 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       ? launch.targetId === this.options.targetIdOf?.(target.connectionId) : launch.connectionId === target.connectionId)
   }
 
-  private reviewPending(): void {
-    this.options.workspace.switchTo('sql')
-    for (const launch of this.launches.values()) {
-      const live = this.options.connections.getSnapshot().find(connection => this.live(connection.id)
-        && this.matches(launch, { ...launch, connectionId: connection.id }))
-      if (live) {
-        this.open({ ...launch, connectionId: live.id })
-        return
+  private reviewPending(): LaunchReview | undefined {
+    const active = new Set(this.execRequests.values())
+    const pending = [...this.launches.values()]
+    if (!pending.length) return
+    const live = this.options.connections.getSnapshot().filter(item => this.live(item.id))
+    const byId = new Map(live.map(item => [item.id, item]))
+    const byTarget = new Map(live.map(item => [this.options.targetIdOf?.(item.id), item]))
+    const find = (item: Launch) => item.targetId ? byTarget.get(item.targetId) : byId.get(item.connectionId)
+    const launch = pending.find(item => !active.has(item.requestId) && find(item)) ?? pending.find(find) ?? pending[0]
+    const connection = find(launch)
+    const name = displayText(`${launch.folder}/${launch.project}/${launch.package}`)
+    return {
+      target: `${name} on ${connection ? displayText(connection.displayName || connection.server) : launch.serverLabel}`,
+      blocked: !connection ? 'offline' : active.has(launch.requestId) ? 'pending' : undefined,
+      run: () => {
+        if (this.disposed) return
+        const { workspace, notify } = this.options
+        if (!workspace.switchTo('sql') || workspace.active !== 'sql') {
+          notify?.({ severity: 'warning', message: 'Switch to SQL Workbench to review starts.' })
+          return
+        }
+        if (this.launches.get(launch.requestId) !== launch) {
+          notify?.({ severity: 'info', message: 'This start was already resolved.' })
+          return
+        }
+        const current = this.options.connections.getSnapshot().find(item => this.live(item.id) && this.matches(launch, { ...launch, connectionId: item.id }))
+        if (current) this.open({ ...launch, connectionId: current.id })
+        else notify?.({ severity: 'warning', message: `Reconnect to ${launch.serverLabel} with the original login to review this package start.` })
       }
     }
-    this.options.notify?.({ severity: 'warning', message: 'Reconnect to review unconfirmed package starts.' })
   }
 
   private notifyUnconfirmed(launch: Launch): void {
@@ -770,19 +795,25 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const state = this.get(id)!
     const { connectionId, folder, project } = state
     const requestId = this.newId()
-    if (this.launches.size >= ssisLimits.pendingStarts) {
+    const launch: Launch = {
+      requestId, connectionId, generation: this.live(connectionId)!.generation, targetId: this.options.targetIdOf?.(connectionId),
+      folder, project, package: state.package, serverLabel: displayText(state.serverLabel || state.server), openLiveMonitor: state.draft.openLiveMonitor
+    }
+    if (!this.capacity.reserve(1, () => {
+      this.launches.set(requestId, launch)
+      this.execRequests.set(id, requestId)
+    })) {
+      const review = this.capacity.review()
       this.options.notify?.({
-        severity: 'warning', message: 'Review unconfirmed package starts before starting more.',
-        actions: [{ label: 'Review start', run: () => this.reviewPending() }]
+        severity: 'warning', message: review ? `Review unresolved starts before starting more. Check ${review.target}.` : 'Wait for pending starts to complete.',
+        ...review ? { actions: [{ label: 'Review starts', run: review.run }] } : {}
       })
       return
     }
-    const launch: Launch = {
-      requestId, connectionId, generation: this.live(connectionId)!.generation, targetId: this.options.targetIdOf?.(connectionId),
-      folder, project, package: state.package, openLiveMonitor: state.draft.openLiveMonitor
+    if (this.get(id) !== state || this.execRequests.get(id) !== requestId) {
+      this.finishRefusal(launch, { code: 'CANCELLED', message: 'The start request changed before sending.', retryable: true })
+      return
     }
-    this.launches.set(requestId, launch)
-    this.execRequests.set(id, requestId)
     this.patch(id, { executing: true, executeError: undefined, cancelRequested: undefined })
     // Publishing can synchronously trigger a disconnect, cancellation or window close.
     if (this.blocked() || !this.bound(state) || this.execRequests.get(id) !== requestId || this.get(id)?.cancelRequested
