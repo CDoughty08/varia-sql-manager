@@ -134,7 +134,7 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
       result = await this.options.api.executeSsis({
         connectionId: entry.connectionId,
         requestId: this.newId(),
-        action: { verb: 'stopOperation', operationId: entry.executionId }
+        action: { verb: 'stopOperation', operationId: entry.executionId, expectedExecution: { folder: entry.folder, project: entry.project, package: entry.package } }
       })
     } catch (thrown) {
       failure = thrown instanceof Error ? thrown.message : String(thrown)

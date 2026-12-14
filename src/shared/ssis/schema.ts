@@ -19,7 +19,12 @@ export const ssisDescribeSchema = z.object({ connectionId: z.uuid(), requestId: 
   }) satisfies z.ZodType<SsisDescribeRequest>
 
 /** Stop Operation: the operation's id (`catalog.operations.operation_id`, a bigint; ids past 2^53 - 1 cannot cross JSON exactly). */
-export interface SsisStopOperation { readonly verb: 'stopOperation'; readonly operationId: number }
+export interface SsisStopOperation {
+  readonly verb: 'stopOperation'
+  readonly operationId: number
+  /** A run-specific stop must still name exactly this execution in the catalog. */
+  readonly expectedExecution?: { readonly folder: string; readonly project: string; readonly package: string }
+}
 /** Create Catalog: the master key's encryption password (a secret: the request is sensitive, and nothing stores or logs it),
  *  whether the user agreed to enable CLR integration (needed only when it is off), and whether `sp_ssis_startup` runs at
  *  SQL Server startup (SSMS's "Enable automatic execution of Integration Services stored procedure at SQL Server startup"). */
@@ -320,7 +325,12 @@ const ssisClearObjectParameterValueSchema = z.object({
   }
 }) satisfies z.ZodType<SsisClearObjectParameterValue>
 export const ssisActionSchema = z.discriminatedUnion('verb', [
-  z.object({ verb: z.literal('stopOperation'), operationId }).strict(),
+  z.object({
+    verb: z.literal('stopOperation'), operationId,
+    expectedExecution: z.object({
+      folder: catalogName.refine(wellFormed), project: catalogName.refine(wellFormed), package: packageNameField.refine(wellFormed)
+    }).strict().optional()
+  }).strict(),
   z.object({ verb: z.literal('createCatalog'), password: catalogPassword, enableClr: z.boolean(), startupProcedure: z.boolean() }).strict(),
   z.object({
     verb: z.literal('configureCatalog'),

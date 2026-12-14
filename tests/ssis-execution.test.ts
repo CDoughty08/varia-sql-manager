@@ -423,6 +423,13 @@ describe('The Integration Services document', () => {
     expect(api.cancelSsis).toHaveBeenLastCalledWith([requests().at(-1)!.requestId])
     expect(ssisPlaces.run(place(tab).key)).toMatchObject({ loading: false, model: { overview: { id: 6 } } })
     expect(operations.placeRefreshable(tab)).toBe(false)
+    const prior = requests().length
+    expect(operations.canNavigate(tab)).toBe(true)
+    operations.go(tab, { kind: 'list' })
+    expect(place(tab).kind).toBe('list')
+    operations.step(tab, -1)
+    expect(place(tab)).toMatchObject({ kind: 'execution', executionId: 6 })
+    expect(requests()).toHaveLength(prior)
   })
   it('lets go of what it read when its tab closes', async () => {
     const { operations, api, documents, requests, place, ssisPlaces } = document()

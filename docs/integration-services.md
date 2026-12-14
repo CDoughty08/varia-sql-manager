@@ -82,8 +82,14 @@ under Configure Catalog in the reference below.
 
 ## The Integration Services document
 
-Each connection has one Integration Services document, "Operations - server-a", that drills down in place rather than opening
-a tab per report: the catalog's operations, then a package's runs, then one run. A history bar above it has Back and Forward
+Each connection has one **Operations** document. Select an execution and choose **Open in tab** to keep that run open
+while investigating others. **Open beside** puts it next to the source. If that would hide an investigation in another
+group, Varia asks before moving the tab. Each execution has its own filters, task selection and live updates. A second
+open of the same execution on the same connection focuses its tab. Closing the tab leaves the package running.
+
+**Open** drills down in Operations. If you return to a history entry whose execution is already open separately,
+choose **Focus run** to see its tab. After closing the separate tab, Operations can follow the run again.
+The history bar has Back and Forward
 (Alt+Left and Alt+Right, or Cmd+[ and Cmd+] on macOS, and the mouse's back and forward buttons), where the document is
 (server › SSISDB › folder › project › package › Execution 48213; each step before the shown one goes there) and the step's
 place in the history ("3 of 4"). Back and Forward show a step as it was left, with its filters and scroll, without reading it again;
@@ -92,7 +98,10 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
   under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. While a
   **Stop Operation** request is in flight (for example, waiting on SSISDB locks), an inline **Cancel** button lets you
-  cancel it from the UI.
+  cancel it from the UI. Stop results appear in a toast. Changing the selection or navigating to another page
+  dismisses an unanswered confirmation and tells you which operation was left alone. During refresh or after a
+  timeout you can still stop a running execution using the last known package path. The catalog check verifies
+  the path before sending the request.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
   a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
@@ -646,10 +655,13 @@ Windows authentication answers `WINDOWS_AUTH_REQUIRED` before it connects. Nothi
 | `setObjectParameterValue` | Set Parameter Value | The catalog's database | Set the parameter value | `catalog.set_object_parameter_value` | No | Windows authentication only |
 | `clearObjectParameterValue` | Clear Parameter Value | The catalog's database | Clear the parameter value | `catalog.clear_object_parameter_value` | No | Windows authentication only |
 
-Stop Operation's preflight reads the operation from `catalog.operations`: one this login cannot see, or that no longer exists,
-answers `NOT_FOUND`; one that is not an execution or validation (types `200`, `300`, `301`), `NOT_SUPPORTED`; one that has
-ended or is already stopping, `ALREADY_FINAL`; an execution that was created and never started (it never runs), `NOT_STARTED`. Otherwise
-it calls `catalog.stop_operation`, which records a stop operation (type 202) of its own and makes the operation Stopping (8) until
+Stop Operation reads `catalog.operations`. When `expectedExecution` is supplied, the preflight joins `catalog.executions`
+and requires type 200 and an exact ordinal match in C# on folder, project and package. Missing, unreadable and
+mismatched executions return `NOT_FOUND`. A path mismatch asks the user to refresh and select the execution again.
+Only executions and validations (types `200`, `300`, `301`) can be stopped. Unsupported types and unrecognized
+statuses return `NOT_SUPPORTED`. Ended or stopping operations return `ALREADY_FINAL`. A created execution that nobody
+started returns `NOT_STARTED`. Only Running (2) and Pending (5) reach `catalog.stop_operation`, which records
+a stop operation (type 202) of its own and makes the operation Stopping (8) until
 the package ends (Canceled, 3). When the catalog refuses because the operation is not running (27124) or already stopping (27126),
 the operation is read again: `ALREADY_FINAL` if it ended or is stopping, `NOT_RUNNING` (retry once it runs) if it is pending, and
 the catalog's own refusal if that second look fails. A lost connection before the stop is sent says nothing changed; after, that

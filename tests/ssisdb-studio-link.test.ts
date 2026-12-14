@@ -729,6 +729,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
       ssisPlaces: { run: () => undefined, package: () => undefined } as never,
       operations: {
         get: (id?: string) => (id === docId ? { id: docId, connectionId: connId } : undefined),
+        connected: () => true,
         place: () => ({ kind: 'list', key: 'list-1' }),
         executionSelected: () => execSelected,
         selectedExecution,
@@ -739,7 +740,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
         canGoForward: () => false
       } as never,
       documents: { getSnapshot: () => ({ activeId: docId }), active: { connectionId: connId }, get: () => undefined, focusActive: vi.fn() } as never,
-      connections: { isLiveSqlServer: () => true, liveSqlServer: () => [{ id: connId }] } as never,
+      connections: { isLiveSqlServer: () => true, get: () => ({ id: connId, generation: 1, targetId: 'finance' }) } as never,
       settings: { getSnapshot: () => ({ values: { 'queryResults.grid.copyColumnHeaders': true } }) } as never,
       quickInput: { show: quickShow, setAnswer: vi.fn() } as never
     })
@@ -757,6 +758,57 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
 
     disposable.dispose()
   })
+
+  it.each(['unchanged', 'closed', 'disconnected', 'place', 'handle', 'target', 'generation'])(
+    'binds Compare With on a fixed execution tab to its original page and server (%s)', async change => {
+      const commands = new CommandService()
+      const quickInput = new QuickInputService({ capture: () => undefined, restore: () => {} })
+      const args = { tabId: 'run-tab', ssisExecutionId: 48213 }
+      const connection = { id: 'handle-1', targetId: 'finance', generation: 1 }
+      const source = { id: args.tabId, connectionId: connection.id, fixedExecutionId: args.ssisExecutionId }
+      const openCompare = vi.fn(), focusActive = vi.fn()
+      let open = true, connected = false, key = 'run-1'
+      const disposable = ssisContribution({
+        commands, quickInput,
+        documents: { getSnapshot: () => ({ activeId: args.tabId }), focusActive },
+        connections: { isLiveSqlServer: () => true, get: () => connection },
+        operations: {
+          get: (id?: string) => open && id === source.id ? source : undefined,
+          connected: () => connected,
+          place: () => ({ kind: 'execution', key, executionId: source.fixedExecutionId }),
+          openCompare
+        },
+        ssisPlaces: { run: () => ({ model: { runs: [{ id: 48210, status: 7 }] } }) }
+      } as never)
+      try {
+        // A live handle alone cannot authorize a detached execution tab.
+        expect(commands.canRun('ssis.compareExecutions', args)).toBe(false)
+        connected = true
+        await commands.run('ssis.compareExecutions', args)
+        expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toEqual(['48210'])
+        if (change === 'closed') open = false
+        if (change === 'disconnected') connected = false
+        if (change === 'place') key = 'run-2'
+        if (change === 'handle') source.connectionId = 'handle-2'
+        if (change === 'target') connection.targetId = 'warehouse'
+        if (change === 'generation') connection.generation++
+        quickInput.accept(0)
+        if (change === 'unchanged') {
+          expect(openCompare).toHaveBeenCalledWith('handle-1', 48210, 48213)
+          expect(focusActive).toHaveBeenCalledOnce()
+        } else {
+          expect(openCompare).not.toHaveBeenCalled()
+          expect(focusActive).not.toHaveBeenCalled()
+          expect(commands.getSnapshot().kind).toBe('warning')
+        }
+        if (!open) expect(commands.canRun('ssis.compareExecutions', args)).toBe(false)
+      } finally {
+        disposable.dispose()
+        quickInput.dispose()
+        commands.dispose()
+      }
+    }
+  )
 
   it('caps nodeMetrics at ssisPerfLimits.maxNodeMetrics (2,000) and records a truncation warning at the caps', () => {
     const tasks: SsisExecutionTask[] = Array.from({ length: 1000 }, (_, i) => ({
@@ -817,6 +869,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
         ssisPlaces: ssisPlaces as never,
         operations: {
           get: (id?: string) => (id === docId ? { id: docId, connectionId: connId } : undefined),
+          connected: () => true,
           place: () => ({ kind: 'list', key: 'list-1' }),
           executionSelected: () => true,
           selectedExecution: vi.fn(async () => ({ connectionId: connId, executionId: 48213, folder: 'Finance', project: 'DailyETL', package: 'LoadFacts.dtsx' })),
@@ -828,7 +881,7 @@ describe('SSISDB to SSIS Studio deep link & Heat Map bridge', () => {
           canGoForward: () => false
         } as never,
         documents: { getSnapshot: () => ({ activeId: docId }), active: { connectionId: connId }, get: () => undefined, focusActive: vi.fn() } as never,
-        connections: { isLiveSqlServer: () => true, liveSqlServer: () => [{ id: connId }] } as never,
+        connections: { isLiveSqlServer: () => true, get: () => ({ id: connId, generation: 1, targetId: 'finance' }) } as never,
         settings: { getSnapshot: () => ({ values: { 'queryResults.grid.copyColumnHeaders': true } }) } as never,
         quickInput: quickInput as never
       })

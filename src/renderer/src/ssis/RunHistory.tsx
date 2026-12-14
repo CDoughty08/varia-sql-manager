@@ -68,7 +68,7 @@ export function shouldPlaceRunCardBelow(
 /** One run's card: what its bar stands for, over the bar, kept inside the plot near its edges, and under the plot when the
  *  page has no room for it above (a short page, or the chart near the top of a scrolled one). Keyed by run, so each card
  *  measures itself afresh. */
-function RunCard({ bar, at, id, canCompare, compareMode }: { readonly bar: RunBar; readonly at: CardAt; readonly id: string; readonly canCompare?: boolean; readonly compareMode?: boolean }) {
+function RunCard({ bar, at, id, canOpen, canCompare, compareMode }: { readonly bar: RunBar; readonly at: CardAt; readonly id: string; readonly canOpen: boolean; readonly canCompare?: boolean; readonly compareMode?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const [below, setBelow] = useState(false)
   useLayoutEffect(() => {
@@ -109,14 +109,14 @@ function RunCard({ bar, at, id, canCompare, compareMode }: { readonly bar: RunBa
   return <div ref={ref} className="ssis-history-card" role="tooltip" id={id} data-align={align} data-place={below ? 'below' : undefined} style={{ left: `${Math.round(at.x)}px` }}>
     <div className="ssis-history-card-head">Execution {bar.id}{bar.current && ' (this run)'}<span className="ssis-history-card-status" data-outcome={bar.outcome}>{statusLabel(bar.status)}</span></div>
     <dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-    {!bar.current && <p>{compareMode ? 'Click to select for comparison.' : canCompare ? 'Click or press Enter to open this run (Shift+Click to select for comparison).' : 'Click or press Enter to open this run.'}</p>}
+    {!bar.current && canOpen && <p>{compareMode ? 'Click to select for comparison.' : canCompare ? 'Click or press Enter to open this run (Shift+Click to select for comparison).' : 'Click or press Enter to open this run.'}</p>}
   </div>
 }
 
 /** One bar: it renders again only when its run, its tab stop, its selection or its card changes, so moving through 1,000
  *  runs redraws two bars, not all of them. */
 const Bar = memo(function Bar({ bar, stop, selected, canCompare, compareMode, compareSlot, describedBy, onActivate, onShow, onFocusRun }: {
-  readonly bar: RunBar; readonly stop: boolean; readonly selected: boolean; readonly canCompare?: boolean; readonly compareMode?: boolean; readonly compareSlot?: 'left' | 'right'; readonly describedBy?: string; readonly onActivate: (id: number, event: MouseEvent<HTMLButtonElement>) => void
+  readonly bar: RunBar; readonly stop: boolean; readonly selected: boolean; readonly canCompare?: boolean; readonly compareMode?: boolean; readonly compareSlot?: 'left' | 'right'; readonly describedBy?: string; readonly onActivate?: (id: number, event: MouseEvent<HTMLButtonElement>) => void
   readonly onShow: (id: number, bar: HTMLElement) => void; readonly onFocusRun: (id: number) => void
 }) {
   const slotSuffix = compareSlot === 'left'
@@ -128,10 +128,10 @@ const Bar = memo(function Bar({ bar, stop, selected, canCompare, compareMode, co
     ? compareSlot !== undefined
     : undefined
   return <button type="button" className="ssis-history-bar" data-outcome={bar.outcome} data-run={bar.id} tabIndex={stop ? 0 : -1}
-    aria-label={`${bar.label}${slotSuffix}`} aria-pressed={pressed} aria-current={bar.current ? 'true' : undefined} aria-disabled={bar.current ? 'true' : undefined} aria-describedby={describedBy} data-selected={selected ? '' : undefined}
+    aria-label={`${bar.label}${slotSuffix}`} aria-pressed={pressed} aria-current={bar.current ? 'true' : undefined} aria-disabled={bar.current || !onActivate ? 'true' : undefined} aria-describedby={describedBy} data-selected={selected ? '' : undefined}
     data-compare-selected={compareSlot}
     data-warnings={bar.warnings ? '' : undefined} style={{ height: `max(3px, ${(bar.height * 100).toFixed(2)}%)` }}
-    onMouseEnter={event => onShow(bar.id, event.currentTarget)} onFocus={event => { onShow(bar.id, event.currentTarget); onFocusRun(bar.id) }} onClick={event => { if (!bar.current) onActivate(bar.id, event) }}>
+    onMouseEnter={event => onShow(bar.id, event.currentTarget)} onFocus={event => { onShow(bar.id, event.currentTarget); onFocusRun(bar.id) }} onClick={event => { if (!bar.current) onActivate?.(bar.id, event) }}>
     {/* Named in words as well as outlined: a fast failure against a median of minutes is a sliver. Over the bar, or beside its
         top when it reaches the top of the plot. */}
     {bar.current && <span className="ssis-history-this" data-beside={bar.height > 0.8 ? '' : undefined} aria-hidden="true">This run</span>}
@@ -141,7 +141,7 @@ const Bar = memo(function Bar({ bar, stop, selected, canCompare, compareMode, co
 /** The chart: the value axis, the bars over the band and the median, and the start days under them. */
 export function RunHistoryChart({ history, height, label, selected, compareSelection, compareMode, onToggleCompare, onOpen }: {
   readonly history: RunHistoryModel; readonly height: number; readonly label: string; readonly selected?: number
-  readonly compareSelection?: readonly number[]; readonly compareMode?: boolean; readonly onToggleCompare?: (id: number) => void; readonly onOpen: (id: number) => void
+  readonly compareSelection?: readonly number[]; readonly compareMode?: boolean; readonly onToggleCompare?: (id: number) => void; readonly onOpen?: (id: number) => void
 }) {
   const { bars, top, median, band, axis } = history
   const cardId = `ssis-run-card-${useId()}`
@@ -164,7 +164,7 @@ export function RunHistoryChart({ history, height, label, selected, compareSelec
       compareToggler.current(id)
       return
     }
-    opener.current(id)
+    opener.current?.(id)
   }, [gestures])
   // The card sits over its bar, measured when shown: bars keep a most width, so they need not fill the plot.
   const show = useCallback((id: number, bar: HTMLElement) => setShown({ id, x: bar.offsetLeft + bar.offsetWidth / 2, width: bar.parentElement?.clientWidth ?? 0 }), [])
@@ -233,9 +233,9 @@ export function RunHistoryChart({ history, height, label, selected, compareSelec
           : compareSelection
         const slotIndex = orderedSelection ? orderedSelection.indexOf(bar.id) : -1
         const compareSlot = slotIndex === 0 ? 'left' : slotIndex === 1 ? 'right' : undefined
-        return <Bar key={bar.id} bar={bar} stop={index === stop} selected={bar.id === selected} canCompare={Boolean(onToggleCompare)} compareMode={compareMode} compareSlot={compareSlot} describedBy={card?.id === bar.id ? cardId : undefined} onActivate={activate} onShow={show} onFocusRun={setFocus} />
+        return <Bar key={bar.id} bar={bar} stop={index === stop} selected={bar.id === selected} canCompare={Boolean(onToggleCompare)} compareMode={compareMode} compareSlot={compareSlot} describedBy={card?.id === bar.id ? cardId : undefined} onActivate={onOpen ? activate : undefined} onShow={show} onFocusRun={setFocus} />
       })}
-      {card && <RunCard key={card.id} bar={card} at={shown!} id={cardId} canCompare={Boolean(onToggleCompare)} compareMode={compareMode} />}
+      {card && <RunCard key={card.id} bar={card} at={shown!} id={cardId} canOpen={Boolean(onOpen)} canCompare={Boolean(onToggleCompare)} compareMode={compareMode} />}
     </div>
     {/* The day labels sit in slots laid out as the bars are, so each is under its bar whatever width the bars take. */}
     <div className="ssis-history-x" aria-hidden="true" data-dense={dense}>{bars.map((bar, index) => <span key={bar.id}>{labels.has(index) && <span>{labels.get(index)}</span>}</span>)}</div>

@@ -226,7 +226,14 @@ internal static class SsisActionLiveChecks
         // A running execution stops: the catalog records its own stop operation (202, Succeeded), and the execution is Stopping
         // until the package ends.
         var running = await ExecutionAsync(exec, start: true);
-        var stopped = await StopAsync(service, info.Id, running);
+        Task<SsisExecuteResult> GuardedStop(string package) => service.SsisActions.ExecuteAsync(new(info.Id, Guid.NewGuid().ToString(),
+            new SsisActionDto("stopOperation", running, ExpectedExecution: new(Folder, "Project", package))), CancellationToken.None);
+        var mismatched = await GuardedStop("package.dtsx");
+        check(mismatched is { Steps: [], Error.Code: "NOT_FOUND" }
+            && mismatched.Error.Message.Contains("no longer the execution you selected", StringComparison.Ordinal)
+            && await StatusAsync(exec, running) == "2 2",
+            "a different package name cannot stop this execution, even on a case-insensitive server");
+        var stopped = await GuardedStop("Package.dtsx");
         var stop = (await exec("SELECT TOP (1) CONCAT(operation_id, ' ', status, ' ', object_id) FROM [catalog].[operations] WHERE operation_type = 202 ORDER BY operation_id DESC;", null)).Scalar!.Split(' ');
         check(stopped is { Error: null, Steps: [{ Status: "done", Title: "Stop the operation" }] } && await StatusAsync(exec, running) == "8 8" && stop[1] == "7" && stop[2].Length > 0,
             "Stop Operation stops a running execution: one step done, the execution Stopping (8), and the catalog's own stop operation Succeeded: " + Dump(stopped));
