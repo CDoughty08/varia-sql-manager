@@ -51,9 +51,13 @@ export const agentHistoryArgsSchema = z.object({
   run: historyRunKeySchema.optional(),
   // A fixed view follows one observed history row through the arrival of its job outcome.
   fixed: z.literal(true).optional(),
+  discover: z.literal(true).optional(),
   // The job document's History (AG-6d): the fourth table, its one job's usual durations.
   usual: z.literal(true).optional()
 }).strict().refine(args => !args.usual || args.jobs?.length === 1, 'Usual durations are read for one checked job.')
+  .refine(args => !args.discover || (args.jobs?.length === 1 && !args.run && !args.usual && !args.fixed
+    && args.days === undefined && args.outcome === undefined && args.text === undefined && args.step === undefined),
+    'Current run discovery requires one job without filters or a selected run.')
   .refine(args => !args.fixed || (args.jobs?.length === 1 && args.jobs[0].toLowerCase() === args.run?.job.toLowerCase()
     && args.days === undefined && args.outcome === undefined && args.text === undefined && args.step === undefined),
     'A fixed run requires one matching job and history instance without filters.')

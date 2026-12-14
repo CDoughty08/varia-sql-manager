@@ -439,7 +439,7 @@ try {
   await expect(textbox()).toBeFocused()
   await openOptions()
   await expect(option('Script USE <database>')).not.toBeChecked()
-  expect(await weight('Script USE <database>')).toBe('600')
+  await expect.poll(() => weight('Script USE <database>')).toBe('600')
   const small = await layout()
   expect(small).toMatchObject({ inside: true, overflow: false, listScrolls: true })
   await option('Script USE <database>').focus()

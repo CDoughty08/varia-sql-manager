@@ -14,6 +14,11 @@ if (args is [ConnectionFailureChecks.IdentityArgument])
     Console.WriteLine(identity.State + "|" + identity.Principal);
     return;
 }
+if (args is ["--agent-history-bench"])
+{
+    await AgentHistoryChecks.BenchAsync();
+    return;
+}
 // tests/bench/search.bench.ts: measures only, no checks.
 if (args is [SearchBench.Argument])
 {

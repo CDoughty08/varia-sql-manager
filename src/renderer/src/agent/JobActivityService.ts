@@ -35,7 +35,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { blockRange, type GridSelection } from '../grid/selection'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
-import { documentOwner, isTransientResultError, type LiveHandle, type LiveProbeSnapshot, type LiveService } from '../live/LiveService'
+import { documentOwner, isTransientResultError, type LiveHandle, type LiveProbeSnapshot, type LiveService, type LiveTable } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
@@ -267,6 +267,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
   private readonly watches = new Map<string, () => void>()
+  private readonly drawerAnnouncements = new Map<string, string>()
   private readonly listSampleSeq = new Map<string, number>()
   private readonly listFilteredPending = new Map<string, boolean>()
   private readonly listFilteredRequiredSeq = new Map<string, number>()
@@ -374,6 +375,20 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       }
     })
     this.handles.set(state.id, handle)
+    // Capture the eligible requests with the sample, even when an older read is still in flight.
+    let version: string | undefined, reading = false
+    let queued: (() => Promise<void>) | undefined
+    const readLatest = async () => {
+      if (reading) return
+      reading = true
+      try {
+        while (queued && this.handles.get(state.id) === handle) {
+          const read = queued
+          queued = undefined
+          await read()
+        }
+      } finally { reading = false }
+    }
     const ticks = handle.onTick(({ tick }) => {
       let patch: Partial<JobActivityState> = {}
       for (const sample of tick.samples) {
@@ -386,14 +401,23 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
             patch = { ...patch, lastRunPending: false }
           }
           if (sample.metrics) patch = { ...patch, counts: [...sample.metrics] }
-          const facets = sample.tables?.find(table => table.table === 0)?.facets
+          const list = sample.tables?.find(table => table.table === 0)
+          const facets = list?.facets
           if (facets?.length) patch = { ...patch, facets: { ...this.get(state.id)?.facets, ...patch.facets, ...Object.fromEntries(facets.map(facet => [facet.column, facet])) } }
           const nextSeq = (this.listSampleSeq.get(state.id) ?? 0) + 1
           this.listSampleSeq.set(state.id, nextSeq)
           const currentState = this.get(state.id)
-          if (currentState?.connectionId && freshStartEvidence(tick, sample)) {
-            const completed = this.options.starts?.completions(currentState.connectionId)
-            if (completed) void this.matchCompletions(state.id, handle, completed)
+          if (list && currentState?.connectionId && freshStartEvidence(tick, sample)) {
+            const next = `${list.descriptor.generation}:${list.descriptor.resultId}:${list.revision}`
+            if (version !== next) {
+              version = next
+              const table = handle.table(agentJobsProbe, 0)
+              const completed = this.options.starts?.completions(currentState.connectionId)
+              // A repeated tick can wrap the very same revision in a new LiveTable.
+              const current = () => this.handles.get(state.id) === handle && version === next
+              queued = table && completed ? () => this.matchCompletions(table, completed, current) : undefined
+              if (queued) void readLatest()
+            }
           }
           const requiredPendingSeq = this.listFilteredRequiredSeq.get(state.id) ?? 0
           const argsAppliedForPending = argsState === undefined || argsState.appliedSeq >= requiredPendingSeq
@@ -428,25 +452,30 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.watches.set(state.id, () => ticks.dispose())
   }
 
-  /** Read the status, identity and last-run range from the current sample, even for jobs outside the watch cap. */
-  private async matchCompletions(id: string, handle: LiveHandle, completed: import('./AgentJobStarts').CompletedJob): Promise<void> {
-    const table = handle.table(agentJobsProbe, 0)
-    if (!table) return
-    const firstColumn = columnIndex.status
+  /** Read three columns from the same snapshot, even for jobs outside the watch cap. */
+  private async matchCompletions(table: LiveTable, completed: import('./AgentJobStarts').CompletedJob, current: () => boolean): Promise<void> {
     const total = Math.min(table.descriptor.rowsAvailable, agentLimits.listRows)
     try {
-      for (let first = 0; first < total;) {
-        const page = await table.handle.getWindow(first, total - first, { colStart: firstColumn, colEnd: readColumns, display: false })
-        if (this.handles.get(id) !== handle || page.count <= 0) return
-        for (let row = 0; row < page.count; row++) {
-          const offset = row * (readColumns - firstColumn)
-          const job = page.text[offset + columnIndex.jobId - firstColumn], lastRun = page.text[offset + columnIndex.lastRun - firstColumn]
-          if (job && page.text[offset]) completed(job, lastRun ?? '', page.text[offset] !== 'Idle')
+      for (let first = 0; first < total && current();) {
+        let count = total - first
+        const read = async (colStart: number) => {
+          const page = await table.handle.getWindow(first, count, { colStart, colEnd: colStart + 1, display: false })
+          count = Math.min(count, page.count)
+          return page.text
         }
-        first += page.count
+        const status = await read(columnIndex.status)
+        if (!current() || count <= 0) return
+        const lastRun = await read(columnIndex.lastRun)
+        if (!current() || count <= 0) return
+        const jobs = await read(columnIndex.jobId)
+        if (!current() || count <= 0) return
+        for (let row = 0; row < count; row++) {
+          if (jobs[row] && status[row]) completed(jobs[row], lastRun[row] ?? '', status[row] !== 'Idle')
+        }
+        first += count
       }
     } catch (error) {
-      if (this.handles.get(id) === handle && !isTransientResultError(error)) onUnexpectedError(error)
+      if (current() && !isTransientResultError(error)) onUnexpectedError(error)
     }
   }
 
@@ -585,13 +614,23 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     return documentOwner(id, this.options.documents, this.options.panes, this.options.groups)
   }
 
+  /** The drawer remounts on tab switches and connection renewal. Only a different inspected run or event can announce again. */
+  claimRunNotice(id: string, run: HistoryRunKey, event: 'finished' | 'newer'): string | undefined {
+    const state = this.get(id)
+    if (!state || !sameRun(state.expanded?.run, run)) return
+    const key = JSON.stringify(['agent.drawer', id, state.targetId, run.job, run.instance, event])
+    if (this.drawerAnnouncements.get(id) === key) return
+    this.drawerAnnouncements.set(id, key)
+    return key
+  }
+
   /** Only a visible drawer can request history. The jobs list already supplies the latest finished run. */
   openRunPreview(id: string, jobId: string, requested?: HistoryRunKey): LiveHandle | undefined {
     const owner = this.drawerOwner(id), state = this.get(id)
     if (!state?.connectionId || !this.live(id) || state.expanded?.id !== jobId || !owner.visible() || (requested && requested.job !== jobId)) return
     return this.options.live.open({
       connectionId: state.connectionId, source: agentHistorySource,
-      args: { jobs: [jobId], ...requested ? { run: requested, fixed: true } : {} },
+      args: { jobs: [jobId], ...requested ? { run: requested, fixed: true } : { discover: true } },
       probes: [{ probe: agentHistoryProbe, intervalMs: liveProbes[agentHistoryProbe].intervalMs.default }]
     }, { ...owner, key: 'agent-run-preview:' + id, connectionId: () => this.live(id) && owner.connectionId?.() === state.connectionId ? state.connectionId : undefined })
   }
@@ -1445,6 +1484,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.attachGrid(id, undefined)
     this.watches.get(id)?.()
     this.watches.delete(id)
+    this.drawerAnnouncements.delete(id)
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
     this.gridStates.delete(id)

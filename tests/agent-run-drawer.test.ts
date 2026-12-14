@@ -263,7 +263,7 @@ describe('Job Activity Monitor run drawer', () => {
     await sample(discovery, 1, { 0: [run(11, true)], 2: activity })
     expect(host.textContent).toContain('Waiting for the first history row')
     expect(button('Open in tab').disabled).toBe(true)
-    expect(discovery.spec.args).toEqual({ jobs: [job] })
+    expect(discovery.spec.args).toEqual({ jobs: [job], discover: true })
     await sample(discovery, 2, { 0: [run(21)], 2: activity }, 'older')
     expect(discovery.disposed).toBe(true)
     expect(button('Open in tab').disabled).toBe(true)
@@ -281,6 +281,30 @@ describe('Job Activity Monitor run drawer', () => {
     await act(async () => button('View current run').click())
     expect(history()).toHaveLength(3)
     expect(host.textContent).not.toContain('Message 21')
+  })
+
+  it.each([false, true])('announces once through hide, tab switch and reconnect (Current %s)', async current => {
+    const { fixture, id, history, list } = await mount(current)
+    const notify = vi.spyOn(fixture.notifications, 'notify')
+    if (current) {
+      await sample(history()[0], 1, { 0: [run(21)], 2: activity })
+      await sample(history()[1], 1, { 0: [run(21)], 1: [step(21, 21)] })
+    } else await sample(list, 1, { 1: [result(20, 'Inspected')] })
+    const publish = async (seq: number) => {
+      if (current) await sample(history().at(-1)!, seq, { 0: [run(22, true)], 1: [step(21, 22), step(22, 22, true)] })
+      else await sample(list, seq, { 1: [result(22, 'Newer')] })
+    }
+    await publish(2)
+    const message = current ? 'The inspected run has finished.' : 'Newer run available.'
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ key: expect.any(String), message: `${name} · ${message}` }))
+    for (const editor of [false, true]) await act(async () => fixture.panes.set({ ...fixture.panes.getSnapshot(), editor }))
+    await publish(3)
+    await act(async () => { fixture.documents.newQuery() })
+    await act(async () => fixture.documents.activate(id))
+    await publish(4)
+    await act(async () => fixture.connections.replace('c1', connectionInfo('c1', 2), connectionOptions))
+    await publish(5)
+    expect(notify.mock.calls.filter(([notice]) => notice.message.includes(message))).toHaveLength(1)
   })
 
   it('rejects wrong-run steps, retries by exact key and releases a hidden drawer', async () => {

@@ -2177,6 +2177,9 @@ is accepted only by main's test schemas (`ResultsPortHost` with `testSources`, u
 `VARIA_BACKEND_TEST_HOOKS=1`. Both methods are port methods (`PortMethods`), reachable only through the results port; a
 backend whose HELLO lacks either is refused.
 
+For Current run discovery, `agent.history` takes `{ jobs: [job], discover: true }` without filters, usual durations or
+a selected run. It returns at most the newest run in table 0 and that job in table 2. Steps require a fixed read.
+
 For a fixed SQL Server Agent run, `agent.history` takes `{ jobs: [job], run: { job, instance }, fixed: true }`
 with optional `usual: true` and no filters. The two job GUIDs must match. Full and recomputed samples return
 the single owning run in table 0 and its rows in table 1, including the requested history instance. The hidden

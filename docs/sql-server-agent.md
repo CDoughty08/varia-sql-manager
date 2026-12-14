@@ -102,7 +102,9 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   history is incomplete, use the activity link to check the job. Hidden tabs release their detail data.
   A long job history can still show complete recent runs. If the history limit cuts off older rows,
   a previous outcome for that same job must separate the selected run from the cut. The oldest group
-  may be incomplete and cannot open as a verified run. Current run reads only the history it needs.
+  may be incomplete and cannot open as a verified run. **Current run** looks for the latest row of the selected
+  job. While following a run, each refresh reads up to 10,000 history rows for that job and returns the selected
+  run and its steps. The drawer releases the read when the run finishes, you hide the drawer or a tab takes over.
 
   Start, Stop, Enable and Disable act on the selected jobs (at most `startJobs`), one AG-2 request per job in turn with
   the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.
@@ -621,8 +623,10 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   An active row can still show the previous run. If the watch ended before it read the server time, choose
   **View activity** in **Review starts**, then **Open Job** in the Current run drawer. Job Properties reads
   the server time on its next status update.
-  **Review starts** lists unresolved requests by connection target, including lost replies and accepted starts
-  whose watch ended without a result. Check activity before choosing **Acknowledge** for one job or
+  When a newer job takes a watch slot, the earlier job stays protected against duplicate starts. It appears
+  in **Review starts** only if the connection changes or five minutes pass without evidence of activity or completion.
+  **Review starts** groups these requests by connection target, along with lost replies and watches that ended
+  without a result. Check activity before choosing **Acknowledge** for one job or
   **Acknowledge all for this server** for the selected target. When that target clears, select another to continue.
   A lost reply always needs acknowledgment.
   No action automatically resends the earlier request. Closing a tab or reconnecting keeps the guard, including when
@@ -630,7 +634,9 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   A batch reserves space before dispatch. Agent and SSIS share `fleetLimits.maxGridRows` slots per window.
   Pending requests, unconfirmed starts and Agent starts still being followed take priority over displaced links.
   Each result stays in the original monitor independently of the live watch limit. The monitors distinguish requested,
-  already running, failed, unconfirmed and unsent starts. Closing the monitor cancels the remainder. Replacing a
+  already running, failed, unconfirmed and unsent starts. If a selected server reconnects or changes environment
+  during Fleet confirmation, Varia warns you and sends nothing. Review the selection before trying again.
+  Closing the monitor cancels the remainder. Replacing a
   connection skips that server’s remaining jobs while other servers continue. A request already sent to Agent may still run.
 - **Status bar.** Open **Watching** for jobs and SSIS executions grouped by connection. The count shows
   active watches. Completed jobs can still appear with their outcome below the job name. Choose a job name to

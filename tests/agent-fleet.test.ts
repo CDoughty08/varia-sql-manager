@@ -281,7 +281,7 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     status.dispose()
   })
 
-  it.each(['cancel', 'close', 'replace', 'confirm'] as const)('never lets an old Fleet batch send or publish across %s', async mode => {
+  it.each(['cancel', 'close', 'replace', 'confirm', 'relabel'] as const)('never lets an old Fleet batch send or publish across %s', async mode => {
     const { documents } = documentFixture()
     const connection = makeLiveConnection({ id: 'conn-1', targetId: 'target', server: 'SQL01', environment: 'Production' })
     const connections = new MutableConnectionsStore([connection])
@@ -292,16 +292,24 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     executeObjectAction.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(success) }))
     const api = { executeObjectAction }
     const status = new AgentJobStatusService({ connections, api, live: fakeLive() })
-    const starts = new AgentJobStarts({ connections, api, status, workspace: { active: 'sql', switchTo: () => true }, notifications: { notify: vi.fn() }, view: vi.fn() })
-    const service = new FleetJobActivityService({ api, documents, panes: new PaneService(), live, connections, starts })
+    const notifications = { notify: vi.fn() }
+    const starts = new AgentJobStarts({ connections, api, status, workspace: { active: 'sql', switchTo: () => true }, notifications, view: vi.fn() })
+    const service = new FleetJobActivityService({ api, documents, panes: new PaneService(), live, connections, starts, notifications })
     const id = service.open()
     const rows = ['First', 'Second'].map(name => makeFleetRow({ name, serverEnvironment: 'Production', jobId: crypto.randomUUID(), targetId: 'target' }))
     const review = service.prepareBulk('startJob', rows)
     const replace = () => connections.set([{ ...connection, generation: 2, lifecycle: { state: 'connected', handle: { id: connection.id, generation: 2 } } }])
-    if (mode === 'confirm') {
-      replace()
+    if (mode === 'confirm' || mode === 'relabel') {
+      if (mode === 'confirm') replace()
+      else {
+        connections.set([{ ...connection, environment: 'Test' }])
+        connections.set([connection])
+      }
+      await review.confirm()
       await review.confirm()
       expect(executeObjectAction).not.toHaveBeenCalled()
+      expect(notifications.notify).toHaveBeenCalledOnce()
+      expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'warning', message: expect.stringContaining('selected servers changed') }))
     } else {
       const run = review.confirm()
       expect(executeObjectAction).toHaveBeenCalledTimes(1)
@@ -327,6 +335,45 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     service.dispose()
     starts.dispose()
     status.dispose()
+  })
+
+  it('allows all five jobs to start again after a fresh Fleet list and server clock, including displaced jobs', async () => {
+    const { documents } = documentFixture()
+    const connection = makeLiveConnection({ id: 'conn-1', targetId: 'target', server: 'SQL01' })
+    const connections = new MutableConnectionsStore([connection])
+    const live = fakeLive(), watches = fakeLive()
+    const api = { executeObjectAction: vi.fn(async () => ({ ok: true as const, value: { steps: [], messages: [], elapsedMs: 1 } })) }
+    const status = new AgentJobStatusService({ connections, api, live: watches })
+    const starts = new AgentJobStarts({ connections, api, status, workspace: { active: 'sql', switchTo: () => true }, notifications: { notify: vi.fn() }, view: vi.fn() })
+    const service = new FleetJobActivityService({ api, documents, panes: new PaneService(), live, connections, starts })
+    try {
+      service.open()
+      const jobs = Array.from({ length: 5 }, (_, index) => makeFleetRow({ name: `Job ${index}`, jobId: crypto.randomUUID() }))
+      await service.runBulk('startJob', jobs)
+      expect(api.executeObjectAction).toHaveBeenCalledTimes(5)
+      const metrics = Array.from({ length: 3 }, () => [1, 1, 2, 20261214090010, 1, 20261201020000]).flat()
+      watches.handles.at(-1)!.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [
+        { probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 5000, metrics: [...metrics, 20261214090012] }
+      ] })
+      expect(starts.unresolvedCount).toBe(0)
+      await service.runBulk('startJob', jobs.slice(0, 2))
+      expect(api.executeObjectAction).toHaveBeenCalledTimes(5)
+      const list = live.handles[0]!
+      const table = makeJobsTable(jobs.map(job => jobCols.map(col =>
+        col.id === 'lastRun' ? '2026-12-14 09:00:10' : String(job[col.id as keyof FleetJobRow] ?? ''))))
+      list.tables.set(`${agentJobsProbe}:0`, table as never)
+      list.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [
+        { probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000, tables: [{ table: 0, descriptor: table.descriptor as never, revision: 1 }] }
+      ] })
+      await vi.waitFor(() => expect(service.getSnapshot().rows).toHaveLength(5))
+      expect(starts.unresolvedCount).toBe(0)
+      await service.runBulk('startJob', jobs)
+      expect(api.executeObjectAction).toHaveBeenCalledTimes(10)
+    } finally {
+      service.dispose()
+      starts.dispose()
+      status.dispose()
+    }
   })
 
   it('subscribes only to Agent-capable servers with >= 15 s poll interval, respects cap 16 -> 24, merges rows and runs per-server bulk actions', async () => {

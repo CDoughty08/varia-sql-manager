@@ -79,6 +79,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
   private readonly lastKnown = new Map<string, AgentAvailability>()
   private readonly stopConnections: () => void
   private readonly clocks = new Set<(connectionId: string, stamp: number) => void>()
+  private readonly displacements = new Set<(key: string) => void>()
   private disposed = false
 
   constructor(private readonly options: AgentJobStatusServiceOptions) {
@@ -102,6 +103,12 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
   onClock(listener: (connectionId: string, stamp: number) => void): () => void {
     this.clocks.add(listener)
     return () => { this.clocks.delete(listener) }
+  }
+
+  /** An accepted job giving up its slot is distinct from a dismissed or failed watch. */
+  onDisplaced(listener: (key: string) => void): () => void {
+    this.displacements.add(listener)
+    return () => { this.displacements.delete(listener) }
   }
 
   /** A job Job Activity Monitor started: followed from its last run before the start (a run counts only above it). */
@@ -145,6 +152,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     const snapshot = this.getSnapshot()
     const limit = Math.min(watchOverflowLimit, this.overflow?.available() ?? watchOverflowLimit)
     const links = [...displaced, ...overflow]
+    for (const item of displaced) for (const listener of this.displacements) listener(item.key)
     this.publish({ ...snapshot, jobs: kept, overflow: links.slice(0, limit), overflowTruncated: snapshot.overflowTruncated || links.length > limit })
   }
 
@@ -378,6 +386,7 @@ export class AgentJobStatusService extends SnapshotStore<AgentJobStatusSnapshot>
     this.views.clear()
     this.stopConnections()
     this.clocks.clear()
+    this.displacements.clear()
     this.clearListeners()
   }
 }

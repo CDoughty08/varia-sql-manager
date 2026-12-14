@@ -387,12 +387,13 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
     shown?.truncated && "Only this run's newest steps are shown."
   ].filter(Boolean).join(' ')
   const newer = moved && !!latest?.run && latest.run.job === pinned.job && latest.run.instance > pinned.instance
-  const announced = useRef<string | undefined>(undefined)
   useEffect(() => {
-    const event = finished ? 'The inspected run has finished.' : newer ? 'Newer run available.' : undefined
-    if (event && event !== announced.current) notifications.notify({ severity: 'info', message: `${expanded.name} · ${event}` })
-    announced.current = event
-  }, [expanded.name, finished, newer, notifications])
+    const event = finished ? 'finished' : newer ? 'newer' : undefined
+    const inspected = finished ? run : pinned
+    if (!event || !inspected) return
+    const key = service.claimRunNotice(documentId, inspected, event)
+    if (key) notifications.notify({ key, severity: 'info', message: `${expanded.name} · ${finished ? 'The inspected run has finished.' : 'Newer run available.'}` })
+  }, [documentId, service, expanded.name, finished, newer, run, pinned, notifications])
   const missingStep = !!run && !!shown && selectedStep !== undefined && !activeRow
   const note = !connectionId ? 'Reconnect to read job activity.'
     : missingStep ? 'The selected step is no longer available. Choose Current run or Last run to inspect another step.'

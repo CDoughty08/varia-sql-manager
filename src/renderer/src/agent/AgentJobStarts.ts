@@ -49,7 +49,7 @@ interface Receipt {
   target: string
   readonly binding: Binding
   readonly job: Job
-  state: 'reserved' | 'sent' | 'watching' | 'accepted' | 'review'
+  state: 'reserved' | 'sent' | 'watching' | 'displaced' | 'accepted' | 'review'
   readonly epoch: number
   sentAt?: number
   requested?: number
@@ -61,6 +61,8 @@ interface Receipt {
   requestId?: string
 }
 const reviewable = (receipt: Receipt) => receipt.state === 'accepted' || receipt.state === 'review'
+const canComplete = (receipt: Receipt) => receipt.state === 'watching' || receipt.state === 'displaced' || receipt.state === 'accepted'
+const withoutEvidenceMs = 5 * 60 * 1000
 const jobKey = (target: string, id: string) => `${target}:${id.toLowerCase()}`
 export type CompletedJob = (id: string, lastRun: string | number, active?: boolean, started?: number) => void
 export interface StartResult {
@@ -102,7 +104,7 @@ export function startResult(result?: Result): StartResult {
 interface Options {
   readonly connections: Connections
   readonly api: Pick<VariaApi, 'executeObjectAction'>
-  readonly status: Pick<AgentJobStatusService, 'watch' | 'subscribe' | 'getSnapshot'> & Partial<Pick<AgentJobStatusService, 'onClock'>>
+  readonly status: Pick<AgentJobStatusService, 'watch' | 'subscribe' | 'getSnapshot'> & Partial<Pick<AgentJobStatusService, 'onClock' | 'onDisplaced'>>
   readonly notifications: Pick<NotificationService, 'notify'> & Partial<Pick<NotificationService, 'dismissByKey'>>
   readonly workspace: Pick<WorkspaceService, 'active' | 'switchTo'>
   readonly view: (connectionId: string, job: { readonly id: string; readonly name: string }) => boolean
@@ -127,6 +129,9 @@ export class AgentJobStarts extends SnapshotStore<number> {
   private readonly lastCompleted = new Map<string, number>()
   private epoch = 0
   private readonly stopClock?: () => void
+  private readonly stopDisplacements?: () => void
+  private readonly deadlines = new Map<Receipt, number>()
+  private expiry?: ReturnType<typeof setTimeout>
   private readonly receipts = new Set<Receipt>()
   private readonly capacity: LaunchCapacity
   private readonly releaseCapacity: () => void
@@ -138,12 +143,21 @@ export class AgentJobStarts extends SnapshotStore<number> {
     this.capacity = options.launchCapacity ?? new LaunchCapacity(options.capacity)
     this.releaseCapacity = this.capacity.register({ size: () => this.receipts.size, review: () => this.reviewPending() })
     this.stopClock = options.status.onClock?.((connectionId, stamp) => this.serverClock(connectionId, stamp))
+    this.stopDisplacements = options.status.onDisplaced?.(key => {
+      for (const receipt of this.followed) {
+        if (receipt.watch !== key || receipt.state !== 'watching') continue
+        this.followed.delete(receipt)
+        receipt.state = 'displaced'
+        this.awaitEvidence(receipt)
+        break
+      }
+    })
     this.stopStatus = options.status.subscribe(() => this.observe())
     this.stopConnections = options.connections.subscribe(() => {
       for (const receipt of this.receipts) {
         if (reviewable(receipt) || receipt.binding.current()) continue
         if (receipt.state === 'reserved') this.receipts.delete(receipt)
-        else this.requireCheck(receipt, receipt.state === 'watching', receipt.state === 'watching')
+        else this.requireCheck(receipt, canComplete(receipt), receipt.state === 'watching')
       }
     })
   }
@@ -166,6 +180,30 @@ export class AgentJobStarts extends SnapshotStore<number> {
 
   private changed(): void { this.publish(this.getSnapshot() + 1) }
 
+  /** One deadline queue, ordered by the most recent active observation. Expiry never releases a guard. */
+  private awaitEvidence(receipt: Receipt): void {
+    this.deadlines.delete(receipt)
+    this.deadlines.set(receipt, performance.now() + withoutEvidenceMs)
+    if (this.expiry === undefined) this.expiry = setTimeout(() => this.expire(), withoutEvidenceMs)
+  }
+
+  private expire(): void {
+    this.expiry = undefined
+    const now = performance.now()
+    let changed = false
+    for (const [receipt, deadline] of this.deadlines) {
+      if (deadline > now) {
+        this.expiry = setTimeout(() => this.expire(), Math.ceil(deadline - now))
+        break
+      }
+      this.deadlines.delete(receipt)
+      receipt.state = 'accepted'
+      this.unresolved.add(receipt)
+      changed = true
+    }
+    if (changed) this.changed()
+  }
+
   private release(receipt: Receipt, completed?: number): void {
     if (completed !== undefined) {
       const key = jobKey(receipt.target, receipt.job.id)
@@ -175,16 +213,18 @@ export class AgentJobStarts extends SnapshotStore<number> {
       if (this.lastCompleted.size > fleetLimits.maxGridRows) this.lastCompleted.delete(this.lastCompleted.keys().next().value!)
     }
     this.receipts.delete(receipt)
+    this.deadlines.delete(receipt)
     this.followed.delete(receipt)
     if (this.unresolved.delete(receipt)) this.changed()
     if (receipt.requestId) {
       this.options.notifications.dismissByKey?.(`agent-start-review:${receipt.requestId}`)
       this.options.notifications.dismissByKey?.(`agent-start:${receipt.requestId}`)
     }
-    this.options.notifications.dismissByKey?.(`agent-start-blocked:${jobKey(receipt.binding.target, receipt.job.id)}`)
+    this.options.notifications.dismissByKey?.(`agent-start-blocked:${jobKey(receipt.target, receipt.job.id)}`)
   }
 
   private requireCheck(receipt: Receipt, accepted: boolean, keepWatch = false): void {
+    this.deadlines.delete(receipt)
     // A disconnected watch can resume under its original key. Keep it reviewable in the meantime.
     if (!keepWatch) this.followed.delete(receipt)
     if (this.unresolved.has(receipt)) return
@@ -229,7 +269,7 @@ export class AgentJobStarts extends SnapshotStore<number> {
     let updated = false
     for (const receipt of this.receipts) {
       if (receipt.target !== current.target || receipt.sentAt === undefined || receipt.requested !== undefined
-        || (receipt.state !== 'watching' && receipt.state !== 'accepted')) continue
+        || !canComplete(receipt)) continue
       receipt.requested = stampMinus(stamp, Math.ceil((now - receipt.sentAt) / 1000) + 1)
       if (receipt.latest) this.completed(receipt, receipt.latest)
       if (this.unresolved.has(receipt)) updated = true
@@ -243,7 +283,7 @@ export class AgentJobStarts extends SnapshotStore<number> {
     const binding = agentBinding(this.options.connections, connectionId)
     if (!binding) return
     const jobs = new Map<string, Receipt>()
-    for (const receipt of this.receipts) if (receipt.target === binding.target && (receipt.state === 'watching' || receipt.state === 'accepted'))
+    for (const receipt of this.receipts) if (receipt.target === binding.target && canComplete(receipt))
       jobs.set(receipt.job.id.toLowerCase(), receipt)
     if (!jobs.size) return
     return (id, lastRun, active, started) => {
@@ -252,10 +292,10 @@ export class AgentJobStarts extends SnapshotStore<number> {
       const stamp = typeof lastRun === 'number' ? lastRun : stampOf(lastRun)
       // Last Run while active can still be the previous run, even within the request's clock rounding interval.
       if (active) {
-        // A later active sample can be Completing, with this run's own timestamp in Last Run.
-        // Take the first baseline, even if it is zero for a job that has never run.
+        if (receipt.state === 'displaced') this.awaitEvidence(receipt)
+        // Even the first active sample can be Completing, with this request's own timestamp in Last Run.
         if (!receipt.activeBaseline && Number.isSafeInteger(stamp)) {
-          if (stamp > receipt.before && stamp !== receipt.observedStart) receipt.before = stamp
+          if (stamp > receipt.before && stamp !== receipt.observedStart && (receipt.requested === undefined || stamp < receipt.requested)) receipt.before = stamp
           receipt.activeBaseline = true
         }
         if (started) receipt.observedStart ??= started
@@ -457,6 +497,9 @@ export class AgentJobStarts extends SnapshotStore<number> {
     this.stopConnections()
     this.stopStatus()
     this.stopClock?.()
+    this.stopDisplacements?.()
+    if (this.expiry !== undefined) clearTimeout(this.expiry)
+    this.deadlines.clear()
     this.receipts.clear()
     this.lastCompleted.clear()
     this.followed.clear()
