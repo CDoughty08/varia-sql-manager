@@ -157,7 +157,7 @@ import { FleetJobActivityService } from '../agent/FleetJobActivityService'
 import { SuspendSnapshotService } from '../agent/SuspendSnapshotService'
 import { LogViewerService } from '../agent/LogViewerService'
 import { AgentJobStatusService } from '../agent/AgentJobStatusService'
-import { AgentJobStarts } from '../agent/AgentJobStarts'
+import { createAgentJobStarts } from '../agent/AgentJobStarts'
 import { JobDocumentService } from '../agent/JobDocumentService'
 import { stepMenuProviders } from '../agent/step-menus'
 import { categoriesChanged, followJobCategories, JobCategoriesService, jobCategoryContribution, jobCategoryMenuProviders } from '../agent/job-categories'
@@ -745,10 +745,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const startup = bindStartupReconnect({ api, connections, documents, targets, backend, settings, ready: connectionReady })
   const connectionPruning = bindConnectionPruning({ registry: connectionTargets, documents, api, ready: connectionReady })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
-  const starts = new AgentJobStarts({
-    api, status: agentJobs, connections, notifications, workspace,
-    view: (connectionId, job) => jobActivity.viewRunActivity(connectionId, job.id, job.name) === documents.active?.id
-  })
+  const starts = createAgentJobStarts({ api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopStartMigration = targets.onCoalesced((from, to) => starts.coalesceTarget(from, to))
   const dialogs = new ObjectDialogService({
     api, starts, connections, explorer, documents, files, serverFiles, longRuns, focusEditor: () => focusLater(() => documents.focusActive()),
@@ -818,7 +815,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     focus: id => focusLater(() => findInWindows(`[data-restore="${CSS.escape(id)}"] .document-nav-item[tabindex="0"]`)?.focus())
   })
   // A database Delete or Detach removed: its Properties documents turn orphan and a toast counts the query windows left on it
-  // (D3 `8); a detached one's toast offers Copy paths for its files.
+  // (D3 §8); a detached one's toast offers Copy paths for its files.
   const databaseGone = databaseGoneHandler({
     documents, properties, notify: toast => { notifications.notify(toast) },
     copy: text => { void api.writeClipboardText(text).then(result => { if (!result.ok) commands.reportWarning(result.error) }, onUnexpectedError) }

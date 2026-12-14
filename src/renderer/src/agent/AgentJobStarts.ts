@@ -6,8 +6,10 @@ import type { NotificationService } from '../core/notifications'
 import type { ExternalStore } from '../core/types'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
+import type { DocumentService } from '../services/documents'
 import type { WorkspaceService } from '../services/workspace'
 import type { AgentJobStatusService } from './AgentJobStatusService'
+import type { JobActivityService } from './JobActivityService'
 
 type Connections = ExternalStore<readonly LiveConnection[]>
 type Result = ApiResult<ActionExecuteResult>
@@ -83,6 +85,15 @@ interface Options {
   readonly workspace: Pick<WorkspaceService, 'active' | 'switchTo'>
   readonly view: (connectionId: string, job: { readonly id: string; readonly name: string }) => boolean
   readonly capacity?: number
+}
+
+/** The monitor needs the launcher at construction, so resolve it only when a start action is followed. */
+export function createAgentJobStarts(options: Omit<Options, 'view'>, documents: Pick<DocumentService, 'active'>,
+  activity: () => Pick<JobActivityService, 'viewRunActivity'>): AgentJobStarts {
+  return new AgentJobStarts({
+    ...options,
+    view: (connectionId, job) => activity().viewRunActivity(connectionId, job.id, job.name) === documents.active?.id
+  })
 }
 
 /** One instance per workbench. No parameters, credentials, draft steps or action replies are retained here. */

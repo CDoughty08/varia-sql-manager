@@ -100,6 +100,9 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   History. A run tab is read-only. It keeps the selected step, ignores newer runs and never stops a job when closed.
   When a job has no recorded history row yet, keep watching its activity. When the recorded row is unavailable or
   history is incomplete, use the activity link to check the job. Hidden tabs release their detail data.
+  A long job history can still show complete recent runs. If the history limit cuts off older rows,
+  a previous outcome for that same job must separate the selected run from the cut. The oldest group
+  may be incomplete and cannot open as a verified run. Current run reads only the history it needs.
 
   Start, Stop, Enable and Disable act on the selected jobs (at most `startJobs`), one AG-2 request per job in turn with
   the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.

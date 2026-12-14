@@ -332,6 +332,43 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(dragOver.defaultPrevented).toBe(false)
   })
 
+  it.each([
+    { target: 'main', canPopOut: false, destination: 'q2' },
+    { target: 'popout', canPopOut: false, destination: 'q1' },
+    { target: 'popout', canPopOut: true, destination: 'q2' }
+  ])('routes a new document to a $target target group with canPopOut=$canPopOut', async ({ target, canPopOut, destination }) => {
+    const f = createAdapterFixture('sql', [makeDoc('q1', 'First.sql'), makeDoc('q2', 'Second.sql')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller })
+      }))
+    })
+    vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
+    await act(async () => {
+      if (target === 'popout') f.editorGroups.popOut('q2')
+      else f.editorGroups.split('q2', 'right')
+    })
+    // The requested group differs from the active one, so falling back to it cannot pass by coincidence.
+    vi.spyOn(windows, 'active').mockReturnValue(window)
+    const main = controller.paneFor(undefined)!.api
+    await act(async () => { main.getPanel('q1')!.api.setActive() })
+    expect(main.activePanel?.id).toBe('q1')
+    const requested = f.editorGroups.groupOf('q2')!
+    expect(!!requested.windowId).toBe(target === 'popout')
+    expect(requested.id).not.toBe(f.editorGroups.groupOf('q1')?.id)
+    const expected = f.editorGroups.groupOf(destination)!
+    await act(async () => {
+      f.editorGroups.withTargetGroup(requested.id, () => f.store.set({
+        documents: [...f.store.getSnapshot().documents, makeDoc('new', 'New tab', { canPopOut })], activeId: 'new'
+      }))
+    })
+    expect(f.editorGroups.groupOf('new')?.id).toBe(expected.id)
+    expect(controller.popoutCoordinator.ownerOf('new')).toBe(expected.windowId)
+  })
+
   it('reports the covered group as hidden only while its sibling is maximized', async () => {
     const f = createAdapterFixture('sql', [makeDoc('q1', 'First.sql'), makeDoc('q2', 'Second.sql')])
     cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })

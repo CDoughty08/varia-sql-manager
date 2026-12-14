@@ -298,14 +298,13 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
   readonly onOpenHistory: () => void
   readonly onHide: () => void
 }) {
-  const { agentRuns } = useWorkbench()
+  const { agentRuns, commands, notifications } = useWorkbench()
   const [latest, setLatest] = useState<DrawerPreview>()
   const [shown, setShown] = useState<DrawerPreview>()
   const [candidate, setCandidate] = useState(expanded.run)
   const [summaryStep, setSummaryStep] = useState<number>()
   const releasePreview = useRef<(() => void) | undefined>(undefined)
   const [retry, setRetry] = useState(0)
-  const [openError, setOpenError] = useState<string>()
   const [fullMessage, setFullMessage] = useState<{ readonly key: string; readonly text: string }>()
   const [copied, setCopied] = useState(false)
   const current = !!expanded.current
@@ -337,7 +336,7 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
     const requested = service.get(documentId)?.expanded?.run ?? candidate
     const history = service.openRunPreview(documentId, job, requested)
     if (!history) { setShown({ steps: [], error: 'Connect to the server to read this run.' }); return }
-    setShown(undefined)
+    setShown(previous => previous?.run && sameRun(previous.run, requested) ? previous : undefined)
     const release = watchRunPreview(history, job, requested, setCandidate, setShown)
     releasePreview.current = release
     return () => { releasePreview.current = undefined; release() }
@@ -377,14 +376,27 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
   const stepTitle = !activeRow ? 'Step message' : activeRow.stepId === 0 ? (activeRow.name || '(Job outcome)') : `Step ${activeRow.stepId} · ${activeRow.name}`
   const moved = !current && !!pinned && !!latest && !sameRun(pinned, latest.run)
   const label = current ? shown?.running === false ? 'Finished run' : 'Current run' : moved ? 'Inspected run' : 'Last run'
-  const error = openError ?? shown?.error ?? (current ? undefined : problem ?? latest?.error ?? (waiting?.failed ? waiting.text : undefined))
+  const error = shown?.error ?? (current ? undefined : problem ?? latest?.error ?? (waiting?.failed ? waiting.text : undefined))
+  const finished = current && shown?.running === false
+  const notice = [
+    moved && 'Showing the inspected run. The latest history has changed.',
+    finished && 'The inspected run has finished.',
+    !run && rows.length > 0 && 'Latest summary · A complete history row is required to open this run.',
+    shown?.truncated && "Only this run's newest steps are shown."
+  ].filter(Boolean).join(' ')
+  const newer = moved && !!latest?.run && latest.run.job === pinned.job && latest.run.instance > pinned.instance
+  const announced = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    const event = finished ? 'The inspected run has finished.' : newer ? 'Newer run available.' : undefined
+    if (event && event !== announced.current) notifications.notify({ severity: 'info', message: `${expanded.name} · ${event}` })
+    announced.current = event
+  }, [expanded.name, finished, newer, notifications])
   const missingStep = !!run && !!shown && selectedStep !== undefined && !activeRow
   const note = !connectionId ? 'Reconnect to read job activity.'
     : missingStep ? 'The selected step is no longer available. Choose Current run or Last run to inspect another step.'
     : current ? shown?.note ?? (!shown ? 'Reading current activity…' : undefined)
     : waiting?.text ?? (moved && !shown ? 'Reading the inspected run…' : undefined)
   const refresh = () => {
-    setOpenError(undefined)
     if (needsHistory) setRetry(n => n + 1)
     else onRefresh()
   }
@@ -399,7 +411,10 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
         return service.isLive(documentId) && source?.connectionId === connectionId && sameRun(source.expanded?.run, key)
       }, instance)
       else agentRuns.open(connectionId, key, expanded.name, instance)
-    } catch (failure) { setOpenError(failure instanceof Error ? failure.message : 'This run could not be opened.') }
+    } catch (failure) {
+      commands.reportError(failure instanceof Error ? failure.message : 'This run could not be opened.')
+      if (needsHistory && shown?.running) setRetry(n => n + 1)
+    }
   }
 
   return <section className="agent-last-run" aria-label={`${label} of ${expanded.name}`}>
@@ -410,8 +425,6 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
       </div>
       <strong title={`${expanded.name} · ${label}${run ? ' #' + run.instance : ''}`}>{expanded.name}{run && <span className="agent-mono"> · #{run.instance}</span>}</strong>
       <div className="agent-last-run-actions">
-        {moved && <button type="button" className="activity-tool" onClick={() => service.showRun(documentId, false)}>View latest</button>}
-        {current && (run || owner || shown?.error) && <button type="button" className="activity-tool" onClick={() => service.showRun(documentId, true)}>View current run</button>}
         <button type="button" className="activity-tool" disabled={cannotOpen} onClick={() => void open(false)}>
           <Icon name="go-to-file" />{owner ? 'Focus run' : 'Open in tab'}
         </button>
@@ -426,6 +439,11 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
         </button>
       </div>
       <button type="button" aria-label={current ? 'Hide run details' : 'Hide the last run'} title="Hide run details" onClick={onHide}><Icon name="close" /></button>
+    </div>
+    <div className="agent-last-run-status">
+      <span role="status" title={notice || label}>{notice || label}</span>
+      {moved && <button type="button" className="link-button" onClick={() => service.showRun(documentId, false)}>View latest</button>}
+      {current && (run || owner || shown?.error) && <button type="button" className="link-button" onClick={() => service.showRun(documentId, true)}>View current run</button>}
     </div>
     {owner ? <p className="agent-last-run-empty" role="status">Run #{owner.run.instance} is open in its own tab.</p>
       : error ? <InlineError role="status" message={error} code={!current ? errorCode : undefined} actions={[{ label: 'Retry', run: refresh }]} />
@@ -446,10 +464,6 @@ function LastRunDrawer({ connectionId, expanded, lastRun, problem, waiting, erro
           <pre className="agent-last-run-message agent-mono">{previewText || 'No message recorded for this step.'}</pre>
         </div>}>
         <div className="agent-last-run-grid">
-          {shown?.truncated && <p className="agent-last-run-empty" role="note">Only this run's newest steps are shown: the rest are past what one read keeps.</p>}
-          {moved && <p className="agent-last-run-empty" role="status">Showing the inspected run. The latest history has changed.</p>}
-          {!run && rows.length > 0 && <p className="agent-last-run-empty" role="note">Latest summary · A complete history row is required to open this run.</p>}
-          {current && shown?.running === false && <p className="agent-last-run-empty" role="status">The inspected run has finished.</p>}
           {rows.length > 0 && <DrawerStepGrid label={`${current ? 'Run steps' : label} of ${expanded.name}`} rows={rows} selected={instance}
             onSelect={step => {
               if (run) service.inspectRun(documentId, expanded, run, step)

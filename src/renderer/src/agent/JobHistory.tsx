@@ -215,7 +215,7 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
   const valid = () => history.connected(state.id) && sameRun(run.key, history.get(state.id)?.selected)
     && documents.get(state.id)?.connectionId === connection
   const open = (beside: boolean) => {
-    if (!connection || !model.job || !valid()) return
+    if (!connection || !model.job || !valid() || openReason) return
     try {
       if (beside) agentRuns.openBeside(state.id, connection, run.key, model.job.name, valid, view.step)
       else agentRuns.open(connection, run.key, model.job.name, view.step)
@@ -226,6 +226,8 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
   const rows = view.stepsFor === historyRunKeyText(run.key) ? view.steps : []
   const steps = rows.filter(step => step.stepId > 0)
   const outcomeRow = rows.find(step => step.stepId === 0)
+  const openReason = !connection || !valid() ? 'Connect to the server first.'
+    : !outcomeRow && !runIsInProgress(run) ? 'A recorded outcome or a run in progress is required.' : undefined
   const by = invokedBy(outcomeRow?.message ?? run.message)
   const usual = view.usual?.job
   const chosen = rows.find(step => step.instance === view.step)
@@ -242,8 +244,8 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
           {by && <span className="field-note">· {by}</span>}
         </div>
         <div className="agent-job-history-actions">
-          <button type="button" className="link-button" disabled={!connection || !valid()} onClick={() => open(false)}>Open in tab</button>
-          <button type="button" className="link-button" disabled={!connection || !valid()} onClick={() => open(true)}>Open beside</button>
+          <button type="button" className="link-button" disabled={!!openReason} title={openReason} onClick={() => open(false)}>Open in tab</button>
+          <button type="button" className="link-button" disabled={!!openReason} title={openReason} onClick={() => open(true)}>Open beside</button>
           <button type="button" className="link-button" onClick={() => service.showRunInFlow(state.id, run.key)}><Icon name="type-hierarchy" />Show in Flow</button>
           {current && <>
             <button type="button" onClick={() => service.editStep(state.id, `s${current.id}`)}><Icon name="edit" />Edit step {current.id}</button>

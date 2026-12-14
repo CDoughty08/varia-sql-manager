@@ -418,7 +418,7 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
         var errors = new List<LiveProbeError>(read.Errors);
         var names = read.Jobs.ToDictionary(job => job.Id, job => job.Name ?? job.Id.ToString("D"));
         var since = now.Days is { } days && read.ServerNow is { } clock ? clock.AddDays(-days) : (DateTime?)null;
-        var jobsTable = new LiveReaderTable(2, [.. read.Jobs.OrderBy(job => job.Name, StringComparer.CurrentCultureIgnoreCase).Select(job => new LiveRow([
+        var jobsTable = new LiveReaderTable(2, now.Fixed == true ? [] : [.. read.Jobs.OrderBy(job => job.Name, StringComparer.CurrentCultureIgnoreCase).Select(job => new LiveRow([
             LiveCell.Of(job.Id), LiveCell.Of(job.Name), LiveCell.Of(job.Owner), LiveCell.Of(job.IsRunning ? "Yes" : "No"), LiveCell.Of(job.Enabled ? "Yes" : "No")
         ]))]);
         if (read.Runs is not { } runs)
@@ -429,9 +429,12 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
         var maxChars = (int)catalog.Limit("gridMessageChars");
         if (now.Fixed == true)
         {
-            var match = !read.Truncated && now.Run is { } selected && Guid.TryParse(selected.Job, out var jobId) && names.ContainsKey(jobId)
+            var match = now.Run is { } selected && Guid.TryParse(selected.Job, out var jobId) && names.ContainsKey(jobId)
                 ? FixedRun(runs, jobId, selected.Instance, read.States.GetValueOrDefault(jobId)?.Start) : null;
-            var cut = read.Truncated || match is not null && match.Rows.Count() > LiveCatalog.Current.Probes[ListProbe].Tables[1].RowCap;
+            // The history reader keeps the newest rows. A prior outcome of this same job is a complete
+            // lower boundary for every later attempt, even when older history was discarded.
+            var cut = read.Truncated && (match is null || !HasLowerBoundary(runs, match))
+                || match is not null && match.Rows.Count() > LiveCatalog.Current.Probes[ListProbe].Tables[1].RowCap;
             if (cut) match = null;
             return new(null, [
                 new(0, match is null ? [] : [RunRow(match, names, maxChars)], cut ? 1 : 0),
@@ -521,6 +524,12 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
 
     private static bool SameRunFilters(AgentHistoryLiveArgs a, AgentHistoryLiveArgs b) =>
         a.Outcome == b.Outcome && a.Text == b.Text && a.Step == b.Step;
+
+    private static bool HasLowerBoundary(List<AgentHistoryRun> runs, AgentHistoryRun match)
+    {
+        var first = match.Rows.Min(row => row.Instance);
+        return runs.Any(run => run.Job == match.Job && run.Outcome is { } earlier && earlier.Instance < first);
+    }
 
     // A run initially takes its first step's key. Once the outcome arrives, only membership of that exact
     // instance in one grouped run may promote it. A crash gap has no trustworthy outcome or current start.

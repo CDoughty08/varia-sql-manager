@@ -29,13 +29,13 @@ const step = (instance: number, owner: number, outcome = false) => [
   String(instance), job, `${job}:${owner}`, ''
 ]
 
-async function sample(handle: FakeLiveHandle, seq: number, tables: Record<number, string[][]>, truncated = false, pending?: Promise<void>) {
+async function sample(handle: FakeLiveHandle, seq: number, tables: Record<number, string[][]>, truncated: boolean | 'older' = false, pending?: Promise<void>) {
   await act(async () => {
     const probe = handle.spec.probes.some(item => item.probe === agentJobsProbe) ? agentJobsProbe : agentHistoryProbe
     const entries = Object.entries(tables).map(([key, rows]) => {
       const table = Number(key)
       const descriptor = {
-        generation: seq, resultId: `${seq}-${table}`, rowsAvailable: rows.length, truncated,
+        generation: seq, resultId: `${seq}-${table}`, rowsAvailable: rows.length, truncated: truncated === 'older' ? (table === 0 ? 'rowLimit' : undefined) : truncated,
         columns: liveProbes[probe].tables![table].columns.map(column => ({ ...column, wire: 'text', nullable: true }))
       }
       handle.tables.set(`${probe}:${table}`, {
@@ -102,6 +102,20 @@ describe('Job Activity Monitor run drawer', () => {
     expect(history()).toHaveLength(0)
   })
 
+  it('announces only a verified newer outcome, once, even when history was purged or cut', async () => {
+    const { fixture, list } = await mount()
+    const notify = vi.spyOn(fixture.notifications, 'notify')
+    await sample(list, 1, { 1: [result(20, 'Inspected run')] })
+    await sample(list, 2, { 1: [result(18, 'Older')] })
+    await sample(list, 3, { 1: [] })
+    await sample(list, 4, { 1: [result(22, 'Incomplete')] }, true)
+    expect(notify).not.toHaveBeenCalled()
+    await sample(list, 5, { 1: [result(22, 'Newer')] })
+    await sample(list, 6, { 1: [result(22, 'Newer')] })
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Newer run available') }))
+  })
+
   it('waits through obsolete list revisions and disables opening cut summaries', async () => {
     const { list, host, button } = await mount()
     list.holdArgsApplied = true
@@ -135,6 +149,23 @@ describe('Job Activity Monitor run drawer', () => {
     await act(async () => finish())
     expect(host.textContent).not.toContain('Stale reply')
     expect(host.textContent).not.toContain('Wrong prefix')
+  })
+
+  it('reports a failed Open without hiding the inspected grid and keeps following the current run', async () => {
+    const { fixture, host, history, button } = await mount(true)
+    await sample(history()[0], 1, { 0: [run(51)], 2: activity })
+    await sample(history()[1], 1, { 0: [run(51)], 1: [step(51, 51)] })
+    const report = vi.spyOn(fixture.commands, 'reportError')
+    vi.spyOn(fixture.agentRuns, 'open').mockImplementationOnce(() => { throw new Error('This run is already opening.') })
+    const grid = host.querySelector('.agent-last-run-grid')
+    await act(async () => button('Open in tab').click())
+    expect(report).toHaveBeenCalledWith('This run is already opening.')
+    expect(host.querySelector('.agent-last-run-grid')).toBe(grid)
+    expect(host.textContent).toContain('Message 51')
+    expect(history()[1].disposed).toBe(true)
+    await sample(history()[2], 1, { 0: [run(52, true)], 1: [step(51, 52), step(52, 52, true)] })
+    expect(host.querySelector('.agent-last-run-status')?.textContent).toContain('has finished')
+    expect(fixture.notifications.getSnapshot().visible.at(-1)?.message).toContain('has finished')
   })
 
   it('hands the live reader to a fixed tab and offers Focus run without polling twice', async () => {
@@ -173,11 +204,12 @@ describe('Job Activity Monitor run drawer', () => {
     await sample(discovery, 1, { 0: [run(11, true)], 2: activity })
     expect(host.textContent).toContain('Waiting for the first history row')
     expect(button('Open in tab').disabled).toBe(true)
-    await sample(discovery, 2, { 0: [run(21)], 2: activity })
+    expect(discovery.spec.args).toEqual({ jobs: [job] })
+    await sample(discovery, 2, { 0: [run(21)], 2: activity }, 'older')
     expect(discovery.disposed).toBe(true)
     expect(button('Open in tab').disabled).toBe(true)
     const exact = history()[1]
-    expect(exact.spec.args).toMatchObject({ fixed: true, run: { job, instance: 21 } })
+    expect(exact.spec.args).toEqual({ jobs: [job], fixed: true, run: { job, instance: 21 } })
     await sample(exact, 1, { 0: [run(21)], 1: [step(21, 21)] })
     expect(host.textContent).toContain('Message 21')
     expect(button('Open in tab').disabled).toBe(false)

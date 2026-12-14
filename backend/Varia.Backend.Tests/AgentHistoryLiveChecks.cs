@@ -12,6 +12,77 @@ namespace Varia.Backend.Tests;
 /// run with "all", after which the message read is NOT_FOUND. Only the two scratch jobs' history is touched.</summary>
 internal static class AgentHistoryLiveChecks
 {
+    // A read-only load check on explicitly supplied test jobs. Never insert history or start jobs.
+    public static async Task MeasureFixedAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, JsonSerializerOptions json,
+        Func<string, string, Task<SqlRun>> sql)
+    {
+        var input = Environment.GetEnvironmentVariable("VARIA_TEST_AGENT_HISTORY_JOBS");
+        if (string.IsNullOrWhiteSpace(input)) return;
+        var ids = input.Split(',', StringSplitOptions.TrimEntries);
+        if (ids.Length > 4 || ids.Any(id => !Guid.TryParseExact(id, "D", out _)) || ids.Distinct(StringComparer.OrdinalIgnoreCase).Count() != ids.Length)
+            throw new ArgumentException("VARIA_TEST_AGENT_HISTORY_JOBS requires one to four distinct job GUIDs.");
+        var runs = new List<AgentHistoryLiveArgs>();
+        foreach (var raw in ids)
+        {
+            var id = Guid.Parse(raw).ToString("D");
+            var count = await sql("SELECT COUNT_BIG(*) FROM msdb.dbo.sysjobhistory WHERE job_id = '" + id + "'", "msdb");
+            var head = (await TablesAsync(service, info, json, new AgentHistoryLiveArgs([id]))).GetValueOrDefault(0)?.FirstOrDefault();
+            if (!long.TryParse(count.Scalar, out var rows) || rows < AgentCatalog.Current.Limit("historyRows")
+                || head?[8] != "running" || head[6]?.Split(':') is not [_, var key] || !int.TryParse(key, out var instance))
+            {
+                check(false, "Each history benchmark job needs at least the history cap and an in-progress run with a recorded step.");
+                return;
+            }
+            runs.Add(new AgentHistoryLiveArgs([id], Run: new(id, instance), Usual: true, Fixed: true));
+        }
+        var recorders = runs.Select((_, i) => new LiveRecorder((uint)(9770 + i))).ToArray();
+        var subscriptions = new List<Task>();
+        try
+        {
+            for (var i = 0; i < runs.Count; i++)
+                subscriptions.Add(service.Live.SubscribeAsync(new LiveSubscribeArgs(Guid.NewGuid().ToString(), info.Id, AgentHistoryReader.Source,
+                    [new LiveProbeArgs(AgentHistoryReader.ListProbe, 15_000)], JsonSerializer.SerializeToElement(runs[i], json)), recorders[i].Context, json));
+            static (int? Spid, int Cost, int Interval, long Rows)[] Samples(LiveRecorder seen)
+            {
+                var spid = seen.Opened?.Spid;
+                var values = new List<(int?, int, int, long)>();
+                foreach (var tick in seen.Ticks)
+                {
+                    // A tick only repeats the session id when the sampler reopens its connection.
+                    spid = tick.Spid ?? spid;
+                    foreach (var sample in tick.Samples)
+                        if (sample.Probe == AgentHistoryReader.ListProbe && sample.Tables is { } tables)
+                            values.Add((spid, sample.CostMs, sample.EffectiveIntervalMs, tables.FirstOrDefault(t => t.Table == 0)?.Descriptor.RowsAvailable ?? 0));
+                }
+                return [.. values];
+            }
+            var ready = await Task.WhenAll(recorders.Select(r => r.WaitAsync(seen => Samples(seen).Length >= 3, 120_000)));
+            var samples = recorders.Select(Samples).ToArray();
+            check(ready.All(done => done) && samples.All(tab => tab.Take(3).All(s => s.Rows == 1 && s.Spid.HasValue)),
+                "Three fixed samples per running job return exactly the requested run and a live SQL session.");
+            if (!ready.All(done => done)) return;
+            for (var i = 0; i < 3; i++)
+            {
+                var tick = samples.Select(tab => tab[i]).ToArray();
+                Console.WriteLine($"Agent fixed history tick {i + 1}: {runs.Count} tabs, {tick.Select(s => s.Spid).OfType<int>().Distinct().Count()} distinct live pool sessions, "
+                    + "cost/interval ms " + string.Join(", ", tick.Select(s => $"{s.Cost}/{s.Interval}")));
+            }
+        }
+        finally
+        {
+            foreach (var recorder in recorders) recorder.Context.Cancel(CancelReason.User);
+            try { await Task.WhenAll(subscriptions).WaitAsync(TimeSpan.FromSeconds(10)); }
+            finally { foreach (var recorder in recorders) recorder.Dispose(); }
+        }
+        // A fixed tab also returns one row when a running key is promoted to a finished outcome.
+        foreach (var run in runs)
+        {
+            var current = (await TablesAsync(service, info, json, run)).GetValueOrDefault(0)?.FirstOrDefault();
+            check(current?[8] == "running" && current[6] == run.Run!.Job + ":" + run.Run.Instance.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "The original attempt must still be running at the end of the benchmark.");
+        }
+    }
+
     private static string Quote(string value) => "N'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
 
     public static async Task RunAsync(Action<bool, string> check, SqlService service, ConnectionInfo info, JsonSerializerOptions json, string job, Guid id,

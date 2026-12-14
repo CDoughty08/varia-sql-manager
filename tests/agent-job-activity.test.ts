@@ -101,6 +101,7 @@ describe("agent.jobs' shared rules", () => {
       // The backend's column filter rules: something named, and an excluding filter only with values and without (Non-blanks).
       { filters: [{ column: 'status' }] }, { filters: [{ column: 'status', exclude: true, blanks: true }] }, { filters: [{ column: 'status', values: ['Idle'], exclude: true, nonBlanks: true }] }]) expect(schema.safeParse(refused).success, JSON.stringify(refused)).toBe(false)
     expect(jobActivityArgs({ columnFilters: [] })).toEqual({})
+    expect(jobActivityArgs({ expanded: { id: nightly, name: 'Nightly', current: true }, columnFilters: [] })).toEqual({})
     expect(jobActivityArgs({ expanded: { id: nightly, name: 'Nightly' }, columnFilters: [{ column: 'category', values: ['ETL'] }, { column: 'status' }] }))
       .toEqual({ expand: nightly, filters: [{ column: 'category', values: ['ETL'] }] })
     expect(jobActivityArgs({ columnFilters: [{ column: 'status', exclude: true, blanks: true }, { column: 'category', values: ['ETL'], exclude: true, blanks: true }] }))

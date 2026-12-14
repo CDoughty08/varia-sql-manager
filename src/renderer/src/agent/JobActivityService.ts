@@ -12,7 +12,7 @@ import { agentBulkText, attachPlan, ownerPlan, ownerUnavailable, type BulkJobPla
 import { categoryPlan, categoryUnavailable, jobCategoriesDescribe, jobCategoryText, type AgentJobCategory } from '../../../shared/agent/categories'
 import { agentLimits } from '../../../shared/agent/catalog'
 import { agentHistoryProbe, agentHistorySource, type HistoryRunKey } from '../../../shared/agent/history'
-import { fixedJobHistoryArgs, jobHistoryArgs, sameRun } from '../../../shared/agent/job-history'
+import { sameRun } from '../../../shared/agent/job-history'
 import { environmentPreset } from '../../../shared/environments'
 import { agentSeesAllJobs, type AgentProfileState } from '../../../shared/agent/profile'
 import {
@@ -206,7 +206,7 @@ export function jobActivityArgs(state: Pick<JobActivityState, 'expanded' | 'colu
   const filters = state.columnFilters.filter(filter => (filter.values?.length || filter.blanks || filter.nonBlanks) && !(filter.exclude && (!filter.values?.length || filter.nonBlanks))).map(filter => ({
     ...filter, ...filter.values ? { values: filter.values.slice(0, agentJobFilterLimits.values).map(value => value.slice(0, agentJobFilterLimits.chars)) } : {}
   }))
-  return { ...state.expanded ? { expand: state.expanded.id } : {}, ...filters.length ? { filters } : {} }
+  return { ...state.expanded && !state.expanded.current ? { expand: state.expanded.id } : {}, ...filters.length ? { filters } : {} }
 }
 /** How many filters Clear filters clears: the view chip, the filter box and each column's. */
 export const activeFilters = (state: Pick<JobActivityState, 'view' | 'text' | 'columnFilters'>): number => (state.view === 'all' ? 0 : 1) + (state.text.trim() ? 1 : 0) + state.columnFilters.length
@@ -528,7 +528,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
 
   showRun(id: string, current: boolean): void {
     const job = this.get(id)?.expanded
-    if (job) this.patch(id, { expanded: { id: job.id, name: job.name, current, revision: (job.revision ?? 0) + 1 } })
+    if (job) this.setState(id, { expanded: { id: job.id, name: job.name, current, revision: (job.revision ?? 0) + 1 } })
   }
 
   inspectRun(id: string, job: ExpandedJob, run: HistoryRunKey, step?: number): void {
@@ -546,7 +546,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (!state?.connectionId || !this.live(id) || state.expanded?.id !== jobId || !owner.visible() || (requested && requested.job !== jobId)) return
     return this.options.live.open({
       connectionId: state.connectionId, source: agentHistorySource,
-      args: requested ? fixedJobHistoryArgs(requested) : jobHistoryArgs(jobId),
+      args: { jobs: [jobId], ...requested ? { run: requested, fixed: true } : {} },
       probes: [{ probe: agentHistoryProbe, intervalMs: liveProbes[agentHistoryProbe].intervalMs.default }]
     }, { ...owner, key: 'agent-run-preview:' + id, connectionId: () => this.live(id) && owner.connectionId?.() === state.connectionId ? state.connectionId : undefined })
   }
@@ -563,8 +563,8 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const before = this.get(id)
     if (!before) return
     const next = { ...before, ...patch }
-    const changed = before.expanded?.id !== next.expanded?.id
-    this.patch(id, { ...'expanded' in patch && !patch.expanded ? { ...patch, expanded: undefined } : patch, ...changed ? { lastRunPending: !!next.expanded } : {} })
+    const changed = jobActivityArgs(before).expand !== jobActivityArgs(next).expand
+    this.patch(id, { ...'expanded' in patch && !patch.expanded ? { ...patch, expanded: undefined } : patch, ...changed ? { lastRunPending: !!jobActivityArgs(next).expand } : {} })
     if (JSON.stringify(jobActivityArgs(next)) === JSON.stringify(jobActivityArgs(before))) return
     const handle = this.handles.get(id)
     if (!handle) return
