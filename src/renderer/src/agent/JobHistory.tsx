@@ -429,11 +429,13 @@ export const AgentHistoryChart = memo(function AgentHistoryChart({ analytics, se
   </div>
 })
 
-const HistoryRunRow = memo(function HistoryRunRow({ run, selected, onSelect }: {
+export const HistoryRunRow = memo(function HistoryRunRow({ run, selected, onSelect, onRender }: {
   readonly run: JobHistoryRun
   readonly selected: boolean
   readonly onSelect: (key: HistoryRunKey) => void
+  readonly onRender?: () => void
 }) {
+  onRender?.()
   const by = invokedBy(run.message), last = lastStepOf(run.message)
   return <li>
     <button type="button" aria-pressed={selected} onClick={() => onSelect(run.key)}
@@ -587,7 +589,12 @@ const windowSegments = jobHistoryWindows.map(value => ({
 }))
 
 /** The History section: opens its live view when it first shows, then draws Run History analytics + run inspector. */
-export default function JobHistory({ state, model, service }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly service: JobDocumentService }) {
+export default function JobHistory({ state, model, service, onRowRender }: {
+  readonly state: JobDocumentState
+  readonly model: AgentJobDocumentModel
+  readonly service: JobDocumentService
+  readonly onRowRender?: () => void
+}) {
   const { logViewer, commands, documents: tabs } = useWorkbench()
   const history = service.history
   const view = useServiceSelector(history, snap => snap.documents[state.id])
@@ -687,6 +694,7 @@ export default function JobHistory({ state, model, service }: { readonly state: 
                 run={run}
                 selected={sameRun(run.key, view.selected)}
                 onSelect={handleSelectRun}
+                onRender={onRowRender}
               />
             ))}</ul>}
           {(view.more || hiddenCount > 0) && !view.filtering && visibleRuns.length > 0 && (

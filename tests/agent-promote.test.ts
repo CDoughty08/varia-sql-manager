@@ -256,8 +256,8 @@ describe('QOL-20 Copy Job to Server & Destination Preflight (platformSubsystems 
     expect(subsystemErrors[0]!.missingName).toBe('PowerShell')
     // SSISDB package missing warning reported on MI
     expect(report.findings.some(f => f.category === 'ssis' && f.severity === 'warning' && f.message.includes('Project not deployed'))).toBe(true)
-    // Proxies unsupported warning on MI
-    expect(report.findings.some(f => f.category === 'platform' && f.title.includes('Agent Proxies are not supported'))).toBe(true)
+    // Proxies unsupported error on MI (blocking until explicitly accepted)
+    expect(report.findings.some(f => f.category === 'platform' && f.severity === 'error' && f.title.includes('Agent Proxies are not supported'))).toBe(true)
     // CPU Idle schedule blocked on MI
     expect(report.findings.some(f => f.category === 'schedule' && f.severity === 'error')).toBe(true)
   })
@@ -1133,5 +1133,304 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(fixture.documents.get(roDocId)?.dirty).toBe(false)
     expect(roState.draft?.steps.steps[0]?.command).toBe('Keep-Me')
     expect(roState.error?.code).toBe('PERMISSION_DENIED')
+  })
+
+  it('Round 2 PR review fixes: preserves/gates destination proxies on update, flags/blocks destination-only step deletions on Production, detects per-step commandTruncated, rekeys reordered update steps, blocks MI proxy fallback until confirmed, and avoids 128-char name collisions', async () => {
+    // Nit 1: suggestedPromoteJobName at 128-char limit never collides back onto itself
+    const maxName = 'J'.repeat(128)
+    const firstCopy = suggestedPromoteJobName(maxName, [maxName])
+    expect(firstCopy).toHaveLength(128)
+    expect(firstCopy).not.toBe(maxName)
+    expect(firstCopy.endsWith(' (Copy)')).toBe(true)
+    const secondCopy = suggestedPromoteJobName(maxName, [maxName, firstCopy])
+    expect(secondCopy).toHaveLength(128)
+    expect(secondCopy).not.toBe(maxName)
+    expect(secondCopy).not.toBe(firstCopy)
+    expect(secondCopy.endsWith(' (Copy 2)')).toBe(true)
+
+    // Must fix 1: Update Right Job preserves matched PROD proxy LeastPriv by default, and blocks Save if cleared or unavailable
+    const devNoProxy = makeJobModel({
+      alerts: [],
+      proxies: [],
+      steps: [
+        { id: 1, name: 'Export', subsystem: 'CmdExec', databaseName: '', command: 'export.exe --v2', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { name: 'Export Job', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const prodWithLeastPriv = makeJobModel({
+      alerts: [],
+      proxies: [{ id: 9, name: 'LeastPriv', enabled: true, identity: 'CORP\\svc_least', subsystems: ['CmdExec'] }],
+      steps: [
+        { id: 1, name: 'Export', subsystem: 'CmdExec', databaseName: '', command: 'export.exe --v1', onSuccessAction: 1, onFailAction: 2, proxyId: 9 }
+      ]
+    }, { name: 'Export Job', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+
+    const preserved = buildPromoteUpdateDraft(devNoProxy, prodWithLeastPriv)
+    expect(preserved.draft.steps.steps[0]?.from).toBe(1)
+    expect(preserved.draft.steps.steps[0]?.key).toBe('s1')
+    expect(preserved.draft.steps.steps[0]?.proxyId).toBe(9)
+    expect(preserved.destinationProxyNames['s1']).toBe('LeastPriv')
+    const preservedCtx: PromoteContext = {
+      mode: 'update',
+      sourceConnectionId: 'c-dev',
+      sourceServer: 'DEV-SQL',
+      destinationEnvironment: 'Production',
+      sourcePlatform: 'windows',
+      sourceJobName: 'Export Job',
+      sourceModel: devNoProxy,
+      sourceProxyNames: preserved.sourceProxyNames,
+      destinationProxyNames: preserved.destinationProxyNames,
+      sourceSsisEnvRefs: preserved.sourceSsisEnvRefs
+    }
+    expect(runPromotePreflight({ context: preservedCtx, destination: prodWithLeastPriv, draft: preserved.draft }).ready).toBe(true)
+
+    // If the draft clears proxyId to 0 (or if LeastPriv is disabled/incompatible on destination), runPromotePreflight MUST refuse Save until mapped or accepted!
+    const clearedDraft = {
+      ...preserved.draft,
+      steps: {
+        ...preserved.draft.steps,
+        steps: preserved.draft.steps.steps.map(step => ({ ...step, proxyId: 0 }))
+      }
+    }
+    const clearedReport = runPromotePreflight({ context: preservedCtx, destination: prodWithLeastPriv, draft: clearedDraft })
+    expect(clearedReport.ready).toBe(false)
+    expect(clearedReport.findings.some(f => f.id === 'proxy:cleared:s1' && f.severity === 'error' && f.missingName === 'LeastPriv')).toBe(true)
+
+    // Disabled destination proxy -> buildPromoteUpdateDraft cannot preserve it -> runPromotePreflight refuses Save!
+    const prodDisabledProxy = makeJobModel({
+      ...prodWithLeastPriv,
+      proxies: [{ id: 9, name: 'LeastPriv', enabled: false, identity: 'CORP\\svc_least', subsystems: ['CmdExec'] }]
+    }, prodWithLeastPriv.job!)
+    const disabledBuilt = buildPromoteUpdateDraft(devNoProxy, prodDisabledProxy)
+    expect(disabledBuilt.draft.steps.steps[0]?.proxyId).toBe(0)
+    const disabledReport = runPromotePreflight({
+      context: { ...preservedCtx, sourceProxyNames: disabledBuilt.sourceProxyNames, destinationProxyNames: disabledBuilt.destinationProxyNames },
+      destination: prodDisabledProxy,
+      draft: disabledBuilt.draft
+    })
+    expect(disabledReport.ready).toBe(false)
+    expect(disabledReport.findings.some(f => f.id === 'proxy:cleared:s1' && f.severity === 'error')).toBe(true)
+
+    // Accepting Agent Service Account clears the proxy:cleared error
+    const acceptedCleared = runPromotePreflight({
+      context: { ...preservedCtx, acceptedServiceAccountKeys: ['s1'] },
+      destination: prodWithLeastPriv,
+      draft: clearedDraft
+    })
+    expect(acceptedCleared.ready).toBe(true)
+
+    // Should fix 2: Reordered steps in buildPromoteUpdateDraft follow s<from> convention and remap go-to targets, startKey, sourceProxyNames, and sourceSsisEnvRefs
+    const reorderedSrc = makeJobModel({
+      alerts: [],
+      proxies: [{ id: 7, name: 'ETL_Proxy', enabled: true, subsystems: ['SSIS', 'CmdExec'] }],
+      steps: [
+        {
+          id: 1, name: 'Extract', subsystem: 'SSIS', databaseName: '', proxyId: 7,
+          command: String.raw`/ISSERVER "\"\SSISDB\ETL\Sales\Extract.dtsx\"" /SERVER "\".\"" /ENVREFERENCE 12 /CALLERINFO SQLAGENT /REPORTING E`,
+          onSuccessAction: 4, onSuccessStepId: 2, onFailAction: 2
+        },
+        {
+          id: 2, name: 'Load', subsystem: 'TSQL', databaseName: 'master', proxyId: 0,
+          command: 'EXEC dbo.LoadSales;', onSuccessAction: 1, onFailAction: 4, onFailStepId: 1
+        },
+        {
+          id: 3, name: 'Publish', subsystem: 'TSQL', databaseName: 'master', proxyId: 0,
+          command: 'EXEC dbo.Publish;', onSuccessAction: 1, onFailAction: 2
+        }
+      ]
+    }, { name: 'Reordered ETL', startStepId: 1 })
+    const reorderedDst = makeJobModel({
+      alerts: [],
+      proxies: [],
+      steps: [
+        { id: 1, name: 'Load', subsystem: 'TSQL', databaseName: 'master', command: 'OLD', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Extract', subsystem: 'SSIS', databaseName: '', command: 'OLD', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { name: 'Reordered ETL', startStepId: 1 })
+    const reordered = buildPromoteUpdateDraft(reorderedSrc, reorderedDst)
+    expect(reordered.draft.steps.steps.map(s => [s.key, s.from, s.name])).toEqual([
+      ['s2', 2, 'Extract'],
+      ['s1', 1, 'Load'],
+      ['n1', undefined, 'Publish']
+    ])
+    expect(reordered.draft.steps.startKey).toBe('s2')
+    expect(reordered.draft.steps.steps[0]?.onSuccessTarget).toBe('s1')
+    expect(reordered.draft.steps.steps[1]?.onFailTarget).toBe('s2')
+    expect(reordered.sourceProxyNames).toEqual({ s2: 'ETL_Proxy' })
+    expect(reordered.sourceSsisEnvRefs).toEqual({ s2: 12 })
+
+    // Should fix 1: Per-step commandTruncated folds into diff.truncated and prevents Identical
+    const cutText = 'SELECT 1; -- ' + 'A'.repeat(200)
+    const cutLeft = makeJobModel({
+      steps: [{ id: 1, name: 'Huge SQL', subsystem: 'TSQL', databaseName: 'master', command: cutText, commandTruncated: true, onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    })
+    const cutRight = makeJobModel({
+      steps: [{ id: 1, name: 'Huge SQL', subsystem: 'TSQL', databaseName: 'master', command: cutText, commandTruncated: true, onSuccessAction: 1, onFailAction: 2, proxyId: 0 }]
+    })
+    const cutDiff = diffAgentJobs(cutLeft, cutRight)
+    expect(cutDiff.truncated).toBe(true)
+    expect(cutDiff.stepCommandsTruncated).toBe(true)
+    expect(cutDiff.totalDifferences).toBe(0)
+    expect(cutDiff.identical).toBe(false)
+    expect(cutDiff.steps[0]?.commandTruncated).toBe(true)
+    const cutSummary = formatJobDiffSummary('DEV / Huge', 'PROD / Huge', cutDiff)
+    expect(cutSummary).not.toContain('Identical (0 differences)')
+    expect(cutSummary).toContain('Command was cut')
+
+    // Should fix 3: On Managed Instance, SSIS step under ETL_Proxy blocks Save (error) until confirmed via "Use Agent Service Account"
+    const ssisProxiedSrc = makeJobModel({
+      alerts: [],
+      schedules: [],
+      steps: [{
+        id: 1, name: 'SSIS Load', subsystem: 'SSIS', databaseName: '', proxyId: 7,
+        command: String.raw`/ISSERVER "\"\SSISDB\Finance\Warehouse\Load.dtsx\"" /SERVER "\".\"" /CALLERINFO SQLAGENT /REPORTING E`,
+        onSuccessAction: 1, onFailAction: 2
+      }]
+    }, { category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const miDest = makeDestinationShell('managedInstance', {
+      databases: ['master'],
+      categories: [uncategorizedCategory],
+      jobs: []
+    })
+    const miBuilt = buildPromoteDraft(ssisProxiedSrc, miDest)
+    const miContext: PromoteContext = {
+      sourceConnectionId: 'c-win',
+      sourceServer: 'WIN-SQL',
+      sourcePlatform: 'windows',
+      sourceJobName: 'Nightly ETL',
+      sourceModel: ssisProxiedSrc,
+      sourceProxyNames: miBuilt.sourceProxyNames,
+      sourceSsisEnvRefs: miBuilt.sourceSsisEnvRefs
+    }
+    const miReport = runPromotePreflight({
+      context: miContext,
+      destination: miDest,
+      draft: miBuilt.draft,
+      ssisPackages: { 'Finance\\Warehouse\\Load.dtsx': { state: 'found' } }
+    })
+    expect(miReport.ready).toBe(false)
+    expect(miReport.findings.find(f => f.id === 'proxy:unsupported:s1')?.severity).toBe('error')
+
+    // Verify MI UI offers "Use Agent Service Account" and clears blocking error on click
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect({ ...connectionInfo('c-dev'), server: 'DEV-SQL', displayName: 'DEV-SQL', environment: 'Development', engineEdition: 3 })
+    fixture.connect({ ...connectionInfo('c-mi'), server: 'MI-SQL', displayName: 'MI-SQL', engineEdition: 8 })
+    fixture.connect({ ...connectionInfo('c-prod'), server: 'PROD-SQL', displayName: 'PROD-SQL', environment: 'Production', engineEdition: 3 })
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: { view: 'package', parameters: [] } as never, elapsedMs: 1 } })
+    fixture.api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.connectionId === 'c-mi') return { ok: true, value: { agentJobDocument: miDest, elapsedMs: 1 } }
+      return { ok: true, value: { agentJobDocument: ssisProxiedSrc, elapsedMs: 1 } }
+    })
+    const miDocId = fixture.jobDocuments.promoteJob('c-dev', 'Nightly ETL', 'c-mi')
+    await settled()
+    expect(fixture.jobDocuments.canSave(miDocId)).toBe(false)
+    const miHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: miDocId }))
+    const acceptMiBtn = [...miHost.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Use Agent Service Account')!
+    expect(acceptMiBtn).not.toBeNull()
+    await act(async () => {
+      acceptMiBtn.click()
+      await settled()
+    })
+    expect(fixture.jobDocuments.promotePreflight(miDocId)?.ready).toBe(true)
+    expect(fixture.jobDocuments.canSave(miDocId)).toBe(true)
+
+    // Must fix 2: Update Right Job with destination-only step 'Prod Notify' blocks Production until confirmed & names 'Prod Notify' in Production modal
+    const twoStepSrc = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Extract_V2;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Load', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Load_V2;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { name: 'Warehouse ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0 })
+    const threeStepProd = makeJobModel({
+      alerts: [],
+      steps: [
+        { id: 1, name: 'Extract', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Extract_V1;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 2, name: 'Load', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.Load_V1;', onSuccessAction: 3, onFailAction: 2, proxyId: 0 },
+        { id: 3, name: 'Prod Notify', subsystem: 'TSQL', databaseName: 'master', command: 'EXEC dbo.NotifyOps;', onSuccessAction: 1, onFailAction: 2, proxyId: 0 }
+      ]
+    }, { jobId: '55555555-5555-5555-5555-555555555555', name: 'Warehouse ETL', category: uncategorizedCategory, emailLevel: 0, emailOperator: '', eventLogLevel: 0, version: 3 })
+
+    fixture.api.describeObject.mockImplementation(async req => {
+      if (req.connectionId === 'c-prod') return { ok: true, value: { agentJobDocument: threeStepProd, elapsedMs: 1 } }
+      return { ok: true, value: { agentJobDocument: twoStepSrc, elapsedMs: 1 } }
+    })
+
+    const prodUpdId = fixture.jobDocuments.promoteUpdateJob('c-dev', 'Warehouse ETL', 'c-prod', 'Warehouse ETL', twoStepSrc)
+    await settled()
+    const prodPreflightBefore = fixture.jobDocuments.promotePreflight(prodUpdId)!
+    expect(prodPreflightBefore.ready).toBe(false)
+    expect(prodPreflightBefore.findings.find(f => f.id === 'step:removed:3')).toMatchObject({
+      severity: 'error',
+      missingName: 'Prod Notify',
+      removedStepId: 3
+    })
+    expect(fixture.jobDocuments.canSave(prodUpdId)).toBe(false)
+    expect(await fixture.jobDocuments.save(prodUpdId)).toBe(false)
+    expect(fixture.api.executeObjectAction).not.toHaveBeenCalled()
+
+    // Non-Production update surfaces warning (does not block Save)
+    const nonProdBuilt = buildPromoteUpdateDraft(twoStepSrc, threeStepProd)
+    const nonProdReport = runPromotePreflight({
+      context: {
+        mode: 'update', sourceConnectionId: 'c-dev', sourceServer: 'DEV-SQL', destinationEnvironment: 'Staging',
+        sourcePlatform: 'windows', sourceJobName: 'Warehouse ETL', sourceModel: twoStepSrc,
+        sourceProxyNames: nonProdBuilt.sourceProxyNames, destinationProxyNames: nonProdBuilt.destinationProxyNames
+      },
+      destination: threeStepProd,
+      draft: nonProdBuilt.draft
+    })
+    expect(nonProdReport.ready).toBe(true)
+    expect(nonProdReport.findings.find(f => f.id === 'step:removed:3')?.severity).toBe('warning')
+
+    // On Production UI: clicking "Confirm removal" unblocks Save, and Save opens Production modal naming 'Prod Notify'
+    const prodHost = await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: prodUpdId }))
+    expect(prodHost.textContent).toContain('Prod Notify')
+    const confirmRemovalBtn = [...prodHost.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Confirm removal')!
+    expect(confirmRemovalBtn).not.toBeNull()
+    await act(async () => {
+      confirmRemovalBtn.click()
+      await settled()
+    })
+    expect(fixture.jobDocuments.promotePreflight(prodUpdId)?.ready).toBe(true)
+    expect(fixture.jobDocuments.canSave(prodUpdId)).toBe(true)
+
+    await act(async () => {
+      await fixture.jobDocuments.save(prodUpdId)
+      await settled()
+    })
+    expect(fixture.api.executeObjectAction).not.toHaveBeenCalled()
+    const modal = prodHost.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(modal).not.toBeNull()
+    expect(modal.textContent).toContain('Prod Notify')
+
+    // Cancel modal and test "Keep destination step" brings 'Prod Notify' back into draft
+    await act(async () => {
+      fixture.jobDocuments.cancelProductionSave(prodUpdId)
+      fixture.jobDocuments.keepPromoteDestinationStep(prodUpdId, 3)
+      await settled()
+    })
+    expect(fixture.jobDocuments.get(prodUpdId)?.draft?.steps.steps.some(s => s.from === 3 && s.name === 'Prod Notify')).toBe(true)
+    expect(fixture.jobDocuments.promotePreflight(prodUpdId)?.findings.some(f => f.category === 'steps')).toBe(false)
+
+    // Verify JobDiffDocument UI shows "Command was cut" (never "Identical" / "Command identical") for cut step commands
+    fixture.api.describeObject.mockImplementation(async req => ({
+      ok: true,
+      value: { agentJobDocument: req.connectionId === 'c-prod' ? cutRight : cutLeft, elapsedMs: 1 }
+    }))
+    const cutDiffId = fixture.jobDiff.openDiff({ connectionId: 'c-dev', jobName: 'Nightly ETL' }, { connectionId: 'c-prod', jobName: 'Nightly ETL' })
+    await settled()
+    const cutDiffHost = await mount(fixture as unknown as Workbench, createElement(JobDiffDocument, { documentId: cutDiffId }))
+    expect(cutDiffHost.textContent).toContain('Truncated (step command was cut)')
+    expect(cutDiffHost.textContent).not.toContain('Identical')
+    const cutStepsTab = [...cutDiffHost.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(el => el.textContent?.includes('Steps'))!
+    await act(async () => {
+      cutStepsTab.click()
+      await settled()
+    })
+    expect(cutDiffHost.textContent).toContain('Command was cut')
+    expect(cutDiffHost.textContent).not.toContain('Command identical')
   })
 })

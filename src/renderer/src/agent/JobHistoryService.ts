@@ -82,6 +82,13 @@ export const jobHistoryText = {
 export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> implements Disposable {
   private readonly views = new Map<string, { readonly jobId: string; readonly handle: LiveHandle; readonly stop: () => void }>()
   private readonly reads = new Map<string, number>()
+  // Last read tables & limits per document so unchanged live ticks skip getWindow reads completely.
+  private readonly lastReads = new Map<string, LastHistoryRead>()
+  // Set when sendArgs asked the backend for a new run or filter so the next sample re-reads even if a fake handle reuses its table object.
+  private readonly argsDirty = new Map<string, { readonly reason: 'run' | 'filter'; readonly seq: number }>()
+  private argsSeq = 0
+  // Wall-clock ms of the last unfiltered All sample (updated on unchanged ticks too so Failed's "from All at HH:MM:SS" stays accurate without triggering renders under All).
+  private readonly lastAllSampleAt = new Map<string, number>()
   // Samples read since All or Failed changed: one taken with the args before may still arrive, and nothing says which args a sample had.
   private readonly settling = new Map<string, number>()
   // Sections shown while their connection was not usable: each opens its view when the connection is back.
@@ -105,7 +112,16 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const live = this.options.live, job = jobId.toLowerCase()
     if (!live || this.disposed || this.views.get(id)?.jobId === job) return
     // Another job (a re-created one): its view and what it read go, so nothing of the old job shows while this one waits for a connection.
-    if (this.views.has(id)) { this.views.get(id)!.stop(); this.views.delete(id); this.reads.delete(id); this.settling.delete(id); this.put(id, fresh(job)) }
+    if (this.views.has(id)) {
+      this.views.get(id)!.stop()
+      this.views.delete(id)
+      this.reads.delete(id)
+      this.lastReads.delete(id)
+      this.argsDirty.delete(id)
+      this.lastAllSampleAt.delete(id)
+      this.settling.delete(id)
+      this.put(id, fresh(job))
+    }
     const connectionId = this.options.connectionOf(id)
     if (!connectionId) { this.pending.set(id, job); return }
     this.pending.delete(id)
@@ -117,7 +133,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.put(id, fresh(job))
     const handle = live.open({ connectionId, source: agentHistorySource, args: jobHistoryArgs(job), probes: [{ probe: agentHistoryProbe, intervalMs: historySpec.intervalMs.default }] }, owner)
     const ticks = handle.onTick(({ tick }) => {
-      if (tick.samples.some(sample => sample.probe === agentHistoryProbe)) void this.read(id).catch(onUnexpectedError)
+      const sample = tick.samples.find(item => item.probe === agentHistoryProbe)
+      if (!sample) return
+      void this.read(id, sample.tables?.map(entry => entry.table)).catch(onUnexpectedError)
     })
     this.views.set(id, { jobId: job, handle, stop: () => { ended = true; ticks.dispose(); handle.dispose() } })
   }
@@ -142,17 +160,19 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const nextSelected = nextRuns[0]?.key
     const keepSteps = sameRun(nextSelected, state.selected)
     const filtering = failedOnly && nextRuns.length === 0 && state.more ? true : undefined
+    const sparkSampledAt = failedOnly ? (this.lastAllSampleAt.get(id) ?? state.sparkSampledAt) : state.sparkSampledAt
     this.patch(id, {
       failedOnly,
       filtering,
       pinned: false,
       runs: nextRuns,
+      sparkSampledAt,
       sparkHasNewerFailure: failedOnly ? state.sparkHasNewerFailure : undefined,
       selected: nextSelected,
       ...keepSteps ? {} : { steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined }
     })
     this.settling.set(id, 0)
-    this.sendArgs(id)
+    this.sendArgs(id, 'filter')
   }
   /** Switches the Run History analytics window (`20`, `50`, `100`, `'all'`) and re-slices immediately; only re-reads when the held runs do not yet cover the new window. */
   setWindow(id: string, window: JobHistoryWindow): void {
@@ -181,7 +201,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
         notice: undefined
       } : {})
     })
-    if (orphaned) this.sendArgs(id)
+    if (orphaned) this.sendArgs(id, 'run')
     if (state.loaded && !covered) void this.read(id).catch(onUnexpectedError)
   }
   /** Selects a run clicked in the Duration Bar Chart: if Failed-only is active and that run isn't listed, switches to All first. */
@@ -200,7 +220,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
         steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined
       })
       this.settling.set(id, 0)
-      this.sendArgs(id)
+      this.sendArgs(id, 'filter')
       return
     }
     this.selectRun(id, key)
@@ -211,7 +231,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (!state) return
     if (sameRun(state.selected, key)) { if (!state.pinned) this.patch(id, { pinned: true }); return }
     this.patch(id, { selected: key, pinned: true, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined })
-    this.sendArgs(id)
+    this.sendArgs(id, 'run')
   }
   /**
    * The running run's rows, for History's running view and Flow's Live run: each step's state is known only from this run's own rows, so with
@@ -238,7 +258,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const newest = state.runs[0]?.key
     if (sameRun(newest, state.selected)) { this.patch(id, { pinned: false }); return }
     this.patch(id, { pinned: false, selected: newest, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined })
-    this.sendArgs(id)
+    this.sendArgs(id, 'run')
   }
   /** Shows a row's whole message in the detail. */
   selectStep(id: string, instance: number): void {
@@ -279,6 +299,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.views.delete(id)
     this.pending.delete(id)
     this.reads.delete(id)
+    this.lastReads.delete(id)
+    this.argsDirty.delete(id)
+    this.lastAllSampleAt.delete(id)
     this.settling.delete(id)
     if (this.get(id)) this.publish({ documents: Object.fromEntries(Object.entries(this.getSnapshot().documents).filter(([key]) => key !== id)) })
   }
@@ -287,6 +310,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.disposed = true
     this.unsubscribe()
     this.pending.clear()
+    this.lastReads.clear()
+    this.argsDirty.clear()
+    this.lastAllSampleAt.clear()
     for (const view of this.views.values()) view.stop()
     this.views.clear()
     this.clearListeners()
@@ -294,9 +320,11 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
 
   // --- Reading the samples ---------------------------------------------------------------------------------------------
 
-  private sendArgs(id: string): void {
+  private sendArgs(id: string, reason: 'run' | 'filter' = 'run'): void {
     const state = this.get(id), view = this.views.get(id)
     if (!state || !view) return
+    const prev = this.argsDirty.get(id)
+    this.argsDirty.set(id, { reason: reason === 'filter' || prev?.reason === 'filter' ? 'filter' : 'run', seq: ++this.argsSeq })
     // Set while disconnected too (a reconnect subscribes with them); live views recompute/reread from setArgs, and ended/dormant ones restart.
     view.handle.setArgs(jobHistoryArgs(state.jobId, { failedOnly: state.failedOnly, ...state.selected ? { run: state.selected } : {} }))
     if (this.options.connectionOf(id)) {
@@ -305,19 +333,37 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     }
   }
 
-  /** After each sample: the runs (bounded to the active window's read cap), the selected run's rows and the usual durations; skips publishing when nothing changed. */
-  private async read(id: string): Promise<void> {
+  /** After each sample: reads only tables whose snapshot/revision/limit or filter changed; skips unchanged live ticks without calling getWindow or publishing. */
+  private async read(id: string, changedTableIndices?: readonly number[]): Promise<void> {
     const handle = this.views.get(id)?.handle
     const before = this.get(id)
     if (!handle || !before) return
-    const read = (this.reads.get(id) ?? 0) + 1
-    this.reads.set(id, read)
     const runLimit = windowReadLimit(before.window)
     const [runTable, stepTable, usualTable] = [handle.table(agentHistoryProbe, 0), handle.table(agentHistoryProbe, 1), handle.table(agentHistoryProbe, 3)]
-    let runCells: Awaited<ReturnType<typeof cells>>, stepCells: Awaited<ReturnType<typeof cells>>, usualCells: Awaited<ReturnType<typeof cells>>
+    const last = this.lastReads.get(id)
+    const dirty = this.argsDirty.get(id)
+    const settlingBefore = this.settling.get(id)
+    const changedTables = changedTableIndices?.length ? new Set(changedTableIndices) : undefined
+
+    const needRuns = !last || !before.loaded || runLimit > last.runLimit || !!changedTables?.has(0) || runTable !== last.runTable || runTable?.revision !== last.runRevision || dirty?.reason === 'filter' || settlingBefore !== undefined
+    const needSteps = !last || !before.loaded || !!changedTables?.has(1) || stepTable !== last.stepTable || stepTable?.revision !== last.stepRevision || dirty !== undefined
+    const needUsual = !last || !before.loaded || !!changedTables?.has(3) || usualTable !== last.usualTable || usualTable?.revision !== last.usualRevision
+
+    if (!needRuns && !needSteps && !needUsual) {
+      // Unchanged live tick: record the All sample time so switching to Failed later reports the latest sample without re-reading or re-rendering now.
+      if (!before.failedOnly && settlingBefore === undefined) this.lastAllSampleAt.set(id, Date.now())
+      return
+    }
+
+    const read = (this.reads.get(id) ?? 0) + 1
+    this.reads.set(id, read)
+
+    let runCells: CellsRead, stepCells: CellsRead, usualCells: CellsRead
     try {
       [runCells, stepCells, usualCells] = await Promise.all([
-        cells(runTable, 0, runLimit), cells(stepTable, 1, jobHistoryLimits.messageRows), cells(usualTable, 3, historySpec.tables![3].rowCap ?? 1001)
+        needRuns ? cells(runTable, 0, runLimit) : Promise.resolve(last!.runCells),
+        needSteps ? cells(stepTable, 1, jobHistoryLimits.messageRows) : Promise.resolve(last!.stepCells),
+        needUsual ? cells(usualTable, 3, historySpec.tables![3].rowCap ?? 1001) : Promise.resolve(last!.usualCells)
       ])
     } catch (error) {
       if (this.reads.get(id) !== read || this.disposed || isTransientResultError(error)) return
@@ -326,7 +372,15 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     }
     const state = this.get(id)
     if (this.reads.get(id) !== read || !state || this.disposed) return
-    const allRuns = runCells.rows.map(cell => runOf(cell)).filter((run): run is JobHistoryRun => !!run)
+    if (dirty && this.argsDirty.get(id)?.seq === dirty.seq) this.argsDirty.delete(id)
+    this.lastReads.set(id, {
+      runTable, runRevision: runTable?.revision, runLimit, runCells,
+      stepTable, stepRevision: stepTable?.revision, stepCells,
+      usualTable, usualRevision: usualTable?.revision, usualCells
+    })
+    const parsedRuns = runCells.rows.map(cell => runOf(cell)).filter((run): run is JobHistoryRun => !!run)
+    // Reuse existing JobHistoryRun objects per key when fields match so a single new/changed run under All only re-renders changed HistoryRunRow items.
+    const allRuns = reuseRuns(parsedRuns, state.runs, state.spark)
     const slicedRuns = sliceHistoryWindow(allRuns, state.window)
     // After a change of filter: under Failed, a run that did not fail is from a sample taken before, so it is dropped. Under All, the
     // unfiltered analytics snapshot waits for a sample with a run that did not fail, or the second one, since only failed runs may be from before.
@@ -345,7 +399,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const sparkChanged = sparkReady && (!sameRuns(allRuns, state.spark) || state.sparkSampledAt === undefined)
     const spark = sparkReady ? (sameRuns(allRuns, state.spark) ? state.spark : allRuns) : state.spark
     const sparkMore = sparkReady ? runCells.total > allRuns.length : state.sparkMore
-    const sparkSampledAt = sparkReady ? (sparkChanged ? Date.now() : state.sparkSampledAt) : state.sparkSampledAt
+    const sampledNow = sparkReady ? Date.now() : undefined
+    if (sampledNow !== undefined) this.lastAllSampleAt.set(id, sampledNow)
+    const sparkSampledAt = sparkReady ? (sparkChanged ? sampledNow : state.sparkSampledAt) : state.sparkSampledAt
     const sparkKeys = state.failedOnly ? new Set(spark.map(item => historyRunKeyText(item.key))) : undefined
     const newestSpark = state.failedOnly ? spark.reduce((max, item) => Math.max(max, item.key.instance), 0) : 0
     const sparkHasNewerFailure = state.failedOnly && sparkKeys
@@ -368,7 +424,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       ...changed ? { selected, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined } : ownRows ? { steps, stepsFor, stepsCut: stepCells.total > steps.length } : {}
     }
     this.patch(id, next)
-    if (changed) { this.sendArgs(id); return }
+    if (changed) { this.sendArgs(id, 'run'); return }
     if (!ownRows) return
     // A run's detail opens with its failed step's message; a step the person chose stays while the run lists it.
     const current = this.get(id)!
@@ -415,14 +471,49 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
 export const windowReadLimit = (window: JobHistoryWindow): number =>
   window === 'all' ? jobHistoryLimits.maxRuns : Math.max(window, jobHistoryLimits.listRuns)
 
+type CellsRead = { readonly rows: readonly ((column: string) => string)[]; readonly total: number }
+interface LastHistoryRead {
+  readonly runTable: LiveTable | undefined
+  readonly runRevision: number | undefined
+  readonly runLimit: number
+  readonly runCells: CellsRead
+  readonly stepTable: LiveTable | undefined
+  readonly stepRevision: number | undefined
+  readonly stepCells: CellsRead
+  readonly usualTable: LiveTable | undefined
+  readonly usualRevision: number | undefined
+  readonly usualCells: CellsRead
+}
+
+function sameRunItem(x: JobHistoryRun, y: JobHistoryRun): boolean {
+  return x === y || (
+    x.key.instance === y.key.instance
+    && x.key.job === y.key.job
+    && x.started === y.started
+    && x.outcome === y.outcome
+    && x.seconds === y.seconds
+    && x.duration === y.duration
+    && x.message === y.message
+    && x.tone === y.tone
+  )
+}
+
+function reuseRuns(next: readonly JobHistoryRun[], runs: readonly JobHistoryRun[], spark: readonly JobHistoryRun[]): readonly JobHistoryRun[] {
+  if (next.length === 0 || (runs.length === 0 && spark.length === 0)) return next
+  const prevByKey = new Map<string, JobHistoryRun>()
+  for (const item of spark) prevByKey.set(historyRunKeyText(item.key), item)
+  for (const item of runs) prevByKey.set(historyRunKeyText(item.key), item)
+  return next.map(item => {
+    const prev = prevByKey.get(historyRunKeyText(item.key))
+    return prev && sameRunItem(prev, item) ? prev : item
+  })
+}
+
 function sameRuns(a: readonly JobHistoryRun[], b: readonly JobHistoryRun[]): boolean {
   if (a === b) return true
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
-    const x = a[i]!, y = b[i]!
-    if (x.key.instance !== y.key.instance || x.key.job !== y.key.job || x.started !== y.started || x.outcome !== y.outcome || x.seconds !== y.seconds || x.duration !== y.duration || x.message !== y.message || x.tone !== y.tone) {
-      return false
-    }
+    if (!sameRunItem(a[i]!, b[i]!)) return false
   }
   return true
 }

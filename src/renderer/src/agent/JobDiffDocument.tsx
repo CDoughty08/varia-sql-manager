@@ -239,7 +239,7 @@ function FieldDiffTable({ rows, leftTitle, rightTitle, differencesOnly, ariaLabe
 
 function StepsDiffView({ view, onSelectStep }: { readonly view: JobDiffView; readonly onSelectStep: (key: string) => void }) {
   const diff = view.diff!
-  const steps = view.differencesOnly ? diff.steps.filter(step => step.status !== 'same') : diff.steps
+  const steps = view.differencesOnly ? diff.steps.filter(step => step.status !== 'same' || step.commandTruncated) : diff.steps
   const selected = steps.find(step => step.key === view.selectedStepKey) ?? steps[0]
 
   if (steps.length === 0) {
@@ -282,6 +282,7 @@ function StepsDiffView({ view, onSelectStep }: { readonly view: JobDiffView; rea
             <span className="agent-job-diff-step-meta">
               <StatusPill size="small" tone={pill.tone} label={pill.label} />
               {step.moved && <StatusPill size="small" tone="info" variant="tag" label="Moved" />}
+              {step.commandTruncated && <StatusPill size="small" tone="warning" variant="tag" label="Command was cut" />}
               {step.commandChanged && step.status === 'modified' && <span className="field-note">Command</span>}
               {step.metadataChanges > 0 && step.status === 'modified' && (
                 <span className="field-note">{step.metadataChanges} {step.metadataChanges === 1 ? 'prop' : 'props'}</span>
@@ -299,7 +300,8 @@ function StepsDiffView({ view, onSelectStep }: { readonly view: JobDiffView; rea
           <StatusPill size="small" tone={statusPillOf(selected.status).tone} label={statusPillOf(selected.status).label} />
           {selected.commandChanged
             ? <StatusPill size="small" tone="warning" variant="tag" label="Command differs" />
-            : <StatusPill size="small" tone="success" variant="tag" label="Command identical" />}
+            : !selected.commandTruncated && <StatusPill size="small" tone="success" variant="tag" label="Command identical" />}
+          {selected.commandTruncated && <StatusPill size="small" tone="warning" variant="tag" label="Command was cut" title={`Only the first ${agentLimits.stepCommandChars.toLocaleString('en-US')} characters of this step command were read; differences may exist past the cut.`} />}
         </div>
         <FieldDiffTable
           rows={selected.metadataRows}
@@ -362,7 +364,18 @@ export default function JobDiffDocument({ documentId }: { readonly documentId: s
           diff.identical
             ? <StatusPill size="small" tone="success" label="Identical" />
             : diff.truncated && diff.totalDifferences === 0
-              ? <StatusPill size="small" tone="warning" label={`Truncated (first ${agentLimits.stepsPerJob} steps match)`} title={`One or both jobs exceed ${agentLimits.stepsPerJob} steps; differences may exist after step ${agentLimits.stepsPerJob}.`} />
+              ? <StatusPill
+                  size="small"
+                  tone="warning"
+                  label={(diff.leftStepsTruncated || diff.rightStepsTruncated) && diff.stepCommandsTruncated
+                    ? 'Truncated (steps & commands cut)'
+                    : diff.stepCommandsTruncated
+                      ? 'Truncated (step command was cut)'
+                      : `Truncated (first ${agentLimits.stepsPerJob} steps match)`}
+                  title={diff.stepCommandsTruncated
+                    ? `One or more step commands were cut at ${agentLimits.stepCommandChars.toLocaleString('en-US')} characters; differences may exist past the cut.`
+                    : `One or both jobs exceed ${agentLimits.stepsPerJob} steps; differences may exist after step ${agentLimits.stepsPerJob}.`}
+                />
               : <StatusPill size="small" tone="warning" label={`${diff.totalDifferences} ${diff.totalDifferences === 1 ? 'difference' : 'differences'}${diff.truncated ? ' (truncated)' : ''}`} />
         )}
       </div>

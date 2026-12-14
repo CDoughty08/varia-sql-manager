@@ -119,6 +119,20 @@ function PromotePreflightPanel({ state, model, draft, editable, service, goTo }:
       }
       return <button type="button" onClick={() => service.updateDraft(state.id, { [`${kind}Level`]: 0, [`${kind}Operator`]: '' } as Partial<AgentJobDraft>)}>Set to Never</button>
     }
+    if (finding.id.startsWith('proxy:unsupported:') && finding.stepKey) {
+      const stepKey = finding.stepKey
+      return <button type="button" onClick={() => service.acceptPromoteServiceAccount(state.id, stepKey)}>Use Agent Service Account</button>
+    }
+    if (finding.category === 'steps' && finding.removedStepId !== undefined) {
+      const destStepId = finding.removedStepId
+      if (finding.id.startsWith('step:removed:confirmed:')) {
+        return <button type="button" className="link-button" disabled={!service.canAddStep(state.id)} onClick={() => service.keepPromoteDestinationStep(state.id, destStepId)}>Keep destination step</button>
+      }
+      return <>
+        <button type="button" onClick={() => service.confirmPromoteRemovedStep(state.id, destStepId)}>Confirm removal</button>
+        <button type="button" className="link-button" disabled={!service.canAddStep(state.id)} onClick={() => service.keepPromoteDestinationStep(state.id, destStepId)}>Keep destination step</button>
+      </>
+    }
     if (finding.category === 'category') {
       const choices = model.categories.length ? model.categories : [uncategorizedCategory]
       return <>

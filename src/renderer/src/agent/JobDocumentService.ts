@@ -40,7 +40,7 @@ import {
   buildPromoteDraft, buildPromoteUpdateDraft, runPromotePreflight, suggestedPromoteJobName,
   type PromoteContext, type PromotePreflightReport, type PromoteSsisStatus
 } from '../../../shared/agent/job-promote.ts'
-import { addStep, agentStepProblems, deleteStep, initialStepsDraft, moveStep, newStepDraft, newStepKey, undoStepDeletion, withSubsystem, type AgentStepDraft, type AgentStepProblem, type StepAction, type StepDeletion } from '../../../shared/agent/steps.ts'
+import { addStep, agentStepProblems, deleteStep, initialStepsDraft, moveStep, newStepDraft, newStepKey, stepDraftOf, undoStepDeletion, withSubsystem, type AgentStepDraft, type AgentStepProblem, type StepAction, type StepDeletion } from '../../../shared/agent/steps.ts'
 import type { FlowFix } from '../../../shared/agent/flow.ts'
 import type { HistoryRunKey } from '../../../shared/agent/history.ts'
 import { buildSsisCommand, parseSsisCommand, ssisParameterRows, ssisProblems } from '../../../shared/agent/ssis-step.ts'
@@ -599,21 +599,31 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       })
       return
     }
-    const built = pending.mode === 'update'
-      ? buildPromoteUpdateDraft(source, current.model)
-      : buildPromoteDraft(source, current.model)
-    const { draft, sourceProxyNames, sourceSsisEnvRefs } = built
+    const destConnId = this.connectionOf(id)
+    const destConn = destConnId ? this.options.connections.getSnapshot().find(item => item.id === destConnId) : undefined
+    const isUpdate = pending.mode === 'update'
+    const updateBuilt = isUpdate ? buildPromoteUpdateDraft(source, current.model) : undefined
+    const createBuilt = isUpdate ? undefined : buildPromoteDraft(source, current.model)
+    const draft = (updateBuilt ?? createBuilt)!.draft
+    const sourceProxyNames = (updateBuilt ?? createBuilt)!.sourceProxyNames
+    const sourceSsisEnvRefs = (updateBuilt ?? createBuilt)!.sourceSsisEnvRefs
     const promote: PromoteContext = {
       mode: pending.mode,
       sourceConnectionId: pending.sourceConnectionId,
       sourceServer: pending.sourceServer,
       ...(pending.sourceEnvironment ? { sourceEnvironment: pending.sourceEnvironment } : {}),
+      ...(destConn?.environment ? { destinationEnvironment: destConn.environment } : {}),
       sourcePlatform: source.platform,
       sourceJobName: source.job?.name ?? pending.sourceJobName,
       sourceModel: source,
       sourceProxyNames,
+      ...(updateBuilt ? { destinationProxyNames: updateBuilt.destinationProxyNames } : {}),
       sourceSsisEnvRefs
     }
+    const rawCopySource = jobCopySource(source)
+    const copySource = updateBuilt && !current.model.stepsTruncated
+      ? remapCopySourceSteps(rawCopySource, updateBuilt.stepKeyMap)
+      : rawCopySource
     this.patch(id, {
       phase: 'ready',
       copying: undefined,
@@ -622,9 +632,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       promoteSsis: undefined,
       promoteSsisConnectionId: undefined,
       draft,
+      step: draft.steps.steps[0]?.key,
       revision: current.revision + 1,
       edits: current.edits + 1,
-      source: jobCopySource(source),
+      source: copySource,
       replace: undefined,
       compareOpen: undefined,
       frame: { ...current.frame, section: jobCopySection }
@@ -649,6 +660,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       destination: state.model,
       draft: state.draft,
       destinationServer: this.destinationHost(id),
+      destinationProduction: this.isProductionDestination(id),
       ...(state.promoteSsis ? { ssisPackages: state.promoteSsis } : {})
     })
   }
@@ -720,6 +732,36 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const existing = state.promote.acceptedServiceAccountKeys ?? []
     if (existing.includes(stepKey)) return
     this.patch(id, { promote: { ...state.promote, acceptedServiceAccountKeys: [...existing, stepKey] } })
+  }
+
+  /** Confirms deleting a destination-only step in update mode (clears Production blocking preflight error). */
+  confirmPromoteRemovedStep(id: string, destStepId: number): void {
+    const state = this.get(id)
+    if (!state?.promote) return
+    const existing = state.promote.confirmedRemovedStepIds ?? []
+    if (existing.includes(destStepId)) return
+    this.patch(id, { promote: { ...state.promote, confirmedRemovedStepIds: [...existing, destStepId] } })
+  }
+
+  /** Keeps a destination-only step in an update-mode draft so Save does not delete it. */
+  keepPromoteDestinationStep(id: string, destStepId: number): void {
+    const state = this.get(id)
+    if (!state?.promote || !state.model || !state.draft || !this.canAddStep(id)) return
+    if (state.draft.steps.steps.some(step => step.from === destStepId)) return
+    const destStep = state.model.steps.find(step => step.id === destStepId)
+    if (!destStep) return
+    const kept = stepDraftOf(destStep)
+    this.updateDraft(id, { steps: addStep(state.draft.steps, kept) })
+    const confirmed = state.promote.confirmedRemovedStepIds
+    if (confirmed?.includes(destStepId)) {
+      const rest = confirmed.filter(item => item !== destStepId)
+      const latest = this.get(id)
+      if (latest?.promote) {
+        this.patch(id, {
+          promote: { ...latest.promote, ...(rest.length ? { confirmedRemovedStepIds: rest } : { confirmedRemovedStepIds: undefined }) }
+        })
+      }
+    }
   }
 
   /** Confirms that a promoted SSIS step's `/ENVREFERENCE` ID is valid on the destination SSISDB. */
@@ -803,6 +845,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       destination: state.model,
       draft: state.draft,
       destinationServer: this.destinationHost(id),
+      destinationProduction: this.isProductionDestination(id),
       ...(state.promoteSsis ? { ssisPackages: state.promoteSsis } : {})
     })
     const promoteProblems: AgentJobProblem[] = preflight.findings
@@ -2191,14 +2234,53 @@ function remapPromoteAfterRebase(
     return mapped.length ? mapped : undefined
   }
   const sourceProxyNames = remapRecord(promote.sourceProxyNames)
+  const destinationProxyNames = promote.destinationProxyNames ? remapRecord(promote.destinationProxyNames) : undefined
   const sourceSsisEnvRefs = promote.sourceSsisEnvRefs ? remapRecord(promote.sourceSsisEnvRefs) : undefined
   const acceptedServiceAccountKeys = remapKeys(promote.acceptedServiceAccountKeys)
   const confirmedSsisEnvKeys = remapKeys(promote.confirmedSsisEnvKeys)
+  const confirmedRemovedStepIds = promote.confirmedRemovedStepIds
+    ? [...new Set(promote.confirmedRemovedStepIds
+        .map(oldId => {
+          const was = openedById.get(oldId)
+          return was ? currentByName.get(msdbTrim(was.name).toUpperCase())?.id : undefined
+        })
+        .filter((nextId): nextId is number => nextId !== undefined))]
+    : undefined
   return {
     ...promote,
     sourceProxyNames,
+    ...(destinationProxyNames ? { destinationProxyNames } : {}),
     ...(sourceSsisEnvRefs ? { sourceSsisEnvRefs } : {}),
     ...(acceptedServiceAccountKeys ? { acceptedServiceAccountKeys } : { acceptedServiceAccountKeys: undefined }),
-    ...(confirmedSsisEnvKeys ? { confirmedSsisEnvKeys } : { confirmedSsisEnvKeys: undefined })
+    ...(confirmedSsisEnvKeys ? { confirmedSsisEnvKeys } : { confirmedSsisEnvKeys: undefined }),
+    ...(confirmedRemovedStepIds?.length ? { confirmedRemovedStepIds } : { confirmedRemovedStepIds: undefined })
+  }
+}
+
+/** Remaps `JobCopySource.base.steps` keys to match a rekeyed update-mode draft so Compare with source and changed marks stay aligned. */
+function remapCopySourceSteps(source: JobCopySource, stepKeyMap: Readonly<Record<string, string>>): JobCopySource {
+  const steps = source.base.steps.steps.map(step => {
+    const key = stepKeyMap[step.key] ?? step.key
+    const onSuccessTarget = step.onSuccess === 4 && step.onSuccessTarget
+      ? (stepKeyMap[step.onSuccessTarget] ?? step.onSuccessTarget)
+      : undefined
+    const onFailTarget = step.onFail === 4 && step.onFailTarget
+      ? (stepKeyMap[step.onFailTarget] ?? step.onFailTarget)
+      : undefined
+    const { onSuccessTarget: _s, onFailTarget: _f, ...rest } = step
+    return {
+      ...rest,
+      key,
+      ...(onSuccessTarget ? { onSuccessTarget } : {}),
+      ...(onFailTarget ? { onFailTarget } : {})
+    }
+  })
+  const startKey = source.base.steps.startKey ? (stepKeyMap[source.base.steps.startKey] ?? source.base.steps.startKey) : undefined
+  return {
+    ...source,
+    base: {
+      ...source.base,
+      steps: { steps, ...(startKey ? { startKey } : {}) }
+    }
   }
 }

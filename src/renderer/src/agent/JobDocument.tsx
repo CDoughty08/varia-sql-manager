@@ -12,6 +12,7 @@ import { agentLimits, notifyLevels } from '../../../shared/agent/catalog.ts'
 import { createFromText } from '../../../shared/agent/create-from.ts'
 import { createSeveralText } from '../../../shared/agent/create-several.ts'
 import { durationWords, runIsInProgress } from '../../../shared/agent/job-history.ts'
+import { removedDestinationSteps } from '../../../shared/agent/job-promote.ts'
 import { formatRun, freq, momentSeconds, nextRuns, type AgentMoment } from '../../../shared/agent/schedule.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -339,6 +340,7 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
   const preflight = service.promotePreflight(state.id)
   const warnings = preflight?.warningCount ?? 0
   const isUpdate = state.promote!.mode === 'update' || !!state.model?.job
+  const removedSteps = isUpdate && state.model ? removedDestinationSteps(state.model, state.draft!) : []
   return <div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget) service.cancelProductionSave(state.id) }}>
     <div className="modal agent-suspend-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
       onKeyDown={event => {
@@ -358,6 +360,9 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
         <p className="agent-suspend-prod-warn" role="note">
           <Icon name="warning" /><strong>Production destination:</strong> {isUpdate ? 'Updating existing job' : 'Creating job'} <strong>{state.draft!.name.trim()}</strong> on <strong>{state.server}</strong> ({isUpdate ? `from ${state.promote!.sourceServer}` : `copied from ${state.promote!.sourceServer}`}).
         </p>
+        {removedSteps.length > 0 && <p className="agent-suspend-prod-warn" role="note">
+          <Icon name="warning" /><strong>{removedSteps.length === 1 ? 'Destination step to be deleted:' : `${removedSteps.length} destination steps to be deleted:`}</strong> {removedSteps.map(step => `${step.id} · ${step.name}`).join(', ')}.
+        </p>}
         <p className="field-note">
           State {isUpdate ? 'after save' : 'on creation'}: <strong>{state.draft!.enabled ? 'Enabled' : 'Disabled'}</strong> · {state.draft!.steps.steps.length} {state.draft!.steps.steps.length === 1 ? 'step' : 'steps'} · {state.draft!.schedules.filter(s => !s.remove).length} {state.draft!.schedules.filter(s => !s.remove).length === 1 ? 'schedule' : 'schedules'}.
           {warnings > 0 && ` Destination preflight reported ${warnings} ${warnings === 1 ? 'warning' : 'warnings'}.`}

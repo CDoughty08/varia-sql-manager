@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import {
   computeJobHistoryAnalytics, computeStepBreakdown, durationText, formatHistoryDelta, formatHistoryPercent,
@@ -12,6 +12,7 @@ import { liveProbes } from '../src/shared/live/catalog'
 import JobHistory, { AgentHistoryLegend, AgentHistoryTiles } from '../src/renderer/src/agent/JobHistory'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { formatClock } from '../src/renderer/src/live/chart-format'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
@@ -639,5 +640,68 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       await settled()
     })
     expect(boundaryEvent.defaultPrevented).toBe(true)
+  })
+
+  it('Nit 2: sparkSampledAt tracks the last All sample time even across unchanged live ticks without re-reading', async () => {
+    const t1 = new Date(2026, 10, 20, 10, 0, 0).getTime()
+    const t2 = new Date(2026, 10, 20, 10, 5, 30).getTime()
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(t1)
+    cleanups.push(() => nowSpy.mockRestore())
+
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockResolvedValue({ ok: true, value: { agentJobDocument: sampleModel, elapsedMs: 1 } })
+
+    const docId = fixture.jobDocuments.openJob('c1', 'Nightly Warehouse Load', 'history')
+    await settled()
+    const state = fixture.jobDocuments.get(docId)!
+    const host = await mount(fixture as unknown as Workbench, createElement(JobHistory, { state, model: sampleModel, service: fixture.jobDocuments }))
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(h => h.spec.source === 'agent.history')!
+
+    let runReads = 0
+    const baseRunTable = makeTable(0, [
+      { runDate: '2026-11-20 02:30:00', runJob: 'Nightly Warehouse Load', runOutcome: 'Succeeded', runDuration: '00:00:30', runSteps: '1', runMessage: 'ok', runKey: `${jobId}:10`, runJobId: jobId, runTone: '' }
+    ])
+    const trackedRunTable = {
+      ...baseRunTable,
+      handle: {
+        getWindow: async (first: number, count: number, opts?: unknown) => {
+          runReads++
+          return (baseRunTable.handle as { getWindow: (f: number, c: number, o?: unknown) => Promise<unknown> }).getWindow(first, count, opts)
+        }
+      }
+    } as unknown as LiveTable
+    handle.tables.set('agent.history.list:0', trackedRunTable)
+    handle.tables.set('agent.history.list:1', makeTable(1, [
+      { stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded', stepStarted: '2026-11-20 02:30:00', stepDuration: '00:00:30', stepRetries: '0', stepMessage: 'ok', stepInstance: '10', stepJobId: jobId, stepTone: '' }
+    ]))
+    handle.tables.set('agent.history.list:3', makeTable(3, []))
+
+    // Tick 1 at t1 -> loads runs, selects 10 (sendArgs), Tick 2 loads steps for 10
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: t1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+      handle.deliver({ type: 'live.tick', seq: 2, sampledAt: t1, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    expect(runReads).toBe(1)
+
+    // Advance clock to t2 and deliver an unchanged All tick -> 0 additional run reads!
+    nowSpy.mockReturnValue(t2)
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 3, sampledAt: t2, samples: [{ probe: 'agent.history.list', costMs: 1, effectiveIntervalMs: 15_000, tables: [] as never }] })
+      await settled()
+    })
+    expect(runReads).toBe(1)
+
+    // Switch to Failed -> "from All at HH:MM:SS" shows t2 (the last All sample), NOT t1!
+    await act(async () => {
+      fixture.jobDocuments.history.setFailedOnly(docId, true)
+      await settled()
+    })
+    expect(fixture.jobDocuments.history.get(docId)?.sparkSampledAt).toBe(t2)
+    expect(host.textContent).toContain(`from All at ${formatClock(t2)}`)
   })
 })

@@ -354,6 +354,8 @@ describe('Live filter recompute & UI interaction regressions', () => {
       theme: { getSnapshot: () => ({ active: { colors: { 'editor.background': '#1e1e1e', 'editor.foreground': '#d4d4d4', 'charts.blue': '#3794ff', 'charts.red': '#f14c4c', 'charts.orange': '#d18616', 'charts.gray': '#808080', 'charts.yellow': '#cca700', 'charts.purple': '#b180d7', 'charts.lines': '#444444', 'charts.foreground': '#cccccc' } } }), subscribe: () => () => {} }
     }
     let renders = 0
+    let rowRenders = 0
+    const onRowRender = () => { rowRenders++ }
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
@@ -361,7 +363,7 @@ describe('Live filter recompute & UI interaction regressions', () => {
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench: workbenchWithTheme as unknown as Workbench,
-        children: createElement(Profiler, { id: 'jh', onRender: () => { renders++ } }, createElement(AgentJobHistory, { state, model, service }))
+        children: createElement(Profiler, { id: 'jh', onRender: () => { renders++ } }, createElement(AgentJobHistory, { state, model, service, onRowRender }))
       }))
       await settled()
     })
@@ -405,8 +407,10 @@ describe('Live filter recompute & UI interaction regressions', () => {
     expect(host.querySelectorAll('canvas')).toHaveLength(1)
     expect(host.querySelectorAll('.agent-job-history-bar')).toHaveLength(0)
 
-    // Deliver 10 REAL unchanged agent.history.list ticks with 1,000 rows + 15 handle snapshot updates: render count must stay completely flat!
+    // Deliver 10 REAL unchanged agent.history.list ticks with 1,000 rows + 15 handle snapshot updates:
+    // BOTH render count AND run-table getWindow call count must stay completely flat (0 reads, 0 renders)!
     const before = renders
+    const getWindowBefore = readBytes.length
     for (let i = 0; i < 10; i++) {
       await act(async () => {
         handle.deliver({ type: 'live.tick', seq: 2 + i, sampledAt: 2000 + i * 15000, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15000 }] })
@@ -418,12 +422,61 @@ describe('Live filter recompute & UI interaction regressions', () => {
         handle.set({ probes: { ...handle.getSnapshot().probes, [agentHistoryProbe]: { state: 'fresh', intervalMs: 15000, effectiveIntervalMs: 15000, lastSampleAt: 200000 + i * 1000, costMs: 5 } } })
       })
     }
+    expect(readBytes.length - getWindowBefore).toBe(0)
     expect(renders).toBe(before)
+
+    // Changed tick under All (1 new run prepended to 1,000-row table): unchanged runs keep object identity
+    // and HistoryRunRow renders stay bounded (new row + old selected row only, NOT all 1,000!).
+    const prevRuns = history.get('doc-1')!.runs
+    const rowsWithNew = [
+      historyRow(0, {
+        runKey: `${jobId}:1001`,
+        runDate: '2026-11-02 02:00:00',
+        runOutcome: 'In progress',
+        runDuration: '00:00:05',
+        runTone: 'running',
+        runMessage: ''
+      }),
+      ...rows1000.slice(0, 999)
+    ]
+    handle.tables.set(`${agentHistoryProbe}:0`, historyTable(0, rowsWithNew))
+    rowRenders = 0
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 12, sampledAt: 200000, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15000 }] })
+      await settled()
+    })
+    const nextRuns = history.get('doc-1')!.runs
+    expect(nextRuns).toHaveLength(1000)
+    expect(nextRuns[0]!.key.instance).toBe(1001)
+    for (let i = 1; i < 1000; i++) expect(nextRuns[i]).toBe(prevRuns[i - 1])
+    expect(rowRenders).toBeLessThanOrEqual(2)
+
+    // In-progress top row updates duration while already selected: ONLY that 1 row re-renders!
+    const rowsUpdatedTop = [
+      historyRow(0, {
+        runKey: `${jobId}:1001`,
+        runDate: '2026-11-02 02:00:00',
+        runOutcome: 'In progress',
+        runDuration: '00:00:20',
+        runTone: 'running',
+        runMessage: ''
+      }),
+      ...rows1000.slice(0, 999)
+    ]
+    handle.tables.set(`${agentHistoryProbe}:0`, historyTable(0, rowsUpdatedTop))
+    rowRenders = 0
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 13, sampledAt: 215000, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15000 }] })
+      await settled()
+    })
+    expect(rowRenders).toBe(1)
+
     // When the stream ends with a failure, JobHistory DOES re-render to display the error.
+    const beforeEnd = renders
     await act(async () => {
       handle.set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'denied' } as never })
     })
-    expect(renders).toBeGreaterThan(before)
+    expect(renders).toBeGreaterThan(beforeEnd)
     expect(host.textContent).toContain("cannot read SQL Server Agent's job history")
   })
 })
