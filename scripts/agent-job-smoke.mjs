@@ -138,6 +138,12 @@ try {
   await expect.poll(() => page.evaluate(() => matchMedia('(forced-colors: active)').matches)).toBe(true)
   await page.keyboard.press('ArrowUp')
   await expect(candidateText).toContainText('Violation of PRIMARY KEY constraint')
+  const selectedStep = history.getByRole('button', { name: '2 · Load', exact: true })
+  await expect.poll(() => selectedStep.evaluate(button => {
+    const row = button.closest('tr[aria-selected="true"]')
+    return !!row && getComputedStyle(button).color === getComputedStyle(row).color
+      && getComputedStyle(button).color !== getComputedStyle(row).backgroundColor
+  })).toBe(true)
   await page.screenshot({ path: 'artifacts/agent-ssis-candidate-contrast.png' })
   await page.emulateMedia({ forcedColors: null })
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))

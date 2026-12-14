@@ -5137,6 +5137,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @media (forced-colors: active) {
   .agent-job-history-progress > i { background: Highlight; forced-color-adjust: none; }
   .agent-job-history .link-button { color: LinkText; }
+  .agent-job-history-steps tr[aria-selected="true"] .link-button { color: HighlightText; outline-color: HighlightText; }
 }
 @media (max-width: 720px) { .agent-job-history-body { grid-template-columns: 1fr; } }
 /* Create Job Like This (AG-6e): the copy banner, Changes from source and Compare with source. */
