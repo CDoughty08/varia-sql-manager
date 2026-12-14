@@ -590,28 +590,15 @@ Verbs (all via ActionService, see SQL rules):
 | New Job / Properties | `sp_add_job`, `sp_update_job`, `sp_add_jobstep`, `sp_update_jobstep`, `sp_delete_jobstep`, `sp_add_jobschedule` / `sp_attach_schedule` / `sp_detach_schedule`, `sp_add_jobserver`, `sp_update_job` notification arguments, `sp_update_alert` for the Alerts page's sysadmin Remove | One transaction, each call's return code checked (SQL rules); Script Action shows SSMS's `BEGIN TRANSACTION … QuitWithRollback` shape with literals, as Login's does. |
 | Script Job as › CREATE / DROP / DROP And CREATE To › New Query, File, Clipboard | SMO `Server/JobServer/Job[@Name and @CategoryID]` through `ScriptPipeline` | Also Alert, Operator and `ProxyAccount`. Never executes. |
 
-Status bar (AG-3): a job this window started shows "Index maintenance: running step 2 of 4" with Stop in the status bar
-until it ends. Background views pause when Object Explorer or the window is hidden and yield their slot, and tables pause
-under status-only, so this uses a table-less probe, `agent.jobs.watched`. Series are static catalogue ids, so it declares
-fixed slot series (`job0Status`, `job0Step`, `job0Steps`, `job0Started`, `job0LastOutcome` (code), and `job0LastRun`
-(numeric yyyymmddhhmmss in server local time, the last run's start), read through `sp_help_job @job_id, @job_aspect = N'JOB'` (one result set instead of four), … up to `agentLimits.watchedJobs`, small), mapped to
-the watched job ids by their order in the args. The `agent.jobs` source declares `hidden: 'statusOnly'` (the first
-production source to use it; `tests/live-service.test.ts` is the only user today), so a view of it keeps its table-less
-probes sampling while hidden when the view also opens with `whileHidden: 'statusOnly'`
-(`LiveSpec`; `statusOnlyAllowed()` needs both). Only the status bar's `agent.jobs.watched` + `agent.jobs.service` view
-passes it; Job Activity Monitor's and the Log File Viewer's `agent.jobs` views do not, so they pause when hidden as today
-and never take one of the window's status-only slots (the status-bar renderer fixture asserts the spec carries it and
-the other two do not). The status bar owns that view (window-scoped, the window-wide limit of 4 status-only views
-applies; when none is free the status bar shows the job without live progress, never an error). It watches at most
-`agentLimits.watchedJobs` jobs: when one Start Jobs launches more, or this window starts another while every slot is in
-use, the extra jobs join an "n more jobs started" item with View in Job Activity Monitor, without live progress, and the
-watched view's args never change past the bound (renderer fixture: starting `watchedJobs + 1` jobs gives no subscribe
-error and one summary item). That summary item's accessible name is "<n> more Agent jobs started, live progress
-unavailable"; it is never promoted into a freed slot, a later overflow Start adds to its count, and it goes away on its
-Dismiss or when Job Activity Monitor is opened from it (renderer fixture covers both and a count bump; mock scene
-`running-status-overflow`). The status bar holds its view only while a
-watched job runs and never polls; it does not depend on Job Activity Monitor or Object Explorer being open. Elapsed time
-shows only when the start is readable (below).
+The status bar’s **Watching** menu (AG-3) groups SSIS executions and Agent jobs by connection. Choose a job
+to view its activity in Job Activity Monitor. **Stop** targets a running job by ID. **Dismiss** removes the
+watch without touching the job. New starts take the oldest active slots when `agentLimits.watchedJobs` is
+reached. Displaced jobs stay available as links, bounded by `watchOverflowLimit` per workload.
+
+The window owns the `agent.jobs.watched` and `agent.jobs.service` probes. Their view uses `whileHidden: 'statusOnly'`,
+sharing four hidden status-only slots with other views. Extra watches pause and resume without losing their jobs.
+The backend maps the fixed series for status, step, steps, start, last outcome and last run to job IDs by slot.
+Reconnecting to the same target restores active watches and updates the links for finished and displaced jobs.
 
 Start times: `sp_help_job` returns no start time for a running job. Sysadmin reads `sysjobactivity.start_execution_date` for the newest Agent session only
 (`session_id = MAX(syssessions.session_id)`, the filter `LiveSql.Agent` and `sp_help_jobactivity` already use, since a
@@ -1286,7 +1273,7 @@ Smoke suites find surfaces by ARIA role and name, so these are part of the desig
   Cancel, as SSMS and every other kind). A vitest per `SubDialog` confirmation asserts that Enter on the form sends nothing
   destructive (mocks `delete-job` redrawn as the existing Delete Object, `remove-schedule` with Cancel the default,
   `recycle-errorlog`, `delete-operator`).
-- **Status bar job**: a `status` region announcing start and end, with Stop, View History and Dismiss as buttons.
+- **Status bar job** uses the Watching menu with Stop, View job activity and Dismiss.
 
 ## Lanes
 

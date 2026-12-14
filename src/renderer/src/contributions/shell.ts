@@ -196,13 +196,12 @@ export function windowCloseContribution(
   return commands.register('window.close', { run: async () => {
     const paused = startupReconnect.beginManual(true)
     try {
-      // Accepted handoffs may need document idle to attach; drain them before close takes that same lock.
-      await startupReconnect.whenActiveSettled()
+      // Register close immediately. Accepted handoffs may need document idle, so drain them before taking that lock.
       await files.closeWindow(async () => {
         editorGroups?.prepareClose()
         ssisEditorGroups?.prepareClose()
         await layoutHost()?.flushLayout().catch(() => {})
-      }, () => longRuns.closeRefusal(), ssisStudio?.dirtyCloseGuard)
+      }, () => longRuns.closeRefusal(), ssisStudio?.dirtyCloseGuard, startupReconnect.whenActiveSettled())
     } finally {
       // An approved exit keeps admission paused until workbench disposal, including after main acknowledges close.
       if (!files.exiting) {

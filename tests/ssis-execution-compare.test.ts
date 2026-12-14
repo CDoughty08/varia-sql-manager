@@ -1088,6 +1088,51 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     places.dispose()
   })
 
+  it('opens Studio and compares from a fixed run tab, then focuses that tab from the comparison', async () => {
+    const fixture = workbenchFixture()
+    disposers.push(fixture.dispose)
+    const conn = connectionInfo('ssis-fixed')
+    fixture.connections.add(conn, connectionOptions)
+    const run = makeExecution({ id: 103, status: 4, runs: [{ id: 103, status: 4 }, { id: 102, status: 7 }] })
+    fixture.api.executionSsis.mockImplementation(async request => ({
+      ok: true, value: { model: request.executionId === 103 ? run : makeExecution({ id: request.executionId }), elapsedMs: 5 }
+    }))
+    const studio = vi.spyOn(fixture.ssisDbBridge, 'openInStudio').mockResolvedValue({ status: 'prompt', reason: 'not-open' })
+    const fixed = fixture.operations.openRunTab(conn.id, 103)
+    const original = fixture.operations.place(fixed)!
+    expect(original).toMatchObject({ kind: 'execution', executionId: 103 })
+    await vi.waitFor(() => expect(fixture.ssisPlaces.run(original.key)?.model?.overview.id).toBe(103))
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push(root)
+    const show = (documentId: string) => act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(SsisOperations, { key: documentId, documentId })
+      }))
+    })
+    const button = (text: string) => [...container.querySelectorAll('button')].find(item => item.textContent?.trim() === text)!
+    show(fixed)
+    act(() => button('Open in SSIS Studio').click())
+    expect(studio).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: conn.id, executionId: 103, package: 'LoadFacts.dtsx', openTimeline: true,
+      execution: expect.objectContaining({ overview: expect.objectContaining({ id: 103 }) })
+    }))
+    await act(async () => { button('Compare with Previous Succeeded').click() })
+    const operations = fixture.documents.active!.id
+    expect(operations).not.toBe(fixed)
+    expect(fixture.operations.place(fixed)).toEqual(original)
+    const comparison = fixture.operations.place(operations)!
+    expect(comparison).toMatchObject({ kind: 'compare', leftExecutionId: 102, rightExecutionId: 103 })
+    await vi.waitFor(() => expect(fixture.ssisPlaces.compare(comparison.key)?.model?.right.overview.id).toBe(103))
+    show(operations)
+    act(() => button('Execution #103').click())
+    expect(fixture.documents.active?.id).toBe(fixed)
+    expect(fixture.operations.place(fixed)).toEqual(original)
+    expect(fixture.operations.place(operations)).toEqual(comparison)
+  })
+
   it('wires SsisOperationsService.openCompare/swapCompare with Back/Forward, ComparePage Refresh, and RunPage Compare & Studio buttons', async () => {
     const fixture = workbenchFixture()
     disposers.push(fixture.dispose)

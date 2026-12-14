@@ -37,6 +37,7 @@ describe('closing across startup reconnect', () => {
       value.start()
       await expect.poll(() => value.api.connect.mock.calls.length).toBe(1)
       const first = value.close(), second = value.close()
+      expect(value.files.windowClosing).toBe(true)
       expect(value.api.cancelConnectionRequests).toHaveBeenCalledTimes(1)
       reply.resolve({ ok: false, error: 'Cancelled.', code: 'CANCELLED' })
       await Promise.resolve()
@@ -55,6 +56,7 @@ describe('closing across startup reconnect', () => {
       expect(value.api.closeWindow).toHaveBeenCalledTimes(1)
       expect(value.host.flushLayout).toHaveBeenCalledTimes(1)
       expect(value.files.exiting).toBe(true)
+      expect(value.files.windowClosing).toBe(true)
       expect(value.api.connect).toHaveBeenCalledTimes(1)
       expect(value.host.layoutCloseCancelled).not.toHaveBeenCalled()
       expect(value.api.execute).not.toHaveBeenCalled()
@@ -75,6 +77,7 @@ describe('closing across startup reconnect', () => {
       await closing
       await value.startupReconnect.whenIdle()
       expect(value.files.exiting).toBe(false)
+      expect(value.files.windowClosing).toBe(false)
       expect(value.api.closeWindow).not.toHaveBeenCalled()
       expect(value.api.connect).toHaveBeenCalledTimes(2)
       expect(value.connectionTargets.get(id(1))?.resumeWanted).toBe(true)

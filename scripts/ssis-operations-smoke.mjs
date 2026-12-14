@@ -146,10 +146,12 @@ try {
   await grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^108$/ }) }).locator(gridPart.cell).nth(2).click({ button: 'right' })
   const operationsMenu = menuNamed('Integration Services Operations')
   await expect(operationsMenu).toBeVisible()
-  expect(await menuItemNames(operationsMenu)).toEqual(['Open', 'Stop Operation', 'Compare With…', 'Copy', 'Copy with Headers', 'Refresh', 'Pause'])
+  expect(await menuItemNames(operationsMenu)).toEqual(['Open', 'Open in tab', 'Compare With…', 'Open beside', 'Stop Operation', 'Copy', 'Copy with Headers', 'Refresh', 'Pause'])
   await operationsMenu.getByRole('menuitem', { name: 'Stop Operation', exact: true }).click()
-  const question = frame().getByRole('alertdialog', { name: 'Stop Operation', exact: true })
+  const question = page.getByRole('alertdialog', { name: 'Stop Operation', exact: true })
   await expect(question).toContainText('Stop Daily.dtsx? It stops after its current work.')
+  await expect(question).toContainText('server-a')
+  await expect(question).toContainText('Execution #108')
   await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(question).toHaveCount(0)
@@ -157,8 +159,10 @@ try {
   // The header's verb asks again; Stop Operation stops it: Stopping (stopped by the login), then it leaves Active Operations.
   await verb('Stop Operation').click()
   await question.getByRole('button', { name: 'Stop Operation', exact: true }).click()
-  await expect(frame().getByRole('status').filter({ hasText: 'Stop Operation sent for operation 108.' })).toBeVisible()
-  expect((await calls('ssis.execute')).map(call => call.action)).toEqual([{ verb: 'stopOperation', operationId: 108 }])
+  await expect(page.getByText(/Stop Operation sent for operation 108\./).first()).toBeAttached()
+  expect((await calls('ssis.execute')).map(call => call.action)).toEqual([{
+    verb: 'stopOperation', operationId: 108, expectedExecution: { folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' }
+  }])
   await expect.poll(async () => (await rows()).find(row => row.id === '108')?.status ?? 'gone').toBe('Stopping')
   expect((await rows()).find(row => row.id === '108')).toMatchObject({ tone: 'warning' })
   await expect(verb('Stop Operation')).toBeDisabled()
@@ -471,6 +475,67 @@ try {
   await expect(frame()).toBeVisible()
   console.log('Package node passed: Executions and Last Execution open the package and its newest run in the document.')
 
+  step = 'independent execution tabs'
+  await selectOperation('103')
+  await verb('Open in tab').click()
+  const runTab = documentTab(page, 'Daily.dtsx #103 - server-a')
+  await expect(runTab).toHaveAttribute('aria-selected', 'true')
+  await expect(documentFrame(page, 'Execution 103')).toContainText('Failed at Load facts')
+  await documentTab(page, 'Operations - server-a').click()
+  await selectOperation('103')
+  await verb('Open beside').click()
+  await expect(documentFrame(page, 'Execution 103')).toBeVisible()
+  await expect(frame()).toBeVisible()
+  await expect(runTab).toHaveCount(1)
+  await page.getByRole('button', { name: 'Close Daily.dtsx #103 - server-a', exact: true }).click()
+  await expect(runTab).toHaveCount(0)
+  await expect(frame()).toBeVisible()
+  expect((await calls('ssis.execute')).length).toBe(1)
+
+  step = 'execution preview and compact picker'
+  await size(1610, 940)
+  await fromCatalog('server-a', 'All Executions')
+  await selectOperation('103')
+  const preview = page.getByRole('region', { name: 'Preview of execution 103', exact: true })
+  await expect(preview).toContainText('Failed at Load facts')
+  await expect(preview.getByRole('button', { name: 'Open in SSIS Studio', exact: true }).first()).toBeEnabled()
+  await expect(preview.getByRole('button', { name: 'Open in tab', exact: true })).toBeEnabled()
+  await expect(preview.getByRole('button', { name: 'Stop Operation', exact: true })).toBeDisabled()
+  await expect(frame()).toBeVisible()
+  await page.screenshot({ path: 'artifacts/ssis-execution-preview.png' })
+  await preview.getByRole('button', { name: 'Compare with Previous Succeeded', exact: true }).click()
+  await expect(compareFrame).toContainText('Execution #102 vs #103')
+  await history().getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(frame()).toBeVisible()
+  await selectOperation('103')
+  await expect(preview).toContainText('Failed at Load facts')
+  const readsBeforeEnter = (await calls('ssis.execution')).length
+  await grid().focus()
+  await page.keyboard.press('Enter')
+  await expect(preview).toHaveCount(0)
+  await expect(documentFrame(page, 'Execution 103')).toContainText('Failed at Load facts')
+  expect((await calls('ssis.execution')).length).toBe(readsBeforeEnter)
+  await history().getByRole('button', { name: 'Back', exact: true }).click()
+  await selectOperation('103')
+  await expect(preview).toBeVisible()
+  await size(920, 760)
+  await page.getByRole('button', { name: 'Choose another execution' }).click()
+  await expect(frame()).toBeVisible()
+  await page.getByRole('button', { name: 'Return to execution #103' }).click()
+  await expect(preview).toBeVisible()
+  const previewTools = preview.getByRole('button', { name: /^(Compare with Previous Succeeded|Compare With…|All runs)$/ })
+  await expect(previewTools).toHaveCount(3)
+  await expect.poll(async () => {
+    const bounds = await preview.boundingBox()
+    if (!bounds) return false
+    return previewTools.evaluateAll((tools, { x, width }) => tools.length === 3 && tools.every(button => {
+      const rect = button.getBoundingClientRect()
+      return rect.width > 0 && rect.left >= x && rect.right <= x + width
+    }), bounds)
+  }).toBe(true)
+  await preview.getByRole('button', { name: 'Close preview' }).click()
+  await expect(frame()).toBeVisible()
+  await size(1440, 900)
   step = 'light'
   await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
   await page.screenshot({ path: 'artifacts/ssis-operations-light.png' })
@@ -486,6 +551,52 @@ try {
   await page.getByRole('button', { name: 'Close Operations - server-a', exact: true }).click()
   await expect.poll(async () => (await views()).length).toBe(0)
   console.log('Hidden passed: a hidden document pauses, comes back, and closing it ends its view.')
+
+  step = 'single-use package launch'
+  await packageMenu('Execute…')
+  const form = documentFrame(page, 'Daily.dtsx')
+  const execute = form.getByRole('button', { name: 'Execute', exact: true })
+  await expect(execute).toBeEnabled()
+  await form.getByRole('checkbox', { name: 'Open live run monitor after starting' }).uncheck()
+  const holdStart = resolve(control, 'hold', 'ssis.execute')
+  await mkdir(resolve(control, 'hold'), { recursive: true })
+  await writeFile(holdStart, '')
+  const writes = (await calls('ssis.execute')).length
+  await execute.focus()
+  await page.keyboard.down('Enter')
+  await expect(form.getByText('Starting package', { exact: true })).toBeFocused()
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await page.keyboard.press('F5')
+  await expect(form.getByRole('button', { name: 'Cancel start request', exact: true })).toBeEnabled()
+  await rm(holdStart)
+  await expect(documentTab(page, 'Execute: Daily.dtsx')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'View run', exact: true })).toBeVisible()
+  expect((await calls('ssis.execute')).length).toBe(writes + 1)
+  await expect(documentTab(page, 'Operations - server-a')).toHaveCount(0)
+  console.log('Package start passed. Held Enter sent one request and the form closed without navigating.')
+
+  step = 'package launch dispatch boundary'
+  const origin = (await calls('ssis.execute')).at(-1).connectionId
+  const checked = await page.evaluate(connectionId => window.varia.executionSsis({
+    connectionId, requestId: crypto.randomUUID(), executionId: 48213, verifyStart: true
+  }), origin)
+  expect(checked).toMatchObject({ ok: true, value: { verification: { id: 48213, package: 'Daily.dtsx' } } })
+  expect(checked.value.model).toBeUndefined()
+  // Use the real preload and main handler. A valid oversized request is rejected before the wire.
+  const dispatch = oversized => page.evaluate(({ connectionId, oversized }) => {
+    const value = '密'.repeat(4000)
+    return window.varia.executeSsis({ connectionId, requestId: crypto.randomUUID(), action: {
+      verb: 'executePackage', folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', use32bit: false,
+      parameters: oversized ? Array.from({ length: 256 }, (_, i) => ({ objectType: 30, dataType: 'String', name: 'Parameter' + i, value, sensitive: true })) : [],
+      propertyOverrides: oversized ? Array.from({ length: 128 }, (_, i) => ({ path: 'Property' + i, value, sensitive: true })) : []
+    } })
+  }, { connectionId: origin, oversized })
+  expect(await dispatch(true)).toMatchObject({ ok: true, value: { startDisposition: 'notStarted', steps: [], error: { code: 'INVALID_PARAMS' } } })
+  expect((await calls('ssis.execute')).length).toBe(writes + 1)
+  await writeFile(resolve(control, 'ssis-after-dispatch-loss'), '')
+  expect(await dispatch(false)).toMatchObject({ ok: false, code: 'CONNECTION_LOST' })
+  expect((await calls('ssis.execute')).length).toBe(writes + 2)
 
   step = 'no catalog'
   // A short window: what the document says must be in view, not scrolled away by the grid taking focus.

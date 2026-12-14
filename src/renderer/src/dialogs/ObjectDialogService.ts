@@ -4,6 +4,7 @@ import { checkNamesText, loginDatabaseRolesDescribe, loginLimits, newLoginMessag
 import { actionPrompts, promptTabFacts } from '../../../shared/actions/prompts.ts'
 import { loginEffectiveDescribe, securableKey, type EffectivePermissions, type SecurableRef } from '../../../shared/actions/securables.ts'
 import type { ActionDescribeRequest, ActionDescribeResult, ActionError, ActionExecuteResult, ActionRequest, ActionStep, DatabaseFileRef, DatabaseStateModel, DeleteTarget } from '../../../shared/actions/schema.ts'
+import { agentBinding, type AgentJobStarts } from '../agent/AgentJobStarts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { FolderId } from '../../../shared/explorer/catalog.ts'
 import type { ExplorerNodeRef, ObjectRef } from '../../../shared/explorer/refs.ts'
@@ -89,6 +90,7 @@ export type EffectiveLookup = { readonly state: 'loading' } | { readonly state: 
 export interface DatabaseGone { readonly connectionId: string; readonly server: string; readonly database: string; readonly filesKept?: readonly DatabaseFileRef[] }
 export interface ObjectDialogSnapshot { readonly open?: OpenObjectDialog }
 export interface ObjectDialogServiceOptions {
+  readonly starts?: AgentJobStarts
   readonly api: Pick<VariaApi, 'describeObject' | 'scriptObjectAction' | 'executeObjectAction' | 'cancelObjectActions' | 'writeClipboardText' | 'confirmOpenConnections' | 'confirmAction'>
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly explorer: {
@@ -163,6 +165,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   private problem?: ActionError
   /** The tree node the open dialog was opened for, which a hand-off (Unlock's Set a new password…) opens the next dialog on. */
   private node?: ExplorerMenuNode
+  private startBinding?: ReturnType<typeof agentBinding>
   /** What a hand-off sets over the next dialog's first draft (Login Properties: Login is locked out cleared), by that dialog's id. */
   private patch?: { readonly dialog: number; readonly value: Readonly<Record<string, unknown>> }
 
@@ -196,6 +199,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     }
     this.secrets.clear()
     this.node = node
+    this.startBinding = dialog === 'startJobAtStep' ? agentBinding(this.options.connections, node.connectionId) : undefined
     this.patch = patch ? { dialog: open.id, value: patch } : undefined
     this.publish({ open })
     void this.describe(open)
@@ -446,10 +450,13 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     try {
       // The passwords join only this request, read from the slot as it is sent; the request object is not kept.
       const attach = !!definition.secrets?.(draft, sent), old = attach && !!definition.oldPassword?.(sent)
-      result = await this.call(() => this.options.api.executeObjectAction({
+      const request = {
         ...sent, ...(attach ? { secrets: { password: this.secrets.get('password') ?? '', ...(old ? { oldPassword: this.secrets.get('oldPassword') ?? '' } : {}) } } : {}),
         connectionId: open.connectionId, requestId
-      } as ActionRequest))
+      } as ActionRequest
+      result = await this.call(() => request.action === 'startJob'
+        ? this.options.starts?.start(request) ?? Promise.resolve({ ok: false as const, error: 'Agent starts are unavailable.' })
+        : this.options.api.executeObjectAction(request))
     } finally { run?.dispose(); this.update(open, { refusal: undefined }) }
     if (!this.end(open, requestId)) return
     const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined
@@ -747,7 +754,8 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   /** A server that disconnects leaves only Close; its request is cancelled. */
   private connectionsChanged(): void {
     const open = this.current
-    if (!open || open.phase === 'disconnected' || this.options.connections.getSnapshot().some(item => item.id === open.connectionId && !item.lost && (!item.lifecycle || item.lifecycle.state === 'connected'))) return
+    if (!open || open.phase === 'disconnected' || (this.startBinding ? this.startBinding.current()
+      : this.options.connections.getSnapshot().some(item => item.id === open.connectionId && !item.lost && (!item.lifecycle || item.lifecycle.state === 'connected')))) return
     if (this.request?.dialog === open.id) { this.cancel([this.request.id]); this.request = undefined }
     this.cancelLookup()
     this.secrets.clear()

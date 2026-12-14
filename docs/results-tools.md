@@ -151,6 +151,14 @@ to column commands in Tools > Options > Environment > Shortcuts.
   the grid pauses drawing, row sizing, selection summaries, column profiling and cell previews. Queries,
   searches, copies and saves continue. When you return, the grid shows the latest rows and your selection.
   A query window with Results open can stay visible while the main window is minimized.
+- **Column Profile** and **Cell Preview** each have one on/off setting for the whole workbench. Opening a JSON or
+  XML cell in one query can open Cell Preview in other query windows too. Each panel follows its own query and
+  result. Closing a panel closes it everywhere.
+- **Narrow grids.** When the open panels would leave less than 160 px for the grid even at their minimum
+  widths, Column Profile, Cell Preview and Pivot fold into buttons on the right. With Results visible, use the
+  toolbar, menu or command palette to open a panel over that query’s grid. Use the buttons to switch panels.
+  Column Profile stays open when you select another column in the grid. Press **Escape** in the panel to
+  return to its button. Widening the group brings the panels back beside the grid at their saved widths.
 - **Profile** (results toolbar, or **Column Profile** on the grid menu) opens a panel with each column's NULLs, distinct
   values (exact up to 16,384, then estimated; equal under the column's collation), lowest and highest values, lengths in
   characters and bytes, and a histogram, computed in the backend over the rows the grid shows. A re-sort of a loaded
@@ -174,7 +182,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   Left** / **Move to Right** button in its head, its right-click menu (Move to Left or Right, Selected Columns Only, Close
   Column Profile), the ⋯ menu's Column Profile on Left, or the palette's Column Profile: Dock on Left. Docked left, it
   comes before the grids in Tab order too; Pivot stays on the right. The sash on its inner edge sets its width
-  (`queryResults.grid.columnProfileWidth`, 200 to 800 px, one width for both sides; at most half the room beside Pivot, at least 200 px where there is room), with the
+  (`queryResults.grid.columnProfileWidth`, 200 to 800 px, one width for both sides), with the
   arrow keys in steps of 16 px (48 with Shift), and a double-click goes back to 300 px.
 - **Cell preview** (results toolbar's **Cell Preview** button, **Cell Preview** or **Preview Cell** on the grid menu, clicking a
   JSON, XML, or BigQuery ARRAY/STRUCT link cell, or double-clicking any data cell) opens a side panel with a read-only
@@ -186,7 +194,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   warning banner), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
   Space**, **Find** (`Ctrl+F` inside the editor), and **Copy Raw**. Like Column Profile, it docks on the right or left
   (`queryResults.grid.cellPreviewPosition`) and resizes via its inner-edge sash (`queryResults.grid.cellPreviewWidth`, 220
-  to 900 px; double-click resets to 380 px). When both Column Profile and Cell Preview are open on the same side, they sit
+  to 900 px; double-click resets to 380 px). When Column Profile and Cell Preview fit on the same side, they sit
   side by side with **Column Profile closest to the grid**.
   Switch queries and return to the same cell. Each result remembers Pretty or Raw, Word Wrap and Show White
   Space. A language override follows the current cell. **Pin** keeps a value through sorts, filters and switching
@@ -348,6 +356,10 @@ with " (exact text)" after them when Exact text is on.
   Memory). Pinning shares immutable page payloads copy-on-write so pinning is fast. A baseline reserves its full size on
   its own against both the 25% baseline limit and overall result memory until unpinned (or the backend restarts); while
   its source result is still open, those rows are counted twice.
+  Opening **Compare Results** from the Command Palette while naming a baseline replaces the naming dialog.
+  An unfinished name is discarded. A pin you already submitted can still finish in the background.
+  If the pin fails after you close or replace the dialog, Results shows the baseline name and reason.
+  If the original results are hidden, closed, or replaced, the error appears in a notification.
 - First pick: your last choice on that result in this tab (partner and direction), else the nearest earlier result in the
   tab (which **Compare with Previous Result** compares at once), else the first matching pinned baseline or other-tab
   result. Exact text keeps your last explicit choice in the tab; otherwise cross-engine pairs (SQL Server paired with

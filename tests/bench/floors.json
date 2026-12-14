@@ -1,6 +1,8 @@
 {
   "comment": "IPC and results grid benchmark targets and floors (docs/ipc.md, Benchmarks). scripts/check-bench.mjs --enforce fails when a measured value is worse than its floor; CI enforces floors on Linux only. Floors sit at about half of what a shared container measured with only 2 CPUs (as a private repository's Linux runner has), or at the grid's own bounds, so slow runners never fail them; a null floor is reported only. Megabytes are 10^6 bytes. A metric's harness is its first segment (node, e2e, grid, startup); a live metric is required only when that harness ran --live.",
   "metrics": {
+    "node.agent.fixedMs": { "title": "Agent history: fixed running job, 10,000 history rows and 500 jobs, median", "unit": "ms", "better": "lower", "target": 25, "floor": 250 },
+    "node.agent.discoveryMs": { "title": "Agent history: discover running job, 10,000 history rows and 500 jobs, median", "unit": "ms", "better": "lower", "target": 25, "floor": 250 },
     "node.plan.comparisonP95Ms": { "title": "Plan: compare two 10,000-operator inputs, unique/ambiguous, p95", "unit": "ms", "better": "lower", "target": 200, "floor": 2000 },
     "node.plan.wideLayoutP95Ms": { "title": "Plan: ordered layout, 2,000 operators with 1,999 inputs, p95", "unit": "ms", "better": "lower", "target": 20, "floor": 500 },
     "node.plan.largeLayoutP95Ms": { "title": "Plan: ordered layout, 10,000 operators in a four-way tree, p95", "unit": "ms", "better": "lower", "target": 75, "floor": 1000 },
@@ -115,6 +117,7 @@
     "grid.output.longTasks": { "title": "Grid: UI long tasks over 50 ms during remounts and split outputs", "unit": "tasks", "better": "lower", "target": 0, "floor": 50 },
     "grid.output.remountMs": { "title": "Grid: F5 with output hidden to the first visible data cell, median of 5 warm runs", "unit": "ms", "better": "lower", "target": 250, "floor": 500 },
     "grid.output.activeJumpP95Ms": { "title": "Grid: Active query paint latency with three other grids jumping, p95", "unit": "ms", "better": "lower", "target": 100, "floor": 300 },
+    "grid.output.foldedJumpP95Ms": { "title": "Grid: Jump to paint with Column Profile and Pivot folded below 440 px, p95", "unit": "ms", "better": "lower", "target": 100, "floor": null },
     "grid.output.peerJumpP95Ms": { "title": "Grid: Peer paint latency during those jumps, p95", "unit": "ms", "better": "lower", "target": 100, "floor": 300 },
     "grid.output.frameP95Ms": { "title": "Grid: Grid frame time with four queries jumping, p95", "unit": "ms", "better": "lower", "target": 4, "floor": 8 },
     "grid.output.messagesMs": { "title": "Grid: Close a covering query tab to first paint of Messages, median of 5", "unit": "ms", "better": "lower", "target": 100, "floor": 400 },

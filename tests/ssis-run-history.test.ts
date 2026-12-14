@@ -140,5 +140,10 @@ describe('RunHistory card placement regression coverage', () => {
     plotTop = 80
     triggerPageResize()
     expect(card.getAttribute('data-place')).toBe('below')
+    // Disconnected fixed tabs retain the detail cards but cannot navigate to another run.
+    act(() => root.render(createElement('div', { className: 'ssis-page' },
+      createElement(RunHistoryChart, { history, height: 140, label: 'Daily.dtsx history' }))))
+    expect(bar.getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(bar)
   })
 })

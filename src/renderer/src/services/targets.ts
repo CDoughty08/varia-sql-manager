@@ -13,6 +13,12 @@ const errorText = (error: unknown): string => error instanceof Error ? error.mes
 
 /** Which server and database each query runs against. The toolbar, Object Explorer, and the pickers all go through it. */
 export class TargetService {
+  private readonly coalesced = new Set<(from: string, to: string) => void>()
+  /** Detached request receipts can outlive the document that submitted them. */
+  onCoalesced(listener: (from: string, to: string) => void): () => void {
+    this.coalesced.add(listener)
+    return () => this.coalesced.delete(listener)
+  }
   constructor(
     private readonly documents: DocumentService,
     private readonly queries: Pick<QueryService, 'isRunning' | 'mayHaveTransaction' | 'confirmSessions'> & Partial<Pick<QueryService, 'sessionEnded' | 'sessionNote' | 'sessionLocation' | 'confirmLocationSwitch' | 'holdsJob'>>,
@@ -193,6 +199,7 @@ export class TargetService {
     if (fromTargetId === toTargetId || this.targetForConnection(connectionId) !== toTargetId) return
     const source = this.registry?.get(fromTargetId)
     if (!source || source.lifecycle.state === 'connected' || source.lifecycle.state === 'disconnecting') return
+    for (const listener of this.coalesced) listener(fromTargetId, toTargetId)
     for (const document of this.documents.getSnapshot().documents) {
       if (isQueryDocument(document) && document.multiMode && document.multiTargets?.some(target => target.targetId === fromTargetId)) {
         const migrated: MultiDocumentTarget[] = document.multiTargets.map(target => target.targetId === fromTargetId
