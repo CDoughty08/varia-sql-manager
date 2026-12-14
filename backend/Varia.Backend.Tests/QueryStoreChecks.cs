@@ -179,27 +179,39 @@ static class QueryStoreChecks
             && topResourceLastSql.Contains("ROW_NUMBER() OVER (PARTITION BY p.query_id ORDER BY rs.last_execution_time DESC, rsi.end_time DESC, rs.runtime_stats_interval_id DESC, rs.plan_id DESC)", StringComparison.Ordinal),
             "ranked queries aggregate by query_id before TOP/text join and compute ROW_NUMBER() with plan_id tiebreaker only for statistic=last");
 
-        // - Wait Time sums categories per (plan, interval) first, joins independent wait_agg/exec_agg CTEs with join-level
-        //   HASH JOIN (never query-level OPTION (HASH JOIN), which triggers Msg 8622 on internal system-view APPLY TVFs),
-        //   never averages raw avg_query_wait_time_ms across category rows, and ranks `last` to a single plan (Items #3, #4, Nit #1).
+        // - Wait Time sums categories per (plan, interval) first, aggregates waits and executions in independent
+        //   query_id-grouped CTEs (wait_agg/exec_agg and recent_w/hist_w/recent_execs/hist_execs) before TOP (@top)
+        //   with ZERO query or join hints (any join hint implicitly enables global FORCE ORDER, triggering Msg 8622 on
+        //   internal system-view APPLY TVFs), never averages raw avg_query_wait_time_ms, and ranks `last` to a single plan.
+        var allWaitSqls = new[] { waitAvgSql, waitStdevSql, waitLastSql, waitForcedSql, regressedWaitSql, detailWaitSql };
         check(waitAvgSql.Contains("GROUP BY p.query_id, ws.plan_id, ws.runtime_stats_interval_id", StringComparison.Ordinal)
             && !waitAvgSql.Contains("AVG(CONVERT(float, ws.avg_query_wait_time_ms))", StringComparison.Ordinal)
-            && waitAvgSql.Contains("LEFT HASH JOIN exec_agg AS e", StringComparison.Ordinal)
-            && waitStdevSql.Contains("LEFT HASH JOIN exec_buckets AS eb", StringComparison.Ordinal)
-            && regressedWaitSql.Contains("INNER HASH JOIN hist_w AS hw", StringComparison.Ordinal)
-            && regressedWaitSql.Contains("LEFT HASH JOIN recent_execs AS re", StringComparison.Ordinal)
-            && !waitAvgSql.Contains("OPTION (HASH JOIN", StringComparison.OrdinalIgnoreCase)
-            && !regressedWaitSql.Contains("OPTION (HASH JOIN", StringComparison.OrdinalIgnoreCase)
+            && waitAvgSql.Contains(", wait_agg AS (", StringComparison.Ordinal)
+            && waitAvgSql.Contains(", exec_agg AS (", StringComparison.Ordinal)
+            && waitAvgSql.Contains("LEFT JOIN exec_agg AS e ON e.query_id = w.query_id", StringComparison.Ordinal)
+            && waitStdevSql.Contains("LEFT JOIN exec_buckets AS eb", StringComparison.Ordinal)
+            && regressedWaitSql.Contains(", recent_w AS (", StringComparison.Ordinal)
+            && regressedWaitSql.Contains(", hist_w AS (", StringComparison.Ordinal)
+            && regressedWaitSql.Contains(", recent_execs AS (", StringComparison.Ordinal)
+            && regressedWaitSql.Contains(", hist_execs AS (", StringComparison.Ordinal)
+            && regressedWaitSql.Contains("JOIN hist_w AS hw ON hw.query_id = rw.query_id", StringComparison.Ordinal)
+            && regressedWaitSql.Contains("LEFT JOIN recent_execs AS re ON re.query_id = rw.query_id", StringComparison.Ordinal)
+            && regressedWaitSql.Contains("LEFT JOIN hist_execs AS he ON he.query_id = rw.query_id", StringComparison.Ordinal)
+            && allWaitSqls.All(sql =>
+                !sql.Contains("OPTION (", StringComparison.OrdinalIgnoreCase)
+                && !sql.Contains("LEFT HASH JOIN", StringComparison.OrdinalIgnoreCase)
+                && !sql.Contains("INNER HASH JOIN", StringComparison.OrdinalIgnoreCase)
+                && !sql.Contains("HASH JOIN", StringComparison.OrdinalIgnoreCase))
             && !detailWaitSql.Contains("AVG(CONVERT(float, ws.avg_query_wait_time_ms))", StringComparison.Ordinal)
             && QueryStoreSql.Lint(QueryStoreSql.Prologue + "MERGE dbo.T AS t USING dbo.S AS s ON t.Id = s.Id WHEN MATCHED THEN UPDATE SET t.X = s.X;", true)
                 .Any(p => p.Contains("MERGE", StringComparison.OrdinalIgnoreCase)),
-            "waitTime rolls up categories per (plan, interval) first and uses join-level HASH JOIN on CTEs (never query-level OPTION (HASH JOIN) Msg 8622) while Lint blocks MERGE");
+            "waitTime rolls up categories per (plan, interval), aggregates waits/execs in independent CTEs with zero query/join hints (avoiding Msg 8622), and Lint blocks MERGE");
         check(!waitLastSql.Contains("DENSE_RANK()", StringComparison.Ordinal)
             && waitLastSql.Contains("ROW_NUMBER() OVER (PARTITION BY wb.query_id ORDER BY wb.interval_end_time DESC, wb.runtime_stats_interval_id DESC, wb.plan_id DESC)", StringComparison.Ordinal),
             "waitTime statistic=last ranks down to a single plan via ROW_NUMBER (never DENSE_RANK summing multiple plans)");
         check(waitForcedSql.Contains("target_queries AS (SELECT p.query_id FROM sys.query_store_plan AS p WHERE p.is_forced_plan = 1 GROUP BY p.query_id)", StringComparison.Ordinal)
-            && waitForcedSql.Contains("LEFT HASH JOIN wait_agg AS w ON w.query_id = tq.query_id", StringComparison.Ordinal),
-            "forcedPlans scopes stats to forced queries and preserves zero-wait forced plans via LEFT HASH JOIN");
+            && waitForcedSql.Contains("LEFT JOIN wait_agg AS w ON w.query_id = tq.query_id", StringComparison.Ordinal),
+            "forcedPlans scopes stats to forced queries and preserves zero-wait forced plans via LEFT JOIN");
 
         // - Pooled StdDev weighted by count_executions (Item #5).
         check(topResourceStdevSql.Contains("SQRT(SUM(SQUARE(CONVERT(float, rs.stdev_duration)) * CONVERT(float, rs.count_executions)) / SUM(CONVERT(float, rs.count_executions)))", StringComparison.Ordinal)
