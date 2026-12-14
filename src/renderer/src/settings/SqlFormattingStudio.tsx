@@ -534,19 +534,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   useEffect(() => {
     if (!pendingRewriteConfirm) return
     rewriteApplyBtnRef.current?.focus()
-    const ownerDoc = studioRootRef.current?.ownerDocument ?? document
-    const onDocKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      event.stopImmediatePropagation?.()
-      closeRewriteConfirm(false)
-    }
-    ownerDoc.addEventListener('keydown', onDocKeyDown, true)
-    return () => {
-      ownerDoc.removeEventListener('keydown', onDocKeyDown, true)
-    }
-  }, [pendingRewriteConfirm, closeRewriteConfirm])
+  }, [pendingRewriteConfirm])
 
   useEffect(() => () => {
     const cur = pendingRewriteRef.current
@@ -1567,6 +1555,29 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
         <div
           className="sql-fmt-confirm-backdrop"
           data-studio-rewrite-confirm="true"
+          onPointerDown={event => {
+            if (event.target === event.currentTarget) {
+              event.preventDefault()
+              event.stopPropagation()
+              rewriteApplyBtnRef.current?.focus()
+            }
+          }}
+          onMouseDown={event => {
+            if (event.target === event.currentTarget) {
+              event.preventDefault()
+              event.stopPropagation()
+              rewriteApplyBtnRef.current?.focus()
+            }
+          }}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              event.nativeEvent.stopPropagation()
+              event.nativeEvent.stopImmediatePropagation?.()
+              closeRewriteConfirm(false)
+            }
+          }}
         >
           <div
             className="sql-fmt-confirm-dialog"
@@ -1583,12 +1594,14 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
               if (event.key === 'Escape') {
                 event.preventDefault()
                 event.stopPropagation()
+                event.nativeEvent.stopPropagation()
+                event.nativeEvent.stopImmediatePropagation?.()
                 closeRewriteConfirm(false)
                 return
               }
-              if (event.key === 'Enter' && event.target === event.currentTarget) {
-                event.preventDefault()
+              if (event.key === 'Enter') {
                 event.stopPropagation()
+                if (!(isElement(event.target) && event.target.tagName === 'BUTTON')) event.preventDefault()
               }
             }}
           >

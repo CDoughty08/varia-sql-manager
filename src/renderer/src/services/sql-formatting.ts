@@ -929,27 +929,29 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     instance: editor.IStandaloneCodeEditor,
     docForModel: (model: editor.ITextModel) => QueryDocument | undefined
   ): Disposable {
-    const pasteSub = instance.onDidPaste(event => {
-      if (this.disposed || this.formattingPaste) return
-      if (isReadOnlyEditor(instance, this.readOnlyOptionId)) return
-      const behavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
-      if (!behavior.formatOnPaste || behavior.lintOnlyMode) return
-      const model = instance.getModel()
-      if (!model || model.isDisposed()) return
-      if (this.modelExceedsAutoFormatSize(model)) return
-      const lang = model.getLanguageId()
-      if (lang !== 'sql' && lang !== googleSqlLanguageId) return
-      const doc = docForModel(model)
-      if (!doc || doc.kind || (doc.multiMode === 'cross' && doc.crossView === 'file')) return
-      void this.runFormat(instance, model, doc, {
-        range: event.range,
-        sourceLabel: 'varia.formatOnPaste',
-        silentNoChange: true,
-        skipLintOnly: true,
-        isAutomatic: true,
-        placeCaretAtEditEnd: true
-      }).catch(() => {})
-    })
+    const pasteSub = typeof instance.onDidPaste === 'function'
+      ? instance.onDidPaste(event => {
+          if (this.disposed || this.formattingPaste) return
+          if (isReadOnlyEditor(instance, this.readOnlyOptionId)) return
+          const behavior = sqlFormatBehaviorFromSettings(this.settings.getSnapshot().values)
+          if (!behavior.formatOnPaste || behavior.lintOnlyMode) return
+          const model = instance.getModel()
+          if (!model || model.isDisposed()) return
+          if (this.modelExceedsAutoFormatSize(model)) return
+          const lang = model.getLanguageId()
+          if (lang !== 'sql' && lang !== googleSqlLanguageId) return
+          const doc = docForModel(model)
+          if (!doc || doc.kind || (doc.multiMode === 'cross' && doc.crossView === 'file')) return
+          void this.runFormat(instance, model, doc, {
+            range: event.range,
+            sourceLabel: 'varia.formatOnPaste',
+            silentNoChange: true,
+            skipLintOnly: true,
+            isAutomatic: true,
+            placeCaretAtEditEnd: true
+          }).catch(() => {})
+        })
+      : { dispose: () => {} }
     return { dispose: () => { pasteSub.dispose() } }
   }
 
