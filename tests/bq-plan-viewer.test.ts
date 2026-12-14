@@ -312,6 +312,38 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(second.host.textContent).toContain('S00: Input')
   })
 
+  it('bypasses plan cache only once on Reload so subsequent SCRIPT child switches still hit cache (Low 9)', async () => {
+    const scriptRootPlan: BigQueryJobPlan = {
+      jobId: 'script_cache_root', project: 'varia-alpha', location: 'US', state: 'done', statementType: 'SCRIPT', numChildJobs: 2,
+      stages: [], timeline: [],
+      childJobs: [
+        { jobId: 'child_a', location: 'US', state: 'done', statement: 'SELECT', sql: 'SELECT 1' },
+        { jobId: 'child_b', location: 'US', state: 'done', statement: 'SELECT', sql: 'SELECT 2' }
+      ]
+    }
+    const planApi = vi.fn(async (params: { jobId: string }) => ({
+      ok: true as const,
+      value: params.jobId === 'script_cache_root' ? scriptRootPlan : { ...samplePlan, jobId: params.jobId }
+    }))
+    const { host } = await mount(
+      createElement(BigQueryPlanViewer, { connectionId: '00000000-0000-4000-8000-000000000001', jobId: 'script_cache_root', location: 'US', api: { bigQueryJobPlan: planApi } })
+    )
+    await flush()
+    // Load child_a, reload child_a once, switch to child_b, then back to child_a (should hit cache!)
+    const picker = host.querySelector<HTMLSelectElement>('select[aria-label="Select script child statement"]')!
+    await act(async () => { setInputValue(picker, 'child_a') })
+    await flush()
+    const reloadBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Reload query plan"]')!
+    await act(async () => { reloadBtn.click() })
+    await flush()
+    await act(async () => { setInputValue(picker, 'child_b') })
+    await flush()
+    const callsBeforeReturn = planApi.mock.calls.length
+    await act(async () => { setInputValue(picker, 'child_a') })
+    await flush()
+    expect(planApi).toHaveBeenCalledTimes(callsBeforeReturn)
+  })
+
   it('scopes toolbar metrics and zoom controls across 0-stage and pending script child jobs', async () => {
     let resolveChild3!: (v: unknown) => void
     const scriptRootPlan: BigQueryJobPlan = {
@@ -648,10 +680,44 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
     expect(document.activeElement).toBe(writeModeSelect)
   })
 
-  it('enforces readOnlyLock (not conn.readOnly), resolves multi-target connections, and saves in-memory SCRIPT child results', async () => {
+  it('prevents duplicate copy jobs on rapid double-click before React re-renders (Medium 6)', async () => {
+    let resolveCopy!: (v: unknown) => void
+    const bigQueryCopyToTable = vi.fn(() => new Promise(resolve => { resolveCopy = resolve }) as never)
+    await mount(createElement(SaveToTableDialogContent, {
+      request: {
+        connectionId: '00000000-0000-4000-8000-000000000001',
+        defaultProject: 'varia-alpha',
+        defaultDataset: 'analytics',
+        sourceLabel: 'Q1 — Result 1',
+        jobId: 'job_1',
+        location: 'US'
+      },
+      onClose: vi.fn(),
+      api: { bigQueryCopyToTable }
+    }))
+    await flush()
+    const dialog = document.body.querySelector('.bq-save-table-dialog')!
+    const tblInput = dialog.querySelector<HTMLInputElement>('input[placeholder="saved_results_2026"]')!
+    await act(async () => { setInputValue(tblInput, 'once_only') })
+    const saveBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Save to Table') as HTMLButtonElement
+    // Fire two synchronous clicks before state updates flush
+    await act(async () => {
+      saveBtn.click()
+      saveBtn.click()
+    })
+    expect(bigQueryCopyToTable).toHaveBeenCalledTimes(1)
+    resolveCopy({ ok: false, error: 'Retryable error' })
+    await flush()
+    // After error settlement, submittingRef resets so retry works
+    await act(async () => { saveBtn.click() })
+    expect(bigQueryCopyToTable).toHaveBeenCalledTimes(2)
+  })
+
+  it('enforces readOnlyLock (not conn.readOnly), resolves multi-target base connections, and saves multi-target SCRIPT child results (High 1, High 2)', async () => {
     const makeSaveCmd = (opts: {
       readOnlyLock?: boolean
       connReadOnly?: boolean
+      multiMode?: boolean
       status?: string
       kind?: string
       sample?: boolean
@@ -664,9 +730,12 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
       childTables?: readonly { resultIndex: number; jobId: string; location?: string; destination: { project: string; dataset: string; table: string; temporary: boolean } }[]
       resultConnectionId?: string
       entryNumber?: number
+      descriptorIndex?: number
+      targetKey?: string
     }) => {
       const cmds = new CommandService()
       const openSpy = vi.fn()
+      const connLookupSpy = vi.fn((_tab: string, id: number) => id === 10 ? opts.resultConnectionId : undefined)
       const baseHandle = {
         key: { resultId: 10, generation: 3 },
         getSnapshot: () => ({ state: opts.state ?? 'complete', residence: opts.residence ?? 'memory', rowsAvailable: 50, rowsTotal: 500 })
@@ -677,16 +746,22 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
       const entry = {
         key: 'e1', ordinal: 1, number: opts.entryNumber ?? 1,
         sample: opts.sample ?? false,
-        descriptor: { resultId: 10, generation: 3, kind: opts.kind ?? 'rows', columns: [] },
+        descriptor: {
+          resultId: 10, generation: 3, index: opts.descriptorIndex ?? 0, kind: opts.kind ?? 'rows', columns: [],
+          ...opts.targetKey ? { targetKey: opts.targetKey } : {}
+        },
         handle: baseHandle
       }
-      const doc = { id: 't1', kind: 'sql', name: 'Q1.sql', connectionId: 'c1', database: 'sales', readOnlyLock: opts.readOnlyLock ?? false }
+      const doc = { id: 't1', kind: 'sql', name: 'Q1.sql', connectionId: 'c1', database: 'sales', readOnlyLock: opts.readOnlyLock ?? false, multiMode: opts.multiMode ?? false }
+      const jobObj = { jobId: 'j1', location: 'US', statementType: opts.statementType ?? 'SELECT', ...opts.childTables ? { childTables: opts.childTables } : {} }
       const tab = {
         queryId: 'q1',
         bare: opts.bare ?? false,
-        status: opts.status ?? 'completed',
+        status: 'completed',
+        ...opts.status ? { status: opts.status } : {},
         sets: opts.emptySets ? [] : [entry],
-        summary: { job: { jobId: 'j1', location: 'US', statementType: opts.statementType ?? 'SELECT', ...opts.childTables ? { childTables: opts.childTables } : {} } }
+        summary: opts.targetKey ? undefined : { job: jobObj },
+        multiSummary: opts.targetKey ? { targets: [{ targetKey: opts.targetKey, job: jobObj }] } : undefined
       }
       outputContribution({
         commands: cmds,
@@ -701,14 +776,14 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
           getSnapshot: () => ({ t1: tab }),
           focusedEntry: () => opts.emptySets ? undefined : entry,
           drawnViewOf: () => derivedHandle,
-          connectionForResult: () => opts.resultConnectionId,
+          connectionForResult: connLookupSpy,
           context: { getSnapshot: () => ({}) }
         } as never,
         output: {} as never, queries: {} as never, settings: { get: () => ({}) } as never,
         resultsSearch: {} as never, menuTargets: {} as never,
         bigQuerySaveTable: { open: openSpy } as never
       } as never, { writeClipboardText: vi.fn() } as never)
-      return { cmds, openSpy }
+      return { cmds, openSpy, connLookupSpy }
     }
 
     const runArgs = { state: { activeWorkspace: 'sql' as const, documentProvider: 'bigquery' as const, backendReady: true, hasResults: true } }
@@ -729,12 +804,16 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
     expect(makeSaveCmd({ bare: true }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
     expect(makeSaveCmd({ residence: 'memory', drawnResidence: 'memory' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
 
-    // Derived remote view copies resultId 42
-    const derivedRemote = makeSaveCmd({ residence: 'remote', drawnResidence: 'remote' })
+    // Derived remote view copies resultId 42 while looking up connection via BASE entry.descriptor.resultId (10) (High 2)
+    const derivedRemote = makeSaveCmd({ residence: 'remote', drawnResidence: 'remote', multiMode: true, resultConnectionId: 'c2' })
     await derivedRemote.cmds.execute('bigquery.saveResultsToTable', runArgs, 'toolbar')
-    expect(derivedRemote.openSpy).toHaveBeenCalledWith(expect.objectContaining({ resultId: 42, generation: 3 }))
+    expect(derivedRemote.connLookupSpy).toHaveBeenCalledWith('t1', 10)
+    expect(derivedRemote.openSpy).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'c2', defaultProject: 'proj-target-2', resultId: 42, generation: 3 }))
 
-    // Multi-target tab uses results.connectionForResult (c2, proj-target-2) instead of tab's default c1 (Should Fix 3)
+    // Multi-mode tab with unresolved connectionForResult MUST NOT fall back to doc.connectionId (High 2)
+    expect(makeSaveCmd({ residence: 'remote', multiMode: true, resultConnectionId: undefined }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
+
+    // Multi-target tab uses results.connectionForResult (c2, proj-target-2) instead of tab's default c1
     const multiTarget = makeSaveCmd({ residence: 'remote', resultConnectionId: 'c2' })
     await multiTarget.cmds.execute('bigquery.saveResultsToTable', runArgs, 'toolbar')
     expect(multiTarget.openSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -743,17 +822,27 @@ describe('QOL-24 Save Results to BigQuery Table dialog, service & command guards
       fullTableNote: 'grid shows 50 of 500 total rows'
     }))
 
-    // In-memory SCRIPT without matching childTable is blocked; WITH childTables (DECLARE + SELECT) saves child jobId (Should Fix 4)
+    // In-memory multi-target SCRIPT resolves childTables by entry.descriptor.index + 1 (not tab-wide entry.number!) (High 1)
     expect(makeSaveCmd({ residence: 'memory', statementType: 'SCRIPT' }).cmds.canRun('bigquery.saveResultsToTable')).toBe(false)
     const scriptChild = makeSaveCmd({
       residence: 'memory',
+      multiMode: true,
+      resultConnectionId: 'c2',
+      targetKey: 'target_2',
       statementType: 'SCRIPT',
-      entryNumber: 1,
-      childTables: [{ resultIndex: 1, jobId: 'script_child_select_1', location: 'EU', destination: { project: 'proj', dataset: '_anon', table: 't1', temporary: true } }]
+      entryNumber: 4, // Tab-wide number 4 (e.g. second target's first result)
+      descriptorIndex: 0, // Target-local 0-based index -> resultIndex 1
+      childTables: [
+        { resultIndex: 1, jobId: 'script_target2_child_1', location: 'EU', destination: { project: 'proj-target-2', dataset: '_anon', table: 't1', temporary: true } }
+      ]
     })
     expect(scriptChild.cmds.canRun('bigquery.saveResultsToTable')).toBe(true)
     await scriptChild.cmds.execute('bigquery.saveResultsToTable', runArgs, 'toolbar')
-    expect(scriptChild.openSpy).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'script_child_select_1', location: 'EU' }))
+    expect(scriptChild.openSpy).toHaveBeenCalledWith(expect.objectContaining({
+      connectionId: 'c2',
+      jobId: 'script_target2_child_1',
+      location: 'EU'
+    }))
   })
 })
 
@@ -959,9 +1048,12 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(spend.getSnapshot().totalBytesBilled).toBe(20_971_520)
     expect(spend.getSnapshot().jobCount).toBe(1)
 
-    // Roving tab stop & arrow-key navigation on profile cards (Nit 8)
+    // Roving tab stop, arrow-key navigation & screen-reader hint on profile cards (Nit 8 / Low 8)
     const cards = [...host.querySelectorAll<HTMLElement>('.profile-card')]
     expect(cards.map(c => c.tabIndex)).toEqual([0, -1])
+    const hintId = cards[0].getAttribute('aria-describedby')
+    expect(hintId).toBeTruthy()
+    expect(host.querySelector(`#${CSS.escape(hintId!)}`)?.textContent).toBe('Enter selects this column in the grid.')
     await act(async () => {
       cards[0].focus()
       cards[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
@@ -974,6 +1066,127 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     await flush()
     expect(bigQueryWindowedProfile.mock.calls.filter(c => c[0].dryRun === false)).toHaveLength(1)
     expect(bigQueryWindowedProfile.mock.calls.filter(c => c[0].dryRun === true)).toHaveLength(2)
+    spend.dispose()
+  })
+
+  it('reuses paid cache after Re-run -> execute -> narrow columns and ignores identical-index array re-renders (High 3)', async () => {
+    vi.useFakeTimers()
+    const profileRpc = vi.fn(async (params: { dryRun: boolean; columns?: number[] }) => ({
+      ok: true as const,
+      value: params.dryRun
+        ? { dryRun: true, bytesProcessed: 4096, totalRows: 100, profiledColumns: params.columns?.length ?? 2, skippedColumns: 0, skippedStatsColumns: [] }
+        : {
+            dryRun: false, jobId: `prof_rr_${Math.random()}`, location: 'US', bytesProcessed: 4096, bytesBilled: 10_485_760,
+            totalRows: 100, profiledColumns: 2, skippedColumns: 0, skippedStatsColumns: [],
+            columns: [
+              { column: 0, name: 'id', type: 'INT64', nullCount: 0, nonNullCount: 100, distinctApprox: 100, min: '1', max: '100' },
+              { column: 1, name: 'region', type: 'STRING', nullCount: 1, nonNullCount: 99, distinctApprox: 4, min: 'APAC', max: 'US' }
+            ]
+          }
+    }))
+
+    const mounted = await mount(createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: 21, generation: 1, columns: [0, 1], prices: false, dryRunDebounceMs: 350, onPickColumn: vi.fn(),
+      api: { bigQueryWindowedProfile: profileRpc }
+    }))
+
+    // Parent re-renders at 200ms with a NEW array reference containing the SAME indices [0, 1]: debounce must NOT restart!
+    await act(async () => {
+      vi.advanceTimersByTime(200)
+      mounted.root.render(createElement(WorkbenchProvider, {
+        workbench: mounted.wb,
+        children: createElement(WindowedProfileView, {
+          connectionId: '00000000-0000-4000-8000-000000000001',
+          resultId: 21, generation: 1, columns: [0, 1], prices: false, dryRunDebounceMs: 350, onPickColumn: vi.fn(),
+          api: { bigQueryWindowedProfile: profileRpc }
+        })
+      }))
+      vi.advanceTimersByTime(160) // total 360ms from mount, only 160ms since re-render
+    })
+    expect(profileRpc).toHaveBeenCalledTimes(1)
+
+    // Execute, click Re-run, re-execute, then narrow to [1] -> MUST reuse paid cache with 0 extra calls!
+    const runBtn1 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    await act(async () => { runBtn1.click() })
+    const rerunBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Re-run')!
+    await act(async () => { rerunBtn.click() })
+    await act(async () => { vi.advanceTimersByTime(360); await Promise.resolve() })
+    const runBtn2 = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    await act(async () => { runBtn2.click(); await Promise.resolve() })
+    const callsAfterSecondRun = profileRpc.mock.calls.length
+
+    await act(async () => {
+      mounted.root.render(createElement(WorkbenchProvider, {
+        workbench: mounted.wb,
+        children: createElement(WindowedProfileView, {
+          connectionId: '00000000-0000-4000-8000-000000000001',
+          resultId: 21, generation: 1, columns: [1], prices: false, dryRunDebounceMs: 350, onPickColumn: vi.fn(),
+          api: { bigQueryWindowedProfile: profileRpc }
+        })
+      }))
+      vi.advanceTimersByTime(400)
+    })
+    expect(profileRpc).toHaveBeenCalledTimes(callsAfterSecondRun)
+    expect(mounted.host.textContent).toContain('region')
+    expect(mounted.host.textContent).not.toContain('Non-null100')
+  })
+
+  it('keeps Stop visible and prevents uncovered late-settling billed runs from overwriting the view (High 4, Medium 5)', async () => {
+    let resolveBilled!: (v: unknown) => void
+    const spend = new BigQuerySpendService({ enableTimers: false })
+    const cancelSpy = vi.fn<(requestIds: readonly string[]) => Promise<{ ok: true; value: { cancelled: number } }>>(async () => ({ ok: true as const, value: { cancelled: 1 } }))
+    const api = {
+      bigQueryWindowedProfile: vi.fn((params: { dryRun: boolean; columns?: number[] }) => {
+        if (params.dryRun) {
+          return Promise.resolve({
+            ok: true as const,
+            value: { dryRun: true, bytesProcessed: 4096, totalRows: 100, profiledColumns: params.columns?.length ?? 1, skippedColumns: 0, skippedStatsColumns: [] }
+          })
+        }
+        return new Promise(resolve => { resolveBilled = resolve }) as never
+      }),
+      cancelBigQueryWindowedProfile: cancelSpy
+    }
+
+    const mounted = await mount(createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      project: 'varia-alpha',
+      resultId: 22, generation: 1, columns: [0], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(), api
+    }), { bigQuerySpend: spend })
+    await flush()
+    const runBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Run Push-Down Profile')!
+    await act(async () => { runBtn.click() })
+
+    // Change selection to uncovered [0, 1] while billed run for [0] is in flight: Stop MUST stay visible & cancel!
+    await act(async () => {
+      mounted.root.render(createElement(WorkbenchProvider, {
+        workbench: mounted.wb,
+        children: createElement(WindowedProfileView, {
+          connectionId: '00000000-0000-4000-8000-000000000001',
+          project: 'varia-alpha',
+          resultId: 22, generation: 1, columns: [0, 1], prices: false, dryRunDebounceMs: 0, onPickColumn: vi.fn(), api
+        })
+      }))
+    })
+    const stopBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent === 'Stop') as HTMLButtonElement
+    expect(stopBtn).toBeTruthy()
+    await act(async () => { stopBtn.click() })
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+
+    // Even if the billed run for [0] settles successfully after selection changed to [0, 1], it records spend
+    // and caches [0], but MUST NOT overwrite the view for [0, 1] with only [0]'s cards!
+    resolveBilled({
+      ok: true,
+      value: {
+        dryRun: false, jobId: 'late_prof_1', location: 'US', bytesProcessed: 4096, bytesBilled: 10_485_760,
+        totalRows: 100, profiledColumns: 1, skippedColumns: 0, skippedStatsColumns: [],
+        columns: [{ column: 0, name: 'late_col_0', type: 'INT64', nullCount: 0, nonNullCount: 100 }]
+      }
+    })
+    await flush()
+    expect(spend.getSnapshot().totalBytesBilled).toBe(10_485_760)
+    expect(mounted.host.textContent).not.toContain('late_col_0')
     spend.dispose()
   })
 
@@ -1159,9 +1372,10 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         }
       }
       const compareSnap = { info: new Map() }
-      const docRef = { id: 't1', connectionId: '00000000-0000-4000-8000-000000000001' }
+      const docRef = { id: 't1', connectionId: '00000000-0000-4000-8000-000000000001', multiMode: true }
       const multiConnId = '00000000-0000-4000-8000-000000000099'
       const emptyStore = { subscribe: () => () => {}, getSnapshot: () => 0 }
+      const connLookupSpy = vi.fn((_tab: string, id: number) => id === 10 ? multiConnId : undefined)
       await mount(
         createElement(ColumnProfilePanel, { tabId: 't1', tab: tab as never, shown: 'r1', paneVisible: true }),
         {
@@ -1173,7 +1387,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
             focusedEntry: () => entry,
             gridState: () => undefined,
             sortOf: () => ({ view: derivedView }),
-            connectionForResult: (_tab: string, id: number) => id === 25 ? multiConnId : undefined,
+            connectionForResult: connLookupSpy,
             selection: () => undefined,
             columnLayout: () => undefined,
             selectColumn: vi.fn(),
@@ -1189,12 +1403,47 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
         }
       )
       await act(async () => { vi.advanceTimersByTime(400) })
+      // Looks up multi-target connection by BASE entry.descriptor.resultId (10), while profiling derived view (25)!
+      expect(connLookupSpy).toHaveBeenCalledWith('t1', 10)
       expect(profileRpc).toHaveBeenCalledWith(expect.objectContaining({
         connectionId: multiConnId,
         resultId: 25,
         generation: 2,
         dryRun: true
       }))
+
+      // When multiMode is true and connectionForResult returns undefined, MUST NOT fall back to doc.connectionId (High 2)
+      profileRpc.mockClear()
+      await act(async () => { clearWindowedProfileCache() })
+      const { host: unresolvedHost } = await mount(
+        createElement(ColumnProfilePanel, { tabId: 't1', tab: tab as never, shown: 'r1', paneVisible: true }),
+        {
+          results: {
+            subscribe: () => () => {},
+            getSnapshot: () => resultsSnap,
+            selections: emptyStore,
+            columnLayouts: emptyStore,
+            focusedEntry: () => entry,
+            gridState: () => undefined,
+            sortOf: () => ({ view: derivedView }),
+            connectionForResult: () => undefined,
+            selection: () => undefined,
+            columnLayout: () => undefined,
+            selectColumn: vi.fn(),
+            currentEntry: () => entry
+          } as never,
+          commands: { execute: vi.fn() } as never,
+          settings: { subscribe: () => () => {}, getSnapshot: () => settingsSnap, choose: vi.fn(async () => {}) } as never,
+          profilePeek: { subscribe: () => () => {}, getSnapshot: () => undefined, pointer: vi.fn(), leave: vi.fn() } as never,
+          menuTargets: { register: () => () => {} } as never,
+          gestures: { subscribe: () => () => {}, getSnapshot: () => 0, phrase: () => 'off', matches: () => false } as never,
+          compare: { subscribe: () => () => {}, getSnapshot: () => compareSnap } as never,
+          documents: { subscribe: () => () => {}, get: (id: string) => id === 't1' ? docRef : undefined } as never
+        }
+      )
+      await act(async () => { vi.advanceTimersByTime(400) })
+      expect(profileRpc).not.toHaveBeenCalled()
+      expect(unresolvedHost.textContent).toContain('Reconnect this tab to BigQuery')
     } finally {
       ;(window as unknown as { varia?: unknown }).varia = prevVaria
     }

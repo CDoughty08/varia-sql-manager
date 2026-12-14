@@ -42,7 +42,7 @@ internal sealed partial class BigQueryService
             throw new RequestException("INVALID_PARAMS", "Invalid connection id.");
         var hasResult = args.ResultId is > 0 && args.Generation is >= 1;
         var hasJob = args.JobId is not null;
-        if (hasResult == hasJob || (args.ResultId is not null && !hasResult))
+        if (hasResult == hasJob || (args.ResultId is not null && !hasResult) || (args.Generation is not null && !hasResult))
             throw new RequestException("INVALID_PARAMS", "Specify either an owned result or a completed jobId.");
         if (hasJob && !BigQueryJobLimits.IsJobId(args.JobId))
             throw new RequestException("INVALID_PARAMS", "Invalid BigQuery job id.");

@@ -227,10 +227,10 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   const handle = view ?? base
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noSnapshot)
   const isRemoteBigQuery = snapshot?.residence === 'remote' && !!entry
-  const tabConnectionId = useSyncExternalStore(
+  const tabFallbackConnectionId = useSyncExternalStore(
     documents?.subscribe ?? noSubscribe,
-    () => documents?.get(tabId)?.connectionId,
-    () => documents?.get(tabId)?.connectionId
+    () => { const doc = documents?.get(tabId); return doc?.multiMode ? undefined : doc?.connectionId },
+    () => { const doc = documents?.get(tabId); return doc?.multiMode ? undefined : doc?.connectionId }
   )
   const [profiles, setProfiles] = useState<Profiles | undefined>(undefined)
   // The latest profiles, read when a new request starts: asking again for the same rows keeps the cards shown until each
@@ -475,7 +475,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     {!held ? <div className="profile-note">{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</div>
       : isRemoteBigQuery && entry && handle ? (paneVisible ? <WindowedProfileView
           key={`${handle.key.generation}:${handle.key.resultId}`}
-          connectionId={results.connectionForResult?.(tabId, handle.key.resultId) ?? tabConnectionId}
+          connectionId={results.connectionForResult?.(tabId, entry.descriptor.resultId) ?? tabFallbackConnectionId}
           resultId={handle.key.resultId}
           generation={handle.key.generation}
           columns={list.columns.length > 0 ? list.columns : columns}

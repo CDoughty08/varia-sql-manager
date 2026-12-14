@@ -272,6 +272,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   const [selectedStageId, setSelectedStageId] = useState<string>(() => (initialPlan ?? initialCached)?.stages[0]?.id ?? '')
   const [webglFailed, setWebglFailed] = useState(false)
   const requestTokenRef = useRef(0)
+  const lastReloadSeqRef = useRef(0)
 
   const activeJob = selectedChild && selectedChild.rootKey === rootKey
     ? { jobId: selectedChild.jobId, location: selectedChild.location }
@@ -281,7 +282,9 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
   // Fetch on-demand query plan via bigquery.jobs.plan with a monotone request token.
   useEffect(() => {
     const token = ++requestTokenRef.current
-    if (initialPlan && activeJob.jobId === jobId && reloadSeq === 0) {
+    const forceReload = reloadSeq !== lastReloadSeqRef.current
+    lastReloadSeqRef.current = reloadSeq
+    if (initialPlan && activeJob.jobId === jobId && !forceReload) {
       setPlan(initialPlan)
       setLoading(false)
       setError(undefined)
@@ -298,7 +301,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       return
     }
     const cacheKey = planCacheKey(connectionId, activeJob.jobId, activeJob.location, allUsers)
-    if (reloadSeq === 0) {
+    if (!forceReload) {
       const cached = readPlanCache(cacheKey)
       if (cached) {
         setPlan(cached)

@@ -727,7 +727,8 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         const activeHandle = results.drawnViewOf?.(tabId, entry.key) ?? entry.handle
         const snap = activeHandle.getSnapshot()
         if (snap.state === 'released' || snap.state === 'lost') return undefined
-        const connId = results.connectionForResult?.(tabId, activeHandle.key.resultId) ?? doc.connectionId
+        const resolvedConnId = results.connectionForResult?.(tabId, entry.descriptor.resultId)
+        const connId = resolvedConnId ?? (doc.multiMode ? undefined : doc.connectionId)
         if (!connId) return undefined
         const conn = connections.get(connId)
         if (!conn || !connections.isLiveBigQuery(connId)) return undefined
@@ -741,7 +742,8 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         if (!isRemote) {
           if (!job?.jobId || activeHandle !== entry.handle) return undefined
           if (job.statementType === 'SCRIPT') {
-            const child = job.childTables?.find(c => c.resultIndex === entry.number)
+            const childResultIndex = typeof entry.descriptor.index === 'number' ? entry.descriptor.index + 1 : entry.number
+            const child = job.childTables?.find(c => c.resultIndex === childResultIndex)
             if (!child?.jobId) return undefined
             resolvedJobId = child.jobId
             resolvedLocation = child.location ?? job.location

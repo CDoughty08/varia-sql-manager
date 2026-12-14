@@ -199,6 +199,15 @@ internal static class BigQueryCopyChecks
         var connInfo = await service.ConnectAsync(new("bigquery", "varia-emulator", "gcloud", Location: "US", Credential: new("anonymous")), CancellationToken.None);
         var conn = service.Find(connInfo.Id)!;
 
+        // 0. Parity with Zod: reject JobId paired with Generation (must specify either resultId+generation or jobId alone)
+        var jobWithGenRejected = false;
+        try
+        {
+            BigQueryService.CheckCopyArgs(new(connInfo.Id, new("varia-emulator", "analytics_us", "out_tbl"), "WRITE_EMPTY", Generation: 1, JobId: "job_ok"));
+        }
+        catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { jobWithGenRejected = true; }
+        check(jobWithGenRejected, "bigquery.copyToTable CheckCopyArgs rejects JobId paired with Generation");
+
         // 1. Location mismatch guard (US source vs EU destination -> LOCATION_MISMATCH, zero copy jobs inserted)
         var mismatch = false;
         try

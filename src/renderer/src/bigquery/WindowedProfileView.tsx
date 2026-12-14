@@ -4,7 +4,7 @@
 // Step 2 executes the billed push-down aggregate query only after explicit user confirmation ("Run Push-Down Profile"),
 // pinned to `approvedMaxBytesBilled`, cancellable via Stop or unmount, cached outside the view across pane switches
 // and narrowing column selections, and recorded in Today's Spend.
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { VariaApi } from '../../../shared/contracts'
 import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import {
@@ -114,9 +114,10 @@ export default function WindowedProfileView({
   })()
 
   const cacheKey = cacheKeyOf(generation, resultId)
-  const cappedColumns = useMemo(() => columns.slice(0, bigQueryWindowedProfileLimits.maxColumns), [columns])
-  const omittedPastCap = Math.max(0, columns.length - cappedColumns.length)
-  const cappedKey = cappedColumns.join(',')
+  const omittedPastCap = Math.max(0, columns.length - bigQueryWindowedProfileLimits.maxColumns)
+  const cappedKey = columns.slice(0, bigQueryWindowedProfileLimits.maxColumns).join(',')
+  const cappedColumns = useMemo(() => (cappedKey ? cappedKey.split(',').map(Number) : []), [cappedKey])
+  const cardHintId = useId()
 
   const cached = readCache(cacheKey)
   const initialCachedResult = cached?.result && coversColumns(cached.result.columns, cappedColumns)
@@ -135,6 +136,9 @@ export default function WindowedProfileView({
   const [reestimateTick, setReestimateTick] = useState(0)
 
   const mountedRef = useRef(true)
+  const cappedColumnsRef = useRef(cappedColumns)
+  cappedColumnsRef.current = cappedColumns
+  const lastHandledTickRef = useRef(0)
   const dryRunSeqRef = useRef(0)
   const dryRunTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const activeDryRunIdRef = useRef<string | undefined>(undefined)
@@ -176,6 +180,8 @@ export default function WindowedProfileView({
   // Step 1: Reuse cached paid result when requested columns are a subset; otherwise run a debounced, cancellable dryRun.
   useEffect(() => {
     const seq = ++dryRunSeqRef.current
+    const forceReestimate = reestimateTick !== lastHandledTickRef.current
+    lastHandledTickRef.current = reestimateTick
     if (dryRunTimerRef.current !== undefined) {
       clearTimeout(dryRunTimerRef.current)
       dryRunTimerRef.current = undefined
@@ -195,7 +201,7 @@ export default function WindowedProfileView({
     }
 
     const latest = readCache(cacheKey)
-    if (reestimateTick === 0 && latest?.result && coversColumns(latest.result.columns, cappedColumns)) {
+    if (!forceReestimate && latest?.result && coversColumns(latest.result.columns, cappedColumns)) {
       setResult(latest.result.value)
       if (latest.estimate?.columnsKey === cappedKey) setEstimate(latest.estimate.value)
       setEstimating(false)
@@ -203,7 +209,7 @@ export default function WindowedProfileView({
       return
     }
 
-    if (reestimateTick === 0 && latest?.estimate && latest.estimate.columnsKey === cappedKey) {
+    if (!forceReestimate && latest?.estimate && latest.estimate.columnsKey === cappedKey) {
       setResult(undefined)
       setEstimate(latest.estimate.value)
       setEstimating(false)
@@ -274,6 +280,7 @@ export default function WindowedProfileView({
   // The panel's explicit "Run Push-Down Profile" click with the visible byte/cost estimate is the user's opt-in cost approval.
   const runProfile = useCallback(async () => {
     if (!connectionId || !api?.bigQueryWindowedProfile || !estimate || cappedColumns.length === 0 || billedRunning || inFlightBilled.has(cacheKey)) return
+    const runColumns = [...cappedColumns]
     const requestId = crypto.randomUUID()
     const approvedMaxBytesBilled = computeApprovedMaxBytesBilled(estimate.bytesProcessed)
     activeRunIdRef.current = requestId
@@ -288,13 +295,13 @@ export default function WindowedProfileView({
         requestId,
         resultId,
         generation,
-        columns: cappedColumns,
+        columns: runColumns,
         dryRun: false,
         approvedMaxBytesBilled,
         ...timeoutSeconds !== undefined ? { timeoutSeconds } : {}
       })
       if (res.ok && !res.value.dryRun) {
-        writeCache(cacheKey, { result: { columns: [...cappedColumns], value: res.value } })
+        writeCache(cacheKey, { result: { columns: runColumns, value: res.value } })
         if (res.value.jobId && resolvedProject) {
           const spendInput: SpendJobInput = {
             connectionId,
@@ -309,7 +316,7 @@ export default function WindowedProfileView({
           if (onBilledJob) onBilledJob(spendInput)
           else workbench?.bigQuerySpend?.recordJob(spendInput)
         }
-        if (mountedRef.current) {
+        if (mountedRef.current && coversColumns(runColumns, cappedColumnsRef.current)) {
           setResult(res.value)
         }
       } else if (!res.ok && mountedRef.current) {
@@ -391,7 +398,7 @@ export default function WindowedProfileView({
   const renderCard = (col: BigQueryWindowedColumnProfile, rowCount: number) => {
     const nullPct = rowCount > 0 ? `${((col.nullCount / rowCount) * 100).toFixed(1)}%` : '0%'
     return <section key={col.column} ref={el => { if (el) cardEls.current.set(col.column, el); else cardEls.current.delete(col.column) }}
-      className="profile-card" data-column={col.column} tabIndex={col.column === tabStop ? 0 : -1} aria-label={col.name}
+      className="profile-card" data-column={col.column} tabIndex={col.column === tabStop ? 0 : -1} aria-label={col.name} aria-describedby={cardHintId}
       onFocus={() => setFocusedCol(col.column)}
       onClick={() => onPickColumn(col.column)}>
       <div className="profile-card-title"><b>{col.name}</b><span>{col.type}</span></div>
@@ -423,6 +430,15 @@ export default function WindowedProfileView({
 
       {estimating && <div className="bq-windowed-profile-status">Estimating bytes processed (free dry run)…</div>}
 
+      {billedRunning && (
+        <div className="bq-profile-actions bq-profile-running-bar" role="status">
+          <span>Running push-down profile query…</span>
+          <button type="button" className="profile-strip-action" disabled={stopping} onClick={stopProfile}>
+            {stopping ? 'Stopping…' : 'Stop'}
+          </button>
+        </div>
+      )}
+
       {estimate && !result && (
         <div className="bq-windowed-profile-estimate">
           <div className="bq-windowed-profile-cost">
@@ -438,11 +454,6 @@ export default function WindowedProfileView({
             <button type="button" className="bq-profile-run-btn" disabled={billedRunning || !connectionId} onClick={() => void runProfile()}>
               {billedRunning ? 'Running Push-Down Profile…' : 'Run Push-Down Profile'}
             </button>
-            {billedRunning && (
-              <button type="button" className="profile-strip-action" disabled={stopping} onClick={stopProfile}>
-                {stopping ? 'Stopping…' : 'Stop'}
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -466,5 +477,6 @@ export default function WindowedProfileView({
         {visibleProfiles.map(col => renderCard(col, result?.totalRows ?? 0))}
       </div>
     )}
+    <span id={cardHintId} hidden>Enter selects this column in the grid.</span>
   </div>
 }

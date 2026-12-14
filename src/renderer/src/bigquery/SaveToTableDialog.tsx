@@ -39,13 +39,14 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
   const [dataset, setDataset] = useState(request.defaultDataset ?? '')
   const [table, setTable] = useState('')
   const [disposition, setDisposition] = useState<BigQueryWriteDisposition>('WRITE_EMPTY')
-  const [confirmOverwrite, setConfirmOverwrite] = useState(false)
+  const [confirmedDestination, setConfirmedDestination] = useState<string | undefined>(undefined)
   const [prodTypedDestination, setProdTypedDestination] = useState('')
   const [projects, setProjects] = useState<readonly string[]>([request.defaultProject])
   const [datasets, setDatasets] = useState<readonly string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const mountedRef = useRef(true)
+  const submittingRef = useRef(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -57,12 +58,10 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
   const trimmedTable = table.trim()
   const qualifiedDestination = `${trimmedProject}.${trimmedDataset}.${trimmedTable}`
 
-  // Bind overwrite confirmation strictly to the current destination & disposition: changing project, dataset, or table
-  // immediately clears both the checkbox and typed qualified destination confirmation.
-  useEffect(() => {
-    setConfirmOverwrite(false)
+  const clearConfirmation = () => {
+    setConfirmedDestination(undefined)
     setProdTypedDestination('')
-  }, [disposition, trimmedProject, trimmedDataset, trimmedTable])
+  }
 
   // Load accessible projects and datasets for autocomplete (free metadata calls).
   useEffect(() => {
@@ -90,11 +89,13 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
 
   const isTruncate = disposition === 'WRITE_TRUNCATE'
   const isProd = isProductionEnvironment(request.environment)
+  const confirmOverwrite = isTruncate && confirmedDestination === qualifiedDestination
   const truncateConfirmed = !isTruncate || (confirmOverwrite && (!isProd || prodTypedDestination.trim() === qualifiedDestination))
   const canSubmit = !submitting && validProject && validDataset && validTable && truncateConfirmed
 
   const submit = async () => {
-    if (!canSubmit || !api?.bigQueryCopyToTable) return
+    if (submittingRef.current || !canSubmit || !api?.bigQueryCopyToTable) return
+    submittingRef.current = true
     setSubmitting(true)
     setError(undefined)
     const destination = { project: trimmedProject, dataset: trimmedDataset, table: trimmedTable }
@@ -105,6 +106,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
         isDialogOpen: () => mountedRef.current
       })
       if (!res.ok) {
+        submittingRef.current = false
         if (mountedRef.current) {
           setError(res.error)
           setSubmitting(false)
@@ -128,6 +130,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
         ...request.readOnly !== undefined ? { readOnly: request.readOnly } : {}
       })
       if (!res.ok) {
+        submittingRef.current = false
         if (mountedRef.current) {
           setError(res.error)
           setSubmitting(false)
@@ -140,6 +143,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
       onSuccess?.(res.value)
       if (mountedRef.current) onClose()
     } catch (err) {
+      submittingRef.current = false
       const message = err instanceof Error ? err.message : 'BigQuery copy job failed.'
       if (mountedRef.current) {
         setError(message)
@@ -174,23 +178,23 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
       <div className="property-row">
         <label htmlFor={projectId}>Project</label>
         <input id={projectId} list={projectsListId} className="ui-field" type="text" spellCheck={false} maxLength={128} disabled={submitting}
-          value={project} onChange={e => setProject(e.target.value)} aria-invalid={project.length > 0 && !validProject || undefined} />
+          value={project} onChange={e => { setProject(e.target.value); clearConfirmation() }} aria-invalid={project.length > 0 && !validProject || undefined} />
         <datalist id={projectsListId}>{projects.map(p => <option key={p} value={p} />)}</datalist>
       </div>
       <div className="property-row">
         <label htmlFor={datasetId}>Dataset</label>
         <input id={datasetId} list={sameAsDefaultProject ? datasetsListId : undefined} className="ui-field" type="text" spellCheck={false} maxLength={1024} disabled={submitting}
-          placeholder="analytics" value={dataset} onChange={e => setDataset(e.target.value)} aria-invalid={dataset.length > 0 && !validDataset || undefined} />
+          placeholder="analytics" value={dataset} onChange={e => { setDataset(e.target.value); clearConfirmation() }} aria-invalid={dataset.length > 0 && !validDataset || undefined} />
         {sameAsDefaultProject && <datalist id={datasetsListId}>{datasets.map(d => <option key={d} value={d} />)}</datalist>}
       </div>
       <div className="property-row">
         <label htmlFor={tableId}>Table</label>
         <input id={tableId} className="ui-field" type="text" spellCheck={false} maxLength={1024} disabled={submitting}
-          placeholder="saved_results_2026" value={table} onChange={e => setTable(e.target.value)} aria-invalid={table.length > 0 && !validTable || undefined} />
+          placeholder="saved_results_2026" value={table} onChange={e => { setTable(e.target.value); clearConfirmation() }} aria-invalid={table.length > 0 && !validTable || undefined} />
       </div>
       <div className="property-row">
         <label htmlFor={dispositionId}>Write mode</label>
-        <select id={dispositionId} className="ui-field" disabled={submitting} value={disposition} onChange={e => setDisposition(e.target.value as BigQueryWriteDisposition)}>
+        <select id={dispositionId} className="ui-field" disabled={submitting} value={disposition} onChange={e => { setDisposition(e.target.value as BigQueryWriteDisposition); clearConfirmation() }}>
           {bigQueryWriteDispositions.map(mode => <option key={mode} value={mode}>{writeDispositionLabels[mode].label}</option>)}
         </select>
       </div>
@@ -208,7 +212,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
               : `Existing rows and schema in ${displayDest} will be permanently replaced.`}
           </p>
           <label className="checkbox-label" htmlFor={confirmId}>
-            <input id={confirmId} type="checkbox" disabled={submitting} checked={confirmOverwrite} onChange={e => setConfirmOverwrite(e.target.checked)} />
+            <input id={confirmId} type="checkbox" disabled={submitting} checked={confirmOverwrite} onChange={e => setConfirmedDestination(e.target.checked ? qualifiedDestination : undefined)} />
             I understand that existing table data will be permanently overwritten.
           </label>
           {isProd && (
