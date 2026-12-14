@@ -4,7 +4,7 @@ import { focusOutput } from './output-focus'
 import { stackReveals } from '../grid/result-picker'
 import { outputOf } from '../menus/targets'
 import { compareSources, fallbackText, type CompareChange } from '../results/CompareService'
-import { hasMultiSummary, setKey, slotOf, summaryEntryKey } from '../results/ResultsService'
+import { entryOf, hasMultiSummary, setKey, slotOf, summaryEntryKey } from '../results/ResultsService'
 import { captureTool, outputRun } from './output-target'
 
 /**
@@ -55,11 +55,23 @@ export function compareContribution({ commands, compare, results, documents, men
     }
   })
   const goTo = (side: 0 | 1) => {
-    const inputOf = (args?: CommandArgs) => { const target = comparisonOf(args); const entry = target ? compareSources(results.getSnapshot()[target.tabId], target.slot.sources)[side]?.entry : undefined; return target && entry !== undefined ? { tabId: target.tabId, key: entry } : undefined }
+    const inputOf = (args?: CommandArgs) => {
+      const target = comparisonOf(args)
+      const snapshot = results.getSnapshot()
+      const source = target ? compareSources(snapshot[target.tabId], target.slot.sources, snapshot, (id, set) => compare.hasBaseline(id, set))[side] : undefined
+      return target && source?.entry !== undefined ? { tabId: source.tabId ?? target.tabId, key: source.entry } : undefined
+    }
     return {
       capture,
       when: (args?: CommandArgs) => !!inputOf(args),
-      unavailable: (args?: CommandArgs) => { const target = comparisonOf(args); const source = target ? compareSources(results.getSnapshot()[target.tabId], target.slot.sources)[side] : undefined; return source && source.entry === undefined ? `${source.name} is closed` : undefined },
+      unavailable: (args?: CommandArgs) => {
+        const target = comparisonOf(args)
+        const snapshot = results.getSnapshot()
+        const source = target ? compareSources(snapshot[target.tabId], target.slot.sources, snapshot, (id, set) => compare.hasBaseline(id, set))[side] : undefined
+        if (!source) return undefined
+        if (source.baseline) return source.baselineOpen === false ? `${source.name} was unpinned` : `${source.name} is a pinned baseline`
+        return source.entry === undefined ? `${source.name} is closed` : undefined
+      },
       run: (args?: CommandArgs) => {
         const input = inputOf(args)
         if (!input) return
@@ -93,11 +105,40 @@ export function compareContribution({ commands, compare, results, documents, men
     commands.register('output.compare', {
       capture,
       when: (args?: CommandArgs) => !!pickerOf(args),
+      unavailable: (args?: CommandArgs) => {
+        const target = gridOf(args)
+        if (!target) return undefined
+        const tab = results.getSnapshot()[target.tabId]
+        const entry = entryOf(tab?.sets, target.key)
+        if (entry?.handle.getSnapshot().residence === 'remote') return 'Load result into memory first.'
+        return undefined
+      },
       run: (args?: CommandArgs) => {
         const target = pickerOf(args)
         if (!target) return
         results.focusEntry(target.tabId, target.key)
         compare.open(target.tabId, target.key, args?.anchor ? 'toolbar' : 'grid')
+      }
+    }),
+    commands.register('output.pinBaseline', {
+      capture,
+      when: (args?: CommandArgs) => {
+        const target = gridOf(args)
+        return !!target && showing(target.tabId) && compare.canPinBaseline(target.tabId, target.key).ok
+      },
+      unavailable: (args?: CommandArgs) => {
+        const target = gridOf(args)
+        if (!target) return undefined
+        const check = compare.canPinBaseline(target.tabId, target.key)
+        return check.ok ? undefined : check.reason
+      },
+      run: (args?: CommandArgs) => {
+        const target = gridOf(args)
+        if (!target || !showing(target.tabId)) return
+        const check = compare.canPinBaseline(target.tabId, target.key)
+        if (!check.ok) return
+        results.focusEntry(target.tabId, target.key)
+        compare.openPinPicker(target.tabId, target.key, args?.anchor ? 'toolbar' : 'grid')
       }
     }),
     // The focused comparison's toolbar controls, for More results tools and the palette (a narrow pane folds them there).

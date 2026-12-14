@@ -197,6 +197,9 @@ const api: VariaApi = {
   querySessionState: (sessionId, options) => request('query.session.state', { sessionId, ...options?.inspectXactState !== undefined ? { inspectXactState: options.inspectXactState } : {} }),
   transactionAction: params => request('query.transactionAction', params),
   setResultVisibility: params => request('results.visibility', params),
+  pinBaseline: params => request('results.pinBaseline', params),
+  unpinBaseline: params => request('results.unpinBaseline', params),
+  renameBaseline: params => request('results.renameBaseline', params),
   getBackendState: () => ipcRenderer.invoke('varia:backend-state-get'),
   onBackendState: callback => {
     const listener = (_event: Electron.IpcRendererEvent, state: BackendState) => callback(state)

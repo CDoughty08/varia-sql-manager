@@ -284,8 +284,11 @@ noted where it matters.
 | `results.identify` | port | unary | results | 120 s ([Row identities and highlights](#row-identities-and-highlights)) |
 | `results.rowIds` | port | unary | control | 10 s; 1 – 16,384 rows |
 | `results.findRows` | port | unary | results | 60 s; 1 – 10,000 identities in a result or view |
-| `results.diff` | port | unary | results | 120 s; stored as a new result, two rows a change or one row an entry, optionally replacing an earlier comparison under its allowance ([Result diffs](#result-diffs)) |
+| `results.diff` | port | unary | results | 120 s; stored as a new result, two rows a change or one row an entry, supporting same-tab, cross-tab, and pinned-baseline comparisons via `owner`, optionally replacing an earlier comparison under its allowance ([Result diffs](#result-diffs)) |
 | `results.diffSeek` | port | unary | results | 10 s; the next or previous change, or a look-alike's partner, in a comparison or its view ([Result diffs](#result-diffs)) |
+| `results.pinBaseline` | invoke | unary | control | 10 s; clones a complete in-memory `rows` result into a dedicated immutable `BaselineBudget` (max 8 baselines, max 25% of result memory; `REMOTE_RESULT` on windowed BigQuery results, `TOO_LARGE` when over budget) |
+| `results.unpinBaseline` | invoke | unary | control | 10 s; releases a pinned baseline from `BaselineBudget` and returns updated usage |
+| `results.renameBaseline` | invoke | unary | control | 10 s; renames a pinned baseline's display label |
 | `results.search` | port | unary | results | 120 s ([Search in results](#search-in-results)) |
 | `results.pivot` | port | unary | results | 120 s; stored as a new result ([Pivots](#pivots)) |
 | `results.combine` | port | unary | results | 120 s; combines 2 – 32 complete `rows` results of one query into a `combined` result |
@@ -1676,19 +1679,34 @@ the renderer never compares rows.
 
 ## Result diffs
 
-Compare with Previous Result and the Compare popover compare two results of one query in the backend
-(`Results/ResultDiff.cs`), producing a new result. The main window and its query popouts share a limit of four
-comparisons and Pivot builds (`DerivedJobs`). The renderer retries `TOO_MANY_REQUESTS` or `BUSY` after 1, 4 and 16 s.
+Compare with Previous Result and the Compare popover compare two result sets in the backend (same query, another open
+tab, or a pinned baseline; `Results/ResultDiff.cs`), producing a new result. The main window and its query popouts share
+a limit of four comparisons and Pivot builds (`DerivedJobs`). The renderer retries `TOO_MANY_REQUESTS` or `BUSY` after
+1, 4 and 16 s.
 
-- **`results.diff { left, right, exact?, context?, match?, layout?, replaces? }`** answers `{ descriptor, match, same,
+- **`results.diff { left, right, exact?, context?, match?, layout?, replaces?, owner? }`** answers `{ descriptor, match, same,
   changed, added, removed, soft, approximate, leftOnly, rightOnly, repeated, possible, possibleSkipped, nothingPaired,
   columnChanges, trailingHidden, overview, units, layout }`. `layout` is `unified` (absent: two rows a change) or `entry`
-  (one row an entry, below); any other is `INVALID_PARAMS`, and the answer says which was written. Both must be the same query's own `rows` sets (`INVALID_PARAMS`, "Only a query's
-  own result sets can be compared: not a pivot, a comparison or an execution plan set."), complete (`RESULT_OPEN`,
-  "Compare the results after they finish loading."), and the query must not have stopped storing (`BUDGET_STOPPED`, see
-  [Pivots](#pivots)). Columns pair by name case-insensitively (`src/shared/ordinal-casing.ts`), in `left`'s order, when
+  (one row an entry, below); any other is `INVALID_PARAMS`, and the answer says which was written. Both inputs must be complete
+  in-memory `rows` sets (`REMOTE_RESULT` on windowed BigQuery results, `INVALID_PARAMS` on pivots, comparisons, or plan sets,
+  `RESULT_OPEN` while still loading). Inputs may come from the same query, another open tab, or a pinned baseline: the backend
+  pins both buffers in canonical ascending `resultId` order, verifies neither budget is `Executing`, and charges working memory
+  and the derived diff set to the initiating live `owner` budget (never to `BaselineBudget`, `BUDGET_STOPPED` when that budget
+  stopped storing). When a packed baseline or foreign-budget `left` result is read out of page order (`!Local`), its packed
+  pages are unpacked into temporary bodies charged to `owner`'s budget and released when the diff finishes (`TOO_LARGE` if
+  refused), leaving the baseline or foreign set packed and its budget untouched. Same-budget diffs open under `right`'s
+  index, batch, and iteration; cross-budget diffs open under `owner`'s. Columns pair by name case-insensitively (`src/shared/ordinal-casing.ts`), in `left`'s order, when
   both are text or both binary, repeats pairing with the next unused one (`tests/fixtures/compare-pairing/cases.json`).
   1 to 4,092 must pair (`INVALID_PARAMS`); `leftOnly`/`rightOnly` name up to 64 unpaired columns, not compared.
+- **Pinned baselines (`results.pinBaseline`, `results.unpinBaseline`, `results.renameBaseline`).** `results.pinBaseline { generation,
+  resultId, label? }` clones a complete in-memory `rows` result (`ResultSetBuffer.CloneForBaseline` under `Pin()`) into a
+  dedicated bounded `BaselineBudget` (at most 8 pinned baselines, capped at 25% of global result memory; `TOO_LARGE` when
+  exceeded, `REMOTE_RESULT` on windowed BigQuery results). Cloned baselines own distinct `StoredPage` wrappers over immutable
+  page payloads (copy-on-write sharing, so managed heap growth on pin is O(pages)). A baseline reserves its full stored
+  size on its own against both `BaselineBudget` and the global result budget (and accounts its pages in
+  `ResultMemoryDetail` and packing totals) until unpinned or the backend restarts; while its source result is still open,
+  those rows are counted twice, guaranteeing independent packing, unpacking, and releasing never cause an unbudgeted overrun. Every pinned baseline is reported in
+  `ResultMemoryDetail.baselines` independently of `largest` and cleared automatically on backend restart.
 - **Match modes.** `match` is `{ mode: 'auto' }` (absent: auto), `{ mode: 'position' }`, `{ mode: 'rows' }` or
   `{ mode: 'columns', columns }` with 1 to 16 distinct pair indexes, each below the pair count (`limits.diff.maxKeyColumns`;
   zod, then the backend, `INVALID_PARAMS`). `auto` matches by the first shared column unique, NULL-free and untruncated in

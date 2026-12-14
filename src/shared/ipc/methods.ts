@@ -157,6 +157,10 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // Pages arrive as DATA frames within the stream's credit; the RESPONSE ends the stream.
   'results.read': { kind: 'stream', lane: 'results', deadlineMs: 60_000, ...both },
   'results.close': { ...control, ...both },
+  // Pinned baselines: shallow page-reference clone, unpin, and rename under bounded BaselineBudget.
+  'results.pinBaseline': { ...control, ...both },
+  'results.unpinBaseline': { ...control, ...both },
+  'results.renameBaseline': { ...control, ...both },
   // Tools › Options' result memory limit, from main: it changes two figures in memory, at once.
   'results.setMemoryLimit': { ...control, ...both },
   // Tools › Options › Environment › Network, from main: routes held in memory, applied at once.

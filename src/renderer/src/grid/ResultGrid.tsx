@@ -156,10 +156,12 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const compared = useSyncExternalStore(compare.subscribe, () => compare.getSnapshot().info.get(setKey(entry.descriptor)))
   // A comparison's inputs, each the entry its link goes to while that exact result is open (else it reads closed), as a
   // string so the grid renders again only when one closes.
+  const baselineKeys = useSyncExternalStore(compare.subscribe, () => compare.getSnapshot().baselines.map(b => `${b.generation}:${b.resultId}`).join(','))
   const sourceKeys = useSyncExternalStore(results.subscribe, () => {
     if (!compared) return ''
-    const tab = results.getSnapshot()[tabId]
-    return compareSources(tab, slotOf(tab, entry.key)?.sources ?? []).map(source => source.entry ?? '').join('|')
+    const snapshot = results.getSnapshot(), tab = snapshot[tabId]
+    return compareSources(tab, slotOf(tab, entry.key)?.sources ?? [], snapshot, (id, set) => compare.hasBaseline(id, set))
+      .map(source => source.baseline ? `b:${source.baselineOpen ? '1' : '0'}` : `${source.tabId ?? ''}:${source.entry ?? ''}`).join('|')
   })
   const pivoted = useSyncExternalStore(pivot.subscribe, () => pivot.getSnapshot().info.get(setKey(entry.descriptor)))
   // A group's Pivot whose Table's filters changed since it was built says so first in its strip.
@@ -432,7 +434,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const setRootEl = useCallback((element: HTMLDivElement | null) => { rootEl.current = element }, [])
   const lost = snapshot.state === 'lost'
   const truncation = truncationText({ ...snapshot, budget, bigQuery: provider === 'bigquery' })
-  const sources = useMemo(() => { const tab = results.getSnapshot()[tabId]; return compared ? compareSources(tab, slotOf(tab, entry.key)?.sources ?? []) : undefined }, [compared, sourceKeys, results, tabId, entry])
+  const sources = useMemo(() => { const snapshot = results.getSnapshot(), tab = snapshot[tabId]; return compared ? compareSources(tab, slotOf(tab, entry.key)?.sources ?? [], snapshot, (id, set) => compare.hasBaseline(id, set)) : undefined }, [compared, sourceKeys, baselineKeys, results, compare, tabId, entry])
   // A comparison's strip says what it found, with what its highlights say after it; its notices are under its toolbar.
   const compareNote = compared ? [compareText(compared, sources), highlightText(marked, { comparison: true })].filter(Boolean).join(' ') : undefined
   const highlightNote = !lost && snapshot.state === 'complete' ? compareNote ?? (pivoted ? pivotStrip(pivoted, highlightText(marked), outOfDate) : highlightText(marked)) : undefined
@@ -498,13 +500,24 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
       queueMicrotask(() => { if (handoff === mark) handoff = undefined })
     }
   }, [tabId, key])
-  const goTo = useCallback((target: EntryKey) => {
-    if (results.currentEntry(tabId, key)?.handle !== entry.handle || !results.currentEntry(tabId, target)) return
-    results.focusEntry(tabId, target)
-    focusOutput(workbench, tabId, { entry: target })
+  const goTo = useCallback((target: EntryKey, targetTabId?: string) => {
+    const dest = targetTabId ?? tabId
+    if (results.currentEntry(tabId, key)?.handle !== entry.handle) return
+    const source = results.currentEntry(dest, target)?.handle
+    if (!source) return
+    if (dest !== tabId && !workbench.output.reveal(dest, 'results', () => results.currentEntry(dest, target)?.handle === source)) return
+    results.focusEntry(dest, target)
+    focusOutput(workbench, dest, { entry: target })
   }, [workbench, results, tabId, key, entry.handle])
   const lead: StripLead | undefined = compared && sources?.length === 2 && note === compareNote
-    ? { links: sources.map(source => source.entry === undefined ? { label: source.name, closed: true, title: `${source.name} was closed after it was compared` } : { label: source.name, title: `Go to ${source.name}`, run: () => goTo(source.entry!) }), detail: [compareDetails(compared), highlightText(marked, { comparison: true })].filter(Boolean).join(' ') }
+    ? {
+      links: sources.map(source => source.baseline
+        ? { label: source.name, closed: !source.baselineOpen, title: source.baselineOpen ? `Pinned baseline: ${source.name}` : `${source.name} was unpinned after it was compared` }
+        : source.entry === undefined
+          ? { label: source.name, closed: true, title: `${source.name} was closed after it was compared` }
+          : { label: source.name, title: `Go to ${source.name}`, run: () => goTo(source.entry!, source.tabId) }),
+      detail: [compareDetails(compared), highlightText(marked, { comparison: true })].filter(Boolean).join(' ')
+    }
     : undefined
   // While the query that filled the budget still runs, the strip can stop it: the catalogue's Cancel Executing Query, for this
   // grid's tab, whose running state stands in for the active tab's in the command's precondition.
@@ -539,7 +552,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
       'data-result-id': entry.descriptor.resultId, 'data-result-kind': entry.descriptor.kind,
       // A Pivot's or comparison's grid is named for itself, so its number ("Result 4" in a save's name) is kept here.
       ...derivedGridName(entry) ? { 'data-result-number': entry.number } : {}, ...view ? { 'data-result-view': view } : {}, ...group === undefined ? {} : { 'data-result-group': group },
-      ...bare ? { 'data-result-bare': '' } : {}, ...compared ? { 'data-comparison-inputs': sources?.every(source => source.entry !== undefined) ? 'open' : 'closed' } : {}, 'data-pane-focus': focused ? 'selected' : 'grid',
+      ...bare ? { 'data-result-bare': '' } : {}, ...compared ? { 'data-comparison-inputs': sources?.every(source => source.entry !== undefined || source.baselineOpen) ? 'open' : 'closed' } : {}, 'data-pane-focus': focused ? 'selected' : 'grid',
       // The stack keeps the focused entry for its own drawing and tells the service (`focusEntry`), so the toolbar, the
       // menus' toggle and the pivot builder follow.
       onFocus: () => { hadFocus.current = true; onFocus(key) },

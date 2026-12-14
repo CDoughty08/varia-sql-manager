@@ -37,7 +37,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "system.health", "connections.connect", "connections.databases", "connections.changePassword", "connections.discover", "connections.preview", "connections.disconnect",
         "connections.identity",
         "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.parse", "query.cancel", "query.session.close", "query.session.state", "query.transactionAction",
-        "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.selectionStats", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
+        "results.visibility", "results.read", "results.close", "results.pinBaseline", "results.unpinBaseline", "results.renameBaseline", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.selectionStats", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
         "results.setMemoryLimit", "results.distinct", "results.distinctRead", "results.distinctTick", "results.distinctClose",
         "scripting.script", "actions.describe", "actions.script", "actions.execute",
         "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill", "activity.sessionPlan", "activity.bufferPoolSnapshot", "deadlocks.list", "deadlocks.get",
@@ -657,7 +657,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "activity.kill" => RequestLane.Actions,
         // Editor lookups, completion and hover run slotless under the search service's own waiter caps so cold-part waits never consume metadata slots.
         "language.lookup" or "language.complete" or "language.hover" or "language.classifySafety" or "language.resolveStatement" or "language.formatSql" => RequestLane.Lookup,
-        "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "query.transactionAction" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit" or "explorer.search.close" or "network.configure"
+        "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "query.transactionAction" or "results.close" or "results.pinBaseline" or "results.unpinBaseline" or "results.renameBaseline" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit" or "explorer.search.close" or "network.configure"
             or "live.update" or "language.status" or "language.refresh" or "language.close" => RequestLane.Control,
         SynthesizeMethod when hooks => RequestLane.Metadata,
         _ when Array.IndexOf(MethodNames, method) < 0 => RequestLane.Control,
@@ -780,6 +780,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.endIdleSessions" => await bigQuery.EndIdleSessionsAsync(Read<BigQueryEndIdleArgs>(parameters, json), Token(context)),
         "bigquery.cancelJobs" => await bigQuery.CancelJobsAsync(Read<BigQueryCancelJobsArgs>(parameters, json), Token(context)),
         "results.close" => CloseResults(Read<ResultsCloseArgs>(parameters, json)),
+        "results.pinBaseline" => PinBaseline(Read<ResultsPinBaselineArgs>(parameters, json), context),
+        "results.unpinBaseline" => UnpinBaseline(Read<ResultsUnpinBaselineArgs>(parameters, json)),
+        "results.renameBaseline" => RenameBaseline(Read<ResultsRenameBaselineArgs>(parameters, json)),
         "results.visibility" => SetVisibility(Read<ResultsVisibilityArgs>(parameters, json)),
         "results.setMemoryLimit" => SetMemoryLimit(Read<ResultsMemoryLimitArgs>(parameters, json)),
         "results.rowBytes" => RowBytes(Read<ResultsRowBytesArgs>(parameters, json)),
@@ -3251,37 +3254,45 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     internal const string NotTablesSentence = "Only a query's own result sets can be compared: not a pivot, a comparison or an execution plan set.";
 
-    /// <summary>results.diff: aligns two complete results of one query off the frame loop (ResultDiffer), charging its working
-    /// memory to their query budget, and stores the unified diff as a new derived result of the query, whole or not at all,
-    /// released with its others, or at once when its answer is not sent (a CANCEL or the deadline came first). With
-    /// Replaces it runs under an allowance of the replaced comparison's charge (ResultStore.Allow), kept by the new set until
-    /// it is freed, or let go at once when the diff fails.</summary>
+    /// <summary>results.diff: aligns two complete results (same query, cross-tab, or against a pinned baseline) off the frame
+    /// loop (ResultDiffer), pinning both in canonical ascending resultId order, charging working memory and the derived diff
+    /// set to the initiating query's budget (<c>targetBudget</c>, never <see cref="BaselineBudget"/>). With Replaces it runs
+    /// under an allowance of the replaced comparison's charge (ResultStore.Allow), kept by the new set until it is freed, or
+    /// let go at once when the diff fails.</summary>
     private async Task<ResultsDiffResult> DiffAsync(ResultsDiffArgs args, RequestContext? context)
     {
         var token = Token(context);
-        if (args.Left == 0 || args.Right == 0 || args.Left == args.Right || args.Context is < -1 or > MaxDiffContext || args.Layout is not (null or "unified" or "entry") || args.Replaces == 0)
+        if (args.Left == 0 || args.Right == 0 || args.Left == args.Right || args.Context is < -1 or > MaxDiffContext || args.Layout is not (null or "unified" or "entry") || args.Replaces == 0 || args.Owner == 0)
             throw new RequestException("INVALID_PARAMS", "Two different results, a context of -1 to 100 rows and a layout of unified or entry are required.");
+        if (args.Owner is { } explicitOwner && explicitOwner != args.Left && explicitOwner != args.Right)
+            throw new RequestException("INVALID_PARAMS", "The comparison owner must be one of the compared results.");
         var entry = args.Layout == "entry";
         var match = DiffMatchOf(args.Match);
         var left = Stored(store.Find(args.Left) ?? throw Unavailable(args.Left));
         var right = Stored(store.Find(args.Right) ?? throw Unavailable(args.Right));
-        if (!ReferenceEquals(left.Budget, right.Budget))
-            throw new RequestException("INVALID_PARAMS", "Only two result sets of the same query can be compared.");
         // Tables only (grouped results PR 16): a pivot's aggregate would be ranked ahead of its group column as the key, and
-        // a plan set or another comparison has no rows of its own to align.
-        if (left.Kind != "rows" || right.Kind != "rows")
+        // a plan set, live table or another comparison has no rows of its own to align.
+        if (left.Kind != "rows" || right.Kind != "rows" || left.Budget.Live is not null || right.Budget.Live is not null)
             throw new RequestException("INVALID_PARAMS", NotTablesSentence);
+        if (left.Budget.Baseline is not null && right.Budget.Baseline is not null)
+            throw new RequestException("INVALID_PARAMS", "At least one compared result must belong to a query tab.");
+        var owner = args.Owner is { } ownerId
+            ? (ownerId == args.Left ? left : right)
+            : (right.Budget.Baseline is not null ? left : right);
+        if (owner.Budget.Baseline is not null)
+            throw new RequestException("INVALID_PARAMS", "A pinned baseline cannot own a comparison.");
+        var targetBudget = owner.Budget;
         if (!left.IsComplete || !right.IsComplete) throw new RequestException("RESULT_OPEN", "Compare the results after they finish loading.");
-        if (left.Budget.Executing) throw new RequestException("BUSY", "Compare the results after the query finishes executing.");
+        if (left.Budget.Executing || right.Budget.Executing) throw new RequestException("BUSY", "Compare the results after the query finishes executing.");
         // The one-row layout's data and previous-value columns and suffix fit a page's columns (D12): the renderer asks for
         // two rows itself past that, so there is no silent fallback here.
         if (entry && ResultDiffer.Pairs(left.Columns, right.Columns, left.Wires, right.Wires).Length > UnifiedDiff.MaxEntryPairs)
             throw new RequestException("INVALID_PARAMS", "These results share more than " + UnifiedDiff.MaxEntryPairs.ToString("N0", CultureInfo.InvariantCulture) + " columns, too many to show one row per entry.");
-        ThrowIfStopped(left.Budget);
+        ThrowIfStopped(targetBudget);
         // A replace (D14): the old comparison of the same two results, either way round, lends its whole charge as an
-        // allowance on the query's limit, so old and new fit together until the renderer releases the old.
-        var hold = args.Replaces is { } replacedId ? Allowance(replacedId, left, args) : null;
-        try { return await DiffWritten(args, context, token, entry, match, left, right, hold); }
+        // allowance on the target query's limit, so old and new fit together until the renderer releases the old.
+        var hold = args.Replaces is { } replacedId ? Allowance(replacedId, targetBudget, args) : null;
+        try { return await DiffWritten(args, context, token, entry, match, left, right, owner, targetBudget, hold); }
         catch
         {
             hold?.Dispose();
@@ -3289,15 +3300,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         }
     }
 
-    /// <summary>The allowance a replace runs under: <paramref name="replacedId"/> must be a comparison of the same query and
-    /// the same two inputs (in either order, so a swap can replace).</summary>
-    private AllowanceHold Allowance(uint replacedId, ResultSetBuffer left, ResultsDiffArgs args)
+    /// <summary>The allowance a replace runs under: <paramref name="replacedId"/> must be a comparison of the same owning
+    /// query budget and the same two inputs (in either order, so a swap can replace).</summary>
+    private AllowanceHold Allowance(uint replacedId, QueryBudget targetBudget, ResultsDiffArgs args)
     {
         var replaced = store.Find(replacedId) ?? throw Unavailable(replacedId);
-        if (replaced.Kind != "diff" || !ReferenceEquals(replaced.Budget, left.Budget) || replaced.DiffInputs is not { } inputs
+        if (replaced.Kind != "diff" || !ReferenceEquals(replaced.Budget, targetBudget) || replaced.DiffInputs is not { } inputs
             || !(inputs == (args.Left, args.Right) || inputs == (args.Right, args.Left)))
             throw new RequestException("INVALID_PARAMS", "Only a comparison of the same two results can be replaced.");
-        return store.Allow(left.Budget, replaced) ?? throw Unavailable(replacedId);
+        return store.Allow(targetBudget, replaced) ?? throw Unavailable(replacedId);
     }
 
     internal const string DiffRowsTooLarge = "There is not enough result memory for all rows of the differences. Show changes only, or close other results and try again.";
@@ -3326,12 +3337,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         : new RequestException("TOO_LARGE", tooLarge);
 
     private async Task<ResultsDiffResult> DiffWritten(ResultsDiffArgs args, RequestContext? context, CancellationToken token, bool entry, DiffMatch match, ResultSetBuffer left, ResultSetBuffer right,
-        AllowanceHold? hold)
+        ResultSetBuffer owner, QueryBudget targetBudget, AllowanceHold? hold)
     {
-        using var leftPin = left.Pin();
-        using var rightPin = right.Pin();
-        // Packed results are read fused (ResultDiffer.Compare, UnifiedDiff.Write); only a first result read far from its
-        // pages' order is unpacked, and that inside the comparison.
+        // Pin both buffers in canonical ascending resultId order to eliminate lock-order deadlocks and eviction races.
+        var (first, second) = left.ResultId < right.ResultId ? (left, right) : (right, left);
+        using var firstPin = first.Pin();
+        using var secondPin = second.Pin();
+        // Packed results are read fused (ResultDiffer.Compare, UnifiedDiff.Write); when the first result is read far from
+        // its pages' order it is unpacked in place for same-budget non-baseline sets, or into temporary bodies charged to
+        // targetBudget (released in finally) for pinned baselines and foreign-budget sets.
         var progress = ProgressOf(context);
         var leftPages = left.SealedSnapshot();
         var rightPages = right.SealedSnapshot();
@@ -3339,39 +3353,45 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         foreach (var page in leftPages) leftRows += page.Rows;
         foreach (var page in rightPages) rightRows += page.Rows;
         var working = ResultDiffer.WorkingBytes(leftRows, rightRows);
-        if (!store.TryReserveWork(left.Budget, working))
+        if (!store.TryReserveWork(targetBudget, working))
             throw TooLarge(ResultDiffer.TooLarge);
         // The differing cells are charged a chunk at a time, asking the system's memory load once for every 64 MiB of them.
-        var cells = new WorkSteps(store, left.Budget);
+        var cells = new WorkSteps(store, targetBudget);
+        // Temporary unpacked left bodies when a packed baseline or foreign-budget left side is read far out of page order.
+        using var leftTemp = new TempPages();
         // The change index's reservation until the diff's set takes it over: before writing, then the builder's.
         DiffIndex.Builder? builder = null;
         long indexHeld = 0;
         try
         {
             DiffModel model;
-            try { model = await UntilReleased(work => ResultDiffer.Compare(left, leftPages, right, rightPages, args.Exact, work, cells.TryReserve, match: match), token, progress, left, right); }
+            try { model = await UntilReleased(work => ResultDiffer.Compare(left, leftPages, right, rightPages, args.Exact, work, cells.TryReserve, match: match, workBudget: targetBudget, leftTemp: leftTemp), token, progress, left, right); }
             catch (RequestException error) when (error.Code == "TOO_LARGE")
             {
                 // A room or the first result's unpacking refused may be the machine's memory as much as the budget's.
                 var refusal = cells.LowMemory ? new RequestException("TOO_LARGE", LowMemory) : error.Message == ResultDiffer.TooLarge ? TooLarge(ResultDiffer.TooLarge) : error;
-                throw NotStored(left.Budget, refusal, (left, args.Left), (right, args.Right));
+                throw NotStored(targetBudget, refusal, (left, args.Left), (right, args.Right));
             }
             if (left.IsReleased) throw Unavailable(args.Left);
             if (right.IsReleased) throw Unavailable(args.Right);
+            // UnifiedDiff.Write only reads left for Changed and Removed entries; free temporary left bodies early if none exist.
+            if (leftTemp.Bodies is not null && !Array.Exists(model.Entries, e => e.Kind is DiffKind.Changed or DiffKind.Removed)) leftTemp.Dispose();
             const string tooLarge = "There is not enough result memory to show the differences. Close other results and try again.";
             // A refusal of what grows with the rows stored: DIFF_ROWS_TOO_LARGE for All rows, whose Changes only may fit.
             RequestException RowsRefused(bool systemMemory = false) =>
-                NotStored(left.Budget, DiffRefusal(args.Context, true, systemMemory || store.IsSystemMemoryLow(), tooLarge), (left, args.Left), (right, args.Right));
+                NotStored(targetBudget, DiffRefusal(args.Context, true, systemMemory || store.IsSystemMemoryLow(), tooLarge), (left, args.Left), (right, args.Right));
             // The change index is reserved before any row is written, so the rows never take its room; refused, the diff is
             // refused whole, as its rows are.
             var storedRows = UnifiedDiff.StoredRows(model, args.Context, entry);
             if (storedRows > Array.MaxLength) throw new RequestException("TOO_LARGE", "These results have too many rows to compare.");
             var indexBytes = DiffIndex.BytesFor(storedRows, model.Possible.Count);
-            if (!store.TryReserveWork(left.Budget, indexBytes)) throw RowsRefused();
+            if (!store.TryReserveWork(targetBudget, indexBytes)) throw RowsRefused();
             indexHeld = indexBytes;
-            var set = store.Open(left.Budget, right.Index, right.BatchNumber, right.Iteration, "diff", UnifiedDiff.Columns(left, right, model, entry), UnifiedDiff.Wires(left, right, model, entry),
+            // Same-budget diffs preserve main's convention of opening under right's index/batch/iteration; cross-budget diffs use owner's.
+            var meta = ReferenceEquals(left.Budget, right.Budget) ? right : owner;
+            var set = store.Open(targetBudget, meta.Index, meta.BatchNumber, meta.Iteration, "diff", UnifiedDiff.Columns(left, right, model, entry), UnifiedDiff.Wires(left, right, model, entry),
                 lengths: UnifiedDiff.Lengths(left, right, model, entry), derived: true)
-                ?? throw NotStored(left.Budget, tooLarge, (left, args.Left), (right, args.Right));
+                ?? throw NotStored(targetBudget, tooLarge, (left, args.Left), (right, args.Right));
             set.DiffInputs = (args.Left, args.Right);
             void Release()
             {
@@ -3382,10 +3402,10 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 progress?.Phase("write", 0.98);
                 long trailing;
                 // A cut row's list of changed pairs (the one-row layout) is charged as it is written, with the index.
-                builder = new DiffIndex.Builder((int)storedRows, model.Possible.Count, indexBytes, model.Pairs.Length, bytes => store.TryReserveWork(left.Budget, bytes));
+                builder = new DiffIndex.Builder((int)storedRows, model.Possible.Count, indexBytes, model.Pairs.Length, bytes => store.TryReserveWork(targetBudget, bytes));
                 indexHeld = 0;
-                try { trailing = await UntilReleased(work => UnifiedDiff.Write(set, left, leftPages, right, rightPages, model, args.Context, work, tooLarge, index: builder, oneRow: entry), token, progress, left, right); }
-                catch (RequestException error) when (error.Code == "TOO_LARGE") { throw NotStored(left.Budget, TooLarge(tooLarge), (left, args.Left), (right, args.Right)); }
+                try { trailing = await UntilReleased(work => UnifiedDiff.Write(set, left, leftPages, right, rightPages, model, args.Context, work, tooLarge, index: builder, oneRow: entry, leftBodies: leftTemp.Bodies), token, progress, left, right); }
+                catch (RequestException error) when (error.Code == "TOO_LARGE") { throw NotStored(targetBudget, TooLarge(tooLarge), (left, args.Left), (right, args.Right)); }
                 // A diff is never kept in part: its counts would describe rows it does not show. The writer counts each row
                 // before trying to store it and stops at the first one refused: by the budget, by low system memory at a
                 // seal, or for a cut row's list.
@@ -3418,7 +3438,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 throw;
             }
         }
-        finally { store.Return(left.Budget, working + cells.Held + indexHeld + (builder?.Bytes ?? 0)); }
+        finally { store.Return(targetBudget, working + cells.Held + indexHeld + (builder?.Bytes ?? 0)); }
     }
 
     /// <summary>results.diffSeek: the next or previous change unit from a position of a comparison (stored rows, or a view's
@@ -3494,7 +3514,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var set = Stored(store.Find(args.ResultId) ?? throw Unavailable(args.ResultId));
         // Only a query's own rows (a group's Table): a pivot's figures, a diff's or a live table's columns are not data to
         // summarise, and a pivot is never made of a pivot.
-        if (set.Kind is not ("rows" or "combined")) throw new RequestException("INVALID_PARAMS", "Only a query's results can be pivoted.");
+        if (set.Kind is not ("rows" or "combined") || set.Budget.Baseline is not null || set.Budget.Live is not null)
+            throw new RequestException("INVALID_PARAMS", "Only a query's results can be pivoted.");
         var spec = PivotSpecOf(args, set);
         if (!set.IsComplete) throw new RequestException("RESULT_OPEN", "Pivot the results after they finish loading.");
         if (set.Budget.Executing) throw new RequestException("BUSY", "Pivot the results after the query finishes executing.");
@@ -3854,6 +3875,51 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // follows only those, so an answer overtaken by a newer event cannot show stale usage.
         if (closed > 0) ReportMemory();
         return new ResultsCloseResult(closed, store.UsedBytes);
+    }
+
+    private ResultsPinBaselineResult PinBaseline(ResultsPinBaselineArgs args, RequestContext? context = null)
+    {
+        if (args.ResultId == 0 || args.Generation <= 0)
+            throw new RequestException("INVALID_PARAMS", "A result ID and generation are required.");
+        var source = Stored(store.Find(args.ResultId) ?? throw Unavailable(args.ResultId));
+        var baseline = store.PinBaseline(source, out var info, args.Label);
+        void Release()
+        {
+            if (store.UnpinBaseline(baseline.ResultId))
+            {
+                visibility.Forget([baseline.ResultId]);
+                lock (memoryGate) detailPending = true;
+                ReportMemory();
+            }
+        }
+        if (context is not null) context.Unsent = context.Dropped = Release;
+        lock (memoryGate) detailPending = true;
+        ReportMemory();
+        return new ResultsPinBaselineResult(baseline.Describe(), info.Label, info.CreatedAt, info.SourceResultId, store.BaselineUsedBytes, store.BaselineBytes);
+    }
+
+    private ResultsUnpinBaselineResult UnpinBaseline(ResultsUnpinBaselineArgs args)
+    {
+        if (args.ResultId == 0 || args.Generation <= 0)
+            throw new RequestException("INVALID_PARAMS", "A result ID and generation are required.");
+        var unpinned = store.UnpinBaseline(args.ResultId);
+        if (unpinned)
+        {
+            visibility.Forget([args.ResultId]);
+            lock (memoryGate) detailPending = true;
+            ReportMemory();
+        }
+        return new ResultsUnpinBaselineResult(unpinned, store.UsedBytes, store.BaselineUsedBytes, store.BaselineBytes);
+    }
+
+    private ResultsRenameBaselineResult RenameBaseline(ResultsRenameBaselineArgs args)
+    {
+        if (args.ResultId == 0 || args.Generation <= 0 || string.IsNullOrWhiteSpace(args.Label))
+            throw new RequestException("INVALID_PARAMS", "A baseline ID, generation and label are required.");
+        var info = store.RenameBaseline(args.ResultId, args.Label);
+        lock (memoryGate) detailPending = true;
+        ReportMemory();
+        return new ResultsRenameBaselineResult(info.ResultId, info.Label);
     }
 
     /// <summary>Which results' grids are shown in any window (the whole set, replacing the last): bookkeeping only, for a

@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { enlargeOutput, sizeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, fitsAcross, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
+  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
   resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -335,6 +335,39 @@ try {
   await page.keyboard.press('Escape')
   await expect(comparePicker).toHaveCount(0)
   console.log('Grouped results checks: named results show their names on their tabs (a long one cut short, its whole name in the tooltip), unnamed ones their numbers, and two of one name are told apart by number in Go to Result and the Compare picker.')
+
+  // 6c. Pinned Baselines end-to-end (QOL-12): main ownership gate refuses unowned resultId with RESULT_UNAVAILABLE;
+  // pinning a result survives re-execution, compares against the new run, and unpins cleanly from the Memory popover.
+  await run('-- varia-fake: sets=N1*5 names=BeforeRun')
+  const unownedPin = await page.evaluate(() => window.varia.pinBaseline({ generation: 1, resultId: 999999, label: 'Invalid' }))
+  expect(unownedPin).toMatchObject({ ok: false, code: 'RESULT_UNAVAILABLE' })
+  await gridCell(namedResultGrid(page, 'BeforeRun', 1), 0, 0).click({ button: 'right' })
+  await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'Pin as Baseline…', exact: true }).click()
+  const pinDialog = page.getByRole('dialog', { name: 'Pin as Baseline', exact: true })
+  await expect(pinDialog).toBeVisible()
+  await pinDialog.getByRole('textbox', { name: 'Baseline name', exact: true }).fill('Smoke Baseline')
+  await pinDialog.getByRole('button', { name: 'Pin Baseline', exact: true }).click()
+  await expect(pinDialog).toHaveCount(0)
+  // Re-run with a different row count so the source result is released; the pinned baseline must survive.
+  await run('-- varia-fake: sets=N1*7 names=AfterRun')
+  await gridCell(namedResultGrid(page, 'AfterRun', 1), 0, 0).click({ button: 'right' })
+  await page.getByRole('menu', { name: 'Query output', exact: true }).getByRole('menuitem', { name: 'Compare…', exact: true }).click()
+  await expect(comparePicker).toBeVisible()
+  await expect(comparePicker).toContainText('Pinned Baselines (1)')
+  await expect(comparePicker.getByRole('radio', { name: /Smoke Baseline/ })).toBeChecked()
+  await comparePicker.getByRole('button', { name: 'Compare', exact: true }).click()
+  await expect(comparePicker).toHaveCount(0)
+  await expect(resultTab(page, 'Differences: Smoke Baseline → AfterRun')).toHaveAttribute('aria-selected', 'true')
+  // Open the Memory popover, verify Smoke Baseline is listed, and release it from there.
+  await memoryIndicator(page).click()
+  const memRegion = memoryBreakdown(page)
+  await expect(memRegion).toBeVisible()
+  const baselineList = memRegion.getByRole('list', { name: 'Pinned baselines', exact: true })
+  await expect(baselineList).toContainText('Smoke Baseline')
+  await memRegion.getByRole('button', { name: 'Release baseline Smoke Baseline', exact: true }).click()
+  await expect(baselineList).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  console.log('Grouped results checks: main ownership gate refuses unowned pinBaseline with RESULT_UNAVAILABLE; pinning survives re-run, compares against the new run, and unpins cleanly from the Memory popover.')
 
   // 7. The Messages strip opens by itself beside the two rows of tabs when an error arrives and the pane has room.
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)
