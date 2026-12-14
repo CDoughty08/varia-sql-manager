@@ -261,6 +261,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       readonly silentNoChange?: boolean
       readonly skipLintOnly?: boolean
       readonly skipRewriteConfirm?: boolean
+      readonly abortIfSelectionNonEmpty?: boolean
     }
   ): Promise<boolean> {
     if (!this.api.formatSql) {
@@ -277,6 +278,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       || model.isDisposed()
       || (target !== undefined && target.getModel() !== model)
       || model.getAlternativeVersionId() !== versionBefore
+      || Boolean(opts.abortIfSelectionNonEmpty && target && !(target.getSelection()?.isEmpty() ?? true))
 
     const resolution = await this.resolveForDocument(model, doc)
     if (isStale()) return false
@@ -543,7 +545,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       sourceLabel: 'varia.formatOnExecute',
       silentNoChange: true,
       skipLintOnly: true,
-      skipRewriteConfirm: true
+      skipRewriteConfirm: true,
+      abortIfSelectionNonEmpty: !range
     }).catch(() => false)
   }
 

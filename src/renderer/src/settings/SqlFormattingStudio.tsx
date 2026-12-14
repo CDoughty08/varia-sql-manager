@@ -77,9 +77,22 @@ const commaOverrideChoices = [
 export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudioProps) {
   const workbench = useOptionalWorkbench()
   const activeDoc = workbench?.documents?.active
-  const activeSqlDoc = activeDoc && !activeDoc.kind && !(activeDoc.multiMode === 'cross' && activeDoc.crossView === 'file')
-    ? activeDoc
-    : undefined
+  const activeModel = useMemo(() => {
+    try {
+      if (!activeDoc || !workbench?.documents) return undefined
+      return workbench.documents.activeModel?.(activeDoc.id) ?? workbench.documents.getModel(activeDoc.id)
+    } catch {
+      return undefined
+    }
+  }, [activeDoc, workbench])
+  const activeSqlDoc = useMemo(() => {
+    if (!activeDoc || activeDoc.kind || (activeDoc.multiMode === 'cross' && activeDoc.crossView === 'file')) return undefined
+    if (activeModel) {
+      const lang = activeModel.getLanguageId()
+      if (lang !== 'sql' && lang !== googleSqlLanguageId) return undefined
+    }
+    return activeDoc
+  }, [activeDoc, activeModel])
   const activeConnection = activeDoc?.connectionId ? workbench?.connections?.get(activeDoc.connectionId) : undefined
   const activeConnectionKey = activeConnection
     ? (activeConnection.providerId === 'bigquery' ? `bq:${activeConnection.server}` : `sql:${activeConnection.server}`)
@@ -87,18 +100,17 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const activeConnectionLabel = activeConnection ? activeConnection.server : null
   const activeEditorDialect: SqlFormatDialect = useMemo(() => {
     try {
-      const model = activeSqlDoc ? workbench?.documents?.getModel(activeSqlDoc.id) : undefined
-      if (model?.getLanguageId() === googleSqlLanguageId) return 'bigquery'
+      if (activeSqlDoc && activeModel?.getLanguageId() === googleSqlLanguageId) return 'bigquery'
     } catch { /* ignore */ }
     return activeConnection?.providerId === 'bigquery' ? 'bigquery' : 'tsql'
-  }, [activeSqlDoc, activeConnection?.providerId, workbench])
+  }, [activeSqlDoc, activeModel, activeConnection?.providerId])
   const currentEditorSql = useMemo(() => {
     try {
-      return activeSqlDoc ? workbench?.documents?.getModel(activeSqlDoc.id)?.getValue() : undefined
+      return activeSqlDoc ? activeModel?.getValue() : undefined
     } catch {
       return undefined
     }
-  }, [activeSqlDoc, workbench])
+  }, [activeSqlDoc, activeModel])
 
   const [profilesState, setProfilesState] = useState<SqlFormatProfilesState>({
     builtInProfiles: BUILT_IN_FORMAT_PROFILES,
@@ -487,9 +499,9 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
   const handleApplyToEditor = useCallback((formattedSql: string) => {
     if (!activeSqlDoc || !workbench?.documents) return
-    const activeModel = workbench.documents.getModel(activeSqlDoc.id)
+    const targetModel = workbench.documents.activeModel?.(activeSqlDoc.id) ?? workbench.documents.getModel(activeSqlDoc.id)
     const editor = workbench.documents.editorOf?.(activeSqlDoc.id) ?? workbench.documents.boundEditor
-    if (!editor || !activeModel || activeModel.isDisposed() || editor.getModel() !== activeModel) {
+    if (!editor || !targetModel || targetModel.isDisposed() || editor.getModel() !== targetModel) {
       setStatusMessage('Active editor is no longer available for apply.')
       return
     }
@@ -497,13 +509,13 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
       setStatusMessage('Cannot apply formatting to a read-only editor.')
       return
     }
-    if (currentEditorSql !== undefined && activeModel.getValue() !== currentEditorSql) {
+    if (currentEditorSql !== undefined && targetModel.getValue() !== currentEditorSql) {
       setStatusMessage('Active editor changed since preview was captured. Re-open Options to apply.')
       return
     }
     const selections = clampSelectionsToText(editor.getSelections(), formattedSql)
     applyTextOp(editor, 'varia.formatStudioApply', {
-      edits: [{ range: activeModel.getFullModelRange(), text: formattedSql }],
+      edits: [{ range: targetModel.getFullModelRange(), text: formattedSql }],
       selections
     })
     setStatusMessage('Applied formatted SQL to the active editor.')

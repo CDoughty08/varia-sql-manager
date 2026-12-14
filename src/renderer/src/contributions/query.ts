@@ -32,6 +32,44 @@ export function databaseItems(databases: readonly DatabaseInfo[], datasets = fal
 }
 export const noDefaultDataset = '<no default dataset>'
 
+/**
+ * Scans forward from `(startLine, startColumn)` (1-based) past any leading semicolons and whitespace
+ * (e.g. a `;` inserted before `;WITH` during formatting) so re-resolution lands on the first code token
+ * of the formatted statement rather than on a leading `;` that could resolve to a preceding statement (C-R3-1).
+ */
+export function advancePastLeadingSemicolonsAndWhitespace(
+  sql: string,
+  startLine: number,
+  startColumn: number
+): { readonly line: number; readonly column: number } {
+  const lines = sql.split(/\r\n|\r|\n/)
+  let lineIdx = Math.max(0, startLine - 1)
+  let colIdx = Math.max(0, startColumn - 1)
+  while (lineIdx < lines.length) {
+    const lineText = lines[lineIdx]
+    while (colIdx < lineText.length) {
+      const ch = lineText[colIdx]
+      if (ch === ';' || ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v') {
+        colIdx++
+        continue
+      }
+      return { line: lineIdx + 1, column: colIdx + 1 }
+    }
+    lineIdx++
+    colIdx = 0
+  }
+  return { line: startLine, column: startColumn }
+}
+
+/** Verifies that a re-resolved statement start never moved earlier than the original statement start (C-R3-1). */
+export function isMonotonicStatementStart(
+  next: { readonly startLine: number; readonly startColumn: number },
+  prev: { readonly startLine: number; readonly startColumn: number }
+): boolean {
+  return next.startLine > prev.startLine
+    || (next.startLine === prev.startLine && next.startColumn >= prev.startColumn)
+}
+
 export function queryContribution(
   { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, safetyPrompts, notifications, bigQueryCost, statementPreview, sqlFormatting }:
     Pick<Workbench, 'commands' | 'queries' | 'documents' | 'connections' | 'targets' | 'quickInput' | 'events' | 'backend'>
@@ -161,43 +199,93 @@ export function queryContribution(
           })
           return
         }
-        // Format ONLY the resolved statement's range so lines above startLine never shift into a preceding statement (C-R2-1).
+        // Format ONLY the resolved statement's range so lines above startLine never shift into a preceding statement (C-R2-1, C-R3-1, H-R3-1).
         if (sqlFormatting && settings?.getSnapshot().values['textEditor.sqlFormatting.formatOnExecute'] && resolved.primaryRange) {
           const model = documents.getModel(tab.id)
           const editor = documents.editorOf?.(tab.id)
           const r = resolved.primaryRange
+          const staleMessage = 'Execute Current Statement was cancelled because the query, target or statement settings changed. Review the query and run it again.'
+          const targetSnap = {
+            connectionId: tab.connectionId,
+            database: tab.database,
+            targetId: tab.targetId,
+            activeId: documents.getSnapshot().activeId
+          }
+          const targetUnchanged = (latest: typeof tab | undefined): latest is NonNullable<typeof tab> =>
+            !!latest
+            && executesAttached(tab.id)
+            && latest.connectionId === targetSnap.connectionId
+            && latest.database === targetSnap.database
+            && latest.targetId === targetSnap.targetId
+            && documents.getSnapshot().activeId === targetSnap.activeId
+
           const formatted = await sqlFormatting.maybeFormatOnExecute(tab, model, editor, {
             startLineNumber: r.startLine,
             startColumn: r.startColumn,
             endLineNumber: r.endLine,
             endColumn: r.endColumn
           })
-          if (!executesAttached(tab.id)) return
-          if (formatted && model && !model.isDisposed()) {
-            // Re-resolve at the invariant statement start `(r.startLine, r.startColumn)` so we execute the newly formatted SQL.
+          if ((documents.get(tab.id) && queries.executionVersion(tab.id) !== version) || choice.status() === 'superseded') return
+          const latestTab = documents.get(tab.id)
+          if (!targetUnchanged(latestTab)) {
+            notifications?.notify({ severity: 'info', message: staleMessage })
+            return
+          }
+          if (!formatted) {
+            if (choice.status() !== 'current') {
+              notifications?.notify({ severity: 'info', message: staleMessage })
+              return
+            }
+          } else {
+            if (!model || model.isDisposed()) {
+              notifications?.notify({ severity: 'info', message: staleMessage })
+              return
+            }
+            const postFormatVersion = model.getVersionId?.() ?? model.getAlternativeVersionId()
+            const probe = advancePastLeadingSemicolonsAndWhitespace(model.getValue(), r.startLine, r.startColumn)
+            let nextResolved: typeof resolved | undefined
             if (api.resolveStatement) {
               const refreshed = await api.resolveStatement({
                 sql: model.getValue(),
-                line: r.startLine,
-                column: r.startColumn,
-                dialect: documentProvider(tab) === 'bigquery' ? 'bigquery' : 'sqlserver',
+                line: probe.line,
+                column: probe.column,
+                dialect: documentProvider(latestTab) === 'bigquery' ? 'bigquery' : 'sqlserver',
                 includeBatchSetPreamble: settings.getSnapshot().values['queryExecution.statementAtCaret.includeBatchSetPreamble'] ?? true
               })
-              if (!executesAttached(tab.id)) return
+              if (documents.get(tab.id) && queries.executionVersion(tab.id) !== version) return
+              const postTab = documents.get(tab.id)
+              if (!targetUnchanged(postTab) || model.isDisposed() || (model.getVersionId?.() ?? model.getAlternativeVersionId()) !== postFormatVersion) {
+                notifications?.notify({ severity: 'info', message: staleMessage })
+                return
+              }
               if (refreshed.ok && refreshed.value.primaryRange && !refreshed.value.fallbackToBatch) {
-                resolved = refreshed.value
+                nextResolved = refreshed.value
               }
             } else {
-              // Anchor caret at the invariant statement start before re-resolving via statementPreview.
               if (editor && editor.getModel() === model) {
-                editor.setPosition?.({ lineNumber: r.startLine, column: r.startColumn })
+                editor.setPosition?.({ lineNumber: probe.line, column: probe.column })
               }
               const retry = await statementPreview.resolveForExecution(tab.id)
-              if (!executesAttached(tab.id)) return
-              if (retry.kind === 'statement' && !retry.resolved.fallbackToBatch) {
-                resolved = retry.resolved
+              if (retry.kind === 'cancelled' || (documents.get(tab.id) && queries.executionVersion(tab.id) !== version)) return
+              const retryStatus = retry.kind === 'statement' || retry.kind === 'selection' ? retry.status() : undefined
+              if (retryStatus === 'superseded') return
+              const postTab = documents.get(tab.id)
+              if (retry.kind === 'stale' || retryStatus === 'stale' || !targetUnchanged(postTab) || model.isDisposed() || (model.getVersionId?.() ?? model.getAlternativeVersionId()) !== postFormatVersion) {
+                notifications?.notify({ severity: 'info', message: staleMessage })
+                return
+              }
+              if (retry.kind === 'statement' && retry.resolved.primaryRange && !retry.resolved.fallbackToBatch) {
+                nextResolved = retry.resolved
               }
             }
+            if (!nextResolved?.primaryRange || !isMonotonicStatementStart(nextResolved.primaryRange, r)) {
+              notifications?.notify({
+                severity: 'warning',
+                message: 'Execute Current Statement was cancelled after formatting because the statement boundary could not be verified safely. Review the query and run it again.'
+              })
+              return
+            }
+            resolved = nextResolved
           }
         }
         statementPreview.flashExecuted(tab.id, resolved)

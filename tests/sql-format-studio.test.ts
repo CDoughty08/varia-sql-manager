@@ -37,7 +37,12 @@ import {
 import SqlFormattingPreview from '../src/renderer/src/settings/SqlFormattingPreview'
 import SqlFormattingStudio from '../src/renderer/src/settings/SqlFormattingStudio'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
-import { queryContribution } from '../src/renderer/src/contributions/query'
+import {
+  advancePastLeadingSemicolonsAndWhitespace,
+  isMonotonicStatementStart,
+  queryContribution
+} from '../src/renderer/src/contributions/query'
+import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { QueryDocument } from '../src/renderer/src/documents'
 import type { editor } from 'monaco-editor'
@@ -385,6 +390,7 @@ function createFakeModel(initial: string, languageId = 'sql') {
   const model = {
     getValue: () => value,
     setValue: (next: string) => { value = next; version += 1 },
+    getVersionId: () => version,
     getAlternativeVersionId: () => version,
     isDisposed: () => disposed,
     dispose: () => { disposed = true },
@@ -414,15 +420,16 @@ function createFakeCodeEditor(
   })
   const pushUndoStop = vi.fn()
   const setSelections = vi.fn()
+  let currentSelection = opts.selection
+    ? { ...opts.selection, isEmpty: () => opts.selection!.startLineNumber === opts.selection!.endLineNumber && opts.selection!.startColumn === opts.selection!.endColumn }
+    : { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1, isEmpty: () => true }
   const ed = {
     getModel: () => currentModel,
     setModel: (next: editor.ITextModel | null) => { currentModel = next },
     getRawOptions: () => ({ readOnly: opts.readOnly ?? false }),
     getOption: (id: number) => id === 94 ? (opts.optionReadOnly ?? false) : undefined,
     getPosition: () => ({ lineNumber: 1, column: 1 }),
-    getSelection: () => opts.selection
-      ? { ...opts.selection, isEmpty: () => opts.selection!.startLineNumber === opts.selection!.endLineNumber && opts.selection!.startColumn === opts.selection!.endColumn }
-      : { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1, isEmpty: () => true },
+    getSelection: () => currentSelection,
     getSelections: () => [{ selectionStartLineNumber: 5, selectionStartColumn: 40, positionLineNumber: 5, positionColumn: 40 }],
     executeEdits,
     pushUndoStop,
@@ -432,6 +439,9 @@ function createFakeCodeEditor(
   return {
     editor: ed as unknown as editor.IStandaloneCodeEditor,
     setModel: (next: editor.ITextModel | null) => { currentModel = next },
+    setSelection: (sel: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }) => {
+      currentSelection = { ...sel, isEmpty: () => sel.startLineNumber === sel.endLineNumber && sel.startColumn === sel.endColumn }
+    },
     executeEdits,
     setSelections,
     triggerPaste: (range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }) => pasteListener?.({ range })
@@ -897,7 +907,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       flashExecuted: vi.fn(),
       resolveForExecution: vi.fn(async () => ({
         kind: 'statement' as const,
-        status: () => 'ready' as const,
+        status: () => 'current' as const,
         resolved: {
           dialect: 'sqlserver' as const,
           effectiveSql: 'select * from dbo.Orders;',
@@ -966,7 +976,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     formatSpy.mockClear()
     statementPreview.resolveForExecution.mockResolvedValueOnce({
       kind: 'selection' as const,
-      status: () => 'ready' as const
+      status: () => 'current' as const
     } as never)
     await handlers.get('query.executeStatementAtCaret')!()
     expect(formatSpy).not.toHaveBeenCalled()
@@ -1113,12 +1123,22 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       const showAllBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.startsWith('Show All')) as HTMLButtonElement
       await act(async () => { showAllBtn.click() })
 
-      // 1. M-R2-2: Focus and blur kwCaseOverrides on built-in 'varia-calm' without edits -> MUST NOT call saveProfile or auto-clone!
+      // 1. M-R2-2 & L-R3-1: Focus and blur kwCaseOverrides on built-in 'varia-calm' via real focus/blur (React onBlur) -> MUST NOT auto-clone!
       const kwInput = host.querySelector('[data-rule="kwCaseOverrides"] input') as HTMLInputElement
       expect(kwInput).toBeTruthy()
       await act(async () => {
         kwInput.focus()
-        kwInput.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+        kwInput.blur()
+      })
+      await act(async () => { await Promise.resolve() })
+      expect(saveProfileSpy).not.toHaveBeenCalled()
+
+      // Whitespace-only edit + blur still parses to {} (unchanged) -> MUST NOT invoke saveProfileSpy!
+      await act(async () => {
+        kwInput.focus()
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(kwInput, '   ')
+        kwInput.dispatchEvent(new Event('input', { bubbles: true }))
+        kwInput.blur()
       })
       await act(async () => { await Promise.resolve() })
       expect(saveProfileSpy).not.toHaveBeenCalled()
@@ -1132,6 +1152,17 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
         })
       }
       expect(formEnterSpy).not.toHaveBeenCalled()
+
+      // 3. L-R3-1 companion assertion: typing a real override (`as=lower`) and blurring DOES invoke saveProfileSpy!
+      await act(async () => {
+        kwInput.focus()
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(kwInput, 'as=lower')
+        kwInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await act(async () => { kwInput.blur() })
+      await act(async () => { await Promise.resolve() })
+      expect(saveProfileSpy).toHaveBeenCalledTimes(1)
+      expect(saveProfileSpy.mock.calls[0][0].overrides.kwCaseOverrides).toEqual({ as: 'lower' })
     } finally {
       await act(async () => { root.unmount() })
       host.remove()
@@ -1179,5 +1210,374 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
     await new Promise(r => setTimeout(r, 10))
     expect(formatSpy).not.toHaveBeenCalled()
     b3.dispose()
+  })
+
+  it('C-R3-1 & H-R3-1: executeStatementAtCaret skips leading ; on ;WITH, enforces monotonic-start, and guards staleness/target-identity across awaits', async () => {
+    expect(advancePastLeadingSemicolonsAndWhitespace('DELETE FROM dbo.T;\n;WITH cte AS (SELECT 1)\nSELECT * FROM cte;', 2, 1))
+      .toEqual({ line: 2, column: 2 })
+    expect(isMonotonicStatementStart({ startLine: 2, startColumn: 2 }, { startLine: 2, startColumn: 1 })).toBe(true)
+    expect(isMonotonicStatementStart({ startLine: 1, startColumn: 1 }, { startLine: 2, startColumn: 1 })).toBe(false)
+
+    const initialSql = 'DELETE FROM dbo.Orders WHERE OrderId = 1;\nWITH cte AS (SELECT 1 AS a)\nSELECT * FROM cte'
+    const formattedWithSemi = 'DELETE FROM dbo.Orders WHERE OrderId = 1;\n;WITH cte AS (\n    SELECT 1 AS a\n)\nSELECT *\nFROM cte;'
+    const m = createFakeModel(initialSql)
+    const ed = createFakeCodeEditor(m.model)
+    const notifications = { notify: vi.fn() }
+    const executedCalls: unknown[][] = []
+    let tab: QueryDocument = { id: 'tab-cte', name: 'Cte.sql', dirty: false, savedVersionId: null, database: 'master', connectionId: 'conn-1', targetId: 't-1' }
+    let activeTabId = tab.id
+    let currentChoiceStatus: 'current' | 'stale' | 'superseded' = 'current'
+    let holdFormat = false
+    let formatCalledResolve: (() => void) | undefined
+    let formatDeferred: ((res: { ok: true; value: FormatSqlResult }) => void) | undefined
+    let holdResolve = false
+    let resolveCalledResolve: (() => void) | undefined
+    let resolveDeferred: ((res: { ok: true; value: unknown }) => void) | undefined
+
+    const formatSql = vi.fn(() => {
+      if (holdFormat) {
+        return new Promise<{ ok: true; value: FormatSqlResult }>(r => {
+          formatDeferred = r
+          formatCalledResolve?.()
+        })
+      }
+      return Promise.resolve({ ok: true as const, value: makeFormatResult(formattedWithSemi) })
+    })
+    const settings = makeSettings({ 'textEditor.sqlFormatting.formatOnExecute': true })
+    const sqlFormatting = new SqlFormattingService({ formatSql }, settings)
+
+    // StatementScopeResolver-faithful mock: column 1 on `;WITH` sits on `;` so it resolves BACKWARDS to Line 1 DELETE!
+    const resolveStatement = vi.fn(async (req: { sql: string; line: number; column: number }) => {
+      if (holdResolve) {
+        return new Promise(r => {
+          resolveDeferred = r
+          resolveCalledResolve?.()
+        }) as Promise<{ ok: true; value: unknown }>
+      }
+      const lines = req.sql.split('\n')
+      const ch = lines[req.line - 1]?.[req.column - 1]
+      if (req.line === 2 && ch === ';') {
+        return {
+          ok: true as const,
+          value: {
+            dialect: 'sqlserver' as const,
+            effectiveSql: lines[0],
+            summary: 'L1 DELETE',
+            fallbackToBatch: false,
+            notes: [],
+            lineMap: [],
+            primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: lines[0].length + 1 }
+          }
+        }
+      }
+      return {
+        ok: true as const,
+        value: {
+          dialect: 'sqlserver' as const,
+          effectiveSql: lines.slice(1).join('\n').replace(/^;/, ''),
+          summary: 'L2-L6 CTE',
+          fallbackToBatch: false,
+          notes: [],
+          lineMap: [],
+          primaryRange: { startLine: 2, startColumn: 2, endLine: lines.length, endColumn: (lines[lines.length - 1]?.length ?? 0) + 1 }
+        }
+      }
+    })
+
+    const handlers = new Map<string, (args?: unknown) => unknown>()
+    const statementPreview = {
+      clear: vi.fn(),
+      flashExecuted: vi.fn(),
+      resolveForExecution: vi.fn(async () => ({
+        kind: 'statement' as const,
+        status: () => currentChoiceStatus,
+        resolved: {
+          dialect: 'sqlserver' as const,
+          effectiveSql: 'WITH cte AS (SELECT 1 AS a)\nSELECT * FROM cte',
+          summary: 'L2-L3 CTE',
+          fallbackToBatch: false,
+          notes: [],
+          lineMap: [],
+          primaryRange: { startLine: 2, startColumn: 1, endLine: 3, endColumn: 18 }
+        }
+      }))
+    }
+    const contrib = queryContribution({
+      commands: { register: (id: string, def: { run: (args?: unknown) => unknown }) => { handlers.set(id, def.run); return { dispose: () => {} } } } as unknown as Workbench['commands'],
+      queries: {
+        isRunning: () => false,
+        canExecute: () => true,
+        executionVersion: () => 1,
+        execute: vi.fn((...args: unknown[]) => { executedCalls.push(args) })
+      } as unknown as Workbench['queries'],
+      documents: {
+        get active() { return tab },
+        get: (id: string) => id === tab.id ? tab : undefined,
+        getModel: (id: string) => id === tab.id ? m.model : undefined,
+        editorOf: (id: string) => id === tab.id ? ed.editor : undefined,
+        getSnapshot: () => ({ documents: [tab], activeId: activeTabId, busy: false })
+      } as unknown as Workbench['documents'],
+      connections: {
+        isLive: () => true,
+        get: () => ({ id: 'conn-1', server: 'srv', providerId: 'sqlserver' }),
+        connectionTargets: { get: () => undefined }
+      } as unknown as Workbench['connections'],
+      targets: {} as unknown as Workbench['targets'],
+      quickInput: {} as unknown as Workbench['quickInput'],
+      events: { emit: vi.fn() } as unknown as Workbench['events'],
+      backend: { getSnapshot: () => ({ state: { status: 'ready' } }) } as unknown as Workbench['backend'],
+      settings: settings as unknown as Workbench['settings'],
+      notifications: notifications as unknown as Workbench['notifications'],
+      statementPreview: statementPreview as unknown as Workbench['statementPreview'],
+      sqlFormatting
+    }, {
+      databases: vi.fn(async () => ({ ok: true as const, value: [] })),
+      resolveStatement: resolveStatement as unknown as NonNullable<Parameters<typeof queryContribution>[1]['resolveStatement']>
+    })
+
+    // 1. ;WITH insertion: probe skips leading `;` -> calls resolveStatement at (2, 2), executes ONLY CTE, NEVER DELETE!
+    await handlers.get('query.executeStatementAtCaret')!()
+    expect(resolveStatement).toHaveBeenCalledWith(expect.objectContaining({ line: 2, column: 2 }))
+    expect(executedCalls).toHaveLength(1)
+    const ranSql = (executedCalls[0][3] as { sql: string }).sql
+    expect(ranSql).toContain('WITH cte AS')
+    expect(ranSql.toLowerCase()).not.toContain('delete')
+
+    // 2. Hard monotonic-start guard: if resolveStatement ever returned a range starting on Line 1, cancel with warning!
+    m.setValue(initialSql)
+    executedCalls.length = 0
+    notifications.notify.mockClear()
+    resolveStatement.mockResolvedValueOnce({
+      ok: true as const,
+      value: {
+        dialect: 'sqlserver' as const,
+        effectiveSql: 'DELETE FROM dbo.Orders WHERE OrderId = 1;',
+        summary: 'L1 DELETE',
+        fallbackToBatch: false,
+        notes: [],
+        lineMap: [],
+        primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 42 }
+      }
+    })
+    await handlers.get('query.executeStatementAtCaret')!()
+    expect(executedCalls).toHaveLength(0)
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'warning' }))
+
+    // 3. H-R3-1: Target database changes while formatOnExecute is in flight -> cancels cleanly, never executes!
+    m.setValue(initialSql)
+    executedCalls.length = 0
+    notifications.notify.mockClear()
+    holdFormat = true
+    const waitFormatCalled = new Promise<void>(r => { formatCalledResolve = r })
+    const runTargetSwap = handlers.get('query.executeStatementAtCaret')!() as Promise<void>
+    await waitFormatCalled
+    tab = { ...tab, database: 'prod_db' }
+    holdFormat = false
+    formatDeferred!({ ok: true, value: makeFormatResult(formattedWithSemi) })
+    await runTargetSwap
+    expect(executedCalls).toHaveLength(0)
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'info' }))
+
+    // 4. H-R3-1: User edits model while post-format resolveStatement is in flight -> cancels cleanly, never executes!
+    m.setValue(initialSql)
+    executedCalls.length = 0
+    notifications.notify.mockClear()
+    holdResolve = true
+    const waitResolveCalled = new Promise<void>(r => { resolveCalledResolve = r })
+    const runPostEdit = handlers.get('query.executeStatementAtCaret')!() as Promise<void>
+    await waitResolveCalled
+    m.setValue('SELECT 999;')
+    holdResolve = false
+    resolveDeferred!({
+      ok: true,
+      value: {
+        dialect: 'sqlserver',
+        effectiveSql: 'WITH cte AS (SELECT 1)',
+        summary: 'L2',
+        fallbackToBatch: false,
+        notes: [],
+        lineMap: [],
+        primaryRange: { startLine: 2, startColumn: 2, endLine: 5, endColumn: 10 }
+      }
+    })
+    await runPostEdit
+    expect(executedCalls).toHaveLength(0)
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'info' }))
+
+    // 5. H-R3-1: When !formatted (no changes), stale choice.status() cancels instead of executing stale SQL!
+    m.setValue(initialSql)
+    executedCalls.length = 0
+    notifications.notify.mockClear()
+    currentChoiceStatus = 'stale'
+    formatSql.mockResolvedValueOnce({ ok: true as const, value: makeFormatResult(initialSql, { changed: false }) })
+    await handlers.get('query.executeStatementAtCaret')!()
+    expect(executedCalls).toHaveLength(0)
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'info' }))
+    contrib.dispose()
+  })
+
+  it('H-R3-2: SqlFormattingPreview disables Apply and Copy synchronously when options change before useEffect settles', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const onApply = vi.fn()
+    let holdNext = false
+    let releaseNext: ((res: { ok: true; value: FormatSqlResult }) => void) | undefined
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn((req: { sql: string }) => {
+        if (holdNext) {
+          return new Promise<{ ok: true; value: FormatSqlResult }>(r => { releaseNext = r })
+        }
+        return Promise.resolve({ ok: true as const, value: makeFormatResult(req.sql.toUpperCase()) })
+      }),
+      writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined }))
+    }
+    try {
+      await act(async () => {
+        root.render(createElement(SqlFormattingPreview, {
+          dialect: 'tsql',
+          onDialectChange: vi.fn(),
+          options: defaultSqlFormatStyleOptions,
+          enabledClasses: defaultEnabledStyleClasses,
+          behavior: sqlFormatBehaviorFromSettings(defaultSettings),
+          baseVersion: 1,
+          profileName: 'Calm Pro',
+          hoveredRule: null,
+          currentEditorSql: 'select 1',
+          onApplyToEditor: onApply
+        }))
+      })
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
+
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy')) as HTMLButtonElement
+      expect(applyBtn.disabled).toBe(false)
+      expect(copyBtn.disabled).toBe(false)
+
+      // Now hold next formatSql and change options.kwCase -> Apply and Copy MUST disable immediately on re-render!
+      holdNext = true
+      await act(async () => {
+        root.render(createElement(SqlFormattingPreview, {
+          dialect: 'tsql',
+          onDialectChange: vi.fn(),
+          options: { ...defaultSqlFormatStyleOptions, kwCase: 'lower' },
+          enabledClasses: defaultEnabledStyleClasses,
+          behavior: sqlFormatBehaviorFromSettings(defaultSettings),
+          baseVersion: 1,
+          profileName: 'Calm Pro',
+          hoveredRule: null,
+          currentEditorSql: 'select 1',
+          onApplyToEditor: onApply
+        }))
+      })
+      expect(applyBtn.disabled).toBe(true)
+      expect(copyBtn.disabled).toBe(true)
+
+      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
+      await act(async () => { releaseNext?.({ ok: true, value: makeFormatResult('select 1;') }); await Promise.resolve() })
+      expect(applyBtn.disabled).toBe(false)
+      expect(copyBtn.disabled).toBe(false)
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('M-R3-1: SqlFormattingStudio uses documents.activeModel for Cross-Engine Split secondary BigQuery panes', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const tsqlModel = createFakeModel('select tsql_only', 'sql')
+    const bqModel = createFakeModel('select bq_secondary_pane', googleSqlLanguageId)
+    const bqEditor = createFakeCodeEditor(bqModel.model)
+    const crossSplitDoc: QueryDocument = {
+      id: 'cross-split-1',
+      name: 'CrossSplit.sql',
+      multiMode: 'cross',
+      crossView: 'split',
+      activePane: 'secondary',
+      dirty: false,
+      savedVersionId: null,
+      database: ''
+    }
+    const fakeWb = {
+      documents: {
+        active: crossSplitDoc,
+        getModel: () => tsqlModel.model,
+        activeModel: () => bqModel.model,
+        editorOf: () => bqEditor.editor
+      },
+      connections: { get: () => undefined }
+    } as unknown as Workbench
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async () => ({ ok: true as const, value: makeFormatResult('SELECT bq_secondary_pane;') })),
+      formattingProfiles: {
+        listState: vi.fn(async () => ({
+          ok: true as const,
+          value: { builtInProfiles: BUILT_IN_FORMAT_PROFILES, customProfiles: [], defaults: defaultScopedDefaults }
+        })),
+        listTrustedFolders: vi.fn(async () => ({ ok: true as const, value: [] })),
+        resolveFolderConfig: vi.fn(async () => ({ ok: true as const, value: null }))
+      }
+    }
+    try {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: fakeWb, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
+      })
+      await act(async () => { await Promise.resolve() })
+      // Active resolution label reflects BigQuery (from activeModel's googleSqlLanguageId, NOT getModel's tsql!)
+      expect(host.querySelector('.sql-fmt-scope-active')?.textContent).toContain('Active (BQ)')
+
+      // Switch preview source to Current Editor SQL and Apply -> edits secondary BigQuery model, NOT primary T-SQL model!
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => { await new Promise(r => setTimeout(r, 180)) })
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply') as HTMLButtonElement
+      expect(applyBtn.disabled).toBe(false)
+      await act(async () => { applyBtn.click() })
+      expect(bqModel.model.getValue()).toBe('SELECT bq_secondary_pane;')
+      expect(tsqlModel.model.getValue()).toBe('select tsql_only')
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('L-R3-2: maybeFormatOnExecute aborts mutation if user selects text while formatSql is in flight', async () => {
+    const m = createFakeModel('select 1;\nselect 2;')
+    const ed = createFakeCodeEditor(m.model)
+    let resolveFmt!: (val: { ok: true; value: FormatSqlResult }) => void
+    let notifyFmtCalled!: () => void
+    const fmtCalled = new Promise<void>(r => { notifyFmtCalled = r })
+    const svc = new SqlFormattingService(
+      {
+        formatSql: vi.fn(() => new Promise<{ ok: true; value: FormatSqlResult }>(r => {
+          resolveFmt = r
+          notifyFmtCalled()
+        }))
+      },
+      makeSettings({ 'textEditor.sqlFormatting.formatOnExecute': true })
+    )
+    const doc: QueryDocument = { id: 'race-sel', name: 'Race.sql', dirty: false, savedVersionId: null, database: 'master' }
+    const p = svc.maybeFormatOnExecute(doc, m.model, ed.editor)
+    await fmtCalled
+    // User drags a selection before formatSql finishes!
+    ed.setSelection({ startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 10 })
+    resolveFmt({ ok: true, value: makeFormatResult('SELECT 1;\nSELECT 2;') })
+    expect(await p).toBe(false)
+    expect(ed.executeEdits).not.toHaveBeenCalled()
+    expect(m.model.getValue()).toBe('select 1;\nselect 2;')
   })
 })

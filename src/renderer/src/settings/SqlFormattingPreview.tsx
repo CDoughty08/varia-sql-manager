@@ -64,6 +64,7 @@ export default function SqlFormattingPreview({
     readonly result: FormatSqlResult
     readonly sourceSql: string
     readonly dialect: SqlFormatDialect
+    readonly requestKey: string
   } | null>(null)
   const [copied, setCopied] = useState(false)
   const [selectedDiffLine, setSelectedDiffLine] = useState<number | null>(null)
@@ -90,6 +91,12 @@ export default function SqlFormattingPreview({
   const effectiveEditorRuler = editorRulerColumn !== undefined && Number.isFinite(editorRulerColumn) && editorRulerColumn >= 40 && editorRulerColumn <= 240
     ? Math.trunc(editorRulerColumn)
     : 100
+
+  // Synchronous request fingerprint so changing rules/source/dialect invalidates stale results before useEffect runs (H-R3-2).
+  const requestKey = useMemo(
+    () => JSON.stringify([sourceSql, dialect, enabledClasses, options, { ...behavior, lintOnlyMode: false }, baseVersion, profileName, effectiveEditorRuler]),
+    [sourceSql, dialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler]
+  )
 
   // Debounced live call to real backend `language.formatSql`.
   useEffect(() => {
@@ -118,7 +125,7 @@ export default function SqlFormattingPreview({
           return
         }
         setBackendStatus('')
-        setResultState({ result: response.value, sourceSql, dialect })
+        setResultState({ result: response.value, sourceSql, dialect, requestKey })
         onResultChange?.(response.value, sourceSql)
       }).catch(() => {
         if (seq !== seqRef.current) return
@@ -130,11 +137,11 @@ export default function SqlFormattingPreview({
       window.clearTimeout(timer)
       seqRef.current += 1
     }
-  }, [sourceSql, dialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler, onResultChange])
+  }, [sourceSql, dialect, enabledClasses, options, behavior, baseVersion, profileName, effectiveEditorRuler, requestKey, onResultChange])
 
-  // Never serve a stale result from another sourceSql or dialect (H-R2-1).
-  const resultMatchesSource = resultState !== null && resultState.sourceSql === sourceSql && resultState.dialect === dialect
-  const matchedResult = resultMatchesSource ? resultState.result : null
+  // Never serve a stale result from another sourceSql, dialect, or rule set (H-R2-1, H-R3-2).
+  const resultMatchesRequest = resultState !== null && resultState.requestKey === requestKey
+  const matchedResult = resultMatchesRequest ? resultState.result : null
   const effectiveOutput = matchedResult && !matchedResult.aborted ? matchedResult.formattedSql : sourceSql
   const report = matchedResult?.report
   const aborted = matchedResult?.aborted === true
@@ -164,12 +171,13 @@ export default function SqlFormattingPreview({
   const canApplyToEditor = sourceMode === 'currentEditor'
     && !loading
     && !backendStatus
-    && resultMatchesSource
+    && resultMatchesRequest
     && !aborted
     && Boolean(currentEditorSql?.trim())
+  const canCopy = resultMatchesRequest && !loading && !backendStatus && !aborted
 
   const handleCopy = useCallback(async () => {
-    if (aborted) return
+    if (!canCopy) return
     try {
       const res = await window.varia?.writeClipboardText(effectiveOutput)
       if (res?.ok) {
@@ -181,7 +189,7 @@ export default function SqlFormattingPreview({
         }, 1500)
       }
     } catch { /* ignore */ }
-  }, [aborted, effectiveOutput])
+  }, [canCopy, effectiveOutput])
 
   const syntaxVars = theme ? {
     '--sql-kw': theme.syntax.keyword.foreground,
@@ -317,8 +325,16 @@ export default function SqlFormattingPreview({
             className="ui-button"
             data-control-variant="secondary"
             data-control-size="dense"
-            disabled={aborted}
-            title={aborted ? 'Copy blocked: verification failed and source was preserved.' : 'Copy formatted SQL'}
+            disabled={!canCopy}
+            title={
+              aborted
+                ? 'Copy blocked: verification failed and source was preserved.'
+                : !resultMatchesRequest || loading
+                  ? 'Waiting for formatted output…'
+                  : backendStatus
+                    ? 'Copy unavailable while formatter backend is unavailable.'
+                    : 'Copy formatted SQL'
+            }
             onClick={() => void handleCopy()}
           >
             <Icon name={copied ? 'check' : 'copy'} />
@@ -338,7 +354,7 @@ export default function SqlFormattingPreview({
                     ? 'Switch preview source to Current Editor SQL to apply'
                     : !currentEditorSql?.trim()
                       ? 'Active editor has no SQL to apply'
-                      : loading || !resultMatchesSource
+                      : loading || !resultMatchesRequest
                         ? 'Waiting for formatted output of current editor SQL…'
                         : backendStatus
                           ? 'Apply unavailable while formatter backend is unavailable.'
