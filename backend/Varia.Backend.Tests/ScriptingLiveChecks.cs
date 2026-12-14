@@ -189,6 +189,7 @@ internal static partial class ScriptingLiveChecks
         }
         finally { ScriptingCulture.Override = null; }
 
+        await ConnectionLimitAsync(check, service.Scripting, client, sysjobs);
         await CancellationAsync(check, service, client, live, json);
         if (Environment.GetEnvironmentVariable("VARIA_TEST_SQL_SCRATCH") != "1")
         {
@@ -205,11 +206,67 @@ internal static partial class ScriptingLiveChecks
         catch (RequestException error) when (error.Code == "CANCELLED") { return true; }
     }
 
+    // Released runs before the job gives up either semaphore. Hold each batch there so the test
+    // observes real overlap without inferring concurrency from the duration of SQL WAITFOR.
+    private static async Task ConnectionLimitAsync(Action<bool, string> check, ScriptingService scripting, Client client, ObjectRefDto table)
+    {
+        var limit = scripting.Options.PerConnection;
+        check(limit > 1 && scripting.Options.Total > limit, "the per-connection gate allows overlap and is tighter than the global gate");
+        const int batches = 3;
+        var count = batches * limit;
+        using var arrived = new SemaphoreSlim(0);
+        using var resume = new SemaphoreSlim(0);
+        var exceededLimit = 0;
+        scripting.Options.Released = _ =>
+        {
+            if (scripting.ActiveJobs > limit) Interlocked.Exchange(ref exceededLimit, 1);
+            var wait = resume.WaitAsync();
+            arrived.Release();
+            return wait;
+        };
+        var jobs = Task.WhenAll(Enumerable.Range(0, count).Select(_ => client.Script(table, "drop")));
+        try
+        {
+            for (var batch = 1; batch <= batches; batch++)
+            {
+                for (var i = 1; i <= limit; i++)
+                    check(await arrived.WaitAsync(TimeSpan.FromSeconds(15)), $"script {i} of {limit} reaches the release hook in batch {batch}");
+                if (batch == 1) check(scripting.RunningCount == count, "all scripting requests are pending while the first batch is held");
+                check(scripting.ActiveJobs == limit && arrived.CurrentCount == 0, $"exactly {limit} scripts hold gates for one connection in batch {batch}");
+                resume.Release(limit);
+            }
+        }
+        finally
+        {
+            scripting.Options.Released = null;
+            resume.Release(count);
+            // Drain without replacing a failed assertion. The normal path propagates any job failure below.
+            await ((Task)jobs).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+        var results = await jobs;
+        check(exceededLimit == 0, "no script observed more active jobs than the connection allows");
+        check(results.All(Ok) && scripting.ActiveJobs == 0 && scripting.RunningCount == 0, "all scripts succeed and release their gates");
+    }
+
     private static async Task CancellationAsync(Action<bool, string> check, SqlService service, Client client, Func<string, ConnectOptions> live, JsonSerializerOptions json)
     {
         var scripting = service.Scripting;
         var options = scripting.Options;
         var table = new ObjectRefDto("table", "msdb", "dbo", "sysjobs");
+
+        // The reply can resume this test inside CancelAfter's callback, before the cancellation
+        // reaches the job. Yield while waiting so the statement can be interrupted.
+        async Task<bool> GatesReleasedAsync()
+        {
+            var watch = Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 2000)
+            {
+                if (scripting.ActiveJobs == 0) return true;
+                await Task.Delay(10);
+            }
+            return false;
+        }
+
         using (var context = new RequestContext(1, "scripting.script", RequestLane.Metadata, 0))
         {
             context.Cancel(CancelReason.User);
@@ -228,8 +285,7 @@ internal static partial class ScriptingLiveChecks
                 context.Cancel(CancelReason.User);
                 var stopped = await Stops(running);
                 check(stopped && watch.ElapsedMilliseconds < 1000 && scripting.RunningCount == 0, "a CANCEL answers within 1 s (" + watch.ElapsedMilliseconds + " ms)");
-                // The attention ends the statement, so the job lets go of its gates soon after the reply.
-                check(SpinWait.SpinUntil(() => scripting.ActiveJobs == 0, 2000), "the cancelled job releases its gates within one round trip");
+                check(await GatesReleasedAsync(), "the cancelled job releases its gates within one round trip");
             }
             options.Budget = TimeSpan.FromSeconds(1);
             var watchBudget = Stopwatch.StartNew();
@@ -237,20 +293,8 @@ internal static partial class ScriptingLiveChecks
             check(budget.Error is { Code: "TIMEOUT", Retryable: true } && budget.Error.Message == "Scripting dbo.sysjobs took longer than 55 seconds and was stopped." && watchBudget.ElapsedMilliseconds < 2500,
                 "the job's budget ends it as a TIMEOUT value");
             options.Budget = new ScriptingServiceOptions().Budget;
-            SpinWait.SpinUntil(() => scripting.ActiveJobs == 0, 2000);
+            check(await GatesReleasedAsync(), "the timed-out script releases its gates within one round trip");
 
-            // Two jobs at a time per connection: six one-second preflights take three rounds.
-            options.PreflightDelay = TimeSpan.FromSeconds(1);
-            var peak = 0;
-            using var sampling = new CancellationTokenSource();
-            var sampler = Task.Run(async () => { while (!sampling.IsCancellationRequested) { peak = Math.Max(peak, scripting.ActiveJobs); await Task.Delay(20); } });
-            var concurrent = Stopwatch.StartNew();
-            var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => client.Script(table, "drop")));
-            sampling.Cancel();
-            await sampler;
-            check(results.All(Ok) && concurrent.ElapsedMilliseconds >= 2900 && peak <= 2, "one connection runs at most two scripting jobs at once (" + concurrent.ElapsedMilliseconds + " ms, peak " + peak + ")");
-
-            options.PreflightDelay = TimeSpan.FromSeconds(5);
             var other = (ConnectionInfo)await service.DispatchAsync("connections.connect", JsonSerializer.SerializeToElement(live("master"), json), json);
             var pending = client.Script(table, "create", connectionId: other.Id);
             await Task.Delay(300);

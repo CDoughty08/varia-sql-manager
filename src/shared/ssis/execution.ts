@@ -165,7 +165,7 @@ export function executionCommandEntries(): { readonly [K in ExecutionCommandId]:
     },
     // No backendReady: Stop must work while the backend is busy with the Execute Package request it stops.
     'ssis.stopExecutePackage': {
-      title: 'Stop Executing Package', category: 'Integration Services', icon: 'debug-stop', keywords: ['ssis', 'stop', 'cancel', 'execute', 'package'],
+      title: 'Cancel Package Start Request', category: 'Integration Services', icon: 'debug-stop', keywords: ['ssis', 'stop', 'cancel', 'execute', 'package'],
       precondition: 'activeDocumentIsSsisExecute', unavailableHint: 'The package is not currently starting.'
     },
     'ssis.refreshExecutePackage': {

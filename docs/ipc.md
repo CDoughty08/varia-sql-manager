@@ -617,8 +617,8 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
 - The SSIS profile is read once per connection (role checks `LOCK_TIMEOUT 1000`). `result.error` codes:
   `CATALOG_MISSING`, `NO_DB_ACCESS`, `DATABASE_UNAVAILABLE`, `BLOCKED`, `TIMEOUT`, `PERMISSION_DENIED`, `NOT_FOUND`,
   `NOT_SUPPORTED` (before 2016, Linux), `CONNECTION_LOST`, `AUTH_KERBEROS`, `AUTH_UNSUPPORTED`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `SQL_ERROR`.
-- `ssis.execution { connectionId, requestId, executionId: 1 – 2^53 − 1, types?: message type codes [1..all, distinct], source?: task name ≤ 4,000, summaryOnly?: boolean }`
-  answers `{ model?, elapsedMs, error? }` on the same pool and prologue as `ssis.describe`: the execution's overview, its
+- `ssis.execution { connectionId, requestId, executionId: 1 – 2^53 − 1, types?: message type codes [1..all, distinct], source?: task name ≤ 4,000, summaryOnly?: boolean, verifyStart?: boolean }`
+  normally answers `{ model?, elapsedMs, error? }` on the same pool and prologue as `ssis.describe`: the execution's overview, its
   messages counted by type, the newest ≤ 5,000 of the chosen types and task (all when left out), each message and path
   ≤ 4,000 characters (a longer one ends in "…"; past the row bound or about 4,000,000 bytes, `truncated`), its tasks
   (≤ 1,000, each carrying `executableGuid` ≤ 38 characters from `catalog.executables.executable_guid` when present), the
@@ -629,6 +629,12 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
   and usual-duration medians (returning empty `messages` and `runs` with `truncated: false`, while still aggregating
   message counts, earliest error, and live PreExecute/PostExecute status). A missing (purged) execution is `NOT_FOUND`;
   the other codes are describe's.
+  With `verifyStart: true`, omit both message filters and leave `summaryOnly` off. The response is `{ verification?: SsisExecutionOverview, elapsedMs, error? }`.
+  This reads only the requested execution at READ COMMITTED even without RCSI, with a 5-second lock timeout and
+  the existing read budget. Confirmation requires the original connection, execution ID and full package path, a start
+  time and a status consistent with Start. A Failed row with both times retains the receipt for review since
+  the catalog sets the start time before launching the package. A matching Created row without start or end times can release the form
+  only after the original reply explicitly confirms `startSettled`. Failed reads and monitoring updates cannot release it.
 - `ssis.packageRuns { connectionId, requestId, folder, project ≤ 128, package ≤ 260 }` answers `{ model?, elapsedMs, error? }`:
   one package's runs, newest first (≤ 1,000, then `truncated`), each with its error and warning counts; the codes are describe's.
 - **SSIS cancellation** is `varia:ssis-cancel`: an attention, answered `CANCELLED`.
@@ -638,7 +644,16 @@ revision? }` (`revision` 64 lowercase hex, only for verbs that take one; verbs i
 `src/shared/ssis/catalog.ts`, covering Stop Operation, Configure Catalog, Create Catalog, Add/Remove Reference, Execute Package,
 Create Folder, Create/Delete/Clone Environment, Create/Set Value/Set Property/Set Protection/Delete Environment Variable, and Set/Clear Object
 Parameter Value) answers `{ steps: { status: done | failed | skipped | cancelled, message? }[], elapsedMs,
-executionId?, error? }`. Sensitive (request wire frames are zeroed on both sides).
+executionId?, startDisposition?, startSettled?, error? }`. Sensitive (request wire frames are zeroed on both sides).
+
+- **Execute Package** supplies `startDisposition`. Only `started` with a positive safe `executionId` and no error confirms
+  that `catalog.start_execution` returned success. A `notStarted` refusal covers local validation (`INVALID_PARAMS`),
+  capacity or gate refusals (`BUSY`), and a nonfatal SQL refusal on an open Start connection. A prior Create may
+  still have returned an ID. After dispatch, cancellation or an error can leave the outcome `unknown`. Preserve any
+  known ID, check it with `verifyStart` and never retry automatically. A missing or inconsistent reply also leaves
+  the outcome unknown. An unknown reply can carry `startSettled: true` when the command completed on an intact
+  connection, including a SqlClient cancellation acknowledged on that connection. The action connection is disposed
+  before the reply. A transport failure, timeout or expired cancellation grace period supplies no such proof.
 
 - **Execute Package presets (main-only Electron IPC, no backend RPC):** `varia:ssis-presets-list`, `varia:ssis-presets-save`,
   and `varia:ssis-presets-delete` persist saved Execute Package presets atomically in `<userData>/ssis-execute-presets.json`
@@ -3262,6 +3277,9 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   detail requests at posting. Both rounds verify that hiding all outputs releases every grid and resizing
   the window twice adds no reads. Recovery figures measure collected heap growth and both caches with
   one remaining grid. `grid.output.longTasks` covers remounts and split workloads separately.
+  After those measurements, `grid.output.foldedJumpP95Ms` reports the p95 of 40 jumps in a single
+  W1 grid with output docked right below 440 px. Column Profile and Pivot stay enabled and folded
+  into buttons. The benchmark checks that the grid has at least 160 px and both overlays stay closed.
   Use `npm run bench:grid -- --stress` to exercise 16 visible queries before cleanup on a larger
   emulated desktop. The JSON and summary identify stress runs. Compare recovery figures only within
   the same mode.

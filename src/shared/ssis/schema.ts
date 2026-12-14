@@ -418,6 +418,8 @@ export interface SsisExecutionRequest {
   readonly connectionId: string
   readonly requestId: string
   readonly executionId: number
+  /** Read only the committed overview to check an uncertain start. Message filters do not apply. */
+  readonly verifyStart?: boolean
   readonly types?: readonly number[]
   readonly source?: string
   /** Lean read mode: omits event_messages, 30-run history and usual-duration medians (for Execution Compare & SSIS Studio deep links). */
@@ -426,6 +428,7 @@ export interface SsisExecutionRequest {
 const messageTypeCodes = messageTypes.map(type => type.code) as [number, ...number[]]
 export const ssisExecutionSchema = z.object({
   connectionId: z.uuid(), requestId: z.uuid(), executionId: operationId,
+  verifyStart: z.boolean().optional(),
   types: z.array(z.number().int().refine(code => messageTypeCodes.includes(code), 'Unknown message type.')).min(1).max(messageTypeCodes.length)
     .refine(distinct, 'Each type may be named once.').optional(),
   source: z.string().min(1).max(ssisLimits.executionMessageChars).optional(),
@@ -433,6 +436,9 @@ export const ssisExecutionSchema = z.object({
 }).strict().superRefine((request, ctx) => {
   if (request.summaryOnly && (request.types !== undefined || request.source !== undefined)) {
     ctx.addIssue({ code: 'custom', path: ['summaryOnly'], message: 'summaryOnly cannot be combined with types or source.' })
+  }
+  if (request.verifyStart && (request.summaryOnly || request.types !== undefined || request.source !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['verifyStart'], message: 'Checking a start does not accept message filters or a summary read.' })
   }
 }) satisfies z.ZodType<SsisExecutionRequest>
 
@@ -758,6 +764,8 @@ export interface SsisPackageRunsResult {
  *  not read, CATALOG_MISSING without SSISDB, PERMISSION_DENIED or NO_DB_ACCESS without access. */
 export interface SsisExecutionResult {
   readonly model?: SsisExecutionModel
+  /** Only for verifyStart. A Created row or a missing start time cannot confirm a launch. */
+  readonly verification?: SsisExecutionOverview
   readonly elapsedMs: number
   readonly error?: SsisError
 }
@@ -787,6 +795,10 @@ export interface SsisCatalogSetupResult {
 export interface SsisExecuteResult {
   readonly steps: readonly ActionStep[]
   readonly elapsedMs: number
+  /** Only for executePackage. Missing or inconsistent evidence leaves the launch unconfirmed. */
+  readonly startDisposition?: 'notStarted' | 'started' | 'unknown'
+  /** A returned start command on an intact connection. Only a subsequent committed Created read can clear this uncertainty. */
+  readonly startSettled?: boolean
   /** Created execution id for `executePackage`. */
   readonly executionId?: number
   readonly error?: SsisError

@@ -1022,7 +1022,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     kept until disconnect) or a write's preflight, never the explorer pool, from `SsisSql` and the explorer's SSIS
     listings under `SsisSql.Lint` (no metadata built-ins, `datetime` conversions, dynamic SQL, writes or
     `SYNCHRONIZED`): listings and describes `READ UNCOMMITTED` (describes `READ COMMITTED` with RCSI) with
-    `LOCK_TIMEOUT 5000`, the profile's role checks 1000.
+    `LOCK_TIMEOUT 5000`, the profile's role checks 1000. The `ssis.execution` verification read always uses
+    `READ COMMITTED` with the five-second lock timeout. Only a committed start can resolve an unconfirmed launch.
   - Writes only in `SsisActionService` (`ssis.execute`, sensitive): own unpooled, never-retried connection
     (" - Integration Services Actions"), preflight in it (READ COMMITTED, `LOCK_TIMEOUT 10000`, 25 s), steps only from
     `SsisSql.WriteTemplates` calling only their verb's procedures (`SsisSql.LintWrite`), no outer transaction,

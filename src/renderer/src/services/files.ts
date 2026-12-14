@@ -59,6 +59,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
   private checking: Promise<void> | undefined
   /** True once the exit flow has confirmed all documents and asked main to close the window. */
   exiting = false
+  /** Also covers the wait for accepted reconnects or another document task before close can take the lock. */
+  get windowClosing(): boolean { return !!this.closing || this.exiting }
   constructor(private documents: DocumentService, private queries: Pick<QueryService, 'isRunning' | 'mayHaveTransaction' | 'confirmSessions'> & Partial<Pick<QueryService, 'sessionNote' | 'holdsJob' | 'restoredCancelsSettled'>>, private api: FileApi, private readonly options: FileServiceOptions = {}) {
     super({ error: '', kind: 'error' })
   }
@@ -288,24 +290,39 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     })
     return saved
   }
-  private async confirmClose(id: string): Promise<boolean> {
-    const document = this.documents.get(id), refusal = this.documents.closeRefusal(id)
-    // A table designer that is saving cannot close until its save ends or is stopped.
+  private requireClosable(id: string, approved?: number): void {
+    const refusal = this.documents.closeRefusal(id)
     if (refusal) throw new Error(refusal)
-    if (!document || !this.documents.hasUnsavedEdits(id)) return true
+    if (approved !== undefined && this.documents.editRevision(id) !== approved)
+      throw new Error('The tab changed while confirming close. Review the latest changes before closing it.')
+  }
+  /** Forms such as Execute Package have no Save prompt. Capture their revisions before any other tab can prompt. */
+  private closeRevisions(ids: readonly string[]): Map<string, number> {
+    const revisions = new Map<string, number>()
+    for (const id of ids) {
+      this.requireClosable(id)
+      revisions.set(id, this.documents.editRevision(id))
+    }
+    return revisions
+  }
+  /** Return the revision actually approved, or undefined for Cancel. A save can advance the provider's revision. */
+  private async confirmClose(id: string, initial = this.documents.editRevision(id)): Promise<number | undefined> {
+    this.requireClosable(id)
+    const document = this.documents.get(id)
+    if (!document || !this.documents.hasUnsavedEdits(id)) return initial
     const revision = this.documents.editRevision(id), noun = document.kind === 'tableDesigner' ? 'table' : document.kind === 'databaseProperties' ? 'database properties' : document.kind === 'tableProperties' ? 'table properties' : document.kind === 'agentJob' ? 'job' : document.kind === 'agentAlert' ? 'alert' : document.kind === 'agentOperator' ? 'operator' : document.kind === 'agentOperators' ? 'notifications' : document.kind === 'agentSchedules' ? 'schedule' : document.kind === 'agentProxy' ? 'proxy' : document.kind === 'credential' ? 'credential' : 'query'
     const decision = unwrap(await this.api.confirmClose(document.name))
-    if (this.disposed || decision === 'cancel') return false
-    if (!this.documents.get(id)) return true
+    if (this.disposed || decision === 'cancel') return undefined
+    if (!this.documents.get(id)) return revision
     if (decision === 'save') {
       const pending = this.options.beforeSave?.(id)
       if (pending) await pending
-      if (!await this.documents.save(id)) return false
+      if (!await this.documents.save(id)) return undefined
       if (this.documents.hasUnsavedEdits(id)) throw new Error(`The ${noun} changed while saving. Review the latest changes before closing it.`)
-      return true
+      return this.documents.editRevision(id)
     }
     if (this.documents.editRevision(id) !== revision) throw new Error(`The ${noun} changed while confirming close. Review the latest changes before closing it.`)
-    return true
+    return revision
   }
   /** The disconnect coordinator holds the document task. All save choices finish before any session or tab ends. */
   async prepareQueryClose(ids: readonly string[]): Promise<PreparedQueryClose | undefined> {
@@ -313,10 +330,11 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     for (const id of ids) {
       const document = this.documents.get(id)
       if (!document || document.kind) throw new Error('The affected query tabs changed. Review the disconnect again.')
-      if (!await this.confirmClose(id) || this.disposed) return undefined
+      const revision = await this.confirmClose(id)
+      if (revision === undefined || this.disposed) return undefined
       const current = this.documents.get(id)
       if (!current) throw new Error('The affected query tabs changed. Review the disconnect again.')
-      approved.push({ document: current, revision: this.documents.editRevision(id) })
+      approved.push({ document: current, revision })
     }
     const plan = { documents: approved }
     this.validateQueryClose(plan)
@@ -342,12 +360,11 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
   async close(id = this.documents.getSnapshot().activeId): Promise<void> {
     if (!this.canClose(id)) return
     await this.perform(async () => {
-      if (!await this.confirmClose(id) || this.disposed) return
-      // The editor stays editable while the session prompt is read and answered; edits made meanwhile were not confirmed.
-      const approved = this.documents.editRevision(id)
+      const approved = await this.confirmClose(id)
+      if (approved === undefined || this.disposed) return
       const plan = await this.queries.confirmSessions('close', [id])
       if (!plan || this.disposed || !this.documents.get(id)) return
-      if (this.documents.editRevision(id) !== approved) throw new Error('The query changed while confirming close. Review the latest changes before closing it.')
+      this.requireClosable(id, approved)
       const { file, name } = this.documents.get(id)!
       const note = await this.documents.close(id, plan.get(id), { direct: true })
       if (note) this.queries.sessionNote?.(id, note, name, true)
@@ -363,6 +380,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
   async closeMany(ids: readonly string[]): Promise<void> {
     const wanted = new Set(ids)
     await this.perform(async () => {
+      const revisions = this.closeRevisions(ids)
       // A BigQuery query holding a job (running, or left running) stays open, as a running query does.
       const holding = new Set((await Promise.all(ids.map(async id => await this.queries.holdsJob?.(id) ? [id] : []))).flat())
       const asked = new Set(ids.filter(id => !this.queries.isRunning(id) && !holding.has(id)))
@@ -373,10 +391,12 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         if (!this.documents.get(id)) continue
         if (this.queries.isRunning(id) || holding.has(id) && await this.queries.holdsJob?.(id)) { running++; continue }
         if (!asked.has(id) && await this.queries.mayHaveTransaction(id)) { unasked++; continue }
-        if (!await this.confirmClose(id) || this.disposed) return
+        const approved = await this.confirmClose(id, revisions.get(id))
+        if (approved === undefined || this.disposed) return
         // The query may have closed while its prompt was open.
         const document = this.documents.get(id)
         if (!document) continue
+        this.requireClosable(id, approved)
         const { file, name } = document
         const note = await this.documents.close(id, plan.get(id))
         if (note) this.queries.sessionNote?.(id, note, name)
@@ -393,9 +413,10 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
    * otherwise hands a close it asked for to the next page if this one reloads or crashes first. `refusal` names work that closing would
    * cut short (a running Create Catalog): the close is then refused with that message, before anything is asked and again before it closes.
    */
-  closeWindow(beforeClose: () => Promise<void>, refusal: () => string | undefined = () => undefined, ssisDirty?: SsisDirtyCloseGuard): Promise<void> {
+  closeWindow(beforeClose: () => Promise<void>, refusal: () => string | undefined = () => undefined, ssisDirty?: SsisDirtyCloseGuard, reconnectsSettled?: Promise<void>): Promise<void> {
     this.closing ??= (async () => {
       try {
+        if (reconnectsSettled) await reconnectsSettled
         while (!this.disposed && this.documents.getSnapshot().busy) await this.idle()
         await this.closeDocuments(beforeClose, refusal, ssisDirty ?? this.options.ssisDirty)
       } finally {
@@ -409,16 +430,17 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     await this.perform(async () => {
       const refuse = () => { const reason = refusal(); if (reason) throw new Error(reason) }
       refuse()
+      const approved = this.closeRevisions(this.documents.getSnapshot().documents.map(document => document.id))
       // Hot exit keeps the tabs it can instead of asking about them; the rest (a designer, a tab past its caps) still ask.
       const keepSession = this.api.keepSession, cache: KeptSessionCache | undefined = keepSession ? new Map() : undefined
       const kept = keepSession ? this.options.hotExit?.(false, cache)?.kept : undefined
       if (kept) requireKeptPins(this.documents.getSnapshot().documents, kept)
-      // Each document's revision as approved: a text document's model version, a designer's own revision.
-      const approved = new Map<string, number>()
-      for (const document of this.documents.getSnapshot().documents) {
-        if (!kept?.has(document.id) && !await this.confirmClose(document.id)) return
-        if (this.disposed) return
-        if (this.documents.get(document.id)) approved.set(document.id, this.documents.editRevision(document.id))
+      for (const [id, initial] of approved) {
+        if (kept?.has(id)) continue
+        const revision = await this.confirmClose(id, initial)
+        if (this.disposed || revision === undefined) return
+        if (this.documents.get(id)) approved.set(id, revision)
+        else approved.delete(id)
       }
       // Confirm any unsaved SSIS Studio documents before ending SQL sessions or closing the window.
       const approvedSsis = new Map<string, number>()
@@ -447,19 +469,21 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       if (this.disposed) return
       const plan = await this.queries.confirmSessions('exit', [...approved.keys()].filter(id => !keptHolding.has(id)))
       if (!plan || this.disposed) return
-      refuse()
-      await beforeClose()
-      if (this.disposed) return
       const unchanged = () => {
+        refuse()
         const current = this.documents.getSnapshot().documents
+        for (const document of current) this.requireClosable(document.id)
         if (current.length !== approved.size || current.some(document => approved.get(document.id) !== this.documents.editRevision(document.id)))
-          throw new Error('A query changed while closing the window. Review the latest changes before closing it.')
+          throw new Error('A tab changed while closing the window. Review the latest changes before closing it.')
         if (ssisDirty) {
           const currentSsis = ssisDirty.dirtyDocuments()
           if (currentSsis.length !== approvedSsis.size || currentSsis.some(doc => approvedSsis.get(doc.id) !== doc.revision))
             throw new Error('An SSIS Studio document changed while closing the window. Review the latest changes before closing it.')
         }
       }
+      unchanged()
+      await beforeClose()
+      if (this.disposed) return
       unchanged()
       // Each transaction ends in its own session as the user chose; a commit that fails is reported and the window stays.
       // A BigQuery commit refused at quit keeps the window (abortOnRefusedCommit false), since a closing app could show no

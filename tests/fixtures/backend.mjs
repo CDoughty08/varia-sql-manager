@@ -2126,6 +2126,12 @@ function ssisSample(live, probe, n) {
 /** ssis.execute's stopOperation against the fake catalog, as SsisActionService's preflight and the catalog answer. */
 function ssisExecute(params) {
   const action = params.action
+  if (action.verb === 'executePackage') {
+    return {
+      steps: [{ title: 'Create the execution', status: 'done' }, { title: 'Start the execution', status: 'done' }],
+      startDisposition: 'started', executionId: 48215, elapsedMs: 1
+    }
+  }
   if (action.verb === 'addReference') {
     ssisReferences.push({ id: Math.max(0, ...ssisReferences.map(item => item.id)) + 1, type: action.type, ...action.type === 'A' ? { folder: action.environmentFolder } : {}, environment: action.environment, validationStatus: 'N' })
     return { steps: [{ status: 'done', title: 'Add the environment reference' }], elapsedMs: 1 }
@@ -2781,6 +2787,11 @@ const ssisParameter = (name, fields = {}) => ({ name, dataType: 'String', requir
 /** The project's environment references, which Add Reference and Remove Reference (ssis.execute) change for the process's life. */
 const ssisReferences = [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }]
 const ssisModels = {
+  packageExecute: target => ({
+    view: 'packageExecute', id: 42, folder: target.ssisFolder, project: target.ssisProject, name: target.name,
+    entryPoint: true, auth: 'integrated', cloud: false, scaleOutSupported: false,
+    projectParameters: [], packageParameters: [], references: [], environmentVariables: [], customizedLoggingLevels: [], truncated: false
+  }),
   folder: target => ({ view: 'folder', id: 1, name: target.name, description: 'Nightly finance loads', createdBy: 'CONTOSO\\etl', created: ssisTime, projects: 1, environments: 1 }),
   project: target => ({
     view: 'project', id: 3, folder: target.ssisFolder, name: target.name, description: 'Loads the ledger', formatVersion: 1, deployedBy: 'CONTOSO\\etl', deployed: ssisTime, created: ssisTime,
@@ -2856,7 +2867,7 @@ const ssisPackageRuns = [
   { id: 102, status: 7, created: '2026-11-13T02:30:58.000Z', started: '2026-11-13T02:31:00.000Z', ended: '2026-11-13T02:31:03.000Z', caller: 'CONTOSO\\agent', errors: 0, warnings: 0 }
 ]
 
-async function ssisExecution(id, { executionId, types, source, summaryOnly }) {
+async function ssisExecution(id, { executionId, types, source, summaryOnly, verifyStart }) {
   if (await controlled(join('ssis', 'missing'))) return respond(id, { elapsedMs: 1, error: { code: 'NOT_FOUND', message: `Execution ${executionId} is not in the SSIS Catalog: the catalog's retention cleanup may have removed it, or this login may not read it.`, retryable: false } })
   const keep = message => (!types || types.includes(message.type)) && (!source || message.source === source)
   const counts = [...new Set(ssisExecutionMessages.map(message => message.type))].sort((a, b) => a - b).map(type => ({ type, count: ssisExecutionMessages.filter(message => message.type === type).length }))
@@ -2864,10 +2875,14 @@ async function ssisExecution(id, { executionId, types, source, summaryOnly }) {
   const runs = summaryOnly ? [] : [run ?? { id: executionId, status: 4, started: '2026-11-15T02:31:00.000Z', ended: '2026-11-15T02:31:05.000Z' }, ...ssisPackageRuns.filter(item => item.id < executionId)].slice(0, 30)
   const newer = summaryOnly ? undefined : ssisPackageRuns.filter(item => item.id > executionId).at(-1)?.id
   const failed = (run?.status ?? 4) === 4
+  const overview = {
+    id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? 4,
+    created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z'
+  }
+  if (verifyStart) return respond(id, { verification: overview, elapsedMs: 1 })
   return respond(id, {
     model: {
-      overview: { id: executionId, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'CONTOSO\\agent', caller: 'CONTOSO\\agent', use32bit: false, status: run?.status ?? 4,
-        created: run?.created ?? '2026-11-15T02:30:58.000Z', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', server: 'SERVER-A', machine: 'SERVER-A', now: '2026-11-15T08:00:00.000Z' },
+      overview,
       counts, ...!summaryOnly && types ? { types } : {}, ...!summaryOnly && source ? { source } : {}, messages: summaryOnly ? [] : ssisExecutionMessages.filter(keep), truncated: false,
       tasks: [
         { path: '\\Load', name: 'Load', started: run?.started ?? '2026-11-15T02:31:00.000Z', ended: run?.ended ?? '2026-11-15T02:31:05.000Z', durationMs: failed ? 6000 : 3000, runs: 1, failed, usualMs: 3500, executableGuid: '{10000000-0000-0000-0000-000000000001}' },
@@ -3759,7 +3774,10 @@ GO
       return respond(id, { logs: list.map((log, archive) => ({ archive, date: log.date, bytes: log.rows.length * 120 })), archives: true, elapsedMs: 1 })
     }
     case 'agent.profile': return respond(id, { profile: { platform: 'windows', engineEdition: 3, msdbAccess: true, sysadmin: true, userRole: false, readerRole: false, operatorRole: false, purgeHistory: true, serverServices: true, sessions: true, alterAnyCredential: true, clustered: false, agentXps: true, databaseMailXps: false, databaseMail: true }, elapsedMs: 1 })
-    case 'ssis.execute': return respond(id, ssisExecute(params))
+    case 'ssis.execute':
+      if (params.action.verb === 'executePackage' && await controlled('ssis-after-dispatch-loss', true))
+        return fail(id, 'CONNECTION_LOST', 'Connection closed after Start was sent.')
+      return respond(id, ssisExecute(params))
     case 'query.execute': {
       // As the real backend's crash handler does: a best-effort GOAWAY, then exit 70.
       if (await controlled('crash-next', true)) return exitAfter(encodeFrame(FrameKind.GOAWAY, 0, 0, encodeControl({ code: 'BACKEND_CRASH', message: 'The SQL backend failed unexpectedly (Exception).' })), 70)
