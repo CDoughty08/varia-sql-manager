@@ -676,7 +676,13 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         }
                         continue;
                     }
-                    else if (node is GoogleSqlTypeNode or GoogleSqlAliasClause or GoogleSqlTableReference)
+                    else if (node is GoogleSqlTableReference tr)
+                    {
+                        if (tr.WithOffset is not null)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, tr.WithOffset, activeScope, AllowQualify: false));
+                        continue;
+                    }
+                    else if (node is GoogleSqlTypeNode or GoogleSqlAliasClause)
                     {
                         continue;
                     }
@@ -1216,47 +1222,99 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             fullSql,
             new GoogleSqlParserOptions(MaxInputLength: Math.Max(GoogleSqlParser.DefaultMaxInputLength, fullSql.Length)));
 
-        // Collect all statement code boundaries (top-level and nested inside scripting blocks like BEGIN...END / IF / WHILE).
-        var validStarts = new HashSet<int>();
-        var validEnds = new HashSet<int>();
-        var buf = new List<object>(16);
-        var stack = new Stack<GoogleSqlNode>();
-        for (var i = script.Statements.Count - 1; i >= 0; i--)
-            stack.Push(script.Statements[i]);
+        // Validate contiguous statement slices per statement list (top-level and each scripting block body)
+        // so an unbalanced range spanning across a block boundary (e.g. crossing `END IF;`) returns false.
+        var listStack = new Stack<IReadOnlyList<GoogleSqlStatementNode>>();
+        listStack.Push(script.Statements);
 
-        while (stack.Count > 0)
+        while (listStack.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var node = stack.Pop();
-            if (node is GoogleSqlStatementNode stmt and not GoogleSqlUnparsedStatement)
+            var statements = listStack.Pop();
+
+            var matchedStartIdx = -1;
+            for (var i = 0; i < statements.Count; i++)
             {
-                GoogleSqlToken? firstTok = null;
-                GoogleSqlToken? lastTok = null;
-                GoogleSqlToken? prevBeforeSemi = null;
-                foreach (var tok in stmt.DescendantTokens())
+                var stmt = statements[i];
+                if (stmt is not GoogleSqlUnparsedStatement)
                 {
-                    if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
-                    firstTok ??= tok;
-                    if (lastTok is not null) prevBeforeSemi = lastTok;
-                    lastTok = tok;
+                    GoogleSqlToken? firstTok = null;
+                    GoogleSqlToken? lastTok = null;
+                    GoogleSqlToken? prevBeforeSemi = null;
+                    foreach (var tok in stmt.DescendantTokens())
+                    {
+                        if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
+                        firstTok ??= tok;
+                        if (lastTok is not null) prevBeforeSemi = lastTok;
+                        lastTok = tok;
+                    }
+
+                    if (firstTok is not null && lastTok is not null)
+                    {
+                        if (firstTok.Start == codeStart)
+                            matchedStartIdx = i;
+
+                        if (matchedStartIdx >= 0)
+                        {
+                            var matchesEnd = lastTok.End == codeEnd
+                                || (lastTok.Kind == GoogleSqlTokenKind.Semicolon && prevBeforeSemi is not null && prevBeforeSemi.End == codeEnd);
+                            if (matchesEnd)
+                                return true;
+                        }
+                    }
                 }
-                if (firstTok is not null && lastTok is not null)
+                else if (matchedStartIdx >= 0)
                 {
-                    validStarts.Add(firstTok.Start);
-                    validEnds.Add(lastTok.End);
-                    if (lastTok.Kind == GoogleSqlTokenKind.Semicolon && prevBeforeSemi is not null)
-                        validEnds.Add(prevBeforeSemi.End);
+                    // An unparsed statement inside the candidate slice breaks contiguity.
+                    matchedStartIdx = -1;
                 }
-            }
-            buf.Clear();
-            node.CollectChildren(buf);
-            for (var i = buf.Count - 1; i >= 0; i--)
-            {
-                if (buf[i] is GoogleSqlNode child)
-                    stack.Push(child);
+
+                EnqueueNestedStatementLists(stmt, listStack);
             }
         }
 
-        return validStarts.Contains(codeStart) && validEnds.Contains(codeEnd);
+        return false;
+    }
+
+    private static void EnqueueNestedStatementLists(
+        GoogleSqlStatementNode stmt,
+        Stack<IReadOnlyList<GoogleSqlStatementNode>> listStack)
+    {
+        switch (stmt)
+        {
+            case GoogleSqlBeginEndStatement beginEnd:
+                if (beginEnd.Statements.Count > 0) listStack.Push(beginEnd.Statements);
+                if (beginEnd.ExceptionClause is { Statements.Count: > 0 } exc) listStack.Push(exc.Statements);
+                break;
+            case GoogleSqlIfStatement ifStmt:
+                if (ifStmt.ThenStatements.Count > 0) listStack.Push(ifStmt.ThenStatements);
+                for (var i = 0; i < ifStmt.ElseIfClauses.Count; i++)
+                {
+                    if (ifStmt.ElseIfClauses[i].Statements.Count > 0)
+                        listStack.Push(ifStmt.ElseIfClauses[i].Statements);
+                }
+                if (ifStmt.ElseClause is { Statements.Count: > 0 } elseClause) listStack.Push(elseClause.Statements);
+                break;
+            case GoogleSqlLoopStatement loopStmt:
+                if (loopStmt.Statements.Count > 0) listStack.Push(loopStmt.Statements);
+                break;
+            case GoogleSqlWhileStatement whileStmt:
+                if (whileStmt.Statements.Count > 0) listStack.Push(whileStmt.Statements);
+                break;
+            case GoogleSqlForStatement forStmt:
+                if (forStmt.Statements.Count > 0) listStack.Push(forStmt.Statements);
+                break;
+            case GoogleSqlRepeatStatement repeatStmt:
+                if (repeatStmt.Statements.Count > 0) listStack.Push(repeatStmt.Statements);
+                break;
+            case GoogleSqlCaseStatement caseStmt:
+                for (var i = 0; i < caseStmt.WhenClauses.Count; i++)
+                {
+                    if (caseStmt.WhenClauses[i].Statements.Count > 0)
+                        listStack.Push(caseStmt.WhenClauses[i].Statements);
+                }
+                if (caseStmt.ElseClause is { Statements.Count: > 0 } caseElse) listStack.Push(caseElse.Statements);
+                break;
+        }
     }
 }

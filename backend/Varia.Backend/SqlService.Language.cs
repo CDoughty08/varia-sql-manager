@@ -22,6 +22,7 @@ internal sealed partial class SqlService
 
     internal sealed record CachedBqDatasetTables(
         bool HasChildren,
+        bool IsBilling,
         IReadOnlyList<SqlFormatCatalogTable> QualifiedTables,
         IReadOnlyList<SqlFormatCatalogTable> BillingTables,
         int TotalColumns,
@@ -39,6 +40,8 @@ internal sealed partial class SqlService
         internal sealed record CachedAssembledBqCatalog(
             string BillingProject,
             string DefaultDataset,
+            int MaxTables,
+            int MaxColumns,
             SnapshotEntry[] Snapshots,
             SqlFormatCatalogMetadata? Catalog);
 
@@ -46,6 +49,8 @@ internal sealed partial class SqlService
             string key,
             string billingProject,
             string defaultDataset,
+            int maxTables,
+            int maxColumns,
             List<(string Project, string Dataset, ObjectTable Table, BigQueryFacts? Facts, bool NamesHot, bool HasChildren, bool IsBilling)> current,
             out SqlFormatCatalogMetadata? catalog)
         {
@@ -54,6 +59,8 @@ internal sealed partial class SqlService
                 if (assembled.TryGetValue(key, out var entry)
                     && string.Equals(entry.BillingProject, billingProject, StringComparison.Ordinal)
                     && string.Equals(entry.DefaultDataset, defaultDataset, StringComparison.Ordinal)
+                    && entry.MaxTables == maxTables
+                    && entry.MaxColumns == maxColumns
                     && entry.Snapshots.Length == current.Count)
                 {
                     var match = true;
@@ -90,6 +97,8 @@ internal sealed partial class SqlService
             string key,
             string billingProject,
             string defaultDataset,
+            int maxTables,
+            int maxColumns,
             List<(string Project, string Dataset, ObjectTable Table, BigQueryFacts? Facts, bool NamesHot, bool HasChildren, bool IsBilling)> current,
             SqlFormatCatalogMetadata? catalog)
         {
@@ -107,7 +116,7 @@ internal sealed partial class SqlService
             {
                 if (assembled.Count >= MaxAssembledEntries && !assembled.ContainsKey(key))
                     assembled.Clear();
-                assembled[key] = new CachedAssembledBqCatalog(billingProject, defaultDataset, snaps, catalog);
+                assembled[key] = new CachedAssembledBqCatalog(billingProject, defaultDataset, maxTables, maxColumns, snaps, catalog);
             }
         }
     }
@@ -343,8 +352,10 @@ internal sealed partial class SqlService
             datasets.Add((project, datasetName, table, facts, namesHot, hasChildren, isBilling));
         }
 
-        var effectiveKey = cacheKey ?? string.Concat(billingProject, "\0", defaultDataset);
-        if (cache is not null && cache.TryGetAssembled(effectiveKey, billingProject, defaultDataset, datasets, out var cachedAssembled))
+        var effectiveKey = cacheKey is not null
+            ? string.Concat(cacheKey, "\0", billingProject, "\0", defaultDataset)
+            : string.Concat(billingProject, "\0", defaultDataset);
+        if (cache is not null && cache.TryGetAssembled(effectiveKey, billingProject, defaultDataset, maxTables, maxColumns, datasets, out var cachedAssembled))
             return cachedAssembled;
 
         var catalogTables = new List<SqlFormatCatalogTable>();
@@ -369,7 +380,8 @@ internal sealed partial class SqlService
             var perTableMultiplier = isBilling ? 2 : 1;
             if (cache is not null
                 && cache.DatasetTables.TryGetValue(table, out var cached)
-                && cached.HasChildren == hasChildren)
+                && cached.HasChildren == hasChildren
+                && (!isBilling || cached.IsBilling))
             {
                 var cachedEntries = cached.QualifiedTables.Count + (isBilling ? cached.BillingTables.Count : 0);
                 if (tableCount + cachedEntries <= maxTables && totalCols + cached.TotalColumns <= maxColumns)
@@ -425,7 +437,7 @@ internal sealed partial class SqlService
                 DatabaseName: billingProject,
                 IsPartialColumns: anyPartial);
 
-        cache?.SetAssembled(effectiveKey, billingProject, defaultDataset, datasets, result);
+        cache?.SetAssembled(effectiveKey, billingProject, defaultDataset, maxTables, maxColumns, datasets, result);
         return result;
     }
 
@@ -523,7 +535,7 @@ internal sealed partial class SqlService
             }
         }
 
-        return new CachedBqDatasetTables(hasChildren, qualifiedTables, billingTables, dsCols, anyPartial);
+        return new CachedBqDatasetTables(hasChildren, isBilling, qualifiedTables, billingTables, dsCols, anyPartial);
     }
 
     private LanguageStatus GetLanguageStatus(JsonElement parameters, JsonSerializerOptions json)

@@ -745,6 +745,22 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     const r4 = await expandStarAtOffset(bqUnpivot, bqUnpivot.indexOf('*'), { dialect: 'bigquery', defaults: { project: 'my-proj', dataset: 'ds' }, lookup })
     expect(r4.status).toBe('unresolvedSource')
     expect(r4.canRefresh).toBe(false)
+
+    // Adv M2: BigQuery UNPIVOT INCLUDE/EXCLUDE NULLS and (VALUES ...) AS v(...) PIVOT (...)
+    const bqUnpivotNulls = 'SELECT * FROM ds.sales UNPIVOT INCLUDE NULLS (val FOR qtr IN (q1, q2))'
+    const r5 = await expandStarAtOffset(bqUnpivotNulls, bqUnpivotNulls.indexOf('*'), { dialect: 'bigquery', defaults: { project: 'my-proj', dataset: 'ds' }, lookup })
+    expect(r5.status).toBe('unresolvedSource')
+    expect(r5.canRefresh).toBe(false)
+
+    const bqUnpivotExcl = 'SELECT * FROM ds.sales UNPIVOT EXCLUDE NULLS (val FOR qtr IN (q1, q2)) AS u'
+    const r6 = await expandStarAtOffset(bqUnpivotExcl, bqUnpivotExcl.indexOf('*'), { dialect: 'bigquery', defaults: { project: 'my-proj', dataset: 'ds' }, lookup })
+    expect(r6.status).toBe('unresolvedSource')
+    expect(r6.canRefresh).toBe(false)
+
+    const valuesPivot = 'SELECT * FROM (VALUES (1, 2)) AS v(a, b) PIVOT (SUM(a) FOR b IN ([1], [2])) p'
+    const r7 = await expandStarAtOffset(valuesPivot, valuesPivot.indexOf('*'), { dialect: 'sqlserver', defaults: { database: 'AppData' }, lookup })
+    expect(r7.status).toBe('unresolvedSource')
+    expect(r7.canRefresh).toBe(false)
   })
 
   it('PR1001 MF3: coalesces BigQuery JOIN ... USING columns once unqualified and first (including FULL JOIN and pipe |>)', async () => {
@@ -841,6 +857,18 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     })
     expect(defSchemaRes.status).toBe('ok')
     expect(defSchemaRes.replacement).toBe('SalesOrderId')
+
+    // Adv L7: USE OtherDb must NOT carry home defaultSchema when defaults.database is undefined
+    const { lookup: useOtherLookup, requests: useOtherReqs } = makeTableLookup({
+      'OtherDb.dbo.Orders': makeAnswer(['OtherDb', 'dbo', 'Orders'], [sqlCol('OtherId')])
+    })
+    const useOtherSql = 'USE OtherDb\nSELECT * FROM Orders'
+    const useOtherRes = await expandStarAtOffset(useOtherSql, useOtherSql.indexOf('*'), {
+      dialect: 'sqlserver', defaults: { defaultSchema: 'sales' }, lookup: useOtherLookup
+    })
+    expect(useOtherRes.status).toBe('ok')
+    expect(useOtherRes.replacement).toBe('OtherId')
+    expect(useOtherReqs[0].map(r => r.path)).toEqual([['OtherDb', '*', 'Orders']])
 
     const ambigSql = 'SELECT * FROM Ambig'
     const ambigRes = await expandStarAtOffset(ambigSql, ambigSql.indexOf('*'), {
@@ -1971,5 +1999,51 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     )
     expect(big300kList.actions.map(a => a.title)).toContain('Format Statement at Caret')
     big300kSetup.service.dispose()
+
+    // Adv L6: multi-line CASE ... END AS flag, col2, * still finds `*` on Auto trigger,
+    // and moving the caret across a cached version on `/* comment */` / `a * b` does 0 extra getValue() calls!
+    const caseEndSql = [
+      'SELECT',
+      '  CASE WHEN 1 = 1 THEN 1',
+      '  END AS flag,',
+      '  OrderId,',
+      '  *',
+      'FROM dbo.Orders'
+    ].join('\n')
+    const caseSetup = setupService({ text: caseEndSql })
+    const caseAuto = await caseSetup.service.provideCodeActions(
+      caseSetup.model as never,
+      { startLineNumber: 5, startColumn: 3, endLineNumber: 5, endColumn: 4 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    expect(caseAuto.actions.map(a => a.title)).toEqual(['Expand SELECT *'])
+    // Also caret on `OrderId` line (line 4, after `END AS flag,`) still finds `*` on line 5!
+    const caseAutoCol = await caseSetup.service.provideCodeActions(
+      caseSetup.model as never,
+      { startLineNumber: 4, startColumn: 5, endLineNumber: 4, endColumn: 5 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    expect(caseAutoCol.actions.map(a => a.title)).toEqual(['Expand SELECT *'])
+    caseSetup.service.dispose()
+
+    const starCommentSetup = setupService({ text: 'SELECT 1 /* note */ + a * b FROM dbo.Orders' })
+    await starCommentSetup.service.provideCodeActions(
+      starCommentSetup.model as never,
+      { startLineNumber: 1, startColumn: 12, endLineNumber: 1, endColumn: 12 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    starCommentSetup.model.resetGetValueCalls()
+    const cachedAuto = await starCommentSetup.service.provideCodeActions(
+      starCommentSetup.model as never,
+      { startLineNumber: 1, startColumn: 25, endLineNumber: 1, endColumn: 25 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    expect(cachedAuto.actions).toHaveLength(0)
+    expect(starCommentSetup.model.getValueCalls).toBe(0)
+    starCommentSetup.service.dispose()
   })
 })

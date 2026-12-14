@@ -677,13 +677,19 @@ function skipTableSuffixes(
       if (afterHint !== i) { i = afterHint; continue }
     }
     if (isWord(tokens[i], 'PIVOT', 'UNPIVOT')) {
+      const isUnpivot = tokens[i].upper === 'UNPIVOT'
       pivoted = true
       i++
+      // BigQuery supports `UNPIVOT INCLUDE NULLS (...)` / `UNPIVOT EXCLUDE NULLS (...)`.
+      if (isUnpivot && i + 1 < end && isWord(tokens[i], 'INCLUDE', 'EXCLUDE') && isWord(tokens[i + 1], 'NULLS')) {
+        i += 2
+      }
       if (i < end && isPunct(tokens[i], '(')) {
         const close = match[i]
         i = close >= 0 && close < end ? close + 1 : end
       }
-      // Stop here so the caller can read an optional `[AS] pivotAlias` immediately after `PIVOT (...)`.
+      // Continue consuming chained `PIVOT`/`UNPIVOT` suffixes; otherwise stop so the caller can read an optional `[AS] pivotAlias`.
+      if (i < end && isWord(tokens[i], 'PIVOT', 'UNPIVOT')) continue
       break
     }
     if (isWord(tokens[i], 'TABLESAMPLE')) {
@@ -1101,7 +1107,18 @@ function parseFromClause(
             }
           }
         }
-        if (explicitColumns?.length && !suf1.pivoted) {
+        const suf2 = skipTableSuffixes(tokens, i, fromEnd, match, dialect)
+        i = suf2.next
+        if (suf1.pivoted || suf2.pivoted) {
+          const pivotAlias = suf2.pivoted ? readOptionalAlias(tokens, i, fromEnd, dialect) : undefined
+          if (pivotAlias) i = pivotAlias.next
+          sources.push({
+            kind: 'other',
+            alias: pivotAlias?.alias ?? aliasRead?.alias,
+            refName: pivotAlias?.alias ?? aliasRead?.alias,
+            unindexableReason: 'PIVOT/UNPIVOT output columns depend on pivot expressions and cannot be expanded from the base table.'
+          })
+        } else if (explicitColumns?.length) {
           sources.push({ kind: 'derived', alias: aliasRead?.alias, refName: aliasRead?.alias, explicitColumns })
         } else {
           sources.push({
@@ -1644,8 +1661,8 @@ function effectiveTsqlDefaultSchema(
   defaults: ExpandStarDefaults
 ): string | undefined {
   if (!defaults.defaultSchema) return undefined
-  if (source.databaseOverride && defaults.database
-    && source.databaseOverride.toLowerCase() !== defaults.database.toLowerCase()) {
+  if (source.databaseOverride
+    && (!defaults.database || source.databaseOverride.toLowerCase() !== defaults.database.toLowerCase())) {
     return undefined
   }
   return defaults.defaultSchema

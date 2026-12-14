@@ -3046,6 +3046,47 @@ internal static class BigQueryFormatterChecks
             var fullAfterClipped = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds1", CancellationToken.None, clippedCache, cacheKey: "conn-full", maxTables: 100, maxColumns: 100);
             check(fullAfterClipped is not null && fullAfterClipped.Tables.Count == 6 && !fullAfterClipped.IsPartialColumns,
                 $"PR1001 SF13: clipped dataset build never poisons per-dataset cache for subsequent full build (count={fullAfterClipped?.Tables.Count})");
+
+            // Adversarial R2 M1: two tabs with different defaultDataset overrides on the same cacheKey stay cached without thrashing,
+            // and a non-billing per-dataset cache entry never drops BillingTables when later queried as the billing project.
+            var multiTabCache = new SqlService.BqFormatCatalogCache();
+            var tabDs1First = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds1", CancellationToken.None, multiTabCache, cacheKey: "shared-conn");
+            var tabDs2First = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds2", CancellationToken.None, multiTabCache, cacheKey: "shared-conn");
+            var tabDs1Second = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds1", CancellationToken.None, multiTabCache, cacheKey: "shared-conn");
+            var tabDs2Second = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds2", CancellationToken.None, multiTabCache, cacheKey: "shared-conn");
+            check(tabDs1First is not null && ReferenceEquals(tabDs1First, tabDs1Second)
+                && tabDs2First is not null && ReferenceEquals(tabDs2First, tabDs2Second)
+                && !ReferenceEquals(tabDs1First, tabDs2First),
+                "PR1001 Adv M1: two tabs with different defaultDataset overrides on the same cacheKey do not thrash assembled cache");
+
+            var billingFlipCache = new SqlService.BqFormatCatalogCache();
+            var asNonBilling = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "other-billing", "ds1", CancellationToken.None, billingFlipCache, cacheKey: "flip-conn");
+            var asBilling = SqlService.BuildBigQueryFormatCatalog(bqLookup2, "proj-a", "ds1", CancellationToken.None, billingFlipCache, cacheKey: "flip-conn");
+            check(asNonBilling is not null && !asNonBilling.Tables.Any(t => t.Schema == "ds1")
+                && asBilling is not null && asBilling.Tables.Any(t => t.Schema == "ds1" && t.Name == "orders"),
+                "PR1001 Adv M1: non-billing DatasetTables cache entry never drops BillingTables when queried as billing project");
+
+            // Adversarial R2 M3: GoogleSqlTableReference.WithOffset alias normalized when qualifyColumns == "qualify" + tableAliasAs == "always"
+            var trWithOffset = Fmt(
+                "SELECT id, pos FROM ds.orders o, o.items AS item WITH OFFSET pos",
+                options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false, tableAliasAs = "always", colAliasAs = "preserve", bqBackticks = "preserve", bqStringQuotes = "preserve", bqHashComments = "preserve", bqTypeAliases = "preserve", inequalityOp = "preserve", normCommentSpace = false, commentStyle = "preserve" },
+                enabledClasses: new { layout = false, casing = false, normalize = true, rewrite = true },
+                behavior: new { insertFinalNewline = false, trimTrailingWhitespace = false, verifyFormattingOutput = true },
+                metadata: reviewCatalog);
+            check(!trWithOffset.Aborted && trWithOffset.Report.Verified && trWithOffset.Report.Idempotent
+                && trWithOffset.FormattedSql == "SELECT id, pos FROM ds.orders AS o, o.items AS item WITH OFFSET AS pos",
+                $"PR1001 Adv M3: GoogleSqlTableReference WITH OFFSET alias normalizes AS under qualifyColumns=qualify (got: {trWithOffset.AbortReason ?? trWithOffset.FormattedSql})");
+
+            // Adversarial R2 M4: BigQueryFormatter.IsCompleteStatementRange rejects unbalanced range crossing END IF;
+            const string unbalancedIfSql = "IF TRUE THEN\n  SELECT total FROM ds.orders o;\nEND IF;\nSELECT 2;";
+            var innerSelStart = unbalancedIfSql.IndexOf("SELECT total", StringComparison.Ordinal);
+            var endIfEnd = unbalancedIfSql.IndexOf("END IF;", StringComparison.Ordinal) + "END IF;".Length;
+            var outerSelEnd = unbalancedIfSql.Length;
+            check(!BigQueryFormatter.IsCompleteStatementRange(unbalancedIfSql, innerSelStart, endIfEnd, CancellationToken.None)
+                && !BigQueryFormatter.IsCompleteStatementRange(unbalancedIfSql, innerSelStart, outerSelEnd, CancellationToken.None)
+                && BigQueryFormatter.IsCompleteStatementRange(unbalancedIfSql, innerSelStart, unbalancedIfSql.IndexOf("o;", StringComparison.Ordinal) + 2, CancellationToken.None),
+                "PR1001 Adv M4: IsCompleteStatementRange rejects unbalanced ranges crossing END IF; while accepting complete inner statement");
+
             search.Forget(connId);
         }
 

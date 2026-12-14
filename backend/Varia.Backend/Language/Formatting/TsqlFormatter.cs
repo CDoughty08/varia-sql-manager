@@ -274,10 +274,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             else
             {
                 // Apply edits in a single O(N) forward pass so untouched bytes stay verbatim in linear time & memory.
-                var edits = visitor.Edits;
-                edits.Sort((a, b) => a.StartOffset.CompareTo(b.StartOffset));
+                // OrderBy/ThenBy is stable, tie-breaking equal StartOffset deterministically by DeleteLength then insertion order.
+                var orderedEdits = visitor.Edits
+                    .OrderBy(e => e.StartOffset)
+                    .ThenBy(e => e.DeleteLength);
                 var pos = 0;
-                foreach (var edit in edits)
+                foreach (var edit in orderedEdits)
                 {
                     if (edit.StartOffset < pos || edit.StartOffset + edit.DeleteLength > batchText.Length) continue;
                     if (edit.StartOffset > pos)

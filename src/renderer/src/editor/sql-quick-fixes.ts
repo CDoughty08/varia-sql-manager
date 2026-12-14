@@ -278,7 +278,8 @@ export function computeMinimalTextEdit(
 }
 
 const STAR_SCAN_LINE_WINDOW = 200
-const CLAUSE_BEFORE_SELECT_RE = /^\s*(?:FROM|WHERE|GROUP|HAVING|QUALIFY|WINDOW|ORDER|LIMIT|OFFSET|FETCH|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|OUTER|ON|USING|SET|VALUES|INTO|UPDATE|DELETE|INSERT|MERGE|CREATE|ALTER|DROP|DECLARE|EXEC|EXECUTE|BEGIN|END|GO)\b/i
+// Omit `END` so multi-line `SELECT CASE ... END AS flag, col2, * FROM ...` keeps scanning upward to `SELECT`.
+const CLAUSE_BEFORE_SELECT_RE = /^\s*(?:FROM|WHERE|GROUP|HAVING|QUALIFY|WINDOW|ORDER|LIMIT|OFFSET|FETCH|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|OUTER|ON|USING|SET|VALUES|INTO|UPDATE|DELETE|INSERT|MERGE|CREATE|ALTER|DROP|DECLARE|EXEC|EXECUTE|BEGIN|GO)\b/i
 const SELECT_CLAUSE_END_LINE_RE = /^\s*(?:FROM|WHERE|GROUP|HAVING|QUALIFY|WINDOW|ORDER|LIMIT|OFFSET|FETCH|INTO|UNION|INTERSECT|EXCEPT|GO)\b/i
 const SELECT_START_RE = /\bSELECT\b/i
 
@@ -471,16 +472,32 @@ export class SqlQuickFixService implements Disposable {
 
     // 1. Expand SELECT * / Expand t.* (only within languageLimits.documentCharacters)
     let checkedEmptyText = false
-    if (canScanStars && (!isAutoTrigger || caretRegionMayHaveStar(model, range))) {
-      const text = model.getValue()
-      checkedEmptyText = true
-      if (!text.trim()) return empty
-      this.trackModel(model)
-
+    if (canScanStars) {
       const startOffset = model.getOffsetAt({ lineNumber: range.startLineNumber, column: range.startColumn })
       const endOffset = model.getOffsetAt({ lineNumber: range.endLineNumber, column: range.endColumn })
-      const stars = this.starsForModel(model, text, version, targetCtx.dialect)
-      const starTarget = matchStarAtRange(text, stars, startOffset, endOffset)
+      const cachedStars = this.starCache.get(model)
+      let starTarget: StarTarget | undefined
+      if (cachedStars && cachedStars.version === version && cachedStars.dialect === targetCtx.dialect) {
+        // Cached version: skip `model.getValue()` completely when there are no stars or the caret is outside every star clause.
+        const mayMatchCached = cachedStars.stars.some(s =>
+          (startOffset <= s.span.end && endOffset >= s.span.start)
+          || (startOffset >= s.selectClauseSpan.start && endOffset <= s.selectClauseSpan.end)
+        )
+        if (mayMatchCached) {
+          const text = model.getValue()
+          checkedEmptyText = true
+          if (!text.trim()) return empty
+          this.trackModel(model)
+          starTarget = matchStarAtRange(text, cachedStars.stars, startOffset, endOffset)
+        }
+      } else {
+        const text = model.getValue()
+        checkedEmptyText = true
+        if (!text.trim()) return empty
+        this.trackModel(model)
+        const stars = this.starsForModel(model, text, version, targetCtx.dialect)
+        starTarget = matchStarAtRange(text, stars, startOffset, endOffset)
+      }
       if (starTarget) {
         const lookup = targetCtx.connectionId && targetCtx.connectionKey && this.deps.api.languageLookup
           ? this.lookupFor(targetCtx.connectionId, targetCtx.connectionKey, token)
