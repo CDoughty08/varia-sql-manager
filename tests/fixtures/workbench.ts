@@ -33,6 +33,7 @@ import { WorkspaceService } from '../../src/renderer/src/services/workspace'
 import { workspaceContribution } from '../../src/renderer/src/contributions/workspace'
 import { SsisDocumentService } from '../../src/renderer/src/ssis-studio/SsisDocumentService'
 import { SsisStudioService } from '../../src/renderer/src/ssis-studio/SsisStudioService'
+import { SsisDbStudioBridge } from '../../src/renderer/src/ssis-studio/services/ssisdb-bridge'
 import { ssisStudioContribution } from '../../src/renderer/src/contributions/ssis-studio'
 import { ExplorerService } from '../../src/renderer/src/explorer/ExplorerService'
 import { ExplorerPinsService } from '../../src/renderer/src/services/explorer-pins'
@@ -59,6 +60,7 @@ import { QueryPlansService } from '../../src/renderer/src/plans/QueryPlansServic
 import { QueryOutputService } from '../../src/renderer/src/services/query-output'
 import { outputContribution, revealFinishedOutput } from '../../src/renderer/src/contributions/output'
 import { ObjectDiffService } from '../../src/renderer/src/diff/ObjectDiffService'
+import { JobDiffService } from '../../src/renderer/src/agent/JobDiffService'
 import { messagesContribution } from '../../src/renderer/src/contributions/messages'
 import { editorContribution } from '../../src/renderer/src/contributions/editor'
 import { editingContribution } from '../../src/renderer/src/contributions/editing'
@@ -588,6 +590,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const safetyPrompts = new SafetyPromptService()
   const ssisStudio = new SsisStudioService(api, workspace)
+  const ssisDbBridge = new SsisDbStudioBridge({ ssisStudio, workspace, api })
   const ssisDocuments = new SsisDocumentService({ ssisStudio, monaco: monaco as never })
   const ssisEditorGroups = new EditorGroupService(ssisDocuments)
   const ssisCloseSuccessor = ssisDocuments.useCloseSuccessor(id => ssisEditorGroups.successor(id))
@@ -692,6 +695,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   // BigQuery's estimate chip: no estimates (the cost service's own tests cover it).
   const bigQueryCost = { getSnapshot: () => new Map(), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined, asksAboveThreshold: (_id: string) => true, thresholdFor: (_id: string) => 10, connectedWith: (_options: unknown, _saved?: boolean) => {}, beforeScript: vi.fn(async (_connectionId: string, _estimate: unknown, _signal?: AbortSignal) => ({ run: true })) }
   const objectDiff = new ObjectDiffService({ api, documents, connections, quickInput, scriptingOptions, notifications, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal), timers: options.timers })
+  const jobDiff = new JobDiffService({ api, documents, connections, quickInput, notifications, onPromote: (sourceConnectionId, sourceJobName, destConnectionId, sourceModel, updateDestJobName) => { if (updateDestJobName) jobDocuments.promoteUpdateJob(sourceConnectionId, sourceJobName, destConnectionId, updateDestJobName, sourceModel); else jobDocuments.promoteJob(sourceConnectionId, sourceJobName, destConnectionId, sourceModel) } })
   const workbench = {
     retainedPlans,
     planHistory,
@@ -758,6 +762,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisProperties,
     ssisCatalogProperties,
     ssisPlaces,
+    ssisDbBridge,
     ssisExecute,
     ssisExplorer,
     ssisWatched,
@@ -789,6 +794,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     credentialDocuments,
     objectSearch,
     objectDiff,
+    jobDiff,
     inspector,
     workspace
   }
@@ -899,6 +905,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     restore.dispose()
     operations.dispose()
     ssisPlaces.dispose()
+    ssisDbBridge.dispose()
     jobHistory.dispose()
     jobActivity.dispose()
     fleetJobActivity.dispose()
@@ -908,6 +915,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     agentJobs.dispose()
     objectSearch.dispose()
     objectDiff.dispose()
+    jobDiff.dispose()
     inspector.dispose()
     bookmarks.dispose()
     editorDialogs.dispose()
@@ -990,6 +998,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisProperties,
     ssisCatalogProperties,
     ssisPlaces,
+    ssisDbBridge,
     ssisExecute,
     ssisExplorer,
     ssisWatched,
@@ -1021,6 +1030,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     agentJobs,
     objectSearch,
     objectDiff,
+    jobDiff,
     inspector,
     live,
     focusEditor,

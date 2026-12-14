@@ -263,9 +263,11 @@ internal sealed class SsisService : IDisposable
         if (!Guid.TryParse(args.RequestId, out _)) throw Invalid("requestId.");
         // Ids past 2^53 - 1 cannot cross JSON exactly (src/shared/ssis/schema.ts).
         if (args.ExecutionId < 1 || args.ExecutionId > 9_007_199_254_740_991) throw Invalid("executionId.");
+        if (args.VerifyStart && args.SummaryOnly == true) throw Invalid("verifyStart cannot be combined with summaryOnly.");
         if (args.VerifyStart && (args.Types is not null || args.Source is not null)) throw Invalid("verifyStart does not accept message filters.");
         if (args.Types is { } types && (types.Count == 0 || types.Count != types.Distinct().Count() || types.Any(type => !catalog.MessageTypes.ContainsKey(type)))) throw Invalid("types.");
         if (args.Source is { } task && (task.Length == 0 || task.Length > catalog.Limit("executionMessageChars"))) throw Invalid("source.");
+        if (args.SummaryOnly == true && (args.Types is not null || args.Source is not null)) throw Invalid("summaryOnly cannot be combined with types or source.");
     }
 
     /// <summary>Re-validates ssisPackageRunsSchema: ids, and a folder, project and package name within their bounds.</summary>
@@ -328,6 +330,14 @@ internal sealed class SsisService : IDisposable
         .. catalog.MessageTypes.Keys.Order().Select(code => Parameter(SsisSql.TypeParameter(code), SqlDbType.Bit, 0, types is null || types.Contains(code)))
     ];
 
+    /// <summary>The parameters the lean execution summary batch names: the id and the bounds.</summary>
+    internal SqlParameter[] BindExecutionSummary(long executionId) =>
+    [
+        Parameter("@execution_id", SqlDbType.BigInt, 0, executionId),
+        Parameter("@take", SqlDbType.Int, 0, Math.Max(catalog.Limit("executionTasks"), Math.Max(catalog.Limit("executionParameters"), catalog.Limit("executionDataFlows"))) + 1),
+        Parameter("@chars", SqlDbType.Int, 0, catalog.Limit("executionMessageChars"))
+    ];
+
     /// <summary>The parameters the package step's batch names.</summary>
     internal SqlParameter[] BindPackageRuns(SsisPackageRunsArgs args) =>
     [
@@ -337,22 +347,25 @@ internal sealed class SsisService : IDisposable
         Parameter("@package", SqlDbType.NVarChar, (int)catalog.Limit("packageName"), args.Package)
     ];
 
-    internal string ExecutionBatch(bool rcsi, bool verifyStart)
+    internal string ExecutionBatch(bool rcsi, bool verifyStart, bool summaryOnly = false)
     {
         var delay = Options.TestDelay is { } wait ? "WAITFOR DELAY '" + wait.ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture) + "';\n" : "";
         // Proof of Start must never come from a dirty read, including when the catalog runs without RCSI.
-        return SsisSql.ReadPrologue(verifyStart || rcsi) + delay
-            + (verifyStart ? SsisSql.ExecutionOverview : string.Join("\n", SsisSql.Execution(catalog).Select(statement => statement.Text)));
+        if (verifyStart) return SsisSql.ReadPrologue(true) + delay + SsisSql.ExecutionOverview;
+        var statements = summaryOnly ? SsisSql.ExecutionSummary(catalog) : SsisSql.Execution(catalog);
+        return SsisSql.ReadPrologue(rcsi) + delay + string.Join("\n", statements.Select(statement => statement.Text));
     }
 
     private async Task<(object? Model, SsisError? Error)> ReadExecutionAsync(SqlConnection connection, SsisProfile profile, SsisExecutionArgs args, CancellationToken token)
     {
+        var summaryOnly = args.SummaryOnly == true;
         await using var command = connection.CreateCommand();
-        command.CommandText = ExecutionBatch(profile.Rcsi, args.VerifyStart);
+        command.CommandText = ExecutionBatch(profile.Rcsi, args.VerifyStart, summaryOnly);
         command.CommandTimeout = 0;
         var rows = catalog.Limit("executionMessages");
         List<int>? types = args.Types is { } asked ? [.. catalog.MessageTypes.Keys.Order().Where(asked.Contains)] : null;
         if (args.VerifyStart) command.Parameters.Add(Parameter("@execution_id", SqlDbType.BigInt, 0, args.ExecutionId));
+        else if (summaryOnly) command.Parameters.AddRange(BindExecutionSummary(args.ExecutionId));
         else command.Parameters.AddRange(BindExecution(args.ExecutionId, types, args.Source));
         await using var reader = await command.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token)) { TryCancel(command); return (null, SsisErrors.Create(catalog, "NOT_FOUND", ExecutionGone(args.ExecutionId))); }
@@ -363,30 +376,35 @@ internal sealed class SsisService : IDisposable
         await reader.NextResultAsync(token);
         var counts = new List<SsisMessageCountDto>();
         while (await reader.ReadAsync(token)) counts.Add(new(reader.GetInt16(0), reader.GetInt64(1)));
-        await reader.NextResultAsync(token);
-        var budget = new Budget(catalog);
         var messages = new List<SsisExecutionMessageDto>();
+        var truncated = false;
         var chars = catalog.Limit("executionMessageChars");
-        while (await reader.ReadAsync(token))
+        if (!summaryOnly)
         {
-            var path = reader.IsDBNull(7) ? null : Clip(reader.GetString(7), chars);
-            var message = reader.IsDBNull(9) ? "" : Clip(reader.GetString(9), chars);
-            if (!budget.Take(messages.Count, rows, message.Length + (path?.Length ?? 0) + Length(reader, 4) + Length(reader, 5) + Length(reader, 6))) break;
-            messages.Add(new(reader.IsDBNull(0) ? null : reader.GetInt64(0), Iso(reader.GetDateTimeOffset(1)), reader.GetInt16(2), reader.IsDBNull(3) ? null : reader.GetInt16(3),
-                Text(reader, 4), Text(reader, 5), Text(reader, 6), path, reader.IsDBNull(8) ? null : reader.GetInt32(8), message));
+            await reader.NextResultAsync(token);
+            var budget = new Budget(catalog);
+            while (await reader.ReadAsync(token))
+            {
+                var path = reader.IsDBNull(7) ? null : Clip(reader.GetString(7), chars);
+                var message = reader.IsDBNull(9) ? "" : Clip(reader.GetString(9), chars);
+                if (!budget.Take(messages.Count, rows, message.Length + (path?.Length ?? 0) + Length(reader, 4) + Length(reader, 5) + Length(reader, 6))) break;
+                messages.Add(new(reader.IsDBNull(0) ? null : reader.GetInt64(0), Iso(reader.GetDateTimeOffset(1)), reader.GetInt16(2), reader.IsDBNull(3) ? null : reader.GetInt16(3),
+                    Text(reader, 4), Text(reader, 5), Text(reader, 6), path, reader.IsDBNull(8) ? null : reader.GetInt32(8), message));
+            }
+            // Rows past the cap are skipped, not left unread: the batch's later statements follow.
+            truncated = budget.Truncated;
+            while (truncated && await reader.ReadAsync(token)) { }
         }
-        // Rows past the cap are skipped, not left unread: the batch's later statements follow.
-        var truncated = budget.Truncated;
-        while (truncated && await reader.ReadAsync(token)) { }
         await reader.NextResultAsync(token);
         var taskRows = catalog.Limit("executionTasks");
-        var read = new List<(string Path, string Name, string? Started, string? Ended, long? Duration, long Runs, bool Failed)>();
+        var read = new List<(string Path, string Name, string? Started, string? Ended, long? Duration, long Runs, bool Failed, string? Guid)>();
         var tasksTruncated = false;
         while (await reader.ReadAsync(token))
         {
             if (read.Count == taskRows) { tasksTruncated = true; continue; }
+            var guid = reader.IsDBNull(7) ? null : Clip(reader.GetString(7), 38);
             read.Add((reader.IsDBNull(0) ? "" : Clip(reader.GetString(0), chars), reader.IsDBNull(1) ? "" : Clip(reader.GetString(1), chars), Time(reader, 2), Time(reader, 3),
-                reader.IsDBNull(4) ? null : reader.GetInt64(4), reader.GetInt64(5), !reader.IsDBNull(6) && reader.GetInt32(6) == 1));
+                reader.IsDBNull(4) ? null : reader.GetInt64(4), reader.GetInt64(5), !reader.IsDBNull(6) && reader.GetInt32(6) == 1, guid));
         }
         await reader.NextResultAsync(token);
         var parameters = new List<SsisExecutionParameterDto>();
@@ -398,21 +416,25 @@ internal sealed class SsisService : IDisposable
             parameters.Add(new(reader.GetInt16(0), reader.GetString(1), reader.GetString(2), sensitive || reader.IsDBNull(3) ? null : Clip(reader.GetString(3), chars), sensitive,
                 reader.GetBoolean(5), reader.GetBoolean(6), reader.GetBoolean(7)));
         }
-        await reader.NextResultAsync(token);
         var runs = new List<SsisPackageRunDto>();
-        // Each run's caller and error and warning counts, as the package step reads them, for the run history's cards.
-        while (await reader.ReadAsync(token)) runs.Add(new(reader.GetInt64(0), reader.GetInt32(1), null, Time(reader, 2), Time(reader, 3), Text(reader, 4), reader.GetInt64(5), reader.GetInt64(6)));
-        await reader.NextResultAsync(token);
-        long? newer = await reader.ReadAsync(token) ? reader.GetInt64(0) : null;
-        await reader.NextResultAsync(token);
+        long? newer = null;
         var history = new Dictionary<string, List<long>>(StringComparer.Ordinal);
-        var historyRows = 0;
-        while (await reader.ReadAsync(token))
+        if (!summaryOnly)
         {
-            if (historyRows++ >= rows || reader.IsDBNull(0) || reader.IsDBNull(1)) continue;
-            var key = Clip(reader.GetString(0), chars);
-            if (!history.TryGetValue(key, out var durations)) history[key] = durations = [];
-            durations.Add(reader.GetInt64(1));
+            await reader.NextResultAsync(token);
+            // Each run's caller and error and warning counts, as the package step reads them, for the run history's cards.
+            while (await reader.ReadAsync(token)) runs.Add(new(reader.GetInt64(0), reader.GetInt32(1), null, Time(reader, 2), Time(reader, 3), Text(reader, 4), reader.GetInt64(5), reader.GetInt64(6)));
+            await reader.NextResultAsync(token);
+            newer = await reader.ReadAsync(token) ? reader.GetInt64(0) : null;
+            await reader.NextResultAsync(token);
+            var historyRows = 0;
+            while (await reader.ReadAsync(token))
+            {
+                if (historyRows++ >= rows || reader.IsDBNull(0) || reader.IsDBNull(1)) continue;
+                var key = Clip(reader.GetString(0), chars);
+                if (!history.TryGetValue(key, out var durations)) history[key] = durations = [];
+                durations.Add(reader.GetInt64(1));
+            }
         }
         await reader.NextResultAsync(token);
         SsisExecutionMessageDto? firstError = null;
@@ -455,7 +477,7 @@ internal sealed class SsisService : IDisposable
             var started = task.Started ?? ev.Started;
             var ended = isRunning ? null : (task.Ended ?? ev.Ended);
             tasks.Add(new(task.Path, task.Name, started, ended, task.Duration, task.Runs, task.Failed || ev.Failed,
-                history.TryGetValue(task.Path, out var durations) ? Median(durations) : null, isRunning ? true : null));
+                history.TryGetValue(task.Path, out var durations) ? Median(durations) : null, isRunning ? true : null, null, task.Guid));
         }
         // Include tasks that logged PreExecute before executable_statistics recorded them.
         foreach (var (path, ev) in liveTasks)
@@ -465,7 +487,7 @@ internal sealed class SsisService : IDisposable
             tasks.Add(new(path, ev.Name, ev.Started, isRunning ? null : ev.Ended, null, ev.PostCount, ev.Failed,
                 history.TryGetValue(path, out var durations) ? Median(durations) : null, isRunning ? true : null));
         }
-        return (new SsisExecutionModel(overview, counts, types, args.Source, messages, truncated, tasks, tasksTruncated, parameters, runs, newer, firstError, dataFlows), null);
+        return (new SsisExecutionModel(overview, counts, types, summaryOnly ? null : args.Source, messages, truncated, tasks, tasksTruncated, parameters, runs, newer, firstError, dataFlows), null);
     }
 
     /// <summary>The middle duration (the lower of the two middle ones for an even count), so one slow or fast run does not move it.</summary>

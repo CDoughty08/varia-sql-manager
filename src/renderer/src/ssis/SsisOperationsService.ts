@@ -71,7 +71,7 @@ export interface SsisOperationsFilters {
 }
 /** The operation the grid's active row shows, read from its cells (the grid holds display text): its id, codes and name;
  *  `pending` until the cells are read. */
-export interface SelectedOperation { readonly id: number; readonly type?: number; readonly status?: number; readonly name: string; readonly pending?: true }
+export interface SelectedOperation { readonly id: number; readonly type?: number; readonly status?: number; readonly name: string; readonly folder?: string; readonly project?: string; readonly package?: string; readonly pending?: true }
 export interface SsisOperationsNotice { readonly tone: 'info' | 'error'; readonly text: string; readonly code?: string }
 export interface SsisOperationsState {
   readonly id: string
@@ -380,6 +380,30 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.options.documents.activate(id)
     return id
   }
+  /** Side-by-side comparison of two executions in its connection's document. */
+  openCompare(connectionId: string, leftExecutionId: number, rightExecutionId: number): string {
+    if (!isExecutionId(leftExecutionId) || !isExecutionId(rightExecutionId)) {
+      throw new Error('SSIS execution ids must be positive integers.')
+    }
+    const id = this.ensure(connectionId)
+    this.go(id, { kind: 'compare', leftExecutionId, rightExecutionId })
+    this.options.documents.activate(id)
+    return id
+  }
+  /** Swaps baseline (left) and target (right) executions in memory on the currently shown compare place. */
+  swapCompare(id: string): void {
+    const state = this.get(id)
+    const place = state && currentPlace(state.trail)
+    if (!state || place?.kind !== 'compare') return
+    const swappedPlace: SsisPlace = {
+      kind: 'compare',
+      key: place.key,
+      leftExecutionId: place.rightExecutionId,
+      rightExecutionId: place.leftExecutionId
+    }
+    this.options.places.swapCompare(place.key, this.live(id))
+    this.patch(id, { trail: updatePlace(state.trail, () => swappedPlace) })
+  }
   private clearPendingLastRun(id: string): void {
     const stop = this.pendingLastRuns.get(id)
     if (!stop) return
@@ -543,6 +567,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.syncLiveExecution(id)
     } else if (place.kind === 'package') {
       this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package)
+    } else if (place.kind === 'compare') {
+      this.options.places.showCompare(place.key, state.connectionId, place.leftExecutionId, place.rightExecutionId)
     }
   }
   /** Refresh (F5): the shown place reads again (the list's live view, or the page's read + live execution view). */
@@ -913,10 +939,19 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const read = ++entry.read
     entry.reading = table.handle.getWindow(row, 1, { colStart: 0, colEnd: 7, display: false }).then(window => {
       if (this.grids.get(id) !== entry || entry.read !== read || window.count < 1 || window.text[0] !== key) return
-      const [, type, status, , , name, object] = window.text
-      const selected: SelectedOperation = { id: operation, type: operationTypeByLabel.get(type), status: operationStatusByLabel.get(status), name: name || object || `operation ${operation}` }
+      const [, type, status, folder, project, name, object] = window.text
+      const selected: SelectedOperation = {
+        id: operation,
+        type: operationTypeByLabel.get(type),
+        status: operationStatusByLabel.get(status),
+        name: name || object || `operation ${operation}`,
+        ...folder ? { folder } : {},
+        ...project ? { project } : {},
+        ...name ? { package: name } : {}
+      }
       const before = this.get(id)?.selected
-      if (before?.id !== selected.id || before.pending || before.status !== selected.status || before.type !== selected.type || before.name !== selected.name) this.patch(id, { selected })
+      if (before?.id !== selected.id || before.pending || before.status !== selected.status || before.type !== selected.type || before.name !== selected.name
+        || before.folder !== selected.folder || before.project !== selected.project || before.package !== selected.package) this.patch(id, { selected })
     }, onUnexpectedError)
   }
 
@@ -948,12 +983,18 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   }
   /** The selected execution once its cells are read, with the connection to read it on; an operation of another type says why
    *  in the document's notice instead. */
-  async selectedExecution(id: string): Promise<{ readonly connectionId: string; readonly executionId: number } | undefined> {
+  async selectedExecution(id: string): Promise<{ readonly connectionId: string; readonly executionId: number; readonly folder?: string; readonly project?: string; readonly package?: string } | undefined> {
     await this.grids.get(id)?.reading
     const state = this.get(id), selected = state?.selected
     if (!selected || selected.pending || !state.connectionId || !this.live(id)) return undefined
     if (selected.type !== executionOperationType) { this.patch(id, { notice: { tone: 'info', text: executionText.notExecution(selected.id) } }); return undefined }
-    return { connectionId: state.connectionId, executionId: selected.id }
+    return {
+      connectionId: state.connectionId,
+      executionId: selected.id,
+      ...selected.folder ? { folder: selected.folder } : {},
+      ...selected.project ? { project: selected.project } : {},
+      ...selected.package ? { package: selected.package } : {}
+    }
   }
 
   /** Stop Operation on the selected operation (list) or shown execution (run page): asks first unless Tools › Options says not to. */

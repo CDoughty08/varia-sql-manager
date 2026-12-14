@@ -119,7 +119,7 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
     Beside it (below it in a narrow document) the selected message reads whole, with its source, path, source type and code,
     and its own Copy: the grid shows one line of a message, and real ones run to paragraphs.
   - **Data Flows**: aggregated row counts and buffer counts per Data Flow path (`catalog.execution_data_statistics`, populated at
-    Basic, Performance and Verbose logging levels).
+    Verbose logging level or a custom logging level that captures data statistics).
   - **Details**: folder, project, package, times, who ran it and where, beside the parameters the run used in their own grid (a
     sensitive one's value is never read). Switching reads nothing again; each step keeps its view, chips and task for Back.
 
@@ -205,6 +205,47 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 - Box-server SQL Server logins remain blocked before connecting (`WINDOWS_AUTH_REQUIRED`, error 27123), while Azure SQL
   Database (`EngineEdition = 5`) and Azure SQL Managed Instance (`EngineEdition = 8`) hosting an Azure-SSIS integration
   runtime remain permitted.
+
+## Execution comparison and SSIS Studio deep link
+
+Any two `SSISDB` executions can be compared in place inside the Integration Services document (preserving Back/Forward
+navigation), and any run, failing callout, task timeline row, or comparison row can deep-link directly into SSIS Studio:
+
+- **Compare Two Executions (`ssis.compareExecutions`):** Open from a package's **Run History** (toggle **Select 2 Runs**
+  or `Shift+Click` two bars → **Compare Executions**, or **Compare With…**), from a Run Page (**Compare with Previous
+  Succeeded** or **Compare With…**), from the Operations grid context menu (**Compare With…**), or from the Command
+  Palette (**Integration Services: Compare Executions…**). The comparison view displays:
+  - **Header Delta Strip:** Baseline vs. Target execution IDs, status pills, start times, total duration delta
+    (e.g., `+14.2s / +38%`), environment/server/package summary, **Swap Sides**, **Refresh**, **Copy Comparison Summary**
+    (Markdown), and **Open in SSIS Studio**.
+  - **Parameters & Overrides Diff:** Compares parameter values and sources (`Default`, `Configured`, `Set for this run`,
+    matching `catalog.execution_parameter_values`) in a filterable, copyable `LocalGrid`. For `sensitive = 1` parameters,
+    Varia never reads or renders plaintext values — sensitive rows show strictly `Sensitive · source changed` or
+    `Sensitive · source unchanged` across both the UI and copied summaries.
+  - **Task Duration Delta Table & Bars:** Matches tasks across runs by `catalog.executables.executable_guid` (`DTSID`),
+    normalized `package_path`, or unambiguous task name, sorts by largest absolute delta, regressions first, or execution
+    order, renders Calm Pro side-by-side duration bars highlighting regressions vs. improvements (requiring both ≥ 5% and
+    ≥ 100 ms to avoid millisecond jitter), respects `tasksTruncated` without fabricating added/removed rows, caps the
+    rendered list at 25 rows with a **Show all** toggle, and surfaces status-change badges.
+  - **Data Flow Row-Count Deltas:** Compares `catalog.execution_data_statistics` per Data Flow path (`source → destination`)
+    in a filterable, copyable `LocalGrid` showing baseline rows, target rows, signed delta, percentage change, and buffer
+    counts, with double-click / Enter or toolbar deep-link into SSIS Studio.
+  - **Lean reads & reuse:** Comparison reads use `ssis.execution` with `summaryOnly: true` (cutting transfer size by
+    omitting `event_messages`, 30-run history, and usual-duration medians) and reuse any finished execution already
+    loaded in the document (so **Compare with Previous Succeeded** issues only one lean read).
+- **Open in SSIS Studio (`SsisDbStudioBridge`):** Click **Open in SSIS Studio** from any Run Page header, Failure Callout,
+  Task Timeline row, or Execution Comparison row. When the matching project and package are open in SSIS Studio, Varia
+  switches to SSIS Studio, activates the matching Control Flow or Data Flow tab, selects and centers the target
+  executable/task by `executable_guid` / `DTSID` (falling back to normalized path/name), and loads that execution's task
+  durations, outcomes, and Data Flow row counts directly into SSIS Studio's **Performance Heat Map & Parallel Container
+  Gantt Timeline** with a calm floating, dismissible `SSISDB #<execution_id>` indicator chip over the Control Flow and
+  Data Flow canvases (zero layout shift). Opening Studio from an Execution Comparison (or via the bridge fallback when no
+  full Run Page model is loaded) uses a `summaryOnly` model, so the Heat Map displays task durations, outcomes, and Data
+  Flow row counts without historical `usualMs` ("vs avg") deltas; opening the same execution from its Run Page includes
+  `usualMs` deltas. When the package's project is not open in SSIS Studio (even if another project has a package with the
+  same name), a non-blocking dialog offers **Open Solution or Project…**, **Open Standalone `.dtsx`…**, **Import from
+  SSISDB or `.ispac`…**, or an explicit confirmation to use a same-name open package from another project, automatically
+  applying the navigation and Heat Map telemetry overlay once opened.
 
 ## What the SSIS work builds on
 
