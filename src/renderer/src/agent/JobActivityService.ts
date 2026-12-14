@@ -267,6 +267,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
   private readonly watches = new Map<string, () => void>()
+  private readonly drawerAnnouncements = new Map<string, string>()
   private readonly listSampleSeq = new Map<string, number>()
   private readonly listFilteredPending = new Map<string, boolean>()
   private readonly listFilteredRequiredSeq = new Map<string, number>()
@@ -585,13 +586,23 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     return documentOwner(id, this.options.documents, this.options.panes, this.options.groups)
   }
 
+  /** The drawer remounts on tab switches and connection renewal. Only a different inspected run or event can announce again. */
+  claimRunNotice(id: string, run: HistoryRunKey, event: 'finished' | 'newer'): string | undefined {
+    const state = this.get(id)
+    if (!state || !sameRun(state.expanded?.run, run)) return
+    const key = JSON.stringify(['agent.drawer', id, state.targetId, run.job, run.instance, event])
+    if (this.drawerAnnouncements.get(id) === key) return
+    this.drawerAnnouncements.set(id, key)
+    return key
+  }
+
   /** Only a visible drawer can request history. The jobs list already supplies the latest finished run. */
   openRunPreview(id: string, jobId: string, requested?: HistoryRunKey): LiveHandle | undefined {
     const owner = this.drawerOwner(id), state = this.get(id)
     if (!state?.connectionId || !this.live(id) || state.expanded?.id !== jobId || !owner.visible() || (requested && requested.job !== jobId)) return
     return this.options.live.open({
       connectionId: state.connectionId, source: agentHistorySource,
-      args: { jobs: [jobId], ...requested ? { run: requested, fixed: true } : {} },
+      args: { jobs: [jobId], ...requested ? { run: requested, fixed: true } : { discover: true } },
       probes: [{ probe: agentHistoryProbe, intervalMs: liveProbes[agentHistoryProbe].intervalMs.default }]
     }, { ...owner, key: 'agent-run-preview:' + id, connectionId: () => this.live(id) && owner.connectionId?.() === state.connectionId ? state.connectionId : undefined })
   }
@@ -1445,6 +1456,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.attachGrid(id, undefined)
     this.watches.get(id)?.()
     this.watches.delete(id)
+    this.drawerAnnouncements.delete(id)
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
     this.gridStates.delete(id)

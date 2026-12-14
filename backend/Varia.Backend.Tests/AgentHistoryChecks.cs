@@ -20,6 +20,7 @@ internal static class AgentHistoryChecks
         Validation(check);
         await ReaderAsync(check);
         await FixedRunAsync(check);
+        await DiscoveryAsync(check);
         await CachingAndIdleAsync(check);
         await FailuresAsync(check);
         await UsualAsync(check);
@@ -74,6 +75,12 @@ internal static class AgentHistoryChecks
         var id = Nightly.ToString();
         var many = Enumerable.Range(0, (int)catalog.Limit("historyJobs") + 1).Select(at => new Guid(at, 0, 0, new byte[8]).ToString()).ToArray();
         var fixedRun = new AgentHistoryLiveArgs([id], Run: new(id, 3), Fixed: true);
+        var discovery = new AgentHistoryLiveArgs([id], Discover: true);
+        check(!Refused(discovery) && Refused(discovery with { Discover = false }) && Refused(discovery with { Jobs = null })
+            && Refused(discovery with { Jobs = [id, Backup.ToString()] }) && Refused(discovery with { Usual = true })
+            && Refused(discovery with { Run = new(id, 3) }) && Refused(discovery with { Step = 0 })
+            && Refused(discovery with { Days = 1 }) && Refused(discovery with { Outcome = "failed" }) && Refused(discovery with { Text = "error" }),
+            "Current run discovery takes exactly one job and no history filters, usual durations or run");
         check(!Refused(fixedRun) && !Refused(fixedRun with { Usual = true }) && Refused(fixedRun with { Fixed = false })
             && Refused(fixedRun with { Jobs = null }) && Refused(fixedRun with { Jobs = [id, Backup.ToString()] })
             && Refused(fixedRun with { Run = null }) && Refused(fixedRun with { Run = new(Backup.ToString(), 3) })
@@ -245,6 +252,77 @@ internal static class AgentHistoryChecks
 
     private static LiveDue Due(bool refresh = false) => new(new LiveProbeState(LiveCatalog.Current.Probes[AgentHistoryReader.ListProbe], 15000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), Refresh: refresh);
     private static string[] Texts(LiveRow row) => [.. row.Cells.Select(cell => cell.Text ?? "NULL")];
+
+    private static async Task DiscoveryAsync(Action<bool, string> check)
+    {
+        foreach (var (job, expected) in new[] { (Nightly, 5), (Backup, 12), (Guid.NewGuid(), 0) })
+        {
+            var reader = new AgentHistoryReader(new([job.ToString()], Discover: true)) { Reader = Fake([]), TestService = () => (1, 4) };
+            for (var tick = 0; tick < 2; tick++)
+            {
+                var sample = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+                var runs = sample.Tables[0].Rows;
+                var jobs = sample.Tables[2].Rows;
+                check(sample.Tables[1].Rows.Count == 0 && sample.Tables[3].Rows.Count == 0
+                    && (expected == 0 ? runs.Count == 0 && jobs.Count == 0
+                        : runs.Count == 1 && runs[0].Cells[6].Text == job + ":" + expected && jobs.Count == 1 && jobs[0].Cells[0].Text == job.ToString()),
+                    "Current run discovery emits only the latest candidate and its job, including reused reads");
+            }
+        }
+        var args = new AgentHistoryLiveArgs([Backup.ToString()], Discover: true);
+        var rollback = new AgentHistoryReader(args)
+        {
+            Reader = Fake([], statement => statement.Id == "history" ? new(statement.Columns, [
+                HistoryRow(statement, Row(Backup, 12, 1, 1, 9, 5)),
+                HistoryRow(statement, Row(Backup, 11, 0, 1, 9, 55))
+            ], false) : null),
+            TestService = () => (1, 4)
+        };
+        var current = await rollback.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(current.Tables[0].Rows.Single().Cells[6].Text == Backup + ":12",
+            "Current run discovery follows the newer step when the local clock moves backwards");
+        rollback.Apply(args with { Discover = null });
+        var list = rollback.Recompute(Due())!;
+        check(list.Tables[0].Rows.Count == 2 && list.Tables[0].Rows[0].Cells[6].Text == Backup + ":11" && list.Tables[2].Rows.Count == 2,
+            "leaving discovery restores the full date-sorted history and job list from the cached read");
+        rollback.Apply(args);
+        var again = rollback.Recompute(Due())!;
+        check(again.Tables[0].Rows.Single().Cells[6].Text == Backup + ":12" && again.Tables[2].Rows.Single().Cells[0].Text == Backup.ToString(),
+            "returning to discovery narrows both cached tables to the running job");
+    }
+
+    // Isolate production grouping and table construction. Build the synthetic SQL result sets before timing.
+    internal static async Task BenchAsync()
+    {
+        var id = Backup.ToString();
+        var message = new string('x', 260);
+        AgentResult? jobs = null, history = null;
+        var data = Fake([], statement => statement.Id switch
+        {
+            "jobActivity" => jobs ??= new(statement.Columns, [JobRow(statement, Backup, "Backup", 1),
+                .. Enumerable.Range(1, 499).Select(i => JobRow(statement, new Guid(i, 0, 0, new byte[8]), "Other " + i, 4))], false),
+            "history" => history ??= new(statement.Columns, [.. Enumerable.Range(1, 10_000).Reverse().Select(i =>
+                HistoryRow(statement, Row(Backup, i, i > 9996 ? i - 9996 : i % 4, 1, i > 9996 ? 9 : 2, message: message)))], false),
+            _ => null
+        });
+        foreach (var discovery in new[] { false, true })
+        {
+            var args = discovery ? new AgentHistoryLiveArgs([id], Discover: true) : new AgentHistoryLiveArgs([id], Run: new(id, 9997), Fixed: true);
+            var reader = new AgentHistoryReader(args) { Reader = data, TestService = () => (1, 4) };
+            var elapsed = new List<double>();
+            for (var tick = 0; tick < 17; tick++)
+            {
+                var start = System.Diagnostics.Stopwatch.GetTimestamp();
+                var sample = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(refresh: true), null, CancellationToken.None);
+                if (tick >= 2) elapsed.Add(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                if (sample.Tables[0].Rows.Count != 1 || sample.Tables[0].Rows[0].Cells[6].Text != id + ":9997"
+                    || sample.Tables[1].Rows.Count != (discovery ? 0 : 4) || sample.Tables[2].Rows.Count != (discovery ? 1 : 0))
+                    throw new InvalidOperationException("History benchmark lost the running job or emitted unrelated rows.");
+            }
+            var metric = discovery ? "node.agent.discoveryMs" : "node.agent.fixedMs";
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { id = metric, value = elapsed.Order().ElementAt(7), unit = "ms" }));
+        }
+    }
 
     private static async Task FixedRunAsync(Action<bool, string> check)
     {

@@ -9,7 +9,7 @@ namespace Varia.Backend.Agent;
 /// <summary>agent.history's args (src/shared/agent/history.ts agentHistoryArgsSchema): the checked jobs (null: every job; empty: none), the date
 /// window in days, a run outcome, a text (job, step or message), a step id, the selected run, whether to add one job's usual durations,
 /// and whether to restrict both detail tables to the exact run owning the requested row.</summary>
-internal sealed record AgentHistoryLiveArgs(string[]? Jobs = null, int? Days = null, string? Outcome = null, string? Text = null, int? Step = null, AgentHistoryRunDto? Run = null, bool? Usual = null, bool? Fixed = null);
+internal sealed record AgentHistoryLiveArgs(string[]? Jobs = null, int? Days = null, string? Outcome = null, string? Text = null, int? Step = null, AgentHistoryRunDto? Run = null, bool? Usual = null, bool? Fixed = null, bool? Discover = null);
 internal sealed record AgentHistoryRunDto(string? Job, int Instance);
 
 /// <summary>Checks agent.history's args as main's schema does.</summary>
@@ -31,6 +31,9 @@ internal static class AgentHistoryArgs
         if (args.Step is { } step && (step < 0 || step > MaxStep)) throw Invalid("The step is 0 to " + MaxStep + ".");
         if (args.Run is { } run && (!IsUuid(run.Job) || run.Instance < 1)) throw Invalid("The run names a job id and an instance.");
         if (args.Usual is { } usual && (!usual || args.Jobs is not { Length: 1 })) throw Invalid("Usual durations are read for one checked job.");
+        if (args.Discover is { } discover && (!discover || args.Jobs is not { Length: 1 } || args.Run is not null || args.Usual is not null || args.Fixed is not null
+            || args.Days is not null || args.Outcome is not null || args.Text is not null || args.Step is not null))
+            throw Invalid("Current run discovery requires one job without filters or a selected run.");
         if (args.Fixed is { } fixedRun && (!fixedRun || args.Jobs is not [var job] || args.Run is null
             || !string.Equals(job, args.Run.Job, StringComparison.OrdinalIgnoreCase) || args.Days is not null
             || args.Outcome is not null || args.Text is not null || args.Step is not null))
@@ -416,9 +419,11 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     private LiveReaderSample Build(Read read, AgentHistoryLiveArgs now)
     {
         var errors = new List<LiveProbeError>(read.Errors);
-        var names = read.Jobs.ToDictionary(job => job.Id, job => job.Name ?? job.Id.ToString("D"));
+        var selectedJob = (now.Discover == true || now.Fixed == true) && now.Jobs is [var id] ? Guid.Parse(id) : (Guid?)null;
+        var jobs = selectedJob is Guid selectedId ? read.Jobs.Where(job => job.Id == selectedId) : read.Jobs;
+        var names = jobs.ToDictionary(job => job.Id, job => job.Name ?? job.Id.ToString("D"));
         var since = now.Days is { } days && read.ServerNow is { } clock ? clock.AddDays(-days) : (DateTime?)null;
-        var jobsTable = new LiveReaderTable(2, now.Fixed == true ? [] : [.. read.Jobs.OrderBy(job => job.Name, StringComparer.CurrentCultureIgnoreCase).Select(job => new LiveRow([
+        var jobsTable = new LiveReaderTable(2, now.Fixed == true ? [] : [.. jobs.OrderBy(job => job.Name, StringComparer.CurrentCultureIgnoreCase).Select(job => new LiveRow([
             LiveCell.Of(job.Id), LiveCell.Of(job.Name), LiveCell.Of(job.Owner), LiveCell.Of(job.IsRunning ? "Yes" : "No"), LiveCell.Of(job.Enabled ? "Yes" : "No")
         ]))]);
         if (read.Runs is not { } runs)
@@ -427,6 +432,14 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             return new(null, [new(0, []), new(1, []), jobsTable, new(3, [])], errors, Status: Status(read));
         }
         var maxChars = (int)catalog.Limit("gridMessageChars");
+        if (now.Discover == true)
+        {
+            // Discovery needs only a candidate key. The subsequent fixed read verifies membership and the lower boundary.
+            // Agent's local clock can move backwards. Prefer the running tail, then compare instance ids within this job.
+            var newest = runs.Where(run => run.Job == selectedJob).MaxBy(run => (run.Outcome is null && run.OutcomeId == "inProgress", run.Key));
+            return new(null, [new(0, newest is null ? [] : [RunRow(newest, names, maxChars)], read.Truncated ? 1 : 0),
+                new(1, []), jobsTable, new(3, [])], errors, Status: Status(read));
+        }
         if (now.Fixed == true)
         {
             var match = now.Run is { } selected && Guid.TryParse(selected.Job, out var jobId) && names.ContainsKey(jobId)
@@ -502,7 +515,7 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     {
         // The key can change from a step to its outcome. Never combine a new steps table with a previous runs table,
         // including on return to the regular history list.
-        if (now.Fixed == true || previous?.Fixed == true) return Build(read, now);
+        if (now.Fixed == true || previous?.Fixed == true || now.Discover == true || previous?.Discover == true) return Build(read, now);
         var runs = read.Runs!;
         var maxChars = (int)catalog.Limit("gridMessageChars");
         var steps = StepsFor(runs, now.Run, maxChars);

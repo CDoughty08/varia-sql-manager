@@ -102,7 +102,9 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   history is incomplete, use the activity link to check the job. Hidden tabs release their detail data.
   A long job history can still show complete recent runs. If the history limit cuts off older rows,
   a previous outcome for that same job must separate the selected run from the cut. The oldest group
-  may be incomplete and cannot open as a verified run. Current run reads only the history it needs.
+  may be incomplete and cannot open as a verified run. **Current run** looks for the latest row of the selected
+  job. While following a run, each refresh reads up to 10,000 history rows for that job and returns the selected
+  run and its steps. The drawer releases the read when the run finishes, you hide the drawer or a tab takes over.
 
   Start, Stop, Enable and Disable act on the selected jobs (at most `startJobs`), one AG-2 request per job in turn with
   the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.

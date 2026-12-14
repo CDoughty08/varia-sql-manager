@@ -26,14 +26,14 @@ internal static class AgentHistoryLiveChecks
         {
             var id = Guid.Parse(raw).ToString("D");
             var count = await sql("SELECT COUNT_BIG(*) FROM msdb.dbo.sysjobhistory WHERE job_id = '" + id + "'", "msdb");
-            var head = (await TablesAsync(service, info, json, new AgentHistoryLiveArgs([id]))).GetValueOrDefault(0)?.FirstOrDefault();
+            var head = (await TablesAsync(service, info, json, new AgentHistoryLiveArgs([id], Discover: true))).GetValueOrDefault(0)?.FirstOrDefault();
             if (!long.TryParse(count.Scalar, out var rows) || rows < AgentCatalog.Current.Limit("historyRows")
                 || head?[8] != "running" || head[6]?.Split(':') is not [_, var key] || !int.TryParse(key, out var instance))
             {
                 check(false, "Each history benchmark job needs at least the history cap and an in-progress run with a recorded step.");
                 return;
             }
-            runs.Add(new AgentHistoryLiveArgs([id], Run: new(id, instance), Usual: true, Fixed: true));
+            runs.Add(new AgentHistoryLiveArgs([id], Run: new(id, instance), Fixed: true));
         }
         var recorders = runs.Select((_, i) => new LiveRecorder((uint)(9770 + i))).ToArray();
         var subscriptions = new List<Task>();
@@ -58,13 +58,13 @@ internal static class AgentHistoryLiveChecks
             }
             var ready = await Task.WhenAll(recorders.Select(r => r.WaitAsync(seen => Samples(seen).Length >= 3, 120_000)));
             var samples = recorders.Select(Samples).ToArray();
-            check(ready.All(done => done) && samples.All(tab => tab.Take(3).All(s => s.Rows == 1 && s.Spid.HasValue)),
+            check(ready.All(done => done) && samples.All(drawer => drawer.Take(3).All(s => s.Rows == 1 && s.Spid.HasValue)),
                 "Three fixed samples per running job return exactly the requested run and a live SQL session.");
             if (!ready.All(done => done)) return;
             for (var i = 0; i < 3; i++)
             {
-                var tick = samples.Select(tab => tab[i]).ToArray();
-                Console.WriteLine($"Agent fixed history tick {i + 1}: {runs.Count} tabs, {tick.Select(s => s.Spid).OfType<int>().Distinct().Count()} distinct live pool sessions, "
+                var tick = samples.Select(drawer => drawer[i]).ToArray();
+                Console.WriteLine($"Agent fixed history tick {i + 1}: {runs.Count} drawers, {tick.Select(s => s.Spid).OfType<int>().Distinct().Count()} distinct live pool sessions, "
                     + "cost/interval ms " + string.Join(", ", tick.Select(s => $"{s.Cost}/{s.Interval}")));
             }
         }
@@ -74,7 +74,7 @@ internal static class AgentHistoryLiveChecks
             try { await Task.WhenAll(subscriptions).WaitAsync(TimeSpan.FromSeconds(10)); }
             finally { foreach (var recorder in recorders) recorder.Dispose(); }
         }
-        // A fixed tab also returns one row when a running key is promoted to a finished outcome.
+        // A fixed read also returns one row when a running key is promoted to a finished outcome.
         foreach (var run in runs)
         {
             var current = (await TablesAsync(service, info, json, run)).GetValueOrDefault(0)?.FirstOrDefault();
