@@ -40,50 +40,62 @@ internal sealed class BigQueryJobSettledNotifier(Func<object, bool> publish)
 
     public void Tick() => Flush();
 
+    /// <summary>One sender at a time (iterative, full-barrier release matching <c>IndexChangedNotifier.Flush</c>); backs off on a
+    /// full control lane until the next <see cref="Tick"/> instead of spinning.</summary>
     private void Flush()
     {
-        Volatile.Write(ref again, 1);
-        if (Interlocked.Exchange(ref sending, 1) != 0) return;
-        try
+        while (true)
         {
-            while (Interlocked.Exchange(ref again, 0) != 0)
+            Volatile.Write(ref again, 1);
+            if (Interlocked.CompareExchange(ref sending, 1, 0) != 0) return;
+            var backedOff = false;
+            try
             {
-                while (true)
+                while (Interlocked.Exchange(ref again, 0) == 1)
                 {
-                    (string Key, BigQueryJobSummary Summary) item;
-                    lock (gate)
+                    if (!Drain())
                     {
-                        if (pending.Count == 0) break;
-                        item = pending[0];
-                        pending.RemoveAt(0);
-                        pendingKeys.Remove(item.Key);
-                    }
-                    bool sent;
-                    try { sent = publish(new BigQueryJobSettledEvent("bigquery.jobSettled", item.Summary)); }
-                    catch (Exception) { sent = false; }
-                    if (!sent)
-                    {
-                        lock (gate)
-                        {
-                            if (pendingKeys.Add(item.Key))
-                            {
-                                if (pending.Count >= MaxPending)
-                                {
-                                    pendingKeys.Remove(pending[^1].Key);
-                                    pending.RemoveAt(pending.Count - 1);
-                                }
-                                pending.Insert(0, item);
-                            }
-                        }
-                        return;
+                        backedOff = true;
+                        break;
                     }
                 }
             }
+            finally { Interlocked.Exchange(ref sending, 0); }
+            if (backedOff || Volatile.Read(ref again) == 0) return;
         }
-        finally
+    }
+
+    private bool Drain()
+    {
+        while (true)
         {
-            Volatile.Write(ref sending, 0);
-            if (Volatile.Read(ref again) != 0 && PendingCount > 0) Flush();
+            (string Key, BigQueryJobSummary Summary) item;
+            lock (gate)
+            {
+                if (pending.Count == 0) return true;
+                item = pending[0];
+                pending.RemoveAt(0);
+                pendingKeys.Remove(item.Key);
+            }
+            bool sent;
+            try { sent = publish(new BigQueryJobSettledEvent("bigquery.jobSettled", item.Summary)); }
+            catch (Exception) { sent = false; }
+            if (!sent)
+            {
+                lock (gate)
+                {
+                    if (pendingKeys.Add(item.Key))
+                    {
+                        if (pending.Count >= MaxPending)
+                        {
+                            pendingKeys.Remove(pending[^1].Key);
+                            pending.RemoveAt(pending.Count - 1);
+                        }
+                        pending.Insert(0, item);
+                    }
+                }
+                return false;
+            }
         }
     }
 }

@@ -220,12 +220,9 @@ export function queryContribution(
       run: args => {
         const tab = targetTab(args?.tabId)
         if (!tab || !isQueryDocument(tab) || tab.multiMode || documentProvider(tab) !== 'bigquery' || !bigQueryParameters) return
-        const extracted = bigQueryParameters.extractOnDemand(tab.id)
-        if (!extracted || extracted.mode === 'none') {
+        if (!bigQueryParameters.requestOpen(tab.id)) {
           notifications?.notify({ severity: 'info', key: 'bigquery.parameters.none', message: 'This query has no @param or ? parameters.' })
-          return
         }
-        bigQueryParameters.requestOpen(tab.id)
       }
     }),
     commands.register('bigquery.resetTodaySpend', {

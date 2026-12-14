@@ -1636,11 +1636,12 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     params.dispose()
   })
 
-  it('extracts parameters on demand via requestOpen on documents over 250K characters and caps rendered rows at 128', () => {
+  it('extracts parameters on demand via requestOpen on documents over 250K characters in a single pass and caps rendered rows at 128', () => {
     const bigSql = '/* ' + 'x'.repeat(260_000) + ' */\nSELECT * FROM ds.t WHERE id = @id'
     expect(bigSql.length).toBeGreaterThan(250_000)
+    let getValueCalls = 0
     const model = {
-      getValue: () => bigSql,
+      getValue: () => { getValueCalls++; return bigSql },
       getValueLength: () => bigSql.length,
       isDisposed: () => false,
       onDidChangeContent: () => ({ dispose: () => {} })
@@ -1652,16 +1653,34 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
       subscribe: () => () => {}
     }
     const params = new BigQueryParameterService(docs, { debounceMs: 0 })
-    // Live extraction skipped above 250K characters -> mode starts as none.
+    // Live extraction skipped above 250K characters -> mode starts as none without reading getValue().
+    expect(getValueCalls).toBe(0)
     expect(params.stateFor('tab-260k')?.extracted.mode).toBe('none')
     expect(params.buildForSql('tab-260k', bigSql).ok).toBe(false)
 
-    // requestOpen runs one on-demand extraction and publishes the @id row (without calling updateBinding).
-    params.requestOpen('tab-260k')
+    // requestOpen runs ONE on-demand extraction, returns true, and publishes the @id row (without calling updateBinding).
+    expect(params.requestOpen('tab-260k')).toBe(true)
+    expect(getValueCalls).toBe(1)
     const state = params.stateFor('tab-260k')
     expect(state?.extracted.mode).toBe('named')
     expect(state?.rows.map(r => r.label)).toEqual(['@id'])
     params.dispose()
+
+    // requestOpen on a >250K document with no parameters runs once, returns false, and does not bump openRequestSeq.
+    const noParamBigSql = '/* ' + 'y'.repeat(260_000) + ' */\nSELECT 1'
+    let noParamReads = 0
+    const noParamModel = { getValue: () => { noParamReads++; return noParamBigSql }, getValueLength: () => noParamBigSql.length, isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }
+    const noParamDocs = {
+      get: () => ({ id: 'tab-260k-none', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }) as never,
+      getModel: () => noParamModel as never,
+      getSnapshot: () => ({ documents: [{ id: 'tab-260k-none', kind: 'sql', provider: 'bigquery', connectionId: 'c1' }] }) as never,
+      subscribe: () => () => {}
+    }
+    const noParamService = new BigQueryParameterService(noParamDocs, { debounceMs: 0 })
+    expect(noParamService.requestOpen('tab-260k-none')).toBe(false)
+    expect(noParamReads).toBe(1)
+    expect(noParamService.stateFor('tab-260k-none')?.openRequestSeq).toBe(0)
+    noParamService.dispose()
 
     // Row cap: 200 parameters keep true count = 200 while capping rows at 128.
     const manySql = `SELECT ${Array.from({ length: 200 }, (_, i) => `@p${i}`).join(', ')}`

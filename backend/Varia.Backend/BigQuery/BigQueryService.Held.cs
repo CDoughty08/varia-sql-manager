@@ -75,6 +75,7 @@ internal sealed partial class BigQueryService
                     {
                         while (!stopping.IsCancellationRequested && ReferenceEquals(Find(connection.Id), connection))
                         {
+                            var delay = wait;
                             try
                             {
                                 var job = await GetJobAsync(connection, project, jobId, location, stopping.Token);
@@ -84,12 +85,17 @@ internal sealed partial class BigQueryService
                                     PublishJobSettled(project, location, jobId, job);
                                     return;
                                 }
+                                delay = wait;
                                 wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, DetachedPollMax.Ticks));
                             }
                             catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.NotFound) { return; }
-                            catch (Exception) when (!stopping.IsCancellationRequested) { wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, HeldPollMax.Ticks)); }
+                            catch (Exception) when (!stopping.IsCancellationRequested)
+                            {
+                                wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, HeldPollMax.Ticks));
+                                delay = wait;
+                            }
                             if (since.Elapsed >= HeldGiveUp || !ReferenceEquals(Find(connection.Id), connection)) return;
-                            await Task.Delay(wait, stopping.Token);
+                            await Task.Delay(delay, stopping.Token);
                         }
                     }
                     catch (Exception) { /* Best-effort spend notification. */ }
@@ -130,7 +136,7 @@ internal sealed partial class BigQueryService
                         {
                             var job = await GetJobAsync(connection, connection.Options.Project, tail.JobId, tail.Location, stopping.Token);
                             Reached();
-                            if (job.Status?.State == "DONE") { tail.Finished = true; PublishJobSettled(connection.Options.Project, tail.Location, tail.JobId, job); break; }
+                            if (job.Status?.State == "DONE") { tail.Finished = true; if (tail.ReportSettled) PublishJobSettled(connection.Options.Project, tail.Location, tail.JobId, job); break; }
                             wait = HeldPoll;
                         }
                         catch (GoogleApiException error) when (!tail.Created && error.HttpStatusCode == HttpStatusCode.NotFound) { tail.Finished = true; break; }

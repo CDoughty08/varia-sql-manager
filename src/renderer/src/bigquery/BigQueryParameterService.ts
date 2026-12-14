@@ -551,13 +551,22 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     this.emitChange(tabId)
   }
 
-  /** Signals the tab's `ParameterPopover` to open (e.g. when Execute is blocked by unset/mixed/invalid parameter values), extracting on demand even above 250K chars. */
-  requestOpen(tabId: string): void {
+  /**
+   * Signals the tab's `ParameterPopover` to open (e.g. from the palette command or when Execute is blocked by
+   * unset/mixed/invalid parameter values), extracting once on demand even above 250K chars.
+   * Returns `true` if the document has parameters and the popover was requested to open, or `false` if none exist.
+   */
+  requestOpen(tabId: string): boolean {
     const entry = this.entries.get(tabId)
-    if (!entry) return
-    this.extractOnDemand(tabId, false)
+    if (!entry) return false
+    const extracted = this.extractOnDemand(tabId, false)
+    if (!extracted || extracted.mode === 'none') {
+      this.publishEntry(entry)
+      return false
+    }
     entry.openRequestSeq++
     this.publishEntry(entry)
+    return true
   }
 
   /**

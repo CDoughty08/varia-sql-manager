@@ -20,13 +20,15 @@ internal enum BigQueryTransaction { None, Open, Unknown }
 /// (an insert cut off in flight) and that jobs.get does not find ran nothing, and no longer holds the session. A tail Varia
 /// did not cancel (a detached job, one cut off by the network) is polled in the background until it is DONE
 /// (<c>Finished</c>), so query.session.state can answer whether the session still holds a job without a request.</summary>
-internal sealed class BigQueryTail(string jobId, string? location, bool cancelled, bool created = true)
+internal sealed class BigQueryTail(string jobId, string? location, bool cancelled, bool created = true, bool reportSettled = true)
 {
     public string JobId { get; } = jobId;
     public string? Location { get; } = location;
     private volatile bool cancelled = cancelled;
     public bool Cancelled { get => cancelled; set => cancelled = value; }
     public bool Created { get; } = created;
+    /// <summary>Whether settling this tail should emit <c>bigquery.jobSettled</c> (true only for jobs inserted by this backend).</summary>
+    public bool ReportSettled { get; } = reportSettled;
     private volatile bool finished;
     /// <summary>The background poll saw the job DONE (or found an unconfirmed insert never created it).</summary>
     public bool Finished { get => finished; set => finished = value; }
@@ -644,7 +646,7 @@ internal sealed partial class BigQueryService
             }
         }
         CaptureSession(session, job, tail.Location);
-        PublishJobSettled(project, tail.Location, tail.JobId, job);
+        if (tail.ReportSettled) PublishJobSettled(project, tail.Location, tail.JobId, job);
         var sawCommit = false;
         var listingComplete = true;
         if (session.Id is not null)

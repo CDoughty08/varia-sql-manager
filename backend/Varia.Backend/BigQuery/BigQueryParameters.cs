@@ -55,10 +55,7 @@ internal static partial class BigQueryParameterLimits
 /// </summary>
 internal static class BigQueryParameters
 {
-    public static (string? ParameterMode, IList<QueryParameter>? QueryParameters) Build(IReadOnlyList<BigQueryQueryParameterDto>? parameters) =>
-        Build(parameters, validateScalarFormats: true);
-
-    private static (string? ParameterMode, IList<QueryParameter>? QueryParameters) Build(IReadOnlyList<BigQueryQueryParameterDto>? parameters, bool validateScalarFormats)
+    public static (string? ParameterMode, IList<QueryParameter>? QueryParameters) Build(IReadOnlyList<BigQueryQueryParameterDto>? parameters, bool validateScalarFormats = true)
     {
         if (parameters is null || parameters.Count == 0) return (null, null);
         if (parameters.Count > BigQueryParameterLimits.MaxCount)
