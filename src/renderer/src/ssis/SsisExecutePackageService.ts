@@ -72,6 +72,7 @@ export interface SsisExecuteError {
   readonly message: string
   readonly retryable: boolean
   readonly details?: ErrorDetails
+  readonly cancelledByUser?: true
 }
 
 export type ExecutePackageTab = 'parameters' | 'connections' | 'advanced'
@@ -140,6 +141,7 @@ export interface SsisExecutePackageServiceOptions extends CustomDocumentTargetOp
   readonly onStarted?: (started: StartedExecution) => void
   readonly onOpenMonitor?: (connectionId: string, executionId: number, fromNotification?: boolean) => void
   readonly notify?: (toast: ToastInput) => void
+  readonly dismissNotice?: (key: string) => void
   readonly focus?: (id: string) => void
   readonly newId?: () => string
   readonly now?: () => number
@@ -223,6 +225,8 @@ interface Launch extends ExecutePackageTarget {
   readonly openLiveMonitor: boolean
   targetId?: string
   executionId?: number
+  settled?: true
+  cancelRequested?: true
 }
 
 const locked = (state: SsisExecutePackageState) => state.executing || !!state.unconfirmed || state.lastExecutionId !== undefined
@@ -369,6 +373,8 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
   stop(id: string): void {
     const requestId = this.execRequests.get(id)
     if (requestId && this.canStop(id)) {
+      const launch = this.launches.get(requestId)
+      if (launch) launch.cancelRequested = true
       this.patch(id, { cancelRequested: true })
       this.cancel([requestId])
     }
@@ -406,7 +412,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const clearDroppedEnv = patch.useEnvironment !== undefined || patch.referenceId !== undefined
     // Turning on Environment selects the first available reference when none is picked yet.
     if (patch.useEnvironment && next.referenceId === null && state.model?.references.length) {
-      this.patch(id, {
+      this.edit(id, {
         draft: { ...next, referenceId: state.model.references[0].id },
         ...clearDroppedEnv ? { droppedPresetEnvironment: undefined } : {},
         executeError: undefined,
@@ -414,7 +420,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       })
       return
     }
-    this.patch(id, {
+    this.edit(id, {
       draft: next,
       ...clearDroppedEnv ? { droppedPresetEnvironment: undefined } : {},
       executeError: undefined,
@@ -431,14 +437,14 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const pendingPresetSecrets = value !== undefined && value.length > 0
       ? state.pendingPresetSecrets.filter(item => item !== key)
       : state.pendingPresetSecrets
-    this.patch(id, { draft: { ...state.draft, overrides: next }, pendingPresetSecrets, executeError: undefined, scriptNotice: undefined })
+    this.edit(id, { draft: { ...state.draft, overrides: next }, pendingPresetSecrets, executeError: undefined, scriptNotice: undefined })
   }
 
   addPropertyOverride(id: string): void {
     const state = this.get(id)
     if (!state || locked(state) || state.draft.propertyOverrides.length >= ssisLimits.executePropertyOverrides) return
     const row: PropertyOverrideRow = { id: this.newId(), path: '', value: '', sensitive: false }
-    this.patch(id, { draft: { ...state.draft, propertyOverrides: [...state.draft.propertyOverrides, row] }, executeError: undefined, scriptNotice: undefined })
+    this.edit(id, { draft: { ...state.draft, propertyOverrides: [...state.draft.propertyOverrides, row] }, executeError: undefined, scriptNotice: undefined })
   }
 
   updatePropertyOverride(id: string, rowId: string, patch: Partial<Omit<PropertyOverrideRow, 'id'>>): void {
@@ -449,7 +455,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const pendingPresetPropertySecretIds = updatedRow && updatedRow.value.length > 0
       ? state.pendingPresetPropertySecretIds.filter(item => item !== rowId)
       : state.pendingPresetPropertySecretIds
-    this.patch(id, { draft: { ...state.draft, propertyOverrides }, pendingPresetPropertySecretIds, executeError: undefined, scriptNotice: undefined })
+    this.edit(id, { draft: { ...state.draft, propertyOverrides }, pendingPresetPropertySecretIds, executeError: undefined, scriptNotice: undefined })
   }
 
   removePropertyOverride(id: string, rowId: string): void {
@@ -457,7 +463,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     if (!state || locked(state)) return
     const propertyOverrides = state.draft.propertyOverrides.filter(row => row.id !== rowId)
     const pendingPresetPropertySecretIds = state.pendingPresetPropertySecretIds.filter(item => item !== rowId)
-    this.patch(id, { draft: { ...state.draft, propertyOverrides }, pendingPresetPropertySecretIds, executeError: undefined, scriptNotice: undefined })
+    this.edit(id, { draft: { ...state.draft, propertyOverrides }, pendingPresetPropertySecretIds, executeError: undefined, scriptNotice: undefined })
   }
 
   // --- Saved Parameter Presets -----------------------------------------------------------------------------------------
@@ -511,7 +517,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const saved = result.value
     const current = this.get(id)!
     const nextPresets = [saved, ...current.presets.filter(item => item.id !== saved.id)]
-    if (revision !== this.revision(id) || locked(current)) {
+    if (revision !== this.revision(id) || locked(current) || state.draft !== current.draft || current.disconnected || state.connectionId !== current.connectionId) {
       this.patch(id, { presets: nextPresets })
       return false
     }
@@ -599,7 +605,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       tone: warnings.length > 0 ? 'warning' as const : 'info' as const,
       text: warnings.length > 0 ? `Loaded preset "${preset.name}". ${warnings.join(' ')}` : `Loaded preset "${preset.name}".`
     }
-    this.patch(id, {
+    this.edit(id, {
       draft: nextDraft,
       activePresetId: preset.id,
       droppedPresetEnvironment,
@@ -642,7 +648,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
   dismissPendingPresetSecret(id: string, key: string): void {
     const state = this.get(id)
     if (!state || locked(state)) return
-    this.patch(id, { pendingPresetSecrets: state.pendingPresetSecrets.filter(item => item !== key) })
+    if (state.pendingPresetSecrets.includes(key)) this.edit(id, { pendingPresetSecrets: state.pendingPresetSecrets.filter(item => item !== key) })
   }
 
   clearPendingPresetSecrets(id: string, keys: readonly string[]): void {
@@ -650,7 +656,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     if (!state || locked(state) || keys.length === 0) return
     const drop = new Set(keys)
     const next = state.pendingPresetSecrets.filter(item => !drop.has(item))
-    if (next.length !== state.pendingPresetSecrets.length) this.patch(id, { pendingPresetSecrets: next })
+    if (next.length !== state.pendingPresetSecrets.length) this.edit(id, { pendingPresetSecrets: next })
   }
 
   dismissPresetNotice(id: string): void {
@@ -742,6 +748,34 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     }
   }
 
+  private notifyUnconfirmed(launch: Launch): void {
+    const { requestId, executionId } = launch
+    if (this.launches.get(requestId) !== launch || this.receipts(requestId).some(form => this.foreground(form.id))) return
+    this.options.notify?.({
+      key: `ssis.start.${requestId}`, severity: 'warning', priority: 'high',
+      message: `Start unconfirmed for ${displayText(launch.package)}${executionId ? ` (#${executionId})` : ''}. Check its status before starting another execution.`,
+      actions: [{ label: 'Review start', run: () => this.reviewStart(requestId) }]
+    })
+  }
+
+  private reviewStart(requestId: string): void {
+    if (this.disposed) return
+    this.options.workspace.switchTo('sql')
+    const launch = this.launches.get(requestId)
+    if (!launch) {
+      this.options.notify?.({ severity: 'info', message: 'This start is no longer awaiting review.' })
+      return
+    }
+    const forms = this.receipts(requestId)
+    const current = forms.find(form => this.bound(form))
+    const live = this.options.connections.getSnapshot().find(connection => this.live(connection.id)
+      && this.matches(launch, { ...launch, connectionId: connection.id }))
+    if (current) this.options.documents.activate(current.id)
+    else if (live) this.open({ ...launch, connectionId: live.id })
+    else if (forms.length) this.options.documents.activate(forms[0].id)
+    else this.options.notify?.({ severity: 'warning', message: 'Reconnect to the original server to review this package start.' })
+  }
+
   private pending(target: ExecutePackageTarget): Launch | undefined {
     for (const launch of this.launches.values()) if (this.matches(launch, target)) return launch
     return undefined
@@ -797,8 +831,16 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
   private async settle(id: string, launch: Launch, reply: ReturnType<VariaApi['executeSsis']>): Promise<void> {
     const { requestId, connectionId } = launch
     const result = await reply.catch(() => ({ ok: false as const, error: 'No confirmation was received from SQL Server.' }))
-    if (this.disposed || !this.launches.has(requestId)) return
+    if (this.disposed) return
     const outcome = launchOutcome(result)
+    // Prepare another releases the guard, not the in-flight reply. The promise retains only this value-free
+    // launch identity. Never resolve, close or navigate away from a replacement draft.
+    if (this.launches.get(requestId) !== launch) {
+      if (outcome.kind === 'notStarted') {
+        this.options.notify?.({ key: `ssis.start.${requestId}`, severity: 'info', message: `The earlier request did not start ${displayText(launch.package)}.` })
+      } else this.reportDetached(launch, outcome.executionId, outcome.kind === 'started')
+      return
+    }
     if (outcome.kind === 'notStarted') {
       this.finishRefusal(launch, outcome.error)
       return
@@ -810,6 +852,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       await this.confirm(launch, outcome.executionId, owner ? id : undefined)
       return
     }
+    launch.settled = outcome.settled
     for (const form of this.receipts(requestId)) {
       this.execRequests.delete(form.id)
       this.patch(form.id, {
@@ -817,6 +860,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
         unconfirmed: { requestId, executionId: launch.executionId }
       })
     }
+    this.notifyUnconfirmed(launch)
   }
 
   private receipts(requestId: string): SsisExecutePackageState[] {
@@ -824,14 +868,18 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
       this.execRequests.get(form.id) === requestId || form.unconfirmed?.requestId === requestId)
   }
 
-  private finishRefusal(launch: Launch, error: SsisExecuteError): void {
+  private finishRefusal(launch: Launch, error?: SsisExecuteError): void {
     this.launches.delete(launch.requestId)
+    const cancelled = launch.cancelRequested && error?.code === 'CANCELLED'
+    const executeError = error && cancelled ? { ...error, cancelledByUser: true as const } : error
     for (const form of this.receipts(launch.requestId)) {
       this.execRequests.delete(form.id)
-      this.patch(form.id, { executing: false, cancelRequested: undefined, unconfirmed: undefined, executeError: error })
+      this.patch(form.id, { executing: false, cancelRequested: undefined, unconfirmed: undefined, executeError })
       if ((!form.model || form.stale) && this.canRefresh(form.id)) this.refresh(form.id)
     }
-    this.options.notify?.({ severity: 'error', message: error.message, report: { code: error.code, details: error.details } })
+    const key = `ssis.start.${launch.requestId}`
+    if (error && !cancelled) this.options.notify?.({ key, severity: 'error', message: error.message, report: { code: error.code, details: error.details } })
+    else this.options.notify?.({ key, severity: 'info', message: error?.message ?? `Execution #${launch.executionId} was created but did not start. You can edit the values and try again.` })
   }
 
   /** Only a deliberate acknowledgment releases an ambiguous write. Never replay any submitted values. */
@@ -840,6 +888,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     if (!state || state.unconfirmed?.requestId !== requestId || state.unconfirmed.checking || this.blocked()
       || !this.bound(state) || [...this.execRequests.values()].includes(requestId)) return
     this.launches.delete(requestId)
+    this.options.dismissNotice?.(`ssis.start.${requestId}`)
     for (const form of this.receipts(requestId)) {
       this.prefilledLogging.delete(form.id)
       this.pendingEnvironments.delete(form.id)
@@ -871,9 +920,21 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     const form = this.get(id)
     if (form?.unconfirmed?.requestId !== pending.requestId || this.launches.get(pending.requestId) !== launch) return
     if (form.connectionId === connectionId && this.bound(form) && generation === this.live(connectionId)?.generation && this.matches(launch, form)
-      && reply?.ok === true && reply.value && reply.value.error === undefined && !reply.value.model && verifiedStart(form, executionId, reply.value.verification)) {
-      await this.confirm(launch, executionId, id)
-    } else this.patch(id, { unconfirmed: { ...pending, checked: true, checking: false } })
+      && reply?.ok === true && reply.value && reply.value.error === undefined && !reply.value.model) {
+      const record = reply.value.verification
+      if (verifiedStart(form, executionId, record)) {
+        await this.confirm(launch, executionId, id)
+        return
+      }
+      // Created alone is insufficient. The sidecar must also have observed the start statement settle.
+      if (launch.settled && launch.executionId === executionId && ![...this.execRequests.values()].includes(launch.requestId)
+        && record?.id === executionId && samePackage(form, record) && record.status === 1
+        && record.started === undefined && record.ended === undefined) {
+        this.finishRefusal(launch)
+        return
+      }
+    }
+    this.patch(id, { unconfirmed: { ...pending, checked: true, checking: false } })
   }
 
   private async confirm(launch: Launch, executionId: number, owner?: string): Promise<void> {
@@ -888,18 +949,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     }
     this.launches.delete(launch.requestId)
     // A detached completion can update its own receipt, never a replacement draft or the user's current view.
-    if (!origin || !this.bound(origin)) {
-      const connection = this.live(launch.connectionId)
-      if (connection && connection.generation === launch.generation && this.matches(launch, launch)) {
-        const started = {
-          connectionId: connection.id, server: connection.server, label: connection.displayName || connection.server,
-          folder: launch.folder, project: launch.project, package: launch.package, executionId
-        }
-        try { this.options.onStarted?.(started) } catch (error) { onUnexpectedError(error) }
-        this.notifyStarted(started, launch.generation)
-      } else this.options.notify?.({ severity: 'info', message: `${displayText(launch.package)} started as execution #${executionId}. Check Operations on the original server.` })
-      return
-    }
+    if (!origin || !this.bound(origin)) return this.reportDetached(launch, executionId, true)
     const { connectionId, server, serverLabel: label, folder, project } = origin
     const generation = this.live(connectionId)!.generation
     const started = { connectionId, executionId, server, label, folder, project, package: origin.package }
@@ -911,17 +961,39 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
         opened = true
       } catch (error) { onUnexpectedError(error) }
     }
-    if (!opened) this.notifyStarted(started, generation)
+    if (!opened) this.notifyExecution(started, generation, launch.requestId, true)
+    else this.options.dismissNotice?.(`ssis.start.${launch.requestId}`)
     if (this.get(origin.id)?.lastExecutionId === executionId) {
       try { await this.options.files.close(origin.id) } catch (error) { onUnexpectedError(error) }
     }
   }
 
-  private notifyStarted(started: StartedExecution, generation: number): void {
+  private reportDetached(launch: Launch, executionId: number | undefined, confirmed: boolean): void {
+    const connection = this.live(launch.connectionId)
+    if (executionId && connection && connection.generation === launch.generation && this.matches(launch, launch)) {
+      const started = {
+        connectionId: connection.id, server: connection.server, label: connection.displayName || connection.server,
+        folder: launch.folder, project: launch.project, package: launch.package, executionId
+      }
+      if (confirmed) {
+        try { this.options.onStarted?.(started) } catch (error) { onUnexpectedError(error) }
+      }
+      this.notifyExecution(started, launch.generation, launch.requestId, confirmed)
+    } else {
+      const name = displayText(launch.package)
+      const outcome = confirmed ? `${name} started as execution #${executionId}.`
+        : `Start unconfirmed for ${name}${executionId ? ` (#${executionId})` : ''}.`
+      this.options.notify?.({ key: `ssis.start.${launch.requestId}`, severity: confirmed ? 'info' : 'warning', message: `${outcome} Check Operations on the original server.` })
+    }
+  }
+
+  private notifyExecution(started: StartedExecution, generation: number, requestId: string, confirmed: boolean): void {
     const { connectionId, executionId } = started
     const targetId = this.options.targetIdOf?.(connectionId)
     this.options.notify?.({
-      severity: 'success', message: `${displayText(started.package)} started as execution #${executionId} on ${displayText(started.label)}.`,
+      key: `ssis.start.${requestId}`, severity: confirmed ? 'success' : 'warning',
+      message: confirmed ? `${displayText(started.package)} started as execution #${executionId} on ${displayText(started.label)}.`
+        : `Start unconfirmed for ${displayText(started.package)} (#${executionId}) on ${displayText(started.label)}. Check the earlier request before starting again.`,
       actions: [{ label: 'View run', run: () => {
         if (this.disposed || this.live(connectionId)?.generation !== generation || targetId !== this.options.targetIdOf?.(connectionId)) {
           this.options.notify?.({ severity: 'warning', message: 'Reconnect to the original server and check Operations.' })
@@ -1073,6 +1145,7 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
           executing: false, cancelRequested: undefined, executeError: this.lostDuringExecute, unconfirmed: { requestId }
         } : state.unconfirmed ? { unconfirmed: { ...state.unconfirmed, checking: false } } : {}
       })
+      if (launch) this.notifyUnconfirmed(launch)
       if (connection && this.canRefresh(id)) this.refresh(id)
     }
   }
@@ -1081,19 +1154,23 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     return this.options.connections.getSnapshot().find(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
   }
 
+  /** Only direct changes to form values make a draft user-edited. Describe and Re-run populate untouched drafts. */
+  private edit(id: string, patch: Partial<SsisExecutePackageState>): void {
+    this.patch(id, { ...patch, edited: true })
+  }
+
   private patch(id: string, patch: Partial<SsisExecutePackageState>): void {
     const state = this.get(id)
     if (!state || this.disposed) return
-    const edited = patch.draft && !patch.model ? { edited: true } : {}
-    const next = { ...state, ...edited, ...patch } as SsisExecutePackageState & Record<string, unknown>
+    const next = { ...state, ...patch } as SsisExecutePackageState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
-    this.put(next as SsisExecutePackageState)
+    this.put(next as SsisExecutePackageState, patch.edited === true)
   }
 
-  private put(state: SsisExecutePackageState): void {
+  private put(state: SsisExecutePackageState, userEdit = false): void {
     const old = this.get(state.id)
-    if (old?.draft !== state.draft || old.executing !== state.executing || old.unconfirmed !== state.unconfirmed
-      || old.lastExecutionId !== state.lastExecutionId || old.connectionId !== state.connectionId || old.disconnected !== state.disconnected) {
+    if (userEdit || old?.executing !== state.executing || old.unconfirmed?.requestId !== state.unconfirmed?.requestId
+      || old.unconfirmed?.executionId !== state.unconfirmed?.executionId || old.lastExecutionId !== state.lastExecutionId) {
       this.revisions.set(state.id, this.revision(state.id) + 1)
     }
     this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } })

@@ -17,6 +17,7 @@ import type { ResultKey } from '../src/renderer/src/results/worker-protocol'
 import { ActivityMonitorService, type ActivityMonitorServiceOptions } from '../src/renderer/src/activity/ActivityMonitorService'
 import { AgentJobStatusService } from '../src/renderer/src/agent/AgentJobStatusService'
 import { SnapshotStore } from '../src/renderer/src/core/store'
+import { SsisWatchedService } from '../src/renderer/src/ssis/SsisWatchedService'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 
 // LiveService against a fake ResultClient: each stream records what the service sent, and the test plays the backend's
@@ -1071,6 +1072,56 @@ describe('LiveService', () => {
     await settle()
     handle.dispose()
     expect(client.released).toEqual([[{ generation: 1, resultId: third.resultId }, { generation: 1, resultId: second.resultId }]])
+  })
+
+  it('restores Agent and SSIS watches paused beyond the hidden status-only cap and records both outcomes', async () => {
+    makeService()
+    const servers = Array.from({ length: liveServiceLimits.statusOnly + 2 }, (_, index) => ({
+      id: crypto.randomUUID(), targetId: crypto.randomUUID(), generation: 1, server: `server-${index}`
+    })) as LiveConnection[]
+    const connections = { getSnapshot: () => servers, subscribe: () => () => {} }
+    const agent = new AgentJobStatusService({ connections, live: service, api: { executeObjectAction: vi.fn() } })
+    const ssis = new SsisWatchedService({ connections, live: service, api: { executeSsis: vi.fn() } })
+    const sample = (stream: FakeStream, done: boolean) => {
+      const isAgent = stream.params.source === 'agent.jobs'
+      const probe = isAgent ? 'agent.jobs.watched' : 'ssis.watched.runs'
+      const metrics = isAgent ? (done ? [4, null, 1, null, 1, 20261115120000] : [1, 1, 1, 20261115120000, null, null])
+        : [done ? 7 : 2, 1, 1, 1, 0, 0]
+      deliver(stream, { ...tick(stream), samples: [{ probe, metrics, costMs: 1, effectiveIntervalMs: 5000 }] })
+    }
+    try {
+      for (const [index, server] of servers.entries()) {
+        if (index % 2 === 0) agent.watch(server.id, { id: crypto.randomUUID(), name: 'Nightly', lastRun: '' })
+        else ssis.watch({ connectionId: server.id, server: server.server, label: server.server, executionId: index + 1,
+          folder: 'EDW', project: 'Nightly', package: 'Load.dtsx' })
+        const stream = client.streams.at(-1)!
+        deliver(stream, opened(stream))
+        sample(stream, false)
+      }
+      page.set(true)
+      vi.advanceTimersByTime(2500)
+      await settle()
+      expect(service.statusOnly).toBe(liveServiceLimits.statusOnly)
+      const paused = client.streams.slice(liveServiceLimits.statusOnly)
+      expect(paused).toHaveLength(2)
+      for (const stream of paused) {
+        expect(stream.updates.at(-1)).toMatchObject({ paused: true })
+        expect(stream.cancelled).toBe(false)
+      }
+      expect(agent.getSnapshot().jobs.every(item => item.phase.phase === 'running')).toBe(true)
+      expect(ssis.getSnapshot().runs.every(item => item.phase === 'running')).toBe(true)
+      page.set(false)
+      await settle()
+      for (const stream of paused) {
+        expect(stream.updates.at(-1)).toMatchObject({ paused: false })
+        sample(stream, true)
+      }
+      expect(agent.getSnapshot().jobs[0].phase.phase).toBe('ended')
+      expect(ssis.getSnapshot().runs[0].phase).toBe('ended')
+    } finally {
+      agent.dispose()
+      ssis.dispose()
+    }
   })
 
   it('frees a status-only slot when its view ends, is lost or closes, and hands it to a hidden view waiting for one', async () => {

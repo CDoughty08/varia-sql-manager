@@ -822,7 +822,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     focus: id => focusLater(() => findInWindows(`[data-restore="${CSS.escape(id)}"] .document-nav-item[tabindex="0"]`)?.focus())
   })
   // A database Delete or Detach removed: its Properties documents turn orphan and a toast counts the query windows left on it
-  // (D3 `8); a detached one's toast offers Copy paths for its files.
+  // (D3 §8); a detached one's toast offers Copy paths for its files.
   const databaseGone = databaseGoneHandler({
     documents, properties, notify: toast => { notifications.notify(toast) },
     copy: text => { void api.writeClipboardText(text).then(result => { if (!result.ok) commands.reportWarning(result.error) }, onUnexpectedError) }
@@ -853,9 +853,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       else findInWindows(`.ssis-monitor:has([data-ssis-operations="${CSS.escape(id)}"]) .ssis-preview-picker`)?.focus()
     })
   })
-  const ssisWatched = new SsisWatchedService({ launchCapacity, api, live, connections })
-  const ssisExecute = new SsisExecutePackageService({ launchCapacity, workspace,
-    api, documents, files, connections, targetIdOf, targets,
+  const ssisWatched = new SsisWatchedService({ launchCapacity, api, live, connections, operations, notify: toast => { notifications.notify(toast) } })
+  const ssisExecute = new SsisExecutePackageService({
+    dismissNotice: key => notifications.dismissByKey(key),
+    launchCapacity, api, documents, files, connections, targetIdOf, targets, workspace,
     foreground: id => {
       const root = findInWindows(`[data-ssis-execute="${CSS.escape(id)}"]`)
       const doc = root?.ownerDocument

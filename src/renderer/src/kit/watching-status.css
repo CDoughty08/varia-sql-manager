@@ -7,4 +7,7 @@
 .watching-entry .link-button { text-align: start; white-space: normal; overflow-wrap: anywhere; justify-self: start; }
 .watching-entry > span { grid-column: 1; color: var(--varia-descriptionForeground); }
 .watching-entry[data-displaced="true"] > span { color: var(--varia-notificationsWarningIcon-foreground); }
-.watching-entry > :last-child { grid-column: 2; grid-row: 1 / span 2; }
+.watching-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: var(--varia-space-1); }
+.watching-entry:has(.watching-confirm) .watching-actions { grid-column: 1 / -1; grid-row: auto; align-items: end; flex-wrap: wrap; }
+.watching-confirm { display: flex; gap: var(--varia-space-1); flex-wrap: wrap; }
+.watching-confirm > span { flex-basis: 100%; }

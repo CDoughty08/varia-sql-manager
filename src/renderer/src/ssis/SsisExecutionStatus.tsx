@@ -8,7 +8,8 @@ export function openWatchedSsisExecution(
   entry: Pick<WatchedSsisEntry, 'connectionId' | 'executionId'>
 ): void {
   try {
-    if (workspace.active !== 'sql') workspace.switchTo('sql')
+    if (workspace.active !== 'sql' && !workspace.switchTo('sql')) throw new Error('Could not switch to SQL Workbench.')
+    if (workspace.active !== 'sql') throw new Error('SQL Workbench is unavailable.')
     if ('openRunTab' in operations) operations.openRunTab(entry.connectionId, entry.executionId)
     else operations.openExecution(entry.connectionId, entry.executionId)
   } catch (error) {

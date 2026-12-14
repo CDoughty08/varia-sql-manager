@@ -622,7 +622,8 @@ the SSIS read pool (program name + " - Integration Services", Initial Catalog th
   With `verifyStart: true`, omit both message filters. The response is `{ verification?: SsisExecutionOverview, elapsedMs, error? }`.
   This reads only the requested execution at READ COMMITTED even without RCSI, with a 5-second lock timeout and
   the existing read budget. Confirmation requires the original connection, execution ID and full package path, a start
-  time and a status consistent with Start. A Created row, failed read or regular monitoring update leaves Start unconfirmed.
+  time and a status consistent with Start. A matching Created row without start or end times can release the form
+  only after the original reply explicitly confirms `startSettled`. Failed reads and monitoring updates cannot release it.
 - `ssis.packageRuns { connectionId, requestId, folder, project ≤ 128, package ≤ 260 }` answers `{ model?, elapsedMs, error? }`:
   one package's runs, newest first (≤ 1,000, then `truncated`), each with its error and warning counts; the codes are describe's.
 - **SSIS cancellation** is `varia:ssis-cancel`: an attention, answered `CANCELLED`.
@@ -632,14 +633,15 @@ revision? }` (`revision` 64 lowercase hex, only for verbs that take one; verbs i
 `src/shared/ssis/catalog.ts`, covering Stop Operation, Configure Catalog, Create Catalog, Add/Remove Reference, Execute Package,
 Create Folder, Create/Delete/Clone Environment, Create/Set Value/Set Property/Set Protection/Delete Environment Variable, and Set/Clear Object
 Parameter Value) answers `{ steps: { status: done | failed | skipped | cancelled, message? }[], elapsedMs,
-executionId?, startDisposition?, error? }`. Sensitive (request wire frames are zeroed on both sides).
+executionId?, startDisposition?, startSettled?, error? }`. Sensitive (request wire frames are zeroed on both sides).
 
 - **Execute Package** supplies `startDisposition`. Only `started` with a positive safe `executionId` and no error confirms
-  that `catalog.start_execution` returned success. A `notStarted` refusal with an error means Start was never dispatched.
-  This includes parameter validation (`INVALID_PARAMS`) and capacity or gate refusals (`BUSY`). A prior Create may
+  that `catalog.start_execution` returned success. A `notStarted` refusal covers local validation (`INVALID_PARAMS`),
+  capacity or gate refusals (`BUSY`), and a nonfatal SQL refusal on an open Start connection. A prior Create may
   still have returned an ID. After dispatch, cancellation or an error can leave the outcome `unknown`. Preserve any
   known ID, check it with `verifyStart` and never retry automatically. A missing or inconsistent reply also leaves
-  the outcome unknown. Step counts vary with the package's overrides and cannot identify this boundary.
+  the outcome unknown. An unknown reply can carry `startSettled: true` when the command completed on an intact
+  connection. A transport failure, timeout or expired cancellation grace period supplies no such proof.
 
 - **Execute Package presets (main-only Electron IPC, no backend RPC):** `varia:ssis-presets-list`, `varia:ssis-presets-save`,
   and `varia:ssis-presets-delete` persist saved Execute Package presets atomically in `<userData>/ssis-execute-presets.json`
@@ -651,9 +653,10 @@ executionId?, startDisposition?, error? }`. Sensitive (request wire frames are z
   program name + " - Integration Services Actions". Preflight READ COMMITTED, `LOCK_TIMEOUT 10000` (`BLOCKED`), 25 s
   (`TIMEOUT`); steps are constant `SsisSql` templates, `LOCK_TIMEOUT -1`, no outer transaction.
 - Stop Operation accepts `operationId` and optional `expectedExecution: { folder, project, package }`. An execution
-  stop supplies the full path. Preflight requires a readable execution of type 200 at that ID with an exact path
-  match. A missing or mismatched row returns `NOT_FOUND`. Only running and pending operations can be stopped.
-  Unsupported operation types return `NOT_SUPPORTED`. Ended or stopping operations return `ALREADY_FINAL`
+  stop supplies the full path. Preflight joins `catalog.operations` to `catalog.executions` for these requests,
+  requires a readable execution of type 200 at that ID and compares each name ordinally in C#. A missing or mismatched
+  row returns `NOT_FOUND`. Only running and pending operations can be stopped. Unsupported operation types and
+  unrecognized statuses return `NOT_SUPPORTED`. Ended or stopping operations return `ALREADY_FINAL`
   (information); a created execution nobody started (it never runs) `NOT_STARTED` (not retryable). On 27124 or 27126 it re-reads: `ALREADY_FINAL`, `NOT_RUNNING` (retryable)
   if pending, else the refusal. Permission errors `PERMISSION_DENIED`; a lost connection `CONNECTION_LOST` (before the
   step: nothing changed; during: unknown).

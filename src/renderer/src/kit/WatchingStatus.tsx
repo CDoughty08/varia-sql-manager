@@ -3,11 +3,11 @@ import { agentLimits } from '../../../shared/agent/catalog'
 import { watchedText } from '../../../shared/agent/jobs'
 import { displayText } from '../../../shared/explorer/refs'
 import { ssisLimits } from '../../../shared/ssis/catalog'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import type { WatchIdentity } from '../services/watch-overflow'
 import { openWatchedSsisExecution } from '../ssis/SsisExecutionStatus'
-import { watchedSsisText } from '../ssis/SsisWatchedService'
+import { canStopWatchedSsis, watchedSsisText } from '../ssis/SsisWatchedService'
 import StateChipPopover from './StateChipPopover'
 import './watching-status.css'
 
@@ -19,7 +19,42 @@ interface Item {
   readonly watching: boolean
   readonly displaced: boolean
   readonly open: () => void
+  readonly stop?: () => Promise<void>
+  readonly executionId?: number
+  readonly stopping?: boolean
   readonly dismiss: () => void
+}
+
+/** A new binding, watch key or closed chooser unmounts the question. The service rechecks before dispatch. */
+function WatchStop({ item, label, enabled }: { readonly item: Item; readonly label: string; readonly enabled: boolean }) {
+  const { operations } = useWorkbench()
+  const { entry, executionId } = item
+  const pending = useServiceSelector(operations, () => executionId !== undefined
+    && operations.stopPending(entry.connectionId, entry.generation, executionId))
+  const target = `${item.name} on ${label}`
+  if (!enabled || pending || item.stopping) return <button type="button" aria-label={`Stop ${target}`} disabled>
+    {pending || item.stopping ? 'Stopping…' : 'Stop'}
+  </button>
+  return <StopAction item={item} target={target} />
+}
+
+function StopAction({ item, target }: { readonly item: Item; readonly target: string }) {
+  const { settings } = useWorkbench()
+  const { executionId } = item
+  const [asking, setAsking] = useState(false)
+  const send = () => {
+    setAsking(false)
+    void item.stop?.()
+  }
+  if (asking) return <div className="watching-confirm" role="group" aria-label={`Stop ${target}?`}>
+    <span>Stop #{executionId} after its current work?</span>
+    <button type="button" autoFocus onClick={() => setAsking(false)}>Cancel</button>
+    <button type="button" onClick={send} aria-label={`Confirm stop ${target}`}>Stop Operation</button>
+  </div>
+  return <button type="button" aria-label={`Stop ${target}`} onClick={() => {
+    if (executionId !== undefined && settings.getSnapshot().values['integrationServices.confirmStop']) setAsking(true)
+    else send()
+  }}>Stop</button>
 }
 
 /** Only active watches contribute to the count. Agent watch samples cannot prove a historical run identity. */
@@ -36,7 +71,8 @@ export default function WatchingStatus() {
   const show = (entry: WatchIdentity, action: () => void) => {
     setOpen(false)
     try {
-      if (workspace.active !== 'sql') workspace.switchTo('sql')
+      if (workspace.active !== 'sql' && !workspace.switchTo('sql')) throw new Error('Could not switch to SQL Workbench.')
+      if (workspace.active !== 'sql') throw new Error('SQL Workbench is unavailable.')
       if (!connected(entry)) throw new Error('The connection changed. Check activity on the original server.')
       action()
     } catch (error) { report(error instanceof Error ? error.message : 'The monitor could not open.') }
@@ -55,7 +91,8 @@ export default function WatchingStatus() {
     if (!group) {
       const server = servers.find(server => server.id === entry.connectionId && server.generation === entry.generation && server.targetId === entry.targetId)
       const label = server?.displayName || entry.server
-      group = { title: displayText(server && server.server !== label ? `${label} · ${server.server}` : label), sections: new Map() }
+      const title = [label, server?.server !== label ? server?.server : undefined, server?.login, (entry.targetId ?? entry.connectionId).slice(-8)]
+      group = { title: displayText([...new Set(title.filter(Boolean))].join(' · ')), sections: new Map() }
       groups.set(key, group)
     }
     const section = group.sections.get(workload) ?? []
@@ -69,6 +106,7 @@ export default function WatchingStatus() {
       entry, name, watching: 'phase' in entry && entry.phase === 'running', displaced: !('phase' in entry),
       status: 'phase' in entry ? `${displayText(watchedSsisText(entry))} #${entry.executionId}${entry.error ? ` · ${entry.error}` : ''}` : 'No longer followed',
       open: () => openWatchedSsisExecution(workspace, operations, report, entry),
+      ...'phase' in entry && canStopWatchedSsis(entry) ? { stop: () => ssisWatched.stop(entry.key, entry), stopping: entry.stopping, executionId: entry.executionId } : {},
       dismiss: () => ssisWatched.dismiss(entry.key)
     })
   }
@@ -77,6 +115,7 @@ export default function WatchingStatus() {
     add('SQL Server Agent', {
       entry, name: displayText(entry.name), watching: 'phase' in entry && (entry.phase.phase === 'starting' || entry.phase.phase === 'running'),
       displaced: !('phase' in entry),
+      ...'phase' in entry && entry.stopReady ? { stop: () => agentJobs.stop(entry.key, entry), stopping: entry.stopping } : {},
       status: 'phase' in entry ? `${displayText(watchedText(entry.name, entry.phase))}${entry.error ? ` · ${entry.error}` : ''}` : 'No longer followed',
       open: () => jobActivity.viewRunActivity(entry.connectionId, entry.id, entry.name),
       dismiss: () => agentJobs.dismiss(entry.key)
@@ -134,7 +173,10 @@ export default function WatchingStatus() {
                   {item.name}
                 </button>
                 <span>{item.status}</span>
-                <button type="button" aria-label={`Dismiss ${item.name} on ${label}`} onClick={event => dismiss(item, event.currentTarget)}>Dismiss</button>
+                <div className="watching-actions">
+                  {item.stop && <WatchStop item={item} label={label} enabled={enabled} />}
+                  <button type="button" aria-label={`Dismiss ${item.name} on ${label}`} onClick={event => dismiss(item, event.currentTarget)}>Dismiss</button>
+                </div>
               </div>)}
             </div>
           })}

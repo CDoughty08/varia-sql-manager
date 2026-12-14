@@ -165,6 +165,9 @@ internal static class SsisActionChecks
         check(wrong.Count == 0, "Stop Operation's preflight refuses an operation it cannot see, one that is not an execution or validation, one that has ended or is stopping, "
             + "and a created one nobody started (NOT_STARTED, which no retry helps), and leaves running and pending ones to the catalog: " + string.Join("; ", wrong));
 
+        check(service.Unstoppable(42, (200, 2), executionChanged: true) is
+            { Code: "NOT_FOUND", Message: "Operation 42 is no longer the execution you selected. Refresh and select it again." },
+            "a readable row at the wrong path identifies a changed execution without disclosing its new path");
         var expected = new SsisExpectedExecution("F", "P", "Daily.dtsx");
         check(SsisActionService.MatchesExecution(expected, 200, "F", "P", "Daily.dtsx")
             && !SsisActionService.MatchesExecution(expected, 301, "F", "P", "Daily.dtsx")
@@ -382,12 +385,13 @@ internal static class SsisActionChecks
             && JsonSerializer.Serialize(refused, Json).Contains("\"startDisposition\":\"notStarted\"", StringComparison.Ordinal),
             "sign-in failures are typed preflight refusals");
 
-        async Task<SsisExecuteResult> Launch(Func<Task<int?>> send, CancellationToken token, bool overrides = false)
+        async Task<SsisExecuteResult> Launch(Func<Task<int?>> send, CancellationToken token, bool overrides = false,
+            System.Data.ConnectionState state = System.Data.ConnectionState.Open)
         {
             var progress = new SsisActionService.JobProgress();
             var steps = new List<(string, Func<Task>)> { ("Create", () => { progress.Created(77); return Task.CompletedTask; }) };
             if (overrides) steps.Add(("Parameters", () => Task.CompletedTask));
-            steps.Add(("Start", () => progress.StartAsync(send, token)));
+            steps.Add(("Start", () => progress.StartAsync(send, token, () => state)));
             var raw = await service.RunStepsAsync(null, steps, _ => Task.FromResult<SsisError?>(null), "execute the package", "", token);
             return service.FinalizeExecutePackageResult(raw, progress);
         }
@@ -400,6 +404,30 @@ internal static class SsisActionChecks
         var failed = await Launch(() => throw new InvalidOperationException("secret"), CancellationToken.None, overrides: true);
         var rejected = await Launch(() => Task.FromResult<int?>(1), CancellationToken.None);
         var noReturn = await Launch(() => Task.FromResult<int?>(null), CancellationToken.None);
+        SqlException Refused(int number = 229, byte level = 14) =>
+            ConnectionFailureChecks.Sql(number, 1, level, "server", "denied for secret-value", "catalog.start_execution");
+        var denied = await Launch(() => throw ConnectionFailureChecks.SqlMany([(5701, 10), (229, 14)]), CancellationToken.None);
+        check(denied is { ExecutionId: 77, StartDisposition: SsisStartDisposition.NotStarted, Error.Code: "PERMISSION_DENIED",
+                Steps: [{ Status: "done" }, { Status: "failed" }] }
+            && denied.Error.Message.Contains("Msg 229", StringComparison.Ordinal)
+            && denied.Steps[^1].Message?.Contains("permission", StringComparison.Ordinal) == true
+            && !JsonSerializer.Serialize(denied, Json).Contains("secret-value", StringComparison.Ordinal),
+            "a nonfatal refusal after an informational message keeps the failed step and the substantive SQL number and code");
+        var sensitive = await Launch(() => throw Refused(), CancellationToken.None);
+        check(sensitive.Error?.Code == "PERMISSION_DENIED" && !JsonSerializer.Serialize(sensitive, Json).Contains("secret-value", StringComparison.Ordinal),
+            "a Start refusal never includes the server's submitted parameter value");
+        var broken = await Launch(() => throw Refused(), CancellationToken.None, state: System.Data.ConnectionState.Broken);
+        var timeout = await Launch(() => throw Refused(-2), CancellationToken.None);
+        var transport = await Launch(() => throw Refused(10054), CancellationToken.None);
+        var fatal = await Launch(() => throw Refused(50000, 20), CancellationToken.None);
+        check(new[] { broken, timeout, transport, fatal }.All(item => item is
+                { StartDisposition: SsisStartDisposition.Unknown, StartSettled: null, Steps: [_, { Message: null }] })
+            && during.StartSettled == true && rejected.StartSettled == true && failed.StartSettled is null,
+            "a completed command can be checked against Created, but transport loss and timeouts never prove settlement");
+        using var cancelAtServer = new CancellationTokenSource();
+        var raced = await Launch(() => { cancelAtServer.Cancel(); throw Refused(); }, cancelAtServer.Token);
+        check(raced is { StartDisposition: SsisStartDisposition.Unknown, Error.Code: "CANCELLED" },
+            "a server error racing cancellation cannot unlock a launch");
         check(new[] { during, failed, rejected, noReturn }.All(result =>
                 result is { ExecutionId: 77, StartDisposition: SsisStartDisposition.Unknown, Error.Retryable: false }
                 && !result.Error.Message.Contains("was not started", StringComparison.Ordinal)

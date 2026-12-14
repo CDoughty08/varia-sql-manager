@@ -202,18 +202,32 @@ describe('Agent start receipts', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 
-  it.each([true, false])('moves error-only live ticks to review (terminal = %s)', async terminal => {
+  it.each([true, false])('moves only terminal probe errors to review (terminal = %s)', async terminal => {
     const { starts, send, live, action } = setup()
     await starts.start(request())
     for (let seq = 1; seq <= (terminal ? 1 : 4); seq++) live.handles.at(-1)!.deliver({
-      type: 'live.tick', seq, sampledAt: seq, samples: [], errors: [{ probe: 'agent.jobs.watched', terminal, message: 'Gone', code: 'PERMISSION_DENIED', retryInMs: 0 }]
+      type: 'live.tick', seq, sampledAt: seq, samples: [], errors: [{ probe: 'agent.jobs.watched', terminal, message: 'Gone', code: terminal ? 'PERMISSION_DENIED' : 'TIMEOUT', retryInMs: 0 }]
     })
     await starts.start(request())
     expect(send).toHaveBeenCalledTimes(1)
-    expect(action().label).toBe('Check activity')
+    expect(action().label).toBe(terminal ? 'Check activity' : 'View activity')
   })
 
-  it.each(['dormant', 'lost', 'ended', 'paused'] as const)('allows review when a live slot becomes %s', async state => {
+  it.each(['paused', 'dormant'] as const)('resumes a hidden %s watch and records its end', async state => {
+    const { starts, live, tick, status, send } = setup()
+    await starts.start(request())
+    tick(1, [1, 1, 1, 20261115140000, 0, 20261115013000])
+    live.handles[0].set({ status: state, pausedBy: 'hidden' })
+    await Promise.resolve()
+    expect(status.getSnapshot().jobs[0].phase.phase).toBe('running')
+    live.handles[0].set({ status: 'live', pausedBy: undefined })
+    tick(2, [4, null, 1, null, 1, 20261115140000])
+    expect(status.getSnapshot().jobs[0].phase.phase).toBe('ended')
+    await starts.start(request())
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['lost', 'ended'] as const)('allows review when a live slot becomes %s', async state => {
     const { starts, send, live, action } = setup()
     await starts.start(request())
     live.handles[0].set({ status: state })

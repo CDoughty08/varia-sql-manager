@@ -452,6 +452,8 @@ internal sealed class SsisActionService : IDisposable
         public long? ExecutionId => Volatile.Read(ref created) is > 0 and var id ? id : null;
         public bool Dispatched { get; private set; }
         public bool Acknowledged { get; private set; }
+        public bool Settled { get; private set; }
+        public (int Number, string Code)? Refusal { get; private set; }
 
         public void Created(long id)
         {
@@ -459,12 +461,36 @@ internal sealed class SsisActionService : IDisposable
             Volatile.Write(ref created, id);
         }
 
-        public async Task StartAsync(Func<Task<int?>> send, CancellationToken token)
+        public async Task StartAsync(Func<Task<int?>> send, CancellationToken token, Func<ConnectionState>? state = null)
         {
             if (ExecutionId is null || Dispatched) throw new InvalidOperationException("Invalid execution start.");
             token.ThrowIfCancellationRequested();
             Dispatched = true;
-            if (await send() != 0) throw new InvalidOperationException("Start did not return success.");
+            int? result;
+            try
+            {
+                result = await send();
+                Settled = state?.Invoke() == ConnectionState.Open;
+            }
+            catch (SqlException error)
+            {
+                // Inspect the command's own connection before disposal. A provider timeout or a transport
+                // error can be nonfatal. A whole error collection must describe a server response.
+                var errors = error.Errors.Cast<SqlError>().ToArray();
+                Settled = state?.Invoke() == ConnectionState.Open && error.InnerException is null && errors.Length > 0
+                    && errors.All(item => item.Number > 0 && item.Class < 20
+                        && SsisErrors.CodeOf(item.Number, item.Class, false) is not ("CONNECTION_LOST" or "TIMEOUT"));
+                if (Settled && !token.IsCancellationRequested && errors.FirstOrDefault(item => item.Class > 10) is { } refused)
+                    Refusal = (refused.Number, SsisErrors.CodeOf(refused.Number, refused.Class, false));
+                throw;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // A job whose grace period expired bypasses finalization, even if the command returns later.
+                Settled = state?.Invoke() == ConnectionState.Open;
+                throw;
+            }
+            if (result != 0) throw new InvalidOperationException("Start did not return success.");
             Acknowledged = true;
         }
     }
@@ -796,7 +822,7 @@ internal sealed class SsisActionService : IDisposable
             {
                 await cmd.ExecuteNonQueryAsync(token);
                 return outcome.Value as int?;
-            }, token);
+            }, token, () => connection.State);
         }));
 
         return await RunStepsAsync(connection, plan, _ => Task.FromResult<SsisError?>(null), "execute the package", "", token);
@@ -809,7 +835,9 @@ internal sealed class SsisActionService : IDisposable
         var id = progress.ExecutionId;
         if (progress.Acknowledged && id.HasValue && result.Error is null)
             return result with { ExecutionId = id, StartDisposition = SsisStartDisposition.Started };
-        if (progress.Dispatched || result.Error is null) return UnconfirmedStart(result, id);
+        var refused = progress.Refusal.HasValue && result.Steps.LastOrDefault()?.Status == "failed";
+        if (result.Error is null || (progress.Dispatched && !refused))
+            return UnconfirmedStart(result, id) with { StartSettled = progress.Settled && !progress.Acknowledged && id.HasValue ? true : null };
 
         var error = result.Error;
         if (id is long created)
@@ -818,8 +846,9 @@ internal sealed class SsisActionService : IDisposable
             // SQL conversion and truncation failures can quote a parameter or property value in both copies of the error.
             if (result.Steps.FirstOrDefault(step => step.Status == "failed") is { } failure)
             {
-                var message = "Could not complete the step \"" + failure.Title + "\". Check the package settings and supplied values.";
-                error = Error(error.Code, message + Completed(result.Steps.ToList(), "the failure"));
+                var message = progress.Refusal is { } reason ? StartRefusal(reason.Number, reason.Code)
+                    : "Could not complete the step \"" + failure.Title + "\". Check the package settings and supplied values.";
+                error = Error(progress.Refusal?.Code ?? error.Code, message + Completed(result.Steps.ToList(), "the failure"));
                 result = result with { Steps = [.. result.Steps.Select(step => step with { Message = step.Status == "failed" ? message : null, Detail = null })] };
             }
             error = Error(error.Code, note + error.Message);
@@ -828,6 +857,18 @@ internal sealed class SsisActionService : IDisposable
             error = Error(error.Code, error.Message + StoppedCreateNote);
         return result with { ExecutionId = id, StartDisposition = SsisStartDisposition.NotStarted, Error = error };
     }
+
+    // Catalog validation messages can include supplied values. Preserve the error number and actionable
+    // reason without copying SQL text, parameter names or values into either copy of a step failure.
+    private static string StartRefusal(int number, string code) =>
+        "SQL Server refused catalog.start_execution (Msg " + number.ToString(CultureInfo.InvariantCulture) + "). " + (code switch
+        {
+            "PERMISSION_DENIED" => "Check your permission to start the execution.",
+            "WINDOWS_AUTH_REQUIRED" => SsisErrors.WindowsAuthRequired,
+            "BLOCKED" => "Another session held a lock on the catalog.",
+            "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE" => "Check access to the catalog database.",
+            _ => "Check the execution state, environment and required parameter values."
+        });
 
     private SsisExecuteResult UnconfirmedStart(SsisExecuteResult result, long? id)
     {
@@ -856,19 +897,21 @@ internal sealed class SsisActionService : IDisposable
 
     private static string Subject(long operationId) => "Operation " + operationId.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>The operation's type and status in this connection, or null when it does not exist or the login may not read it.</summary>
-    private static async Task<(int Type, int Status)?> OperationAsync(SqlConnection connection, SsisActionDto action, CancellationToken token)
+    /// <summary>Check identity and status together, both before Stop and on a refusal from the catalog.</summary>
+    private async Task<(int? Status, SsisError? Refusal)> OperationAsync(SqlConnection connection, SsisActionDto action, CancellationToken token)
     {
+        var operationId = action.OperationId!.Value;
         await using var command = connection.CreateCommand();
         command.CommandText = action.ExpectedExecution is null ? SsisSql.OperationPreflight : SsisSql.StopExecutionPreflight;
         command.CommandTimeout = 0;
-        command.Parameters.Add(new SqlParameter("@operation_id", SqlDbType.BigInt) { Value = action.OperationId!.Value });
+        command.Parameters.Add(new SqlParameter("@operation_id", SqlDbType.BigInt) { Value = operationId });
         await using var reader = await command.ExecuteReaderAsync(token);
-        if (!await reader.ReadAsync(token)) return null;
+        if (!await reader.ReadAsync(token)) return (null, Unstoppable(operationId, null));
         var type = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
-        if (action.ExpectedExecution is { } expected && (reader.IsDBNull(2) || reader.IsDBNull(3) || reader.IsDBNull(4)
-            || !MatchesExecution(expected, type, reader.GetString(2), reader.GetString(3), reader.GetString(4)))) return null;
-        return (type, Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture));
+        var status = Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture);
+        var executionChanged = action.ExpectedExecution is { } expected && (reader.IsDBNull(2) || reader.IsDBNull(3) || reader.IsDBNull(4)
+            || !MatchesExecution(expected, type, reader.GetString(2), reader.GetString(3), reader.GetString(4)));
+        return (status, Unstoppable(operationId, (type, status), executionChanged));
     }
 
     internal static bool MatchesExecution(SsisExpectedExecution expected, int type, string folder, string project, string package) =>
@@ -877,10 +920,11 @@ internal sealed class SsisActionService : IDisposable
     /// <summary>Why an operation cannot be stopped as it stands, or null when the catalog should be asked. A created execution
     /// that nobody started (a failed start, a script, another tool) never runs, so there is nothing to stop and no retry helps;
     /// pending ones are left to the catalog, which says whether it can stop them (it refuses with 27124 today).</summary>
-    internal SsisError? Unstoppable(long operationId, (int Type, int Status)? row)
+    internal SsisError? Unstoppable(long operationId, (int Type, int Status)? row, bool executionChanged = false)
     {
         var subject = Subject(operationId);
         if (row is not { } found) return Error("NOT_FOUND", subject + " does not exist, or you may not read it (the catalog's retention cleanup may have removed it).");
+        if (executionChanged) return Error("NOT_FOUND", subject + " is no longer the execution you selected. Refresh and select it again.");
         if (!catalog.StoppableOperationTypes.Contains(found.Type))
             return Error("NOT_SUPPORTED", subject + " cannot be stopped: its type is " + catalog.OperationTypes.GetValueOrDefault(found.Type, "unknown") + " (" + found.Type + "), and only executions and validations can be stopped.");
         if (catalog.FinalStatuses.Contains(found.Status)) return Error("ALREADY_FINAL", subject + " has already ended (" + Label(found.Status) + ").");
@@ -903,13 +947,13 @@ internal sealed class SsisActionService : IDisposable
         using (var preflight = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
             preflight.CancelAfter(Options.PreflightBudget);
-            (int Type, int Status)? row;
+            (int? Status, SsisError? Refusal) row;
             try { row = await OperationAsync(connection, action, preflight.Token); }
             catch (Exception error) when (error is OperationCanceledException or SqlException && preflight.IsCancellationRequested && !token.IsCancellationRequested)
             {
                 return new([], 0, Error("TIMEOUT", "Checking " + Subject(operationId).ToLowerInvariant() + " took longer than " + (int)Options.PreflightBudget.TotalSeconds + " seconds. Try again."));
             }
-            if (Unstoppable(operationId, row) is { } refused) return new([], 0, refused);
+            if (row.Refusal is { } refused) return new([], 0, refused);
         }
         if (Options.BeforeWrite is { } hook) await hook(token);
         var template = SsisSql.WriteTemplates(spec.Verb)[0];
@@ -924,7 +968,7 @@ internal sealed class SsisActionService : IDisposable
         {
             if (!SsisErrors.NotStoppable.Contains(error.Number)) return null;
             // The catalog says the operation is not running, or already stopping: read it again to say which, now.
-            (int Type, int Status)? now;
+            (int? Status, SsisError? Refusal) now;
             try
             {
                 if (Options.BeforeReread is { } hook) await hook(token);
@@ -932,7 +976,7 @@ internal sealed class SsisActionService : IDisposable
             }
             // The catalog's refusal stands when the second look fails (a lock, a lost connection, Stop): the step still failed.
             catch (Exception failure) when (failure is SqlException or OperationCanceledException) { return null; }
-            return Unstoppable(operationId, now) ?? (now is { Status: 5 }
+            return now.Refusal ?? (now.Status == 5
                 ? Error("NOT_RUNNING", Subject(operationId) + " has not started running yet (" + Label(5) + "); stop it once it runs.")
                 : null);
         }, "stop " + Subject(operationId).ToLowerInvariant(), StoppedStopNote, token);

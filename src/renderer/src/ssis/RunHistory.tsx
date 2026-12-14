@@ -113,13 +113,13 @@ function RunCard({ bar, at, id }: { readonly bar: RunBar; readonly at: CardAt; r
 /** One bar: it renders again only when its run, its tab stop, its selection or its card changes, so moving through 1,000
  *  runs redraws two bars, not all of them. */
 const Bar = memo(function Bar({ bar, stop, selected, describedBy, onOpen, onShow, onFocusRun }: {
-  readonly bar: RunBar; readonly stop: boolean; readonly selected: boolean; readonly describedBy?: string; readonly onOpen: (id: number) => void
+  readonly bar: RunBar; readonly stop: boolean; readonly selected: boolean; readonly describedBy?: string; readonly onOpen?: (id: number) => void
   readonly onShow: (id: number, bar: HTMLElement) => void; readonly onFocusRun: (id: number) => void
 }) {
   return <button type="button" className="ssis-history-bar" data-outcome={bar.outcome} data-run={bar.id} tabIndex={stop ? 0 : -1}
-    aria-label={bar.label} aria-current={bar.current ? 'true' : undefined} aria-disabled={bar.current ? 'true' : undefined} aria-describedby={describedBy} data-selected={selected ? '' : undefined}
+    aria-label={bar.label} aria-current={bar.current ? 'true' : undefined} aria-disabled={bar.current || !onOpen ? 'true' : undefined} aria-describedby={describedBy} data-selected={selected ? '' : undefined}
     data-warnings={bar.warnings ? '' : undefined} style={{ height: `max(3px, ${(bar.height * 100).toFixed(2)}%)` }}
-    onMouseEnter={event => onShow(bar.id, event.currentTarget)} onFocus={event => { onShow(bar.id, event.currentTarget); onFocusRun(bar.id) }} onClick={() => { if (!bar.current) onOpen(bar.id) }}>
+    onMouseEnter={event => onShow(bar.id, event.currentTarget)} onFocus={event => { onShow(bar.id, event.currentTarget); onFocusRun(bar.id) }} onClick={() => { if (!bar.current) onOpen?.(bar.id) }}>
     {/* Named in words as well as outlined: a fast failure against a median of minutes is a sliver. Over the bar, or beside its
         top when it reaches the top of the plot. */}
     {bar.current && <span className="ssis-history-this" data-beside={bar.height > 0.8 ? '' : undefined} aria-hidden="true">This run</span>}
@@ -128,7 +128,7 @@ const Bar = memo(function Bar({ bar, stop, selected, describedBy, onOpen, onShow
 
 /** The chart: the value axis, the bars over the band and the median, and the start days under them. */
 export function RunHistoryChart({ history, height, label, selected, onOpen }: {
-  readonly history: RunHistoryModel; readonly height: number; readonly label: string; readonly selected?: number; readonly onOpen: (id: number) => void
+  readonly history: RunHistoryModel; readonly height: number; readonly label: string; readonly selected?: number; readonly onOpen?: (id: number) => void
 }) {
   const { bars, top, median, band, axis } = history
   const cardId = `ssis-run-card-${useId()}`
@@ -138,7 +138,7 @@ export function RunHistoryChart({ history, height, label, selected, onOpen }: {
   const plot = useRef<HTMLDivElement>(null)
   const opener = useRef(onOpen)
   opener.current = onOpen
-  const open = useCallback((id: number) => opener.current(id), [])
+  const open = useCallback((id: number) => opener.current?.(id), [])
   // The card sits over its bar, measured when shown: bars keep a most width, so they need not fill the plot.
   const show = useCallback((id: number, bar: HTMLElement) => setShown({ id, x: bar.offsetLeft + bar.offsetWidth / 2, width: bar.parentElement?.clientWidth ?? 0 }), [])
   const barIds = bars.map(bar => bar.id).join(',')
@@ -200,7 +200,7 @@ export function RunHistoryChart({ history, height, label, selected, onOpen }: {
       <b className="ssis-history-grid" aria-hidden="true" style={{ bottom: '100%' }} />
       {band && <b className="ssis-history-band" aria-hidden="true" style={{ bottom: at(band[0]), height: at(band[1] - band[0]) }} />}
       {median !== undefined && <b className="ssis-history-median" aria-hidden="true" data-start={current >= 0 && crowded ? '' : undefined} style={{ bottom: at(median) }}><span>median {durationText(median)}</span></b>}
-      {bars.map((bar, index) => <Bar key={bar.id} bar={bar} stop={index === stop} selected={bar.id === selected} describedBy={card?.id === bar.id ? cardId : undefined} onOpen={open} onShow={show} onFocusRun={setFocus} />)}
+      {bars.map((bar, index) => <Bar key={bar.id} bar={bar} stop={index === stop} selected={bar.id === selected} describedBy={card?.id === bar.id ? cardId : undefined} onOpen={onOpen ? open : undefined} onShow={show} onFocusRun={setFocus} />)}
       {card && <RunCard key={card.id} bar={card} at={shown!} id={cardId} />}
     </div>
     {/* The day labels sit in slots laid out as the bars are, so each is under its bar whatever width the bars take. */}

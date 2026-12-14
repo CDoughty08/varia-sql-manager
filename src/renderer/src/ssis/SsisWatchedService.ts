@@ -1,12 +1,14 @@
 // Status bar watcher for SSIS package executions started from Varia: mirrors AgentJobStatusService using the
 // `ssis.watched` live source (`whileHidden: 'statusOnly'`). Follows up to 3 active executions per connection until they
-// reach a final catalog status, with details and guarded Stop available on the run tab.
+// reach a final catalog status, with guarded Stop in Watching and on the run tab.
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { liveProbes } from '../../../shared/live/catalog'
 import { ssisLimits } from '../../../shared/ssis/catalog'
-import { durationText, executionRunning, statusLabel } from '../../../shared/ssis/execution'
+import { durationText, executionOperationType, executionRunning, statusLabel } from '../../../shared/ssis/execution'
+import { operationStoppable } from '../../../shared/ssis/operations'
 import type { SsisExecuteResult } from '../../../shared/ssis/schema'
 import { onUnexpectedError } from '../core/errors'
+import type { ToastInput } from '../core/notifications'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveHandle, LiveService } from '../live/LiveService'
@@ -14,6 +16,7 @@ import type { LiveConnection } from '../services/connections'
 import { watchIdentity, watchOverflowLimit, type WatchIdentity } from '../services/watch-overflow'
 import type { LaunchCapacity } from '../services/launch-capacity'
 import type { StartedExecution } from './SsisExecutePackageService'
+import { stopNotice, type SsisOperationsService } from './SsisOperationsService'
 
 export const ssisWatchedSource = 'ssis.watched' as const
 export const ssisWatchedProbe = 'ssis.watched.runs' as const
@@ -54,10 +57,15 @@ export interface SsisWatchedServiceOptions {
   readonly api: Pick<VariaApi, 'executeSsis'>
   readonly live: Pick<LiveService, 'open'>
   readonly connections: ExternalStore<readonly LiveConnection[]>
+  readonly operations?: Pick<SsisOperationsService, 'reserveStop'>
+  readonly notify?: (toast: ToastInput) => void
   readonly newId?: () => string
 }
 
 const isActive = (entry: WatchedSsisEntry) => entry.phase === 'running'
+export const canStopWatchedSsis = (entry: WatchedSsisEntry) => isActive(entry)
+  && operationStoppable(executionOperationType, entry.status) && !!entry.folder && !!entry.project && !!entry.package
+  && Number.isSafeInteger(entry.executionId) && entry.executionId > 0
 const metricsPerSlot = 6
 
 export function watchedSsisText(entry: WatchedSsisEntry): string {
@@ -164,30 +172,45 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
     if (entry) this.follow(entry.connectionId)
   }
 
-  async stop(key: string): Promise<void> {
+  async stop(key: string, shown?: WatchIdentity): Promise<void> {
     if (this.disposed) return
     const entry = this.getSnapshot().runs.find(item => item.key === key)
-    if (!entry || entry.stopping || !isActive(entry) || !this.bound(entry)) return
-    this.update(key, { stopping: true, error: undefined })
-    let result: ApiResult<SsisExecuteResult> | undefined
-    let failure: string | undefined
+    if (!entry || entry.stopping || !canStopWatchedSsis(entry) || !this.bound(entry)
+      || (shown && (shown.key !== key || !this.bound(shown) || shown.connectionId !== entry.connectionId))) return
+    const requestId = this.newId()
+    const release = this.options.operations?.reserveStop(entry.connectionId, entry.generation, entry.executionId, requestId)
+    if (this.options.operations && !release) return
+    let result: ApiResult<SsisExecuteResult>
     try {
+      this.update(key, { stopping: true, error: undefined })
+      if (this.disposed || !this.bound(entry) || !this.getSnapshot().runs.some(item => item.key === key && canStopWatchedSsis(item))) {
+        if (!this.disposed) this.update(key, { stopping: undefined })
+        return
+      }
       result = await this.options.api.executeSsis({
         connectionId: entry.connectionId,
-        requestId: this.newId(),
+        requestId,
         action: { verb: 'stopOperation', operationId: entry.executionId, expectedExecution: { folder: entry.folder, project: entry.project, package: entry.package } }
       })
     } catch (thrown) {
-      failure = thrown instanceof Error ? thrown.message : String(thrown)
+      result = { ok: false, error: thrown instanceof Error ? thrown.message : String(thrown), code: 'BACKEND_ERROR' }
+    } finally {
+      release?.()
     }
     if (this.disposed) return
-    if (!failure && result && !result.ok) failure = result.error
+    const current = this.getSnapshot().runs.find(item => item.key === key)
+    // Dismissing or displacing a watch removes the row that would have shown this request's outcome.
+    if (!current) {
+      const notice = stopNotice({ id: entry.executionId, name: entry.package }, result)
+      this.options.notify?.({ severity: notice.tone, message: `${entry.label} · #${entry.executionId} · ${notice.text}` })
+      return
+    }
+    let failure = result && !result.ok ? result.error : undefined
     if (!failure && result?.ok && result.value.error && result.value.error.code !== 'ALREADY_FINAL') {
       failure = result.value.error.message
     }
     this.update(key, { stopping: undefined, ...failure ? { error: `Stop failed: ${failure}` } : {} })
-    const currentConnectionId = this.getSnapshot().runs.find(item => item.key === key)?.connectionId ?? entry.connectionId
-    if (!failure) this.views.get(currentConnectionId)?.handle.refresh()
+    if (!failure && this.bound(current)) this.views.get(current.connectionId)?.handle.refresh()
   }
 
   private follow(connectionId: string): void {
@@ -265,8 +288,8 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
     const checkStatus = () => {
       const snapshot = handle.getSnapshot(), probe = snapshot.probes?.[ssisWatchedProbe]
       if (ended || this.disposed || snapshot.status === 'connecting') return
-      if (snapshot.status === 'ended' || snapshot.status === 'lost' || snapshot.status === 'dormant' || snapshot.status === 'paused'
-        || probe?.state === 'unavailable' || probe?.state === 'paused' || probe?.error?.terminal) {
+      // Paused probes and dormant handles can resume, including when the hidden status-only slots fill.
+      if (snapshot.status === 'ended' || snapshot.status === 'lost' || probe?.state === 'unavailable' || probe?.error?.terminal) {
         queueMicrotask(() => this.viewEnded(connectionId, handle))
       }
     }

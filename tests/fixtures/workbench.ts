@@ -596,13 +596,14 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   }
   const agentOverview = new AgentOverviewService({ documents, panes, live, connections, targetIdOf, fixes: overviewFixes, focus: focusAgentOverview })
   const ssisExplorer = new SsisExplorerStatusService({ connections, live, settings, events, visibility: { get: () => panes.getSnapshot().explorer, subscribe: panes.subscribe } })
-  const ssisWatched = new SsisWatchedService({ launchCapacity, api, live, connections })
-  const ssisExecute = new SsisExecutePackageService({ launchCapacity, workspace,
-    api, documents, files, connections, targetIdOf, targets,
+  const ssisWatched = new SsisWatchedService({ launchCapacity, api, live, connections, operations, notify: toast => { notifications.notify(toast) } })
+  const ssisExecute = new SsisExecutePackageService({
+    dismissNotice: key => notifications.dismissByKey(key),
+    launchCapacity, api, documents, files, connections, targetIdOf, targets, workspace,
     notify: toast => { notifications.notify(toast) },
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
     onOpenMonitor: (connectionId, executionId, fromNotification) => {
-      workspace.switchTo('sql')
+      if (!workspace.switchTo('sql')) throw new Error('Switch to the SQL workspace to view this execution.')
       if (fromNotification) operations.openRunTab(connectionId, executionId)
       else operations.openLaunched(connectionId, executionId)
     }

@@ -20,12 +20,19 @@ when the list changes. In a narrow group, use **Choose another execution** to re
 or choose **Open** for the full page. **Open in tab** and **Open beside** keep an execution available while
 you continue working. When a run already has its own tab, **Focus run** returns there.
 
+Row selection waits 350 ms before loading a preview so stepping through the list skips intermediate reads.
+Each monitor keeps up to three recent preview models, including the selected run. Only completed runs
+are reused after selecting another row. Hidden run pages retain their last model. Live Data settings
+control when updates pause and resume. Switching tabs does not reload the full message log.
+
 A foreground start with monitoring enabled uses an untouched All Executions preview. If you have selected
 another run, adjusted the view or paused it, the new run opens in a separate tab. The status bar's **Watching**
 menu shows starts followed by this window, grouped by connection and workload. It tracks up to three active
 SSIS executions and three Agent jobs per connection. After a newer start takes a slot, the older link stays
-available for manual inspection. Dismiss removes the watch. Closing a view or dismissing a watch leaves the
-execution running.
+available for manual inspection. Choose the package name to open the exact execution or **Stop** to request
+that it stop. **Watching** and **Operations** both honor **Ask before Stop Operation** and share any
+pending stop request for that execution. Closing a view or choosing **Dismiss** leaves the execution running. Watches paused while
+the window is hidden resume when it returns. Reconnect to the same connection target to resume after a disconnect.
 
 SSIS and Agent share `fleetLimits.maxGridRows` slots per window. Unresolved starts take priority over displaced
 links. These include pending and unconfirmed requests and Agent starts still being followed. Confirmed SSIS
@@ -68,8 +75,12 @@ editable. A created execution number by itself does not prove the package starte
 For **Start unconfirmed**, choose **Check execution** when an ID is available or **Check Operations** to inspect
 package activity. These checks never resubmit. If you accept the risk of a duplicate, **Prepare another execution…**
 discards the submitted settings and opens a fresh review. Closing and reopening a package in the same window retains
-the warning. After restarting Varia, check Operations before retrying.
-On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
+the warning. After restarting Varia, check Operations before retrying. If the original command has finished and
+**Check execution** confirms that the same catalog record remains Created with no start or end time, the form
+becomes editable again. A late confirmation after **Prepare another execution…** reports the original execution
+without replacing the new form.
+
+- On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
 27123). Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
 
 ## Catalog Properties
@@ -116,12 +127,15 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
   under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. While a
   **Stop Operation** request is in flight (for example, waiting on SSISDB locks), an inline **Cancel** button lets you
-  cancel it from the UI.
+  cancel it from the UI. Stop results appear in a toast. Changing the selection or navigating to another page
+  dismisses an unanswered confirmation and tells you which operation was left alone. During refresh or after a
+  timeout you can still stop a running execution using the last known package path. The catalog check verifies
+  the path before sending the request.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
   a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
 - **A run** (Open on an operation, the package node's **Last Execution** — or **Current Live Execution** while the package is
-  running — or opening an execution from **Watching**): one screen, combining
+  running — or opening an execution from **Watching** in the status bar): one screen, combining
   SSMS's Overview, All Messages, Execution Performance and live progress in one place. The header shows the status, started,
   duration (with the package's usual time), error and warning counts, caller and environment, with Older run and Newer run.
   While an execution is open (Created, Running, Pending or Stopping), the run page subscribes to `ssis.execution`
@@ -629,10 +643,13 @@ Windows authentication answers `WINDOWS_AUTH_REQUIRED` before it connects. Nothi
 | `setObjectParameterValue` | Set Parameter Value | The catalog's database | Set the parameter value | `catalog.set_object_parameter_value` | No | Windows authentication only |
 | `clearObjectParameterValue` | Clear Parameter Value | The catalog's database | Clear the parameter value | `catalog.clear_object_parameter_value` | No | Windows authentication only |
 
-Stop Operation's preflight reads the operation from `catalog.operations`: one this login cannot see, or that no longer exists,
-answers `NOT_FOUND`; one that is not an execution or validation (types `200`, `300`, `301`), `NOT_SUPPORTED`; one that has
-ended or is already stopping, `ALREADY_FINAL`; an execution that was created and never started (it never runs), `NOT_STARTED`. Otherwise
-it calls `catalog.stop_operation`, which records a stop operation (type 202) of its own and makes the operation Stopping (8) until
+Stop Operation reads `catalog.operations`. When `expectedExecution` is supplied, the preflight joins `catalog.executions`
+and requires type 200 and an exact ordinal match in C# on folder, project and package. Missing, unreadable and
+mismatched executions return `NOT_FOUND`. A path mismatch asks the user to refresh and select the execution again.
+Only executions and validations (types `200`, `300`, `301`) can be stopped. Unsupported types and unrecognized
+statuses return `NOT_SUPPORTED`. Ended or stopping operations return `ALREADY_FINAL`. A created execution that nobody
+started returns `NOT_STARTED`. Only Running (2) and Pending (5) reach `catalog.stop_operation`, which records
+a stop operation (type 202) of its own and makes the operation Stopping (8) until
 the package ends (Canceled, 3). When the catalog refuses because the operation is not running (27124) or already stopping (27126),
 the operation is read again: `ALREADY_FINAL` if it ended or is stopping, `NOT_RUNNING` (retry once it runs) if it is pending, and
 the catalog's own refusal if that second look fails. A lost connection before the stop is sent says nothing changed; after, that
