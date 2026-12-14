@@ -29,6 +29,7 @@ export interface ResolveStatementParams {
   readonly connectionId?: string
   readonly includeBatchSetPreamble?: boolean
   readonly requestId?: string
+  readonly mode?: 'execute' | 'format'
 }
 
 export interface ResolveStatementResult {

@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { BackendConnection } from '../src/main/backend/connection'
 import { validateRequest, validateResult } from '../src/main/validation'
@@ -77,6 +78,8 @@ function createFakeModel(initialText: string, languageId: 'sql' | 'googlesql', u
     getLanguageId: () => languageId,
     getValue: () => text,
     getValueLength: () => text.length,
+    getLineCount: () => text.split('\n').length,
+    getLineContent: (lineNumber: number) => text.split('\n')[lineNumber - 1] ?? '',
     getVersionId: () => version,
     isDisposed: () => disposed,
     getOffsetAt: offsetAt,
@@ -268,6 +271,52 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
     expect(model.getValue()).toContain('FROM dbo.Orders AS o')
     expect(model.getValue()).toContain('WHERE Total > 0;')
 
+    // 5. PR #1001 SF13: Verify exact qualifyColumnsOverrides + enabledClasses IPC contract against real Varia.Backend
+    //    (connected-catalog `SELECT OrderId FROM dbo.Orders o` -> `SELECT o.OrderId FROM dbo.Orders o` is covered both
+    //    offline in TsqlFormatterChecks / BigQueryFormatterChecks and below when VARIA_TEST_SQL_SERVER is configured).
+    const qualProbe = await callBackend('language.formatSql', {
+      sql: 'SELECT   OrderId  FROM   dbo.Orders   o',
+      dialect: 'sqlserver',
+      enabledClasses: { layout: false, casing: false, normalize: false, rewrite: true },
+      options: {
+        qualifyColumns: 'qualify',
+        qualifySingleTableExempt: false,
+        autoGenAliases: 'preserve',
+        qualifyDefaultSchema: 'preserve',
+        identCase: 'preserve',
+        whereAnchor: 'preserve',
+        havingAnchor: 'preserve',
+        qualifyAnchor: 'preserve'
+      },
+      behavior: { insertFinalNewline: false, trimTrailingWhitespace: false, verifyFormattingOutput: true }
+    })
+    expect(qualProbe.ok).toBe(true)
+    if (qualProbe.ok) {
+      expect(qualProbe.value.aborted).toBe(false)
+      expect(qualProbe.value.formattedSql).toBe('SELECT   OrderId  FROM   dbo.Orders   o')
+      expect(qualProbe.value.report.inactiveRules).toContainEqual({ rule: 'qualifyColumns', reason: 'requiresMetadata' })
+    }
+
+    // 6. PR #1001 MF5: Impure DECLARE + two SELECTs -> Normalize AS on line 2 ONLY touches line 2 (mode='format')!
+    model.setValueForTest([
+      'DECLARE @x INT = (SELECT COUNT(*) FROM dbo.Orders);',
+      'SELECT   @x   v  FROM   dbo.Orders   o;',
+      'SELECT   1   k  FROM   dbo.Orders   o2;'
+    ].join('\n'))
+    const list6 = await service.provideCodeActions(
+      model as never,
+      { startLineNumber: 2, startColumn: 10, endLineNumber: 2, endColumn: 10 },
+      { trigger: 1 } as never,
+      dummyToken as never
+    )
+    const norm6 = list6.actions.find(a => a.command?.id === quickFixNormalizeAsCommand)!
+    expect(await service.runNormalizeAs(norm6.command!.arguments![0] as never)).toBe('applied')
+    expect(model.getValue().split('\n')).toEqual([
+      'DECLARE @x INT = (SELECT COUNT(*) FROM dbo.Orders);',
+      'SELECT   @x   AS v  FROM   dbo.Orders   AS o;',
+      'SELECT   1   k  FROM   dbo.Orders   o2;'
+    ])
+
     service.dispose()
   })
 
@@ -361,6 +410,72 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
     expect(model.getValue()).toContain('SELECT')
     expect(model.getValue()).toContain('WHERE total > 0;')
 
+    // 5. PR #1001 MF5: BigQuery impure SET + two SELECTs -> Normalize AS on line 3 ONLY touches line 3 (mode='format')!
+    model.setValueForTest([
+      "DECLARE keep DATE DEFAULT DATE '9999-12-31';",
+      'SET keep = (SELECT MIN(d) FROM ds.archive);',
+      'SELECT   id   oid  FROM   sales.orders   o  WHERE d < keep;',
+      'SELECT   1   k  FROM   sales.orders   o2;'
+    ].join('\n'))
+    const list5 = await service.provideCodeActions(
+      model as never,
+      { startLineNumber: 3, startColumn: 10, endLineNumber: 3, endColumn: 10 },
+      { trigger: 1 } as never,
+      dummyToken as never
+    )
+    const norm5 = list5.actions.find(a => a.command?.id === quickFixNormalizeAsCommand)!
+    expect(await service.runNormalizeAs(norm5.command!.arguments![0] as never)).toBe('applied')
+    expect(model.getValue().split('\n')).toEqual([
+      "DECLARE keep DATE DEFAULT DATE '9999-12-31';",
+      'SET keep = (SELECT MIN(d) FROM ds.archive);',
+      'SELECT   id   AS oid  FROM   sales.orders   AS o  WHERE d < keep;',
+      'SELECT   1   k  FROM   sales.orders   o2;'
+    ])
+
     service.dispose()
   })
+
+  const liveServer = process.env.VARIA_TEST_SQL_SERVER
+  const liveUser = process.env.VARIA_TEST_SQL_USER
+  it.skipIf(!liveServer)('PR1001 SF13: qualifies bare columns with connected live SQL Server catalog preserving whitespace', async () => {
+    const connectOpts = liveUser
+      ? { server: liveServer!, database: 'master', authentication: 'sql' as const, username: liveUser, password: process.env.VARIA_TEST_SQL_PASSWORD ?? '', trustServerCertificate: true }
+      : { server: liveServer!, database: 'master', authentication: 'windows' as const, trustServerCertificate: true }
+    const connected = await sharedBackend().send('connections.connect', validateRequest('connections.connect', connectOpts), deadlineFor('connections.connect', connectOpts)).done as { id: string }
+    try {
+      const indexReq = { connectionId: connected.id, definitions: false, requestId: randomUUID() }
+      await sharedBackend().send('explorer.index', validateRequest('explorer.index', indexReq), deadlineFor('explorer.index', indexReq)).done
+      const deadline = Date.now() + 20_000
+      while (Date.now() < deadline) {
+        const status = await sharedBackend().send('explorer.indexStatus', validateRequest('explorer.indexStatus', { connectionId: connected.id }), deadlineFor('explorer.indexStatus', { connectionId: connected.id })).done as { state: string }
+        if (status.state === 'ready') break
+        await new Promise(r => setTimeout(r, 150))
+      }
+      const res = await callBackend('language.formatSql', {
+        sql: 'SELECT   name  FROM   sys.tables   t',
+        dialect: 'sqlserver',
+        connectionId: connected.id,
+        database: 'master',
+        enabledClasses: { layout: false, casing: false, normalize: false, rewrite: true },
+        options: {
+          qualifyColumns: 'qualify',
+          qualifySingleTableExempt: false,
+          autoGenAliases: 'preserve',
+          qualifyDefaultSchema: 'preserve',
+          identCase: 'preserve',
+          whereAnchor: 'preserve',
+          havingAnchor: 'preserve',
+          qualifyAnchor: 'preserve'
+        },
+        behavior: { insertFinalNewline: false, trimTrailingWhitespace: false, verifyFormattingOutput: true }
+      })
+      expect(res.ok).toBe(true)
+      if (res.ok) {
+        expect(res.value.aborted).toBe(false)
+        expect(res.value.formattedSql).toBe('SELECT   t.name  FROM   sys.tables   t')
+      }
+    } finally {
+      await sharedBackend().send('connections.disconnect', validateRequest('connections.disconnect', { connectionId: connected.id }), deadlineFor('connections.disconnect', { connectionId: connected.id })).done.catch(() => {})
+    }
+  }, 30_000)
 })

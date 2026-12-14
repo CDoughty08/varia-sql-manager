@@ -254,10 +254,10 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         var qualifyPrefixes = new Dictionary<int, string>();
         var aliasAsInsertBefore = new Dictionary<int, (string Rule, string AsText)>();
         var aliasAsOmitTokens = new Dictionary<int, string>();
-        var needsAstInPlaceEdits =
-            (ctx.CanRewrite("qualifyColumns") && ctx.Options.QualifyColumns == "qualify")
-            || (ctx.CanNormalize("colAliasAs") && ctx.Options.ColAliasAs != "preserve")
-            || (ctx.CanNormalize("tableAliasAs") && ctx.Options.TableAliasAs != "preserve");
+        var needsAstInPlaceEdits = ctx.PrintConfig.IsCompleteStatementRange
+            && ((ctx.CanRewrite("qualifyColumns") && ctx.Options.QualifyColumns == "qualify")
+                || (ctx.CanNormalize("colAliasAs") && ctx.Options.ColAliasAs != "preserve")
+                || (ctx.CanNormalize("tableAliasAs") && ctx.Options.TableAliasAs != "preserve"));
         if (needsAstInPlaceEdits)
         {
             CollectLayoutOffAstEdits(ctx, script, qualifyPrefixes, aliasAsInsertBefore, aliasAsOmitTokens);
@@ -333,8 +333,9 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             {
                 ctx.RecordEdit("normalize", omitRule, tok.Text, null);
                 // H1/H2: When horizontal whitespace precedes `AS`, drop the entire immediately-following horizontal
-                // whitespace run (so `a   AS   x` -> `a   x` cleanly); otherwise drop 1 space. Pass the full remaining
-                // trivia list to EmitTriviaLayoutOff so block-comment-before-newline conversion stays idempotent.
+                // whitespace run (so `a   AS   x` -> `a   x` cleanly); otherwise drop 1 space. If the next remaining
+                // trivia is a NewLine (e.g. `FROM ds.orders AS\n o`), also trim the preceding horizontal spaces from
+                // `sb` so omitting `AS` never leaves trailing whitespace before a line break.
                 var hasPrecedingSpace = sb.Length > 0 && sb[^1] is ' ' or '\t';
                 var remainingTrivia = new List<GoogleSqlTrivia>(tok.TrailingTrivia.Count);
                 var trimmingLeadingWs = true;
@@ -351,6 +352,22 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     }
                     trimmingLeadingWs = false;
                     remainingTrivia.Add(tr);
+                }
+                var followedByNewLine = remainingTrivia.Count > 0 && remainingTrivia[0].Kind == GoogleSqlTriviaKind.NewLine;
+                if (!followedByNewLine && remainingTrivia.Count == 0 && idx + 1 < allTokens.Count)
+                {
+                    var nextLead = allTokens[idx + 1].LeadingTrivia;
+                    for (var l = 0; l < nextLead.Count; l++)
+                    {
+                        if (nextLead[l].Kind == GoogleSqlTriviaKind.Whitespace) continue;
+                        followedByNewLine = nextLead[l].Kind == GoogleSqlTriviaKind.NewLine;
+                        break;
+                    }
+                }
+                if (hasPrecedingSpace && followedByNewLine)
+                {
+                    while (sb.Length > 0 && sb[^1] is ' ' or '\t')
+                        sb.Length--;
                 }
                 EmitTriviaLayoutOff(ctx, remainingTrivia, sb, isTrailing: true, isLastBeforeEof: isLastBeforeEof, isEofLeading: false);
                 continue;
@@ -609,6 +626,9 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         case GoogleSqlDeleteStatement deleteStmt:
                             RecordAliasEdit(deleteStmt.Alias, tblAsMode, "tableAliasAs");
                             break;
+                        case GoogleSqlWithOffsetClause withOffset:
+                            RecordAliasEdit(withOffset.Alias, tblAsMode, "tableAliasAs");
+                            break;
                     }
                 }
 
@@ -639,7 +659,30 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, mem.Target, activeScope, AllowQualify: false));
                         continue;
                     }
-                    else if (node is GoogleSqlTypeNode or GoogleSqlAliasClause or GoogleSqlTableReference)
+                    else if (node is GoogleSqlFunctionCallExpression fnCall)
+                    {
+                        if (fnCall.OverClause is not null)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, fnCall.OverClause, activeScope, item.AllowQualify));
+                        if (fnCall.InCallLimit is not null)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, fnCall.InCallLimit, activeScope, item.AllowQualify));
+                        if (fnCall.InCallOrderBy is not null)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, fnCall.InCallOrderBy, activeScope, item.AllowQualify));
+                        if (fnCall.HavingExtreme is not null)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, fnCall.HavingExtreme, activeScope, item.AllowQualify));
+                        for (var a = fnCall.Arguments.Count - 1; a >= 0; a--)
+                        {
+                            var argAllow = item.AllowQualify && !BqRewriteRules.IsNonColumnFunctionArgument(fnCall, a);
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, fnCall.Arguments[a], activeScope, argAllow));
+                        }
+                        continue;
+                    }
+                    else if (node is GoogleSqlTableReference tr)
+                    {
+                        if (tr.WithOffset is not null)
+                            stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, tr.WithOffset, activeScope, AllowQualify: false));
+                        continue;
+                    }
+                    else if (node is GoogleSqlTypeNode or GoogleSqlAliasClause)
                     {
                         continue;
                     }
@@ -1145,5 +1188,137 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             }
         }
         return qualifiers;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <c>[startOffset, endOffset)</c> in <paramref name="fullSql"/>
+    /// aligns cleanly with one or more complete GoogleSQL statements (ignoring surrounding whitespace/comments
+    /// and optional trailing semicolons). Sub-statement ranges (e.g. ending before a table alias or WHERE clause)
+    /// return <see langword="false"/> so Layout-OFF AST in-place rewrites never see a truncated FROM clause.
+    /// </summary>
+    internal static bool IsCompleteStatementRange(
+        string fullSql,
+        int startOffset,
+        int endOffset,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var fullTokens = SqlFormatLexer.Tokenize(fullSql, SqlFormatDialect.BigQuery, cancellationToken);
+        var codeStart = -1;
+        var codeEnd = -1;
+        for (var i = 0; i < fullTokens.Count; i++)
+        {
+            var t = fullTokens[i];
+            if (t.Start + t.Length <= startOffset) continue;
+            if (t.Start >= endOffset) break;
+            if (t.IsTrivia || t.IsComment) continue;
+            if (codeStart < 0) codeStart = t.Start;
+            codeEnd = t.Start + t.Length;
+        }
+        if (codeStart < 0 || codeEnd <= codeStart)
+            return true;
+
+        var script = GoogleSqlParser.Parse(
+            fullSql,
+            new GoogleSqlParserOptions(MaxInputLength: Math.Max(GoogleSqlParser.DefaultMaxInputLength, fullSql.Length)));
+
+        // Validate contiguous statement slices per statement list (top-level and each scripting block body)
+        // so an unbalanced range spanning across a block boundary (e.g. crossing `END IF;`) returns false.
+        var listStack = new Stack<IReadOnlyList<GoogleSqlStatementNode>>();
+        listStack.Push(script.Statements);
+
+        while (listStack.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var statements = listStack.Pop();
+
+            var matchedStartIdx = -1;
+            for (var i = 0; i < statements.Count; i++)
+            {
+                var stmt = statements[i];
+                if (stmt is not GoogleSqlUnparsedStatement)
+                {
+                    GoogleSqlToken? firstTok = null;
+                    GoogleSqlToken? lastTok = null;
+                    GoogleSqlToken? prevBeforeSemi = null;
+                    foreach (var tok in stmt.DescendantTokens())
+                    {
+                        if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
+                        firstTok ??= tok;
+                        if (lastTok is not null) prevBeforeSemi = lastTok;
+                        lastTok = tok;
+                    }
+
+                    if (firstTok is not null && lastTok is not null)
+                    {
+                        if (firstTok.Start == codeStart)
+                            matchedStartIdx = i;
+
+                        if (matchedStartIdx >= 0)
+                        {
+                            var matchesEnd = lastTok.End == codeEnd
+                                || (lastTok.Kind == GoogleSqlTokenKind.Semicolon && prevBeforeSemi is not null && prevBeforeSemi.End == codeEnd);
+                            if (matchesEnd)
+                                return true;
+                        }
+                    }
+                }
+                else if (matchedStartIdx >= 0)
+                {
+                    // An unparsed statement inside the candidate slice breaks contiguity.
+                    matchedStartIdx = -1;
+                }
+
+                EnqueueNestedStatementLists(stmt, listStack);
+            }
+        }
+
+        return false;
+    }
+
+    private static void EnqueueNestedStatementLists(
+        GoogleSqlStatementNode stmt,
+        Stack<IReadOnlyList<GoogleSqlStatementNode>> listStack)
+    {
+        switch (stmt)
+        {
+            case GoogleSqlBeginEndStatement beginEnd:
+                if (beginEnd.Statements.Count > 0) listStack.Push(beginEnd.Statements);
+                if (beginEnd.ExceptionClause is { Statements.Count: > 0 } exc) listStack.Push(exc.Statements);
+                break;
+            case GoogleSqlIfStatement ifStmt:
+                if (ifStmt.ThenStatements.Count > 0) listStack.Push(ifStmt.ThenStatements);
+                for (var i = 0; i < ifStmt.ElseIfClauses.Count; i++)
+                {
+                    if (ifStmt.ElseIfClauses[i].Statements.Count > 0)
+                        listStack.Push(ifStmt.ElseIfClauses[i].Statements);
+                }
+                if (ifStmt.ElseClause is { Statements.Count: > 0 } elseClause) listStack.Push(elseClause.Statements);
+                break;
+            case GoogleSqlLoopStatement loopStmt:
+                if (loopStmt.Statements.Count > 0) listStack.Push(loopStmt.Statements);
+                break;
+            case GoogleSqlWhileStatement whileStmt:
+                if (whileStmt.Statements.Count > 0) listStack.Push(whileStmt.Statements);
+                break;
+            case GoogleSqlForStatement forStmt:
+                if (forStmt.Statements.Count > 0) listStack.Push(forStmt.Statements);
+                break;
+            case GoogleSqlRepeatStatement repeatStmt:
+                if (repeatStmt.Statements.Count > 0) listStack.Push(repeatStmt.Statements);
+                break;
+            case GoogleSqlCaseStatement caseStmt:
+                for (var i = 0; i < caseStmt.WhenClauses.Count; i++)
+                {
+                    if (caseStmt.WhenClauses[i].Statements.Count > 0)
+                        listStack.Push(caseStmt.WhenClauses[i].Statements);
+                }
+                if (caseStmt.ElseClause is { Statements.Count: > 0 } caseElse) listStack.Push(caseElse.Statements);
+                break;
+            case GoogleSqlCreateStatement createStmt when createStmt.ProcedureBody is { } procBody:
+                if (procBody.Statements.Count > 0) listStack.Push(procBody.Statements);
+                if (procBody.ExceptionClause is { Statements.Count: > 0 } procExc) listStack.Push(procExc.Statements);
+                break;
+        }
     }
 }

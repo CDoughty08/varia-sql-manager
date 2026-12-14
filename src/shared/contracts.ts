@@ -442,7 +442,7 @@ export interface ConnectionInfo {
   targetId?: string
   /** The connection's engine, from the backend. An older backend omits it: such a connection is SQL Server. */
   providerId?: ProviderId
-  id: string; server: string; database: string; serverVersion: string; displayName?: string; color?: string; commandTimeout?: number; historyWarning?: string; generation: number
+  id: string; server: string; database: string; serverVersion: string; displayName?: string; color?: string; commandTimeout?: number; historyWarning?: string; generation: number; defaultSchema?: string
   /** Set by main: the saved entry's environment label, which a connect without one kept. */
   environment?: string
   /** Set by main when the connection profile defaults new tabs to Read-Only mode. */

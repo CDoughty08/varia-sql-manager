@@ -1184,6 +1184,12 @@ export const commandCatalog = {
     title: 'Next Bookmark In Document', category: 'Edit', icon: 'bookmark', precondition: 'activeDocumentHasBookmarks', unavailableHint: noDocumentBookmarks, providers: both,
     menus: [{ menu: 'edit.bookmarks', group: '4_document', order: 2, mnemonic: 'x' }]
   },
+  'edit.quickFix': {
+    title: 'Quick Fix…', category: 'Edit', keywords: ['expand', 'star', 'qualify', 'alias', 'as', 'format', 'statement', 'codeaction', 'refactor', 'lightbulb'],
+    precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst, providers: both,
+    keybindings: [{ key: 'mod+.', when: 'editorFocus', native: true }],
+    menus: [{ menu: 'edit.intellisense', group: '0_quickfix', order: 1, mnemonic: 'q' }, { menu: 'editor.context', group: '0_quickfix', order: 1, mnemonic: 'q' }]
+  },
   'edit.insertSnippet': {
     title: 'Insert Snippet…', category: 'Edit', icon: 'symbol-snippet', keywords: ['template', 'create'], precondition: 'activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile', unavailableHint: openFirst,
     keybindings: [{ key: 'mod+k mod+x', native: true, bridge: true }],

@@ -44,10 +44,12 @@ internal static class StatementScopeResolver
             ? Providers.BigQuery
             : Providers.SqlServer;
 
-        if (dialect == Providers.BigQuery)
-            return GoogleSqlScanner.ResolveStatement(args.Sql, args.Line, args.Column, args.IncludeBatchSetPreamble, cancellationToken);
+        var formatMode = string.Equals(args.Mode, "format", StringComparison.OrdinalIgnoreCase);
 
-        return await ResolveTsqlAsync(args.Sql, args.Line, args.Column, args.IncludeBatchSetPreamble, cancellationToken)
+        if (dialect == Providers.BigQuery)
+            return GoogleSqlScanner.ResolveStatement(args.Sql, args.Line, args.Column, args.IncludeBatchSetPreamble, cancellationToken, formatMode);
+
+        return await ResolveTsqlAsync(args.Sql, args.Line, args.Column, args.IncludeBatchSetPreamble, formatMode, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -56,6 +58,7 @@ internal static class StatementScopeResolver
         int line,
         int column,
         bool includeBatchSetPreamble,
+        bool formatMode,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(sql))
@@ -139,7 +142,7 @@ internal static class StatementScopeResolver
         var earlierBatchTemps = CollectTempTableDeclarationsBefore(batches, batchIndex);
 
         return await ResultNames.OnParseThreadAsync(
-                () => ResolveTsqlBatch(targetBatch, batchRange, batchLineCount, line, Math.Max(1, column), includeBatchSetPreamble, earlierBatchTemps, cancellationToken),
+                () => ResolveTsqlBatch(targetBatch, batchRange, batchLineCount, line, Math.Max(1, column), includeBatchSetPreamble, formatMode, earlierBatchTemps, cancellationToken),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -151,6 +154,7 @@ internal static class StatementScopeResolver
         int docLine,
         int docColumn,
         bool includeBatchSetPreamble,
+        bool formatMode,
         Dictionary<string, int> earlierBatchTemps,
         CancellationToken cancellationToken)
     {
@@ -171,7 +175,9 @@ internal static class StatementScopeResolver
         if (statements.Count == 0)
         {
             if (parseErrors.Count > 0)
-                return FallbackBatch(batch, batchRange, batchLineCount, "Syntax error prevents isolating a single statement. Fix the syntax error, select text, or run the full batch.");
+                return formatMode
+                    ? Empty(Providers.SqlServer, "No statement at the caret", ["Syntax error prevents locating the statement at the caret."])
+                    : FallbackBatch(batch, batchRange, batchLineCount, "Syntax error prevents isolating a single statement. Fix the syntax error, select text, or run the full batch.");
             return Empty(Providers.SqlServer, "No statement in this batch");
         }
 
@@ -215,7 +221,26 @@ internal static class StatementScopeResolver
                 return false;
             });
             if (blocksIsolation)
-                return FallbackBatch(batch, batchRange, batchLineCount, "Syntax error near caret prevents isolating a single statement. Fix the syntax error, select text, or run the full batch.");
+                return formatMode
+                    ? Empty(Providers.SqlServer, "No statement at the caret", ["Syntax error near caret prevents locating the statement."])
+                    : FallbackBatch(batch, batchRange, batchLineCount, "Syntax error near caret prevents isolating a single statement. Fix the syntax error, select text, or run the full batch.");
+        }
+
+        if (formatMode)
+        {
+            var fmtRange = new StatementRange(primarySpan.StartLine, primarySpan.StartColumn, primarySpan.EndLine, primarySpan.EndColumn, StatementKindLabel(primaryStmt));
+            return new ResolveStatementResult(
+                Providers.SqlServer,
+                Found: true,
+                PrimaryRange: fmtRange,
+                PreambleRanges: [],
+                BatchRange: batchRange,
+                EffectiveSql: "",
+                LineMap: [],
+                Summary: FormatSummary(fmtRange, 0, 0, 0, 0, 0),
+                Notes: [],
+                IsSingleQuery: primaryStmt is SelectStatement { Into: null },
+                FallbackToBatch: false);
         }
 
         // Control-flow & routine/view safety guard: never strip enclosing guard or extract inner statements.

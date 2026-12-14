@@ -80,7 +80,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (319)
+## Color keys (320)
 
 ### Base
 
@@ -264,6 +264,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `editorLineNumber.activeForeground` | VS Code | `$textSecondary` | `#bcc1cb` | `#3a404b` | Line number of the current line. |
 | `editorWhitespace.foreground` | VS Code | `$textMuted/50` | `#9298a480` | `#5c637080` | Whitespace glyphs when View White Space is on. |
 | `editorBookmark.foreground` | Varia | `$accent` | `#8f9cff` | `#4453d0` | Bookmark glyph in the editor's indicator margin. |
+| `editorLightBulb.foreground` | VS Code | `$warning` | `#e4bb6a` | `#875800` | Quick Fix lightbulb glyph in the editor margin. |
 | `editorBracketHighlight.foreground1` | VS Code | `$syntaxBracket1` | `#dcc06a` | `#7a5c00` | Matched brackets at the outermost level: parentheses, braces, and square brackets, including those around identifiers. Deeper levels take the next color, cycling through all six. |
 | `editorBracketHighlight.foreground2` | VS Code | `$syntaxBracket2` | `#cd9ff0` | `#8338b4` | Brackets one level in. |
 | `editorBracketHighlight.foreground3` | VS Code | `$syntaxBracket3` | `#74b4ef` | `#1d68ad` | Brackets two levels in. |

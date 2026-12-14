@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (671)
+## Commands (672)
 
 ### File
 
@@ -85,6 +85,7 @@ keys it uses are listed below.
 | Clear Bookmarks | `edit.clearBookmarks` | Ctrl+K Ctrl+L * | Ctrl+K Ctrl+L * | ⌘K ⌘L * | `hasBookmarks` | Edit › Bookmarks › Clear Bookmarks |
 | Previous Bookmark In Document | `edit.previousBookmarkInDocument` | — | — | — | `activeDocumentHasBookmarks` | Edit › Bookmarks › Previous Bookmark In Document |
 | Next Bookmark In Document | `edit.nextBookmarkInDocument` | — | — | — | `activeDocumentHasBookmarks` | Edit › Bookmarks › Next Bookmark In Document |
+| Quick Fix… | `edit.quickFix` | Ctrl+. * (`editorFocus`) | Ctrl+. * (`editorFocus`) | ⌘. * (`editorFocus`) | `activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile` | Edit › IntelliSense › Quick Fix…; Editor context menu › Quick Fix… |
 | Insert Snippet… | `edit.insertSnippet` | Ctrl+K Ctrl+X * | Ctrl+K Ctrl+X * | ⌘K ⌘X * | `activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile` | Edit › IntelliSense › Insert Snippet…; Editor context menu › Insert Snippet… |
 | Surround With… | `edit.surroundWith` | Ctrl+K Ctrl+S * | Ctrl+K Ctrl+S * | ⌘K ⌘S * | `activeDocumentIsQuery && !documentBusy && !activeDocumentCrossFile` | Edit › IntelliSense › Surround With…; Editor context menu › Surround With… |
 | Refresh Local Cache | `edit.refreshIntelliSense` | Ctrl+Shift+R (`editorFocus && !inputFocus`) | Ctrl+Shift+R (`editorFocus && !inputFocus`) | ⇧⌘R (`editorFocus && !inputFocus`) | `backendReady && !documentBusy` | Edit › IntelliSense › Refresh Local Cache |
@@ -888,6 +889,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_quickfix` | **Q**uick Fix… | `edit.quickFix` | Always |
 | `1_snippets` | **I**nsert Snippet… | `edit.insertSnippet` | Always |
 | `1_snippets` | **S**urround With… | `edit.surroundWith` | Always |
 | `2_cache` | **R**efresh Local Cache | `edit.refreshIntelliSense` | Always |
@@ -1022,6 +1024,7 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_quickfix` | **Q**uick Fix… | `edit.quickFix` | Always |
 | `0_snippets` | **I**nsert Snippet… | `edit.insertSnippet` | Always |
 | `0_snippets` | **S**urround With… | `edit.surroundWith` | Always |
 | `1_connection` | C**o**nnection › | Submenu: Query › Connection | Always |

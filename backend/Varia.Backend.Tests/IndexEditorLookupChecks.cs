@@ -30,6 +30,7 @@ internal static class IndexEditorLookupChecks
         await TsqlGapEvictionDiagnosticsCollationAndJumpChecksAsync(check);
         await Round1RegressionChecksAsync(check);
         await SynchronousStoreColdLoadOffloadChecksAsync(check);
+        AmbiguousWildcardSchemaChecks(check);
     }
 
     // ---- 1. Lane pinning and requestId validation ----
@@ -957,6 +958,54 @@ internal static class IndexEditorLookupChecks
             check(search.Budget.Used == 0, $"T-3c sync offload: drains budget to 0 (Used={search.Budget.Used})");
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch { } }
+    }
+
+    private static void AmbiguousWildcardSchemaChecks(Action<bool, string> check)
+    {
+        // PR #1001 Should Fix #4: wildcard schema ("*") sets Ambiguous=true when >1 distinct schema owns the table name.
+        var budget = new IndexBudget(1 << 24);
+        var pool = new StringPool(budget);
+        var b = new ObjectTable.Builder();
+        b.Text("dbo");
+        b.Text("sales");
+        b.Text("Orders");
+        b.Text("UniqueTbl");
+        var t1 = b.Add("table", "Tables", null, "dbo", "Orders", null, false);
+        var t2 = b.Add("table", "Tables", null, "sales", "Orders", null, false);
+        var t3 = b.Add("table", "Tables", null, "sales", "UniqueTbl", null, false);
+        var details = b.Details;
+        var intTypeId = b.Text("int");
+        var intType = details.AddType(intTypeId, -1, 56, 56, false, false);
+        b.Text("Id");
+        var c1 = b.Add("column", "Columns", null, null, "Id", null, false);
+        b.Attach(c1, t1, false);
+        details.SetTyped(c1, intType, 4, 10, 0, 1, TypedFlags.None);
+        var c2 = b.Add("column", "Columns", null, null, "Id", null, false);
+        b.Attach(c2, t2, false);
+        details.SetTyped(c2, intType, 4, 10, 0, 1, TypedFlags.None);
+        var c3 = b.Add("column", "Columns", null, null, "Id", null, false);
+        b.Attach(c3, t3, false);
+        details.SetTyped(c3, intType, 4, 10, 0, 1, TypedFlags.None);
+
+        var table = b.Build();
+        var copies = new object?[table.Texts.Count];
+        for (var i = 0; i < copies.Length; i++)
+            if (table.Texts[i] is { } text) copies[i] = pool.TryAcquire(text, 0, out _, force: true, namesTier: i < table.NameTextCount);
+        var pooled = table.WithTexts(copies);
+        var (names, children, definitions) = pooled.ComputeTierStructuralBytes(null, true);
+        budget.Force(names + children + definitions);
+        var db = new DatabaseIndex("MultiSchemaDb", pooled, names + children + definitions, modules: 0, cut: 0, pooled: true);
+        var conn = new ConnectionIndex(budget, pool: pool);
+        conn.Put(db);
+        var lookup = new IndexLookup(conn, budget, building: false, new LookupLedger().Snapshot());
+
+        var ambigResp = EditorLookup.Answer(lookup, new LanguageLookupArgs("11111111-1111-4111-8111-111111111111", [new(["MultiSchemaDb", "*", "Orders"], Details: true)]));
+        var uniqResp = EditorLookup.Answer(lookup, new LanguageLookupArgs("11111111-1111-4111-8111-111111111111", [new(["MultiSchemaDb", "*", "UniqueTbl"], Details: true)]));
+        check(ambigResp.Answers[0].Object?.Ambiguous == true,
+            $"PR1001 SF4: wildcard schema lookup marks Ambiguous=true when dbo.Orders and sales.Orders both exist (ambig={ambigResp.Answers[0].Object?.Ambiguous})");
+        check(uniqResp.Answers[0].Object?.Ambiguous is not true && uniqResp.Answers[0].Object?.Name == "UniqueTbl",
+            $"PR1001 SF4: wildcard schema lookup stays unambiguous when only sales.UniqueTbl exists (name={uniqResp.Answers[0].Object?.Name}, ambig={uniqResp.Answers[0].Object?.Ambiguous})");
+        conn.Dispose();
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)

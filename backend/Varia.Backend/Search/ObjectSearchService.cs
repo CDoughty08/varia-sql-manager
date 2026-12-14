@@ -2873,7 +2873,7 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
 
     /// <summary>A typed row's type and flags from <paramref name="from"/> on (<see cref="ObjectSearchSql.TypedColumns"/>, or with
     /// <paramref name="parameter"/> <see cref="ObjectSearchSql.TypedParameters"/>), in column order as sequential access reads them.</summary>
-    internal static (int Type, short Length, byte Precision, byte Scale, short Ordinal, TypedFlags Flags) ReadTyped(DbDataReader reader, bool parameter)
+    internal static (int Type, short Length, byte Precision, byte Scale, short Ordinal, TypedFlags Flags) ReadTyped(DbDataReader reader, bool parameter, bool readColumnFlags = false)
     {
         if (parameter)
         {
@@ -2893,6 +2893,11 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
             | (reader.GetBoolean(9) ? TypedFlags.Computed : 0) | (reader.GetBoolean(10) ? TypedFlags.Default : 0);
         // A vector column's length is its dimensions (TypedDetail.MaxLength): its bytes depend on its base type.
         if (!reader.IsDBNull(11)) (columnLength, flags) = (Short(reader.GetInt32(11)), flags | TypedFlags.Dimensions);
+        if (readColumnFlags)
+        {
+            if (!reader.IsDBNull(12) && reader.GetBoolean(12)) flags |= TypedFlags.Hidden;
+            if (!reader.IsDBNull(13) && reader.GetBoolean(13)) flags |= TypedFlags.ColumnSet;
+        }
         return (columnType, columnLength, columnPrecision, columnScale, column, flags);
     }
 
@@ -2911,15 +2916,20 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         await reader.NextResultAsync(token);
         var last = int.MinValue;
         var parent = -1;
-        var expression = definition && reader.FieldCount > 13 ? 13 : 12;
+        var hasColFlags = reader.FieldCount >= 14
+            && reader.GetFieldType(12) == typeof(bool)
+            && reader.GetFieldType(13) == typeof(bool);
+        var baseCols = hasColFlags ? 14 : 12;
+        var hasLength = definition && reader.FieldCount > baseCols + 1;
+        var expression = hasLength ? baseCols + 1 : baseCols;
         while (await reader.ReadAsync(token))
         {
             Counts.Columns++;
             var id = reader.GetInt32(0);
             var name = reader.GetString(1);
-            var typed = ReadTyped(reader, parameter: false);
+            var typed = ReadTyped(reader, parameter: false, readColumnFlags: hasColFlags);
             // Read before any row is skipped, so the sum never depends on the read's own filtering.
-            if (expression == 13) Counts.ColumnBytes += Length(reader, 12);
+            if (hasLength) Counts.ColumnBytes += Length(reader, baseCols);
             if (id != last) { last = id; parent = TryGetId(byId, id, out var at) && !objects.Removed(at) ? at : -1; }
             if (parent < 0 || name.Length == 0) continue;
             var held = Intern(name);
@@ -3515,11 +3525,14 @@ internal sealed class DatabaseReader(string database, ObjectIndexLimits limits, 
         foreach (var (kind, folder) in new[] { ("column", "columns"), ("parameter", "parameters") })
         {
             await reader.NextResultAsync(token);
+            var hasColFlags = kind == "column" && reader.FieldCount >= 14
+                && reader.GetFieldType(12) == typeof(bool)
+                && reader.GetFieldType(13) == typeof(bool);
             while (await reader.ReadAsync(token))
             {
                 var id = reader.GetInt32(0);
                 var name = reader.GetString(1);
-                var typed = ReadTyped(reader, parameter: kind == "parameter");
+                var typed = ReadTyped(reader, parameter: kind == "parameter", readColumnFlags: hasColFlags);
                 if (!byId.TryGetValue(id, out var at) || !(objects.HasSchema(at) && objects.Folder(at) != "functions" && Lists(kind, objects.Kind(at), objects.Subtype(at)))) continue;
                 if (kind == "parameter" && typed.Ordinal == 0)
                 {
